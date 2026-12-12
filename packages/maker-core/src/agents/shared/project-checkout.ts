@@ -26,6 +26,7 @@ export function withProjectCheckout(
   initial: AgentSessionHandle,
   query: ProjectQuery,
   resume: (previous: AgentSessionHandle, signal: AbortSignal, changes: Partial<StartSessionOptions>) => Promise<AgentSessionHandle>,
+  beforeContinue?: (signal: AbortSignal) => Promise<void> | void,
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
@@ -90,6 +91,7 @@ export function withProjectCheckout(
       const abort = () => input.abort.abort();
       const signal = input.abort.signal;
       input.opts?.signal?.addEventListener('abort', abort, { once: true });
+      let next: AgentSessionHandle | undefined;
       try {
         yield { type: 'status', data: { status: 'Preparing isolated worktree', isRunning: true }, source: event.source };
         signal.throwIfAborted();
@@ -99,25 +101,31 @@ export function withProjectCheckout(
         signal.throwIfAborted();
         await snapshot.activate(signal);
         signal.throwIfAborted();
-        current = await resume(initial, signal, changes);
+        const resumed = await resume(initial, signal, changes);
+        next = resumed;
+        current = resumed;
         if (closed || signal.aborted) {
-          await current.close({ reason: 'navigation' });
+          next = undefined;
+          await resumed.close({ reason: 'navigation' });
           signal.throwIfAborted();
         }
-        if (resolver) current.setInteractionResolver(resolver);
+        if (resolver) resumed.setInteractionResolver(resolver);
         snapshot.activated = true;
-        if (current.id && current.id !== initial.id) yield { type: 'session_id', data: current.id, source: event.source };
+        if (resumed.id && resumed.id !== initial.id) yield { type: 'session_id', data: resumed.id, source: event.source };
+        signal.throwIfAborted();
+        await beforeContinue?.(signal);
         signal.throwIfAborted();
         const followup = withNote(input.message, 'The isolated checkout is ready at the requested commit. ' +
           'Continue the pending user request below with normal project tools. Respect later instructions. ' +
           'Do not repeat actions already completed during the query.');
-        await current.send(followup, {
+        await resumed.send(followup, {
           ...input.opts, signal, planMode: changes.planMode ?? input.opts?.planMode,
           messageUuid: undefined, retryTranscriptUserEntryId: undefined,
           onTranscriptUserEntry: undefined,
           [AUTO_REVIEW_SOURCE_CONTENT]: input.opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? input.message.content,
         });
       } catch (error) {
+        if (next) await next.close({ reason: 'navigation' }).catch(() => undefined);
         if (!closed) {
           if (signal.aborted) yield { ...event, data: { cancelled: true } };
           else yield { type: 'error', source: event.source, data: {

@@ -157,28 +157,26 @@ export function WorktreeModeCard({
 
       {effectiveChecked && !isOneOff && onIsolationChange && (
         <div className="mt-2">
-          <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--surface-chip)] p-0.5">
-            {[true, false].map((defer) => (
-              <button
-                key={String(defer)}
-                type="button"
-                data-testid={defer ? 'worktree-on-demand' : 'worktree-immediate'}
-                aria-pressed={onDemand === defer}
-                disabled={disabled}
-                onClick={() => onIsolationChange(defer)}
-                className={cn(
-                  'rounded-md px-2 py-1 text-12 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50',
-                  onDemand === defer
-                    ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-                )}
-              >
-                {defer
-                  ? t('newChat.workspaceCapsule.isolateOnDemand')
-                  : t('newChat.workspaceCapsule.isolateNow')}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            density="sm"
+            fullWidth
+            disabled={disabled}
+            aria-label={t('newChat.workspaceCapsule.worktreeTitle')}
+            value={onDemand ? 'on-demand' : 'immediate'}
+            onValueChange={(next) => onIsolationChange(next === 'on-demand')}
+            options={[
+              {
+                value: 'on-demand',
+                label: t('newChat.workspaceCapsule.isolateOnDemand'),
+                'data-testid': 'worktree-on-demand',
+              },
+              {
+                value: 'immediate',
+                label: t('newChat.workspaceCapsule.isolateNow'),
+                'data-testid': 'worktree-immediate',
+              },
+            ]}
+          />
           <p className="mt-1.5 text-11 leading-[1.4] text-[var(--text-secondary)]">
             {onDemand
               ? t('newChat.workspaceCapsule.onDemandHint')

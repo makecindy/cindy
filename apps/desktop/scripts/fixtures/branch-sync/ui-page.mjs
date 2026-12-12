@@ -55,17 +55,17 @@ export default {
       const lazy = page.getByTestId('worktree-on-demand');
       const eager = page.getByTestId('worktree-immediate');
       await lazy.waitFor();
-      assert.equal(await lazy.getAttribute('aria-pressed'), 'true');
+      assert.equal(await lazy.getAttribute('aria-checked'), 'true');
       await ui.capture('on-demand');
       await eager.click();
-      assert.equal(await eager.getAttribute('aria-pressed'), 'true');
+      assert.equal(await eager.getAttribute('aria-checked'), 'true');
       await ui.capture('immediate');
       await page.getByTestId('create-agent-worktree-chip').click();
       await lazy.waitFor({ state: 'hidden' });
       await ui.capture('main');
       await page.getByTestId('create-agent-worktree-chip').click();
       await lazy.click();
-      assert.equal(await lazy.getAttribute('aria-pressed'), 'true');
+      assert.equal(await lazy.getAttribute('aria-checked'), 'true');
       return;
     }
 

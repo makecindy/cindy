@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,11 +23,11 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-const failure = vi.hoisted(() => ({ onAdd: null as (() => void) | null }));
+const failure = vi.hoisted(() => ({ onAdd: null as ((args: readonly string[], cwd: string) => void) | null }));
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
   return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
-    if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.();
+    if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.(args[0], args[1] ?? '');
     return actual.gitExec(...args);
   } };
 });
@@ -148,3 +149,34 @@ it('refuses to resume or activate a modified reservation and leaves the replacem
   expect(await fs.readFile(marker, 'utf8')).toBe('replacement');
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
 }, 30_000);
+
+it.each(['branch-and-dir', 'branch-only'] as const)(
+  'rolls back partial %s and restores reservation when git worktree add fails',
+  async (kind) => {
+    const { id, repo, meta, head, snapshot } = await reserve();
+    failure.onAdd = (_args, repoDir) => {
+      git(repoDir, 'branch', meta.branch, head);
+      if (kind === 'branch-and-dir') {
+        fsSync.mkdirSync(meta.path, { recursive: true });
+      }
+      throw new Error('simulated worktree add failure');
+    };
+    try {
+      const direct = await createWorktree({
+        sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+        recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+      }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+      expect(direct.ok).toBe(false);
+    } finally {
+      failure.onAdd = null;
+    }
+    expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+    expect(getForRead(id)?.generation).toBe(meta.generation);
+    await checkReservation(meta);
+    await snapshot.activate(new AbortController().signal);
+    expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(getForRead(id)?.pendingCommit).toBeUndefined();
+  },
+  30_000,
+);

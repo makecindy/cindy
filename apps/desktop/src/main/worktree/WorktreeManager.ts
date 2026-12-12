@@ -688,6 +688,7 @@ async function stageCheckout(
 
 interface CreatedSnapshot {
   reservationSessionId?: string;
+  releasedReservation?: WorktreeMeta;
   parentEnsured?: string;
   worktreeAdded?: { path: string; baseRepo: string; multibox?: boolean };
   createdBranch?: CreatedBranchOrigin;
@@ -696,6 +697,40 @@ interface CreatedSnapshot {
   checkoutIncomplete?: boolean;
   checkoutCleanupUnconfirmed?: boolean;
   pendingReceipt?: { sessionId: string; generation: string; path: string; branch: CreatedBranchOrigin };
+}
+
+function recordIncompleteWorktreeCreate(
+  snap: CreatedSnapshot,
+  pathPreexisted: boolean,
+  worktreePath: string,
+  baseRepo: string,
+  multibox: boolean,
+  branchOrigin?: CreatedBranchOrigin,
+): void {
+  if (!pathPreexisted) {
+    snap.worktreeAdded = { path: worktreePath, baseRepo, multibox };
+    snap.checkoutIncomplete = true;
+  }
+  if (branchOrigin && !branchOrigin.preexisted) {
+    snap.createdBranch = branchOrigin;
+  }
+}
+
+async function restoreReleasedReservation(
+  snap: CreatedSnapshot,
+  rolledBack: boolean,
+  assertWriteAllowed?: () => void,
+): Promise<void> {
+  const reservation = snap.releasedReservation;
+  if (!reservation || !rolledBack) return;
+  try {
+    await restoreReservation(reservation, () => assertWriteAllowed?.());
+  } catch (err) {
+    log.warn(
+      `[worktree:create] failed to restore reservation for ${reservation.path}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 async function isRegisteredWorktreePath(baseRepo: string, worktreePath: string): Promise<boolean> {
@@ -744,8 +779,25 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
           }
           return !(await pathExists(wp));
         }
-        if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
         if (!multibox && snap.checkoutIncomplete) {
+          const dirExists = await pathExists(wp);
+          const registered = await isRegisteredWorktreePath(baseRepo, wp);
+          if (!dirExists && !registered) return true;
+          if (!registered && dirExists) {
+            if (await pathExists(path.join(wp, '.git'))) {
+              if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
+              if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
+            } else if ((await fs.readdir(wp)).length > 0) {
+              return false;
+            }
+            await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+            return !(await pathExists(wp));
+          }
+          if (registered && !dirExists) {
+            await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+            return true;
+          }
+          if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
           if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
           const quarantinePath = `${wp}.xdt-removing-${randomUUID()}`;
           await gitExec(['worktree', 'move', wp, quarantinePath], baseRepo);
@@ -1534,6 +1586,7 @@ async function createWorktreeInner(
             await readLocalBranchTip(baseRepo, branch)) throw new Error('Worktree reservation changed');
         await releaseCheckout(current, assertPublish);
         snap.reservationSessionId = current.sessionId;
+        snap.releasedReservation = current;
       }
       if (scopedReceipt) {
         snap.pendingReceipt = {
@@ -1614,12 +1667,8 @@ async function createWorktreeInner(
         } catch (err) {
           if (err instanceof GitExecError && err.cleanupUnconfirmed) {
             snap.checkoutCleanupUnconfirmed = true;
-          } else if (!pathPreexisted) {
-            snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: true };
-            snap.checkoutIncomplete = true;
-            if (branchOrigin && !branchOrigin.preexisted) {
-              snap.createdBranch = branchOrigin;
-            }
+          } else {
+            recordIncompleteWorktreeCreate(snap, pathPreexisted, worktreePath, baseRepo, true, branchOrigin);
           }
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
@@ -1633,9 +1682,11 @@ async function createWorktreeInner(
               await gitExec(['config', '--global', 'core.longpaths', 'true']);
               await timed('git worktree add retry', () => gitExec(addArgs, baseRepo, createGitOpts));
             } catch (retryErr) {
+              recordIncompleteWorktreeCreate(snap, pathPreexisted, worktreePath, baseRepo, false, branchOrigin);
               return { ok: false, error: classifyError(classifyAny(retryErr)) };
             }
           } else {
+            recordIncompleteWorktreeCreate(snap, pathPreexisted, worktreePath, baseRepo, false, branchOrigin);
             return { ok: false, error: classifyError(classifyAny(err)) };
           }
         }
@@ -1829,12 +1880,13 @@ async function createWorktreeInner(
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
     }, signal, assertWriteAllowed);
-    if (!resp.ok && (snap.pendingReceipt || snap.worktreeAdded || snap.createdBranch)) {
+    if (!resp.ok && (snap.pendingReceipt || snap.worktreeAdded || snap.createdBranch || snap.releasedReservation)) {
       releaseRepoQueue();
       const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
       if (snap.pendingReceipt) {
         return await settleFailedCreate(snap, resp, rolledBack, assertWriteAllowed);
       }
+      await restoreReleasedReservation(snap, rolledBack, assertWriteAllowed);
       return resp;
     }
     if (resp.ok && resp.meta.generation) {
@@ -1850,10 +1902,12 @@ async function createWorktreeInner(
     if (options?.trackBackgroundCheckout) {
       await awaitBackgroundCheckout(req.sessionId);
     }
+    const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
     const failure = await settleFailedCreate(
       snap, { ok: false, error: classifyError(classifyAny(err)) },
-      await rollbackPartialCreate(snap, assertWriteAllowed), assertWriteAllowed,
+      rolledBack, assertWriteAllowed,
     );
+    await restoreReleasedReservation(snap, rolledBack, assertWriteAllowed);
     if (!(assertWriteAllowed ? store.getForRead(req.sessionId) : store.get(req.sessionId))) {
       clearBackgroundCheckoutFailure(req.sessionId);
     }

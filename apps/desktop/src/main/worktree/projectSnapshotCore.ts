@@ -3,8 +3,9 @@ import { GitExecError, gitExec } from './gitExec.js';
 
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const maxBytes = 24 * 1024;
+const maxReadItemBytes = 12 * 1024;
 const maxFileBytes = 4 * 1024 * 1024;
-type Item = { path: string; kind: 'file' | 'directory' } | { path: string; line: number; text: string };
+type Item = { path: string; kind: 'file' | 'directory' } | { path: string; line: number; text: string; part?: number };
 
 function safePath(value: string): boolean {
   if (Buffer.byteLength(value) > 2048 || /[\\:\p{Cc}\p{Cf}\uFFFD]/u.test(value)) return false;
@@ -27,10 +28,48 @@ function* entries(output: string, directory: string) {
   }
 }
 
+function sanitizeLine(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ');
+}
+
 function snippet(text: string, match: number): string {
   const start = Math.max(0, match - 240);
   const end = start + 1024;
-  return (start ? '…' : '') + text.slice(start, end).replace(/[\p{Cc}\p{Cf}]/gu, ' ') + (end < text.length ? '…' : '');
+  return (start ? '…' : '') + sanitizeLine(text.slice(start, end)) + (end < text.length ? '…' : '');
+}
+
+function clampChunkEnd(value: string, start: number, end: number): number {
+  const minEnd = start + ((value.codePointAt(start) ?? 0) > 0xffff ? 2 : 1);
+  const clamped = Math.min(value.length, Math.max(minEnd, end));
+  if (clamped >= value.length || clamped <= minEnd) return clamped;
+  const last = value.charCodeAt(clamped - 1);
+  const next = value.charCodeAt(clamped);
+  return last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? clamped - 1 : clamped;
+}
+
+function* chunkLine(path: string, line: number, text: string): Generator<Item> {
+  const clean = sanitizeLine(text);
+  const whole: Item = { path, line, text: clean };
+  if (Buffer.byteLength(JSON.stringify(whole)) <= maxReadItemBytes) {
+    yield whole;
+    return;
+  }
+  let pos = 0;
+  let part = 1;
+  while (pos < clean.length) {
+    let end = clampChunkEnd(clean, pos, pos + maxReadItemBytes);
+    let chunk = clean.slice(pos, end);
+    let size = Buffer.byteLength(JSON.stringify({ path, line, part, text: chunk }));
+    while (size > maxReadItemBytes && end > pos + 1) {
+      const nextEnd = Math.floor(pos + (end - pos) * (maxReadItemBytes * 0.9 / size));
+      const shrunk = clampChunkEnd(clean, pos, nextEnd < end ? nextEnd : end - 1);
+      end = shrunk < end ? shrunk : Math.max(pos + 1, end - 1);
+      chunk = clean.slice(pos, end);
+      size = Buffer.byteLength(JSON.stringify({ path, line, part, text: chunk }));
+    }
+    yield { path, line, part: part++, text: chunk };
+    pos = end;
+  }
 }
 
 function* matchingLines(output: string, commit: string, query: string, scope: string): Generator<Item> {
@@ -57,7 +96,7 @@ function* readLines(path: string, source: string): Generator<Item> {
   for (let start = 0; start < source.length;) {
     const end = source.indexOf('\n', start);
     const text = source.slice(start, end === -1 ? undefined : end).replace(/\r$/, '');
-    yield { path, line: ++line, text: snippet(text, 0) };
+    yield* chunkLine(path, ++line, text);
     if (end === -1) break;
     start = end + 1;
   }

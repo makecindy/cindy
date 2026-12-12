@@ -25,8 +25,9 @@ import {
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
 import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import { remoteWorktreeProjectKey } from '@cindy/maker-shared/worktree-paths';
 import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
-import { patchDraft } from '@/state/newMakerDraft';
+import { patchDraft, setProjectWorktreePreference } from '@/state/newMakerDraft';
 import {
   completePendingRemoteCreation,
   failPendingRemoteCreation,
@@ -564,6 +565,14 @@ export async function resumePersistedRemoteCreation(
       });
       clearDraftAndNotify(record.sessionId, { reason: 'sent' });
       const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
+      if (record.worktree?.enabled && restoreWorkingDir) {
+        const mode = record.worktree.onDemand ? 'on-demand' : undefined;
+        setProjectWorktreePreference(restoreWorkingDir, true, mode);
+        const remoteKey = record.deviceId
+          ? remoteWorktreeProjectKey(record.deviceId, record.worktree.baseRepo || restoreWorkingDir)
+          : null;
+        if (remoteKey) setProjectWorktreePreference(remoteKey, true, mode);
+      }
       patchDraft({
         workingDir: restoreWorkingDir,
         deviceLinkDeviceId: record.deviceId,

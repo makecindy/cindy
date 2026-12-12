@@ -5071,7 +5071,13 @@ describe('Maker synchronous app quit reservation', () => {
 });
 
 describe('ordinary task on-demand checkout', () => {
-  function fixture(activate = vi.fn(async (_signal: AbortSignal) => {})) {
+  function fixture(
+    activate = vi.fn(async (_signal: AbortSignal) => {}),
+    hooks: {
+      beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+      onBeforeStart?: (ctx: { agentKind: string; workingDir?: string }) => void | Promise<void>;
+    } = {},
+  ) {
     const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
     const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
     initial.events = () => read;
@@ -5083,18 +5089,31 @@ describe('ordinary task on-demand checkout', () => {
     initial.setPermissionMode = vi.fn(async () => {});
     initial.setPlanMode = vi.fn(async () => {});
     initial.setEffort = vi.fn(async () => {});
-    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate };
+    next.setExtraDirs = vi.fn(async () => {});
+    next.setWritableDirs = vi.fn(async () => {});
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate } as {
+      commit: string;
+      read: ReturnType<typeof vi.fn>;
+      activate: typeof activate;
+      activated?: boolean;
+    };
     const query = { requested: false, snapshot, invoke: vi.fn() };
     const start = vi.fn(async (opts: CreateSessionOptions) => opts.readOnlyTools ? initial : next);
     const storage = createStorage();
     const agent = createAgent(start);
     agent.capabilities.setPermissionModeMidSession = { supported: true };
+    agent.capabilities.extraDirs = { supported: true };
+    agent.capabilities.writableDirs = { supported: true };
     agent.capabilities.permissionModes.push({ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Bypass' });
     const maker = new Maker({ agents: { codex: agent }, storage, logger: createLogger(),
-      lifecycleHooks: { prepareStartOptions: (_, options) => {
-        options.imProjectQuery = query;
-        options.readOnlyTools = true;
-      } },
+      lifecycleHooks: {
+        prepareStartOptions: (_, options) => {
+          options.imProjectQuery = query;
+          options.readOnlyTools = true;
+        },
+        ...(hooks.beforeTurn ? { beforeTurn: hooks.beforeTurn } : {}),
+        ...(hooks.onBeforeStart ? { onBeforeStart: hooks.onBeforeStart } : {}),
+      },
     });
     const open = () => maker.createSession({
       id: 'snapshot', agentKind: 'codex', workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
@@ -5211,5 +5230,54 @@ describe('ordinary task on-demand checkout', () => {
       expect(f.next.send).not.toHaveBeenCalled();
       expect(f.start).toHaveBeenCalledOnce();
     } finally { gate.resolve(); await f.maker.shutdown(); }
+  });
+
+  it('runs onBeforeStart on checkout activation and applies beforeTurn project directories before first continuation send', async () => {
+    const order: string[] = [];
+    const onBeforeStart = vi.fn(async () => { order.push('onBeforeStart'); });
+    const beforeTurn = vi.fn(async (session: Session) => {
+      order.push(`beforeTurn:${String(Boolean(session.imProjectQuery?.snapshot?.activated))}`);
+      if (session.imProjectQuery?.snapshot?.activated) {
+        await session.setExtraDirs(['/extra-read']);
+        await session.setWritableDirs(['/extra-write']);
+      }
+    });
+    const f = fixture(vi.fn(async () => { order.push('activate'); }), { beforeTurn, onBeforeStart });
+    const originalNextSend = f.next.send;
+    f.next.send = vi.fn(async (msg, opts) => {
+      order.push('next.send');
+      return originalNextSend(msg, opts);
+    });
+    const session = await f.open();
+    try {
+      expect(onBeforeStart).not.toHaveBeenCalled();
+      await session.send('Edit file');
+      expect(f.next.setExtraDirs).not.toHaveBeenCalled();
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(order).toEqual(['beforeTurn:false', 'activate', 'onBeforeStart', 'beforeTurn:true', 'next.send']);
+      expect(onBeforeStart).toHaveBeenCalledWith({ agentKind: 'codex', workingDir: '/isolated' });
+      expect(f.next.setExtraDirs).toHaveBeenCalledWith(['/extra-read'], undefined, undefined);
+      expect(f.next.setWritableDirs).toHaveBeenCalledWith(['/extra-write'], undefined);
+      f.write.push({ type: 'done', data: {} });
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('closes the newly resumed engine if continuation send fails', async () => {
+    const f = fixture();
+    f.next.send = vi.fn(async () => { throw new Error('continuation failed'); });
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+      expect(f.next.close).toHaveBeenCalledWith({ reason: 'navigation' });
+      const err = events.find(event => event.type === 'error');
+      expect((err?.data as { message?: string })?.message).toContain('continuation failed');
+    } finally { await f.maker.shutdown(); }
   });
 });

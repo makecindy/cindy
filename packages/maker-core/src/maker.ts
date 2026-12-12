@@ -692,20 +692,25 @@ export class Maker {
         throw error;
       }
     }
-    if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
+    const runBeforeStartHook = async (workingDir: string, remoteHostId: string | undefined, signal?: AbortSignal) => {
+      if (!this.lifecycleHooks.onBeforeStart) return;
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
-          workingDir: startOpts.workingDir,
-          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+          workingDir,
+          ...(remoteHostId ? { remoteHostId } : {}),
         });
       } catch (err) {
+        signal?.throwIfAborted();
         this.logger.warn('lifecycleHooks.onBeforeStart threw; continuing session startup', {
           sessionId: id,
-          workingDir: startOpts.workingDir,
+          workingDir,
           error: String(err),
         });
       }
+    };
+    if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
+      await runBeforeStartHook(startOpts.workingDir, opts.remoteHostId);
     }
     if (
       opts.agentKind === 'codex' &&
@@ -727,6 +732,7 @@ export class Maker {
     const sessionInstanceId = generateSessionId();
     let codexThreadClaim: CodexThreadClaimLease | null = null;
     let handle: AgentSessionHandle;
+    let registerSessionForCheckout: ((session: Session) => void) | undefined;
     let agentStartAttempted = false;
     const nativeOwner: NativeSessionOwner = {
       agentKind: opts.agentKind, providerId: startOpts.providerId, sdkSessionId: startOpts.resumeSessionId,
@@ -806,17 +812,23 @@ export class Maker {
           onInvalidResumeSession,
         };
         const query = startOpts.imProjectQuery;
+        let sessionForCheckout: Session | undefined;
         if (query?.snapshot) {
+          registerSessionForCheckout = (session) => { sessionForCheckout = session; };
           const initial = await engine.startSession({ ...launch, extraDirs: [], writableDirs: [] });
           handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
-            await this.lifecycleHooks.onBeforeStart?.({ agentKind: opts.agentKind, workingDir: launch.workingDir });
+            await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
             activationSignal.throwIfAborted();
             return engine.startSession({
               ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
               isNewMakerTask: undefined,
             });
-          });
+          }, this.lifecycleHooks.beforeTurn
+            ? async (continuationSignal) => {
+                if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
+              }
+            : undefined);
         } else {
           handle = await engine.startSession(launch);
         }
@@ -1126,6 +1138,7 @@ export class Maker {
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
     });
+    registerSessionForCheckout?.(session);
 
     const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =
       opts.agentKind === 'claude-code' && startOpts.agentDeviceId ? {} : undefined;

@@ -274,6 +274,7 @@ function makeDefault(): NewMakerDraft {
     worktreeEnabled: DEFAULT_WORKTREE_ENABLED,
     worktreePreferenceCustomized: false,
     worktreeEnabledByProject: {},
+    worktreeOnDemandByProject: {},
     fastModeByModel: {},
     effortByModel: {},
     extraDirs: [],
@@ -506,6 +507,9 @@ function sanitize(raw: unknown): NewMakerDraft {
   const localBuiltinVendor = isSelectableVendor(r.localBuiltinVendor)
     ? r.localBuiltinVendor
     : undefined;
+  const worktreeMode = worktreePreferenceCustomized
+    ? worktreeModeForPreference(worktreeEnabled, r.worktreeMode)
+    : undefined;
   return {
     vendor,
     ...(localBuiltinVendor ? { localBuiltinVendor } : {}),
@@ -521,7 +525,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     worktreeEnabled,
     worktreePreferenceCustomized,
     worktreeEnabledByProject,
-    worktreeMode: worktreeModeForPreference(worktreeEnabled, r.worktreeMode),
+    ...(worktreeMode !== undefined ? { worktreeMode } : {}),
     worktreeOnDemandByProject: sanitizeWorktreeEnabledByProject(r.worktreeOnDemandByProject),
     fastModeByModel,
     effortByModel,
@@ -691,6 +695,25 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
   };
 }
 
+function mergeStoredWorktreePreference(
+  draft: NewMakerDraft,
+  pref: StoredWorktreePreference,
+): NewMakerDraft {
+  const next: NewMakerDraft = {
+    ...draft,
+    worktreeEnabled: pref.worktreeEnabled,
+    worktreePreferenceCustomized: pref.worktreePreferenceCustomized,
+    worktreeEnabledByProject: pref.worktreeEnabledByProject,
+    worktreeOnDemandByProject: pref.worktreeOnDemandByProject ?? {},
+  };
+  if (pref.worktreeMode !== undefined) {
+    next.worktreeMode = pref.worktreeMode;
+  } else {
+    delete next.worktreeMode;
+  }
+  return next;
+}
+
 function extractStoredWorktreePreference(
   parsed: StoredDraftRecord | undefined,
   sanitized?: NewMakerDraft,
@@ -710,8 +733,8 @@ function extractStoredWorktreePreference(
     worktreeEnabled: resolved.worktreeEnabled,
     worktreePreferenceCustomized: resolved.worktreePreferenceCustomized,
     worktreeEnabledByProject: resolved.worktreeEnabledByProject ?? {},
-    worktreeMode: resolved.worktreeMode,
-    worktreeOnDemandByProject: resolved.worktreeOnDemandByProject,
+    ...(resolved.worktreeMode !== undefined ? { worktreeMode: resolved.worktreeMode } : {}),
+    worktreeOnDemandByProject: resolved.worktreeOnDemandByProject ?? {},
   };
 }
 
@@ -740,7 +763,7 @@ function applyStoredWorktreePreference(
   ) {
     return false;
   }
-  currentDraft = { ...currentDraft, ...storedWorktreePreference };
+  currentDraft = mergeStoredWorktreePreference(currentDraft, storedWorktreePreference);
   return true;
 }
 
@@ -934,11 +957,13 @@ const removeStorageListener = (() => {
         defaultTuplePreferenceOf(currentDraft),
       );
     if (!worktreeChanged && !defaultTupleChanged) return;
-    currentDraft = {
+    const baseDraft: NewMakerDraft = {
       ...currentDraft,
       ...(defaultTupleChanged && nextDefaultTuplePreference ? mergeStoredTuple(nextDefaultTuplePreference) : {}),
-      ...(worktreeChanged ? nextWorktreePreference : {}),
     };
+    currentDraft = worktreeChanged && nextWorktreePreference
+      ? mergeStoredWorktreePreference(baseDraft, nextWorktreePreference)
+      : baseDraft;
     emit();
   };
   window.addEventListener('storage', onStorage);
@@ -959,14 +984,15 @@ export function getDraftForPreferenceSync(): NewMakerDraft {
   const stored = readStoredDraftRecord();
   if (!stored || preferenceSyncFallback === 'full-draft') return { ...currentDraft, vendor: persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) };
   const persistedDraft = withStoredTeam(sanitize(stored));
-  return preferenceSyncFallback === 'worktree-only'
-    ? {
-        ...persistedDraft,
-        worktreeEnabled: currentDraft.worktreeEnabled,
-        worktreeMode: currentDraft.worktreeMode,
-        worktreePreferenceCustomized: currentDraft.worktreePreferenceCustomized,
-      }
-    : persistedDraft;
+  if (preferenceSyncFallback !== 'worktree-only') return persistedDraft;
+  const synced: NewMakerDraft = {
+    ...persistedDraft,
+    worktreeEnabled: currentDraft.worktreeEnabled,
+    worktreePreferenceCustomized: currentDraft.worktreePreferenceCustomized,
+  };
+  if (currentDraft.worktreeMode !== undefined) synced.worktreeMode = currentDraft.worktreeMode;
+  else delete synced.worktreeMode;
+  return synced;
 }
 
 export function getDraftForOwnerPreferenceSync(ownerId: string | null): NewMakerDraft | null {

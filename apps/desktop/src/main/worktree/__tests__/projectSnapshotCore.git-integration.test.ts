@@ -70,6 +70,38 @@ describe('fixed project snapshot', () => {
     expect(result.nextOffset).toBeLessThan(100);
   });
 
+  it('reads full lines beyond 1024 characters and paginates oversized lines without truncation', async () => {
+    const wideFirst = await read('read', { path: 'wide', offset: 0, limit: 1 });
+    expect(wideFirst.items).toEqual([{ path: 'wide', line: 1, text: 'x'.repeat(4000) + 'word' }]);
+    const isolated = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-snapshot-long-line-'));
+    try {
+      const g = (...args: string[]) => execFileSync('git', ['-C', isolated, ...args], { encoding: 'utf8' }).trim();
+      g('init', '-q');
+      g('config', 'user.name', 'Test');
+      g('config', 'user.email', 'test@example.invalid');
+      g('config', 'commit.gpgsign', 'false');
+      const sourceLine = 'A'.repeat(12_270) + '\u{1F600}'.repeat(20) + 'B'.repeat(18_000) + '\u7ED3\u675F';
+      await fs.writeFile(path.join(isolated, 'bundle.min.js'), sourceLine);
+      g('add', 'bundle.min.js');
+      g('commit', '-qm', 'long line');
+      const rev = g('rev-parse', 'HEAD');
+      const chunks: Array<{ path: string; line: number; part?: number; text: string }> = [];
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const page = JSON.parse(await readProjectSnapshot(isolated, rev, 'snapshot_read', { path: 'bundle.min.js', offset }));
+        expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(24 * 1024);
+        expect(page.items.length).toBeGreaterThan(0);
+        chunks.push(...page.items);
+        offset = page.nextOffset;
+      }
+      expect(chunks.length).toBeGreaterThan(2);
+      expect(chunks.every((item, idx) => item.line === 1 && item.part === idx + 1)).toBe(true);
+      expect(chunks.map((item) => item.text).join('')).toBe(sourceLine);
+    } finally {
+      await fs.rm(isolated, { recursive: true, force: true });
+    }
+  });
+
   it('rejects revision expressions, non-text blobs, links and unsafe paths before disclosing any content', async () => {
     for (const target of ['HEAD', commit + '^', git('rev-parse', 'HEAD^{tree}')]) {
       await expect(readProjectSnapshot(repo, target, 'snapshot_list', {})).rejects.toThrow();
