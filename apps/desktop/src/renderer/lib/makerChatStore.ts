@@ -17976,6 +17976,9 @@ export const makerChatStore = {
     setState(sessionId, (s) => handleStatusUpdate(s, update));
     scheduleWakeBridgeReconciliation(sessionId);
   },
+  __applyBackgroundStatusForTest: (sessionId: string, data: Record<string, unknown>): void => {
+    setState(sessionId, (s) => applyBackgroundStatus(s, data));
+  },
   __applyInputProjectionForTest: (projection: AgentInputProjection): void => {
     applyInputProjection(projection);
   },

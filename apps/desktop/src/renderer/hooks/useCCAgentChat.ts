@@ -335,22 +335,43 @@ function useHeavyChatSnapshot(
 
 export function useLiveSessionTelemetry(
   sessionId: string | undefined,
+  enabled = true,
 ): SessionLiveTelemetry {
+  const frozenRef = useRef<{ sessionId: string; snapshot: SessionLiveTelemetry } | null>(null);
   const subscribeTelemetry = useCallback(
     (cb: () => void) =>
-      sessionId && typeof makerChatStore.subscribeLiveTelemetry === 'function'
+      sessionId && enabled && typeof makerChatStore.subscribeLiveTelemetry === 'function'
         ? makerChatStore.subscribeLiveTelemetry(sessionId, cb)
         : NOOP_UNSUBSCRIBE,
-    [sessionId],
+    [enabled, sessionId],
   );
-  const getTelemetrySnapshot = useCallback(
-    () =>
-      sessionId && typeof makerChatStore.getLiveTelemetrySnapshot === 'function'
-        ? makerChatStore.getLiveTelemetrySnapshot(sessionId)
-        : EMPTY_LIVE_TELEMETRY,
-    [sessionId],
+  const getTelemetrySnapshot = useCallback(() => {
+    if (!sessionId || typeof makerChatStore.getLiveTelemetrySnapshot !== 'function') {
+      return EMPTY_LIVE_TELEMETRY;
+    }
+    if (!enabled) {
+      const frozen = frozenRef.current;
+      if (frozen?.sessionId === sessionId) return frozen.snapshot;
+    }
+    return makerChatStore.getLiveTelemetrySnapshot(sessionId);
+  }, [enabled, sessionId]);
+  const telemetry = useSyncExternalStore(
+    subscribeTelemetry,
+    getTelemetrySnapshot,
+    getTelemetrySnapshot,
   );
-  return useSyncExternalStore(subscribeTelemetry, getTelemetrySnapshot, getTelemetrySnapshot);
+
+  useLayoutEffect(() => {
+    if (!sessionId) {
+      frozenRef.current = null;
+      return;
+    }
+    if (enabled || frozenRef.current?.sessionId !== sessionId) {
+      frozenRef.current = { sessionId, snapshot: telemetry };
+    }
+  }, [enabled, sessionId, telemetry]);
+
+  return telemetry;
 }
 
 function useLiveChatLightState(

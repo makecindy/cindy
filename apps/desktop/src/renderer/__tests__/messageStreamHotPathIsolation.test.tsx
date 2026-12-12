@@ -2,21 +2,49 @@
 
 import { act, cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stats = vi.hoisted(() => ({
   askContextCalls: 0,
   askBubbleRenders: 0,
   lastAskTarget: null as unknown,
   assistantContextRenders: new Map<string, number>(),
-  lastGalleryRef: null as unknown,
+  lastGalleryRef: null as readonly import('@/components/chat/ImageGalleryContext').GalleryImage[] | null,
   ghostSpawnIndexCalls: 0,
+  navRailEnabled: false,
+  navRailPrefReads: 0,
+  navProjectionCalls: [] as Array<{ count: number; enabled: boolean }>,
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
+
+vi.mock('@/hooks/useAgentCapabilities', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useAgentCapabilities')>()),
+  useAgentCapabilities: () => ({
+    capabilities: null,
+    loading: false,
+    error: null,
+    stale: false,
+    refresh: () => undefined,
+  }),
+}));
+
+vi.mock('@/components/chat/messageNavigationProjection', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/chat/messageNavigationProjection')>();
+  return {
+    ...actual,
+    createMessageNavigationProjection: () => {
+      const inner = actual.createMessageNavigationProjection();
+      return (messages: Parameters<typeof inner>[0], enabled: Parameters<typeof inner>[1]) => {
+        stats.navProjectionCalls.push({ count: messages.length, enabled });
+        return inner(messages, enabled);
+      };
+    },
+  };
+});
 
 vi.mock('@/components/chat/AskUserQuestionBubble', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/chat/AskUserQuestionBubble')>();
@@ -81,11 +109,18 @@ vi.mock('@/components/chat/UserAgentMessage', () => ({
 }));
 
 vi.mock('@/hooks/useMessageNavRailPreference', () => ({
-  useMessageNavRailPreference: () => ({ enabled: false }),
+  useMessageNavRailPreference: () => {
+    stats.navRailPrefReads += 1;
+    return { enabled: stats.navRailEnabled };
+  },
 }));
 
 import { createGhostCardSpawnIndex } from '@/cindy-brain/ghostCardGallery';
-import type { GhostCardSnapshot } from '@/cindy-brain/ghostCardStore';
+import {
+  __resetGhostCardStoreForTest,
+  ingestCardPush,
+  type GhostCardSnapshot,
+} from '@/cindy-brain/ghostCardStore';
 import { attachBotStartedTasks } from '@/components/chat/BotStartedTasks';
 import { collectSessionImageSrcs, MessageStream } from '@/components/chat/MessageStream';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
@@ -94,9 +129,24 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
+function installStreamTestEnv(): void {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  (window as unknown as { electronAPI?: unknown }).electronAPI = {
+    onSelectionContextMenuAddToChat: () => () => undefined,
+    onWindowFocusChange: () => () => undefined,
+  };
+}
+
 function buildMessages(): ChatMessage[] {
   const imageUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
-  const msgs: ChatMessage[] = [
+  return [
     { clientId: 'u-0', role: 'user', content: 'Review this design', createdAt: '2026-01-01T00:00:00.000Z' },
     {
       clientId: 'tu-img',
@@ -119,26 +169,52 @@ function buildMessages(): ChatMessage[] {
       content: '',
       askUserRequestId: 'req-1',
       askUserStatus: 'answered',
-      askUserQuestions: [
-        {
-          question: `Approve ${imageUrl}?`,
-          header: 'Confirm',
-          options: [{ label: 'Yes', description: '' }],
-          multiSelect: false,
-        },
-      ],
-      askUserReply: 'Yes',
+      askUserQuestions: [{ question: 'Pick a color', header: 'Color', options: [{ label: 'Blue', description: '' }], multiSelect: false }],
+      askUserAnswers: { 'Pick a color': 'Blue' },
     },
-    { clientId: 'u-live', role: 'user', content: 'Continue' },
-    { clientId: 'a-live', role: 'assistant', content: 'Working', isStreaming: true },
+    {
+      clientId: 'tr-ask-context',
+      role: 'tool_result',
+      content: JSON.stringify({ requestId: 'req-1', message: 'Color picked' }),
+      toolUseId: 'tool-ask-1',
+    },
+    { clientId: 'a-stream', role: 'assistant', content: 'Working', isStreaming: true },
   ];
-  return msgs;
+}
+
+function renderStream(
+  list: ChatMessage[],
+  props: Partial<React.ComponentProps<typeof MessageStream>> = {},
+) {
+  return (
+    <MemoryRouter>
+      <Tooltip.Provider>
+        <ConfirmDialogProvider>
+          <MessageStream
+            sessionId="stream-isolation-1"
+            workingDir="/tmp"
+            messages={list}
+            historyLoaded
+            isSessionStreaming
+            {...props}
+          />
+        </ConfirmDialogProvider>
+      </Tooltip.Provider>
+    </MemoryRouter>
+  );
 }
 
 describe('MessageStream hot-path isolation', () => {
+  beforeEach(() => {
+    stats.navRailEnabled = false;
+    stats.navRailPrefReads = 0;
+    stats.navProjectionCalls = [];
+    __resetGhostCardStoreForTest();
+  });
+
   afterEach(() => {
     cleanup();
-    vi.unstubAllGlobals();
+    __resetGhostCardStoreForTest();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
     stats.askContextCalls = 0;
     stats.askBubbleRenders = 0;
@@ -146,6 +222,9 @@ describe('MessageStream hot-path isolation', () => {
     stats.assistantContextRenders.clear();
     stats.lastGalleryRef = null;
     stats.ghostSpawnIndexCalls = 0;
+    stats.navRailEnabled = false;
+    stats.navRailPrefReads = 0;
+    stats.navProjectionCalls = [];
     vi.restoreAllMocks();
   });
 
@@ -177,57 +256,35 @@ describe('MessageStream hot-path isolation', () => {
     expect(stats.ghostSpawnIndexCalls).toBe(1);
   });
 
-  it('avoids ask-user context reparsing on streaming deltas and gallery/attachment context churn on non-image appends', () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    (window as unknown as { electronAPI?: unknown }).electronAPI = {
-      onSelectionContextMenuAddToChat: () => () => undefined,
-      onWindowFocusChange: () => () => undefined,
-    };
+  it('avoids ask-user reparsing, nav-rail scanning, and gallery churn on deltas and non-image appends', () => {
+    installStreamTestEnv();
 
     let msgs = buildMessages();
-    const wrap = (list: ChatMessage[]) => (
-      <MemoryRouter>
-        <Tooltip.Provider>
-          <ConfirmDialogProvider>
-            <MessageStream
-              sessionId="stream-isolation-1"
-              workingDir="/tmp"
-              messages={list}
-              historyLoaded
-              isSessionStreaming
-            />
-          </ConfirmDialogProvider>
-        </Tooltip.Provider>
-      </MemoryRouter>
-    );
-
-    const view = render(wrap(msgs));
+    const view = render(renderStream(msgs));
     expect(stats.lastAskTarget).not.toBeNull();
+    expect(stats.navProjectionCalls.length).toBeGreaterThan(0);
+    expect(stats.navProjectionCalls.every((c) => c.count === 0 && c.enabled === false)).toBe(true);
     const initialGalleryRef = stats.lastGalleryRef;
 
     stats.askContextCalls = 0;
     stats.askBubbleRenders = 0;
     stats.ghostSpawnIndexCalls = 0;
+    stats.navProjectionCalls = [];
+    stats.navRailPrefReads = 0;
     stats.assistantContextRenders.clear();
 
     for (let i = 1; i <= 30; i += 1) {
       const tail = msgs[msgs.length - 1]!;
       msgs = [...msgs.slice(0, -1), { ...tail, content: `${tail.content} d${i}` }];
       act(() => {
-        view.rerender(wrap(msgs));
+        view.rerender(renderStream(msgs));
       });
     }
 
     expect(stats.askContextCalls).toBe(0);
     expect(stats.askBubbleRenders).toBe(0);
     expect(stats.ghostSpawnIndexCalls).toBe(0);
+    expect(stats.navProjectionCalls).toEqual([]);
     expect(stats.assistantContextRenders.get('a-0') ?? 0).toBe(0);
 
     for (let k = 0; k < 10; k += 1) {
@@ -250,13 +307,20 @@ describe('MessageStream hot-path isolation', () => {
         msgs[msgs.length - 1]!,
       ];
       act(() => {
-        view.rerender(wrap(msgs));
+        view.rerender(renderStream(msgs));
       });
     }
 
     expect(stats.ghostSpawnIndexCalls).toBe(0);
+    expect(stats.navProjectionCalls).toEqual([]);
     expect(stats.assistantContextRenders.get('a-0') ?? 0).toBe(0);
     expect(stats.lastGalleryRef).toBe(initialGalleryRef);
+
+    stats.navRailEnabled = true;
+    act(() => {
+      view.rerender(renderStream(msgs));
+    });
+    expect(stats.navProjectionCalls.some((c) => c.enabled === true && c.count > 0)).toBe(true);
 
     const addedImageUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;
     msgs = [
@@ -270,12 +334,205 @@ describe('MessageStream hot-path isolation', () => {
       msgs[msgs.length - 1]!,
     ];
     act(() => {
-      view.rerender(wrap(msgs));
+      view.rerender(renderStream(msgs));
     });
 
     expect(stats.lastGalleryRef).not.toBe(initialGalleryRef);
     expect(stats.lastGalleryRef).toEqual(
       expect.arrayContaining([expect.objectContaining({ src: addedImageUrl })]),
     );
+  });
+
+  it('keeps local workspace-relative markdown gallery stable across non-image appends and refreshes on workingDir or origin changes', () => {
+    installStreamTestEnv();
+
+    let msgs: ChatMessage[] = [
+      { clientId: 'u-local', role: 'user', content: 'Show architecture' },
+      {
+        clientId: 'a-local',
+        role: 'assistant',
+        content: 'Architecture diagram:\n![arch](docs/arch.png)',
+        turnCompleted: true,
+      },
+      { clientId: 'a-tail', role: 'assistant', content: 'Checking...', isStreaming: true },
+    ];
+
+    const view = render(
+      renderStream(msgs, {
+        sessionId: 'local-workspace-session',
+        workingDir: '/tmp/workspace-a',
+        ownerDeviceId: null,
+      }),
+    );
+
+    const initialGallery = stats.lastGalleryRef;
+    expect(initialGallery).not.toBeNull();
+    const initialArch = initialGallery?.find((img) => img.target === 'docs/arch.png');
+    expect(initialArch?.workspace?.path).toBe('docs/arch.png');
+    expect(initialArch?.workspace?.workingDir).toBe('/tmp/workspace-a');
+    expect(initialArch?.workspace?.address('docs/arch.png')).toContain(
+      encodeURIComponent('/tmp/workspace-a/docs/arch.png'),
+    );
+
+    stats.assistantContextRenders.clear();
+
+    for (let k = 0; k < 10; k += 1) {
+      msgs = [
+        ...msgs.slice(0, -1),
+        {
+          clientId: `tu-local-${k}`,
+          role: 'tool_use',
+          content: '',
+          toolUseId: `local-step-${k}`,
+          toolName: 'Bash',
+          toolInput: { command: 'ls' },
+        },
+        {
+          clientId: `tr-local-${k}`,
+          role: 'tool_result',
+          content: 'done',
+          toolUseId: `local-step-${k}`,
+        },
+        msgs[msgs.length - 1]!,
+      ];
+      act(() => {
+        view.rerender(
+          renderStream(msgs, {
+            sessionId: 'local-workspace-session',
+            workingDir: '/tmp/workspace-a',
+            ownerDeviceId: null,
+          }),
+        );
+      });
+    }
+
+    expect(stats.lastGalleryRef).toBe(initialGallery);
+    expect(stats.assistantContextRenders.get('a-local') ?? 0).toBe(0);
+
+    act(() => {
+      view.rerender(
+        renderStream(msgs, {
+          sessionId: 'local-workspace-session',
+          workingDir: '/tmp/workspace-b',
+          ownerDeviceId: null,
+        }),
+      );
+    });
+
+    const afterWorkdirGallery = stats.lastGalleryRef;
+    expect(afterWorkdirGallery).not.toBe(initialGallery);
+    const updatedArch = afterWorkdirGallery?.find((img) => img.target === 'docs/arch.png');
+    expect(updatedArch?.workspace?.workingDir).toBe('/tmp/workspace-b');
+    expect(updatedArch?.workspace?.address('docs/arch.png')).toContain(
+      encodeURIComponent('/tmp/workspace-b/docs/arch.png'),
+    );
+
+    act(() => {
+      view.rerender(
+        renderStream(msgs, {
+          sessionId: 'local-workspace-session',
+          workingDir: '/tmp/workspace-b',
+          ownerDeviceId: null,
+          remoteHostId: 'ssh-host-1',
+        }),
+      );
+    });
+
+    const afterRemoteGallery = stats.lastGalleryRef;
+    expect(afterRemoteGallery).not.toBe(afterWorkdirGallery);
+    const remoteArch = afterRemoteGallery?.find((img) => img.target === 'docs/arch.png');
+    expect(remoteArch?.src).toContain('cindy-remote-media://');
+  });
+
+  it('never serves stale gallery cache on stream completion, ask_user image updates, ghost card pushes, or message deletion', () => {
+    installStreamTestEnv();
+
+    const streamedImgUrl = 'https://example.com/final-chart.png';
+    const askImgUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const ghostImgUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+
+    let msgs: ChatMessage[] = [
+      { clientId: 'u-0', role: 'user', content: 'Generate media' },
+      { clientId: 'a-0', role: 'assistant', content: 'Ready.', turnCompleted: true },
+      {
+        clientId: 'ask-pending',
+        role: 'ask_user',
+        content: '',
+        askUserRequestId: 'req-pending',
+        askUserStatus: 'pending',
+        askUserQuestions: [{ question: 'Attach image?', header: 'Img', options: [], multiSelect: false }],
+      },
+      {
+        clientId: 'a-stream-img',
+        role: 'assistant',
+        content: `Chart:\n![chart](${streamedImgUrl})`,
+        isStreaming: true,
+      },
+    ];
+
+    const view = render(renderStream(msgs, { sessionId: 'stale-cache-session', ownerDeviceId: null }));
+    expect(stats.lastGalleryRef?.some((img) => img.src === streamedImgUrl)).toBe(false);
+
+    msgs = msgs.map((m) =>
+      m.clientId === 'a-stream-img' ? { ...m, isStreaming: false, turnCompleted: true } : m,
+    );
+    act(() => {
+      view.rerender(
+        renderStream(msgs, {
+          sessionId: 'stale-cache-session',
+          ownerDeviceId: null,
+          isSessionStreaming: false,
+        }),
+      );
+    });
+    expect(stats.lastGalleryRef?.some((img) => img.src === streamedImgUrl)).toBe(true);
+
+    msgs = msgs.map((m) =>
+      m.clientId === 'ask-pending'
+        ? {
+            ...m,
+            askUserStatus: 'answered',
+            askUserAnswers: { 'Attach image?': 'Yes' },
+            askUserImages: [{ url: askImgUrl, mimeType: 'image/png', originalName: 'ask.png' }],
+          }
+        : m,
+    );
+    act(() => {
+      view.rerender(
+        renderStream(msgs, {
+          sessionId: 'stale-cache-session',
+          ownerDeviceId: null,
+          isSessionStreaming: false,
+        }),
+      );
+    });
+    expect(stats.lastGalleryRef?.some((img) => img.src === askImgUrl)).toBe(true);
+
+    act(() => {
+      ingestCardPush({
+        callId: 'a-0',
+        sessionId: 'stale-cache-session',
+        ghostId: 'test-ghost',
+        toolUseId: null,
+        html: `<img src="${ghostImgUrl}" />`,
+        height: 120,
+        state: 'done',
+      });
+    });
+    expect(stats.lastGalleryRef?.some((img) => img.src === ghostImgUrl)).toBe(true);
+
+    msgs = msgs.filter((m) => m.clientId !== 'a-stream-img');
+    act(() => {
+      view.rerender(
+        renderStream(msgs, {
+          sessionId: 'stale-cache-session',
+          ownerDeviceId: null,
+          isSessionStreaming: false,
+        }),
+      );
+    });
+    expect(stats.lastGalleryRef?.some((img) => img.src === streamedImgUrl)).toBe(false);
+    expect(stats.lastGalleryRef?.some((img) => img.src === askImgUrl)).toBe(true);
+    expect(stats.lastGalleryRef?.some((img) => img.src === ghostImgUrl)).toBe(true);
   });
 });

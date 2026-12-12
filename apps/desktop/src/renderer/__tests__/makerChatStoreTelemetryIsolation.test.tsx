@@ -12,7 +12,16 @@ describe('makerChatStore live telemetry isolation', () => {
   beforeEach(() => {
     (window as unknown as { electronAPI?: unknown }).electronAPI = {
       localDb: {
-        sessions: { get: vi.fn().mockResolvedValue(null) },
+        sessions: {
+          get: vi.fn().mockResolvedValue({
+            id: SESSION_ID,
+            agentKind: 'claude_code',
+            remoteHostId: null,
+            providerId: null,
+            contextTokens: 0,
+            contextWindow: 0,
+          }),
+        },
         messages: {
           list: vi.fn().mockResolvedValue([]),
           listPage: vi.fn().mockResolvedValue({ messages: [], hasMore: false }),
@@ -191,5 +200,129 @@ describe('makerChatStore live telemetry isolation', () => {
     expect(fullLightNotifies).toBe(1);
     expect(makerChatStore.getLightSnapshot(SESSION_ID).agentStatus.outputTokens).toBe(25);
     unsubLight();
+  });
+
+  it('treats unchanged background status events as no-op without changing state reference or notifying listeners', () => {
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      status: 'Running...',
+      isRunning: true,
+      tokenUsage: 10,
+      contextTokens: 100,
+      contextWindow: 200000,
+      outputTokens: 10,
+    });
+
+    makerChatStore.__applyBackgroundStatusForTest(SESSION_ID, {
+      status: 'Background indexing',
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.status).toBe('Background indexing');
+
+    const snapshotBefore = makerChatStore.getSnapshot(SESSION_ID);
+    let sessionNotifies = 0;
+    let lightNotifies = 0;
+    let shellLightNotifies = 0;
+    let globalNotifies = 0;
+    const unsubSession = makerChatStore.subscribe(SESSION_ID, () => {
+      sessionNotifies += 1;
+    });
+    const unsubLight = makerChatStore.subscribeLight(SESSION_ID, () => {
+      lightNotifies += 1;
+    });
+    const unsubShellLight = makerChatStore.subscribeShellLight(SESSION_ID, () => {
+      shellLightNotifies += 1;
+    });
+    const unsubGlobal = makerChatStore.subscribeAll(() => {
+      globalNotifies += 1;
+    });
+
+    makerChatStore.__applyBackgroundStatusForTest(SESSION_ID, {
+      status: 'Background indexing',
+    });
+    makerChatStore.__applyBackgroundStatusForTest(SESSION_ID, {
+      status: '   ',
+    });
+    makerChatStore.__applyBackgroundStatusForTest(SESSION_ID, {
+      status: 'Done',
+    });
+
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toBe(snapshotBefore);
+    expect(sessionNotifies).toBe(0);
+    expect(lightNotifies).toBe(0);
+    expect(shellLightNotifies).toBe(0);
+    expect(globalNotifies).toBe(0);
+
+    unsubSession();
+    unsubLight();
+    unsubShellLight();
+    unsubGlobal();
+  });
+
+  it('pauses live telemetry subscriptions when disabled for hidden views and reads fresh telemetry on resume', () => {
+    let renders = 0;
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) => {
+        renders += 1;
+        return useLiveSessionTelemetry(SESSION_ID, enabled);
+      },
+      { initialProps: { enabled: true } },
+    );
+
+    act(() => {
+      makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+        sessionId: SESSION_ID,
+        status: 'Generating...',
+        isRunning: true,
+        tokenUsage: 50,
+        contextTokens: 100,
+        contextWindow: 200000,
+        outputTokens: 50,
+        generationDurationMs: 500,
+      });
+    });
+    expect(result.current.outputTokens).toBe(50);
+
+    rerender({ enabled: false });
+    const rendersWhileHidden = renders;
+    const frozenSnapshot = result.current;
+
+    for (let tick = 1; tick <= 20; tick += 1) {
+      act(() => {
+        makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+          sessionId: SESSION_ID,
+          status: 'Generating...',
+          isRunning: true,
+          tokenUsage: 50 + tick * 10,
+          contextTokens: 100,
+          contextWindow: 200000,
+          outputTokens: 50 + tick * 10,
+          generationDurationMs: 500 + tick * 250,
+        });
+      });
+    }
+
+    expect(renders).toBe(rendersWhileHidden);
+    expect(result.current).toBe(frozenSnapshot);
+    expect(result.current.outputTokens).toBe(50);
+
+    rerender({ enabled: true });
+    expect(result.current.outputTokens).toBe(250);
+    expect(result.current.generationDurationMs).toBe(5500);
+
+    act(() => {
+      makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+        sessionId: SESSION_ID,
+        status: 'Generating...',
+        isRunning: true,
+        tokenUsage: 270,
+        contextTokens: 100,
+        contextWindow: 200000,
+        outputTokens: 270,
+        generationDurationMs: 5750,
+      });
+    });
+    expect(result.current.outputTokens).toBe(270);
+
+    unmount();
   });
 });

@@ -25,7 +25,6 @@ export function useRetainedBrowserTabHosts(
   const [, refresh] = useState(0);
 
   const remaining = new Map(current.map((host) => [host.tab.id, host]));
-  currentIdsRef.current = new Set(remaining.keys());
 
   useEffect(() => {
     const hasBackgroundRetained = (predicate: (host: TabBodyHostDescriptor) => boolean) =>
@@ -70,6 +69,7 @@ export function useRetainedBrowserTabHosts(
   hosts.push(...remaining.values());
 
   useLayoutEffect(() => {
+    currentIdsRef.current = new Set(current.map((host) => host.tab.id));
     previous.current = hosts.filter(({ tab }) => canHostGuest(tab));
   });
 

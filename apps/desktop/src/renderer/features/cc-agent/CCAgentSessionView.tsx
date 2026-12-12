@@ -7938,7 +7938,7 @@ function SessionRunningStatusBar({
   waitingRemoteStart,
   ...restProps
 }: SessionRunningStatusBarProps) {
-  const telemetry = useLiveSessionTelemetry(liveSessionId);
+  const telemetry = useLiveSessionTelemetry(liveSessionId, restProps.viewVisible !== false);
   return (
     <RunningStatusBar
       {...restProps}

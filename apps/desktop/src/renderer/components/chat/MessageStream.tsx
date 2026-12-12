@@ -2861,7 +2861,11 @@ function sameMediaSourceItem(a: RenderItem, b: RenderItem): boolean {
   return false;
 }
 
-function sameGalleryImage(a: GalleryImage, b: GalleryImage): boolean {
+function sameGalleryImage(
+  a: GalleryImage,
+  b: GalleryImage,
+  sameAddressContext: boolean,
+): boolean {
   return (
     a.src === b.src &&
     a.resolveActionSource === b.resolveActionSource &&
@@ -2878,18 +2882,19 @@ function sameGalleryImage(a: GalleryImage, b: GalleryImage): boolean {
         b.workspace != null &&
         a.workspace.path === b.workspace.path &&
         a.workspace.workingDir === b.workspace.workingDir &&
-        a.workspace.address === b.workspace.address))
+        (sameAddressContext || a.workspace.address === b.workspace.address)))
   );
 }
 
 function sameGalleryImages(
   a: readonly GalleryImage[] | null,
   b: readonly GalleryImage[] | null,
+  sameAddressContext: boolean,
 ): boolean {
   if (a === b) return true;
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (!sameGalleryImage(a[i]!, b[i]!)) return false;
+    if (!sameGalleryImage(a[i]!, b[i]!, sameAddressContext)) return false;
   }
   return true;
 }
@@ -4071,7 +4076,13 @@ export function MessageStream({
     return map;
   }, [renderMetadataItems, galleryMediaOrigin, ghostCardSnapshot, ghostCardSpawnIndex, isSessionStreaming]);
 
-  const prevSessionImageGalleryRef = useRef<GalleryImage[] | null>(null);
+  const prevSessionImageGalleryRef = useRef<{
+    gallery: GalleryImage[];
+    mediaOrigin: RemoteMediaOrigin | undefined;
+    workingDir: string;
+    localConfirmed: boolean;
+    sessionId: string | undefined;
+  } | null>(null);
   const sessionImageGallery = useMemo(() => {
     if (simplifiedBotConversation) {
       prevSessionImageGalleryRef.current = null;
@@ -4102,10 +4113,22 @@ export function MessageStream({
       ghostCardSnapshot,
     );
     const prev = prevSessionImageGalleryRef.current;
-    if (prev && sameGalleryImages(prev, next)) {
-      return prev;
+    const sameAddressContext =
+      prev != null &&
+      prev.mediaOrigin === galleryMediaOrigin &&
+      prev.workingDir === workingDir &&
+      prev.localConfirmed === localConfirmed &&
+      prev.sessionId === sessionId;
+    if (sameAddressContext && sameGalleryImages(prev.gallery, next, true)) {
+      return prev.gallery;
     }
-    prevSessionImageGalleryRef.current = next;
+    prevSessionImageGalleryRef.current = {
+      gallery: next,
+      mediaOrigin: galleryMediaOrigin,
+      workingDir,
+      localConfirmed,
+      sessionId,
+    };
     return next;
   }, [
     renderMetadataItems,
