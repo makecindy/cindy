@@ -133,6 +133,34 @@ describe('provider group store', () => {
     },
   );
 
+  it('keeps a plugin task bound to its removed member until it can switch before sending', async () => {
+    const providerId = 'acp-plugin:removal-fixture:engine';
+    const sessionId = 'removed-plugin-member-task';
+    const initial = (await store.writeProviderGroup(providerId, {
+      autoSwitch: false,
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId }],
+    }))!;
+    const [local, remote] = initial.members;
+    const binding = { providerId, memberKey: remote.key };
+    await bindings.writeProviderGroupBinding(sessionId, binding, 1);
+
+    await store.writeProviderGroup(providerId, { ...initial, members: [local] });
+    expect(bindings.readProviderGroupBinding(sessionId)).toMatchObject(binding);
+    expect(bindings.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
+
+    await bindings.pruneProviderGroupBindings(providerId, new Set([local.key]), 2);
+    const { createProviderGroupBindings } = await import('../bindings.js');
+    const reopened = createProviderGroupBindings(store);
+    expect(reopened.readProviderGroupBinding(sessionId)).toMatchObject(binding);
+    expect(reopened.listProviderGroupBindings()[sessionId]).toMatchObject(binding);
+    expect(reopened.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
+
+    await store.writeProviderGroup(providerId, null);
+    await reopened.pruneProviderGroupBindings(providerId, null, 3);
+    expect(reopened.readProviderGroupBinding(sessionId)).toBeNull();
+    expect(reopened.isProviderGroupReleased(sessionId, { providerId })).toBe(true);
+  });
+
   it('drops invalid groups and empty groups when reading', () => {
     expect(store.__testing.normalize({
       groups: {

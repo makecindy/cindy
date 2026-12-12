@@ -2,11 +2,11 @@ import { EventEmitter, once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { linuxDesktopIdentity } from '../../linuxPasswordStore.js';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -81,7 +81,7 @@ vi.mock('../../remote-desktop/inputHost.js', async (importOriginal) => ({
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: spawnMock,
-  execFileSync: vi.fn(),
+  execFile: vi.fn(),
 }));
 
 vi.mock('node:fs', async () => {
@@ -5071,7 +5071,24 @@ describe('foreground input while the person is using this computer', () => {
       peer.postMessage(action);
       await done;
     };
-    const lock = vi.mocked(execFileSync);
+    const lock = vi.mocked(execFile);
+    const respondLock = (output: string, matchExecutable?: string) => {
+      lock.mockImplementation(((executable: unknown, _args: unknown, _options: unknown, callback?: unknown) => {
+        const done = (typeof _options === 'function' ? _options : callback) as (
+          err: NodeJS.ErrnoException | null,
+          stdout: string,
+          stderr: string,
+        ) => void;
+        queueMicrotask(() => {
+          if (matchExecutable && executable !== matchExecutable) {
+            done(Object.assign(new Error('missing executable'), { code: 'ENOENT' }), '', '');
+            return;
+          }
+          done(null, output, '');
+        });
+        return { kill: vi.fn() } as unknown as ReturnType<typeof execFile>;
+      }) as typeof execFile);
+    };
     try {
       await once(peer, 'message');
       setPlatform('linux');
@@ -5080,10 +5097,7 @@ describe('foreground input while the person is using this computer', () => {
       vi.stubEnv('XDG_RUNTIME_DIR', dir);
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-test');
       vi.stubEnv('WAYLAND_SOCKET', '');
-      lock.mockImplementation((executable) => {
-        if (executable === '/run/current-system/sw/bin/gdbus') return '(false,)';
-        throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
-      });
+      respondLock('(false,)', '/run/current-system/sw/bin/gdbus');
       powerMonitorState.idleSeconds = 0;
       mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map(({ name }) => ({
         name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
@@ -5116,9 +5130,9 @@ describe('foreground input while the person is using this computer', () => {
       await expect(desktopClick('kde-before-input')).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
       await capture('kde-after-input');
       await expect(desktopClick('kde-after-input')).resolves.toBeDefined();
-      lock.mockReturnValue('(true,)');
+      respondLock('(true,)');
       await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
-      lock.mockReturnValue('(false,)');
+      respondLock('(false,)');
       await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
       await event('disconnect');
       await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
@@ -5132,6 +5146,199 @@ describe('foreground input while the person is using this computer', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 12_000);
+
+  it('refreshes expired KDE Wayland lock cache across multi-chunk type_text and cursor setup, denying on lock, timeout, or cancel', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kde-idle-cache-expiry-'));
+    const monitorDir = path.join(dir, 'native', 'wayland-idle');
+    mkdirSync(monitorDir, { recursive: true });
+    writeFileSync(
+      path.join(monitorDir, 'monitor.cjs'),
+      [
+        'module.exports = {',
+        '  createMonitor() {',
+        '    return { start() {}, sample() { return 10; }, close() {} };',
+        '  },',
+        '};',
+      ].join('\n'),
+    );
+    const appPathSpy = vi.spyOn(app, 'getAppPath').mockReturnValue(dir);
+    const lock = vi.mocked(execFile);
+    const pendingProbes: Array<(err: NodeJS.ErrnoException | null, stdout?: string) => void> = [];
+    const autoRespondProbes = (responder: () => { err: NodeJS.ErrnoException | null; stdout?: string }) => {
+      lock.mockImplementation(((_executable: unknown, _args: unknown, _options: unknown, callback?: unknown) => {
+        const done = (typeof _options === 'function' ? _options : callback) as (
+          err: NodeJS.ErrnoException | null,
+          stdout: string,
+          stderr: string,
+        ) => void;
+        queueMicrotask(() => {
+          const reply = responder();
+          done(reply.err, reply.stdout ?? '', '');
+        });
+        return { kill: vi.fn() } as unknown as ReturnType<typeof execFile>;
+      }) as typeof execFile);
+    };
+    let onProbeQueued: (() => void) | undefined;
+    const deferProbes = () => {
+      pendingProbes.length = 0;
+      lock.mockImplementation(((_executable: unknown, _args: unknown, _options: unknown, callback?: unknown) => {
+        const done = (typeof _options === 'function' ? _options : callback) as (
+          err: NodeJS.ErrnoException | null,
+          stdout: string,
+          stderr: string,
+        ) => void;
+        pendingProbes.push((err, stdout = '') => done(err, stdout, ''));
+        onProbeQueued?.();
+        return { kill: vi.fn() } as unknown as ReturnType<typeof execFile>;
+      }) as typeof execFile);
+    };
+    vi.useFakeTimers();
+    try {
+      setPlatform('linux');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.mocked(linuxDesktopIdentity).mockReturnValue('KDE');
+      vi.stubEnv('XDG_RUNTIME_DIR', dir);
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-test');
+      vi.stubEnv('WAYLAND_SOCKET', '');
+      powerMonitorState.idleSeconds = 0;
+
+      mcpListToolsMock.mockResolvedValue({
+        tools: [
+          ...COMPUTER_TOOLS.map(({ name }) => ({
+            name,
+            inputSchema: { type: 'object', additionalProperties: true },
+          })),
+          {
+            name: 'set_agent_cursor_motion',
+            inputSchema: { type: 'object', properties: { session: {}, style: {}, timing: {}, effects: {} }, additionalProperties: true },
+          },
+        ],
+      });
+
+      await callComputerDriverTool('get_window_state', target, context);
+
+      autoRespondProbes(() => ({ err: null, stdout: '(false,)' }));
+      mcpCallToolMock.mockImplementation(async (call) => {
+        if (call.name === 'type_text') {
+          vi.advanceTimersByTime(1_001);
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'a'.repeat(801), delivery_mode: 'foreground',
+      }, context)).resolves.toMatchObject({ ok: true, inserted: 801, chunks: 3 });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(3);
+
+      mcpCallToolMock.mockClear();
+      let typeChunksSent = 0;
+      let nextLockReply: { err: NodeJS.ErrnoException | null; stdout?: string } = { err: null, stdout: '(false,)' };
+      autoRespondProbes(() => nextLockReply);
+      mcpCallToolMock.mockImplementation(async (call) => {
+        if (call.name === 'type_text') {
+          typeChunksSent += 1;
+          vi.advanceTimersByTime(1_001);
+          if (typeChunksSent === 1) nextLockReply = { err: null, stdout: '(true,)' };
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'b'.repeat(801), delivery_mode: 'foreground',
+      }, context)).rejects.toMatchObject({
+        code: 'USER_INPUT_ACTIVE',
+        inputProgress: { completed_chars: 400, attempted_chars: 0, remaining_chars: 401 },
+      });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(1);
+
+      mcpCallToolMock.mockClear();
+      typeChunksSent = 0;
+      nextLockReply = { err: null, stdout: '(false,)' };
+      mcpCallToolMock.mockImplementation(async (call) => {
+        if (call.name === 'type_text') {
+          typeChunksSent += 1;
+          vi.advanceTimersByTime(1_001);
+          if (typeChunksSent === 1) {
+            nextLockReply = { err: Object.assign(new Error('timed out'), { killed: true, signal: 'SIGKILL' }) };
+          }
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      await expect(callComputerDriverTool('type_text', {
+        ...target, text: 'c'.repeat(801), delivery_mode: 'foreground',
+      }, context)).rejects.toMatchObject({
+        code: 'USER_INPUT_ACTIVE',
+        inputProgress: { completed_chars: 400, attempted_chars: 0, remaining_chars: 401 },
+      });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(1);
+
+      await cleanupAllComputerDriverSessions();
+      mcpCallToolMock.mockClear();
+      nextLockReply = { err: null, stdout: '(false,)' };
+      mcpCallToolMock.mockImplementation(async (call) => {
+        if (call.name === 'set_agent_cursor_motion') {
+          vi.advanceTimersByTime(1_001);
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      await callComputerDriverTool('get_window_state', target, context);
+      await expect(callComputerDriverTool('click', {
+        ...target, x: 10, y: 10, delivery_mode: 'foreground',
+      }, context)).resolves.toBeDefined();
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(1);
+
+      await cleanupAllComputerDriverSessions();
+      mcpCallToolMock.mockClear();
+      nextLockReply = { err: null, stdout: '(false,)' };
+      mcpCallToolMock.mockImplementation(async (call) => {
+        if (call.name === 'set_agent_cursor_motion') {
+          vi.advanceTimersByTime(1_001);
+          nextLockReply = { err: null, stdout: '(true,)' };
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      await callComputerDriverTool('get_window_state', target, context);
+      await expect(callComputerDriverTool('click', {
+        ...target, x: 10, y: 10, delivery_mode: 'foreground',
+      }, context)).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+
+      mcpCallToolMock.mockClear();
+      deferProbes();
+      const abortController = new AbortController();
+      mcpCallToolMock.mockImplementation(async (call) => {
+        if (call.name === 'type_text') {
+          vi.advanceTimersByTime(1_001);
+        }
+        return { structuredContent: { ok: true, effect: 'confirmed' } };
+      });
+      const cancelledTyping = callComputerDriverTool('type_text', {
+        ...target, text: 'd'.repeat(801), delivery_mode: 'foreground',
+      }, { ...context, signal: abortController.signal });
+      expect(pendingProbes).toHaveLength(1);
+      const secondProbeReady = new Promise<void>((resolve) => {
+        onProbeQueued = () => {
+          onProbeQueued = undefined;
+          resolve();
+        };
+      });
+      pendingProbes.shift()!(null, '(false,)');
+      await secondProbeReady;
+      expect(pendingProbes).toHaveLength(1);
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(1);
+      abortController.abort();
+      pendingProbes.shift()!(null, '(false,)');
+      await expect(cancelledTyping).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'type_text')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      appPathSpy.mockRestore();
+      vi.mocked(linuxDesktopIdentity).mockReturnValue('');
+      setPlatform(originalPlatform);
+      vi.unstubAllEnvs();
+      lock.mockReset();
+      resetDesktopInputGuardStateForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('refuses foreground delivery after recent system input and keeps background delivery', async () => {
     await callComputerDriverTool('get_window_state', target, context);
@@ -6267,6 +6474,60 @@ describe('driver update download progress helpers', () => {
         env: { PROCESSOR_ARCHITECTURE: 'ARM64' },
       }),
     ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: 'ARM64',
+        },
+      }),
+    ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'ia32',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'x86',
+          PROCESSOR_ARCHITEW6432: 'AMD64',
+        },
+      }),
+    ).toBe('x64');
+    expect(
+      resolveCuaDriverHostArch('win32', '', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: ' arm64 ',
+        },
+      }),
+    ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'ARM64',
+          PROCESSOR_ARCHITEW6432: '',
+        },
+      }),
+    ).toBe('arm64');
+    expect(
+      resolveCuaDriverHostArch('win32', 'unknown', {
+        processArch: 'ia32',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: 'x86',
+        },
+      }),
+    ).toBe('x64');
+    expect(
+      getCuaDriverReleaseAssetName('0.7.0', 'win32', 'unknown', {
+        processArch: 'x64',
+        env: {
+          PROCESSOR_ARCHITECTURE: 'AMD64',
+          PROCESSOR_ARCHITEW6432: 'ARM64',
+        },
+      }),
+    ).toBe('cua-driver-rs-0.7.0-windows-arm64.zip');
     expect(
       getCuaDriverReleaseAssetName('0.7.0', 'win32', 'unknown', {
         processArch: 'x64',

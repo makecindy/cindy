@@ -79,9 +79,8 @@ export async function extractReviewPdfText(
     disableAutoFetch: true,
     verbosity: 0,
   });
-  let document: Awaited<typeof loadingTask.promise> | null = null;
   try {
-    document = await loadingTask.promise;
+    const document = await loadingTask.promise;
     const pageLimit = Math.min(document.numPages, maxPages);
     const sections: string[] = [];
     let totalChars = 0;
@@ -116,8 +115,7 @@ export async function extractReviewPdfText(
     }
     return { sections, pagesInspected, numPages: document.numPages, clipped };
   } finally {
-    if (document) await document.destroy().catch(() => undefined);
-    else await loadingTask.destroy().catch(() => undefined);
+    await loadingTask.destroy().catch(() => undefined);
   }
 }
 
@@ -195,9 +193,8 @@ export async function inspectPdfPages(
     disableAutoFetch: true,
     verbosity: 0,
   });
-  let document: Awaited<typeof loadingTask.promise> | null = null;
   try {
-    document = await loadingTask.promise;
+    const document = await loadingTask.promise;
     const numPages = document.numPages;
 
     const selected = selectPdfPageNumbers(numPages, requestedPages, maxPages);
@@ -261,8 +258,7 @@ export async function inspectPdfPages(
     }
     return { numPages, pagesInspected: pages.length, pages };
   } finally {
-    if (document) await document.destroy().catch(() => undefined);
-    else await loadingTask.destroy().catch(() => undefined);
+    await loadingTask.destroy().catch(() => undefined);
   }
 }
 
