@@ -269,7 +269,7 @@ import {
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -624,6 +624,27 @@ const REVIEW_PERMISSION_PROFILE = 'cindy-review-readonly';
 const REVIEW_CREDENTIAL_GLOB_DENIES: Record<string, 'deny'> = Object.fromEntries(
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS.map((pattern) => [pattern, 'deny'] as const),
 );
+
+function readonlyReferencesConfig(workingDir: string, writableDirs: readonly string[] = []): Record<string, unknown> {
+  return {
+    [`permissions.${READONLY_REFERENCES_PERMISSION_PROFILE}`]: {
+      filesystem: {
+        ':root': 'read',
+        ':workspace_roots': 'read',
+        ':tmpdir': 'write',
+        ':slash_tmp': 'write',
+        [workingDir]: {
+          '.': 'write',
+          '.git': 'read',
+          '.agents': 'read',
+          '.codex': 'read',
+        },
+        ...Object.fromEntries(writableDirs.map(dir => [dir, 'write'])),
+      },
+      network: { enabled: false },
+    },
+  };
+}
 
 function quoteReviewConfigSegment(value: string): string {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -5525,25 +5546,6 @@ assertRouteCurrent();
         return decision;
       });
     };
-    const readonlyReferencesConfig = (): Record<string, unknown> => ({
-      [`permissions.${READONLY_REFERENCES_PERMISSION_PROFILE}`]: {
-        filesystem: {
-          ':root': 'read',
-          ':workspace_roots': 'read',
-          ':tmpdir': 'write',
-          ':slash_tmp': 'write',
-          [opts.workingDir]: {
-            '.': 'write',
-            '.git': 'read',
-            '.agents': 'read',
-            '.codex': 'read',
-          },
-          ...Object.fromEntries(mutableWritableDirs.map((dir) => [dir, 'write'])),
-          ...(codexExtraWritableRoots[0] ? { [codexExtraWritableRoots[0]]: 'write' } : {}),
-        },
-        network: { enabled: false },
-      },
-    });
     const reviewPermissionsConfig: Record<string, unknown> = {
       [`permissions.${REVIEW_PERMISSION_PROFILE}`]: {
         filesystem: {
@@ -6338,7 +6340,7 @@ assertRouteCurrent();
           'memories.use_memories': false,
         } : {}),
         ...(permissionProfile === READONLY_REFERENCES_PERMISSION_PROFILE
-          ? readonlyReferencesConfig()
+          ? readonlyReferencesConfig(opts.workingDir, [...mutableWritableDirs, ...codexExtraWritableRoots])
           : {}),
         ...(hardReadOnly ? reviewPermissionsConfig : {}),
         ...(readonlyReferenceDirsSupported
@@ -14598,13 +14600,23 @@ assertRouteCurrent();
               ...(guestForkConfig ? { config: guestForkConfig } : {}),
             };
             stage = 'thread-fork';
-            const resp = await host.request<ThreadForkResponse>(Method.ThreadFork, params, {
+            const requestFork = (forkParams: ThreadForkParams) => host.request<ThreadForkResponse>(Method.ThreadFork, forkParams, {
               beforeDispatch: () => {
                 forkRouteSignal.throwIfAborted();
                 if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
                 writer?.assertCurrent();
                 forkDispatched = true;
               },
+            });
+            const resp = await requestFork(params).catch((error: unknown) => {
+              if (!opts.workingDir || !supportsCodexReadonlyReferenceDirs(initResp.userAgent)
+                || !(error instanceof AppServerResponseError) || error.code !== -32600
+                || !error.message.includes(`Could not load saved permission profile \`${READONLY_REFERENCES_PERMISSION_PROFILE}\``)
+                || !error.message.includes('default_permissions requires a `[permissions]` table')) throw error;
+              return requestFork({
+                ...params,
+                config: { ...params.config, ...readonlyReferencesConfig(opts.workingDir) },
+              });
             });
             return { host, resp, initResp, usedNativeForkAnchor };
           } catch (error) {
