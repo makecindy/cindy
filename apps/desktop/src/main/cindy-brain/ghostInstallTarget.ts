@@ -77,3 +77,21 @@ export function resolveForgeInstallTarget(
   }
   return { namespace, ...(installed ? { installed } : {}) };
 }
+
+export function resolveLegacyForgeUpdateTarget(
+  manager: { pendingLegacyForgeUpdateTarget(ghostId: string): { ghost: InstalledGhost; packageSha256: string } | null },
+  ghostId: string,
+  options: { targetInstanceId?: string; installCopy?: boolean; namespace?: string | null },
+  readSource: (ghost: InstalledGhost) => { marketRecord: unknown; sourceChanged: boolean },
+): { ghost: InstalledGhost; packageSha256: string } | null {
+  if (options.installCopy === true || options.namespace !== undefined) return null;
+  const legacy = manager.pendingLegacyForgeUpdateTarget(ghostId);
+  if (!legacy) return null;
+  if (options.targetInstanceId !== undefined &&
+      options.targetInstanceId !== installedGhostStoragePart(legacy.ghost)) return null;
+  const source = readSource(legacy.ghost);
+  if (source.marketRecord !== null || source.sourceChanged) {
+    throwIpcError('PRECONDITION_FAILED', '旧 Forge 插件来源不一致，不能保留原状态更新');
+  }
+  return legacy;
+}
