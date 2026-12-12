@@ -14,6 +14,7 @@ export interface RemoteBot {
   online: boolean;
   connectionKnown?: boolean;
   teammateActivity?: { phase: string };
+  hasPendingChoice?: boolean;
   needsAttention?: boolean;
   generation?: { phase: WorkingPhase; startedAt: number | null };
   lastReplyAt?: number;
@@ -97,6 +98,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
       followingSessionIds: remoteBotTaskIds(item.links, 'following'),
+      hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'
         ? { phase: record(display.teammateActivity).phase as string } : undefined,
       needsAttention: ['warning', 'critical'].includes(String(record(display.status).tone)),

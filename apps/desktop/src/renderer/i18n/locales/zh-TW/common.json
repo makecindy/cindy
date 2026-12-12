@@ -14994,7 +14994,10 @@
       "portrait": "頭像 {{number}}",
       "upload": "上傳圖片",
       "generateAvatar": "產生頭像",
-      "useAvatar": "使用這張"
+      "useAvatar": "使用這張",
+      "liveAvatars": "動態形象",
+      "liveBlackCat": "極簡黑貓",
+      "liveBlackCatHint": "隨對話狀態即時互動"
     },
     "import": {
       "title": "匯入夥伴",
