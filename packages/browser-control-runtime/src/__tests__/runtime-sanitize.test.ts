@@ -46,3 +46,30 @@ describe('runtime sanitization scope', () => {
     expect(JSON.stringify(doctor.data)).toContain('browser runtime');
   });
 });
+
+describe('dedicated browser scroll dispatch', () => {
+  beforeEach(() => dispatchMock.mockReset());
+
+  it('returns the scroll position alongside the route target without changing evaluate results', async () => {
+    const result = { scrolled: true, target: 'element', scroll: { y: 300, movedY: 300, atBottom: false } };
+    const body = { ok: true, targetId: 't1', result };
+    dispatchMock.mockResolvedValue({ status: 200, body });
+    const runtime = createBrowserControlRuntime();
+
+    expect(await runtime.call({ action: 'act', targetId: 't1', request: { kind: 'scroll' } })).toEqual({
+      ok: true, action: 'act', status: 200, data: { ok: true, targetId: 't1', ...result },
+    });
+    expect(await runtime.call({ action: 'act', targetId: 't1', request: { kind: 'evaluate', fn: '() => null' } }))
+      .toMatchObject({ ok: true, data: body });
+  });
+
+  it('preserves unsuccessful scroll responses', async () => {
+    const body = { error: 'EVAL_BLOCKED_BY_PAGE', result: { scroll: { y: 300 } } };
+    dispatchMock.mockResolvedValue({ status: 400, body });
+    const runtime = createBrowserControlRuntime();
+
+    expect(await runtime.call({ action: 'act', targetId: 't1', request: { kind: 'scroll' } })).toEqual({
+      ok: false, action: 'act', status: 400, data: body, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: body.error,
+    });
+  });
+});

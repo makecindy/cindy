@@ -1,4 +1,5 @@
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
@@ -18,6 +19,7 @@ import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { notePrivateReviewerStop } from './private-review-run.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { compactHostAcpSession } from '../assembly/session-history-create.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
@@ -1063,13 +1065,43 @@ export function createInputQueue(deps) {
           return result;
         });
       },
-      compactControl(id, instructions, beforeMutation, beforeDelivery) {
-        return commandWithRouteLock(id, async () => {
+      compactControl(id, instructions, beforeMutation, beforeDelivery, assertAuthority) {
+        const holdGeneration = profileHoldGeneration;
+        return commandWithRouteLock(id, async (state, admission, signal) => {
           refuseWhileHeld();
           const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
           const row = await deps.readSession(id);
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+          if (row.agentKind === 'acp') {
+            const assertReply = () => {
+              assertCurrent();
+              if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+              assertAuthority?.();
+            };
+            const assertWrite = () => {
+              assertReply();
+              refuseWhileHeld();
+              signal.throwIfAborted();
+              if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
+              if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+            };
+            return compactHostAcpSession(id, instructions, {
+              assertWrite, assertReply, pendingHandoff: deps.pendingHandoff,
+              drain: sessionId => executor.autoResumeHistory(sessionId).drain(),
+              publish: event => deps.hub?.publish(event),
+              runtime: {
+                session: () => deps.getMaker()?.getSession(id),
+                binding: () => executor.sessionBinding(id),
+                hasPending: () => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+                restore: observer => executor.restoreSession(id, storedSessionOptions(row), check, observer),
+                close: session => executor.closeRuntime(id, session),
+                beforeMutation: check,
+                beforeDispatch: beforeDelivery ?? check,
+                log,
+              },
+            });
+          }
           const previous = deps.getMaker()?.getSession(id);
           let restored = false;
           try {
@@ -1403,7 +1435,8 @@ export function createInputQueue(deps) {
             acceptedCallbacks.discard(item.clientId);
             continuationNotQueued();
           }
-          return api.projection(id);
+          const projection = api.projection(id);
+          return caller ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         };
         const enqueue = async (state, routeSignal) => {
           const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
@@ -1563,7 +1596,10 @@ export function createInputQueue(deps) {
             }
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-            await coordinator.enqueueAndFlushSnapshot(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation }, undefined, () => {
+            await coordinator.enqueueAndFlushSnapshot(id, prepared.item, {
+              resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
+              ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
+            }, undefined, () => {
               accepted = true;
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             });

@@ -1,3 +1,6 @@
+import { readAtResourceRootGrants } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { currentTemplateWrite, type TemplateAuthority } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.js';
+import { listRegisteredProjectPaths } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { localFeishuDeliveryStatus, scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -23,7 +26,7 @@ import { resolveTeammateScheduleModel } from '../../../desktop/src/main/schedule
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { createFromScheduleTemplate, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
@@ -240,7 +243,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     createStorage(db) {
       const assertOwner = captureScheduledOwnerGuard();
       const storage = new DrizzleScheduleStorage(
-        () => guardDrizzleWriteSession(db(), assertScheduleWriteAdmitted),
+        () => guardDrizzleWriteSession(db(), () => { assertScheduleWriteAdmitted(); currentTemplateWrite()?.(); }),
         (...args) => {
           try { assertOwner(); } catch { return; }
           ports.broadcastSessionPatched(...args);
@@ -250,6 +253,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         () => {
           assertOwner();
           assertScheduleFileCleanupAdmitted();
+          currentTemplateWrite()?.();
           const held = ports.profileHold();
           if (held) throw holdError(held);
         },
@@ -734,6 +738,21 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   return {
     operations,
+    createFromTemplate(raw: unknown, authority: TemplateAuthority) {
+      const scheduler = host.getSchedulerIfInitialized();
+      const hold = ports.profileHoldGeneration?.();
+      const check = () => {
+        authority.check();
+        assertActive();
+        if (!scheduler || scheduler !== host.getSchedulerIfInitialized() || ports.profileHoldGeneration?.() !== hold)
+          throwIpcError('PRECONDITION_FAILED', 'Scheduler authority changed');
+      };
+      return createFromScheduleTemplate(raw, { check, deliver: authority.deliver },
+        {
+          projects: listRegisteredProjectPaths, session: getSessionRowSnapshotStrict,
+          projectIdentity: dir => readAtResourceRootGrants([dir]).find(grant => !grant.attachmentScope)?.root,
+        }, createWithScheduler(true), supportsScheduleDesktopNotification);
+    },
     localOperations,
     localWriteOperations,
     supportsProjectAutomation(): boolean {

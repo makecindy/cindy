@@ -1384,13 +1384,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const decision = classifyGhostLocalUpdateSource({ existingSourceChanged: Boolean(market?.installed), nextInstallOrigin: 'manual',
       previousApprovedReceipt: receipt, inspectedPackage: { ghostId: inspected.manifest.id, namespace: ghost.namespace ?? null,
         packageSha256: inspected.packageSha256, trust: inspected.trust } });
-    if (inspected.canonicalManifest.network?.secrets?.some(secret => secret.oauth?.tokenBroker !== undefined) &&
-        !authorizeGhostTokenBroker(inspected.manifest.id, identity.loadFirstPartyFacts(inspected.manifest.id, 'install', {
-          ...deliveryNamespaceFields(ghost), installOrigin: 'manual', marketRecord: null, trustedSource: null,
-          legacyFirstPartyEligible: decision.legacyFirstPartyEligible,
-        }))) {
-      const error = ghostTokenBrokerInstallError();
-      throwIpcError(error.code, error.reason);
+    const brokerSlugs = (inspected.canonicalManifest.network?.secrets ?? [])
+      .map(secret => secret.oauth?.tokenBroker)
+      .filter((slug): slug is string => slug !== undefined);
+    if (brokerSlugs.length > 0) {
+      const facts = identity.loadFirstPartyFacts(inspected.manifest.id, 'install', {
+        ...deliveryNamespaceFields(ghost), installOrigin: 'manual', marketRecord: null, trustedSource: null,
+        legacyFirstPartyEligible: decision.legacyFirstPartyEligible,
+      });
+      if (brokerSlugs.some(slug => !authorizeGhostTokenBroker(inspected.manifest.id, facts, slug))) {
+        const error = ghostTokenBrokerInstallError();
+        throwIpcError(error.code, error.reason);
+      }
     }
     return { ...decision, market };
   }

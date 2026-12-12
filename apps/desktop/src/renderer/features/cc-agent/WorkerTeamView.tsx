@@ -111,6 +111,7 @@ export function WorkerTeamView({
   const [favoriteRemoval, setFavoriteRemoval] = useState<{
     id: string;
     name: string;
+    revision: number;
     isCurrent: () => boolean;
   } | null>(null);
   const confirmingFavoriteRemoval = useRef(false);
@@ -366,16 +367,17 @@ export function WorkerTeamView({
   }, favorites);
 
   const requestFavoriteRemoval = (id: string, trigger: HTMLButtonElement) => {
+    const favorite = favorites.entries.find((entry) => entry.id === id);
+    if (!favorite) return;
     const request = (stopped?: StoppedTask) => {
       const latest = latestView.current;
       const currentFavorites = latest.favorites;
-      const favorite = currentFavorites.entries.find((entry) => entry.id === id);
-      if (!favorite || !currentFavorites.isCurrent() || currentFavorites.pending) return;
+      if (!currentFavorites.isCurrent() || currentFavorites.pending) return;
       if (currentFavorites.hasUnsavedChanges(id, updateStoppedTask(latest.draft.members, stopped))) {
         favoriteRemovalTrigger.current = trigger;
-        setFavoriteRemoval({ id, name: favorite.name, isCurrent: currentFavorites.isCurrent });
+        setFavoriteRemoval({ id, name: favorite.name, revision: favorite.revision, isCurrent: currentFavorites.isCurrent });
       } else {
-        void currentFavorites.remove(id);
+        void currentFavorites.remove(id, favorite.revision);
       }
     };
     if (favorites.matched?.id === id) void afterVoiceSettles(request, favorites);
@@ -719,8 +721,12 @@ export function WorkerTeamView({
               {favorites.failure && <p role="status" className="text-12 text-[var(--warning-fg)]">{
                 favorites.failure === 'limit' ? t('orca.teamView.favorites.limit')
                   : favorites.failure === 'invalid-input' ? t('orca.teamView.favorites.invalid')
-                    : t('orca.teamView.favorites.writeFailed')
+                    : favorites.failure === 'conflict' ? t('orca.teamView.favorites.conflict')
+                      : t('orca.teamView.favorites.writeFailed')
               }</p>}
+              {favorites.readFailure && !favorites.failure && <p role="status" className="text-12 text-[var(--warning-fg)]">
+                {t('orca.teamView.favorites.unavailable')}{import.meta.env.DEV && ` (${favorites.readFailure})`}
+              </p>}
               {favorites.available && count > 0 && <FavoriteStar
                 text
                 saved={!!favorites.matched && !favorites.modified}
@@ -761,7 +767,7 @@ export function WorkerTeamView({
           onConfirm={() => {
             if (confirmingFavoriteRemoval.current) return;
             confirmingFavoriteRemoval.current = true;
-            void favorites.remove(removal.id, true).finally(() => {
+            void favorites.remove(removal.id, removal.revision, true).finally(() => {
               confirmingFavoriteRemoval.current = false;
               setFavoriteRemoval((current) => current === removal ? null : current);
             });

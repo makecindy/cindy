@@ -80,6 +80,7 @@ export async function writeMessageRow(
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
     ...(opts?.acceptInboxInput ? { acceptInboxInput: true } : {}),
   };
+  opts?.assertCommit?.();
   try {
     const insert: MessageInsertArgs = {
       ...insertArgs,
