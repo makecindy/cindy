@@ -32,7 +32,7 @@ function fixture() {
   hosts.push(host);
   const binding = { id: 'workspace', title: 'Workspace', serverId: config.id,
     serverRevision: record.serverRevision, resourceUri: record.resourceUri, assertCurrent: vi.fn(() => {}) };
-  return { host, resource, disposeDocument, connection, readCard, writeCard, binding };
+  return { host, resource, disposeDocument, connection, readCard, writeCard, binding, config };
 }
 async function initialize(host: McpAppsHost, viewId: string) {
   await host.dispatch('device:phone', 'task', viewId, {
@@ -229,6 +229,16 @@ describe('MCP App open cancellation', () => {
     expect(() => f.host.context('renderer:2', 'task', other.viewId, {})).not.toThrow();
     expect(() => f.host.context('device:phone', 'task', phone.viewId, {})).not.toThrow();
     expect(f.connection.close).not.toHaveBeenCalled();
+  });
+
+  it('releases views left by a recreated server before enforcing the caller View limit', async () => {
+    const f = fixture();
+    for (let i = 0; i < 16; i++) await f.host.open('renderer:1', 'task', 'card', {});
+    await expect(f.host.open('renderer:1', 'task', 'card', {})).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+    (f.config as { generation?: number }).generation = 2;
+    const document = await f.host.open('renderer:1', 'task', 'card', {});
+    expect(f.disposeDocument).toHaveBeenCalledTimes(16);
+    await expect(f.host.assertViewAuthorized('renderer:1', 'task', document.viewId)).resolves.toBeUndefined();
   });
 
   it('cancels only the exiting caller pending loads and refuses their late Views', async () => {
