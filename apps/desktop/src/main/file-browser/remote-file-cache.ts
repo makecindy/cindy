@@ -3,7 +3,7 @@ import { constants, promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-import { cleanupStagedAttachments, stagePinnedAttachment } from '../cindy-media/stagedAttachmentCore.js';
+import { cleanupStagedAttachments, stagePinnedAttachment, type StagedAttachmentWriter } from '../cindy-media/stagedAttachmentCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../cindy-media/profileCachePaths.js';
 import { createLogger } from '../logger.js';
@@ -377,7 +377,7 @@ export async function stageLocalFileToCache(params: {
   ownerId: string;
   suggestedName: string;
   expectedSize: bigint;
-  copyTo(targetPath: string): Promise<void>;
+  copyTo: StagedAttachmentWriter;
   assertWritable?: () => void;
 }): Promise<string> {
   const profile = app.getPath('userData');

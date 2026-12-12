@@ -1,11 +1,12 @@
-import { renameSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import type { WebContents, WebFrameMain } from 'electron';
 import { reportDraftUrls, getAllRegisteredDraftUrls } from '../draftUrlRegistry.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import { createCompanionWallpaperCommands } from '../../companionWallpaperCommandsCore.js';
 import { stagePinnedAttachment } from '../stagedAttachmentCore.js';
 import { createDraftProtection, removeMediaCandidates } from '../storageMaintenanceCore.js';
@@ -38,13 +39,93 @@ it('A2 withholds the staged rename when ownership changes during copying', async
   let owner = 'A';
   const write = (next: string) => stagePinnedAttachment(root, directory, 'app', {
     expectedSize: 1n, assertWritable: () => { if (owner !== 'A') throw Error('owner'); },
-    copyTo: async file => { await fs.writeFile(file, 'a', { flag: 'wx' }); owner = next; },
+    copyTo: async file => { await file.writeFile('a'); owner = next; },
   });
   await expect(write('B')).rejects.toThrow('owner');
   expect(await fs.readdir(directory)).toEqual([]);
   expect(await fs.readdir(root)).toEqual(['A']);
   owner = 'A';
   expect(await fs.readFile(await write('A'), 'utf8')).toBe('a');
+});
+
+it('A2 discards a published attachment when ownership changes at publication', async () => {
+  const directory = path.join(root, 'A');
+  let owner = 'A';
+  const publish = pinnedDirectory.replacePinnedSibling;
+  const spy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce((...args) => {
+    const published = publish(...args);
+    owner = 'B';
+    return published;
+  });
+  try {
+    await expect(stagePinnedAttachment(root, directory, 'app', {
+      expectedSize: 1n, assertWritable: () => { if (owner !== 'A') throw Error('owner'); },
+      copyTo: file => file.writeFile('a'),
+    })).rejects.toThrow('owner');
+    expect(spy).toHaveBeenCalledOnce();
+    expect(await fs.readdir(directory)).toEqual([]);
+  } finally { spy.mockRestore(); }
+});
+
+it('A2 keeps a successor that replaced the published attachment before the owner check', async () => {
+  const directory = path.join(root, 'A');
+  let owner = 'A';
+  let published = '';
+  const publish = pinnedDirectory.replacePinnedSibling;
+  const spy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce((source, destination, ...rest) => {
+    const result = publish(source, destination, ...rest);
+    published = destination;
+    renameSync(destination, destination + '.moved');
+    writeFileSync(destination, 'successor');
+    owner = 'B';
+    return result;
+  });
+  try {
+    await expect(stagePinnedAttachment(root, directory, 'app', {
+      expectedSize: 1n, assertWritable: () => { if (owner !== 'A') throw Error('owner'); },
+      copyTo: file => file.writeFile('a'),
+    })).rejects.toThrow();
+    expect(await fs.readFile(path.join(directory, path.basename(published)), 'utf8')).toBe('successor');
+  } finally { spy.mockRestore(); }
+});
+
+it.each(['completes', 'fails'] as const)('A2 keeps a successor that replaced the temporary file while the copy %s', async outcome => {
+  const directory = path.join(root, 'A');
+  let temporary = '';
+  const staged = stagePinnedAttachment(root, directory, 'app', {
+    expectedSize: 2n,
+    copyTo: async file => {
+      await file.write('a');
+      const [name] = (await fs.readdir(directory)).filter(entry => entry.endsWith('.part'));
+      temporary = path.join(directory, name);
+      renameSync(temporary, temporary + '.moved');
+      writeFileSync(temporary, 'successor');
+      if (outcome === 'fails') throw Error('interrupted');
+      await file.write('b');
+    },
+  });
+  await expect(staged).rejects.toThrow(outcome === 'fails' ? 'interrupted' : 'Invalid staged file');
+  expect(await fs.readFile(temporary, 'utf8')).toBe('successor');
+  expect((await fs.readdir(directory)).filter(entry => entry.endsWith('.bin'))).toEqual([]);
+});
+
+it('A2 leaves a successor at the temporary path after publication', async () => {
+  const directory = path.join(root, 'A');
+  let temporary = '';
+  const publish = pinnedDirectory.replacePinnedSibling;
+  const spy = vi.spyOn(pinnedDirectory, 'replacePinnedSibling').mockImplementationOnce((source, ...rest) => {
+    const result = publish(source, ...rest);
+    temporary = source;
+    writeFileSync(source, 'successor');
+    return result;
+  });
+  try {
+    const staged = await stagePinnedAttachment(root, directory, 'app', {
+      expectedSize: 1n, copyTo: file => file.writeFile('a'),
+    });
+    expect(await fs.readFile(staged, 'utf8')).toBe('a');
+    expect(await fs.readFile(path.join(directory, path.basename(temporary)), 'utf8')).toBe('successor');
+  } finally { spy.mockRestore(); }
 });
 
 it('A3 refuses a redirected legacy session parent before removing any image', async () => {
@@ -123,14 +204,16 @@ it('P1-2 preserves a successor when the named session directory changes at delet
   await fs.mkdir(directory, { recursive: true });
   await fs.mkdir(successor);
   await fs.writeFile(path.join(successor, 'next.png'), 'next');
-  let moved = false;
+  let attempted = false;
+  let swapped = false;
   await expect(cache.removeSession('room', () => {
-    if (moved) return;
-    moved = true;
+    if (attempted) return;
+    attempted = true;
     renameSync(directory, directory + '-old');
     renameSync(successor, directory);
+    swapped = true;
   })).rejects.toThrow();
-  expect(await fs.readFile(path.join(directory, 'next.png'), 'utf8')).toBe('next');
+  expect(await fs.readFile(path.join(swapped ? directory : successor, 'next.png'), 'utf8')).toBe('next');
 });
 
 it('P1-3 accepts the replacement main frame and ignores a late empty report', () => {
@@ -150,5 +233,53 @@ it('P1-3 accepts the replacement main frame and ignores a late empty report', ()
     expect(getAllRegisteredDraftUrls()).toEqual(['keep']);
     report(sender.mainFrame, []);
     expect(getAllRegisteredDraftUrls()).toEqual([]);
+  } finally { sender.emit('destroyed'); }
+});
+
+function navigationFixture() {
+  const original = { frameToken: 'first' };
+  const sender = Object.assign(new EventEmitter(), { id: 82, mainFrame: original });
+  const report = (frame: typeof original, urls: string[]) =>
+    reportDraftUrls(sender as unknown as WebContents, urls, frame as WebFrameMain);
+  return { original, sender, report };
+}
+
+it('P1-4 keeps the visible document protected when its navigation is abandoned', () => {
+  const { original, sender, report } = navigationFixture();
+  try {
+    report(original, ['first']);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(getAllRegisteredDraftUrls).toThrow();
+    sender.emit('did-stop-loading');
+    expect(getAllRegisteredDraftUrls()).toEqual(['first']);
+  } finally { sender.emit('destroyed'); }
+});
+
+it('P1-5 withholds a committed document until it reports, even after loading stops', () => {
+  const { original, sender, report } = navigationFixture();
+  try {
+    report(original, ['first']);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    sender.emit('did-stop-loading');
+    report(original, ['first']);
+    sender.mainFrame = { frameToken: 'second' };
+    sender.emit('did-navigate');
+    sender.emit('did-stop-loading');
+    report(original, []);
+    expect(getAllRegisteredDraftUrls).toThrow();
+    report(sender.mainFrame, []);
+    expect(getAllRegisteredDraftUrls()).toEqual([]);
+  } finally { sender.emit('destroyed'); }
+});
+
+it('P1-6 keeps the main navigation suspended when only a subframe fails to load', () => {
+  const { original, sender, report } = navigationFixture();
+  try {
+    report(original, ['first']);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    sender.emit('did-fail-load', {}, -3, 'aborted', 'https://frame.example', false);
+    expect(getAllRegisteredDraftUrls).toThrow();
+    sender.emit('did-fail-load', {}, -3, 'aborted', 'https://main.example', true);
+    expect(getAllRegisteredDraftUrls()).toEqual(['first']);
   } finally { sender.emit('destroyed'); }
 });

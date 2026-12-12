@@ -6,11 +6,14 @@ import * as ledger from './ledger.js';
 
 export function createDraftProtection() {
   const windows = new Map<number, {
-    owner: string; document: object; sequence: number; urls: string[]; complete: boolean;
+    owner: string; document: object; sequence: number; urls: string[]; complete: boolean; held: boolean;
   }>();
   let revision = 0;
   function enroll(windowId: number, owner: string, document: object) {
-    const entry = { owner, document, sequence: -1, urls: [] as string[], complete: false };
+    const entry = { owner, document, sequence: -1, urls: [] as string[], complete: false, held: false };
+    const hold = (held: boolean) => {
+      if (windows.get(windowId) === entry && entry.held !== held) { entry.held = held; revision++; }
+    };
     windows.set(windowId, entry);
     revision++;
     return {
@@ -24,6 +27,8 @@ export function createDraftProtection() {
       close() {
         if (windows.get(windowId) === entry) { windows.delete(windowId); revision++; }
       },
+      suspend: () => hold(true),
+      resume: () => hold(false),
     };
   }
   return {
@@ -31,10 +36,11 @@ export function createDraftProtection() {
     snapshot() {
       const entries = [...windows.values()];
       const stamp = revision;
-      return { urls: entries.flatMap(entry => entry.urls), complete: entries.every(entry => entry.complete),
+      return { urls: entries.flatMap(entry => entry.urls), complete: entries.every(entry => entry.complete && !entry.held),
         isCurrent: () => revision === stamp };
     },
     clear() { windows.clear(); revision++; },
+    revision: () => revision,
   };
 }
 
@@ -166,11 +172,13 @@ export function createStorageMaintenance(ports: {
           const finishCleanup = beginRemoteMediaCacheCleanup();
           try {
             clearRemoteMediaMemory?.();
-            const { live, complete } = await protection(params.draftUrls ?? []);
-            assertCurrent();
+            const protectedLive = await protection(params.draftUrls ?? []);
+            const { live, complete } = protectedLive;
+            const assertStillValid = () => { assertCurrent(); protectedLive.assertCurrent?.(); };
+            assertStillValid();
             const cacheEvicted = complete ? await recycler.evictCacheBlobs({
               hashes: params.evictCacheHashes ?? [], live,
-              integration: 'remote-media', assertStillValid: assertCurrent,
+              integration: 'remote-media', assertStillValid,
             }, db) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
             assertCurrent();
             return { protectionComplete: complete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
@@ -185,11 +193,11 @@ export function createStorageMaintenance(ports: {
         const db = database();
         const { live, complete, assertCurrent } = await protection(params.draftUrls ?? []);
         const zeroRef = complete ? await recycler.deleteZeroRefBlobs(
-          { hashes: params.zeroRefHashes ?? [], live },
+          { hashes: params.zeroRefHashes ?? [], live, assertStillValid: assertCurrent },
           db,
         ) : emptyDeletes(params.zeroRefHashes?.length ?? 0);
         const cacheEvicted = complete ? await recycler.evictCacheBlobs(
-          { hashes: params.evictCacheHashes ?? [], live },
+          { hashes: params.evictCacheHashes ?? [], live, assertStillValid: assertCurrent },
           db,
         ) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
         const deadDirs = complete

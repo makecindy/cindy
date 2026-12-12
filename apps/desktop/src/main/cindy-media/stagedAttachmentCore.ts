@@ -1,10 +1,13 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { pinDirectory } from '../utils/pinnedDirectory.js';
+import type { FileHandle } from 'node:fs/promises';
+import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+
+export type StagedAttachmentWriter = (target: FileHandle) => Promise<void>;
 
 export async function stagePinnedAttachment(profile: string, directory: string, name: string, input: {
-  copyTo(file: string): Promise<void>; expectedSize: bigint; assertWritable?: () => void;
+  copyTo: StagedAttachmentWriter; expectedSize: bigint; assertWritable?: () => void;
 }) {
   if (!name || path.basename(name) !== name) throw new Error('Invalid attachment name');
   const relative = path.relative(profile, directory);
@@ -23,20 +26,46 @@ export async function stagePinnedAttachment(profile: string, directory: string, 
     const leaf = randomUUID() + '-' + name + '.bin';
     const target = path.join(parent.path, leaf);
     const temp = target + '.part';
+    input.assertWritable?.();
+    const handle = await fs.promises.open(temp, 'wx');
+    let owned: fs.BigIntStats | null = null;
     try {
-      input.assertWritable?.();
-      await input.copyTo(temp);
-      const stat = await fs.promises.lstat(temp, { bigint: true });
-      if (!stat.isFile() || stat.nlink !== 1n || stat.size !== input.expectedSize) throw new Error('Invalid staged file');
+      try {
+        const opened = await handle.stat({ bigint: true });
+        if (opened.isFile() && opened.ino) owned = opened;
+        await input.copyTo(handle);
+        if (!owned || (await handle.stat({ bigint: true })).size !== input.expectedSize) throw new Error('Invalid staged file');
+      } finally { await handle.close(); }
+      const stat = owned;
       const live = pinDirectory(profile, directory);
       try {
         if (live.stat.dev !== parent.stat.dev || live.stat.ino !== parent.stat.ino) throw new Error('Attachment root changed');
         input.assertWritable?.();
-        fs.renameSync(temp, target);
+        if (!isSame(temp, stat)) throw new Error('Invalid staged file');
+        replacePinnedSibling(temp, target, stat.ino, true);
+        if (!isSame(target, stat)) throw new Error('Invalid staged file');
+        try { input.assertWritable?.(); }
+        catch (error) { unlinkIfSame(target, stat); throw error; }
         return path.join(directory, leaf);
       } finally { live.close(); }
-    } finally { await fs.promises.rm(temp, { force: true }).catch(() => undefined); }
+    } finally { if (owned) unlinkIfSame(temp, owned); }
   } finally { for (const pin of pins.reverse()) pin.close(); }
+}
+
+function ownedFile(file: string): fs.BigIntStats | null {
+  try {
+    const stat = fs.lstatSync(file, { bigint: true });
+    return stat.isFile() && stat.nlink === 1n && stat.ino ? stat : null;
+  } catch { return null; }
+}
+
+function isSame(file: string, expected: fs.BigIntStats): boolean {
+  const current = ownedFile(file);
+  return !!current && current.dev === expected.dev && current.ino === expected.ino;
+}
+
+function unlinkIfSame(file: string, expected: fs.BigIntStats): void {
+  if (isSame(file, expected)) fs.unlinkSync(file);
 }
 
 export async function removePinnedMediaPath(profile: string, file: string, recursive: boolean, check: () => void) {

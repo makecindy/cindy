@@ -77,11 +77,11 @@ export interface DeleteResult {
 }
 
 export async function deleteZeroRefBlobs(
-  params: { hashes: string[]; live: Set<string>; bufferMs?: number },
+  params: { hashes: string[]; live: Set<string>; bufferMs?: number; assertStillValid?: () => void },
   db?: LedgerDb,
 ): Promise<DeleteResult> {
   const cutoff = Date.now() - (params.bufferMs ?? ZERO_REF_BUFFER_MS);
-  return deleteZeroRefBefore(params.hashes, params.live, cutoff, db);
+  return deleteZeroRefBefore(params.hashes, params.live, cutoff, db, params.assertStillValid);
 }
 
 export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise<void> {
@@ -89,12 +89,12 @@ export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise
 }
 
 async function deleteZeroRefBefore(
-  hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb,
+  hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb, assertStillValid?: () => void,
 ): Promise<DeleteResult> {
   return removeMediaCandidates({
     records: ledger, database: db, withUnprotected: filterOutboxCandidates,
     deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
-  }, hashes, live, { cutoff }, () => {});
+  }, hashes, live, { cutoff }, assertStillValid ?? (() => {}));
 }
 
 export interface CacheScan {

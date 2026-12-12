@@ -98,8 +98,8 @@ export async function importCustomWallpaper(parent: BrowserWindow): Promise<bool
 export async function removeCustomWallpaper(assertWritable?: () => void, updateSelection?: () => Promise<void>): Promise<void> {
   return withClientWallpaperLock(async () => {
     assertWritable?.();
-    await updateSelection?.();
     await customWallpaperStore.resetAtomic({ assertWritable });
+    await updateSelection?.();
     await recycleUnusedWallpapers(assertWritable);
   }, assertWritable);
 }

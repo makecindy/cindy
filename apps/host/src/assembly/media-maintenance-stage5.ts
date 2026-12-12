@@ -48,6 +48,7 @@ export function createMediaMaintenanceBindings(capture: (ctx: HostIpcHandlerCont
       const scope = capture(ctx);
       scope.check();
       const pin = pinDirectory(scope.profile, scope.profile);
+      if (process.platform === 'win32') pin.close();
       const check = () => {
         ctx.signal.throwIfAborted();
         scope.check();
@@ -76,9 +77,9 @@ export function createMediaMaintenanceBindings(capture: (ctx: HostIpcHandlerCont
     });
   }
   bind('appearance-settings:remove-wallpaper', (s, _args, check, physical) => withProfileWallpaperLock(physical, async () => {
-    await s.clearCustomSelectionUnlessPlaylistActive(check);
-    check();
     await s.clearGlobalWallpaper(check);
+    check();
+    await s.clearCustomSelectionUnlessPlaylistActive(check);
     check();
     await s.companion.recycle(check);
     check();
@@ -136,10 +137,10 @@ export function createMediaMaintenanceBindings(capture: (ctx: HostIpcHandlerCont
       const store = createBlobStore({ pinnedMaintenance: true, getUserDataDir: () => s.profile });
       const lock = createMediaPublicationLock(() => physical);
       let checkProtection: Check = check;
-      const remove = async (hashes: string[], live: Set<string>, mode: { cutoff: number } | { integration?: string }) => {
+      const remove = async (hashes: string[], live: Set<string>, mode: { cutoff: number } | { integration?: string }, owner?: Check) => {
         const snapshot = await s.captureProtection().catch(() => null);
         if (!snapshot) { check(); return { deleted: 0, freedBytes: 0, skipped: hashes.length }; }
-        const verify = () => { checkProtection(); snapshot.assertCurrent(); };
+        const verify = () => { checkProtection(); snapshot.assertCurrent(); owner?.(); };
         return removeMediaCandidates({ database: s.database, records,
           withUnprotected: async (items, consume) => {
             if (!snapshot.complete) return items.length;
@@ -169,7 +170,7 @@ export function createMediaMaintenanceBindings(capture: (ctx: HostIpcHandlerCont
       }, database: () => s.database, recycler: {
         TMP_FILE_MAX_AGE_MS: 86400000, scanCache, scanZeroRef,
         deleteZeroRefBlobs: params => remove(params.hashes, params.live, { cutoff: Date.now() - 72 * 3600000 }),
-        evictCacheBlobs: params => remove(params.hashes, params.live, { integration: params.integration }),
+        evictCacheBlobs: params => remove(params.hashes, params.live, { integration: params.integration }, params.assertStillValid),
       } });
       return maintenance[action](raw as Parameters<typeof maintenance.cleanup>[0]);
     });

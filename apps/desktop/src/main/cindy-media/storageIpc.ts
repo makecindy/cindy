@@ -19,6 +19,7 @@ export interface StorageIpcDeps {
   getQueueScanTexts: () => string[];
   loadSnapshotPayloads: () => Promise<string[]>;
   getRegisteredDraftUrls?: () => string[];
+  draftRevision?: () => number;
   db?: ledger.LedgerDb;
   legacyRootDir?: string;
   openLegacyImagesDir?: () => Promise<boolean>;
@@ -71,9 +72,13 @@ const EMPTY_STATS: ledger.MediaStorageStats = {
   cacheBytes: 0,
 };
 
-async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<{ live: Set<string>; complete: boolean }> {
+async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<{ live: Set<string>; complete: boolean; assertCurrent: () => void }> {
   let registered: string[] = [];
   let complete = true;
+  const revision = deps.draftRevision?.();
+  const assertCurrent = () => {
+    if (deps.draftRevision && deps.draftRevision() !== revision) throw new Error('Draft media protection changed');
+  };
   try {
     registered = deps.getRegisteredDraftUrls?.() ?? [];
   } catch (err) {
@@ -87,8 +92,7 @@ async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<{
     inMemoryQueueTexts: deps.getQueueScanTexts,
     snapshotPayloads: deps.loadSnapshotPayloads,
   };
-  try { return { live: await recycler.collectLiveHashes(sources), complete }; }
-  catch { return { live: new Set(), complete: false }; }
+  return { live: await recycler.collectLiveHashes(sources), complete, assertCurrent };
 }
 
 export function createStorageIpcHandlers(deps: StorageIpcDeps) {

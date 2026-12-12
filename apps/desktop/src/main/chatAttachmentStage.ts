@@ -1,5 +1,5 @@
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from './appSessionState.js';
-import { captureAttachmentOwner } from './cindy-media/stagedAttachmentCore.js';
+import { captureAttachmentOwner, type StagedAttachmentWriter } from './cindy-media/stagedAttachmentCore.js';
 import path from 'node:path';
 
 import { isDangerousAttachmentName } from '../shared/attachmentSafety.js';
@@ -25,7 +25,7 @@ export interface ChatAttachmentStageSourceStat {
 
 export interface ChatAttachmentStageOpenedSource {
   stat(): Promise<ChatAttachmentStageSourceStat>;
-  copyTo(targetPath: string): Promise<void>;
+  copyTo: StagedAttachmentWriter;
   close(): Promise<void>;
 }
 
@@ -39,7 +39,7 @@ export interface ChatAttachmentStageDeps {
     suggestedName: string;
     assertWritable?: () => void;
     expectedSize: bigint;
-    copyTo(targetPath: string): Promise<void>;
+    copyTo: StagedAttachmentWriter;
   }): Promise<string>;
 }
 
@@ -104,9 +104,8 @@ export function createChatAttachmentStageHandler(deps: ChatAttachmentStageDeps) 
         suggestedName,
         assertWritable,
         expectedSize: openedStat.size,
-        copyTo: (targetPath) => openedSource!.copyTo(targetPath),
+        copyTo: (target) => openedSource!.copyTo(target),
       });
-      assertWritable?.();
       if (!path.isAbsolute(stagedPath) || path.extname(stagedPath).toLowerCase() !== '.bin') {
         return { success: false, code: 'copy_failed' };
       }

@@ -39,7 +39,7 @@ test('the sealed media bindings stage, ingest, scan and clean only the enrolled 
         openSource: async file => {
           const fd = await fs.open(file);
           return { stat: () => fd.stat({ bigint: true }), close: () => fd.close(),
-            copyTo: async target => fs.writeFile(target, await fd.readFile(), { flag: 'wx' }) };
+            copyTo: async target => target.writeFile(await fd.readFile()) };
         } },
       captureProtection: async () => {
         const snap = doc.snapshot();
