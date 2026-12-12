@@ -55,6 +55,7 @@ export interface SchedulerQueueBridge {
   hasPendingInput(sessionId: string): boolean;
   hasQueuedPrompt(sessionId: string, scheduleId: string): boolean;
   enqueuePrompt(req: SchedulerQueuedPromptRequest): Promise<SchedulerEnqueueResult>;
+  rejectStartup(sessionId: string, item: AgentInputQueuedMessage, message: string): void;
   modelFallbackAllowed(sessionId: string, item: AgentInputQueuedMessage): boolean;
   rearmModelPreparation(sessionId: string, item: AgentInputQueuedMessage): void;
   runSignalFor(sessionId: string, item: AgentInputQueuedMessage): AbortSignal | undefined;
@@ -141,6 +142,14 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
   };
   return {
     runSignalFor: (sessionId, item) => trackedPrompt(sessionId, item)?.signal,
+    rejectStartup: (sessionId, item, message) => {
+      const req = trackedPrompt(sessionId, item);
+      if (!req?.origin.runId || req.signal?.aborted) return;
+      releasePrompt(sessionId, item.clientId);
+      if (req.onPersistedFailure) req.onPersistedFailure(schedulerFailureDetail(message), false);
+      else req.onDiscarded?.();
+      inputCoordinator.remove(sessionId, item.clientId);
+    },
     modelFallbackAllowed: (sessionId, item) => {
       const req = trackedPrompt(sessionId, item);
       return !!req && !req.explicitModelRoute && !req.signal?.aborted;

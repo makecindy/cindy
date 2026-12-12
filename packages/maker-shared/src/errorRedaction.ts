@@ -808,3 +808,39 @@ export function localizeSubscriptionAccountError(
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
 }
+
+const CODEX_TRAILER_PREFIXES = [
+  ', url: ',
+  ', cf-ray: ',
+  ', request id: ',
+  ', auth error: ',
+  ', auth error code: ',
+];
+
+export function stripCodexHttpDiagnosticTrailer(body: string): string {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === '\\') {
+          if (j + 1 >= body.length || body[j + 1] === '\n' || body[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          i = j;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return body;
+    } else if (ch === ',' && CODEX_TRAILER_PREFIXES.some((prefix) => body.startsWith(prefix, i))) {
+      return body.slice(0, i);
+    }
+  }
+  return body;
+}

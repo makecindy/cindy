@@ -459,6 +459,7 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
   ) => AutoResumeAgentSwitchCause | null;
   claimExternalAutomaticRecovery?: (sessionId: string) => boolean;
+  onScheduledStartupRejected?: (sessionId: string, item: AgentInputQueuedMessage, message: string) => void;
   scheduledModelFallbackAllowed?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   isResumableTurnErrorCandidate?: (
     signals: InterruptedTurnErrorSignals,
@@ -7390,6 +7391,10 @@ export class AgentInputCoordinator {
       if (!cancelledByUserBoundary && startupAdmission
         && latest.autoResumePending?.reason !== BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON) {
         this.notifyRejectedUserTurn(sessionId, item);
+      }
+      if (item.origin?.kind === 'scheduler' && (modelNotFound || noAutomaticReplay)
+        && !latest.queueAbortPending && !latest.autoResumePending && latest.pendingQueue[0] === item) {
+        this.deps.onScheduledStartupRejected?.(sessionId, item, message);
       }
       if (!latest.queueAbortPending && scheduledQuotaAdmission) {
         this.notifyUsageLimitedTurnError(sessionId, item, message, { usageLimit: true }, true);

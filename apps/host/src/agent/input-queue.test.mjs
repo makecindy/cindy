@@ -911,6 +911,38 @@ test('scheduled model group re-prepares the original Host input after a stopped 
   assert.equal(bridge.modelFallbackAllowed('scheduled-task', { clientId: result.clientId, origin: scheduledInput().origin }), false);
 });
 
+for (const explicitModelRoute of [false, true]) {
+  test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({ readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+      model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask' }) });
+    t.after(() => h.queue.dispose());
+    const code = explicitModelRoute ? 'model_not_found' : 'not_found';
+    const message = `unexpected status 404 Not Found: {"error":{"code":"${code}"}}, request id: fixture`;
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/resume', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      explicitModelRoute,
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0);
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
+
 test('scheduler preparation failure reaches the runner before any model or user-row write', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());

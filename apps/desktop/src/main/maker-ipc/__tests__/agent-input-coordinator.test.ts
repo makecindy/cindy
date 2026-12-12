@@ -3081,6 +3081,7 @@ function createHarness(opts?: {
   now?: () => number;
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   workerInputs?: WeakSet<object>;
+  onScheduledStartupRejected?: AgentInputCoordinatorDeps['onScheduledStartupRejected'];
   scheduledModelFallbackAllowed?: AgentInputCoordinatorDeps['scheduledModelFallbackAllowed'];
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
@@ -3305,6 +3306,7 @@ function createHarness(opts?: {
     isResumableTurnErrorCandidate,
     onResumableTurnErrorDiscarded,
     onUsageLimitedTurnError,
+    onScheduledStartupRejected: opts?.onScheduledStartupRejected,
     scheduledModelFallbackAllowed: opts?.scheduledModelFallbackAllowed,
     isScheduledQuotaInput: opts?.isScheduledQuotaInput,
     ...(opts?.providerGroupSwitchCandidate
@@ -17406,6 +17408,7 @@ describe('Bot subscription startup admission', () => {
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
     const h = createHarness({
+      onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
       scheduledModelFallbackAllowed: (id, item) => schedulerBridge.modelFallbackAllowed(id, item),
       isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts), onNetworkRecoverableError: networkRecovery,
     });
@@ -17529,11 +17532,15 @@ describe('Bot subscription startup admission', () => {
         h.item.createOpts.agentKind = 'codex';
         const prepared: string[] = [];
         const accepted = vi.fn();
+        const failed = vi.fn();
         const accept = h.schedulerBridge.trackPrompt(h.item.clientId, {
           sessionId: h.sid, origin: h.item.origin, text: h.item.text, persistedContent: h.item.text,
           explicitModelRoute: mode === 'explicit', onPreparing: async () => { prepared.push(h.session.agentKind); },
-          onAccepted: accepted,
+          onAccepted: accepted, onPersistedFailure: failed,
         });
+        h.schedulerBridge.rejectStartup('other-session', h.item, 'late refusal');
+        h.schedulerBridge.rejectStartup(h.sid, { ...h.item, origin: { ...h.item.origin, runId: 'other-run' } }, 'late refusal');
+        expect(failed).not.toHaveBeenCalled();
         h.onAcceptedQueuedMessage.mockImplementation(async () => { await accept(); });
         h.sendToAgent.mockImplementation(async (...args) => {
           await runSchedulerQueuedPreparation(args[3].persistUserMessage?.clientId, h.preparations, () => {});
@@ -17553,6 +17560,12 @@ describe('Bot subscription startup admission', () => {
         expect(h.session.send).toHaveBeenCalledTimes(switches ? 1 : 0);
         expect(accepted).toHaveBeenCalledTimes(switches ? 1 : 0);
         expect(h.onRejectedUserTurn).toHaveBeenCalledTimes(switches ? 0 : 1);
+        h.schedulerBridge.rejectStartup(h.sid, h.item, 'duplicate or late refusal');
+        expect(failed).toHaveBeenCalledTimes(switches ? 0 : 1);
+        if (!switches) {
+          expect(failed.mock.calls[0][0]).toContain(rpc.detail);
+          expect(h.schedulerBridge.isPromptTracked(h.sid, h.item.clientId)).toBe(false);
+        }
         expect(h.networkRecovery).not.toHaveBeenCalled();
       } finally { vi.useRealTimers(); }
     },

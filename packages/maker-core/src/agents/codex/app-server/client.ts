@@ -1,3 +1,4 @@
+import { stripCodexHttpDiagnosticTrailer } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../../interfaces/logger.js';
 import {
   JSONRPC_ERROR_CODE,
@@ -177,7 +178,7 @@ export function codexThreadStartupRejection(error: unknown): 'model-not-found' |
   const detail = rpc.detail.trim();
   if (/^model_not_found(?:\s*:|$)/i.test(detail)) return 'model-not-found';
   const status = /^(?:unexpected status|HTTP)\s+404(?:\s+not found)?\s*:\s*/i.exec(detail);
-  const body = (status ? detail.slice(status[0].length) : detail).trim();
+  const body = (status ? stripCodexHttpDiagnosticTrailer(detail.slice(status[0].length)) : detail).trim();
   if (body.startsWith('{')) {
     try {
       if (hasModelCode(JSON.parse(body))) return 'model-not-found';
