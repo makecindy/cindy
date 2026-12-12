@@ -6,6 +6,7 @@ import type { Envelope, InvokePayload, InvokeResultPayload, LinkAcceptPayload } 
 import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hasSettledPluginEngineCatalogue, setCachedPluginEngines } from '@/session/pluginEngines';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 
 const auth = vi.hoisted(() => ({
@@ -183,6 +184,17 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
     expect(currentAlias()).toBe('回到前台后的项目名');
     expect(transport.clients[0].stop).not.toHaveBeenCalled();
   });
+});
+
+it('asks the plugin-engine catalogue for a re-read after an iOS background → inactive → active resume', async () => {
+  act(() => { setCachedPluginEngines('resume-device', [], true); });
+  expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(true);
+  await act(async () => {
+    appState.state = 'background'; appState.change('background');
+    appState.state = 'inactive'; appState.change('inactive');
+    appState.state = 'active'; appState.change('active');
+  });
+  expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(false);
 });
 
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {

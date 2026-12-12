@@ -19,6 +19,7 @@ import {
   canResolveStoredAgentRuntime,
   assertSubmitModelResolved,
   isNewSessionRuntimePending,
+  resolveRecoveredPluginEngineState,
   isStoredAgentRestorePending,
   nextStoredAgentRestoreStep,
   type StoredAgentRestoreState,
@@ -583,7 +584,7 @@ describe('isNewSessionRuntimePending', () => {
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
     expect(source).toContain('disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}');
-    expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
+    expect(source).toContain('recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.controlledDeviceId === selectedDeviceId');
   });
 
   it('aborts creation instead of sending an empty model after the submit-time catalog check', () => {
@@ -2888,6 +2889,18 @@ describe('resolveStartedDowngradeOrCommit —— started 落账后设备切换�
   });
 });
 
+describe('new.tsx 工具栏 effort 快捷项与创建阻塞态(源码契约)', () => {
+  const source = readTextLf(resolve(__dirname, '..', '..', 'app', 'sessions', 'new.tsx'), 'utf8');
+
+  it('创建阻塞时先关掉 effort 快捷项，再进模型组 / 插件引擎分支', () => {
+    const memoStart = source.indexOf('const composerEffortShortcut = useMemo');
+    expect(memoStart).toBeGreaterThan(-1);
+    const memo = source.slice(memoStart);
+    const guardRegion = memo.slice(0, memo.indexOf('if (activeHostModelGroup && draftModelGroupQuickEffort)'));
+    expect(guardRegion).toContain('if (creationPending) return null;');
+  });
+});
+
 describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)', () => {
   const source = readTextLf(resolve(__dirname, '..', '..', 'app', 'sessions', 'new.tsx'), 'utf8');
 
@@ -3267,5 +3280,35 @@ describe('xAI Grok fallback-only default selection on mobile', () => {
       model: 'grok-4.7',
       effort: 'high',
     });
+  });
+});
+
+describe('resolveRecoveredPluginEngineState', () => {
+  const base = {
+    recoveryPending: true as const,
+    controlledDeviceId: 'host-a',
+    selectedDeviceId: 'host-a',
+    engineAvailable: false,
+    catalogueSettled: false,
+  };
+  it('keeps waiting while the engine catalogue has not returned', () => {
+    expect(resolveRecoveredPluginEngineState(base)).toBe('pending');
+  });
+  it('reports an unavailable engine once the catalogue returned without it', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, catalogueSettled: true })).toBe('unavailable');
+  });
+  it('returns to the normal state when the engine is selectable again', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true, catalogueSettled: true })).toBe('ready');
+  });
+  it('keeps waiting when a retained list still shows the engine but the catalogue is being re-read', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true })).toBe('pending');
+  });
+  it('ignores the recovered choice on another controlled device', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, selectedDeviceId: 'host-b' })).toBe('idle');
+    expect(resolveRecoveredPluginEngineState({ ...base, selectedDeviceId: 'host-b', catalogueSettled: true })).toBe('idle');
+  });
+  it('stays idle without a recovered choice', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, recoveryPending: undefined })).toBe('idle');
+    expect(resolveRecoveredPluginEngineState({ ...base, recoveryPending: undefined, catalogueSettled: true })).toBe('idle');
   });
 });

@@ -945,6 +945,18 @@ export function isNewSessionRuntimePending(input: {
   return !(input.catalogReady && input.modelRowCount === 0);
 }
 
+export function resolveRecoveredPluginEngineState(input: {
+  recoveryPending: boolean | undefined;
+  controlledDeviceId: string | null | undefined;
+  selectedDeviceId: string | null | undefined;
+  engineAvailable: boolean;
+  catalogueSettled: boolean;
+}): 'idle' | 'ready' | 'pending' | 'unavailable' {
+  if (input.recoveryPending !== true) return 'idle';
+  if (!input.controlledDeviceId || input.controlledDeviceId !== input.selectedDeviceId) return 'idle';
+  return input.engineAvailable && input.catalogueSettled ? 'ready' : input.catalogueSettled ? 'unavailable' : 'pending';
+}
+
 export function isStoredAgentRestorePending(input: {
   storedAgentKind: NewSessionAgentKind | null | undefined;
   appliedStoredAgentKind: NewSessionAgentKind | null;
