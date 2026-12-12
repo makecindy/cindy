@@ -57,3 +57,23 @@ it.each([
   expect(rows.map(row => row.textContent).join('\n')).toBe(text);
   expect(rows.every(row => row.childElementCount === 0)).toBe(true);
 });
+
+it('preserves the current search match and selectable source when toggling wrap and line numbers', () => {
+  const text = 'final a = 1;\nfinal b = 2;';
+  const page = render(<TextDocumentPreview fileName="sample.dart" text={text} />);
+  const press = (action: string) => fireEvent.click(page.getByText('message.attachmentPreview.' + action));
+
+  press('find');
+  fireEvent.change(page.getByRole('textbox'), { target: { value: 'final' } });
+  press('next');
+  expect(page.getByText('2/2')).toBeTruthy();
+
+  for (const action of ['wrap', 'lineNumbers', 'wrap', 'lineNumbers']) {
+    press(action);
+    expect(page.getByText('2/2')).toBeTruthy();
+    const rows = Array.from(page.container.querySelectorAll('[data-selectable]'));
+    expect(rows.map(row => row.textContent).join('\n')).toBe(text);
+  }
+  press('previous');
+  expect(page.getByText('1/2')).toBeTruthy();
+});
