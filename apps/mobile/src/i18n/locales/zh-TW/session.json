@@ -196,6 +196,7 @@
     "photosAndVideos": "照片與影片",
     "takePhoto": "拍照",
     "file": "檔案",
+    "originalImage": "原圖",
     "joinConversation": "加入對話（{{num}} 張）",
     "paletteLoading": "讀取中",
     "noMatchingCommands": "沒有符合的指令",

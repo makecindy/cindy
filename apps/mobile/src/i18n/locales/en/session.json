@@ -196,6 +196,7 @@
     "photosAndVideos": "Photos and videos",
     "takePhoto": "Take Photo",
     "file": "File",
+    "originalImage": "Original image",
     "joinConversation": "Add to chat ({{num}})",
     "paletteLoading": "Loading",
     "noMatchingCommands": "No matching commands",

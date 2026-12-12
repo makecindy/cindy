@@ -273,6 +273,7 @@ import { buildDraftWorkerInitialTask } from '@cindy/maker-shared/orca-team';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { OriginalImageToggleRow } from '@/session/OriginalImageToggleRow';
 import { ContextSheetGoalCreateForm } from '@/session/ContextSheetGoalView';
 import type { MobileGoalLimitsInput } from '@cindy/maker-shared/device-link-contract';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
@@ -7725,6 +7726,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 onPress={() => void addLocalFileAttachment()}
                 dismissBeforePress
                   testID="newSession.contextSheetFileRow"
+              />
+              <OriginalImageToggleRow
+                disabled={creating}
+                testID="newSession.contextSheetOriginalImageRow"
               />
             </ContextSheetGroup>
 <ContextSheetGroup label={t('session.common.groupMode')}>

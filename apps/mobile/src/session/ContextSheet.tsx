@@ -6,6 +6,7 @@ import {
   ActivityIndicator,
   Pressable,
   StyleSheet,
+  Switch,
   View,
   useWindowDimensions,
 } from 'react-native';
@@ -269,6 +270,52 @@ export function ContextSheetRow({
           </>
         )}
       </View>
+    </Pressable>
+  );
+}
+
+export interface ContextSheetToggleRowProps {
+  icon?: ReactNode;
+  label: string;
+  value: boolean;
+  onValueChange: (value: boolean) => void;
+  disabled?: boolean;
+  testID?: string;
+}
+
+export function ContextSheetToggleRow({
+  icon,
+  label,
+  value,
+  onValueChange,
+  disabled,
+  testID,
+}: ContextSheetToggleRowProps) {
+  const styles = useThemedStyles(makeContextSheetStyles);
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="switch"
+      accessibilityState={{ checked: value, disabled: !!disabled }}
+      disabled={disabled}
+      onPress={() => onValueChange(!value)}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
+      testID={testID}
+    >
+      <View style={styles.rowLeft}>
+        {icon}
+        <Text style={styles.rowLabel}>{label}</Text>
+      </View>
+      <Switch
+        accessibilityElementsHidden
+        disabled={disabled}
+        importantForAccessibility="no"
+        onValueChange={onValueChange}
+        thumbColor={value ? colors.ctaText : colors.textSecondary}
+        trackColor={{ false: colors.surfaceChip, true: colors.cta }}
+        value={value}
+      />
     </Pressable>
   );
 }

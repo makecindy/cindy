@@ -199,6 +199,7 @@
     "photosAndVideos": "Photos et vidéos",
     "takePhoto": "Prendre une photo",
     "file": "Fichier",
+    "originalImage": "Image originale",
     "joinConversation": "Ajouter à la conversation ({{num}})",
     "paletteLoading": "Chargement",
     "noMatchingCommands": "Aucune commande correspondante",

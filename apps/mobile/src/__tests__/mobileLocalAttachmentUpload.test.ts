@@ -5,6 +5,7 @@ import {
   preprocessMobileImageForUpload,
 } from '@/session/mobileImagePreprocess';
 import {
+  MOBILE_LARGE_ATTACHMENT_UPLOAD_THRESHOLD_BYTES,
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
   type MobileLocalAttachmentUploadCandidate,
@@ -398,9 +399,15 @@ describe('createMobileLocalAttachmentUploadController', () => {
     const gate = gatedUpload();
     const { deps, pendingSnapshots, uploaded, discarded } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
-    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg'), candidate('d.jpg')], { token: 't' });
+    controller.enqueue([
+      candidate('a.jpg'),
+      candidate('b.jpg'),
+      candidate('c.jpg'),
+      candidate('d.jpg'),
+      candidate('e.jpg'),
+    ], { token: 't' });
     await flush();
-    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
 
     controller.removeAll();
     expect(pendingSnapshots.at(-1)).toHaveLength(0);
@@ -408,17 +415,18 @@ describe('createMobileLocalAttachmentUploadController', () => {
     gate.release('a.jpg');
     gate.release('b.jpg');
     gate.release('c.jpg');
+    gate.release('d.jpg');
     await controller.waitForIdle();
     await flush();
     expect(uploaded).toHaveLength(0);
-    expect(discarded.map((item) => item.name)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+    expect(discarded.map((item) => item.name)).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
     expect(gate.inFlight()).toEqual([]);
 
-    controller.enqueue([candidate('e.jpg')], { token: 't' });
+    controller.enqueue([candidate('f.jpg')], { token: 't' });
     await flush();
-    gate.release('e.jpg');
+    gate.release('f.jpg');
     await controller.waitForIdle();
-    expect(uploaded.map((item) => item.attachment.name)).toEqual(['e.jpg']);
+    expect(uploaded.map((item) => item.attachment.name)).toEqual(['f.jpg']);
   });
 
   it('token 传 Promise:同步即入 pending,任务等 token 就位后用它上传(粘贴抢发窗口修复)', async () => {
@@ -486,19 +494,146 @@ describe('createMobileLocalAttachmentUploadController', () => {
     controller.dispose();
   });
 
-  it('并发上限 3:第四个要等前面完成后才开跑', async () => {
+  it('普通/小文件上传并发上限 4:第 5 个要等前面完成后才开跑', async () => {
     const gate = gatedUpload();
     const { deps } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
-    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg'), candidate('d.jpg')], { token: 't' });
+    controller.enqueue([
+      candidate('a.jpg'),
+      candidate('b.jpg'),
+      candidate('c.jpg'),
+      candidate('d.jpg'),
+      candidate('e.jpg'),
+    ], { token: 't' });
     await flush();
-    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
     gate.release('a.jpg');
     await flush();
-    expect(gate.inFlight()).toEqual(['b.jpg', 'c.jpg', 'd.jpg']);
+    expect(gate.inFlight()).toEqual(['b.jpg', 'c.jpg', 'd.jpg', 'e.jpg']);
     gate.release('b.jpg');
     gate.release('c.jpg');
     gate.release('d.jpg');
+    gate.release('e.jpg');
+    await controller.waitForIdle();
+  });
+
+  it('准备阶段与网络上传解耦:准备并发上限 2 且不等待网络上传完成即可预准备下一张', async () => {
+    const uploadGate = gatedUpload();
+    const prepGates = new Map<string, () => void>();
+    const prepStarted: string[] = [];
+    const { deps } = makeDeps({
+      preprocess: (img) => new Promise((resolve) => {
+        prepStarted.push(img.name);
+        prepGates.set(img.name, () => {
+          prepGates.delete(img.name);
+          resolve(img);
+        });
+      }),
+      upload: uploadGate.upload,
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([candidate('p1.jpg'), candidate('p2.jpg'), candidate('p3.jpg'), candidate('p4.jpg')], { token: 't' });
+    await flush();
+    expect(prepStarted).toEqual(['p1.jpg', 'p2.jpg']);
+    expect(uploadGate.inFlight()).toEqual([]);
+
+    prepGates.get('p1.jpg')!();
+    await flush();
+    expect(uploadGate.inFlight()).toEqual(['p1.jpg']);
+    expect(prepStarted).toEqual(['p1.jpg', 'p2.jpg', 'p3.jpg']);
+
+    prepGates.get('p2.jpg')!();
+    await flush();
+    expect(uploadGate.inFlight()).toEqual(['p1.jpg', 'p2.jpg']);
+    expect(prepStarted).toEqual(['p1.jpg', 'p2.jpg', 'p3.jpg', 'p4.jpg']);
+
+    prepGates.get('p3.jpg')!();
+    prepGates.get('p4.jpg')!();
+    await flush();
+    expect(uploadGate.inFlight()).toEqual(['p1.jpg', 'p2.jpg', 'p3.jpg', 'p4.jpg']);
+
+    for (const name of ['p1.jpg', 'p2.jpg', 'p3.jpg', 'p4.jpg']) uploadGate.release(name);
+    await controller.waitForIdle();
+  });
+
+  it('大文件(>10 MiB)上传并发上限 2 且不阻塞后续小图 4 路并行上传', async () => {
+    const gate = gatedUpload();
+    const { deps } = makeDeps({ upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    const largeBytes = MOBILE_LARGE_ATTACHMENT_UPLOAD_THRESHOLD_BYTES + 1;
+    const large = (name: string) => ({ ...candidate(name, 'file'), size: largeBytes });
+    controller.enqueue([
+      large('big1.mov'),
+      large('big2.mov'),
+      large('big3.mov'),
+      candidate('s1.jpg'),
+      candidate('s2.jpg'),
+      candidate('s3.jpg'),
+      candidate('s4.jpg'),
+      candidate('s5.jpg'),
+    ], { token: 't' });
+    await flush();
+    expect(gate.inFlight()).toEqual(['big1.mov', 'big2.mov', 's1.jpg', 's2.jpg', 's3.jpg', 's4.jpg']);
+
+    gate.release('big1.mov');
+    gate.release('s1.jpg');
+    await flush();
+    expect(gate.inFlight()).toEqual(['big2.mov', 's2.jpg', 's3.jpg', 's4.jpg', 'big3.mov', 's5.jpg']);
+
+    for (const name of ['big2.mov', 'big3.mov', 's2.jpg', 's3.jpg', 's4.jpg', 's5.jpg']) gate.release(name);
+    await controller.waitForIdle();
+  });
+
+  it('preprocess 生成新产物或候选标明 alreadySnapshotted 时向 upload 透传 alreadySnapshotted,原始外部文件不标', async () => {
+    const receivedOpts: Array<{ name: string; alreadySnapshotted?: boolean }> = [];
+    const { deps } = makeDeps({
+      preprocess: async (img) => img.name === 'shrunk.jpg'
+        ? { ...img, uri: 'file:///cache/shrunk-out.jpg', size: 120_000 }
+        : img,
+      upload: async (c, _uri, opts) => {
+        receivedOpts.push({ name: c.name, alreadySnapshotted: opts.alreadySnapshotted });
+        return attachmentFor(c.name);
+      },
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([
+      candidate('raw.jpg'),
+      candidate('shrunk.jpg'),
+      { ...candidate('picked.pdf', 'file'), alreadySnapshotted: true },
+    ], { token: 't' });
+    await controller.waitForIdle();
+    expect(receivedOpts).toEqual([
+      { name: 'raw.jpg', alreadySnapshotted: undefined },
+      { name: 'shrunk.jpg', alreadySnapshotted: true },
+      { name: 'picked.pdf', alreadySnapshotted: true },
+    ]);
+  });
+
+  it('remove / removeAll 清理处于 prepared 待传状态的临时产物', async () => {
+    const gate = gatedUpload();
+    const cleaned: string[][] = [];
+    const { deps } = makeDeps({
+      preprocess: async (img) => ({ ...img, uri: `file:///cache/prep-${img.name}`, size: 500_000 }),
+      upload: gate.upload,
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    const makeTracked = (name: string) => ({
+      ...candidate(name),
+      cleanupLocalUris: async (uris: readonly string[]) => { cleaned.push([...uris]); },
+    });
+    controller.enqueue([
+      makeTracked('u1.jpg'),
+      makeTracked('u2.jpg'),
+      makeTracked('u3.jpg'),
+      makeTracked('u4.jpg'),
+      makeTracked('u5.jpg'),
+    ], { token: 't' });
+    await flush();
+    expect(gate.inFlight()).toEqual(['u1.jpg', 'u2.jpg', 'u3.jpg', 'u4.jpg']);
+    controller.remove('local-attachment-upload-5');
+    await flush();
+    expect(cleaned).toEqual([[candidate('u5.jpg').uri, 'file:///cache/prep-u5.jpg']]);
+    for (const name of ['u1.jpg', 'u2.jpg', 'u3.jpg', 'u4.jpg']) gate.release(name);
     await controller.waitForIdle();
   });
 
@@ -520,17 +655,26 @@ describe('createMobileLocalAttachmentUploadController', () => {
     const gate = gatedUpload();
     const { deps, pendingSnapshots, discarded, uploaded } = makeDeps({ upload: gate.upload });
     const controller = createMobileLocalAttachmentUploadController(deps);
-    controller.enqueue([candidate('a.jpg'), candidate('b.jpg'), candidate('c.jpg')], { token: 't' });
+    controller.enqueue([
+      candidate('a.jpg'),
+      candidate('b.jpg'),
+      candidate('c.jpg'),
+      candidate('d.jpg'),
+      candidate('e.jpg'),
+    ], { token: 't' });
     await flush();
-    const queuedId = pendingSnapshots[0]?.[2]?.localId;
+    expect(gate.inFlight()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']);
+    const queuedId = pendingSnapshots[0]?.[4]?.localId;
     expect(queuedId).toBeTruthy();
     controller.remove(queuedId!);
     gate.release('a.jpg');
     gate.release('b.jpg');
+    gate.release('c.jpg');
+    gate.release('d.jpg');
     const { failedCount } = await controller.waitForIdle();
     expect(failedCount).toBe(0);
     expect(discarded).toHaveLength(0);
-    expect(uploaded).toHaveLength(2);
+    expect(uploaded).toHaveLength(4);
   });
 
   it('remove in-flight 任务:立即从 pending 消失,完成后回收 OSS 对象且不回调宿主', async () => {
@@ -1062,7 +1206,8 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     const a = vi.fn();
     const b = vi.fn();
     const c = vi.fn();
-    const q = vi.fn();
+    const c2 = vi.fn();
+    const c3 = vi.fn();
     const e = vi.fn();
     const { deps } = makeDeps({ upload: () => new Promise(() => undefined) });
     const controller = createMobileLocalAttachmentUploadController(deps);
@@ -1070,15 +1215,17 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
       { ...candidate('a.jpg'), onAbandoned: a },
       { ...candidate('b.jpg'), onAbandoned: b },
       { ...candidate('c.jpg'), onAbandoned: c },
-      { ...candidate('q.jpg'), onAbandoned: q },
+      { ...candidate('c2.jpg'), onAbandoned: c2 },
+      { ...candidate('c3.jpg'), onAbandoned: c3 },
     ], { token: 't' });
     await flush();
     controller.removeAll();
-    expect(q).toHaveBeenCalledTimes(1);
+    expect(c3).toHaveBeenCalledTimes(1);
     await flush();
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(1);
     expect(c).toHaveBeenCalledTimes(1);
+    expect(c2).toHaveBeenCalledTimes(1);
     controller.enqueue([{ ...candidate('e.jpg'), onAbandoned: e }], { token: 't' });
     await flush();
     controller.dispose();
@@ -1087,7 +1234,7 @@ describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
     await flush();
     const d = vi.fn();
     controller.enqueue([{ ...candidate('d.jpg'), onAbandoned: d }], { token: 't' });
-    for (const fn of [a, b, c, q, e, d]) expect(fn).toHaveBeenCalledTimes(1);
+    for (const fn of [a, b, c, c2, c3, e, d]) expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it('交接给持久发件箱:提交后才回调(文件已复制),回滚不回调', async () => {

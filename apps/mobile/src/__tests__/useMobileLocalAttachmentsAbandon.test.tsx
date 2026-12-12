@@ -6,6 +6,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import { resetSendOriginalImagesPreferenceForTests } from '@/session/originalImagePreference';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
 import { useComposerImageExpansion } from '@/session/useComposerImageExpansion';
 import {
@@ -24,6 +25,19 @@ const runtime = vi.hoisted(() => ({
   pickDocument: vi.fn(),
   deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
+  asyncStorageGetItem: vi.fn<() => Promise<string | null>>(async () => null),
+  preprocess: vi.fn(async (input: { uri: string; name: string; mimeType?: string; size: number }) => input),
+}));
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: () => runtime.asyncStorageGetItem(),
+    setItem: vi.fn(async () => undefined),
+  },
+}));
+vi.mock('@/session/mobileImagePreprocess', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/mobileImagePreprocess')>(),
+  preprocessMobileImageForUpload: (input: { uri: string; name: string; mimeType?: string; size: number }) => runtime.preprocess(input),
 }));
 
 vi.mock('react-native', () => ({ Platform: { get OS() { return runtime.platform; } } }));
@@ -91,6 +105,9 @@ beforeEach(() => {
   runtime.deleteFile.mockReset();
   runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
+  resetSendOriginalImagesPreferenceForTests();
+  runtime.asyncStorageGetItem.mockReset().mockResolvedValue(null);
+  runtime.preprocess.mockReset().mockImplementation(async (input) => input);
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => act(() => root.unmount()));
@@ -563,6 +580,42 @@ describe('pasted images arriving while a picker is open', () => {
     expect(overflowAbandoned).toHaveBeenCalledOnce();
     expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png', 'kept.jpg']);
     expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.maxAttachments');
+  });
+
+  it('keeps send waiting for pasted images even when original-image preference storage read is still pending', async () => {
+    let resolvePref!: (value: string | null) => void;
+    runtime.asyncStorageGetItem.mockReturnValueOnce(new Promise((resolve) => { resolvePref = resolve; }));
+    const harness = mount('session-a');
+
+    act(() => harness.latest().beginPastePlaceholders(1));
+    let waitSettled = false;
+    const waitPromise = harness.latest().waitForPendingUploads().then((res) => {
+      waitSettled = true;
+      return res;
+    });
+
+    await act(async () => {
+      await harness.latest().addPastedImages(['file:///cache/cindy-composer-paste-fast.png']);
+      await flush();
+    });
+    expect(waitSettled).toBe(false);
+    expect(harness.latest().pendingUploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+    expect(runtime.uploads).toHaveLength(0);
+
+    await act(async () => {
+      resolvePref('1');
+      await flush();
+    });
+    expect(waitSettled).toBe(false);
+    expect(runtime.preprocess).not.toHaveBeenCalled();
+    expect(runtime.uploads.map((item) => item.name)).toEqual(['pasted-image-1.png']);
+
+    await act(async () => {
+      runtime.uploads[0].resolve();
+      await waitPromise;
+    });
+    expect(waitSettled).toBe(true);
+    expect(harness.options.onUploaded).toHaveBeenCalledOnce();
   });
 });
 

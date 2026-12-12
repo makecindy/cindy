@@ -196,6 +196,7 @@
     "photosAndVideos": "사진 및 동영상",
     "takePhoto": "사진 촬영",
     "file": "파일",
+    "originalImage": "원본 이미지",
     "joinConversation": "대화에 추가 ({{num}}장)",
     "paletteLoading": "불러오는 중",
     "noMatchingCommands": "일치하는 명령이 없습니다",

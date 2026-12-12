@@ -196,6 +196,7 @@
     "photosAndVideos": "写真と動画",
     "takePhoto": "写真を撮る",
     "file": "ファイル",
+    "originalImage": "オリジナル画像",
     "joinConversation": "会話に追加（{{num}} 枚）",
     "paletteLoading": "読み込み中",
     "noMatchingCommands": "一致するコマンドがありません",

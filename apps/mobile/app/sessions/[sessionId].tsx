@@ -475,6 +475,7 @@ import {
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { OriginalImageToggleRow } from '@/session/OriginalImageToggleRow';
 import { ContextSheetGoalView, goalStatusLabel } from '@/session/ContextSheetGoalView';
 import { parseGoalLimitsRouteParam } from '@/session/goalLimitsRouteParam';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
@@ -12580,6 +12581,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   onPress={() => void addLocalFileAttachment()}
                   dismissBeforePress
                   testID="session.contextSheetFileRow"
+                />
+                <OriginalImageToggleRow
+                  disabled={!canUseComposer}
+                  testID="session.contextSheetOriginalImageRow"
                 />
               </ContextSheetGroup>
               {!isSharedTaskPeer(deviceId) && !sessionManagedByHost ? (

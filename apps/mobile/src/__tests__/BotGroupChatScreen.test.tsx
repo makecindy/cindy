@@ -240,7 +240,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
+  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image', 'Maximize2',
     'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2']
     .map((name) => [name, () => null]),
 ));
@@ -415,6 +415,8 @@ vi.mock('@/session/ContextSheet', () => ({
   ContextSheetGroup: ({ label, children }: any) => el('section', { 'aria-label': label }, children),
   ContextSheetRow: ({ label, detail, onPress, disabled, testID }: any) => el('button',
     { 'data-testid': testID, disabled, onClick: onPress }, label, detail ? el('small', null, detail) : null),
+  ContextSheetToggleRow: ({ label, value, onValueChange, disabled, testID }: any) => el('button',
+    { 'data-testid': testID, role: 'switch', 'aria-checked': value, disabled, onClick: () => onValueChange(!value) }, label),
 }));
 vi.mock('@/session/ContextSheetMediaViews', () => ({
   RecentPhotosStrip: ({ onToggleAsset, testID }: any) => el('button',

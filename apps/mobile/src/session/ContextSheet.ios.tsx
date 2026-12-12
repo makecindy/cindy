@@ -47,6 +47,7 @@ import type {
   ContextSheetSelectRowProps,
   ContextSheetProps,
   ContextSheetRowProps,
+  ContextSheetToggleRowProps,
   ContextSheetFooterButtonProps,
   ContextSheetTextFieldProps,
   ContextSheetToolbarRowProps,
@@ -267,6 +268,35 @@ export function ContextSheetRow(props: ContextSheetRowProps) {
     </Button>
   );
 }
+export function ContextSheetToggleRow(props: ContextSheetToggleRowProps) {
+  const { colors } = useTheme();
+  const inactive = !!props.disabled;
+  return (
+    <Toggle
+      isOn={props.value}
+      onIsOnChange={props.onValueChange}
+      testID={props.testID}
+      modifiers={[
+        listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }),
+        frame({ minHeight: 44 }),
+        disable(inactive),
+        tint(colors.inputCaret),
+      ]}
+    >
+      <HStack spacing={spacing.sm}>
+        {props.icon ? (
+          <RNHostView matchContents>
+            <View style={{ width: 28, height: 28, justifyContent: "center", opacity: inactive ? 0.38 : 1 }}>
+              {props.icon}
+            </View>
+          </RNHostView>
+        ) : null}
+        <Text>{props.label}</Text>
+      </HStack>
+    </Toggle>
+  );
+}
+
 export function ContextSheetFooterButton(props: ContextSheetFooterButtonProps) {
   const { colors } = useTheme();
   const glassStyle = useNativeGlassButtonStyle({ prominent: true });

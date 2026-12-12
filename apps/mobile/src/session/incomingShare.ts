@@ -16,6 +16,7 @@ import {
 } from '@/session/attachments';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import type { NewSessionDeviceOption } from '@/session/newSession';
+import { getSendOriginalImagesPreference } from '@/session/originalImagePreference';
 import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
 
 export interface IncomingShareBatch {
@@ -692,11 +693,28 @@ function replaceImageExtension(name: string): string {
   return ext ? `${name.slice(0, -ext.length)}.jpg` : `${name}.jpg`;
 }
 
+export function hasIncomingShareImagePayload(payloads: readonly ResolvedSharePayload[]): boolean {
+  for (const payload of payloads) {
+    if (!isFilePayload(payload)) continue;
+    const uri = payload.contentUri?.trim()
+      || (payload.shareType === 'file' || payload.shareType === 'image'
+        ? payload.value.trim()
+        : '');
+    if (!uri || !uri.startsWith('file://')) continue;
+    if (payload.contentType === 'image' || payload.shareType === 'image') return true;
+    const name = payload.originalName?.trim() || basenameFromUri(uri);
+    if (name && categorizeMobileAttachment(name) === 'image') return true;
+  }
+  return false;
+}
+
 export function selectIncomingShareUploadCandidates(
   payloads: readonly ResolvedSharePayload[],
+  options?: { original?: boolean },
 ): IncomingShareUploadSelection {
   const candidates: MobileLocalAttachmentUploadCandidate[] = [];
   const rejectedUris: string[] = [];
+  const original = options?.original ?? getSendOriginalImagesPreference();
 
   for (const payload of payloads) {
     if (!isFilePayload(payload)) continue;
@@ -730,24 +748,27 @@ export function selectIncomingShareUploadCandidates(
         size,
         mimeType: payload.contentMimeType?.trim() || payload.mimeType?.trim() || undefined,
         resolve: async () => {
-          const resolved = await resolvePastedImageAsset(uri, index);
+          const resolved = await resolvePastedImageAsset(uri, index, { original });
           return {
             uri: resolved.uri,
             name: replaceImageExtension(name),
             mimeType: resolved.mimeType,
             size: 0,
             skipPreprocess: true,
+            ...(resolved.uri !== uri ? { alreadySnapshotted: true } : {}),
           };
         },
       });
       continue;
     }
+    const kind = candidateKind(category);
     candidates.push({
-      kind: candidateKind(category),
+      kind,
       uri,
       name,
       size,
       mimeType: payload.contentMimeType?.trim() || payload.mimeType?.trim() || undefined,
+      ...(kind === 'image' && original ? { skipPreprocess: true } : {}),
     });
   }
 
