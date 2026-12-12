@@ -798,6 +798,25 @@ describe('botGroupChatService', () => {
     expect(h.sqlite!.prepare('SELECT COUNT(*) AS n FROM bot_group_members').get()).toEqual({ n: 0 });
     expect(await harness.service.getGroup(groupId)).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   });
+
+  it('shows the workdir notice when a cold start is refused for its plan work directory', async () => {
+    const harness = createHarness(() => null);
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '@咪咪 在吗', mentions: { all: false, botIds: ['mimi'] }, clientId: 'c-1' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(1));
+    const call = harness.dispatches[0]!;
+    await harness.service.settleLaneTurn({
+      sessionId: call.sessionId,
+      activeInputClientId: call.clientId,
+      outcome: 'error',
+      resultText: '',
+      failureCode: 'RUNTIME_ERROR',
+      undispatched: true,
+      workdirUnavailable: true,
+    });
+    const group = await waitForIdle(harness, groupId);
+    expect(group.messages.at(-1)).toMatchObject({ kind: 'notice', noticeCode: 'workdir-unavailable', authorName: '咪咪' });
+  });
 });
 
 describe('group mention and prompt helpers', () => {

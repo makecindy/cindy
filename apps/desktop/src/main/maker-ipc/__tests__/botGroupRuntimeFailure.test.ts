@@ -117,6 +117,19 @@ describe('group runtime failure diagnostics', () => {
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
   });
 
+  it('recognizes the workdir marker after the send failure flattened the error', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service, 'lane', 'cold-input', 'failed',
+      'LAZY_CREATE_FAILED: [BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用',
+    );
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workdirUnavailable: true }),
+    );
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: rehydrate failed');
+    expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
+  });
+
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {
     const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
     await settleUndispatchedBotGroupTurn(

@@ -10,6 +10,7 @@ import { ensureBotChatOnlyWorkspaceDir, ensureBotWorkspaceDir } from './botProfi
 import { getDbClient } from '../localDb/client/current.js';
 import { botGroupPlans, botSessionLinks, sessions } from '../localDb/schema.js';
 import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
@@ -29,7 +30,7 @@ export async function privateBotWorkspace(botId: string, projectMode: boolean, d
   if (projectMode) {
     const workspace = teammateWorkspaceDir(root, botId);
     const projectDir = await (deps.registeredProject ?? registeredTaskProject)(workspace);
-    const workingDir = projectDir ?? (await (deps.isDirectory ?? isExistingDirectory)(workspace) ? workspace : undefined);
+    const workingDir = projectDir ?? (await probeWorkspace(deps, workspace) ? workspace : undefined);
     return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir };
   }
   const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(
@@ -38,18 +39,44 @@ export async function privateBotWorkspace(botId: string, projectMode: boolean, d
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };
 }
 
+async function probeWorkspace(deps: BotWorkspaceRuntimeDeps, dir: string): Promise<boolean> {
+  try {
+    return await (deps.isDirectory ?? isExistingDirectory)(dir);
+  } catch (error) {
+    throw workspaceUnavailable(error);
+  }
+}
+
 export class BotPlanWorkDirUnavailableError extends Error {
   readonly code = 'BOT_GROUP_WORKDIR_UNAVAILABLE';
   constructor() {
-    super('分工的工作目录不可用');
+    super('[BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用');
   }
+}
+
+export function isBotPlanWorkDirUnavailableText(value: unknown): boolean {
+  return typeof value === 'string' && value.includes('[BOT_GROUP_WORKDIR_UNAVAILABLE]');
 }
 
 async function isExistingDirectory(dir: string): Promise<boolean> {
   try {
     return (await stat(dir)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function workspaceUnavailable(cause: unknown): Error {
+  return Object.assign(createIpcError('PRECONDITION_FAILED', '[BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限'), { cause });
+}
+
+async function groupWorkspaceUsable(isDirectory: (dir: string) => Promise<boolean>, dir: string): Promise<boolean> {
+  try {
+    return await isDirectory(dir);
   } catch {
-    return false;
+    throw new BotPlanWorkDirUnavailableError();
   }
 }
 
@@ -96,7 +123,7 @@ export async function prepareBotWorkspaceRuntime(
       workDir = lane?.workingDir;
     }
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!workDir || !(await isDirectory(workDir))) throw new BotPlanWorkDirUnavailableError();
+    if (!workDir || !(await groupWorkspaceUsable(isDirectory, workDir))) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = workDir;
     opts.workspaceKind = lane?.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane?.projectDir ?? undefined;
@@ -106,7 +133,7 @@ export async function prepareBotWorkspaceRuntime(
 
   if (groupRouteKey && lane?.workingDir) {
     const isDirectory = deps.isDirectory ?? isExistingDirectory;
-    if (!(await isDirectory(lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
+    if (!(await groupWorkspaceUsable(isDirectory, lane.workingDir))) throw new BotPlanWorkDirUnavailableError();
     opts.workingDir = lane.workingDir;
     opts.workspaceKind = lane.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane.projectDir ?? undefined;
@@ -122,7 +149,7 @@ export async function prepareBotWorkspaceRuntime(
     workingDir: sessions.workingDir, createdAt: sessions.createdAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
   let dir = workspace.workingDir;
   if (!dir) {
-    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await isExistingDirectory(stored.workingDir)
+    dir = stored?.workingDir && isManagedDialogueWorkspace(stored.workingDir) && await probeWorkspace(deps, stored.workingDir)
       ? stored.workingDir : (deps.dialogueWorkspace ?? ensureDialogueWorkspaceDir)(sessionId, stored?.createdAt ?? Date.now());
   }
   opts.workingDir = dir;
