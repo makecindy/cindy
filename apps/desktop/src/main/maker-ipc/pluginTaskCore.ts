@@ -141,12 +141,6 @@ interface TurnTokenEntry {
   cacheCreate: number;
 }
 
-function isSingleRequestTurnDetails(details: Record<string, unknown>): boolean {
-  if (details.steps === 1) return true;
-  const trace = details.trace;
-  return Boolean(trace && typeof trace === 'object' && !Array.isArray(trace) && (trace as { requests?: unknown }).requests === 1);
-}
-
 function isGatewayBilling(source: { billingSource?: unknown; providerId?: unknown } | null | undefined): boolean {
   return source?.billingSource === 'cindy-ai' || source?.providerId === 'xd';
 }
@@ -192,7 +186,6 @@ function referenceMoneyForTurnTokenEntries(
   allEntries: readonly TurnTokenEntry[],
   registry: ModelRegistry | null | undefined,
   at: Date,
-  singleRequest: boolean,
   maxRequestInputTokens?: number,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const inputByModel = new Map<string, number>();
@@ -206,13 +199,12 @@ function referenceMoneyForTurnTokenEntries(
     if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
     const key = catalogReferenceModelKey(entry.model, registry);
     const totalModelInput = inputByModel.get(key) ?? 0;
-    const aggregateInputTokens = !singleRequest && maxRequestInputTokens !== undefined
+    const aggregateInputTokens = maxRequestInputTokens !== undefined
       ? Math.min(totalModelInput, maxRequestInputTokens)
       : totalModelInput;
     const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
       at,
       aggregateInputTokens,
-      singleRequest,
     }) : undefined;
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])
@@ -242,7 +234,6 @@ function fallbackReferenceMoneyForTurnDetails(
     entries,
     registry,
     at,
-    isSingleRequestTurnDetails(details),
     maxRequestInputTokensFromDetails(details),
   );
   return { rows: resolved.rows, unpriced: !complete || resolved.unpriced };
@@ -283,24 +274,19 @@ function lookupGatewayCostDiscount(
   return undefined;
 }
 
-function moneyToUsd(money: UsageCostMoney, rate: number): number | null {
-  if (money.currency === 'USD') return money.amount;
-  if (money.currency === 'CNY') return money.amount / rate;
-  return null;
-}
-
-function normalizeGatewayCostRows(
+/**
+ * 网关实扣金额还原为折前金额。仅按每行实扣金额与当前价格表折扣反推，不用目录价重算整轮：
+ * 整轮重算无法分辨 Fast 加价与长上下文分档，会低估评测费用。
+ */
+function restoreGatewayRowDiscounts(
   costRows: readonly UsageCostRow[],
   details: Record<string, unknown> | null,
-  registry: ModelRegistry | null | undefined,
   gatewayPricing: ModelPricingCatalog | null | undefined,
   catalogDiscounts: ReadonlyMap<string, number>,
-  at: Date,
-  rate: number,
-): { monies: UsageCostMoney[]; repricedFullTurn: boolean } {
+): UsageCostMoney[] {
   const gatewayTurn = isGatewayBilling(details);
   const fallbackModel = typeof details?.model === 'string' ? details.model : '';
-  const undiscountedRows = costRows.map(entry => {
+  return costRows.map(entry => {
     const isGatewayRow = isGatewayBilling(entry) || gatewayTurn;
     if (!isGatewayRow || entry.money.kind !== 'actual-cost') return entry.money;
     const discount = lookupGatewayCostDiscount(entry.model || fallbackModel, gatewayPricing, catalogDiscounts);
@@ -312,20 +298,6 @@ function normalizeGatewayCostRows(
       kind: 'value-estimate' as const,
     };
   });
-  const allGatewayRows = costRows.every(entry => isGatewayBilling(entry) || gatewayTurn);
-  if (!allGatewayRows || !details || turnUsageDetailsTokens(details) <= 0) {
-    return { monies: undiscountedRows, repricedFullTurn: false };
-  }
-  const reprice = fallbackReferenceMoneyForTurnDetails(details, registry, at);
-  if (reprice.unpriced || reprice.rows.length === 0 || !reprice.rows.every(item => item.currency === 'USD')) {
-    return { monies: undiscountedRows, repricedFullTurn: false };
-  }
-  const repriceUsd = reprice.rows.reduce((sum, item) => sum + item.amount, 0);
-  const undiscountedUsd = undiscountedRows.reduce((sum, item) => sum + (moneyToUsd(item, rate) ?? 0), 0);
-  if (repriceUsd > 0 && undiscountedUsd > repriceUsd * 1.4) {
-    return { monies: undiscountedRows, repricedFullTurn: false };
-  }
-  return { monies: reprice.rows, repricedFullTurn: true };
 }
 
 function supplementalMissingPerModelMoney(
@@ -333,26 +305,27 @@ function supplementalMissingPerModelMoney(
   details: Record<string, unknown> | null,
   registry: ModelRegistry | null | undefined,
   at: Date,
-): UsageCostMoney[] {
-  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return [];
-  if (!costRows.every(entry => entry.model.trim().length > 0)) return [];
+): { rows: UsageCostMoney[]; unpriced: boolean } {
+  const none = { rows: [], unpriced: false };
+  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return none;
+  // 带空模型名的行是无法归属到具体模型的差额，可能已含子代理费用；此时补算会重复计费，保守跳过。
+  if (!costRows.every(entry => entry.model.trim().length > 0)) return none;
   const { entries } = extractTurnTokenEntries(details);
-  if (entries.length <= 1) return [];
+  if (entries.length <= 1) return none;
   const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
   const missingEntries = entries.filter(entry =>
     entry.model.trim().length > 0 &&
     entry.input + entry.output + entry.cacheRead + entry.cacheCreate > 0 &&
     !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
   );
-  if (missingEntries.length === 0) return [];
+  if (missingEntries.length === 0) return none;
   return referenceMoneyForTurnTokenEntries(
     missingEntries,
     entries,
     registry,
     at,
-    isSingleRequestTurnDetails(details),
     maxRequestInputTokensFromDetails(details),
-  ).rows;
+  );
 }
 
 export function summarizePluginSessionMessages(
@@ -398,16 +371,10 @@ export function summarizePluginSessionMessages(
       if (fallback.unpriced) hasUnpricedTurn = true;
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
-      let repricedFullTurn = false;
-      if (hasGatewayRow) {
-        const normalized = normalizeGatewayCostRows(costRows, details, registry, gatewayPricing, catalogDiscounts, at, rate);
-        monies = normalized.monies;
-        repricedFullTurn = normalized.repricedFullTurn;
-      }
-      if (!repricedFullTurn) {
-        const supplemental = supplementalMissingPerModelMoney(costRows, details, registry, at);
-        if (supplemental.length > 0) monies = [...monies, ...supplemental];
-      }
+      if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
+      const supplemental = supplementalMissingPerModelMoney(costRows, details, registry, at);
+      if (supplemental.rows.length > 0) monies = [...monies, ...supplemental.rows];
+      if (supplemental.unpriced) hasUnpricedTurn = true;
     }
 
     for (const money of monies) {

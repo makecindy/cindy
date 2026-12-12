@@ -77,6 +77,17 @@ export interface RecordSessionClaudeTurnUsageDeps {
   readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
+/** 请求边界未知时，只有整轮输入也低于最低分档门槛，才能确定每个请求都落在基础档。 */
+function wholeTurnStaysBelowFirstBand(
+  deltas: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number },
+  quote: { inputTokenPriceBands?: readonly { minInputTokens: number }[] } | undefined,
+): boolean {
+  const bands = quote?.inputTokenPriceBands;
+  if (!bands?.length) return true;
+  const lowestTier = Math.min(...bands.map(band => band.minInputTokens).filter(min => min > 0));
+  return Number.isFinite(lowestTier) && deltas.inputTokens + deltas.cacheReadTokens + deltas.cacheCreateTokens < lowestTier;
+}
+
 export function recordSessionClaudeTurnUsage(
   deps: RecordSessionClaudeTurnUsageDeps,
   session: Session,
@@ -348,7 +359,12 @@ export function recordSessionClaudeTurnUsage(
               ? m.segments && m.segments.length > 0
                 ? computePriceQuoteTurnMoney(m.deltas, subscriptionQuote, m.segments)
                 : (m.segments === undefined || claudeUsageSegmentsComplete) && !hasNonStandardObservedSegment
-                  ? computePriceQuoteTurnMoney({ ...m.deltas, requestBoundaryUnknown: true }, subscriptionQuote)
+                  ? computePriceQuoteTurnMoney(
+                      wholeTurnStaysBelowFirstBand(m.deltas, subscriptionQuote)
+                        ? m.deltas
+                        : { ...m.deltas, requestBoundaryUnknown: true },
+                      subscriptionQuote,
+                    )
                   : null
               : null;
           if (subscriptionEstimate?.amount) {

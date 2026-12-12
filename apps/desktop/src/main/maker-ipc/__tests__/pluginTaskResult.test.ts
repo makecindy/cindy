@@ -233,7 +233,7 @@ describe('collaboration results across the plugin task pipe', () => {
     expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
   });
 
-  it('normalizes discounted gateway turns to undiscounted USD parity and preserves tiered or fast gateway multipliers', () => {
+  it('restores discounted gateway rows to undiscounted USD and keeps tiered or fast gateway multipliers', () => {
     const at = Date.parse('2026-12-10T00:00:00Z');
     const gatewayPricing = gatewayPricingCatalog([
       {
@@ -274,8 +274,8 @@ describe('collaboration results across the plugin task pipe', () => {
           totalTokens: 1_000_000,
         },
       }),
-    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 6.7, gatewayPricing });
-    expect(resolvePluginSessionCostUsage(null, flatGateway, 6.7)).toEqual({
+    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
+    expect(resolvePluginSessionCostUsage(null, flatGateway, 7)).toEqual({
       costUSD: 4,
       approximate: true,
       costBasis: 'reference',
@@ -363,7 +363,8 @@ describe('collaboration results across the plugin task pipe', () => {
       reason: null,
     });
 
-    const singleRequestHighTier = summarizePluginSessionMessages([{
+    // 轮次步数或轨迹只覆盖主请求，不能证明整轮是单请求：高档上下文不得按单次请求计价。
+    const unprovenSingleRequestHighTier = summarizePluginSessionMessages([{
       sessionId: 'codex-single',
       role: 'assistant',
       createdAt: at,
@@ -375,16 +376,12 @@ describe('collaboration results across the plugin task pipe', () => {
           cacheReadTokens: 0,
           cacheCreateTokens: 0,
           totalTokens: 310_000,
+          steps: 1,
           trace: { requests: 1 },
         },
       }),
     }], { registry: BUNDLED_CATALOG.modelRegistry });
-    expect(resolvePluginSessionCostUsage(null, singleRequestHighTier)).toEqual({
-      costUSD: 1.35,
-      approximate: true,
-      costBasis: 'reference',
-      reason: null,
-    });
+    expect(resolvePluginSessionCostUsage(null, unprovenSingleRequestHighTier).costUSD).toBeNull();
 
     const aliasedBanded = summarizePluginSessionMessages([{
       sessionId: 'codex-alias-band',
@@ -472,5 +469,31 @@ describe('collaboration results across the plugin task pipe', () => {
       costBasis: 'reference',
       reason: null,
     });
+
+    const unpricedSubagentBackfill = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent-unpriced',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          inputTokens: 1_010_000,
+          outputTokens: 20_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_030_000,
+          perModelTokens: [
+            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'vendor/not-in-catalog', inputTokens: 10_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, unpricedSubagentBackfill).costUSD).toBeNull();
   });
 });
