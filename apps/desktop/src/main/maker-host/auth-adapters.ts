@@ -979,6 +979,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       const outcome = await withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
         prepareCodexGlobalSkillsLinks(this.codexHome, {
           managedRoots: await cindyManagedSkillRoots(),
+          appDataDir: app.getPath('appData') || undefined,
           managedSkills,
         }),
       );
@@ -994,7 +995,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
 
     const [skillsOutcome, rulesOutcome] = await Promise.all([
       withSharedGlobalSkillProjectionMutation(ownerId, async () =>
-        prepareCodexGlobalSkillsLinks(this.codexHome, { managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
+        prepareCodexGlobalSkillsLinks(this.codexHome, {
+          managedRoots: await cindyManagedSkillRoots(),
+          appDataDir: app.getPath('appData') || undefined,
+          managedSkills: await listCindyManagedSkills(),
+        }),
       ).then(
         (r) => ({ ok: true as const, label: 'skills' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'skills' as const, err }),
@@ -2007,7 +2012,12 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       const ownerId = getActiveAppSession().dataOwnerId;
       await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
       return { CODEX_HOME: await withSharedGlobalSkillProjectionMutation(ownerId, async () =>
-        prepareCodexAccountHome(options!.providerId!, await cindyManagedSkillRoots(), await listCindyManagedSkills()),
+        prepareCodexAccountHome(
+          options!.providerId!,
+          await cindyManagedSkillRoots(),
+          await listCindyManagedSkills(),
+          app.getPath('appData') || undefined,
+        ),
       ) };
     }
     if (options?.nativeSubscriptionAccount) {

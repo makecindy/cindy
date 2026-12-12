@@ -260,4 +260,60 @@ describe('Cindy managed skill catalog', () => {
       return listCindyManagedSkills();
     })).rejects.toThrow('Skill owner is changing');
   });
+
+  it('reconciles shared Codex home links left by a sibling Cindy profile via prepareCindyCodexSkills', async () => {
+    const appDataDir = path.join(state.root, 'app-data');
+    const siblingSnapshot = path.join(
+      appDataDir,
+      'CindyGlobal',
+      'owners',
+      'abae59844621cadf5062',
+      'ghost-install-state',
+      'skill-snapshots',
+      '_ns',
+      '_root',
+      'my-plugin',
+      'rev-sibling',
+    );
+    const siblingExtraSnapshot = path.join(
+      appDataDir,
+      'CindyGlobal',
+      'owners',
+      'abae59844621cadf5062',
+      'ghost-install-state',
+      'skill-snapshots',
+      '_ns',
+      '_root',
+      'other-plugin',
+      'rev-sibling',
+    );
+    await writeSkill(siblingSnapshot, 'demo', 'demo');
+    await writeSkill(siblingExtraSnapshot, 'extra', 'extra');
+    configureAppDataDir(appDataDir);
+
+    const sharedCodexHome = path.join(state.root, 'user-home', '.codex');
+    const skillsDir = path.join(sharedCodexHome, 'skills');
+    await fs.mkdir(skillsDir, { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const demoLink = path.join(skillsDir, codexManagedSkillLinkName('cindy-plugin-_root__my-plugin:demo'));
+    const extraLink = path.join(skillsDir, codexManagedSkillLinkName('cindy-plugin-_root__other-plugin:extra'));
+    await fs.symlink(path.join(siblingSnapshot, 'skills', 'demo'), demoLink, linkType);
+    await fs.symlink(path.join(siblingExtraSnapshot, 'skills', 'extra'), extraLink, linkType);
+
+    await prepareCindyCodexSkills(sharedCodexHome);
+
+    const currentSource = path.join(
+      state.root,
+      'a',
+      'ghost-install-state',
+      'skill-snapshots',
+      'rev',
+      'skills',
+      'demo',
+      'SKILL.md',
+    );
+    expect(await fs.realpath(path.join(demoLink, 'SKILL.md'))).toBe(await fs.realpath(currentSource));
+    await expect(fs.lstat(extraLink)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(siblingSnapshot, 'skills', 'demo', 'SKILL.md'), 'utf8')).toContain('Fixture');
+  });
 });
