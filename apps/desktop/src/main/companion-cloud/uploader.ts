@@ -30,6 +30,7 @@ export interface CompanionPreferenceValue {
   unread?: boolean;
   customReview?: boolean;
   localFiles?: LocalBotSkillFile[];
+  assertLocalFilesCurrent?: () => void;
 }
 export const COMPANION_READ_INCOMPLETE = 'COMPANION_READ_INCOMPLETE';
 

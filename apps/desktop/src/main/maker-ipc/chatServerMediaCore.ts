@@ -16,6 +16,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   sourceUrl?: string;
   readBytes?: () => Promise<Buffer>;
   assertCurrent?: () => void;
+  expectedSha256?: string;
   omitIfUnavailable?: boolean;
 };
 
@@ -142,6 +143,9 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
             : attachment.path ? await fs.readFile(attachment.path) : null;
           await checkFile();
           if (!bytes || !bytes.length || bytes.length > MAX_SIZE) throw new Error('ATTACHMENT_UNAVAILABLE');
+          if (attachment.expectedSha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== attachment.expectedSha256) {
+            throw new Error('ATTACHMENT_SOURCE_CHANGED');
+          }
           const key = createHash('sha256').update(source).update(attachment.id).update(bytes).digest('hex');
           const isReplyMp4 = attachment.sourceUrl && attachment.readBytes
             && path.extname(attachment.name).toLowerCase() === '.mp4' && sniffMediaMime(bytes) === 'video/mp4';

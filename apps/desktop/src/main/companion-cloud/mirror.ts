@@ -75,6 +75,8 @@ export function mirrorSourceLabel(meta: Record<string, unknown>): string | null 
 
 export interface CompanionMirrorAttachment {
   id: string; name: string; category: 'image' | 'file'; mimeType: string; size: number; url: string | null; path: string | null;
+  assertCurrent?: () => void;
+  expectedSha256?: string;
 }
 
 export function mirrorAttachments(row: CompanionMirrorRow): CompanionMirrorAttachment[] {

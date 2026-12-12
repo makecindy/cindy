@@ -234,24 +234,31 @@ export function startCompanionCloud(input: {
     },
     readValues: async (botId, actorId, assertCurrent) => {
       const localValues = await input.host.readValues(botId);
-      assertCurrent();
+      const fileGuards = new Set(localValues.flatMap(({ assertLocalFilesCurrent }) => assertLocalFilesCurrent ? [assertLocalFilesCurrent] : []));
+      const assertFilesCurrent = () => {
+        assertCurrent();
+        for (const guard of fileGuards) guard();
+      };
+      assertFilesCurrent();
       const entry = state.bot(botId);
       const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
       const blockedFiles = [...blocked].filter(key => key.startsWith(COMPANION_SKILL_FILES_PREFIX));
-      return resolveCompanionSkillFiles(localValues.filter(value => !blocked.has(value.key) || value.customReview), {
+      const resolved = await resolveCompanionSkillFiles(localValues.filter(value => !blocked.has(value.key) || value.customReview), {
         known: sha256 => state.bot(botId)?.skillFileMedia?.[sha256],
         gaps: state.bot(botId)?.skillFileGaps ?? {},
         ...(input.media ? { upload: async file => {
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
-          assertCurrent();
+          assertFilesCurrent();
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
-            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
-          assertCurrent();
+            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path,
+            assertCurrent: assertFilesCurrent, ...(fileGuards.size ? { expectedSha256: file.sha256 } : {}),
+          }], input.humanActorId);
+          assertFilesCurrent();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
         } } : {}),
         retain: (media, gaps, preserveExisting) => {
-          assertCurrent();
+          assertFilesCurrent();
           const known = state.bot(botId);
           const nextMedia = preserveExisting || blockedFiles.length ? { ...known?.skillFileMedia, ...media } : media;
           const nextGaps = preserveExisting ? known?.skillFileGaps ?? {} : { ...gaps };
@@ -265,6 +272,8 @@ export function startCompanionCloud(input: {
         },
         ...(input.log ? { log: input.log } : {}),
       });
+      assertFilesCurrent();
+      return resolved;
     },
     confirmHome: async (_botId, actorId) => {
       const actors = await input.api<CompanionRuntimeActor[]>('/actors');

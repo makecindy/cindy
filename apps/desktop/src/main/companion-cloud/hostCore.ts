@@ -149,7 +149,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       for (const key of [COMPANION_MEMORY_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_PROJECT_RULES_KEY, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_AUTOMATION_PREFIX]) {
         values.push({ key, value: null, unread: true });
       }
-    } else await readMemoriesAndSkills(values, userDataDir, botId, projectMode, ownerScopeKey);
+    } else await readMemoriesAndSkills(values, userDataDir, botId, projectMode, ownerScopeKey, assertProfileCurrent);
     const part = async (prefix: string, read: () => Promise<CompanionPreferenceValue[]>) => {
       try { values.push(...await read()); } catch { values.push({ key: prefix, value: null, unread: true }); }
     };
@@ -179,6 +179,7 @@ async function readMemoriesAndSkills(
   botId: string,
   projectMode: boolean,
   ownerScopeKey: () => string,
+  assertProfileCurrent: () => void,
 ): Promise<void> {
   const skillScope = { ownerScopeKey };
   for (const { filename, content } of await readTeammateMemories(await teammateMemoryDirs(userDataDir, botId, projectMode))) {
@@ -187,7 +188,8 @@ async function readMemoriesAndSkills(
   for (const skill of await listBotSkillSourcesForBot(botId, skillScope)) {
     values.push(skillSourceValue(skill));
     const files = await listBotSkillFilesForBot(botId, skill.slug, skill.enabled, skillScope);
-    if (files.length) values.push({ key: `${COMPANION_SKILL_FILES_PREFIX}${skill.slug}`, value: null, localFiles: files });
+    if (files.length) values.push({ key: `${COMPANION_SKILL_FILES_PREFIX}${skill.slug}`, value: null, localFiles: files,
+      assertLocalFilesCurrent: assertProfileCurrent });
   }
 }
 

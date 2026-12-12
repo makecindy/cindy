@@ -63,7 +63,7 @@ export function isUnreachable(error: unknown): boolean {
   return TRANSPORT_CODES.test(error.message) || (typeof code === 'string' && TRANSPORT_CODES.test(code));
 }
 
-const TRANSIENT_ATTACHMENT = /^(MEDIA_DOWNLOAD_FAILED|OWNER_CHANGED|fetch failed|net::ERR_\w+)$/;
+const TRANSIENT_ATTACHMENT = /^(MEDIA_DOWNLOAD_FAILED|ATTACHMENT_SOURCE_CHANGED|OWNER_CHANGED|fetch failed|net::ERR_\w+)$/;
 const SIGNED_URL_FAILURE = /^MEDIA_(UPLOAD|DOWNLOAD)_FAILED$/;
 export function isTransientAttachmentFailure(error: unknown): boolean {
   if (isUnreachable(error)) return true;

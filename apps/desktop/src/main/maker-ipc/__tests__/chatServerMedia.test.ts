@@ -47,6 +47,15 @@ function uploadServer() {
 }
 
 describe('media prepare conflict recovery', () => {
+  it('rejects changed attachment bytes before preparing the upload', async () => {
+    const t = uploadServer();
+    const expectedSha256 = createHash('sha256').update('old').digest('hex');
+    await expect(t.media().upload('room', 'skill-file', [{ ...t.file, expectedSha256 }], 'actor'))
+      .rejects.toThrow('ATTACHMENT_SOURCE_CHANGED');
+    expect(t.prepares()).toEqual([]);
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
   it('omits an unavailable reply file while preserving valid uploads and permission errors', async () => {
     const t = uploadServer();
     const omitted = vi.fn();
@@ -226,7 +235,9 @@ describe('media prepare conflict recovery', () => {
 
 describe('companion skill media conflict sync', () => {
   const key = 'companion.skill-files.v1:brew';
-  function setupSync(t: ReturnType<typeof uploadServer>, saved?: string, partial = false) {
+  function setupSync(t: ReturnType<typeof uploadServer>, saved?: string, partial = false, fence?: {
+    assertCurrent: () => void; onRoom: () => void;
+  }) {
     const { state, files } = memoryState(saved);
     const preferences = new Map<string, { key: string; value: unknown; revision: number }>();
     let changed: (() => void) | undefined;
@@ -238,7 +249,7 @@ describe('companion skill media conflict sync', () => {
         preferences.set(body.key, { key: body.key, value: body.value, revision });
         return { revision } as never;
       }
-      if (route === '/conversations') return { id: 'room' } as never;
+      if (route === '/conversations') { fence?.onRoom(); return { id: 'room' } as never; }
       return t.api(route, method, data, actor);
     };
     const media = createChatMedia(api, () => true, 'https://chat.example.test');
@@ -249,7 +260,7 @@ describe('companion skill media conflict sync', () => {
       initialKick: false,
       host: {
         homes: createCompanionHomeRegistry(), openState: () => state,
-        readValues: async () => [{ key, value: null, localFiles: [
+        readValues: async () => [{ key, value: null, assertLocalFilesCurrent: fence?.assertCurrent, localFiles: [
           ...(partial ? [{ path: 'scripts/good.py', sha256: 'good-sha', size: 3, absolutePath: '/unused-test-skill/good.py' }] : []),
           { path: 'scripts/new.py', sha256: 'sha', size: 3, absolutePath: '/unused-test-skill/new.py' },
         ] }],
@@ -262,6 +273,23 @@ describe('companion skill media conflict sync', () => {
     });
     return { runtime, state, files, preferences, change: () => changed?.() };
   }
+
+  it('does not publish deferred skill files after the captured profile changes', async () => {
+    const t = uploadServer();
+    let current = true;
+    const fence = {
+      assertCurrent: () => { if (!current) throw new Error('Directory changed'); },
+      onRoom: () => { current = false; },
+    };
+    const sync = setupSync(t, undefined, false, fence);
+    try {
+      await sync.runtime.syncNow();
+      expect(current).toBe(false);
+      expect(t.prepares()).toEqual([]);
+      expect(sync.preferences.get(key)).toBeUndefined();
+      expect(sync.state.bot('bot')?.skillFileMedia).toBeUndefined();
+    } finally { sync.runtime.dispose(); }
+  });
 
   it('publishes the recovered file and retains its receipt through subsequent sync and restart', async () => {
     const t = uploadServer();
