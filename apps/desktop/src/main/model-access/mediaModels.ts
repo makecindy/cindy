@@ -634,8 +634,8 @@ async function getExecutableMediaSnapshot(
         }
         const newerFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, afterScope);
         if (
+          newerFlightKey !== flightKey &&
           executableMediaRefreshInflight &&
-          executableMediaRefreshInflight !== flight &&
           executableMediaRefreshInflightKey === newerFlightKey
         ) {
           try {
