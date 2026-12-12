@@ -902,11 +902,17 @@ describe('side chat task lifecycle', () => {
     state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
     let refresh!: () => void;
     let settled!: () => void;
+    const unmounted = vi.fn();
+    let transport = '';
+    let preserving = false;
     function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
       const [, update] = React.useReducer(n => n + 1, 0);
       refresh = update;
       const deviceId = chrome.resolvedDeviceId;
       const sessionId = chrome.resolvedSessionId ?? state.route.sessionId;
+      transport = deviceId;
+      preserving = chrome.preserveLocalDraftOnRebind;
+      React.useEffect(() => () => { unmounted(); }, []);
       React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
       settled = useIncomingShareComposer({
         destination: incomingShareDestination(deviceId, sessionId, resource),
@@ -926,8 +932,58 @@ describe('side chat task lifecycle', () => {
       state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
       act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
     };
-    return { draftSource, resource, disposed, work, enqueueUploads, open, updateComposer: () => refresh(), settle: () => settled() };
+    return {
+      draftSource, resource, disposed, unmounted, work, enqueueUploads, open,
+      transport: () => transport, preserving: () => preserving, updateComposer: () => refresh(), settle: () => settled(),
+    };
   }
+
+  it.each(['draft', 'upload', 'idle'])('rebinds a live %s composer in place across consecutive aliases and route updates', kind => {
+    const { draftSource, work, open, unmounted, transport, preserving, settle } = companionComposer();
+    open('a', 'old');
+    if (kind === 'draft') draftSource.setDocument(textComposerDocument('not sent'));
+    if (kind === 'upload') work.pending = 1;
+    for (const [from, to] of [['a', 'b'], ['b', 'c']] as const) {
+      state.canonicalDeviceMap = { [from]: to };
+      state.setParams.mockClear();
+      open(to, 'stale-cache');
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: to, sessionId: 'old' });
+      expect(transport()).toBe(to);
+      expect(state.setParams).toHaveBeenCalledWith(expect.objectContaining({ deviceId: to }));
+      expect(state.setParams.mock.calls.at(-1)![0]).not.toHaveProperty('sessionId');
+      state.route = { ...state.route, ...state.setParams.mock.calls.at(-1)![0] };
+      open(to, 'stale-cache');
+      expect(preserving()).toBe(kind !== 'idle');
+      expect(unmounted).not.toHaveBeenCalled();
+    }
+    expect(state.resolverCalls).toEqual([]);
+    state.canonicalDeviceMap = {};
+    open('another', 'old');
+    expect(transport()).toBe(kind === 'idle' ? 'another' : 'c');
+    expect(unmounted).toHaveBeenCalledTimes(kind === 'idle' ? 1 : 0);
+    if (kind === 'upload') {
+      work.pending = 0;
+      act(() => settle());
+      expect(transport()).toBe('another');
+      expect(preserving()).toBe(false);
+      expect(unmounted).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('uses the live alias of the held computer while a different home waits for the composer', () => {
+    const { work, open, unmounted, transport, settle } = companionComposer();
+    open('a', 'old');
+    work.picking = true;
+    state.canonicalDeviceMap = { a: 'current-a' };
+    open('b', 'new');
+    expect(transport()).toBe('current-a');
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'current-a', sessionId: 'old' });
+    expect(unmounted).not.toHaveBeenCalled();
+    work.picking = false;
+    act(() => settle());
+    expect(transport()).toBe('b');
+    expect(unmounted).toHaveBeenCalledOnce();
+  });
 
   it.each(['cancel', 'upload'])('keeps the picker owner until %s settles', outcome => {
     const { work, open, disposed, settle, updateComposer } = companionComposer();

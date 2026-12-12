@@ -1217,7 +1217,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const renderMessageScroll = useCallback(
@@ -1634,7 +1634,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     voiceIsBusy: voiceStartPending || isMobileVoiceBusyState(voiceState),
   });
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const failedVoiceRetry = useMobileFailedVoiceRetry(`${deviceId ?? ''}:${sessionId}`);
+  const failedVoiceRetry = useMobileFailedVoiceRetry(JSON.stringify([auth.accountGeneration, sessionId]));
   const voiceRetryRunSeqRef = useRef(0);
   const voiceRetryAbortRef = useRef<AbortController | null>(null);
   const {
@@ -3211,7 +3211,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? sharedStatusRowDrawerTop(nativeHeaderHeight, insets.top) : undefined;
   const goBackOneLevel = useGuardedBack();
   const { beginSendHandoff, deferSendNavigation } = useSessionSendNavigation(
-    JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+    JSON.stringify([auth.accountGeneration, sessionId]),
   );
   useLayoutEffect(() => {
     deferSendNavigationRef.current = deferSendNavigation;
@@ -5153,6 +5153,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
 
   const syncedComposerDraft = useSyncedComposerDraft({
+    preserveLocalDraftOnRebind,
     localDeviceId: auth.deviceId ?? undefined,
     deviceId: deviceId || undefined,
     sessionKey: sessionId || undefined,

@@ -25,12 +25,13 @@ import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
 export const SESSION_ENTRY_LOOKUP_TIMEOUT_MS = 20_000;
 type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded' };
 
-export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false }: {
+export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, children, renderPage, ownsSessionSubscription = false, preserveMountedCompanion = false }: {
   sessionId: string;
   deviceId?: string;
   children: ReactNode;
   renderPage?(session: RemoteSession, deviceId: string): ReactNode;
   ownsSessionSubscription?: boolean;
+  preserveMountedCompanion?: boolean;
 }) {
   const { t } = useTranslation();
   const { user, accountGeneration } = useAuth();
@@ -139,7 +140,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   );
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(source)) return <Redirect href="/" />;
   if (localCreation && ownsSessionSubscription) return children;
-  if (ownsSessionSubscription && (cachedCompanion || cachedHistory) && source === undefined && blockedScope !== scope
+  if (ownsSessionSubscription && (cachedCompanion || cachedHistory || preserveMountedCompanion) && source === undefined && blockedScope !== scope
     && !(lookup?.key === key && lookup.status === 'missing')) return children;
   const page = listed?.source === 'plugin-page' ? listed : loaded?.scope === scope ? loaded.page : undefined;
   if (source === 'plugin-page' && renderPage && blockedScope !== scope) return page ? renderPage(page, deviceId) : null;

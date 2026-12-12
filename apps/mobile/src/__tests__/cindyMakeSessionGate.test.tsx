@@ -625,6 +625,33 @@ describe('mobile Cindy Make links', () => {
     expect(input.value).toBe('draft edited before reconnect');
   });
 
+  it.each(['confirmed', 'cached'])('keeps a %s companion mounted during alias verification but honors revocation', async mode => {
+    const render = (deviceId: string) => act(async () => root.render(
+      <CindyMakeSessionGate sessionId="new-task" deviceId={deviceId} ownsSessionSubscription
+        preserveMountedCompanion={deviceId === 'current'}>
+        <input defaultValue="draft" />
+      </CindyMakeSessionGate>,
+    ));
+    state.status = 'stopped';
+    if (mode === 'cached') state.cachedCompanion = true;
+    else state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'retired', source: 'bot' }];
+    await render('retired');
+    const input = container.querySelector('input')!;
+    input.value = 'unsent';
+    state.sessions = [];
+    state.cachedCompanion = false;
+    state.status = 'online';
+    let reject!: (reason: Error) => void;
+    state.maker.getSession.mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    await render('current');
+    expect(state.openLink).toHaveBeenCalledWith('current');
+    expect(container.querySelector('input')).toBe(input);
+    expect(input.value).toBe('unsent');
+    await act(async () => reject(new Error('[ACCESS_REVOKED]')));
+    expect(container.textContent).toContain('session.entry.missing');
+    expect(container.querySelector('input')).toBeNull();
+  });
+
   it.each(['account', 'device', 'task'])('does not reuse a mirror confirmation after switching %s', async changed => {
     state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a', source: 'desktop' }];
     await renderGate();
