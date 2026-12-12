@@ -223,10 +223,13 @@ describe('TaxInvoiceDialog', () => {
     await waitFor(() => expect(onFallbackToMail).toHaveBeenCalledWith(order));
   });
 
-  it('switches to company tab showing stamped reimbursement policy and mail action', async () => {
+  it.each([
+    ['alipay', '支付宝'],
+    ['wechat_pay', '微信支付'],
+  ])('shows the %s payment method and the company reimbursement mail action', async (provider, label) => {
     render(
       <TaxInvoiceDialog
-        order={sampleOrder()}
+        order={sampleOrder({ provider })}
         defaultEmail="user@example.com"
         onClose={vi.fn()}
         onInvoiceChange={vi.fn()}
@@ -235,6 +238,7 @@ describe('TaxInvoiceDialog', () => {
       />,
     );
 
+    expect(screen.getByText(`· ${label}`)).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: '企业抬头' }));
     expect(screen.getByText(/加盖公司公章的报销说明/)).toBeTruthy();
 
@@ -242,6 +246,7 @@ describe('TaxInvoiceDialog', () => {
     await waitFor(() => expect(window.electronAPI.openExternal).toHaveBeenCalledTimes(1));
     const url = vi.mocked(window.electronAPI.openExternal).mock.calls[0]?.[0] as string;
     expect(url.startsWith('mailto:xd-billing@xd.com?')).toBe(true);
+    expect(new URL(url).searchParams.get('body')).toContain(label);
   });
 
   it('shows invoice status details and withdraws a REQUESTED invoice', async () => {
