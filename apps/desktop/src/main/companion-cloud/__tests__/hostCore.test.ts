@@ -51,13 +51,25 @@ it('reads through a relocated profile and rejects an in-flight snapshot when it 
     }));
 
     const readFile = fs.readFile.bind(fs);
+    const parallelReads: Promise<unknown>[] = [];
+    const permissionError = Object.assign(new Error('Profile file became unavailable'), { code: 'EPERM' });
+    let replaceProfile = false;
     const spy = vi.spyOn(fs, 'readFile').mockImplementation(async (...args) => {
-      if (args[0] === soul) {
+      const read = readFile(...args);
+      if (args[0] !== soul) {
+        parallelReads.push(read);
+        return read;
+      }
+      await read;
+      await Promise.allSettled(parallelReads);
+      if (replaceProfile) {
         await fs.unlink(profile);
         await fs.symlink(replacement, profile, linkType);
       }
-      return readFile(...args);
+      throw permissionError;
     });
+    await expect(readValues('test-bot')).rejects.toBe(permissionError);
+    replaceProfile = true;
     await expect(readValues('test-bot')).rejects.toThrow('Directory changed');
     expect(spy).toHaveBeenCalledWith(soul, 'utf8');
   } finally {

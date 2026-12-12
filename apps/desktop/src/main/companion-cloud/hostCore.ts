@@ -129,8 +129,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       .where(eq(botProfiles.id, botId)).limit(1);
     if (!row) return [];
     await assertReady();
-    const folder = await readBotProfileFolder(userDataDir, botId, { strict: true });
-    assertProfileCurrent();
+    const folder = await readBotProfileFolder(userDataDir, botId, { strict: true }).finally(assertProfileCurrent);
     const templateId = profileTemplateId(row.capabilities, folder.identitySource);
     const values: CompanionPreferenceValue[] = [{ key: COMPANION_PROFILE_KEY, value: {
       name: row.displayName, description: row.description, soul: folder.identitySource,
