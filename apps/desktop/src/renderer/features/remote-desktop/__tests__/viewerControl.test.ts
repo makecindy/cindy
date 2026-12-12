@@ -1258,3 +1258,27 @@ it('starts the copy sync timer only after an active paste gate releases', async 
   expect(clipboardSync).toHaveBeenCalledTimes(2);
   expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
 });
+
+it('waits for the newest paste gate before starting copy sync when another paste supersedes an earlier gate', async () => {
+  const paste = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn((_generation: number, intent?: string) =>
+    intent === 'paste' ? paste.promise : Promise.resolve(idle),
+  );
+  await syncOn(clipboardSync);
+  const before = gateReleases();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(500);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(700);
+  expect(gateReleases()).toBe(before);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  expect(clipboardSync).toHaveBeenCalledWith(1, 'paste');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(gateReleases()).toBe(before + 1);
+  await vi.advanceTimersByTimeAsync(199);
+  expect(clipboardSync).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
+});
