@@ -19228,13 +19228,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await hydrateActiveOrcaSession(sessionId, createOpts as CreateOpts);
     },
     buildCreateOptsForQueuedSession,
-    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent) => {
+    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent, verifyNotice) => {
       const owner = activeOwnerScopeKey();
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
-      if (!current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
-      if (item.orcaReportDelivery) await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned);
-      else inputCoordinator.enqueue(sessionId, item);
+      const noticeVerified = verifyNotice ? await verifyNotice() : true;
+      const canEnqueue = () => current() && isNoticeCurrent?.() !== false;
+      if (!noticeVerified || !canEnqueue()) throw new Error('Orca input owner or assignment changed');
+      if (item.orcaReportDelivery || item.durableDelivery) {
+        await inputCoordinator.enqueueDurably(sessionId, item, verifyNotice ? canEnqueue : current, onQueueOwned);
+      } else {
+        inputCoordinator.enqueue(sessionId, item);
+      }
     },
     reserveNextQueuedMessage: async (sessionId, item, onReserved, beforeReserve) => {
       await inputCoordinator.ensureQueueRestored(sessionId);
@@ -25170,6 +25175,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const origin = { ...normalized.origin };
       delete origin.autoBridge;
       delete origin.autoBridgeBatchCount;
+      delete origin.followUpEvent;
       const sanitizedAnchor = sanitizeSourceMessageClientId(origin.senderMessageClientId);
       if (sanitizedAnchor) origin.senderMessageClientId = sanitizedAnchor;
       else delete origin.senderMessageClientId;

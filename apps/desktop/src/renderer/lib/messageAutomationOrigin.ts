@@ -24,7 +24,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
     : undefined;
   if (value.kind === 'orca') {
     const orcaSenderLabel = readNonEmptyString(value.senderLabel);
-    const orcaAutoBridge = value.autoBridge === true;
+    const orcaAutoBridge = value.autoBridge === true && value.followUpEvent !== true;
     if (!senderSessionId && !orcaSenderLabel && !orcaAutoBridge) return undefined;
     return {
       kind: 'session',
@@ -33,6 +33,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       ...(orcaSenderLabel ? { orcaSenderLabel } : {}),
       ...(orcaAutoBridge ? { orcaAutoBridge: true } : {}),
+      ...(value.followUpEvent === true ? { orcaFollowUpEvent: true } : {}),
     };
   }
   const senderBotId = readNonEmptyString(value.senderBotId);

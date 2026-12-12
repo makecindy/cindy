@@ -31,6 +31,7 @@ import {
   recordDispatchedModel,
   broadcastSessionCreated,
   bootstrapScheduledSession,
+  dispatchInterAgentMessage,
   cancelSchedulerAutoResume,
   checkHostOutboundConnectivity,
   enqueueSchedulerPrompt,
@@ -85,6 +86,8 @@ import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } f
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
 import { createSleepSchedulerGate } from '../sleepAware.js';
+import { forwardOrcaFollowUpEvent } from './orcaFollowUpEvent.desktop.js';
+import type { OnPreRunHookReport } from './pre-run-hook-report.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -112,6 +115,25 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   modelGroupExists: groupId => hasModelGroup(groupId),
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
+    const onPreRunHookReport: OnPreRunHookReport = async (schedule, ctx, report) => {
+      const targetSessionId = schedule.targetSessionId;
+      if (!targetSessionId) return;
+      const readBoundSession = async () => {
+        const current = await storage.get(schedule.id);
+        return current?.targetSessionId === targetSessionId &&
+          current?.preRunHook?.command === schedule.preRunHook?.command
+          ? targetSessionId : undefined;
+      };
+      const fireIsCurrent = () => {
+        try {
+          ctx.assertFireContext?.();
+          return !ctx.signal.aborted && ctx.canDispatch?.() !== false;
+        } catch {
+          return false;
+        }
+      };
+      await forwardOrcaFollowUpEvent(schedule.id, report, readBoundSession, fireIsCurrent, dispatchInterAgentMessage);
+    };
     const notifier = new DesktopNotifier({
       shouldSendFeishuOwnerNotification: shouldSendScheduleOwnerNotification,
       hasUnrecoveredMatchingFailure: (run) => storage.hasUnrecoveredMatchingFailure(run),
@@ -139,6 +161,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       isPrWebhookHealthy: isSchedulePrWebhookHealthy,
+      onPreRunHookReport,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -215,6 +238,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       isPrWebhookHealthy: isSchedulePrWebhookHealthy,
+      onPreRunHookReport,
     });
     return { notifier, promptRunner, scriptRunner };
   },

@@ -61,7 +61,8 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
-import { resolveNeutralPreRunHookCwd } from '../runner';
+import { resolveNeutralPreRunHookCwd, type MakerScheduleRunnerDeps } from '../runner';
+import type { PreRunHookInput } from '../pre-run-hook';
 import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 
 function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
@@ -97,7 +98,10 @@ function createFireContext(): FireContext {
   };
 }
 
-function createRunner(getSessionMeta: Maker['getSessionMeta']) {
+function createRunner(
+  getSessionMeta: Maker['getSessionMeta'],
+  options: Pick<MakerScheduleRunnerDeps, 'onPreRunHookReport' | 'hookEnv'> = {},
+) {
   const notifier: Notifier = { notify: vi.fn(async () => undefined) };
   const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
   const maker = {
@@ -113,6 +117,7 @@ function createRunner(getSessionMeta: Maker['getSessionMeta']) {
     getDb: () => ({}) as never,
     notifier,
     logger,
+    ...options,
   });
   return { runner, maker, notifier };
 }
@@ -427,6 +432,59 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     const payloads = mocks.executePreRunHook.mock.calls.map(([options]) => (options as { stdinPayload: Record<string, unknown> }).stdinPayload);
     expect(payloads[0]).toMatchObject({ trigger });
     expect(payloads[1]).not.toHaveProperty('trigger');
+  });
+
+  it.each(['timer', 'pr-status'] as const)('delivers PR terminal reports during a busy Worker %s fire and defers the agent turn', async (source) => {
+    const sessionId = 'busy-worker';
+    const prUrl = 'https://github.com/o/r/pull/42';
+    const launcher = path.join(os.tmpdir(), 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const schedule = baseSchedule({
+      targetSessionId: sessionId,
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: `node "${launcher}" pr-heartbeat-gate.mjs ${prUrl}` },
+    });
+    const report = { type: 'pr.merged', summary: 'PR #42 merged', occurredAt: 1_700_000_000_100 };
+    const onPreRunHookReport = vi.fn(async () => undefined);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', orcaRole: 'worker' });
+    mocks.executePreRunHook.mockImplementation(async ({ env }: PreRunHookInput) => {
+      await fs.writeFile(env!.CINDY_REPORT_FILE!, JSON.stringify(report));
+      return {
+        status: 'passed', decision: 'run', exitCode: 0, stdout: 'terminal', stderr: '',
+        aborted: false, timedOut: false, durationMs: 5, stdoutTruncated: false, stderrTruncated: false,
+      };
+    });
+    const { runner, maker } = createRunner(vi.fn(), { onPreRunHookReport, hookEnv: () => ({}) });
+    vi.mocked(maker.getSession).mockReturnValue({ isTurnRunning: () => true } as never);
+    const ctx = createFireContext();
+    if (source === 'pr-status') ctx.trigger = { kind: 'watch', source, detail: prUrl };
+
+    await expect(runner.fire(schedule, ctx)).resolves.toMatchObject({
+      deferred: true, sessionId, deferReason: 'session-running',
+    });
+    expect(onPreRunHookReport).toHaveBeenCalledExactlyOnceWith(schedule, ctx, report);
+    expect(ctx.onPreRunHookCompleted).toHaveBeenCalledOnce();
+    expect(maker.createSession).not.toHaveBeenCalled();
+    expect(maker.getSessionMeta).not.toHaveBeenCalled();
+  });
+
+  it.each(['ordinary task', 'custom Worker check'] as const)('keeps the existing busy check before the hook for a %s', async (target) => {
+    const sessionId = 'busy-task';
+    const prUrl = 'https://github.com/o/r/pull/42';
+    const launcher = path.join(os.tmpdir(), 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const ordinary = target === 'ordinary task';
+    const schedule = baseSchedule({
+      targetSessionId: sessionId,
+      prTrigger: { url: prUrl, change: 'any' },
+      preRunHook: { command: ordinary ? `node "${launcher}" pr-heartbeat-gate.mjs ${prUrl}` : 'node scripts/custom-check.mjs' },
+    });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', orcaRole: ordinary ? null : 'worker' });
+    const { runner, maker } = createRunner(vi.fn(), { onPreRunHookReport: vi.fn(), hookEnv: () => ({}) });
+    vi.mocked(maker.getSession).mockReturnValue({ isTurnRunning: () => true } as never);
+
+    await expect(runner.fire(schedule, createFireContext())).resolves.toMatchObject({
+      deferred: true, sessionId, deferReason: 'session-running',
+    });
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
   });
 
   describe('bound target with permanently gone managed worktree', () => {
