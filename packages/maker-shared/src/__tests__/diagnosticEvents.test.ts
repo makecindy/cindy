@@ -156,6 +156,8 @@ describe('diagnostic redaction', () => {
     '/tmp/private<project>/customer|file.ts',
     './private-project/customer-file.ts',
     '../private-project/customer-file.ts',
+    '.\\private-project\\customer-file.ts',
+    '..\\private-project\\customer-file.ts',
     '~/private-project/customer-file.ts',
     '/var/mobile/Containers/Data/Application/12345678-1234-1234-1234-123456789abc/private-project/customer-file.ts',
     '/data/user/0/app/files/private-project/customer-file.ts',
@@ -545,14 +547,19 @@ describe('StructuredDiagnosticsReporter', () => {
     expect(sent[0].events[0].message).toContain('<redacted:path>');
   });
 
-  it.each(['runtime-error', 'react-error'] as const)('removes local paths before persisting and encoding %s events', async (category) => {
+  it.each([
+    ['runtime-error', "/Users/O'Connor/private-project/customer-file.ts"],
+    ['react-error', "D:\\Users\\O'Connor\\private-project\\customer-file.ts"],
+    ['runtime-error', '.\\private-project\\customer-file.ts'],
+    ['react-error', '..\\private-project\\customer-file.ts'],
+  ] as const)('removes local paths before persisting and encoding %s events (%s)', async (category, path) => {
     const { reporter, stored, sent } = createHarness();
     await reporter.start();
     reporter.record({
       level: 'error', category, code: 'RENDERER_ERROR',
-      message: "ENOENT '/Users/O'Connor/private-project/customer-file.ts'",
-      stack: "Error: ENOENT\n    at load (D:\\Users\\O'Connor\\private-project\\customer-file.ts:12:3)",
-      meta: { reason: '/home/sample/private-project/customer-file.ts' },
+      message: `ENOENT '${path}'`,
+      stack: `Error: ENOENT\n    at load (${path}:12:3)`,
+      meta: { reason: path },
     });
     await reporter.whenPersisted();
     const persisted = stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;

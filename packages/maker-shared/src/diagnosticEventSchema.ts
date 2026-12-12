@@ -204,7 +204,7 @@ const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
     replace: redactDiagnosticPath,
   },
   {
-    pattern: /(^|[\s("'`=@])(?:~|\.{1,2})?\/[^\r\n]+/g,
+    pattern: /(^|[\s("'`=@])(?:~|\.{1,2})?[\\/][^\r\n]+/g,
     replace: (match, prefix) => `${prefix}${redactDiagnosticPath(match)}`,
   },
 ];
