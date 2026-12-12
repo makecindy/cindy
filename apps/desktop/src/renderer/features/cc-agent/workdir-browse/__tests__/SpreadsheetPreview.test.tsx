@@ -114,6 +114,8 @@ describe('spreadsheetExt & csvParser', () => {
     expect(parseDelimitedPreview('sep=;,\nsep=;\na,b').rows).toEqual([['sep=;', ''], ['sep=;'], ['a', 'b']]);
     expect(parseDelimitedPreview('"sep=;"\na,b').rows).toEqual([['sep=;'], ['a', 'b']]);
     expect(parseDelimitedPreview('sep=;\r\n').rows).toEqual([['sep=;']]);
+    expect(parseDelimitedPreview('sep=;\r\n\r\n').rows).toEqual([['sep=;'], ['']]);
+    expect(parseDelimitedPreview('sep=;\n\na;b').rows).toEqual([[''], ['a', 'b']]);
   });
 
   it('stops retaining rows when their preview text reaches the cumulative budget', () => {

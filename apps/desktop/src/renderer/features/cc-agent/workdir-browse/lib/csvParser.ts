@@ -28,9 +28,15 @@ export function parseDelimitedPreview(
   const maxColumns = Math.max(1, Math.trunc(options.maxColumns ?? SPREADSHEET_PREVIEW_MAX_COLUMNS));
   const content = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const directive = options.delimiter === '\t' ? null : /^sep=([,;|\t])(?:\r\n?|\n)/i.exec(content);
-  const hasData = directive && directive[0].length < content.length;
-  const delimiter = hasData ? directive[1] : (options.delimiter ?? ',');
-  const src = hasData ? content.slice(directive[0].length) : content;
+  let delimiter: string = options.delimiter ?? ',';
+  let src = content;
+  if (directive) {
+    const data = content.slice(directive[0].length);
+    if (/[^\r\n]/.test(data)) {
+      delimiter = directive[1]!;
+      src = data;
+    }
+  }
 
   const rows: string[][] = [];
   let totalRows = 0;
