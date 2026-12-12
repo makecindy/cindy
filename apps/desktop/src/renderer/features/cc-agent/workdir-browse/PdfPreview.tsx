@@ -571,11 +571,18 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
             setCurrentPage(pageCount);
             return;
           }
-          const edge = root.getBoundingClientRect().top;
-          const page = Array.from(
-            pagesHostRef.current?.querySelectorAll<HTMLElement>('[data-pdf-page]') ?? [],
-          ).find((element) => element.getBoundingClientRect().bottom > edge + 24);
-          if (page) setCurrentPage(Number(page.dataset.pdfPage));
+          const pages = pagesHostRef.current?.children;
+          if (!pages || !pageCount) return;
+          const edge = root.getBoundingClientRect().top + 24;
+          const count = Math.min(pageCount, pages.length);
+          let low = 0;
+          let high = count;
+          while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (pages[mid].getBoundingClientRect().bottom > edge) high = mid;
+            else low = mid + 1;
+          }
+          if (low < count) setCurrentPage(low + 1);
         }}
         className="relative min-h-0 w-full flex-1 overflow-auto bg-[var(--surface)]"
         style={{ scrollbarGutter: 'stable', overflowAnchor: 'none' }}
