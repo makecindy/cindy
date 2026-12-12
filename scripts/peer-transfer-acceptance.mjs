@@ -1,5 +1,5 @@
 import { spawn, fork } from 'node:child_process';
-import { access, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -54,10 +54,41 @@ async function run(name, command, args, { cwd = root, env = {}, timeout = 300_00
   return logfile;
 }
 try {
-  const candidates = [process.env.CHROME_PATH,
+  const macHeadlessShellCandidates = [];
+  if (process.platform === 'darwin') {
+    const configured = process.env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+    const cacheDirs = [...new Set([
+      configured && configured !== '0' ? configured : null,
+      path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    ].filter(Boolean))];
+    const archDirs = process.arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac']
+      : ['chrome-headless-shell-mac-x64', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell-mac'];
+    for (const cacheDir of cacheDirs) {
+      const entries = await readdir(cacheDir).catch(() => []);
+      const shells = entries
+        .map((entry) => {
+          const m = /^chromium_headless_shell-(\d+)$/.exec(entry);
+          return m ? { entry, rev: Number.parseInt(m[1], 10) } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.rev - a.rev);
+      for (const { entry } of shells) {
+        for (const archDir of archDirs) {
+          macHeadlessShellCandidates.push(path.join(cacheDir, entry, archDir, 'chrome-headless-shell'));
+        }
+      }
+    }
+  }
+  const candidates = [
+    process.env.CHROME_PATH,
+    require('playwright-core').chromium.executablePath(),
+    ...macHeadlessShellCandidates,
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-    require('playwright-core').chromium.executablePath()].filter(Boolean);
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
   let chrome;
   for (const candidate of candidates) { try { await access(candidate); chrome = candidate; break; } catch {} }
   if (!chrome) {
