@@ -17,13 +17,12 @@ function forgeInstallBody(): string {
 describe('Forge OIDC install entry wiring', () => {
   it('企业取消在任何 install/update 与 receipt 写入前收口', () => {
     const body = forgeInstallBody();
-    const confirm = body.indexOf(
-      'await ensureForgeOidcInstallConfirmBridge().request(confirmFacts)',
-    );
+    const confirm = body.indexOf('await confirmForgeOidcInstall(');
     const mutation = body.indexOf('return withGhostInstallLock');
     expect(confirm).toBeGreaterThanOrEqual(0);
     expect(mutation).toBeGreaterThan(confirm);
-    expect(body).toContain("throwIpcError('MUTATION_CANCELLED'");
+    expect(body).toContain("if (oidcConfirm === 'cancelled') {\n    throwIpcError('MUTATION_CANCELLED', '用户取消了企业身份插件安装');");
+    expect(body).toContain("if (oidcConfirm === 'unavailable') {\n    throwIpcError('PRECONDITION_FAILED', '当前无法显示企业身份使用确认，请稍后重试');");
     const beforeMutation = body.slice(0, mutation);
     expect(beforeMutation).not.toContain('installAndDock(');
     expect(beforeMutation).not.toContain('updateLocalGhostPackageLocked(');
@@ -35,9 +34,18 @@ describe('Forge OIDC install entry wiring', () => {
     expect(body).toContain('const installOrigin = forgeInstallOriginForMembership(membershipKind);');
     expect(body).toContain('...(installOrigin ? { installOrigin } : {})');
     expect(body).toContain(
-      'ghostInstallApprovalToken(installed.approval),\n          installedGhostStoragePart(installed),\n          consent,\n          installOrigin,',
+      'ghostInstallApprovalToken(installed.approval),\n        installedGhostStoragePart(installed),\n        consent,\n        installOrigin,',
     );
     expect(body).not.toContain("installOrigin: 'agent-forge'");
+  });
+
+  it('只有手输确认过的本地开发副本才记下调试身份确认，取消时照常安装', () => {
+    const body = forgeInstallBody();
+    expect(body).toContain("const debugConfirmed = oidcConfirm === 'debug-confirmed';");
+    expect(body).not.toMatch(/debug-declined'\)\s*\{\s*throwIpcError/);
+    expect(body.match(/syncForgeDebugIdentityConfirmation\(ghost, forgeNamespace, debugConfirmed\)/g)).toHaveLength(1);
+    expect(body).toContain('beforeStart: recordDebugConfirmation,');
+    expect(body).toMatch(/updateSource\?\.sourceChanged,\s*undefined,\s*recordDebugConfirmation,\s*\)/);
   });
 
   it('Agent 安装先在锁外求得插件确认，再在锁内交给装入事务复核', () => {

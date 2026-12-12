@@ -216,6 +216,7 @@ test('restore on the original controller cannot alter either account after a swi
   const controller = createSshAccessController({
     ownerScope: () => owner, recordPath: () => fileFor(owner), keyDir: () => null,
     invoke: async () => { invocations++; throw Error('unexpected refresh'); },
+    tunnels: { ensure: async () => 0, port: () => null, retain() {} },
     log: { warn() {}, info() {} },
   });
   f.ports.accessController = () => controller;

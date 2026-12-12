@@ -6,6 +6,7 @@ import { userDataPath } from '../userDataPath.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
 import fs from 'node:fs';
+import path from 'node:path';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverDesktopWorkspaceMoves } from './workspaceMoveRecovery.js';
 
@@ -31,9 +32,13 @@ import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRep
 import * as schema from './schema';
 import { loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
 import {
+  beginMigrationStartupSnapshotScope,
   checkMigrationCompatibility,
+  clearWorkerMigrationSnapshot,
   prepareMigrationRuntimeManifest,
+  publishWorkerMigrationSnapshot,
   readSchemaVersion,
+  type MigrationDirectorySnapshot,
 } from './migrationRunner';
 import {
   acquireSchemaStartupLease,
@@ -93,11 +98,24 @@ export function getCurrentUserId(): string | null {
 }
 
 function dbPath(userId: string): string {
-  return ownerDatabasePath(userDataPath(), userId);
+  if (path.win32.basename(userId) !== userId || userId.includes(':') || userId.includes('\0')) {
+    throw new Error('Invalid database owner');
+  }
+  if (_currentUserId === userId && _currentDbPath) return _currentDbPath;
+  const configured = userDataPath();
+  const selected = fs.statSync(configured, { bigint: true });
+  const root = fs.realpathSync.native(configured);
+  const physical = fs.lstatSync(root, { bigint: true });
+  const file = ownerDatabasePath(root, userId);
+  if (!physical.isDirectory() || !physical.ino || physical.dev !== selected.dev ||
+      physical.ino !== selected.ino || path.dirname(file) !== root) {
+    throw new Error('Cannot identify local database profile');
+  }
+  return file;
 }
 
 export function getDbPathForUser(userId: string): string {
-  return dbPath(userId);
+  return _currentUserId === userId && _currentDbPath ? _currentDbPath : ownerDatabasePath(userDataPath(), userId);
 }
 
 export type EnsureReadyResult =
@@ -123,7 +141,15 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     return { ready: false, error: { code: 'DB_INIT_FAILED', message: 'invalid userId' } };
   }
 
-  const filePath = dbPath(userId);
+  let filePath: string;
+  try {
+    filePath = dbPath(userId);
+  } catch {
+    const message = `${localDbText('localDbFatal.initFailed.description')} (WORKSPACE_MOVE_RECOVERY_REQUIRED)`;
+    log.error('local database profile unavailable', { code: 'DB_INIT_FAILED' });
+    showFatalDialog(localDbText('localDbFatal.initFailed.title'), message, 'DB_INIT_FAILED');
+    return { ready: false, error: { code: 'DB_INIT_FAILED', message } };
+  }
   assertRuntimeDbAvailable(filePath);
 
   if (_currentUserId === userId && _db) {
@@ -196,7 +222,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   );
 
   try {
-    await recoverDesktopWorkspaceMoves(ownerScopedPath(userDataPath(), userId), filePath, startupLease.kind === 'writer');
+    await recoverDesktopWorkspaceMoves(ownerScopedPath(path.dirname(filePath), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
     const reason = error instanceof Error ? error.message : 'WORKSPACE_MOVE_RECOVERY_REQUIRED';
@@ -215,7 +241,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     const runSlimming = localDbHostUi().runStartupSlimming;
     maintenance = runSlimming
       ? await runSlimming({
-          userDataDir: userDataPath(),
+          userDataDir: path.dirname(filePath),
           dbFilePath: filePath,
           ownerId: userId,
           leaseKind: startupLease.kind,
@@ -323,6 +349,8 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     assertRuntimeDbAvailable(filePath);
     return work();
   };
+  let capturedMigrationSnapshot: MigrationDirectorySnapshot | undefined;
+  const migrationSnapshotScope = beginMigrationStartupSnapshotScope();
   try {
     const schemaStartup = await runSchemaStartupPolicy({
       sharedPassive: passiveSharedUserData,
@@ -352,6 +380,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     });
     assertRuntimeDbAvailable(filePath);
     if (!schemaStartup.ready) {
+      clearWorkerMigrationSnapshot();
       const compatibility = schemaStartup.compatibility;
       const message = schemaMaintenanceReadOnly
         ? buildPackagedReadOnlyCompatibilityMessage(compatibility)
@@ -376,6 +405,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
       );
       return { ready: false, error: { code: 'MIGRATE_FAILED', message } };
     }
+    capturedMigrationSnapshot = migrationSnapshotScope.scope.get(path.resolve(getDrizzleDir()));
     if (schemaStartup.compatibility) {
       log.info(
         JSON.stringify({
@@ -389,6 +419,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
       );
     }
   } catch (err) {
+    clearWorkerMigrationSnapshot();
     if (runtimeCorruptFiles.has(filePath)) {
       closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
       throw runtimeCorruptFiles.get(filePath);
@@ -406,6 +437,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     showFatalDialog('本地数据库 schema 迁移失败', message, 'MIGRATE_FAILED');
     return { ready: false, error: { code: 'MIGRATE_FAILED', message } };
   } finally {
+    migrationSnapshotScope.restore();
     startupWriterLease?.release();
     startupWriterLease = null;
   }
@@ -465,6 +497,13 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     throw corruption;
   }
   startOptimizeSchedule();
+  if (capturedMigrationSnapshot) {
+    publishWorkerMigrationSnapshot(
+      capturedMigrationSnapshot,
+      filePath,
+      localDbHostUi().isPackaged(),
+    );
+  }
 
   log.info(JSON.stringify({ event: 'localDb.ensureReady.ok', userId, dbPath: filePath }));
   return { ready: true };
@@ -476,7 +515,8 @@ function openWithPragmas(filePath: string): Database.Database {
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     db.pragma('synchronous = NORMAL');
-    db.pragma('temp_store = MEMORY');
+    db.pragma('temp_store = FILE');
+    db.pragma('journal_size_limit = 67108864');
     db.pragma('mmap_size = 268435456');
     db.pragma('cache_size = -65536');
     db.pragma('busy_timeout = 5000');
@@ -531,6 +571,7 @@ export function markRuntimeDbCorrupt(userId = _currentUserId, error?: Error): vo
     runtimeCorruptFiles.set(filePath, error ?? Object.assign(new Error('Database access stopped after SQLite corruption.'), { code: 'SQLITE_CORRUPT' }));
   }
   if (_currentDbPath === filePath) stopOptimizeSchedule();
+  clearWorkerMigrationSnapshot();
 }
 
 export interface CloseDbOptions {

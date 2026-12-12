@@ -282,7 +282,7 @@ import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
 import { ChatDisplaySnapshotProvider } from '@/components/chat/ChatDisplaySnapshotContext';
-import { useCCAgentChat, useLiveChatHeavySnapshot } from '@/hooks/useCCAgentChat';
+import { useCCAgentChat, useLiveChatHeavySnapshot, useLiveSessionTelemetry } from '@/hooks/useCCAgentChat';
 import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessionActions, useCCSessionById } from '@/hooks/useCCSessions';
@@ -5102,9 +5102,15 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
+      const waitForAssignedCodex = deliveryMode !== 'steer' && authVendor === 'codex' &&
+        !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
+        !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
+        dbToMakerAgentKind(session.agentKind) === authAgentKind &&
+        model === session.model && (opts?.providerId ?? null) === (session.providerId ?? null);
       const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         existingSessionRoute: true,
+        ...(waitForAssignedCodex ? { allowRemoteRestartWait: true } : {}),
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
@@ -7071,8 +7077,10 @@ function CCAgentSessionContent({
               style={{ width: inputWidth }}
             >
               {!pendingPlanReview ? (
-                <RunningStatusBar
+                <SessionRunningStatusBar
                   key={sessionId}
+                  liveSessionId={confirmedSessionId}
+                  waitingRemoteStart={waitingRemoteStart}
                   sessionKey={sessionId ?? null}
                   clockDeviceId={turnActiveDeviceId}
                   clockOnline={viewVisible && (remoteConn === 'local' || remoteConn === 'connected')}
@@ -7082,11 +7090,6 @@ function CCAgentSessionContent({
                   reconnectStatus={reconnectStatus}
                   preparing={waitingRemoteStart || queuedWaiting}
                   queuedWaiting={queuedWaiting}
-                  tokenUsage={waitingRemoteStart ? 0 : agentStatus.tokenUsage}
-                  outputTokens={waitingRemoteStart ? 0 : agentStatus.outputTokens ?? 0}
-                  generationDurationMs={waitingRemoteStart ? 0 : agentStatus.generationDurationMs ?? 0}
-                  generationReliable={!waitingRemoteStart && (agentStatus.generationReliable ?? true)}
-                  tokenSpeed={waitingRemoteStart ? undefined : agentStatus.tokenSpeed}
                   startedAt={waitingRemoteStart ? null : agentStatus.startedAt}
                   visible={composerRuntimeVisible}
                   inputWidth={inputWidth}
@@ -7926,6 +7929,32 @@ function ComposerCenterGroup({ children }: { children: ReactNode }) {
     className="pointer-events-none relative z-raised col-span-full row-start-1 flex max-w-full -translate-y-1 items-center justify-center gap-2 empty:hidden group-has-[[data-header-control]:not(:empty)]/composer-status:translate-y-0">
     {children}
   </div>;
+}
+
+type SessionRunningStatusBarProps = Omit<
+  React.ComponentProps<typeof RunningStatusBar>,
+  'tokenUsage' | 'outputTokens' | 'generationDurationMs' | 'generationReliable' | 'tokenSpeed'
+> & {
+  liveSessionId?: string;
+  waitingRemoteStart: boolean;
+};
+
+function SessionRunningStatusBar({
+  liveSessionId,
+  waitingRemoteStart,
+  ...restProps
+}: SessionRunningStatusBarProps) {
+  const telemetry = useLiveSessionTelemetry(liveSessionId, restProps.viewVisible !== false);
+  return (
+    <RunningStatusBar
+      {...restProps}
+      tokenUsage={waitingRemoteStart ? 0 : telemetry.tokenUsage}
+      outputTokens={waitingRemoteStart ? 0 : telemetry.outputTokens ?? 0}
+      generationDurationMs={waitingRemoteStart ? 0 : telemetry.generationDurationMs ?? 0}
+      generationReliable={!waitingRemoteStart && (telemetry.generationReliable ?? true)}
+      tokenSpeed={waitingRemoteStart ? undefined : telemetry.tokenSpeed}
+    />
+  );
 }
 
 export function RunningStatusBar({

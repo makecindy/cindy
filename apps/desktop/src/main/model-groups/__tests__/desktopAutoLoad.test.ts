@@ -1086,6 +1086,19 @@ it('does not let a slow tail cold ACP candidate block a ready primary, while sti
     });
     expect(waitCalled).toBe(false);
     expect(factsResult.map((f) => f.available)).toEqual([false, true]);
+
+    host.route = {
+      ...route, id: 'primary-probe', strategy: 'expiring',
+      candidates: [
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model' },
+        { agentKind: 'codex', providerId: sources[0], model: 'gpt-6', tier: 'secondary' },
+      ],
+    };
+    const selection = { type: 'route', id: host.route.id } as const;
+    expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { providerId: sources[0] } });
+    expect(waitCalled).toBe(false);
+    expect(await resolver.resolve({ selection })).toMatchObject({ route: { providerId: slowEngine.providerId } });
+    expect(waitCalled).toBe(true);
   } finally {
     host.pluginProbeOverride = null;
   }
