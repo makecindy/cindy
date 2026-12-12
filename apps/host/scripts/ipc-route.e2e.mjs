@@ -177,10 +177,14 @@ try {
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:update',
   ]);
+  const upgradedStdioMcpChannels = new Set([
+    'maker:mcp:custom:create', 'maker:mcp:custom:list', 'maker:mcp:custom:update',
+  ]);
+  const upgradedChannels = new Set([...upgradedScheduleChannels, ...upgradedStdioMcpChannels]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = upgradedChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);

@@ -11376,21 +11376,21 @@
     },
     "mcp": {
       "title": "Alat eksternal",
-      "subtitle": "Hubungkan server MCP jarak jauh milikmu sendiri. Server HTTP / Streamable HTTP bisa dipanggil oleh Claude maupun Codex; SSE hanya mendukung Claude.",
+      "subtitle": "Hubungkan alat MCP untuk Claude Code, Codex dan Pi di komputer ini.",
       "cancel": "Batal",
       "save": "Simpan",
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
         "title": "Tambah server MCP",
-        "subtitle": "Isi endpoint MCP jarak jauh (http/sse)"
+        "subtitle": "Hubungkan layanan jarak jauh atau program lokal"
       },
       "dialog": {
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
-        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, Sesi Agent yang baru dibuat atau dimulai ulang bisa memakainya; Sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "desc": "Tersedia untuk sesi Agent baru atau yang dimulai ulang setelah disimpan. Sesi yang sedang berjalan tidak terpengaruh. Konfigurasi native engine tetap terpisah.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
-        "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
+        "teammateDesc": "Setelah disimpan, rekanmu menambahkan alat ini dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
       },
       "fields": {
         "name": "Nama tampilan",
@@ -11402,16 +11402,20 @@
         "tokenPlaceholder": "Isi token autentikasi",
         "tokenEditPlaceholder": "Biarkan kosong untuk menghapus token yang tersimpan",
         "tokenSaved": "Tersimpan",
-        "tokenHelp": "Untuk autentikasi: Claude mengirimnya sebagai header Authorization: Bearer; Codex hanya mendukung autentikasi Bearer.",
+        "tokenHelp": "Cindy mengirim token ini ke layanan MCP sebagai Authorization: Bearer.",
         "headers": "Header (opsional)",
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",
-        "removeRow": "Hapus baris ini"
+        "removeRow": "Hapus baris ini",
+        "localConfig": "Program lokal (JSON)",
+        "localHelp": "Setelah disimpan, Cindy bisa menjalankan perintah ini di komputer ini atas namamu, dimulai dari folder home-mu. Isi command, args (array) dan env (objek). Masukkan rahasia hanya di sini. Menyimpan bukan uji koneksi."
       },
       "errors": {
         "nameRequired": "Nama tampilan wajib diisi",
-        "urlInvalid": "Isi URL http(s) yang valid"
+        "urlInvalid": "Isi URL http(s) yang valid",
+        "localConfigInvalid": "Isi JSON yang valid dengan command tidak kosong, args berupa array string dan env berupa objek string-ke-string.",
+        "localUnreadable": "Konfigurasi tidak bisa dibaca dan belum dimuat. Periksa penyimpanan kunci sistem, atau hapus lalu tambahkan lagi."
       },
       "toast": {
         "created": "Server MCP ditambahkan",

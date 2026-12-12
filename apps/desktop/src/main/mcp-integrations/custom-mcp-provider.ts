@@ -50,6 +50,15 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   appServerConfig(): AppServerConfig {
+    if (this.config.transport === 'stdio') {
+      return {
+        id: this.config.id,
+        name: this.displayName,
+        url: '',
+        transport: 'stdio',
+        stdio: this.config.stdio,
+      };
+    }
     return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders() };
   }
 
@@ -75,6 +84,7 @@ export class CustomMcpProvider implements McpProvider {
 
   toClaudeSdkConfig(_context: McpProviderContext): unknown {
     if (this.appProxy) return { type: 'sdk', name: this.name, instance: this.appProxy(() => this.appServerConfig(), _context) };
+    if (this.config.transport === 'stdio') return null;
     const headers = this.buildHeaders();
     return {
       type: this.config.transport,
@@ -85,7 +95,7 @@ export class CustomMcpProvider implements McpProvider {
 
   toCodexMcpConfig(_context: McpProviderContext): CodexHttpMcpServerConfig | null {
     if (this.appProxy) return null;
-    if (this.config.transport === 'sse') return null;
+    if (this.config.transport !== 'http') return null;
     const headers = this.config.headers ?? {};
     const token = this.tokenReader(this.config.id);
     const useBearer = Boolean(token) && !hasAuthorizationHeader(headers);
@@ -103,7 +113,7 @@ export class CustomMcpProvider implements McpProvider {
 
   getExtraEnv(_context: McpProviderContext): Record<string, string> | null {
     if (this.appProxy) return null;
-    if (this.config.transport === 'sse') return null;
+    if (this.config.transport !== 'http') return null;
     const headers = this.config.headers ?? {};
     const token = this.tokenReader(this.config.id);
     const env: Record<string, string> = {};

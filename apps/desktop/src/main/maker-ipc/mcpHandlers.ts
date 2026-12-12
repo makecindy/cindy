@@ -3,6 +3,7 @@ import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isCloudManagementInvocation } from '../host-settings/managementCalls.js';
 import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
 import type { CustomMcpListContext } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
@@ -83,7 +84,11 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     deps.broadcastChanged();
     return { ok: true };
   });
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_LIST, async (_event, context: unknown) => {
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_LIST, async (event, context: unknown) => {
+    const cloudManagement = isCloudManagementInvocation(event);
+    if (!cloudManagement) {
+      assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    }
     const parsed = context === undefined ? undefined : listContextSchema.safeParse(context);
     if (parsed && !parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid MCP catalog context');
     const input = parsed?.data;
@@ -91,7 +96,8 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       ? await deps.resolveBotContext(input.botSessionId, input.modelChain)
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
-    const servers = await listCustomMcpServers();
+    const stored = await listCustomMcpServers();
+    const servers = cloudManagement ? stored.filter((server) => server.transport !== 'stdio') : stored;
     if (!runtime) return { servers };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
@@ -132,7 +138,10 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     await afterChange();
   }
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_CREATE, async (_event, input: unknown) => {
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_CREATE, async (event, input: unknown) => {
+    if ((input as Partial<CustomMcpConfig> | null)?.transport === 'stdio') {
+      assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    }
     await createServer(input, null);
     return { ok: true };
   });
@@ -156,7 +165,10 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     return { configurationSaved: true, token: tokenResult, refreshError };
   };
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (_event, input: unknown) => {
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (event, input: unknown) => {
+    if ((input as Partial<CustomMcpConfig> | null)?.transport === 'stdio') {
+      assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    }
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
     const config = input as CustomMcpConfig;

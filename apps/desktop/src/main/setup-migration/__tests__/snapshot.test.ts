@@ -306,3 +306,26 @@ describe('MCP credential kind projection', () => {
     expect(parseSetupSnapshot(JSON.parse(JSON.stringify(result))).mcpServers).toEqual(result.mcpServers);
   });
 });
+
+it('omits local commands from a setup snapshot while retaining remote MCPs', async () => {
+  const result = await collectSetupSnapshot(deps({ readMcpServers: async () => [
+    { id: 'local', name: 'Local', transport: 'stdio', url: '', headers: {}, hasToken: false,
+      stdio: { command: 'node', args: ['fixture-secret'], env: { KEY: 'fixture-secret' } } },
+    { id: 'remote', name: 'Remote', transport: 'sse', url: 'https://example.test/mcp', headers: {}, hasToken: false },
+  ] }));
+  expect(result.mcpServers.map(server => server.id)).toEqual(['remote']);
+  expect(JSON.stringify(result)).not.toContain('fixture-secret');
+  expect(parseSetupSnapshot(JSON.parse(JSON.stringify(result)))).toEqual(result);
+});
+
+it('counts only portable MCP rows against the snapshot limit', async () => {
+  const local = Array.from({ length: 100 }, (_, index) => ({
+    id: `local-${index}`, name: `Local ${index}`, transport: 'stdio' as const, url: '', headers: {},
+    hasToken: false, stdio: { command: 'node', args: [], env: {} },
+  }));
+  const result = await collectSetupSnapshot(deps({ readMcpServers: async () => [
+    ...local,
+    { id: 'remote', name: 'Remote', transport: 'sse' as const, url: 'https://example.test/mcp', headers: {}, hasToken: false },
+  ] }));
+  expect(result.mcpServers.map(server => server.id)).toEqual(['remote']);
+});

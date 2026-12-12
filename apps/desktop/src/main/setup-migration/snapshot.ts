@@ -63,7 +63,7 @@ export interface SourceMarketSourceFact {
 export interface SourceMcpFact {
   id: string;
   name: string;
-  transport: 'http' | 'sse';
+  transport: 'http' | 'sse' | 'stdio';
   url: string;
   headers: Record<string, string>;
   hasToken: boolean;
@@ -125,8 +125,8 @@ export async function collectSetupSnapshot(deps: SetupSnapshotSourceDeps): Promi
   const skills = await guard('skills', [] as SetupSnapshotSkill[], () => deps.readSkills());
   const mcpServers = await guard('mcpServers', [] as SetupSnapshotMcpServer[], async () =>
     (await deps.readMcpServers())
-      .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers)
-      .flatMap((server) => projectMcpServer(server) ?? []),
+      .flatMap((server) => projectMcpServer(server) ?? [])
+      .slice(0, SETUP_SNAPSHOT_LIMITS.mcpServers),
   );
   const providers = await guard('providers', [] as SetupSnapshotProvider[], async () =>
     (await deps.readProviders())
@@ -279,6 +279,7 @@ export function projectMarketSources(sources: SourceMarketSourceFact[]): SetupSn
 }
 
 function projectMcpServer(server: SourceMcpFact): SetupSnapshotMcpServer | null {
+  if (server.transport === 'stdio') return null;
   try {
     new URL(server.url);
   } catch {

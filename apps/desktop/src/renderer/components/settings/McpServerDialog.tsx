@@ -3,10 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { Tip } from '@/components/ui/tooltip';
 import { McpTokenField } from './McpTokenField';
 import { SettingsTextInput } from './SettingsTextInput';
+import { mcpFields } from './McpServerDialog.settings-search';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 
 import { cn } from '@/lib/utils';
@@ -19,7 +21,7 @@ import {
 } from '@/lib/customMcpServers';
 
 import type { McpSetupProposal } from '@/../shared/mcpSetup';
-import { MCP_TRANSPORTS, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
+import { MCP_TRANSPORTS, isStdioMcpConfig, type StdioMcpConfig, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
 
 export interface McpServerPersistence {
   create(config: CustomMcpConfig): Promise<void>;
@@ -67,9 +69,19 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   const { t } = useTranslation();
   const editing = !!initial;
 
+  const transports = persistence
+    ? MCP_TRANSPORTS.filter((tp) => tp !== 'stdio')
+    : MCP_TRANSPORTS;
+
   const [name, setName] = useState(initial?.name ?? proposal?.name ?? '');
-  const [transport, setTransport] = useState<McpTransport>(initial?.transport ?? proposal?.transport ?? 'http');
+  const [transport, setTransport] = useState<McpTransport>(() => {
+    const wanted = initial?.transport ?? proposal?.transport ?? 'http';
+    return persistence && wanted === 'stdio' ? 'http' : wanted;
+  });
   const [url, setUrl] = useState(initial?.url ?? proposal?.url ?? '');
+  const [localConfig, setLocalConfig] = useState(() => JSON.stringify(initial?.stdio ?? {
+    command: proposal?.command ?? '', args: proposal?.args ?? [], env: {},
+  }, null, 2));
   const [token, setToken] = useState('');
   const [hasToken, setHasToken] = useState(false);
   const headerKeyRef = useRef(0);
@@ -88,13 +100,13 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   const returnFocusRef = useRef(
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  const [errors, setErrors] = useState<{ name?: string; url?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; url?: string; localConfig?: string }>({});
   const close = () => {
     if (!savingRef.current) onClose();
   };
 
   useEffect(() => {
-    if (!editing || !initial || persistence) return;
+    if (!editing || !initial || persistence || initial.transport === 'stdio') return;
     let cancelled = false;
     void (async () => {
       const k = await readCustomMcpToken(initial.id);
@@ -113,20 +125,31 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     if (savingRef.current) return;
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
-    const nextErrors: { name?: string; url?: string } = {};
+    const nextErrors: { name?: string; url?: string; localConfig?: string } = {};
     if (!trimmedName) nextErrors.name = t('settings.mcp.errors.nameRequired');
-    const keepStoredUrl = !!persistence && editing && !initial?.url && !trimmedUrl;
-    if (!keepStoredUrl)
+    let stdio: StdioMcpConfig | undefined;
+    if (transport === 'stdio') {
       try {
-        const u = new URL(trimmedUrl);
-        if (u.protocol !== 'http:' && u.protocol !== 'https:')
-          nextErrors.url = t('settings.mcp.errors.urlInvalid');
+        const parsed: unknown = JSON.parse(localConfig);
+        if (!isStdioMcpConfig(parsed)) throw new Error();
+        stdio = parsed;
       } catch {
-        nextErrors.url = t('settings.mcp.errors.urlInvalid');
+        nextErrors.localConfig = t('settings.mcp.errors.localConfigInvalid');
       }
+    } else {
+      const keepStoredUrl = !!persistence && editing && !initial?.url && !trimmedUrl;
+      if (!keepStoredUrl)
+        try {
+          const u = new URL(trimmedUrl);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:')
+            nextErrors.url = t('settings.mcp.errors.urlInvalid');
+        } catch {
+          nextErrors.url = t('settings.mcp.errors.urlInvalid');
+        }
+    }
     setErrors(nextErrors);
-    if (nextErrors.name || nextErrors.url) {
-      const invalid = document.getElementById(`${id}-${nextErrors.name ? 'name' : 'url'}`);
+    if (nextErrors.name || nextErrors.url || nextErrors.localConfig) {
+      const invalid = document.getElementById(`${id}-${nextErrors.name ? 'name' : nextErrors.localConfig ? 'localConfig' : 'url'}`);
       invalid?.focus();
       invalid?.scrollIntoView?.({ block: 'nearest' });
       return;
@@ -142,8 +165,9 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       id: configId,
       name: trimmedName,
       transport,
-      url: trimmedUrl,
-      headers: headerMap,
+      url: transport === 'stdio' ? '' : trimmedUrl,
+      headers: transport === 'stdio' ? {} : headerMap,
+      ...(stdio ? { stdio } : {}),
     };
     savingRef.current = true;
     setSaving(true);
@@ -153,11 +177,13 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
         else await persistence.create(config);
         toast.success(t(editing ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
       } else if (editing) {
-        const clearToken = hasToken && !token.trim();
-        await updateCustomMcpServer(config, token, clearToken);
+        const clearToken = transport === 'stdio'
+          || (!token.trim() && initial?.transport === 'stdio')
+          || (hasToken && !token.trim());
+        await updateCustomMcpServer(config, transport === 'stdio' ? '' : token, clearToken);
         toast.success(t('settings.mcp.toast.updated'));
       } else {
-        await createCustomMcpServer(config, token);
+        await createCustomMcpServer(config, transport === 'stdio' ? '' : token);
         toast.success(t('settings.mcp.toast.created'));
       }
       onSaved(configId);
@@ -172,6 +198,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     name,
     url,
     transport,
+    localConfig,
     token,
     hasToken,
     headers,
@@ -215,6 +242,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               {(control) => (
                 <SettingsTextInput
                   {...control}
+                  data-setting-id={mcpFields.name.id}
                   inputRef={nameRef}
                   surface="ivory"
                   value={name}
@@ -232,10 +260,11 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               </legend>
               <div className="flex flex-wrap gap-2">
                 <SegmentedControl
+                  data-setting-id={mcpFields.transport.id}
                   aria-label={t('settings.mcp.fields.transport')}
                   value={transport}
                   onValueChange={setTransport}
-                  options={MCP_TRANSPORTS.map((tp) => ({
+                  options={transports.map((tp) => ({
                     value: tp,
                     label: <span className="uppercase">{tp}</span>,
                   }))}
@@ -243,6 +272,16 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               </div>
             </fieldset>
             <div className="flex flex-col gap-4 rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--surface)] p-4">
+              {transport === 'stdio' ? (
+                <FormField id={`${id}-localConfig`} label={t('settings.mcp.fields.localConfig')}
+                  hint={t('settings.mcp.fields.localHelp')} required error={errors.localConfig} reserveFeedback>
+                  {(control) => <Textarea {...control} data-setting-id={mcpFields.localConfig.id} surface="ivory" rows={8} spellCheck={false}
+                    value={localConfig} onChange={(value) => {
+                      setLocalConfig(value);
+                      setErrors((prev) => ({ ...prev, localConfig: undefined }));
+                    }} />}
+                </FormField>
+              ) : <>
               <FormField
                 id={`${id}-url`}
                 label={t('settings.mcp.fields.url')}
@@ -254,6 +293,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                   <SettingsTextInput
                     {...control}
                     surface="ivory"
+                    data-setting-id={mcpFields.url.id}
                     value={url}
                     onChange={(value) => {
                       setUrl(value);
@@ -287,6 +327,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                         <SettingsTextInput
                           {...control}
                           surface="ivory"
+                          data-setting-id={mcpFields.headerName.id}
                           value={h.name}
                           onChange={(value) =>
                             setHeaders((prev) =>
@@ -309,6 +350,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                         <SettingsTextInput
                           {...control}
                           surface="ivory"
+                          data-setting-id={mcpFields.headerValue.id}
                           value={h.value}
                           onChange={(value) =>
                             setHeaders((prev) =>
@@ -323,6 +365,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                       text={t('settings.mcp.fields.removeRow')}
                     >
                       <Button
+                        data-settings-search-action="Remove this header row"
                         variant="secondary"
                         className="w-9 px-0"
                         size="lg"
@@ -344,6 +387,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                   </div>
                 ))}
                 <Button
+                  data-settings-search-action="Add a header row to this configuration"
                   ref={addHeaderRef}
                   variant="secondary"
                   className="gap-1.5 self-start"
@@ -360,6 +404,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 </Button>
               </fieldset>
               </>}
+              </>}
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap justify-end gap-2.5 p-4">
@@ -367,6 +412,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               variant="secondary"
               size="lg"
               disabled={saving}
+              data-settings-search-action="Cancel editing this configuration"
               onClick={close}
               palette="confirmation"
             >
@@ -376,6 +422,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               variant="primary"
               size="lg"
               loading={saving}
+              data-settings-search-action="Save this MCP configuration"
               onClick={() => void handleSave()}
               palette="confirmation"
               className="min-w-[96px]"

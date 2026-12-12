@@ -11,6 +11,7 @@ function isCustomMcpAvailable(input: {
   custom?: { transport: McpTransport };
 }): boolean {
   if (input.provider instanceof CustomMcpProvider && input.provider.supportsApps) return true;
+  if (input.custom?.transport === 'stdio') return false;
   if (input.agentKind === 'codex') {
     return !input.remoteHostId && input.custom?.transport !== 'sse';
   }

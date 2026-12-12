@@ -126,6 +126,28 @@ it('retains existing token when saved before hydration and clears only after a l
   await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true));
 });
 
+it('clears a leftover secret when a local entry is switched back to a remote endpoint', async () => {
+  const local = {
+    id: 'custom_local',
+    name: 'Local',
+    transport: 'stdio' as const,
+    url: '',
+    headers: {},
+    stdio: { command: 'npx', args: ['-y', 'example-mcp'], env: {} },
+  };
+  api.read.mockResolvedValue(null);
+  render(<McpServerDialog initial={local} onSaved={vi.fn()} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'http' }));
+  change('url', 'https://example.test/new-mcp');
+  fireEvent.click(save());
+  await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ transport: 'http', url: 'https://example.test/new-mcp' }),
+    '',
+    true,
+  );
+});
+
 it('keeps header IDs through row deletion and restores the opening control focus on close', async () => {
   const user = userEvent.setup();
   const trigger = document.createElement('button');
@@ -180,6 +202,36 @@ it('embeds the same Settings form and uses its existing save path with user-edit
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_example-2'));
   expect(api.create).toHaveBeenCalledExactlyOnceWith({ id: 'custom_example-2', name: 'Example', transport: 'sse',
     url: 'http://example.test/mcp?key=public', headers: { 'X-Test': 'test-invalid-header' } }, 'test-invalid-token');
+});
+
+it('saves a proposed local program without stale HTTP credentials and validates JSON', async () => {
+  const onSaved = vi.fn();
+  render(<McpServerDialog proposal={{ name: 'Local', transport: 'stdio', command: 'npx', args: ['-y', 'example-mcp'] }} onSaved={onSaved} onClose={vi.fn()} />);
+  expect(screen.queryByLabelText('settings.mcp.fields.token')).toBeNull();
+  change('localConfig', '{invalid');
+  fireEvent.click(save());
+  expect(document.activeElement).toBe(field('localConfig'));
+  expect(api.create).not.toHaveBeenCalled();
+  const stdio = { command: 'npx', args: ['-y', 'example-mcp'], env: { KEY: 'fixture-secret' } };
+  change('localConfig', JSON.stringify(stdio));
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.create).toHaveBeenCalledWith({ id: 'custom_local', name: 'Local', transport: 'stdio', url: '', headers: {}, stdio }, '');
+});
+
+it('offers the local command form only when this computer owns the configuration', () => {
+  const { unmount } = render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByRole('radio', { name: 'stdio' })).toBeTruthy();
+  unmount();
+  render(
+    <McpServerDialog
+      persistence={{ create: vi.fn(), update: vi.fn(), credentialsNote: <p>Elsewhere</p> }}
+      onSaved={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole('radio', { name: 'stdio' })).toBeNull();
+  expect(screen.getByRole('radio', { name: 'http' })).toBeTruthy();
 });
 
 it('saves through a supplied persistence without touching this computer or its credentials', async () => {

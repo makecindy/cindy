@@ -104,6 +104,10 @@ const GROUP_SCHEDULE_CHANNELS = new Set([
   'maker:schedule:list-runs', 'maker:schedule:update',
 ]);
 
+const STDIO_MCP_CHANNELS = new Set([
+  'maker:mcp:custom:create', 'maker:mcp:custom:list', 'maker:mcp:custom:update',
+]);
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -395,6 +399,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           if (extended) throw unsupported(extended);
           throw unsupported(entry);
         }
+      }
+    }
+    if (STDIO_MCP_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.access === 'write') {
+        const input = args[0];
+        if (input && typeof input === 'object' && 'stdio' in input) throw unsupported(extended ?? entry);
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>

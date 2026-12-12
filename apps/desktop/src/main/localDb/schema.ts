@@ -1592,6 +1592,7 @@ export const customMcpServers = sqliteTable(
     transport: text('transport').notNull(),
     url: text('url').notNull(),
     headers: text('headers').notNull().default('{}'),
+    stdio: text('stdio'),
     sortOrder: integer('sort_order').notNull().default(0),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
