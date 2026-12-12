@@ -10099,9 +10099,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "Plugin-ID",
         "hostsLabel": "Hosts für Anfragen zur Organisationsidentität",
+        "debugTitle": "Cindy-Debug-Identität bestätigen",
+        "debugDescription": "Nach der Installation hängt diese Entwicklungskopie an Anfragen an die unten aufgeführten Domains ein Debug-Token an, das mit deiner aktuellen persönlichen Identität ausgestellt wird. Bestätige, dass dies das Plugin ist, das du gerade erstellt hast. Ohne Bestätigung wird das Plugin trotzdem installiert, nur ohne Debug-Identität.",
+        "debugHostsLabel": "Domains, die das Debug-Token erhalten",
         "typedIdLabel": "Zur Bestätigung die Plugin-ID <strong>{{id}}</strong> eingeben",
         "confirm": "Installieren und Tests erlauben",
-        "cancel": "Abbrechen"
+        "cancel": "Abbrechen",
+        "debugConfirm": "Installieren und Debug-Identität verwenden",
+        "debugCancel": "Nur installieren"
       },
       "installConsent": {
         "purposeTitle": "Was dieses Plugin kann",
@@ -10411,6 +10416,9 @@
         "networkSecretGhCliDetail": "Der Host liest das lokale gh-Anmeldetoken nur bei Bedarf und fügt es nur in GitHub-API-Anfragen ein. Der Plugin-Code kann das Token weder lesen noch speichern. Falls gh nicht verfügbar ist, kannst du in den Plugin-Einstellungen ein Personal Access Token als Ersatz konfigurieren.",
         "networkSecretOrganizationIdentity": "Verwendet deine Cindy-Organisationsidentität als Zugangsdaten „{{name}}“",
         "networkSecretOrganizationIdentityDetail": "Cindy stellt bei Bedarf einen kurzlebigen Identitätsnachweis aus, und der Host sendet ihn nur an die ausdrücklich aufgeführten Diensthosts. Der Plugin-Code kann das Token weder lesen noch speichern.",
+        "networkSecretPublicIdentity": "Verwendet deine Cindy-Identität: übermittelt dem Plugin-Backend eine feste, nur für dieses Plugin geltende ID (ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer)",
+        "identityUseTitle": "Verwendet die Cindy-Identität",
+        "identityUsePersonal": "Bei persönlicher Identität automatisch bereitgestellt: eine Plugin-spezifische ID ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer",
         "networkSecretOauth": "{{name}} bei {{host}} autorisieren oder ein verbundenes Konto verwenden",
         "networkSecretOauthDetail": "Cindy verwaltet Anmeldung und Tokens. Du kannst ein neues Konto autorisieren oder ein kompatibles verbundenes Konto wählen. Prüfe die Bereiche unten; verbundene Konten behalten ihre bestehenden Berechtigungen.",
         "networkConnections": "Kann Verbindungen zu {{label}}-Adressen herstellen, die du hinzufügst",
@@ -15064,7 +15072,10 @@
       "portrait": "Porträt {{number}}",
       "upload": "Bild hochladen",
       "generateAvatar": "Porträt generieren",
-      "useAvatar": "Dieses Porträt verwenden"
+      "useAvatar": "Dieses Porträt verwenden",
+      "liveAvatars": "Live-Avatare",
+      "liveBlackCat": "Minimalistische schwarze Katze",
+      "liveBlackCatHint": "Reagiert live auf Gesprächszustände"
     },
     "import": {
       "title": "Freund importieren",
