@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 export default {
   name: 'controlled-model-catalog', entry: './fixture.tsx',
   viewport: { width: 780, height: 720 },
-  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
+  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, ScheduleFormDialog, updateScheduleOnDevice, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
   notCovered: 'Real device-link transport, main authorization, actual Agent execution and persistence',
   cases: {
+    automation: { about: 'Edit a schedule on B with a share only B can access, save and reopen', viewport: { width: 1100, height: 900 } },
     default: { about: 'A controls B: choose A, B-only share, then B private source' },
     revoked: { about: 'A controls B; B has lost access to A but retains its share' },
     local: { about: 'Local catalog still includes private sources without remote reads' },
@@ -15,6 +16,42 @@ export default {
     'shared-group-status': { about: 'B-only share shows confirmed availability through B' },
   },
   async check(page, ui) {
+    if (ui.case === 'automation') {
+      await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      const shared = page.getByText('Shared Model', { exact: true }).filter({ visible: true }).first();
+      await shared.waitFor();
+      await ui.capture('automation-host-share');
+      await shared.click();
+      const save = page.getByRole('button', { name: await ui.t('scheduler.editor.promptDialog.saveAria'), exact: true });
+      await save.click();
+      await page.getByTestId('reopen').click();
+      const saved = await page.evaluate(() => window.catalogAcceptance.selected());
+      assert.equal(saved.agentDeviceId, 'share:b-only');
+      assert.equal(saved.modelAgentDeviceId, 'share:b-only');
+      assert.equal(saved.model, 'shared-model');
+      assert.equal(saved.providerId, 'shared');
+      const restored = page.getByRole('button', { name: /Codex · Shared Model/ });
+      await restored.waitFor();
+      await ui.capture('automation-restored');
+      await restored.click();
+      await page.getByRole('button', { name: 'B Main', exact: true }).click();
+      await page.getByText('B Main Model', { exact: true }).filter({ visible: true }).first().click();
+      await save.click();
+      await page.getByTestId('reopen').waitFor();
+      const calls = await page.evaluate(() => window.catalogAcceptance.calls);
+      assert.ok(calls.every(call => call.host === 'device-b'));
+      const updates = calls.filter(call => call.channel === 'maker:schedule:update');
+      assert.equal(updates.length, 2);
+      assert.equal(updates[1].args[1].agentDeviceId, null);
+      assert.equal(updates[1].args[1].modelAgentDeviceId, '');
+      assert.equal(updates[1].args[1].model, 'b-main-model');
+      await page.getByTestId('reopen').click();
+      await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      await shared.waitFor();
+      return;
+    }
     if (ui.case === 'worker-revoked') {
       await page.getByText('A Open Model', { exact: true }).first().waitFor();
       await page.getByRole('button', { name: await ui.t('orca.createWorker.submit'), exact: true }).click();

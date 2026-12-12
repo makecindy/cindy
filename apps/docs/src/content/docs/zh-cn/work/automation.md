@@ -26,6 +26,8 @@ verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 
 电脑必须在线并运行 Cindy。跨时区使用时，以自动化里保存的时区为准。
 
+在桌面端编辑另一台电脑上的自动化时，打开模型选择器，可以选择自动化所在电脑收到的共享供应商，再选择模型。保存后重新打开，仍会显示所选来源。要改回使用该电脑自己的模型，请在选择器中切回该电脑的供应商。
+
 绑定使用 ACP 插件引擎的伙伴主对话时，请清空模型覆盖，沿用伙伴当前模型；显式覆盖会在保存时被拒绝。若伙伴之后切到 ACP，可请 Cindy 检查已绑定的自动化：`schedule_get`、`schedule_list` 会用 `modelSelectionWarning` 提示失效覆盖。修复时，在同一次 `schedule_update` 中将 `modelAgentKind`、`model`、`providerId`、`effort`、`modelAgentDeviceId` 设为 `null`，并将 `fastMode` 设为 `false`。此限制针对伙伴主对话；普通桌面 ACP 任务仍支持临时模型选择。
 
 ## 启动前检查失败怎么办
