@@ -397,7 +397,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         THEN json_extract(m.agent_meta, '$.nativeForkAnchor.id') END FROM messages m
         WHERE m.session_id = s.id AND m.role = 'assistant'
         ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS turnId
-       FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL LIMIT 2`,
+       FROM sessions s WHERE s.agent_kind = 'codex' AND s.sdk_session_id = ? AND s.remote_host_id IS NULL
+        AND (s.agent_device_id IS NULL OR TRIM(s.agent_device_id) = '') LIMIT 2`,
       [threadId],
     );
     const turnId = anchors.length === 1 && anchors[0]?.turnId;
@@ -3463,6 +3464,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         updated_at AS updatedAt
       FROM sessions
       WHERE agent_kind = 'codex' AND sdk_session_id = ? AND status <> 'deleted'
+        AND remote_host_id IS NULL AND (agent_device_id IS NULL OR TRIM(agent_device_id) = '')
     `, [threadId]);
 
     let best: LocalCodexRecoverySource | null = null;

@@ -212,15 +212,21 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
     });
   });
   it.each(['unique', 'shared', 'separate-sqlite', 'ambiguous', 'other-owner', 'wrong-meta', 'missing-history',
-    'stale-turn', 'owner-changed', 'concurrent-record', 'write-denied', 'invalid-shape', 'directory-changed'] as const)(
+    'stale-turn', 'owner-changed', 'concurrent-record', 'write-denied', 'invalid-shape', 'directory-changed',
+    'remote-agent', 'remote-share', 'coexisting-remote-agent'] as const)(
     'recovers a zero-filled owner index only from verified native state (%s)',
     async (scenario) => {
       const ownerDb = new Database(':memory:');
       onTestFinished(() => { ownerDb.close(); });
-      ownerDb.exec('CREATE TABLE sessions (id TEXT, sdk_session_id TEXT, agent_kind TEXT, remote_host_id TEXT); CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, agent_meta TEXT)');
-      ownerDb.prepare("INSERT INTO sessions VALUES ('task', ?, 'codex', NULL)").run(id);
+      ownerDb.exec('CREATE TABLE sessions (id TEXT, sdk_session_id TEXT, agent_kind TEXT, remote_host_id TEXT, agent_device_id TEXT); CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, agent_meta TEXT)');
       const anchor = { turnCompleted: true, nativeForkAnchor: { kind: 'turn', id: 'latest-turn', sdkSessionId: id, agentKind: 'codex' } };
+      const primaryDeviceId = scenario === 'remote-agent' ? 'other-device' : scenario === 'remote-share' ? 'share:owner' : null;
+      ownerDb.prepare("INSERT INTO sessions VALUES ('task', ?, 'codex', NULL, ?)").run(id, primaryDeviceId);
       ownerDb.prepare("INSERT INTO messages VALUES ('task', 'assistant', 1, ?)").run(JSON.stringify(anchor));
+      if (scenario === 'coexisting-remote-agent') {
+        ownerDb.prepare("INSERT INTO sessions VALUES ('remote-task', ?, 'codex', NULL, 'other-device')").run(id);
+        ownerDb.prepare("INSERT INTO messages VALUES ('remote-task', 'assistant', 2, ?)").run(JSON.stringify(anchor));
+      }
       setCurrentDbClient({ query: async (sql: string, params: unknown[]) => ownerDb.prepare(sql).all(...params) } as DbClient, h.owner!);
       const home = scenario === 'shared' ? path.join(h.profile, 'codex-home') :
         legacyCodexAccountHome(h.profile, scenario === 'other-owner' ? 'someone-else' : h.owner, 'account-a');
@@ -264,7 +270,7 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
         const before = snapshot(root);
         await expect(b.resolveCodexThreadStorage(id)).rejects.toThrow(/index is damaged/i);
         expect(snapshot(root)).toEqual(before);
-      } else if (['unique', 'shared', 'separate-sqlite', 'invalid-shape'].includes(scenario)) {
+      } else if (['unique', 'shared', 'separate-sqlite', 'invalid-shape', 'coexisting-remote-agent'].includes(scenario)) {
         const before = snapshot(home);
         expect(await b.resolveCodexThreadStorage(id)).toEqual({ historyHome: home, sqliteHome, rolloutPath: file });
         expect(await b.prepareCodexResumeSession(id)).toBe(file);
