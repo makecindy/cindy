@@ -1,9 +1,9 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
   "generatedBy": "packages/design-tokens/src/classify.ts",
-  "snapshotCount": 627,
+  "snapshotCount": 631,
   "categories": {
-    "literal": 332,
+    "literal": 336,
     "alias": 249,
     "hsl-triplet": 6,
     "runtime-derived-or-protected": 40
@@ -6106,6 +6106,38 @@
     },
     {
       "id": "remote-agent-net-accent",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-body",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-collar",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-eyes",
+      "category": "literal",
+      "destination": "reference-candidate",
+      "lightKind": "hex",
+      "darkKind": "hex",
+      "modeledAsSemantic": false
+    },
+    {
+      "id": "companion-black-cat-outline",
       "category": "literal",
       "destination": "reference-candidate",
       "lightKind": "hex",
