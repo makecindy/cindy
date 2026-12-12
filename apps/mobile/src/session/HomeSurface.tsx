@@ -6458,6 +6458,7 @@ function HomeSessionRowInner({
     session: latestItem.session,
     taskInfoFields,
     inboxMode,
+    pinnedRow: pinnedView !== undefined,
     projectLabel,
     extraSourceLabel: extraLabel,
     hideRemoteIcon,
