@@ -1,4 +1,5 @@
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { writeMessageRow } from '../../localDb/messageWrite.js';
@@ -4783,7 +4784,10 @@ describe('maker SEND transaction', () => {
       expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
       expect(calls.find(call => call.method === 'session/resume')?.params.sessionId).toBe(nativeId);
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
-      expect(history[1]).toEqual([{ type: 'text', text: briefing }, { type: 'text', text: entry }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
+        { type: 'text', text: entry },
+      ]);
       const results = await Promise.all(toolResults);
       expect(results).toHaveLength(1);
       const resultText = (results[0]?.content as Array<{ text: string }>)[0]!.text;
