@@ -172,7 +172,6 @@ export interface ReservedProjectImport {
   repository: { url: string; name: string } | null;
   gitArgs: readonly string[];
   markCloneStarted(): void;
-  markCloneRejectedNonEmpty?(): void;
   cleanup(): Promise<void>;
 }
 
@@ -220,9 +219,8 @@ export async function reserveNewProject(
     }
     if (!owned) throwIpcError('ALREADY_EXISTS', 'Could not allocate a project directory');
   }
-  let identity = owned ? await fs.lstat(directory, { bigint: true }) : null;
+  const identity = owned ? await fs.lstat(directory, { bigint: true }) : null;
   let cloneStarted = false;
-  let preserveExternalContents = false;
   const cleanup = async () => {
     if (!identity) return;
     const current = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
@@ -238,24 +236,11 @@ export async function reserveNewProject(
     ) {
       return;
     }
-    if (owned) {
-      if (cloneStarted) await fs.rm(directory, { recursive: true, force: true, maxRetries: 2 });
-      else
-        await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
-        });
-      return;
-    }
-    if (!cloneStarted || preserveExternalContents) return;
-    const physical = await fs.realpath(directory).catch(() => null);
-    if (physical !== directory) return;
-    const children = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
-    for (const entryName of children) {
-      await fs.rm(path.join(directory, entryName), { recursive: true, force: true, maxRetries: 2 });
-    }
+    if (cloneStarted) await fs.rm(directory, { recursive: true, force: true, maxRetries: 2 });
+    else
+      await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+      });
   };
   try {
     const lexical = validateLocalProjectDirectory(directory);
@@ -283,9 +268,6 @@ export async function reserveNewProject(
       if ((await fs.readdir(directory)).length)
         throwIpcError('INVALID_PARAMS', 'Choose an empty directory for cloning');
       requireCanonicalProjectDirectory(directory, await fs.realpath(directory));
-      if (!owned) {
-        identity = await fs.lstat(directory, { bigint: true });
-      }
       assertCurrent();
     }
     return {
@@ -295,9 +277,6 @@ export async function reserveNewProject(
       gitArgs,
       markCloneStarted: () => {
         cloneStarted = true;
-      },
-      markCloneRejectedNonEmpty: () => {
-        preserveExternalContents = true;
       },
       cleanup,
     };
@@ -363,9 +342,6 @@ export async function runReservedRepositoryClone(
     });
   } catch (error) {
     const classified = classifyCloneError(error);
-    if (classified.reason === 'directory_not_empty') {
-      reserved.markCloneRejectedNonEmpty?.();
-    }
     log.warn('Repository clone did not complete', {
       host,
       reason: classified.reason,

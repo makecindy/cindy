@@ -338,7 +338,6 @@ describe('projectImportCore', () => {
       finalize: async () => ({}),
       deps: {
         git: vi.fn(async (args: readonly string[]) => {
-          await writeFile(path.join(chosen, 'partial'), 'x');
           throw new GitRunError({
             args,
             exitCode: 128,

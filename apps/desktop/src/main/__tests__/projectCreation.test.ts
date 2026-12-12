@@ -284,45 +284,8 @@ it('classifies clone errors and sanitizes credentials in diagnostics', () => {
   expect(sanitizeCloneDiagnosticText('https://user:ghp_secret@github.com/a/b.git')).not.toContain('ghp_secret');
 });
 
-it('cleans partial checkout inside an explicit user-chosen empty folder on failure so retry succeeds', async () => {
+it('never deletes files inside an explicit user-chosen directory when clone fails or is cancelled', async () => {
   const chosen = path.join(root, 'user-chosen');
-  await mkdir(chosen);
-  const env = deps();
-  env.git.mockImplementationOnce(async (args) => {
-    await mkdir(path.join(chosen, '.git'), { recursive: true });
-    await writeFile(path.join(chosen, 'partial.txt'), 'half-cloned');
-    throw new GitRunError({
-      args,
-      exitCode: 128,
-      stdout: '',
-      stderr: 'fatal: early EOF',
-    });
-  });
-
-  const reserved = await reserveNewProject(
-    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
-    () => {},
-    env,
-  );
-  expect(reserved.owned).toBe(false);
-  await expect(
-    runReservedRepositoryClone(reserved, { assertCurrent: () => {} }, env),
-  ).rejects.toThrow();
-  await reserved.cleanup();
-
-  expect(await readdir(chosen)).toEqual([]);
-
-  const retryReserved = await reserveNewProject(
-    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
-    () => {},
-    env,
-  );
-  await runReservedRepositoryClone(retryReserved, { assertCurrent: () => {} }, env);
-  expect(env.git).toHaveBeenCalledTimes(2);
-});
-
-it('preserves user files in an explicit chosen folder if it becomes non-empty before clone or git rejects non-empty', async () => {
-  const chosen = path.join(root, 'user-filled');
   await mkdir(chosen);
   const env = deps();
 
@@ -331,6 +294,7 @@ it('preserves user files in an explicit chosen folder if it becomes non-empty be
     () => {},
     env,
   );
+  expect(reservedBeforeClone.owned).toBe(false);
   await writeFile(path.join(chosen, 'keep-me.txt'), 'important');
   await expect(
     runReservedRepositoryClone(reservedBeforeClone, { assertCurrent: () => {} }, env),
@@ -340,22 +304,49 @@ it('preserves user files in an explicit chosen folder if it becomes non-empty be
 
   await rm(path.join(chosen, 'keep-me.txt'));
   env.git.mockImplementationOnce(async (args) => {
-    await writeFile(path.join(chosen, 'concurrent.txt'), 'external');
+    await writeFile(path.join(chosen, 'concurrent-user-file.txt'), 'do-not-delete');
     throw new GitRunError({
       args,
       exitCode: 128,
       stdout: '',
-      stderr: `fatal: destination path '${chosen}' already exists and is not an empty directory.`,
+      stderr: 'fatal: early EOF',
     });
   });
-  const reservedRace = await reserveNewProject(
+  const reservedMidClone = await reserveNewProject(
     { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
     () => {},
     env,
   );
   await expect(
-    runReservedRepositoryClone(reservedRace, { assertCurrent: () => {} }, env),
+    runReservedRepositoryClone(reservedMidClone, { assertCurrent: () => {} }, env),
   ).rejects.toThrow();
-  await reservedRace.cleanup();
-  expect(await readFile(path.join(chosen, 'concurrent.txt'), 'utf8')).toBe('external');
+  await reservedMidClone.cleanup();
+  expect(await readFile(path.join(chosen, 'concurrent-user-file.txt'), 'utf8')).toBe('do-not-delete');
+
+  await rm(path.join(chosen, 'concurrent-user-file.txt'));
+  const controller = new AbortController();
+  env.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(chosen, 'added-during-clone.txt'), 'keep-on-cancel');
+    throw new GitRunError({
+      args,
+      aborted: true,
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+    });
+  });
+  const reservedCancel = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  await expect(
+    runReservedRepositoryClone(
+      reservedCancel,
+      { signal: controller.signal, assertCurrent: () => {} },
+      env,
+    ),
+  ).rejects.toThrow();
+  await reservedCancel.cleanup();
+  expect(await readFile(path.join(chosen, 'added-during-clone.txt'), 'utf8')).toBe('keep-on-cancel');
 });
