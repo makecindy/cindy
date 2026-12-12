@@ -113,4 +113,12 @@ export function registerModelGroupsIpc(): void {
   });
   ipcMain.handle(MODEL_GROUPS_IPC.ROUTE_NOTE, (event, raw: unknown) =>
     desktopModelGroupHandlers.routeNote(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_PLAN, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentPlan(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_APPLY, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentApply(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_UNDO, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentUndo(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_PENDING, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentPending(raw, () => assertTrustedAppRendererEvent(event)));
 }
