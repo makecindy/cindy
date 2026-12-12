@@ -566,6 +566,7 @@ rl.on('line', line => {
     const { instance } = executor(await fixtureCommand(noisyFixture), { stderrLinesPerSecond: 1_000 });
     instance.start();
     await instance.waitForReady(5_000);
+    await vi.waitFor(() => expect(instance.stderrTail.split('\n').at(-1)).toBe('line-249'));
     instance.appendRestartMarker('重启 #1');
     const lines = instance.stderrTail.split('\n');
     expect(lines).toHaveLength(200);
