@@ -521,9 +521,7 @@ function catalogReferenceModelCandidates(modelId: string): string[] {
     add(value);
     for (const [prefix, canonical] of CATALOG_REFERENCE_VENDOR_ALIASES) {
       if (value.startsWith(prefix)) {
-        const rest = value.slice(prefix.length);
-        add(`${canonical}${rest}`);
-        add(rest);
+        add(`${canonical}${value.slice(prefix.length)}`);
       }
     }
   };

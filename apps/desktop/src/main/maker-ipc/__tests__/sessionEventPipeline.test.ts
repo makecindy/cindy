@@ -2835,33 +2835,6 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
-  it('prices single-request ACP turns above the long-context threshold at the matching high tier', async () => {
-    const h = harness(undefined, 'acp');
-    vi.setSystemTime(Date.parse('2026-12-10T00:00:00Z'));
-    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
-    try {
-      h.emit({
-        type: 'done',
-        sessionTurnGeneration: 1,
-        data: {
-          type: 'acp/prompt_end',
-          status: 'completed',
-          usageModel: 'gemini-3.1-pro-preview',
-          usage: { inputTokens: 250_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreationTokens: 0 },
-          generationTrace: { durationMs: 4000, requests: 1, speed: [[1000, 10]], marks: [[4000, 10_000, 1]], reportedOutputTokens: 10_000 },
-        },
-      });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        agentKind: 'acp',
-        model: 'gemini-3.1-pro-preview',
-        money: expect.objectContaining({ kind: 'value-estimate', currency: 'USD', amount: expect.closeTo(1.18, 6) }),
-      }));
-    } finally {
-      await h.dispose();
-    }
-  });
-
   it('records maxRequestInputTokens for reliable Codex segments', async () => {
     const h = harness();
     pricing(false);

@@ -342,6 +342,7 @@ describe('vendor prefix resolution for gateway quotes and catalog reference pric
     expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
       at, aggregateInputTokens: 300_000,
     })).toBeUndefined();
+    expect(catalogReferenceModelKey('deepseek-ai/gpt-6.2-sol', registry)).toBe('deepseek-ai/gpt-6.2-sol');
     expect(resolveCatalogModelReferencePrice('gemini-3.1-pro-preview', registry, {
       at, aggregateInputTokens: 250_000,
     })).toBeUndefined();
