@@ -1,4 +1,5 @@
 import './personalBuildMonitor.js';
+import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
@@ -308,6 +309,7 @@ if (isPackagedNativeAbiSmoke()) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+  configureWindowsDirectoryPin(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'tools/windows-directory-pin/directory_pin.node'));
   configureWindowsAtomicRename({
     packagedBinary: app.isPackaged ? path.join(process.resourcesPath, 'tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : undefined,
     sourceFile: app.isPackaged ? undefined : path.join(app.getAppPath(), 'native', 'windows-atomic-rename', 'main.rs'),

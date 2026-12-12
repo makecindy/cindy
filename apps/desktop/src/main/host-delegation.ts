@@ -131,6 +131,23 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   };
 }
 
+export async function requestHostLocalMode(
+  client: HostClient, action: 'enter-local' | 'exit-local', event: IpcMainInvokeEvent,
+  captureTrustedDocument: (event: IpcMainInvokeEvent) => { id: string; signal: AbortSignal; assertCurrent(): void },
+) {
+  const document = captureTrustedDocument(event);
+  document.assertCurrent();
+  const instance = client.instanceId;
+  if (!instance) throw createIpcError('PRECONDITION_FAILED', 'Host instance is required');
+  const reply = await client.request('/api/auth/' + action, { document: document.id }, document.signal) as
+    { instance?: string; document?: string; state?: unknown } | null;
+  document.signal.throwIfAborted();
+  document.assertCurrent();
+  if (reply?.instance !== instance || reply.document !== document.id || !reply.state)
+    throw createIpcError('PRECONDITION_FAILED', 'Local mode receipt changed');
+  return reply.state;
+}
+
 export const HOST_CLIENT_CAPABILITIES = {
   ghostMirrors: 'ghosts-mirrors',
   ghostComposerList: 'ghosts-composer-list',

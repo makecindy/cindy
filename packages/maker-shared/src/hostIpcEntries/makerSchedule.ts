@@ -125,7 +125,7 @@ const RUN_GROUP = {
   properties: { ...RUN.properties, groupNeedsConfirmation: { type: 'boolean', optional: true } },
 } as const satisfies HostIpcSchema;
 
-const SIDEBAR_RUN: HostIpcSchema = {
+const SIDEBAR_RUN = {
   type: 'object',
   properties: {
     runId: ID,
@@ -151,7 +151,12 @@ const SIDEBAR_RUN: HostIpcSchema = {
     missingPlugin: OPTIONAL_OPAQUE,
     prCheckDiagnosis: OPTIONAL_OPAQUE,
   },
-};
+} as const satisfies HostIpcSchema;
+
+const SIDEBAR_RUN_V2 = {
+  ...SIDEBAR_RUN,
+  properties: { ...SIDEBAR_RUN.properties, precheckContext: OPTIONAL_OPAQUE },
+} as const satisfies HostIpcSchema;
 
 const POLICY: HostIpcSchema = {
   type: 'object',
@@ -161,6 +166,17 @@ const POLICY: HostIpcSchema = {
     silenced: { type: 'boolean' },
   },
 };
+
+function sidebarIndexResult(items: HostIpcSchema): HostIpcSchema {
+  return {
+    type: 'object',
+    properties: {
+      runs: { type: 'array', items },
+      inflightRunIds: { type: 'array', items: { type: 'string' } },
+      inflightPolicies: { type: 'array', items: POLICY },
+    },
+  };
+}
 
 const INFLIGHT_RUN: HostIpcSchema = {
   type: 'object',
@@ -518,14 +534,16 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [],
-    result: {
-      type: 'object',
-      properties: {
-        runs: { type: 'array', items: SIDEBAR_RUN },
-        inflightRunIds: { type: 'array', items: { type: 'string' } },
-        inflightPolicies: { type: 'array', items: POLICY },
-      },
-    },
+    result: sidebarIndexResult(SIDEBAR_RUN),
+  },
+  {
+    channel: 'maker:schedule:list-sidebar-index-runs:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: sidebarIndexResult(SIDEBAR_RUN_V2),
   },
   {
     channel: 'maker:schedule:list-templates',

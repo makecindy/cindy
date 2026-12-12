@@ -27,6 +27,7 @@ export type BrowserActKind =
   | 'press'
   | 'hover'
   | 'drag'
+  | 'scroll'
   | 'select'
   | 'fill'
   | 'resize'
@@ -75,6 +76,10 @@ export interface BrowserActRequest {
   width?: number;
   height?: number;
   timeMs?: number;
+  direction?: 'up' | 'down' | 'left' | 'right';
+  pixels?: number;
+  deltaX?: number;
+  deltaY?: number;
   selector?: string;
   url?: string;
   loadState?: string;
