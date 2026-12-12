@@ -196,13 +196,13 @@
       "exceptionImageFallback": "訊中有圖，然無能觀圖之源，照常擇之",
       "exceptionHours": "此時段改行「{{name}}」",
       "separator": "；",
-      "usageHabit": "循平素所用之慣，先擇此源",
-      "usageHabitQuota": "循平素所用之慣，先擇此源（尚餘 {{left}}%）",
-      "autoBalance": "他源限額偏緊或正繁忙，故先以此分擔",
-      "autoBalanceQuota": "權衡餘量與負載，先擇此源（尚餘 {{left}}%）",
+      "usageHabit": "諸源相若，先取君曾親選者",
+      "usageHabitQuota": "諸源相若，先取君曾親選者（尚餘 {{left}}%）",
+      "autoBalance": "酌任務所需、餘量、負載與近況而擇",
+      "autoBalanceQuota": "酌任務所需、餘量、負載與近況而擇（尚餘 {{left}}%）",
       "lessBusy": "他源方有事務在行，先用此閒源",
       "paygFallback": "主力與備用皆不可用，乃以按量之源兜底",
-      "secondaryFallback": "主力之源暫不可用或方緊，改用備用之源",
+      "secondaryFallback": "主力之源皆不可用，改用備用之源",
       "tierFallback": "主力與備用皆暫不可用，改用兜底之源"
     },
     "picker": {

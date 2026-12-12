@@ -136,6 +136,40 @@ describe('createModelGroupResolver', () => {
     now: () => now,
   });
 
+  it.each([
+    { fastMode: true },
+    { fastMode: 'ultrafast' },
+    { taskEffort: true, effort: 'xhigh' },
+  ] as const)('matches explicit task settings in custom automatic routes and stateful picks (%j)', async (context) => {
+    const group = route('expiring');
+    const selection = { type: 'route', id: group.id } as const;
+    const capable = view('b', 'B');
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [group] }),
+      views: async () => [view('a', 'A'), {
+        ...capable, models: { codex: [{
+          ...capable.models.codex![0]!, supportsFastMode: true, supportsUltrafastMode: true, efforts: ['low', 'high', 'xhigh'],
+        }] },
+      }],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      scope: () => 'owner', now: () => NOW,
+    });
+    expect(await resolver.resolve({ selection })).toMatchObject({ route: { providerId: 'a' } });
+    const setting = 'fastMode' in context ? { fastMode: context.fastMode } : { effort: context.effort };
+    expect(await resolver.resolve({ selection, context })).toMatchObject({ route: { providerId: 'b', ...setting } });
+    const facts = await resolver.candidateFacts(group, context);
+    const { pick } = await resolver.pickWithRouteState({
+      selection, groupName: group.name, via: [], route: group, facts, needsImage: false, context,
+    });
+    expect(pick.index).toBe(1);
+    group.candidates[1]!.tier = 'secondary';
+    const primary = await resolver.resolve({ selection, context });
+    expect(primary).toMatchObject({ route: { providerId: 'a' } });
+    if (primary.outcome === 'routed') expect(primary.route.fastMode).toBeUndefined();
+  });
+
   it.each([true, false])('rejects a merged saved alias in preview and dispatch (dryRun=%s)', async (dryRun) => {
     const group: ModelGroupRoute = {
       id: 'saved', name: 'Saved route', strategy: 'order',
@@ -671,6 +705,20 @@ describe('createModelGroupResolver', () => {
     const result = await make(hoursConfig(toR2(0, 23), back), at(10)).resolve({ selection: { type: 'route', id: 'r1' } });
     expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
     expect(result.outcome === 'routed' && 'exceptions' in result).toBe(false);
+  });
+
+  it('requires an available vision source before comparing automatic tiers for images', async () => {
+    const auto = route('expiring');
+    auto.candidates[1] = { ...auto.candidates[1], tier: 'secondary' };
+    const resolver = make({ routes: [auto] });
+    const selection = { type: 'route', id: 'r1' } as const;
+    expect(await resolver.resolve({ selection })).toMatchObject({ route: { providerId: 'a' } });
+    expect(await resolver.resolve({ selection, context: { hasImages: true } }))
+      .toMatchObject({ route: { providerId: 'b' }, exceptions: [{ type: 'image' }] });
+    const exhausted = pickModelGroupCandidate(auto, [
+      fact(null), { ...fact([week(100, 12)]), acceptsImage: true }, fact(null, false),
+    ], { now: NOW, needsImage: true });
+    expect(exhausted).toMatchObject({ index: 0, image: 'fallback' });
   });
 
   it('uses the image exception only when the first message has images', async () => {

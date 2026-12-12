@@ -196,13 +196,13 @@
       "exceptionImageFallback": "Die Nachricht enthält Bilder, aber keine Quelle kann Bilder sehen – daher wie üblich gewählt",
       "exceptionHours": "In diesem Zeitraum wird „{{name}}“ verwendet",
       "separator": "; ",
-      "usageHabit": "Basierend auf deiner üblichen Nutzung bevorzugt gewählt",
-      "usageHabitQuota": "Basierend auf deiner üblichen Nutzung bevorzugt gewählt (noch {{left}} % Kontingent)",
-      "autoBalance": "Übernimmt Last, da andere Quellen knapp oder ausgelastet sind",
-      "autoBalanceQuota": "Nach Kontingent und Auslastung bevorzugt gewählt (noch {{left}} % Kontingent)",
+      "usageHabit": "Bei ähnlicher Eignung gab deine frühere Auswahl den Ausschlag",
+      "usageHabitQuota": "Bei ähnlicher Eignung gab deine frühere Auswahl den Ausschlag (noch {{left}} % Kontingent)",
+      "autoBalance": "Auswahl nach Aufgabe, Kontingent, Auslastung und aktueller Leistung",
+      "autoBalanceQuota": "Auswahl nach Aufgabe, Kontingent, Auslastung und aktueller Leistung (noch {{left}} % Kontingent)",
       "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
       "paygFallback": "Primär- und Reservequellen sind nicht verfügbar. Die nutzungsbasierte Notfallquelle übernimmt.",
-      "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
+      "secondaryFallback": "Keine primäre Quelle verfügbar, daher wird eine Reservequelle verwendet",
       "tierFallback": "Primäre und Reservequellen nicht verfügbar – Ausweichen auf Notfallquelle"
     },
     "picker": {

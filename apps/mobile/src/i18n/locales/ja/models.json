@@ -196,13 +196,13 @@
       "exceptionImageFallback": "メッセージに画像がありますが、画像を扱えるソースがないため通常どおり選択",
       "exceptionHours": "この時間帯は「{{name}}」を使用",
       "separator": "、",
-      "usageHabit": "普段の利用傾向から優先して選択",
-      "usageHabitQuota": "普段の利用傾向から優先して選択（残り {{left}}%）",
-      "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
-      "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
+      "usageHabit": "条件が近いため、以前手動で選んだソースを優先",
+      "usageHabitQuota": "条件が近いため、以前手動で選んだソースを優先（残り {{left}}%）",
+      "autoBalance": "タスクの要件、クォータ、負荷、直近の実績から選択",
+      "autoBalanceQuota": "タスクの要件、クォータ、負荷、直近の実績から選択（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
       "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
-      "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
+      "secondaryFallback": "すべての主力ソースが利用できないため、予備ソースを使用",
       "tierFallback": "主力と予備ソースが利用できないため、フォールバックを使用"
     },
     "picker": {

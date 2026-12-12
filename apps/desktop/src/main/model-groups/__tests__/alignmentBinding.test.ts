@@ -181,6 +181,28 @@ describe('persisted alignment', () => {
     }
   });
 
+  it.each(['excluded', 'expiring'] as const)('clears a stale alignment before retrying when the target is %s', async reason => {
+    prepare();
+    const clearAlignment = vi.fn();
+    const route = config.routes[0];
+    const replacement = { ...to, providerId: 'replacement' };
+    const result = await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, clearAlignment, now: () => now,
+      config: () => ({ routes: [{
+        ...route, strategy: reason === 'expiring' ? 'expiring' : 'weighted',
+        candidates: [from, { ...to, tier: 'secondary' }, replacement],
+      }] }),
+      candidateFacts: async target => target.candidates.map(item => ({
+        available: item.providerId !== from.providerId, modelName: item.model, sourceName: item.providerId,
+        windows: null, contextWindow: 128_000,
+      })),
+    }, 'session', { ...row, contextTokens: 100 }, {
+      excludedCandidateKeys: reason === 'excluded' ? new Set([targetKey]) : undefined,
+    });
+    expect(clearAlignment).toHaveBeenCalledWith('session', alignment);
+    expect(result).toMatchObject({ action: 'switch', cause: 'preflight-unavailable', target: replacement });
+  });
+
   it('clears an alignment to a text-only source on an image turn', async () => {
     prepare();
     const { run, applySameEngineRoute } = beforeSend(true, false, undefined, 128_000, false);

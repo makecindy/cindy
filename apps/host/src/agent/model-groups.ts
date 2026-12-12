@@ -159,9 +159,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: sessions.agentKind,
       providerId: sessions.providerId,
       model: sessions.model,
+      effort: sessions.effort,
       fastMode: sessions.fastMode,
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
+      contextTokens: sessions.contextTokens,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -169,8 +171,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: row.agentKind,
       providerId: row.providerId,
       model: row.model,
+      effort: row.effort,
+      fastMode: row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true,
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
+      contextTokens: row.contextTokens,
     };
   }
 

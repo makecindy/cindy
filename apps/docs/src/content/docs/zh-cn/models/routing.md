@@ -6,8 +6,10 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/main/model-groups/pick.ts"
+  - "apps/desktop/src/main/model-groups/recoveryPick.ts"
+verified: 2026-12-12
+verifiedRevision: 620b64091ea97da18c735c40570cb16ff18c7522
 ---
 
 先在 **设置 → 模型供应商** 里分别连接来源，确认每个来源至少有一个可用模型。
@@ -17,3 +19,11 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 3. 在新任务的模型选择器中选中该组，发一条短消息。要固定使用某个模型时，可以在任务里直接选择它。
 
 如果组内所有成员都不可用，检查来源的连接状态、额度和所在电脑是否在线，再重试。
+
+## 只在主力不可用时用备用
+
+把选法设为 **自动**，给每个来源设置 **主力**、**备用** 或 **兜底**。新加入的来源默认是主力。只要还有主力能处理这次请求，即使额度快用完也会继续用主力。所有主力都不可用才用备用，前两档都不可用才用兜底。
+
+同档有多个来源时，系统会综合剩余额度、并发任务和近期表现。带图片的消息会优先选择能看图的可用来源。自动换来源时也会考虑已有对话的长度。
+
+例如，你想先用订阅，最后才考虑按量付费的来源，可以把订阅设为 **主力**，把按量付费的来源设为 **兜底**。
