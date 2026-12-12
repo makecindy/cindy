@@ -1,9 +1,13 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
+import { createHash } from 'node:crypto';
+const dbQuery = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => [] as { clientId: string }[]));
+const dbQueryOne = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => undefined as
+  { createdAt: number; rowid: number } | undefined));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
-vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {} })) }));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {}, query: dbQuery, queryOne: dbQueryOne })) }));
 import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
 import type { Message } from '../../renderer/lib/ccAgent.types';
 const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
@@ -18,7 +22,17 @@ vi.mock('../assistantSamplingSettlement.js', () => ({ assistantSamplingSettlemen
     entry.sessionId === sessionId && entry.file.startsWith(`${ownerScopeState.scope.ownerScopeKey}/`)); },
   acknowledge(entry: PendingSamplingSettlement) { settlements.entries.delete(entry.file); },
 } }));
-vi.mock('../botTaskReplyResults.js', () => ({ readTaskResultsForReply: vi.fn(async () => []) }));
+vi.mock('../botTaskReplyResults.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../botTaskReplyResults.js')>();
+  return {
+    readTaskResultsForReply: vi.fn(async () => []),
+    findLatestCompletionWakeInCurrentRound: vi.fn(
+      (sessionId: string, db: Parameters<typeof actual.findLatestCompletionWakeInCurrentRound>[1]) =>
+        actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
+    ),
+    findLateCompletionWakes: vi.fn(actual.findLateCompletionWakes),
+  };
+});
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -229,8 +243,9 @@ vi.mock('../localDb/subagentRuns.js', () => ({
   getSubagentRunDetail: vi.fn(async () => null),
 }));
 
+const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock('../localDb/codexPlanState.js', async (importOriginal) => ({
@@ -316,6 +331,7 @@ import {
   consumeLastTopLevelAssistantPersistId,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   noteSessionClearBoundary,
   noteSessionAgentKind,
   noteAgentMeta,
@@ -4170,6 +4186,31 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     );
   });
 
+  it('正文之后才到达的完成唤醒盖轮次边界印记', async () => {
+    dbQueryOne.mockResolvedValueOnce({ createdAt: 100, rowid: 5 });
+    dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:late' }]);
+    await markAssistantTurnCompleted(SESSION, 'assistant-row', undefined, ['bot-delegation-completion:late']);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:late', {
+      botCompletionRoundEnded: true,
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:late',
+      expect.objectContaining({ ownerStamp: undefined }),
+    );
+  });
+
+  it('正文之前到达的完成唤醒不盖轮次边界印记', async () => {
+    dbQueryOne.mockResolvedValueOnce({ createdAt: 100, rowid: 5 });
+    dbQuery.mockResolvedValueOnce([]);
+    await markAssistantTurnCompleted(SESSION, 'assistant-row', undefined, ['bot-delegation-completion:early']);
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:early',
+      expect.anything(),
+    );
+  });
+
   it('terminal error seal 以 durable patch 写 false', async () => {
     await expect(markAssistantTurnFailed(SESSION, 'assistant-failed')).resolves.toBe(true);
     expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(
@@ -4188,6 +4229,57 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     await expect(markAssistantTurnCompleted(SESSION, undefined)).resolves.toBe(false);
     await expect(markAssistantTurnFailed(SESSION, undefined)).resolves.toBe(false);
     expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('给没有 assistant 正文的一轮消费掉的完成唤醒盖轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, ['bot-delegation-completion:job', 'human']);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:job', {
+      botCompletionRoundEnded: true,
+    });
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalledWith(SESSION, 'human', expect.anything());
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:job',
+      expect.objectContaining({ ownerStamp: undefined }),
+    );
+  });
+
+  it('没有输入快照时给最近一条完成唤醒行盖轮次边界印记', async () => {
+    dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:latest' }]);
+    await markCompletionWakeRoundEnded(SESSION, []);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:latest', {
+      botCompletionRoundEnded: true,
+    });
+  });
+
+  it('快照只有普通输入时不给别的完成唤醒盖轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, ['human']);
+    expect(dbQuery).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('回退查找按当前轮收敛，当前轮没有完成唤醒就不盖印记', async () => {
+    dbQuery.mockResolvedValueOnce([]);
+    await markCompletionWakeRoundEnded(SESSION, []);
+    const sql = String(dbQuery.mock.calls.at(-1)?.[0] ?? '');
+    expect(sql).toContain('WITH boundary AS');
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('后台轮次（没有输入快照）不盖任何轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, undefined);
+    expect(dbQuery).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('没有收尾正文的一轮也记下 done 时刻的快照证据', async () => {
+    logInfo.mockClear();
+    await markCompletionWakeRoundEnded(SESSION, ['bot-delegation-completion:job']);
+    const line = String(logInfo.mock.calls.at(-1)?.[0] ?? '');
+    expect(line).toContain('"kind":"snapshot"');
+    expect(line).toContain('"snapshotSize":1');
+    expect(line).toContain(createHash('sha256').update('bot-delegation-completion:job').digest('hex').slice(0, 12));
+    expect(line).not.toContain('bot-delegation-completion:job');
   });
 });
 
@@ -4290,6 +4382,32 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       ['error', { message: 'missing credentials', occurredAtMs: expect.any(Number) }],
       ['assistant', 'Hello world'],
     ]);
+  });
+
+  it('后台轮次的终态错误行保留 turnScope 归属', async () => {
+    onTurnErrorEvent(SESSION, { message: '后台任务失败' }, null, undefined, 'background');
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).toMatchObject({
+      message: '后台任务失败',
+      turnScope: 'background',
+    });
+  });
+
+  it('前台终态错误行不带 turnScope 标记', async () => {
+    onTurnErrorEvent(SESSION, { message: '任务失败' });
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).not.toHaveProperty('turnScope');
+  });
+
+  it('同一轮的后台错误不吞掉随后的前台终态错误', async () => {
+    noteTurnStarted(SESSION);
+    onTurnErrorEvent(SESSION, { message: 'Stream ended' }, null, undefined, 'background');
+    onTurnErrorEvent(SESSION, { message: 'Stream ended' });
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => (row.content as { turnScope?: string }).turnScope ?? 'turn'))
+      .toEqual(['background', 'turn']);
   });
 
   it('message 为空 → 不落库也不发脏信号', async () => {
@@ -4648,6 +4766,19 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
 });
 
 describe('reserveTurnErrorPersistId — 广播前预留与 waiter', () => {
+  it('重复的后台终态错误按后台键去重，只落一行', async () => {
+    const first = reserveTurnErrorPersistId(SESSION, { message: 'Stream ended' }, null, 'background');
+    const second = reserveTurnErrorPersistId(SESSION, { message: 'Stream ended' }, null, 'background');
+    expect(first).toBeTruthy();
+    expect(second).toBeUndefined();
+
+    onTurnErrorEvent(SESSION, { message: 'Stream ended' }, null, first, 'background');
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect((vi.mocked(createMessage).mock.calls[0][1] as { content: unknown }).content)
+      .toMatchObject({ message: 'Stream ended', turnScope: 'background' });
+  });
+
   it('预留 id 不写库,onTurnErrorEvent 复用同一 id', async () => {
     const reserved = reserveTurnErrorPersistId(SESSION, { message: 'boom' });
     expect(reserved).toBeTruthy();
@@ -5176,6 +5307,10 @@ it('persists bound results with the final seal, and a failed result lookup canno
   vi.mocked(readTaskResultsForReply).mockRejectedValueOnce(new Error('DB unavailable'));
   await expect(markAssistantTurnCompleted(SESSION, 'other', undefined, ['bot-delegation-completion:job'])).resolves.toBe(true);
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
+  vi.mocked(readTaskResultsForReply).mockResolvedValueOnce(results);
+  await markAssistantTurnCompleted(SESSION, 'idle-summary', undefined, []);
+  expect(vi.mocked(readTaskResultsForReply)).toHaveBeenLastCalledWith(SESSION, 'idle-summary', []);
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'idle-summary', { turnCompleted: true, botTaskResults: results });
 });
 
 it('persists process media on its accepted result and broadcasts the durable row', async () => {

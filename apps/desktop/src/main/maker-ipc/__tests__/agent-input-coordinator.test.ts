@@ -41,6 +41,7 @@ import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
@@ -20676,6 +20677,25 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
 
+  it('records the completion wake retry source as a coordinator delivery', async () => {
+    const h = createHarness();
+    const sid = 'completion-wake-retry-source';
+    h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+    h.setHasAssistantProgressAfter(async () => false);
+    await failAfterDispatch(h, sid, makeItem('bot-delegation-completion:delegation-9', 'task finished'));
+
+    await expect(
+      h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal),
+    ).resolves.toBe('resumed');
+    await flush();
+
+    const deliveries = mocks.logger.info.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.startsWith('bot completion wake ') ? line.slice('bot completion wake '.length) : null))
+      .filter((json): json is string => json !== null)
+      .map(json => JSON.parse(json) as { kind: string; delivery: string });
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.every(entry => entry.kind === 'delivery' && entry.delivery === 'coordinator')).toBe(true);
+  });
   it('continues a reconnect-stalled turn manually after automatic recovery is declined', async () => {
     const h = createHarness();
     const sid = 'reconnect-manual-continuation';
@@ -25691,5 +25711,56 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
       retryClientId: continuationClientId,
       refusedTurnClientId: continuationClientId,
     });
+  });
+});
+
+describe('完成唤醒的投递分支诊断', () => {
+  const deliveryLines = () => mocks.logger.info.mock.calls
+    .map(call => String(call[0]))
+    .filter(line => line.includes('"kind":"delivery"'));
+
+  it('协调器派发完成唤醒时记下 coordinator 分支与脱敏 id', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('s1', makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    const record = deliveryLines()[0] ?? '';
+    expect(record).toContain('"delivery":"coordinator"');
+    expect(record).toContain(createHash('sha256').update('bot-delegation-completion:job').digest('hex').slice(0, 12));
+    expect(record).not.toContain('bot-delegation-completion:job');
+  });
+
+  it('普通输入不进这条诊断', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('s1', makeItem('human', 'Hello'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(deliveryLines()).toEqual([]);
+  });
+
+  it('steer 接受完成唤醒时也记下 coordinator 分支与脱敏 id', async () => {
+    const h = createHarness();
+    const sid = 's1';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    await h.coordinator.steer(sid, makeItem('bot-delegation-completion:steered', 'Steered wake'));
+    expect(h.coordinator.getActiveInputClientIds(sid)).toContain('bot-delegation-completion:steered');
+    const records = deliveryLines();
+    expect(records).toHaveLength(2);
+    expect(records[1]).toContain('"delivery":"coordinator"');
+    expect(records[1]).toContain(createHash('sha256').update('bot-delegation-completion:steered').digest('hex').slice(0, 12));
+  });
+
+  it('steer 未被接受时不记投递分支', async () => {
+    const h = createHarness();
+    const sid = 's1';
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    h.steerToAgent.mockRejectedValueOnce(new Error('failed before delivery'));
+    await h.coordinator.steer(sid, makeItem('bot-delegation-completion:rejected', 'Rejected wake'));
+    expect(h.coordinator.getActiveInputClientIds(sid)).not.toContain('bot-delegation-completion:rejected');
+    expect(deliveryLines()).toHaveLength(1);
   });
 });

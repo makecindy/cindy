@@ -33,6 +33,7 @@ import {
   type TaskActionDeliveryGuard,
 } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import {
@@ -271,6 +272,21 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
     (item.mentions?.length ?? 0) > 0 ||
     (item.sessionRefs?.length ?? 0) > 0
   );
+}
+
+function recordCompletionWakeDeliveries(
+  sessionId: string,
+  items: readonly AgentInputQueuedMessage[],
+): void {
+  const wakeIds = new Set<string>();
+  for (const item of items) {
+    for (const id of [item.clientId, item.retrySourceClientId, item.supersedesUserClientId]) {
+      if (id && isBotCompletionWakeClientId(id)) wakeIds.add(id);
+    }
+  }
+  for (const id of wakeIds) {
+    recordBotCompletionWakeDelivery({ sessionId, clientId: id, delivery: 'coordinator' });
+  }
 }
 
 export interface AgentInputSendOpts {
@@ -3174,6 +3190,7 @@ export class AgentInputCoordinator {
       return finishSteerRequest(false);
     }
     observation.providerAccepted = item;
+    recordCompletionWakeDeliveries(sessionId, [item]);
     const accepted = this.getState(sessionId);
     const ownsCurrentSteerMarker = this.isCurrentSteerRequest(
       accepted,
@@ -6817,6 +6834,7 @@ export class AgentInputCoordinator {
       }
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
+      recordCompletionWakeDeliveries(sessionId, items);
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);
       this.cancelRemoteStartupLease(dispatchedState);

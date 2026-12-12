@@ -194,6 +194,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
+  markCompletionWakeRoundEnded: effects.fn('markCompletionWakeRoundEnded'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
@@ -561,7 +562,21 @@ describe('production Session event pipeline', () => {
       expect(h.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
         event: expect.objectContaining({ type: 'error', data }),
       }));
-      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith('task', data, null, 'error-row');
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith('task', data, null, 'error-row', 'turn');
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps the background attribution on a background turn error', async () => {
+    const h = harness();
+    try {
+      h.emit(event('error', { message: 'background boom' }, { turnScope: 'background' }));
+      await microtasks();
+      expect(effects.fn('reserveTurnErrorPersistId')).toHaveBeenCalledWith(
+        'task', { message: 'background boom' }, null, 'background',
+      );
+      expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledWith(
+        'task', { message: 'background boom' }, null, 'error-row', 'background',
+      );
     } finally { await h.dispose(); }
   });
 
@@ -1749,6 +1764,7 @@ describe('production Session event pipeline', () => {
       { message: 'provider secret', reason: 'sdk_crash' },
       null,
       'error-row',
+      'turn',
     );
     await h.dispose();
   });
@@ -1861,6 +1877,24 @@ describe('production Session event pipeline', () => {
       await h.dispose();
     },
   );
+
+  it('keeps the background turn scope on the stashed error detail', async () => {
+    const h = harness();
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { message: '后台任务失败', reason: 'sdk_crash' }, { turnScope: 'background' } as Partial<AgentEvent>));
+    const [, stashed] = h.deps.autoResumeBookkeeping.stashSuppressedError.mock.calls[0]!;
+    expect(stashed).toMatchObject({ message: '后台任务失败', turnScope: 'background' });
+    await h.dispose();
+  });
+
+  it('does not add a turn scope to a foreground suppressed error', async () => {
+    const h = harness();
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { message: 'boom', reason: 'sdk_crash' }));
+    const [, data] = h.deps.autoResumeBookkeeping.stashSuppressedError.mock.calls[0]!;
+    expect(data).not.toHaveProperty('turnScope');
+    await h.dispose();
+  });
 
   it('holds the error row while a provider group switches computers instead of writing it', async () => {
     const h = harness();
@@ -1994,8 +2028,9 @@ describe('production Session event pipeline', () => {
       const h = harness();
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('completed-row');
       h.emit(event('done', { status: 'completed' }, { source }));
-      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined);
+      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined, []);
       expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
+      expect(effects.fn('markCompletionWakeRoundEnded')).not.toHaveBeenCalled();
       await h.dispose();
     },
   );
@@ -2012,7 +2047,7 @@ describe('production Session event pipeline', () => {
     h.emit({ ...event('done'), agentMeta: { nativeForkAnchor } } as AgentEvent);
     expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', {
       nativeForkAnchor,
-    });
+    }, []);
     expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
     ordered('flushOrphanToolResults', 'markAssistantTurnCompleted', 'resetTurnPersistState');
     await h.dispose();
@@ -2083,7 +2118,7 @@ describe('production Session event pipeline', () => {
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('assistant-row');
       h.emit(event('done', { status: 'completed', result: 'complete reply' }, { source }));
       expect(h.activity.isSessionInTurn('task')).toBe(false);
-      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'assistant-row', undefined);
+      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'assistant-row', undefined, []);
       expect(effects.fn('resetTurnPersistState')).toHaveBeenCalledOnce();
     }
     await h.dispose();
@@ -5270,7 +5305,7 @@ describe('Bot adapters in the shared event pipeline', () => {
   });
 });
 
-it('captures task completion inputs before queue advancement and binds only a successful final', async () => {
+it('captures the turn input snapshot before queue advancement and binds only a successful final', async () => {
   const h = harness();
   h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['bot-delegation-completion:a', 'human']);
   h.deps.agentInputCoordinatorHolder.onTurnEvent.mockImplementation(() => {
@@ -5278,7 +5313,33 @@ it('captures task completion inputs before queue advancement and binds only a su
   });
   effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
   h.emit(event('done', { status: 'completed', result: 'Summary' }));
-  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a']);
+  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a', 'human']);
+  await h.dispose();
+});
+
+it('passes an empty completion input list to the seal so an idle wake can recover its results', async () => {
+  const h = harness();
+  h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+  effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
+  h.emit(event('done', { status: 'completed', result: 'Summary' }));
+  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, []);
+  await h.dispose();
+});
+
+it('marks the consumed completion wake as a round boundary when the turn produced no assistant row', async () => {
+  const h = harness();
+  h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+  h.emit(event('done', { status: 'completed' }));
+  expect(effects.fn('markCompletionWakeRoundEnded')).toHaveBeenCalledWith('task', []);
+  expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
+  await h.dispose();
+});
+
+it('leaves the round boundary untouched when a background turn produces no assistant row', async () => {
+  const h = harness();
+  h.emit(event('done', { status: 'completed' }, { turnScope: 'background', backgroundTurnStartedAt: 1 }));
+  expect(effects.fn('markCompletionWakeRoundEnded')).toHaveBeenCalledWith('task', undefined);
+  expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
   await h.dispose();
 });
 
