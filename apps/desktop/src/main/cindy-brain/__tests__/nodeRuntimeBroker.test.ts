@@ -3783,7 +3783,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         if (scenario === 'superseded') broker.stop(id);
         if (scenario === 'second-retirement') void gate.retire(id).catch(() => {});
         const accountClosed = scenario === 'account-teardown'
-          ? expect(gate.retireAllForAccountBoundary()).rejects.toThrow('PLUGIN_ACCOUNT_RETIREMENT_FAILED') : undefined;
+          ? expect(gate.retireAllForAccountBoundary()).resolves.toBeUndefined() : undefined;
         if (scenario === 'owner') identity = { ...identity, owner: 'other' };
         if (scenario === 'approval') identity = { ...identity, revision: 'replaced' };
         if (scenario === 'disabled') enabled = false;
@@ -3811,12 +3811,15 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
           expect(fresh.current()).toBe(true);
           fresh.release();
           await gate.retire(id);
+        } else if (accountClosed) {
+          await accountClosed;
+          expect(resume).not.toHaveBeenCalled();
+          expect(gate.admit(id)).toBeNull();
         } else {
           expect(resume).not.toHaveBeenCalled();
           expect(gate.admit(id)).not.toBeNull();
         }
         expect(old.generationCurrent()).toBe(false);
-        await accountClosed;
       } finally { old.release(); release(); mutation.resolve(); broker.destroyAll(); vi.useRealTimers(); }
     });
 
