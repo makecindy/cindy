@@ -26,7 +26,7 @@ Background commands are scoped to the host lifetime and must not be resumed afte
 
 ## Foreground commands
 
-The host-owned remote shell foreground call uses the common process observation signal. Timeout or cancellation bounds the wait for process completion; root exit bounds the wait for output closure. Return the observed exit or signal when available and explicitly report an unknown result otherwise. This does not replace native agent-owned shell execution or its tool-result protocol.
+The host-owned remote shell runs foreground commands in a Windows Job or an anchored POSIX process group. When the shell exits but descendants hold output pipes open, the configured deadline and cancellation remain active. Without a deadline, output draining is bounded after root exit. Closing the pipes also triggers scope cleanup, including descendants that redirected output. Termination uses the Job handle or launcher control channel, never a saved process group number. Return the observed exit or signal and flag unconfirmed output closure or scope release. This does not replace native agent-owned shell execution or its tool-result protocol.
 
 ## Scheduler shutdown and resident executors
 

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen, type SchedulerProcessHandle } from './proc-util';
+import { requirePosixLauncher, requireWindowsJobAddon } from './process-scope-paths.js';
 import { spawnWindowsJobProcess } from './windows-background-process.js';
 import { spawnPosixScopedProcess } from './posix-scoped-process.js';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
@@ -13,19 +14,7 @@ import { createSleepTimeoutGate } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
-let posixLauncher: string | undefined;
-export function configurePreRunPosixLauncher(launcher: string | undefined): void { posixLauncher = launcher; }
-function requirePosixLauncher(): string {
-  if (!posixLauncher || !path.isAbsolute(posixLauncher)) throw new Error('POSIX hook process launcher is not configured');
-  return posixLauncher;
-}
-
-let windowsJobAddon: string | undefined;
-export function configurePreRunWindowsJobAddon(addon: string | undefined): void { windowsJobAddon = addon; }
-function requireWindowsJobAddon(): string {
-  if (!windowsJobAddon || !path.isAbsolute(windowsJobAddon)) throw new Error('Windows hook process Job is not configured');
-  return windowsJobAddon;
-}
+export { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
 
 let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> | SchedulerProcessHandle => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');

@@ -1,3 +1,4 @@
+import './foregroundScopeFixture.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -790,6 +791,22 @@ describe('raw operations for Pi', () => {
         .toMatchObject({ aborted: true, output: Buffer.alloc(0), exitCode: null });
     } finally { write.mockRestore(); }
   });
+
+  it.each(['inherit', 'ignore'] as const)('reclaims foreground descendants after shell exit with stdio=%s', async stdio => {
+    const marker = path.join(project, 'descendant.pid');
+    fs.writeFileSync(path.join(project, 'child.cjs'), "require('fs').writeFileSync('descendant.pid', String(process.pid)); setTimeout(() => {}, 15000)");
+    fs.writeFileSync(path.join(project, 'root.cjs'), [
+      `require('child_process').spawn(process.execPath, ['child.cjs'], { stdio: '${stdio}', detached: process.platform === 'win32' }).unref();`,
+      "const ready = setInterval(() => { if (require('fs').existsSync('descendant.pid')) clearInterval(ready); }, 10);",
+    ].join('\n'));
+    const result = await runOnce('node root.cjs', { cwd: project, timeoutMs: 4_500 });
+    expect(result).toMatchObject({ timedOut: stdio === 'inherit', aborted: false, exitCode: 0 });
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(1);
+    await expect.poll(() => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    }, { timeout: 5000 }).toBe(false);
+  }, 15000);
 
   it.runIf(posix)('runs commands once with timeout and abort semantics', async () => {
     const { executor } = makeExecutor();

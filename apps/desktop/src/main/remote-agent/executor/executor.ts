@@ -434,7 +434,7 @@ export class RemoteExecutor {
             const result = await runOnce(command, { cwd, timeoutMs, signal });
             const diagnostic = [
               result.signal ? `Terminated by signal ${result.signal}` : '',
-              result.observationUnconfirmed ? 'Process exit or output closure was not confirmed' : '',
+              result.observationUnconfirmed ? 'Could not confirm that the command and its descendants stopped and closed their output' : '',
             ].filter(Boolean).join('; ');
             const output = diagnostic ? Buffer.concat([result.output, Buffer.from(`\n[${diagnostic}]`)]) : result.output;
             return {

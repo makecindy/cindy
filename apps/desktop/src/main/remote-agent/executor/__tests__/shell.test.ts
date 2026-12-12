@@ -1,10 +1,13 @@
+import './foregroundScopeFixture.js';
 import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
+const { spawnMock, spawnScoped } = vi.hoisted(() => ({ spawnMock: vi.fn(), spawnScoped: vi.fn() }));
+vi.mock('../../../scheduler-host/posix-scoped-process.js', () => ({ spawnPosixScopedProcess: spawnScoped }));
+vi.mock('../../../scheduler-host/windows-background-process.js', () => ({ spawnWindowsJobProcess: spawnScoped }));
 vi.mock('node:child_process', () => ({ spawn: spawnMock }));
 
 import { runOnce, ShellSession } from '../shell';
@@ -17,6 +20,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   spawnMock.mockReset();
+  spawnScoped.mockReset();
 });
 
 describe('foreground command termination', () => {
@@ -26,23 +30,30 @@ describe('foreground command termination', () => {
     const controller = new AbortController();
     let launched!: () => void;
     const started = new Promise<void>(resolve => { launched = resolve; });
-    spawnMock.mockImplementationOnce(() => {
+    const terminate = vi.fn((done: (confirmed: boolean) => void) => done(true));
+    spawnScoped.mockImplementationOnce(() => {
       launched();
-      return child;
-    }).mockImplementation(() => new EventEmitter());
+      return { child, scopeEmpty: () => terminate.mock.calls.length > 0, terminate };
+    });
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
     try {
       vi.useFakeTimers();
       const timedOut = kind.startsWith('timeout');
       const aborted = kind.startsWith('abort');
       const rootExited = kind.endsWith('after-exit');
-      const result = runOnce('echo hello', { cwd: dir, timeoutMs: timedOut ? 100 : undefined, signal: controller.signal });
+      const result = runOnce('echo hello', { cwd: dir, timeoutMs: timedOut ? 4_000 : undefined, signal: controller.signal });
       await started;
       if (rootExited) {
         child.exitCode = 0;
         child.emit('exit', 0, null);
       }
-      if (aborted) controller.abort();
+      if (timedOut) {
+        await vi.advanceTimersByTimeAsync(3_999);
+        expect(terminate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(terminate).toHaveBeenCalledOnce();
+      }
+      if (timedOut || aborted) controller.abort();
       if (kind === 'signal') child.emit('exit', null, 'SIGKILL');
       await vi.advanceTimersByTimeAsync(2_600);
       expect(await result).toMatchObject({
@@ -52,7 +63,9 @@ describe('foreground command termination', () => {
         observationUnconfirmed: true,
         ...(kind === 'signal' ? { signal: 'SIGKILL' } : {}),
       });
-      if (rootExited && process.platform !== 'win32') expect(kill).toHaveBeenCalledWith(-123, 'SIGTERM');
+      expect(terminate).toHaveBeenCalledOnce();
+      expect(kill).not.toHaveBeenCalled();
+      expect(spawnMock).not.toHaveBeenCalled();
       child.emit('close', 0, null);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
