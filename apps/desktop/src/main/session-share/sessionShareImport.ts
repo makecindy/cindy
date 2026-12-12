@@ -1131,8 +1131,10 @@ export async function commitShareImport(
           ...(orcaTxArgs ? { orca: orcaTxArgs } : {}),
         };
         if (drafts.get(opts.draftId) !== draft || draft.submitted) throw codedError('SHARE_IMPORT_FAILED', 'Original draft retired');
-        runtimeScope.onSubmitting?.({ sessionId: newId, fidelity, notes: [...notes], orcaWorkers: workerPlans.length });
-        draft.submitted = true;
+        if (runtimeScope.onSubmitting) {
+          runtimeScope.onSubmitting({ sessionId: newId, fidelity, notes: [...notes], orcaWorkers: workerPlans.length });
+          draft.submitted = true;
+        }
         finalTxState.outcome = 'in-flight';
         await dbClient.tx('session.importShare', input, undefined, assertStillValid);
         finalTxState.outcome = 'committed';
@@ -1179,7 +1181,7 @@ export async function commitShareImport(
       });
     } else if (finalTxState.outcome !== 'committed') {
       await rollback();
-      if (finalTxState.outcome === 'in-flight') delete draft.submitted;
+      if (finalTxState.outcome === 'in-flight' && runtimeScope.onSubmitting) delete draft.submitted;
     }
     const code = (err as { code?: unknown }).code;
     if (typeof code === 'string' && code !== 'ALREADY_EXISTS') throw err;

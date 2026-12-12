@@ -13,8 +13,6 @@ import { assertTaskAcceptsInput } from '../../task-migration/moveFence.js';
 import { writeMessageRow, type MessageWriteOptions } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 
-import { memberWriter, assertMemberFence } from '../../device-link/memberWriteFence.js';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { ipcMain, BrowserWindow } from 'electron';
 import {
   and,
@@ -43,7 +41,6 @@ import { readMessagesAround } from '../messagesAroundRead.js';
 import {
   messageToCamel,
   messageCreateToRow,
-  serializePersistedAgentMeta,
   extractMessagePreview,
   safeStringify,
 } from '../mapper';
@@ -1319,23 +1316,7 @@ export async function readPiUserEntry(sessionId: string, clientId: string): Prom
 
 export async function patchMessageAgentMetaWithResult(sessionId: string, clientId: string, patch: Record<string, unknown>, guard?: () => void): Promise<MessageAgentMetaPatchResult | null> {
   guard?.();
-  const client = getDbClient();
-  if (!guard) return patchMessageAgentMetaWithResultRow(client, sessionId, clientId, patch);
-  if (!client.withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded metadata writer unavailable');
-  return client.withMemberDatabase(db => db.transaction(() => {
-    guard();
-    const fence = memberWriter.getStore();
-    if (fence) assertMemberFence(db, fence);
-    const store = drizzle(db);
-    const key = and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId));
-    const row = store.select({ meta: messages.agentMeta }).from(messages).where(key).get();
-    if (!row) return null;
-    const previous = parseAgentMetaRecord(row.meta) ?? {};
-    const next = { ...previous, ...patch };
-    store.update(messages).set({ agentMeta: serializePersistedAgentMeta(next) }).where(key).run();
-    guard();
-    return { previous, next };
-  }).immediate());
+  return patchMessageAgentMetaWithResultRow(getDbClient(), sessionId, clientId, patch, guard);
 }
 
 

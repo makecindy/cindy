@@ -185,6 +185,30 @@ describe('share import PR associations', () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it('does not stick an embedded draft without onSubmitting after transport outcome unknown', async () => {
+    const { draftId } = await bundle();
+    let failOnce = true;
+    const retryingClient: DbClient = {
+      ...client,
+      tx: async <R,>(name: string, args?: unknown, transfer?: unknown[], guard?: () => void): Promise<R> => {
+        if (failOnce) {
+          failOnce = false;
+          throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+        }
+        return client.tx<R>(name, args, transfer, guard);
+      },
+    } as unknown as DbClient;
+    const embeddedScope = { ...scope, dbClient: retryingClient };
+    const runEmbedded = () => commitShareImport(
+      { draftId, workingDir: root, projectsRootOverride: path.join(root, 'claude'),
+        sharedMediaRootOverride: path.join(root, 'media'), piSessionsRootOverride: path.join(root, 'pi') },
+      embeddedScope,
+    );
+    await expect(runEmbedded()).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    const retried = await runEmbedded();
+    expect(db.select().from(sessions).all().map(r => r.id)).toContain(retried.sessionId);
+  });
+
   it('rechecks the lease at SQLite dispatch when pruning obsolete message references', async () => {
     const { sessionId } = await commit((await bundle()).draftId);
     sqlite.prepare("UPDATE messages SET content = 'edited' WHERE session_id = ?").run(sessionId);

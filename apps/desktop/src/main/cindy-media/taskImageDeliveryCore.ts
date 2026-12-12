@@ -7,6 +7,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../localDb/client/DbClient';
+import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT } from '../localDb/client/DbTransport.js';
 import { messages, sessions } from '../localDb/schema';
 import type { createMediaIngest } from './ingestCore.js';
 import { hasRef, removeRefById, withSessionMediaRefLock } from './ledger';
@@ -323,6 +324,7 @@ export function createTaskImageDelivery({
         continue;
       }
       let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
+      let dispatchedUpdate = false;
       let publicationMayHaveCommitted = false;
       try {
         guard?.();
@@ -364,21 +366,28 @@ export function createTaskImageDelivery({
           const { sql, params } = update.toSQL();
           const saved = await client.exec(sql, params, () => {
             guard();
-            publicationMayHaveCommitted = true;
+            dispatchedUpdate = true;
           });
           changed = saved.changes;
         } else {
-          publicationMayHaveCommitted = true;
+          dispatchedUpdate = true;
           changed = (await update).length;
         }
         if (!changed) {
-          publicationMayHaveCommitted = false;
+          dispatchedUpdate = false;
           throw new Error('task-image: message changed');
         }
+        publicationMayHaveCommitted = true;
         scope.assertStillValid();
         output.push({ ...row, content });
-      } catch {
-        if (!publicationMayHaveCommitted) await scope?.rollback().catch(() => {});
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+        const definitelyNotCommitted =
+          code === DB_TRANSPORT_NOT_SENT ||
+          code === DB_RPC_CANCELLED ||
+          (typeof code === 'string' && code.startsWith('SQLITE_'));
+        const keepRefs = publicationMayHaveCommitted || (dispatchedUpdate && !definitelyNotCommitted);
+        if (!keepRefs) await scope?.rollback().catch(() => {});
         guard?.();
         output.push(row);
       }

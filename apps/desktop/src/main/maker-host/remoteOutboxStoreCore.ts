@@ -560,7 +560,14 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     if (deps.isBoundaryPending?.()) throwIpcError('PRECONDITION_FAILED', 'Account boundary is changing');
     const logicalPath = deps.resolveFilePath();
     const dir = path.dirname(logicalPath);
-    const root = deps.resolveProfileRoot?.() ?? path.dirname(dir);
+    let root = deps.resolveProfileRoot?.() ?? path.dirname(dir);
+    if (!deps.resolveProfileRoot) {
+      while (!fs.lstatSync(root, { bigint: true, throwIfNoEntry: false })) {
+        const parent = path.dirname(root);
+        if (parent === root) changed();
+        root = parent;
+      }
+    }
     const relative = path.relative(root, dir);
     if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) changed();
     const physical = fs.realpathSync.native(root);
@@ -609,7 +616,9 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
         try {
           if (!same(parent.stat, identity)) changed();
           const child = path.join(parent.path, segment);
-          fs.mkdirSync(child, { mode: 0o700 });
+          try { fs.mkdirSync(child, { mode: 0o700 }); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
           identity = fs.lstatSync(child, { bigint: true });
         } finally { parent.close(); }
         current = path.join(current, segment);

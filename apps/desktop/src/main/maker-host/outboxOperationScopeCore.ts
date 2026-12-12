@@ -43,7 +43,8 @@ export function createScopedOutbox(ports: Ports) {
     else scope.read();
     const work = () => ports.withMediaLock(async checkMedia => {
       scope.read();
-      if (!fs.constants.O_NOFOLLOW && (mutating || fs.existsSync(file)))
+      disk.checkRoot();
+      if (!fs.constants.O_NOFOLLOW && fs.existsSync(file))
         throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
       const { raw, expected } = disk.read();
       const { state, dirty } = normalize(raw, now());
@@ -51,6 +52,9 @@ export function createScopedOutbox(ports: Ports) {
       if (dirty || updated) {
         scope.write();
         checkMedia();
+        scope.write();
+        if (!fs.constants.O_NOFOLLOW)
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
         disk.publish(expected, state, scope.write);
       }
       return value;
