@@ -735,6 +735,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
             row.createdAt ?? 0,
           )
         : Math.max(
+            activity?.lastActivityAtMs ?? 0,
             row.lastActivityAt ?? 0,
             row.userSendAt ?? 0,
             row.lastTurnEndedAt ?? 0,
