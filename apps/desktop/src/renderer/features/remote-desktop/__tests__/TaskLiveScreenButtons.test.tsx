@@ -527,3 +527,337 @@ it('keeps a new screen list when a read from before the device reset fails', asy
   expect(third.result.current.screens).toHaveLength(1);
   expect(readScreens).toHaveBeenCalledTimes(2);
 });
+
+it('applies bounded exponential backoff on repeated capability timeouts and resets on refocus or success', async () => {
+  invoke.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 12000ms'));
+  vi.useFakeTimers();
+  try {
+    render(<Entries />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(14_999)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(29_999)));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(invoke).toHaveBeenCalledTimes(3);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(59_999)));
+    expect(invoke).toHaveBeenCalledTimes(3);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(invoke).toHaveBeenCalledTimes(4);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(119_999)));
+    expect(invoke).toHaveBeenCalledTimes(4);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(invoke).toHaveBeenCalledTimes(5);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(120_000)));
+    expect(invoke).toHaveBeenCalledTimes(6);
+
+    invoke.mockImplementation(
+      async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+        request.op === 'capabilities'
+          ? { version: 1, enabled: true, liveScreens: true }
+          : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] },
+    );
+    await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+    window.dispatchEvent(new Event('focus'));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(8);
+    expect(screen.getByRole('button', { name: 'Device Simulator · iPhone Air' })).toBeTruthy();
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(invoke).toHaveBeenCalledTimes(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('applies bounded exponential backoff on repeated readScreens errors while keeping cached capabilities', async () => {
+  let screenCalls = 0;
+  let capsCalls = 0;
+  invoke.mockImplementation(
+    async (_device: string, _channel: string, [request]: [{ op: string }]) => {
+      if (request.op === 'capabilities') {
+        capsCalls += 1;
+        return { version: 1, enabled: true, liveScreens: true };
+      }
+      screenCalls += 1;
+      throw new Error('[DEVICE_LINK_TIMEOUT] screens timed out');
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    render(<Entries />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(capsCalls).toBe(1);
+    expect(screenCalls).toBe(1);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(screenCalls).toBe(2);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(29_999)));
+    expect(screenCalls).toBe(2);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(screenCalls).toBe(3);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(screenCalls).toBe(4);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(120_000)));
+    expect(screenCalls).toBe(5);
+    expect(capsCalls).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('pauses live-screen polling while offline, peer-reset, or natively hidden and resumes on recovery', async () => {
+  let onStatusChanged!: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void;
+  let onPeerLinkReset!: (payload: { deviceId: string; offline?: boolean }) => void;
+  let onPeerLinkReopened!: (payload: { deviceId: string }) => void;
+  let onWindowHiddenChange!: (hidden: boolean) => void;
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: {
+        invoke,
+        onStatusChanged: (cb: typeof onStatusChanged) => {
+          onStatusChanged = cb;
+          return () => {};
+        },
+        onPeerLinkReset: (cb: typeof onPeerLinkReset) => {
+          onPeerLinkReset = cb;
+          return () => {};
+        },
+        onPeerLinkReopened: (cb: typeof onPeerLinkReopened) => {
+          onPeerLinkReopened = cb;
+          return () => {};
+        },
+      },
+      onWindowHiddenChange: (cb: typeof onWindowHiddenChange) => {
+        onWindowHiddenChange = cb;
+        cb(false);
+        return () => {};
+      },
+      pluginMarket: { lookup, detail, install },
+      ghosts: { listSync: () => ({ ghosts: installed.ghosts }), setEnabled },
+    },
+  });
+  invoke.mockImplementation(
+    async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] },
+  );
+  vi.useFakeTimers();
+  try {
+    render(<Entries />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    const initialCalls = invoke.mock.calls.length;
+    expect(initialCalls).toBe(2);
+
+    await act(async () => {
+      onStatusChanged({ status: 'connecting' });
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(invoke).toHaveBeenCalledTimes(initialCalls);
+
+    await act(async () => {
+      onStatusChanged({ status: 'online' });
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(initialCalls + 2);
+
+    await act(async () => {
+      onPeerLinkReset({ deviceId: 'remote' });
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(invoke).toHaveBeenCalledTimes(initialCalls + 2);
+
+    await act(async () => {
+      onPeerLinkReopened({ deviceId: 'remote' });
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(initialCalls + 4);
+
+    await act(async () => {
+      onWindowHiddenChange(true);
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(invoke).toHaveBeenCalledTimes(initialCalls + 4);
+
+    await act(async () => {
+      onWindowHiddenChange(false);
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(initialCalls + 5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops polling on permanent CONTROL_DISABLED refusal and recovers when control is re-enabled without availability subscribers', async () => {
+  let remoteRefuse = true;
+  invoke.mockImplementation(
+    async (deviceId: string, _channel: string, [request]: [{ op: string }]) => {
+      if (deviceId === 'remote' && remoteRefuse) {
+        throw new Error('[CONTROL_DISABLED] disabled');
+      }
+      return request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] };
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    fixture.devices = [
+      ...fixture.devices,
+      {
+        deviceId: 'other',
+        name: 'Other computer',
+        platform: 'darwin',
+        appVersion: '1',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: false,
+      },
+    ];
+    const keeper = renderHook(() => useTaskLiveScreens('other', 'task-other'));
+    const view = renderHook(() => useTaskLiveScreens('remote', 'task-1'));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    const callsForRemote = () =>
+      invoke.mock.calls.filter(([deviceId]) => deviceId === 'remote').length;
+    expect(callsForRemote()).toBe(1);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(callsForRemote()).toBe(1);
+
+    remoteRefuse = false;
+    fixture.devices = fixture.devices.map((entry) =>
+      entry.deviceId === 'remote' ? { ...entry, controlEnabled: false } : entry,
+    );
+    view.rerender();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(callsForRemote()).toBe(1);
+
+    fixture.devices = fixture.devices.map((entry) =>
+      entry.deviceId === 'remote' ? { ...entry, controlEnabled: true } : entry,
+    );
+    view.rerender();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(callsForRemote()).toBe(3);
+    expect(view.result.current.screens).toHaveLength(1);
+    keeper.unmount();
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('runs a queued reopen refresh even when the superseded capability probe rejects', async () => {
+  let onPeerLinkReopened!: (payload: { deviceId: string }) => void;
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: {
+        invoke,
+        onPeerLinkReopened: (cb: typeof onPeerLinkReopened) => {
+          onPeerLinkReopened = cb;
+          return () => {};
+        },
+      },
+      pluginMarket: { lookup, detail, install },
+      ghosts: { listSync: () => ({ ghosts: installed.ghosts }), setEnabled },
+    },
+  });
+  const firstProbe = Promise.withResolvers<unknown>();
+  invoke.mockImplementationOnce(() => firstProbe.promise);
+  invoke.mockImplementation(
+    async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] },
+  );
+  vi.useFakeTimers();
+  try {
+    const view = renderHook(() => useTaskLiveScreens('remote', 'task-1'));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      onPeerLinkReopened({ deviceId: 'remote' });
+    });
+    await act(async () => {
+      firstProbe.reject(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(view.result.current.screens).toHaveLength(1);
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('preserves a queued reopen reset across window hide when a superseded probe returns disabled', async () => {
+  let onPeerLinkReopened!: (payload: { deviceId: string }) => void;
+  let onWindowHiddenChange!: (hidden: boolean) => void;
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: {
+        invoke,
+        onPeerLinkReopened: (cb: typeof onPeerLinkReopened) => {
+          onPeerLinkReopened = cb;
+          return () => {};
+        },
+      },
+      onWindowHiddenChange: (cb: typeof onWindowHiddenChange) => {
+        onWindowHiddenChange = cb;
+        cb(false);
+        return () => {};
+      },
+      pluginMarket: { lookup, detail, install },
+      ghosts: { listSync: () => ({ ghosts: installed.ghosts }), setEnabled },
+    },
+  });
+  const firstProbe = Promise.withResolvers<unknown>();
+  invoke.mockImplementationOnce(() => firstProbe.promise);
+  invoke.mockImplementation(
+    async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] },
+  );
+  vi.useFakeTimers();
+  try {
+    const view = renderHook(() => useTaskLiveScreens('remote', 'task-1'));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      onPeerLinkReopened({ deviceId: 'remote' });
+      onWindowHiddenChange(true);
+    });
+    await act(async () => {
+      firstProbe.resolve({ version: 1, enabled: false, liveScreens: false });
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      onWindowHiddenChange(false);
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(view.result.current.screens).toHaveLength(1);
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
