@@ -359,6 +359,8 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $LINUX_PACKAGES_UNIT_RESULT: 'success',
     $HOST_REQUIRED: 'true',
     $HOST_REGRESSIONS_RESULT: 'success',
+    $GIT_INTEGRATION_REQUIRED: 'true',
+    $GIT_INTEGRATION_RESULT: 'success',
   };
   const renderVerify = (overrides) =>
     Object.entries({ ...verifyDefaults, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), summary.run);
@@ -375,6 +377,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
       '$LINUX_MOBILE_UNIT_RESULT',
       '$LINUX_PACKAGES_UNIT_RESULT',
       '$HOST_REGRESSIONS_RESULT',
+      '$GIT_INTEGRATION_RESULT',
     ]) {
       const aggregate = runBash(renderVerify({ [target]: result }));
       if (!aggregate) return t.skip('Git Bash is unavailable on this host');
@@ -523,6 +526,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'linux-mobile-unit',
     'linux-packages-unit',
     'host-regressions',
+    'git-integration',
   ]);
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
@@ -642,6 +646,8 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
     $HOST_REQUIRED: 'false',
     $HOST_REGRESSIONS_RESULT: 'skipped',
+    $GIT_INTEGRATION_REQUIRED: 'false',
+    $GIT_INTEGRATION_RESULT: 'skipped',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);

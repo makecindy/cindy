@@ -913,6 +913,7 @@ jobs:
       - linux-mobile-unit
       - linux-packages-unit
       - host-regressions
+      - git-integration
     runs-on: ubuntu-latest
     steps:
       - name: Require selected Linux checks, typechecks, unit suites and Host regressions
@@ -938,6 +939,8 @@ jobs:
           LINUX_PACKAGES_UNIT_RESULT: ${{ needs.linux-packages-unit.result }}
           HOST_REQUIRED: ${{ needs.changes.outputs.host }}
           HOST_REGRESSIONS_RESULT: ${{ needs.host-regressions.result }}
+          GIT_INTEGRATION_REQUIRED: ${{ needs.changes.outputs.git_integration }}
+          GIT_INTEGRATION_RESULT: ${{ needs.git-integration.result }}
         run: |
           test "$CHANGES_RESULT" = "success"
           check_gate() {
@@ -964,6 +967,7 @@ jobs:
           check_gate "$MOBILE_UNIT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
           check_gate "$PACKAGES_UNIT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
           check_gate "$HOST_REQUIRED" "$HOST_REGRESSIONS_RESULT" "host-regressions"
+          check_gate "$GIT_INTEGRATION_REQUIRED" "$GIT_INTEGRATION_RESULT" "git-integration"
 
   # Linux 全绿不能覆盖 path separator、盘符、大小写和文件系统能力差异。八个
   # Windows Desktop 分片并行运行（支持全量与静态依赖图裁剪 scoped），纯 Desktop

@@ -682,12 +682,67 @@ test("client CI owns the complete Desktop Git integration tier", () => {
 	);
 });
 
+test("client CI verify gate blocks on the Desktop Git integration job", () => {
+	const workflow = fs.readFileSync(
+		path.join(ROOT, ".github", "workflows", "ci.yml"),
+		"utf8",
+	).replace(/\r\n/g, "\n");
+	const job = (name) => {
+		const match = workflow.match(
+			new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [\\w-]+:)`),
+		);
+		assert.ok(match, `client CI must define the ${name} job`);
+		return match[1];
+	};
+	const needs = (name) => {
+		const block = job(name).match(/^    needs:\n((?:      - [\w-]+\n)+)/m);
+		assert.ok(block, `${name} must aggregate the check jobs`);
+		return [...block[1].matchAll(/      - ([\w-]+)\n/g)].map((entry) => entry[1]);
+	};
+	const gate = job("verify");
+	assert.ok(needs("verify").includes("git-integration"));
+	assert.match(gate, /^ {10}GIT_INTEGRATION_REQUIRED: \$\{\{ needs\.changes\.outputs\.git_integration \}\}$/m);
+	assert.match(gate, /^ {10}GIT_INTEGRATION_RESULT: \$\{\{ needs\.git-integration\.result \}\}$/m);
+	assert.match(
+		gate,
+		/^ {10}check_gate "\$GIT_INTEGRATION_REQUIRED" "\$GIT_INTEGRATION_RESULT" "git-integration"$/m,
+	);
+	const aggregated = new Set([...needs("verify"), ...needs("windows-unit")]);
+	const jobs = workflow.slice(workflow.indexOf("\njobs:\n"));
+	for (const [, name] of jobs.matchAll(/^  ([\w-]+):$/gm)) {
+		if (["changes", "verify", "windows-unit"].includes(name)) continue;
+		assert.ok(aggregated.has(name), `${name} failures must reach a required check`);
+	}
+});
+
 test("client CI no longer builds model-access protocol for consumers", () => {
 	const workflow = fs.readFileSync(
 		path.join(ROOT, ".github", "workflows", "ci.yml"),
 		"utf8",
 	).replace(/\r\n/g, "\n");
 	assert.doesNotMatch(workflow, /pnpm --filter @cindy\/model-access-protocol build/);
+});
+
+test("every GitHub workflow pins its actions to a full commit SHA", () => {
+	const workflows = path.join(ROOT, ".github", "workflows");
+	const floating = [];
+	for (const file of fs.readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name)).sort()) {
+		const lines = fs
+			.readFileSync(path.join(workflows, file), "utf8")
+			.replace(/\r\n/g, "\n")
+			.split("\n");
+		lines.forEach((line, index) => {
+			const uses = line.match(/^\s*-?\s*uses:\s*(\S+)/);
+			if (uses && !/@[0-9a-fA-F]{40}$/.test(uses[1])) {
+				floating.push(`${file}:${index + 1} ${uses[1]}`);
+			}
+		});
+	}
+	assert.deepEqual(
+		floating,
+		[],
+		"workflow actions must be pinned to a 40-hex commit SHA, never a tag or branch",
+	);
 });
 
 test("help groups copyable desktop, binary, and Mobile workflows", async () => {
@@ -3395,7 +3450,7 @@ test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on p
 test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
 	const req = createRequire(import.meta.url);
 	const vitestEntry = req.resolve("vitest/vitest.mjs");
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-"));
+	const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-")));
 	try {
 		const sampleDir = path.join(tmpDir, "packages", "sample");
 		const reporterDir = path.join(tmpDir, "scripts", "shared");
