@@ -259,3 +259,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 旧控制端按自身已知设置域过滤，忽略新域，旧的布尔 `gitSafety` 域保留不变；新控制端连接旧被控端时，因对方未申报新域而不显示 Git 安全与 Codex 压缩，行为与之前一致。
 - 远程「关于」页的自动更新策略不新增设置域，复用现有 `device-link:peer-app-update:v1` 的 `status` 与 `set-policy`；被控端未声明 `canManageAutoUpdate: true` 或为 Node Host 时不显示。
 - 申报列表现为 60 个（含 2 个已退役域）。`cloudClientCapabilitiesSchema.domains` 与设置网页 `batchDomains` 上限均为 64，超过后经云端与设置网页路径的连接会被旧端拒绝（device-link 路径不限数量）；以后新增设置域前须先核对余量，必要时改为按需申报。
+
+## 远程设置管理被控电脑的智能路由（`cloud:model-groups:v1`）
+
+- 新增云端私有 device-link 通道 `cloud:model-groups:v1`（`CLOUD_MODEL_GROUPS_CHANNEL`），不进入 `packages/device-link` allowlist，只在被控端本机注册，和 `cloud:provider-settings:v1` 同一套门禁：入口校验调用方是当前账号拥有者（否则 `PERMISSION_DENIED`，换人后 `OWNER_CHANGED`），写入走 `runReportedRemoteChange` 维护闸门。
+- 请求为 `{ op: 'read' }` 或 `{ op: 'save', ownerGeneration, revision, update }`。`read` 返回 `{ status: 'ready' | 'unreadable', ownerGeneration, revision, config, supportedOps }`，`config` 是被控端完整的智能路由配置（含隐藏的自动路由，控制端自行过滤显示），响应超过 512 KiB 时返回 `SETTINGS_RESPONSE_TOO_LARGE`。`save` 的 `update` 与本机 `model-groups:set` 同一解析与校验（含 `sourceRouteEdits`），只在 `revision` 与被控端配置文件当前 HMAC 修订一致、拥有者代次未变时提交；修订不一致返回 `REVISION_CONFLICT`，控制端重读一次并仅在同一拥有者代次下重放本次修改，其余错误原样上抛、未知错误统一为 `PRECONDITION_FAILED` 且不泄露细节。
+- 实时选路与额度沿用已在 allowlist 的 `model-groups:resolve`（`dryRun`、`cachedQuota`、`passiveQuota`）；订阅账号额度沿用 `maker:subscription-accounts` 的只读 `read`。本机 `model-groups:set` 仍不对远程开放。
+- Desktop 与 Node Host 都注册该通道：Host 经 `/api/model-groups/settings-read`、`/api/model-groups/settings-save` 复用桌面同一核心；`settings-read` 可在维护暂停期间读取，`settings-save` 被暂停拒绝。保存成功后两端都推送 `maker:provider:changed`，控制端据此重读。
+- 旧被控端未注册通道，返回 `DEVICE_LINK_CHANNEL_NOT_ALLOWED`，新控制端视为不支持，不显示「智能路由」入口，不回退到其他写入路径；旧控制端不调用该通道，行为不变。relay 不检查通道名，无 relay 帧、服务端或数据库迁移改动。
+- 测试：`instance-runtime/__tests__/modelGroupsChannel.test.ts`（读写、修订冲突、拥有者变更、维护闸门、错误透传与隐藏），`model-groups/__tests__/store.test.ts`（按修订原子提交），`cloud-settings/__tests__/remoteModelGroupsStore.test.ts`（控制端重读重放与拥有者隔离），`cloud-settings/__tests__/remoteSmartRouting.test.tsx`（远程页打开路由、保存只写被控端；旧端不显示入口），Host `service.test.mjs`（维护暂停时拒绝保存）。

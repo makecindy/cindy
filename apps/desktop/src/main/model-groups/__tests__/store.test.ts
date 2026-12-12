@@ -27,7 +27,16 @@ import {
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { hasModelGroup, readModelGroupsConfig, readModelGroupsConfigForSelected, readStoredModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../store.js';
+import {
+  commitModelGroupsConfig,
+  hasModelGroup,
+  inspectModelGroupsRevision,
+  readModelGroupsConfig,
+  readModelGroupsConfigForSelected,
+  readStoredModelGroupsConfig,
+  setModelGroupSourceCatalog,
+  writeModelGroupsConfig,
+} from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -169,6 +178,29 @@ describe('model groups store', () => {
     editRoute(({ autoSwitch: _was, ...rest }) => rest);
     expect(readModelGroupsConfig().routes.map(modelGroupAutoSwitchOn)).toEqual([true, true]);
     expect(JSON.stringify(JSON.parse(fs.readFileSync(paths.file, 'utf8')))).not.toContain('autoSwitch');
+  });
+
+  it('commits a remote smart routing save only against the revision it was read at', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const pool = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'fixture' }] };
+    writeModelGroupsConfig({ routes: [ROUTE], sourceRoutes: [pool], autoName: { 'auto:codex': 'Daily' } });
+    const read = inspectModelGroupsRevision()!;
+    const renamed = { ...pool, name: 'Team pool' };
+    const saved = await commitModelGroupsConfig({ routes: [], sourceRoutes: [renamed] }, ['autoName'],
+      [{ id: pool.id, change: 'metadata' }], { expectedRevision: read, assertCurrent: () => {} });
+    expect(saved.config.routes.filter((route) => !route.parent)).toEqual([]);
+    expect(readStoredModelGroupsConfig()).toMatchObject({ routes: [], sourceRoutes: [renamed], autoName: { 'auto:codex': 'Daily' } });
+    expect(saved.revision).toBe(inspectModelGroupsRevision());
+    expect(saved.revision).not.toBe(read);
+
+    const onDisk = fs.readFileSync(paths.file, 'utf8');
+    await expect(commitModelGroupsConfig({ routes: [ROUTE] }, [], undefined, { expectedRevision: read, assertCurrent: () => {} }))
+      .rejects.toThrow(/^\[REVISION_CONFLICT\]/);
+    await expect(commitModelGroupsConfig({ routes: [ROUTE] }, [], undefined, {
+      expectedRevision: saved.revision,
+      assertCurrent: () => { throw new Error('[OWNER_CHANGED] the instance account changed'); },
+    })).rejects.toThrow('[OWNER_CHANGED]');
+    expect(fs.readFileSync(paths.file, 'utf8')).toBe(onDisk);
   });
 
   it('applies explicit settings member edits, creates and removals by id while keeping unedited routes', () => {

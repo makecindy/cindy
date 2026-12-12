@@ -183,6 +183,7 @@ import {
   parsePeerAppUpdateRequest,
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
+import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberNotification: 'unbound',
@@ -2004,6 +2005,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     }
   };
+  dispatch.setCloudPrivateInvokeHandler(
+    createModelGroupsChannel({
+      isInstanceOwner: () => current(),
+      owner: currentHostOwnerStamp,
+      read: async () => (await call('/api/model-groups/settings-read')) ?? null,
+      async save(update, options) {
+        options.assertCurrent();
+        const saved = await call('/api/model-groups/settings-save', { update, revision: options.expectedRevision });
+        options.assertCurrent();
+        return saved;
+      },
+      changed: () => emitScoped(MAKER_PUSH.PROVIDER_CHANGED, {}),
+    }),
+  );
   const usageAndPlugins = registerHostUsageAndPluginChannels({
     registry,
     current,
