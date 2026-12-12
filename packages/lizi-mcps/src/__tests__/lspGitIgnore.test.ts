@@ -47,21 +47,43 @@ describe('filterGitIgnoredUris', () => {
     ignored.push(uri('nested dir/..ok.generated'), uri('nested dir/vendor/a #%.ts'));
     if (process.platform !== 'win32') ignored.push(uri('nested dir/vendor/line\n"\\tab\t '));
     const alias = ignored[0].replace('file.ts', '%66ile.ts');
-    const otherDrive = process.platform === 'win32'
-      ? 'file:///' + (cwd[0].toUpperCase() === 'Z' ? 'Y' : 'Z') + ':/other.generated'
-      : 'file:///other.generated';
     const result = await filterGitIgnoredUris(cwd, [
-      ...ignored, uri('../outside.generated'), otherDrive, alias, ignored[0], uri('nested dir/visible.ts'),
+      ...ignored, alias, ignored[0], uri('nested dir/visible.ts'),
       uri('nested dir/invalid') + '%00bad', uri('nested dir/tracked.generated'), 'untitled:buffer',
     ]);
     expect(result).toEqual(new Set([...ignored, alias]));
     expect(git).toHaveBeenCalledTimes(1);
   });
 
+  it('resolves the repository once for same-drive paths outside a nested workdir', async () => {
+    init();
+    const cwd = path.join(root, 'nested');
+    mkdirSync(cwd);
+    const files = [uri('nested/vendor/local.ts'), uri('vendor/root.ts')];
+    const otherDrive = process.platform === 'win32'
+      ? 'file:///' + (cwd[0].toUpperCase() === 'Z' ? 'Y' : 'Z') + ':/other.generated'
+      : 'file:///other.generated';
+    const result = await filterGitIgnoredUris(cwd, [...files, uri('../outside.generated'), otherDrive]);
+    expect(result).toEqual(new Set(files));
+    expect(git).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps submodule paths without losing ignored results around them', async () => {
+    init();
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', '160000,' + '1'.repeat(40) + ',sub'], {
+      cwd: root, windowsHide: true,
+    });
+    const first = uri('vendor/first.ts');
+    const last = uri('vendor/last.ts');
+    const result = await filterGitIgnoredUris(root, [first, uri('sub/file.ts'), last]);
+    expect(result).toEqual(new Set([first, last]));
+    expect(git).toHaveBeenCalledTimes(2);
+  });
+
   it('retains all paths when nothing matches, outside Git or with no Git executable', async () => {
     const files = [uri('a.ts')];
     expect(await filterGitIgnoredUris(root, [])).toEqual(new Set());
-    expect(await filterGitIgnoredUris(root, ['bad URI', uri('../outside.ts')])).toEqual(new Set());
+    expect(await filterGitIgnoredUris(root, ['bad URI', 'untitled:external'])).toEqual(new Set());
     expect(git).not.toHaveBeenCalled();
     expect(await filterGitIgnoredUris(root, files)).toEqual(new Set());
     init();

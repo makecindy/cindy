@@ -187,14 +187,30 @@ export function isDocumentSymbol(symbol: DocumentSymbol | SymbolInformation): sy
 
 const MAX_IGNORE_BYTES = 4 * 1024 * 1024;
 
+function gitRoot(workdir: string): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    execFile('git', ['rev-parse', '--show-toplevel'], { cwd: workdir, timeout: 5_000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : stdout.replace(/\n$/, '')));
+  }).catch(() => null);
+}
+
+function outside(relative: string): boolean {
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
 export async function filterGitIgnoredUris(workdir: string, uris: string[]): Promise<Set<string>> {
   const uriToAbs = new Map<string, string>();
+  let root: string | null | undefined;
   for (const uri of uris) {
     if (!uri || uriToAbs.has(uri)) continue;
     const abs = uriToPath(uri);
     if (!abs || abs.includes('\0')) continue;
     const relative = path.relative(workdir, abs);
-    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+    if (!relative || path.isAbsolute(relative)) continue;
+    if (outside(relative)) {
+      if (root === undefined) root = await gitRoot(workdir);
+      if (!root || outside(path.relative(root, abs))) continue;
+    }
     uriToAbs.set(uri, abs);
   }
 
@@ -221,14 +237,22 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
   return ignoredUris;
 }
 
-function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string>): Promise<void> {
+function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string>, retry = true): Promise<void> {
   return new Promise<void>((resolve) => {
     let failed = false;
     const child = execFile(
       'git',
       ['check-ignore', '--stdin', '-z'],
       { cwd: workdir, timeout: 5_000, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_IGNORE_BYTES },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
+        if (!failed && retry && error?.code === 128 && batch.length > 1) {
+          const message = stderr.toString('utf8');
+          const rejected = batch.find((file) => message.includes(`'${file}'`));
+          if (rejected) {
+            resolve(runGitCheckIgnore(workdir, batch.filter((file) => file !== rejected), ignored, false));
+            return;
+          }
+        }
         if (!error && !failed) {
           for (const file of stdout.toString('utf8').split('\0')) {
             if (file) ignored.add(file);
