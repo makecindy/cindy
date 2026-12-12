@@ -304,6 +304,55 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     } finally { db.close(); }
   });
   it.each([
+    ['active', 'desktop', null],
+    ['active', 'plugin', null],
+    ['active', 'plugin', 1],
+    ['archived', 'desktop', null],
+    ['archived', 'plugin', null],
+    ['archived', 'plugin', 1],
+  ] as const)('releases a %s %s ACP runtime after 90 idle minutes (hidden_at=%s)', async (status, source, hiddenAt) => {
+    const db = database();
+    const f = fixture('acp');
+    try {
+      db.prepare(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('acp')}', status = ?, source = ?, hidden_at = ?`)
+        .run(status, source, hiddenAt);
+      const eligible = db.prepare(ORDINARY_PLUGIN_ENGINE_TASK_SQL);
+      f.deps.readMinutes.mockReturnValue(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES);
+      f.deps.isOrdinaryTask.mockImplementation(async (id, nativeId) => Boolean(eligible.get(id, nativeId)));
+      await f.watcher.scanNow();
+      f.advance(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES - 1);
+      await f.watcher.scanNow();
+      expect(f.deps.close).not.toHaveBeenCalled();
+      f.advance(1);
+      await f.watcher.scanNow();
+      expect(f.deps.close).toHaveBeenCalledOnce();
+      expect(db.prepare(ORDINARY_CLAUDE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+      expect(db.prepare(ORDINARY_CODEX_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+    } finally { f.watcher.stop(); db.close(); }
+  });
+  it.each([
+    "UPDATE sessions SET status = 'deleted'",
+    "UPDATE sessions SET source = 'scheduler'",
+    "UPDATE sessions SET hidden_at = 1",
+    "UPDATE sessions SET status = 'archived', hidden_at = 1",
+    "UPDATE sessions SET status = 'archived'; INSERT INTO bot_session_links VALUES ('task')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_workers VALUES ('task')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_teams VALUES ('task', 'active')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO session_goals VALUES ('task', 'active')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; UPDATE sessions SET remote_host_id = 'ssh-host'",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; UPDATE sessions SET agent_device_id = 'another-computer'",
+    "UPDATE sessions SET status = 'archived'; INSERT INTO schedules VALUES ('s-pr', 'task', 'active', 0, NULL, '{\"repo\":\"o/r\",\"pr\":1}', NULL)",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO schedules VALUES ('s-hook', 'task', 'active', 0, NULL, NULL, '{\"enabled\":true}')",
+    "UPDATE sessions SET status = 'archived'; INSERT INTO schedules VALUES ('s-short', 'task', 'active', 0, 300000, NULL, NULL)",
+  ])('keeps ownership and schedule exclusions on the ACP host-owned lanes: %s', (changes) => {
+    const db = database();
+    try {
+      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('acp')}'`);
+      db.exec(changes);
+      expect(db.prepare(ORDINARY_PLUGIN_ENGINE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it.each([
     "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET source = 'plugin', hidden_at = 1",
   ])('admits the Codex host-owned lane after %s', (change) => {

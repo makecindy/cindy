@@ -29,13 +29,8 @@ export interface ClaudeIdleReleaseDeps {
   warn(message: string): void;
 }
 
-const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp', hostOwnedLanes = false) => {
-  const status = hostOwnedLanes ? "s.status IN ('active', 'archived')" : "s.status = 'active'";
-  const source = hostOwnedLanes
-    ? "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source = 'plugin')"
-    : "(s.source = 'desktop' AND s.hidden_at IS NULL)";
-  return `SELECT id FROM sessions s
-WHERE s.id = ? AND ${status} AND ${source}
+const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp') => `SELECT id FROM sessions s
+WHERE s.id = ? AND s.status IN ('active', 'archived') AND ((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source = 'plugin')
 AND s.agent_device_id IS NULL
 AND s.sdk_session_id = ? AND s.sdk_session_id != '<pending>'
 AND s.agent_kind = '${dbAgentKind}' AND s.remote_host_id IS NULL AND s.orca_role IS NULL
@@ -43,9 +38,8 @@ AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
-};
-export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc', true);
-export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex', true);
+export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
+export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex');
 export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = `${ordinaryTaskSql('acp')}
 AND NOT EXISTS (
   SELECT 1 FROM schedules sc
