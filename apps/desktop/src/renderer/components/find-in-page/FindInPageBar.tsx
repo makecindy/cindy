@@ -8,7 +8,12 @@ import { cn } from '@/lib/utils';
 import { isLightboxCovered } from '@/lib/lightboxLayer';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { getTextPreviewSearchHost, isFindInPageClaimed, isPreviewPopupKeyEvent } from './findInPageOwnership';
+import {
+  getActivePreviewFindHost,
+  getTextPreviewSearchHost,
+  isFindInPageClaimed,
+  isPreviewPopupKeyEvent,
+} from './findInPageOwnership';
 import { acquirePageTextAccess, requestPageTextNavigation } from '@/lib/pageTextAccess';
 
 const MATCH_HIGHLIGHT_NAME = 'cindy-find-in-page-match';
@@ -347,7 +352,7 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   const matches: TextMatch[] = [];
   const visibilityCache = new WeakMap<HTMLElement, boolean>();
   const styleCache = new WeakMap<HTMLElement, CSSStyleDeclaration>();
-  const preview = getTextPreviewSearchHost();
+  const preview = getActivePreviewFindHost();
   const searchRoot = preview
     ? preview.querySelector('[data-text-lightbox-search-root]')
     : document.body;
@@ -391,6 +396,7 @@ export function FindInPageBar() {
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previewOpenerRef = useRef<HTMLElement | null>(null);
+  const pageSearchRef = useRef(false);
   const rangesRef = useRef<TextMatch[]>([]);
   const activeRef = useRef(0);
   const pendingScrollFrameRef = useRef<number | null>(null);
@@ -474,6 +480,7 @@ export function FindInPageBar() {
 
   const close = useCallback(() => {
     cancelPendingScroll();
+    pageSearchRef.current = false;
     setOpen(false);
     setText('');
     setPreviewHost(null);
@@ -497,7 +504,7 @@ export function FindInPageBar() {
   useLayoutEffect(() => {
     if (!open) return;
     const syncPreview = () => {
-      const nextHost = getTextPreviewSearchHost();
+      const nextHost = pageSearchRef.current ? null : getTextPreviewSearchHost();
       if (nextHost && isLightboxCovered(nextHost)) {
         close();
         return;
@@ -578,7 +585,7 @@ export function FindInPageBar() {
 
     const refreshSearch = () => {
       if (isComposingRef.current) return;
-      const revealLoadedMatch = Boolean(getTextPreviewSearchHost()) && rangesRef.current.length === 0;
+      const revealLoadedMatch = Boolean(getActivePreviewFindHost()) && rangesRef.current.length === 0;
       applySearch(text, activeRef.current, revealLoadedMatch);
     };
     const scheduleRefresh = () => {
@@ -661,9 +668,12 @@ export function FindInPageBar() {
   }, [applySearch, open, previewHost, text]);
 
   useAppShortcut('find-in-page', () => {
-    const preview = getTextPreviewSearchHost();
+    const preview = getActivePreviewFindHost();
     if (preview && (isLightboxCovered(preview) || preview.contains(document.fullscreenElement))) return false;
     if (!preview && isFindInPageClaimed()) return false;
+    const foregroundPreview = getTextPreviewSearchHost();
+    pageSearchRef.current =
+      !preview && foregroundPreview !== null && !isLightboxCovered(foregroundPreview);
     if (!open || previewHost !== preview) rememberPreviewOpener(preview);
     setPreviewHost(preview);
     setOpen(true);
@@ -691,6 +701,7 @@ export function FindInPageBar() {
       )}
       style={WINDOW_NO_DRAG_STYLE}
       role="dialog"
+      data-preview-window-popup={previewHost ? '' : undefined}
       aria-label={t('findInPage.dialogAriaLabel')}
     >
       <style>{`

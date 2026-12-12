@@ -1,23 +1,15 @@
-import { usePreviewFocusReturn } from './PreviewChrome';
-import {
-  PREVIEW_PANEL_CLASS,
-  PREVIEW_PANEL_STYLE,
-  PreviewHeader,
-  PreviewFooter,
-  PreviewButton,
-  PreviewScrim,
-} from './PreviewChrome';
+import { PreviewHeader, PreviewFooter, PreviewButton } from './PreviewChrome';
+import { PreviewWindow } from './PreviewWindow';
+import { claimPreviewWindowEscape } from './previewWindowKeyOwnership';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { FocusScope } from '@radix-ui/react-focus-scope';
 import { Box, FolderOpen, RotateCcw, Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
-import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -26,7 +18,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export type ModelLightboxSource =
   | {
@@ -61,7 +52,6 @@ function isModelViewerDefined(): boolean {
 }
 
 export function ModelLightbox({ source, onClose, filename, trackPresence }: ModelLightboxProps) {
-  const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -111,36 +101,14 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        e.key !== 'Escape' ||
-        e.repeat ||
-        e.isComposing ||
-        e.keyCode === 229 ||
-        document.fullscreenElement
-      ) {
-        return;
-      }
-      const overlay = overlayRef.current;
-      if (overlay && isLightboxCovered(overlay)) return;
+      if (e.key !== 'Escape' || document.fullscreenElement) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
-      e.preventDefault();
-      e.stopPropagation();
+      if (!claimPreviewWindowEscape(e, overlayRef.current)) return;
       handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
-
-  useEffect(() => {
-    const container = document.querySelector(
-      '[data-scroll-container]',
-    ) as HTMLElement | null;
-    if (container) container.style.overflowY = 'hidden';
-    return () => {
-      if (container) container.style.overflowY = '';
-    };
-  }, []);
 
   useLayoutEffect(() => {
     const el = modelViewerRef.current;
@@ -208,31 +176,22 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
     }
   }
 
+  const previewName =
+    filename ??
+    previewSourceName(
+      source.kind === 'local' ? source.absPath : source.url,
+      t('chat.media.modelPreviewAlt'),
+    );
+
   const overlay = (
-    <>
-    <PreviewScrim
-      onClose={() => {
+    <PreviewWindow
+      ariaLabel={previewName}
+      panelRef={overlayRef}
+      onBackgroundClick={() => {
         if (performance.now() - lastMenuCloseAt.current < 150) return;
         handleClose();
       }}
-    />
-    <FocusScope
-      onUnmountAutoFocus={restorePreviewFocus}
-      asChild
-      trapped
-      loop
-      onMountAutoFocus={(event) => {
-        event.preventDefault();
-        overlayRef.current?.focus();
-      }}
-    >
-    <div
-      ref={overlayRef}
-      data-lightbox-layer
-      className={PREVIEW_PANEL_CLASS}
       style={{
-        ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -259,13 +218,7 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
         }}
       />
         <PreviewHeader
-          name={
-            filename ??
-            previewSourceName(
-              source.kind === 'local' ? source.absPath : source.url,
-              t('chat.media.modelPreviewAlt'),
-            )
-          }
+          name={previewName}
           onClose={handleClose}
           onSave={() => {
             void window.electronAPI
@@ -439,10 +392,8 @@ export function ModelLightbox({ source, onClose, filename, trackPresence }: Mode
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
-    </FocusScope>
-    </>
+    </PreviewWindow>
   );
 
-  return createPortal(overlay, document.body);
+  return overlay;
 }

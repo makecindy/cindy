@@ -1,17 +1,31 @@
-let claimCount = 0;
+import { isLightboxCovered } from '@/lib/lightboxLayer';
+import { previewOwnsKeyboardFocus } from '@/components/chat/previewWindowKeyOwnership';
 
-export function acquireFindInPage(): () => void {
-  claimCount += 1;
+type FindClaim = { isActive?: () => boolean };
+const findClaims = new Set<FindClaim>();
+
+export function acquireFindInPage(isActive?: () => boolean): () => void {
+  const claim: FindClaim = { isActive };
+  findClaims.add(claim);
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    claimCount = Math.max(0, claimCount - 1);
+    findClaims.delete(claim);
   };
 }
 
 export function isFindInPageClaimed(): boolean {
-  return claimCount > 0;
+  for (const claim of findClaims) {
+    if (!claim.isActive || claim.isActive()) return true;
+  }
+  return false;
+}
+
+export function getActivePreviewFindHost(): HTMLElement | null {
+  const host = getTextPreviewSearchHost();
+  if (!host || isLightboxCovered(host) || !previewOwnsKeyboardFocus(host)) return null;
+  return host;
 }
 
 export function getTextPreviewSearchHost(): HTMLElement | null {

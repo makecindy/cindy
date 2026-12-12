@@ -43,14 +43,6 @@ describe('TextLightbox — F6 close behaviour', () => {
   });
 });
 
-describe('TextLightbox — F3 overlay style', () => {
-  it('floats the document over the shared preview scrim instead of filling the window', () => {
-    expect(source).toContain('<PreviewScrim onClose={handleClose} zIndex={0} />');
-    expect(source).toContain('style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}');
-    expect(source).not.toContain("width: '100vw'");
-  });
-});
-
 describe('TextLightbox — F4 toolbar wiring', () => {
   it('clicking the filename copies the FULL file path to clipboard', () => {
     expect(source).toMatch(/copyPath/);
@@ -139,13 +131,6 @@ describe('TextLightbox — CodeMirror source preview', () => {
     expect(source).toMatch(/PlaintextEditor[\s\S]*PlaintextEditorHandle/);
     expect(source).not.toMatch(/new\s+Worker\(/);
     expect(source).not.toContain('HIGHLIGHT_WORKER_TIMEOUT_MS');
-  });
-});
-
-describe('TextLightbox — scroll lock parity', () => {
-  it('targets [data-scroll-container] (same selector as ImageLightbox)', () => {
-    expect(source).toMatch(/\[data-scroll-container\]/);
-    expect(source).toMatch(/overflowY\s*=\s*'hidden'/);
   });
 });
 

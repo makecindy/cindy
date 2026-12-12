@@ -15,8 +15,8 @@ const toastContainerSource = readFileSync(
   'utf8',
 );
 
-const textLightboxSource = readFileSync(
-  resolve(__dirname, '..', 'components', 'chat', 'TextLightbox.tsx'),
+const previewWindowSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'PreviewWindow.tsx'),
   'utf8',
 );
 
@@ -52,8 +52,8 @@ describe('Toast z-index — sits above all overlays (symptom #1)', () => {
     expect(document.querySelectorAll('[data-toast-container]')).toHaveLength(0);
   });
 
-  it('TextLightbox overlay still uses the fullscreen layer (below toast layer)', () => {
-    expect(textLightboxSource).toMatch(/TEXT_LIGHTBOX_OVERLAY_Z_INDEX\s*=\s*Z_INDEX_LAYERS\.fullscreen\b/);
+  it('shared preview window layer uses the fullscreen layer (below toast layer)', () => {
+    expect(previewWindowSource).toMatch(/zIndex:\s*Z_INDEX_LAYERS\.fullscreen\b/);
   });
 
   it('ImageLightbox overlay still uses the fullscreen layer (below toast layer)', () => {

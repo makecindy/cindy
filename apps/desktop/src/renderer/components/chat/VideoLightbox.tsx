@@ -1,9 +1,6 @@
-import { usePreviewFocusReturn } from './PreviewChrome';
 import { AttachmentCollectionPreview, useOpeningCollection } from './AttachmentCollection';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { FocusScope } from '@radix-ui/react-focus-scope';
 import { Copy, FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
@@ -13,12 +10,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
-import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
+import { PreviewHeader, PreviewFooter } from './PreviewChrome';
+import { PreviewWindow } from './PreviewWindow';
+import { claimPreviewWindowEscape } from './previewWindowKeyOwnership';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
-import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
@@ -59,14 +57,13 @@ function VideoLightboxContent({
   filename,
   kind = 'video',
   initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
-  const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const isClosingRef = useRef(false);
-  const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   useLightboxLayerPresence(trackPresence);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(videoRef, src);
   const lastMenuCloseAt = useRef(0);
@@ -98,36 +95,14 @@ function VideoLightboxContent({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        e.key !== 'Escape' ||
-        e.repeat ||
-        e.isComposing ||
-        e.keyCode === 229 ||
-        document.fullscreenElement
-      ) {
-        return;
-      }
-      const overlay = overlayRef.current;
-      if (overlay && isLightboxCovered(overlay)) return;
+      if (e.key !== 'Escape' || document.fullscreenElement) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
-      e.preventDefault();
-      e.stopPropagation();
+      if (!claimPreviewWindowEscape(e, panelRef.current)) return;
       handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
-
-  useEffect(() => {
-    const container = document.querySelector(
-      '[data-scroll-container]',
-    ) as HTMLElement | null;
-    if (container) container.style.overflowY = 'hidden';
-    return () => {
-      if (container) container.style.overflowY = '';
-    };
-  }, []);
 
   const canRevealInFolder = src.startsWith('xdt-video://') || src.startsWith('cindy-media://');
 
@@ -150,30 +125,15 @@ function VideoLightboxContent({
   }
 
   const overlay = (
-    <>
-    <PreviewScrim
-      onClose={() => {
+    <PreviewWindow
+      ariaLabel={filename ?? previewSourceName(src, t('attachmentPreview.video'))}
+      initialFocusRef={videoRef}
+      panelRef={panelRef}
+      onBackgroundClick={() => {
         if (performance.now() - lastMenuCloseAt.current < 150) return;
         handleClose();
       }}
-    />
-    <FocusScope
-      onUnmountAutoFocus={restorePreviewFocus}
-      asChild
-      trapped
-      loop
-      onMountAutoFocus={(event) => {
-        event.preventDefault();
-        videoRef.current?.focus();
-      }}
-    >
-    <div
-      ref={overlayRef}
-      data-lightbox-layer
-      className={PREVIEW_PANEL_CLASS}
       style={{
-        ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -321,10 +281,8 @@ function VideoLightboxContent({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-    </div>
-    </FocusScope>
-    </>
+    </PreviewWindow>
   );
 
-  return createPortal(overlay, document.body);
+  return overlay;
 }

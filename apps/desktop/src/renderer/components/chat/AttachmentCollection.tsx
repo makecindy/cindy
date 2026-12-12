@@ -12,7 +12,9 @@ export {
 } from './AttachmentCollectionContext';
 import { ImageLightbox } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
-import { LoadingPreview } from './PreviewChrome';
+import { PreviewHeader } from './PreviewChrome';
+import { PreviewWindow } from './PreviewWindow';
+import { Spinner } from '@/components/ui/spinner';
 import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 const TextLightbox = lazy(() =>
   import('./TextLightbox').then((module) => ({ default: module.TextLightbox })),
@@ -90,7 +92,12 @@ export function AttachmentCollectionPreview({
           <ActivePreviewCollection.Provider value={{ items, index, select, beforeLeave, restoreFocus }}>
             <Suspense
               key={item.id}
-              fallback={<LoadingPreview name={item.name} onClose={close} />}
+              fallback={
+                <PreviewWindow ariaLabel={item.name} className="flex items-center justify-center" onEscape={close}>
+                  <PreviewHeader name={item.name} onClose={close} />
+                  <Spinner />
+                </PreviewWindow>
+              }
             >
               {index === start && initial ? (
                 initial

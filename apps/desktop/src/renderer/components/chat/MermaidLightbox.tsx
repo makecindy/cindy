@@ -1,20 +1,16 @@
-import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
-import { usePreviewFocusReturn } from './PreviewChrome';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FocusScope } from '@radix-ui/react-focus-scope';
 import {
-  PREVIEW_PANEL_CLASS,
-  PREVIEW_PANEL_STYLE,
   PreviewHeader,
   PreviewFooter,
   PreviewButton as ToolbarButton,
-  PreviewScrim,
 } from './PreviewChrome';
+import { PreviewWindow } from './PreviewWindow';
+import { claimPreviewWindowEscape } from './previewWindowKeyOwnership';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
-import { createPortal } from 'react-dom';
 import { Check, Copy, Minus, Pen, Plus, Maximize } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
@@ -31,7 +27,6 @@ import {
   wheelZoomFactor,
   zoomAtPoint,
 } from './lightboxGestures';
-import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface MermaidLightboxProps {
   svg: string;
@@ -41,7 +36,6 @@ interface MermaidLightboxProps {
 }
 
 export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLightboxProps) {
-  const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [showSource, setShowSource] = useState(false);
   const [isVisible, setIsVisible] = useState(false);
@@ -106,24 +100,13 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
-      const overlay = overlayRef.current;
-      if (!overlay || isLightboxCovered(overlay)) return;
-      e.preventDefault();
-      e.stopPropagation();
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (!claimPreviewWindowEscape(e, overlayRef.current)) return;
       handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
-
-  useEffect(() => {
-    const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
-    if (container) container.style.overflowY = 'hidden';
-    return () => {
-      if (container) container.style.overflowY = '';
-    };
-  }, []);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -219,27 +202,17 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
   }
 
   const overlay = (
-    <>
-    <PreviewScrim onClose={handleClose} />
-    <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild
-      onMountAutoFocus={(event) => { event.preventDefault(); overlayRef.current?.focus(); }}
-    >
-      <div
-      ref={overlayRef}
-      data-mermaid-lightbox-overlay
-      data-lightbox-layer
-      className={PREVIEW_PANEL_CLASS}
+    <PreviewWindow
+      ariaLabel={t('chat.mermaid.viewDiagram')}
+      panelRef={overlayRef}
+      panelAttrs={{ 'data-mermaid-lightbox-overlay': '', onClick: handleOverlayClick }}
       style={{
-        ...PREVIEW_PANEL_STYLE,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
         transition: 'opacity 200ms ease',
         opacity: isVisible ? 1 : 0,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        overflow: 'hidden',
       }}
-      onClick={handleOverlayClick}
     >
         {showSource ? (
           <div className="absolute inset-x-0 bottom-16 top-16 flex bg-[var(--surface)]">
@@ -335,10 +308,8 @@ export function MermaidLightbox({ svg, source, onAnnotate, onClose }: MermaidLig
           {copiedImage ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
         </ToolbarButton>
       </PreviewFooter>
-      </div>
-    </FocusScope>
-    </>
+    </PreviewWindow>
   );
 
-  return createPortal(overlay, document.body);
+  return overlay;
 }

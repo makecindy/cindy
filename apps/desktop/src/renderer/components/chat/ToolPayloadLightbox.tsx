@@ -1,4 +1,9 @@
-import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewButton, PreviewScrim } from './PreviewChrome';
+import { PreviewHeader, PreviewButton } from './PreviewChrome';
+import { PreviewWindow } from './PreviewWindow';
+import {
+  claimPreviewWindowEscape,
+  previewWindowOwnsShortcut,
+} from './previewWindowKeyOwnership';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 
@@ -9,11 +14,10 @@ import {
   CHAT_CODE_SURFACE_CLASS,
 } from './chatChrome';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Copy, Download, FileText, Folder, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { cn, basename } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -26,7 +30,6 @@ import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { resolveToolFilePath } from '@/lib/localPathResolver';
 import { downloadRemoteChatEntry } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
-import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export type ToolDiffSegment =
   | {
@@ -91,8 +94,8 @@ export function ToolPayloadLightbox({
   const [isVisible, setIsVisible] = useState(false);
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
   const isClosingRef = useRef(false);
-  const overlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   useLightboxLayerPresence();
   const isEditingText = payload.kind === 'text' && textEdit !== undefined;
   const diffFiles = payload.kind === 'diff' ? payload.files : [];
@@ -136,7 +139,7 @@ export function ToolPayloadLightbox({
       const primaryModifier = isMac ? event.metaKey : event.ctrlKey;
       const secondaryModifier = isMac ? event.ctrlKey : event.metaKey;
       if (!primaryModifier || secondaryModifier || event.isComposing) return;
-
+      if (!previewWindowOwnsShortcut(event, panelRef.current)) return;
       const textarea = textareaRef.current;
       if (!textarea) return;
       event.preventDefault();
@@ -156,24 +159,13 @@ export function ToolPayloadLightbox({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
-      const overlay = overlayRef.current;
-      if (overlay && isLightboxCovered(overlay)) return;
-      e.preventDefault();
-      e.stopPropagation();
+      if (e.key !== 'Escape') return;
+      if (!claimPreviewWindowEscape(e, panelRef.current)) return;
       handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
-
-  useEffect(() => {
-    const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
-    if (container) container.style.overflowY = 'hidden';
-    return () => {
-      if (container) container.style.overflowY = '';
-    };
-  }, []);
 
   const displayName =
     payload.kind === 'diff'
@@ -248,29 +240,15 @@ export function ToolPayloadLightbox({
   }
 
   const overlay = (
-    <div
-      ref={overlayRef}
-      data-tool-payload-lightbox-overlay
-      data-lightbox-layer
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: Z_INDEX_LAYERS.fullscreen,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        transition: 'opacity 200ms ease',
-        opacity: isVisible ? 1 : 0,
-        cursor: 'default',
-      }}
+    <PreviewWindow
+      ariaLabel={displayName}
+      panelRef={panelRef}
+      onBackgroundClick={handleClose}
+      layerAttrs={{ 'data-tool-payload-lightbox-overlay': '' }}
+      panelAttrs={{ 'data-tool-payload-lightbox-card': '' }}
+      className="cursor-auto flex flex-col pt-16"
+      style={{ transition: 'opacity 200ms ease', opacity: isVisible ? 1 : 0, cursor: 'default' }}
     >
-      <PreviewScrim onClose={handleClose} zIndex={0} />
-      <div
-        data-tool-payload-lightbox-card
-        className={cn('cursor-auto flex flex-col pt-16', PREVIEW_PANEL_CLASS)}
-        style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
-      >
         <PreviewHeader
           name={displayName}
           onClose={handleClose}
@@ -434,9 +412,8 @@ export function ToolPayloadLightbox({
             </Button>
           </div>
         )}
-      </div>
-    </div>
+    </PreviewWindow>
   );
 
-  return createPortal(overlay, document.body);
+  return overlay;
 }
