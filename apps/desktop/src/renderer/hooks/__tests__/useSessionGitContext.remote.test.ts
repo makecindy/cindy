@@ -1293,4 +1293,66 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
       vi.useRealTimers();
     }
   });
+
+  it.each(['local', 'ssh'] as const)(
+    'keeps fixed 60s refresh cadence without backoff after transient %s getForSession errors',
+    async (mode) => {
+      vi.useFakeTimers();
+      const gitContext = makeGitContext();
+      let shouldFail = true;
+      gitContext.getForSession.mockImplementation(async () => {
+        if (shouldFail) throw new Error('transient ipc failure');
+        return {
+          workdir: mode === 'local' ? '/local/project' : '/srv/project',
+          head: { kind: 'branch', branch: 'recovered-branch', shortSha: null },
+          source: mode === 'local' ? 'local' : 'remote',
+        };
+      });
+      gitContext.listPrRefs.mockResolvedValue([]);
+      gitContext.getPrStatuses.mockResolvedValue([]);
+      const harness = makeRemoteEventHarness();
+      window.electronAPI = {
+        gitContext,
+        onWindowHiddenChange: harness.onWindowHiddenChange,
+        deviceLink: { invoke: vi.fn(), ...harness.deviceLinkEvents },
+      } as never;
+
+      const session =
+        mode === 'local'
+          ? { ...sessionBase, id: 'poll-local-no-backoff' }
+          : { ...sessionBase, id: 'poll-ssh-no-backoff', remoteHostId: 'ssh-no-backoff' };
+
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(1);
+        expect(result.current.head).toBeNull();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+          harness.emitHidden(true);
+          await vi.advanceTimersByTimeAsync(5 * 60_000);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(2);
+
+        shouldFail = false;
+        await act(async () => {
+          harness.emitHidden(false);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(gitContext.getForSession).toHaveBeenCalledTimes(3);
+        expect(result.current.head?.branch).toBe('recovered-branch');
+      } finally {
+        unmount();
+        setDocumentVisibility('visible');
+        vi.useRealTimers();
+      }
+    },
+  );
 });

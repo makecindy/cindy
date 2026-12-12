@@ -251,11 +251,13 @@ export function useSessionGitContext(session: Session): SessionGitContext {
           channelUnsupported = true;
           log.debug('git context resolve failed', 'channel unsupported by peer', GET_FOR_SESSION_CHANNEL);
         } else {
-          if (isDeviceLinkSession && isDeterministicRemoteRefusalError(err)) {
-            peerRefused = true;
-          } else {
-            consecutiveFailures += 1;
-            nextRetryAt = Date.now() + nextPollDelayMs(consecutiveFailures);
+          if (isDeviceLinkSession) {
+            if (isDeterministicRemoteRefusalError(err)) {
+              peerRefused = true;
+            } else {
+              consecutiveFailures += 1;
+              nextRetryAt = Date.now() + nextPollDelayMs(consecutiveFailures);
+            }
           }
           log.warn('git context resolve failed', String(err));
         }
