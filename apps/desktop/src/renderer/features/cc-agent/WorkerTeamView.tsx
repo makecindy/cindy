@@ -13,6 +13,7 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
@@ -78,6 +79,7 @@ export interface WorkerTeamViewProps {
   draftMemoryScope?: WorkerTeamDraftScope | null;
   onDraftChange: Dispatch<SetStateAction<WorkerTeamDraft>>;
   devices: readonly WorkerTeamDevice[];
+  devicesReady?: boolean;
   roles: readonly string[];
   companions: readonly SelectableCompanion[];
   limits: WorkerTeamLimits | null;
@@ -117,11 +119,12 @@ interface TeamMemberCard {
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, draftMemoryScope = null, onDraftChange, devices, roles, companions, limits,
+  open, onClose, lead, draft, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits,
   restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, Editor, favoritesContext, onSubmit, title, headerControls,
   prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
   const idPrefix = useId();
   const nextId = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -242,11 +245,32 @@ export function WorkerTeamView({
   latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember, favorites };
   const canAdd = fitsTeamSize(limits, count + 1);
   const limitsReady = limits !== null;
+  const favoritesChecking = favorites.enabled && favorites.checkingAvailability;
   useEffect(() => {
-    if (!open || !autoAddPending || (count === 0 && !limitsReady)) return;
-    setAutoAddPending(false);
-    if (count === 0 && canAdd) setAddDeviceId(null);
-  }, [open, autoAddPending, count, limitsReady, canAdd]);
+    if (!open || !autoAddPending) return;
+    if (showingProgress || count > 0 || (limitsReady && !canAdd)) {
+      setAutoAddPending(false);
+      return;
+    }
+    if (!limitsReady || !devicesReady || favoritesChecking || !dialogContent) return;
+
+    const showAddMember = () => {
+      setAutoAddPending(false);
+      setAddDeviceId(null);
+    };
+    const animations = reducedMotion ? [] : dialogContent.getAnimations?.().filter(
+      (animation) => animation.pending || animation.playState === 'running',
+    ) ?? [];
+    if (!animations.length) {
+      showAddMember();
+      return;
+    }
+    let canceled = false;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (!canceled) showAddMember();
+    });
+    return () => { canceled = true; };
+  }, [open, autoAddPending, showingProgress, count, limitsReady, canAdd, devicesReady, favoritesChecking, dialogContent, reducedMotion]);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
     if (selectedCompanionKeys.has(companion.key) || !companion.supported) return false;
@@ -1100,7 +1124,7 @@ function TeamAddMember({
         </Button>
       </PopoverTrigger>
       <PopoverContent portalContainer={portalContainer} collisionBoundary={portalContainer ?? undefined}
-        align="start" sideOffset={10} collisionPadding={12} className={TEAM_ADD_POPOVER_CLASS}
+        align="start" sideOffset={10} collisionPadding={12} updatePositionStrategy="always" className={TEAM_ADD_POPOVER_CLASS}
         aria-label={label} data-team-action onEscapeKeyDown={preventCompositionEscape}>
         <div className="mb-4 flex min-w-0 items-start justify-between gap-2">
           <div className="min-w-0">

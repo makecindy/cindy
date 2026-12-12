@@ -280,6 +280,7 @@ interface TeamEditorContext {
 }
 
 const TeamEditorContext = createContext<TeamEditorContext | null>(null);
+const EMPTY_EXECUTION_DEVICES: ExecutionDeviceOption[] = [];
 const EMPTY_TEAM: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
 const TEAM_MEMBER_NOOP = () => {};
 
@@ -551,8 +552,8 @@ function CreateWorkerPopoverForm({
   const submittingRef = useRef(false);
   const roleInputRef = useRef<HTMLInputElement>(null);
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
-  const [singleExecutionDevices, setExecutionDevices] = useState<ExecutionDeviceOption[]>([]);
-  const executionDevices = teamMember?.context.devices ?? singleExecutionDevices;
+  const [singleExecutionDevices, setExecutionDevices] = useState<ExecutionDeviceOption[] | null>(null);
+  const executionDevices = teamMember?.context.devices ?? singleExecutionDevices ?? EMPTY_EXECUTION_DEVICES;
   const [executionAgentDevices, setExecutionAgentDevices] = useState<{
     deviceId: string; devices: Array<{ deviceId: string; name: string }>;
   } | null>(null);
@@ -1124,7 +1125,7 @@ function CreateWorkerPopoverForm({
   useEffect(() => {
     if (editingTeamMember) return;
     if (!open || !executionDevicesEnabled) {
-      setExecutionDevices([]);
+      setExecutionDevices(null);
       return;
     }
     let disposed = false;
@@ -1134,7 +1135,7 @@ function CreateWorkerPopoverForm({
         if (!disposed) setExecutionDevices(parseExecutionDevices(value));
       })
       .catch(() => {
-        if (!disposed) setExecutionDevices([]);
+        if (!disposed) setExecutionDevices(EMPTY_EXECUTION_DEVICES);
       });
     return () => {
       disposed = true;
@@ -2490,6 +2491,7 @@ function CreateWorkerPopoverForm({
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamProgress?.canvas?.devices ?? teamDevices}
+          devicesReady={!executionDevicesEnabled || singleExecutionDevices !== null}
           roles={listedRoles}
           companions={eligibleCompanions}
           progress={teamProgress}

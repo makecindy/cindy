@@ -501,6 +501,10 @@ describe('CreateWorkerPopover', () => {
 
   it('opens the local add popover from the collaboration dialog with the keyboard and restores focus on Escape', async () => {
     vi.stubEnv('DEV', true);
+    commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), [['codex', {
+      availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], supportsOrcaWorkerProject: false,
+    }]]);
+    onTestFinished(() => { commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []); });
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       workerPrefsOwnerScopeKey,
       maker: { listAvailableAgents: async () => ['codex'] },
@@ -1533,7 +1537,9 @@ describe('CreateWorkerPopover', () => {
       if (capabilitiesArrivedWhileClosed) {
         expect(screen.queryByRole('button', { name: 'Saved review' })).toBeNull();
         const add = await screen.findByRole('button', { name: 'orca.teamView.addMember' });
-        await waitFor(() => expect(add.getAttribute('aria-expanded')).toBe('true'));
+        await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
+        expect(add.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(add);
         fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
       } else {
         const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentTest' });

@@ -93,11 +93,12 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], devicesReady, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
   devices?: readonly WorkerTeamDevice[];
+  devicesReady?: boolean;
   directory?: string;
   directoryDeviceId?: string;
   worktreeChecked?: boolean;
@@ -135,6 +136,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
         draft={draft}
         onDraftChange={setDraft}
         devices={devices}
+        devicesReady={devicesReady}
         roles={['developer', 'reviewer']}
         companions={[]}
         limits={limits}
@@ -303,6 +305,38 @@ describe('team planner device layout', () => {
     expect(add.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(add);
     expect(add.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it.each(['limits', 'devices'] as const)('waits for late %s before opening the add popover', async (late) => {
+    const onSubmit = vi.fn();
+    const planner = (limits: WorkerTeamLimits | null, devicesReady: boolean) => (
+      <Planner onSubmit={onSubmit} limits={limits} devicesReady={devicesReady} autoOpenAddMember initiallyEmpty />
+    );
+    const view = render(planner(late === 'limits' ? null : limitsWithRoom, late !== 'devices'));
+    await userEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    expect(screen.queryByRole('dialog', { name: 'orca.teamView.addMember' })).toBeNull();
+
+    view.rerender(planner(limitsWithRoom, true));
+    expect(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
+  });
+
+  it('waits for the team canvas entrance animation to finish before opening the add popover', async () => {
+    const onSubmit = vi.fn();
+    const planner = (limits: WorkerTeamLimits | null) => (
+      <Planner onSubmit={onSubmit} limits={limits} autoOpenAddMember initiallyEmpty />
+    );
+    const view = render(planner(null));
+    await userEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const panel = screen.getByRole('dialog');
+    const entrance = Promise.withResolvers<void>();
+    Object.defineProperty(panel, 'getAnimations', {
+      value: () => [{ playState: 'running', finished: entrance.promise }],
+    });
+    view.rerender(planner(limitsWithRoom));
+    expect(screen.queryByRole('dialog', { name: 'orca.teamView.addMember' })).toBeNull();
+
+    await act(async () => entrance.resolve());
+    expect(screen.getByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
   });
 
   it('uses the device card subtitle for an unnamed local member computer', () => {
