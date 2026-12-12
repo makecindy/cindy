@@ -196,13 +196,13 @@
       "exceptionImageFallback": "메시지에 이미지가 있지만 이미지를 볼 수 있는 소스가 없어 평소대로 선택",
       "exceptionHours": "이 시간대에는 '{{name}}' 사용",
       "separator": "; ",
-      "usageHabit": "평소 사용 패턴에 따라 우선 선택",
-      "usageHabitQuota": "평소 사용 패턴에 따라 우선 선택(할당량 {{left}}% 남음)",
-      "autoBalance": "다른 소스의 여유가 부족하거나 사용 중이어서 분산 선택",
-      "autoBalanceQuota": "여유 할당량과 부하를 고려해 우선 선택({{left}}% 남음)",
+      "usageHabit": "조건이 비슷해 이전에 직접 선택한 소스를 우선 사용",
+      "usageHabitQuota": "조건이 비슷해 이전에 직접 선택한 소스를 우선 사용(할당량 {{left}}% 남음)",
+      "autoBalance": "작업 요구 사항, 할당량, 부하 및 최근 성능을 고려해 선택",
+      "autoBalanceQuota": "작업 요구 사항, 할당량, 부하 및 최근 성능을 고려해 선택({{left}}% 남음)",
       "lessBusy": "다른 소스가 작업 실행 중이어서 여유 있는 이 소스를 먼저 사용",
       "paygFallback": "주력 및 예비 소스를 사용할 수 없어 종량제 폴백 소스를 사용",
-      "secondaryFallback": "주력 소스를 사용할 수 없거나 여유가 부족해 예비 소스를 사용",
+      "secondaryFallback": "모든 주력 소스를 사용할 수 없어 예비 소스 사용",
       "tierFallback": "주력 및 예비 소스를 사용할 수 없어 폴백 소스를 사용"
     },
     "picker": {
