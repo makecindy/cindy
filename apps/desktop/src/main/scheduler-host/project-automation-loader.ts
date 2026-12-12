@@ -60,6 +60,9 @@ export interface ProjectScheduleConfig {
   notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
 }
 
+export type ProjectAutomationModelFields = Partial<Pick<ProjectScheduleConfig,
+  'agentKind' | 'model' | 'providerId' | 'modelAgentKind' | 'modelAgentDeviceId' | 'effort' | 'modelGroup' | 'fastMode'>>;
+
 export interface ReconcileResult {
   workingDir: string;
   inserted: number;
@@ -342,6 +345,24 @@ export class ProjectAutomationLoader {
 
   async removeSchedule(workingDir: string, id: string): Promise<ReconcileResult> {
     return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id));
+  }
+
+  async syncScheduleModelOverride(
+    workingDir: string,
+    configId: string,
+    modelFields: ProjectAutomationModelFields,
+  ): Promise<boolean> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      if (!configId.trim()) return false;
+      const read = await this.readProjectAutomationsFromDisk(workingDir);
+      if (read.kind !== 'loaded') return false;
+      const index = read.schedules.findIndex(item => item.id === configId);
+      if (index < 0) return false;
+      const schedules = [...read.schedules];
+      schedules[index] = { ...schedules[index], ...modelFields, followTeammateModel: undefined };
+      await this.writeProjectAutomationsFile(workingDir, { version: 1, schedules });
+      return true;
+    });
   }
 
   private async removeScheduleUnlocked(workingDir: string, id: string): Promise<ReconcileResult> {

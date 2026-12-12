@@ -611,7 +611,8 @@ export function ScheduleFormDialog({
       if (!config) throw new Error('missing automation');
       if (!current) return;
       setOwnTeammateProject(projectWorkingDir);
-      setField('followTeammateModel', config.followTeammateModel === true && !config.model?.trim());
+      setField('followTeammateModel',
+        config.followTeammateModel === true && !config.model?.trim() && !initial?.model?.trim());
       setTeammateModelReady(true);
     }).catch(() => {
       if (current) setTeammateModelReadError(true);

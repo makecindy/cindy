@@ -10936,7 +10936,7 @@ app.on('ready', async () => {
   }, () => tryGetBotGroupChatService()?.agentTools, async () => {
     const result = await tryGetBotGroupChatService()?.listGroups();
     return result?.ok ? result.groups : [];
-  });
+  }, { getProjectAutomationLoader });
   registerRemoteResourcesIpc();
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,

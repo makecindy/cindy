@@ -3,6 +3,7 @@ import { currentTemplateWrite, type TemplateAuthority } from '../../../desktop/s
 import { listRegisteredProjectPaths } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { localFeishuDeliveryStatus, scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import type { ProjectAutomationModelFields } from '../../../desktop/src/main/scheduler-host/project-automation-loader.js';
 import {
   authorizeSavedCindyGroupSchedule,
   beginScheduledCindyGroupDelivery,
@@ -674,6 +675,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         rewrapSchedulerError(error);
       }
     };
+  const syncProjectAutomationModelOverride = async (saved: Schedule, modelFields: ProjectAutomationModelFields): Promise<void> => {
+    const workingDir = saved.workingDir?.trim();
+    if (!workingDir || !saved.projectConfigId) return;
+    await host.getProjectAutomationLoader().syncScheduleModelOverride(workingDir, saved.projectConfigId, modelFields);
+  };
   const sharedOperations = createScheduleOperations({
     withScheduler: createWithScheduler(true),
     isRemoteInvoke: () => true,
@@ -681,6 +687,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     hookPathDeps: hookScript,
     broadcast: ports.publish,
     warn: message => ports.logger.warn?.(message),
+    syncProjectAutomationModelOverride,
   });
   const localOperationsFor = (enforceHold: boolean) => {
     const withScheduler = createWithScheduler(enforceHold);
@@ -692,6 +699,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       hookPathDeps: hookScript,
       broadcast: ports.publish,
       warn: message => ports.logger.warn?.(message),
+      syncProjectAutomationModelOverride,
       onGroupDeliverySaved: enforceHold
         ? async plan => { await authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted); }
         : undefined,
@@ -783,6 +791,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     getSchedulerIfInitialized() {
       if (stopping || ports.profileHold()) return null;
       return host.getSchedulerIfInitialized();
+    },
+    getScheduleStorageIfInitialized() {
+      return host.getScheduleStorageIfInitialized();
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,

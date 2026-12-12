@@ -1044,6 +1044,24 @@ it('reads a saved buddy-follow marker without inferring it from an empty model',
   expect(screen.getByRole('button', { name: 'scheduler.chips.model.followTeammate' }).dataset.active).toBe('false');
 });
 
+it('keeps an explicit model picked by schedule_update when the project file still marks buddy-follow', async () => {
+  const upsertSchedule = vi.fn(async (_input: { config: Record<string, unknown> }) => ({}));
+  Object.assign(window.electronAPI.maker, { projectAutomation: { upsertSchedule } });
+  const initial = schedule({ source: 'project', projectConfigId: 'teammate-memory-review',
+    workingDir: '/data/owners/owner/bots/mia/workspace' });
+  Object.assign(window.electronAPI, { fileBrowser: { readFile: vi.fn(async () => ({ ok: true,
+    data: { content: JSON.stringify({ version: 1, schedules: [{ id: initial.projectConfigId, followTeammateModel: true }] }), truncated: false } })) } });
+  render(<ScheduleFormDialog open initial={initial} editProjectSchedule onOpenChange={() => {}} onSubmit={vi.fn()} />);
+  const save = screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' });
+  await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.getByRole('button', { name: 'scheduler.chips.model.followTeammate' }).dataset.active).toBe('false');
+  fireEvent.click(save);
+  await waitFor(() => expect(upsertSchedule).toHaveBeenCalledTimes(1));
+  const config = upsertSchedule.mock.calls[0]![0].config;
+  expect(config).toMatchObject({ model: 'shared', providerId: 'source', agentKind: 'codex' });
+  expect(config.followTeammateModel).toBeFalsy();
+});
+
 it.each(['ownership', 'config'])('keeps saving disabled when review %s cannot be read completely', async (failure) => {
   if (failure === 'ownership') {
     Object.assign(window.electronAPI.localDb.bots, { ownsProject: async () => { throw new Error('query failed'); } });

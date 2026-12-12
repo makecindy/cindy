@@ -856,3 +856,53 @@ describe('project automation explicit Harness reconciliation', () => {
     }
   });
 });
+
+describe('project automation explicit model file sync', () => {
+  const diskOnlyLoader = () => new ProjectAutomationLoader({
+    get scheduler(): never { throw new Error('model sync must not access the scheduler'); },
+    get storage(): never { throw new Error('model sync must not access storage'); },
+    getDb(): never { throw new Error('model sync must not access the database'); },
+    logger: { warn: vi.fn(), debug: vi.fn() },
+  });
+
+  it('writes only the given model fields and clears the follow marker', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-model-sync-'));
+    try {
+      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [{
+        id: 'teammate-memory-review', name: 'Memory tidy', prompt: 'Tidy', cronExpr: '0 9 * * *',
+        timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
+        followTeammateModel: true, useWorktree: false, persistentSession: false,
+        silentWhenIdle: false, notify: { desktop: true, feishu: false },
+      }] }));
+      const loader = diskOnlyLoader();
+      const synced = await loader.syncScheduleModelOverride(dir, 'teammate-memory-review',
+        { agentKind: 'pi', model: 'custom-model', modelAgentKind: 'pi', providerId: 'custom-source', modelAgentDeviceId: '' });
+      expect(synced).toBe(true);
+      const stored = JSON.parse(await fs.readFile(file, 'utf8'));
+      const entry = stored.schedules[0];
+      expect(entry).toMatchObject({ model: 'custom-model', providerId: 'custom-source',
+        modelAgentKind: 'pi', modelAgentDeviceId: '', name: 'Memory tidy', cronExpr: '0 9 * * *' });
+      expect(Object.hasOwn(entry, 'followTeammateModel')).toBe(false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a miss without creating files when the entry or the automation file is absent', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-model-sync-miss-'));
+    try {
+      const loader = diskOnlyLoader();
+      await expect(loader.syncScheduleModelOverride(dir, 'missing-entry', { model: 'm' })).resolves.toBe(false);
+      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
+      await expect(loader.syncScheduleModelOverride(dir, 'missing-entry', { model: 'm' })).resolves.toBe(false);
+      const stored = JSON.parse(await fs.readFile(file, 'utf8'));
+      expect(stored.schedules[0].model).toBeUndefined();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
