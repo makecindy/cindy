@@ -119,6 +119,17 @@ const targetKey = (decision: ModelGroupTurnDecisionSwitch) => modelGroupCandidat
 });
 
 describe('auto merged route: a source turned off moves its open tasks on the next message', () => {
+  it.each([true, false])('preserves speed preference on disabled source replacement (stateful=%s)', async stateful => {
+    const fast = { ...LOCAL_B, providerId: 'openai-fast' };
+    const { deps } = setup(autoRoute('expiring', [{ ...LOCAL_A, off: true }, LOCAL_B, fast]), {
+      facts: candidate => candidate.providerId === fast.providerId ? { fastMode: 'ultrafast' } : {},
+    });
+    const ports = deps(modelGroupCandidateKey(LOCAL_A));
+    if (!stateful) delete ports.pickWithRouteState;
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(ports, 's1', { ...CURRENT, fastMode: 'ultrafast' }));
+    expect(decision.target).toMatchObject({ providerId: fast.providerId, fastMode: 'ultrafast' });
+  });
+
   it('switches away even when automatic switching is off', async () => {
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }));
     const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));

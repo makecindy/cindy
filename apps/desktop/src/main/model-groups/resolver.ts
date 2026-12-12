@@ -351,7 +351,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   ) {
     const now = deps.now();
     const agents = deps.agents();
-    const wantedFast = route.parent ? context?.fastMode : undefined;
     const remote = remoteReads(route);
     const hasRemote = remote !== null;
     const hasSshCodex = Boolean(
@@ -542,6 +541,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ?.filter((window) => (!window.plan || (window.agent === agent && view && routingPlanReaders[window.plan](view, agent)))
           && (!window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName)))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
+      const wantedFast = route.parent || route.strategy === 'expiring' || candidate.via?.strategy === 'expiring'
+        ? context?.fastMode : undefined;
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
         ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
@@ -847,6 +848,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       lastPickedKey: last?.sourceKey,
       lastPickedRowKey: last?.rowKey,
       needsImage: input.needsImage,
+      context: input.context,
       weightCounters: signature === undefined ? undefined : countersFor(key, signature),
       usageProfile,
     });
@@ -901,7 +903,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       ? route.candidates.findIndex((candidate) => modelGroupCandidateKey(candidate) === options.continuingSourceKey)
       : -1;
     return inspected.settlePending(
-      { now: deps.now(), needsImage },
+      { now: deps.now(), needsImage, context },
       {
         skipBudgetWhenCurrentWins: false,
         allowWaitBeyondBudget: true,

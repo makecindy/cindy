@@ -1,12 +1,30 @@
 import {
   modelGroupCandidateKey,
   type ModelGroupCandidate,
+  type ModelGroupResolveRequest,
   type ModelGroupRoute,
 } from '../../shared/modelGroups.js';
 import { quotaWindowsScheduleState } from '../provider-group/usage.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupPick } from './pick.js';
+import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
 type RecoverySource = Pick<ModelGroupCandidate, 'agentKind' | 'providerId'> & { agentDeviceId?: string | null };
+
+export function recoveryContext(
+  binding: ModelGroupSessionBinding | null,
+  current: { effort?: string | null; fastMode?: boolean | 'ultrafast' | null },
+  turn?: { scheduled?: boolean; hasImages?: boolean },
+): ModelGroupResolveRequest['context'] {
+  const effort = (binding?.taskEffort ? binding.taskEffortLevel : undefined) ?? current.effort;
+  if (!turn && !effort && !current.fastMode) return undefined;
+  return {
+    ...(turn?.scheduled ? { scheduled: true } : {}),
+    ...(turn?.hasImages ? { hasImages: true } : {}),
+    ...(effort ? { effort } : {}),
+    ...(effort && binding?.taskEffort ? { taskEffort: true } : {}),
+    ...(current.fastMode ? { fastMode: current.fastMode } : {}),
+  };
+}
 
 export function isSameEngine(a: RecoverySource, b: RecoverySource): boolean {
   return a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
@@ -24,13 +42,14 @@ export function pickRecoveryCandidate(
     lastPickedKey: string;
     current: RecoverySource;
     contextTokens?: number | null;
-    hasImages?: boolean;
+    context?: ModelGroupResolveRequest['context'];
     coolingRoutes?: readonly string[];
     manual?: boolean;
   },
 ): ModelGroupPick | null {
-  const { now, lastPickedKey, current } = options;
-  const cooling = new Set(options.coolingRoutes?.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
+  const { now, lastPickedKey, current, context } = options;
+  const cooling = new Set(options.coolingRoutes?.map(key =>
+    key.startsWith('claude-code\u0000') ? key.replace('claude-code', 'cc') : key));
   const recoveryPriority = (candidate: ModelGroupCandidate) => {
     const location = (candidate.agentDeviceId || undefined) === (current.agentDeviceId || undefined) ? 0 : 1;
     const engine = !options.manual && !isSameEngine(candidate, current) ? 2 : 0;
@@ -48,19 +67,16 @@ export function pickRecoveryCandidate(
     const preferred = eligible.filter(predicate);
     if (preferred.length) eligible = preferred;
   };
-  if (options.hasImages) prefer(index => facts[index].acceptsImage === true);
+  if (context?.hasImages) prefer(index => facts[index].acceptsImage === true);
   if (options.contextTokens) prefer(index => fitsRecoveryContext(facts[index], options.contextTokens));
-  if (route.strategy !== 'expiring' && !route.candidates.some(c => c.via?.strategy === 'expiring')) {
-    const best = Math.min(...eligible.map(index => recoveryPriority(route.candidates[index])));
-    prefer(index => recoveryPriority(route.candidates[index]) === best);
-  }
   const pool = new Set(eligible);
   const candidates = route.candidates.map((candidate, index) =>
     candidate.off || pool.has(index) ? candidate : { ...candidate, off: true });
   const picked = pickModelGroupCandidate({ ...route, candidates }, facts, {
     now,
     lastPickedKey,
-    needsImage: options.hasImages,
+    needsImage: context?.hasImages,
+    context,
     recoveryPriority,
   });
   return picked.index !== null && !('limitedUntilMs' in picked.trace[picked.index]) ? picked : null;

@@ -198,6 +198,16 @@ function pickWithinTier<T extends AutoRowInput>(
   return { picked: winner.row, why };
 }
 
+function preferRecoveryPeers<T extends AutoRowInput>(
+  rows: readonly T[],
+  priority?: (candidate: AutoRowInput['candidate']) => number,
+): readonly T[] {
+  if (!priority || rows.length < 2) return rows;
+  const ranks = rows.map(row => priority(row.candidate));
+  const best = Math.min(...ranks);
+  return rows.filter((_, index) => ranks[index] === best);
+}
+
 function pickAutoCandidate<T extends AutoRowInput>(
   ready: readonly T[],
   enabled: readonly T[],
@@ -213,8 +223,7 @@ function pickAutoCandidate<T extends AutoRowInput>(
   const tier = ready.some(row => row.tier === 'primary') ? 'primary'
     : ready.some(row => row.tier === 'secondary') ? 'secondary' : 'fallback';
   const peers = ready.filter(row => row.tier === tier);
-  const bestPriority = recoveryPriority ? Math.min(...peers.map(row => recoveryPriority(row.candidate))) : 0;
-  const eligible = recoveryPriority ? peers.filter(row => recoveryPriority(row.candidate) === bestPriority) : peers;
+  const eligible = preferRecoveryPeers(peers, recoveryPriority);
   const roomy = eligible.filter(row => !row.tight);
   const pool = roomy.length ? roomy : eligible;
   const keep = options.keepKey ? pool.find(row => row.key === options.keepKey) : undefined;
@@ -305,9 +314,10 @@ export function pickModelGroupCandidate(
     const inUsable = members.filter((row) => row.usable);
     const inReady = inUsable.filter((row) => !row.limited);
     groupSize.set(group, inUsable.length);
-    const inPool = inReady.length > 0 ? inReady : inUsable.filter((row) => row.credits);
-    if (inPool.length === 0) continue;
+    const available = inReady.length > 0 ? inReady : inUsable.filter((row) => row.credits);
+    if (available.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
+    const inPool = strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
     let winner = inPool[0];
     let reason: ModelGroupTraceWhy = strategy;
     if (strategy === 'expiring') {
@@ -346,7 +356,8 @@ export function pickModelGroupCandidate(
   const ready = usable.filter((row) => !row.limited);
   const current = options.keepKey ? rows.find((row) => row.key === options.keepKey) : undefined;
   type Row = (typeof rows)[number];
-  const pickAmong = (pool: readonly Row[]): { picked: Row; why: ModelGroupTraceWhy; weightStep?: RouteWeightStep } => {
+  const pickAmong = (available: readonly Row[]): { picked: Row; why: ModelGroupTraceWhy; weightStep?: RouteWeightStep } => {
+    const pool = route.strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
     const keep = current ? pool.find((row) => entryKey(row) === entryKey(current)) : undefined;
     if (route.strategy === 'expiring') {
       const auto = pickAutoCandidate(pool, enabledOuter, {

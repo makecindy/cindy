@@ -17,7 +17,7 @@ import {
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
 import type { ModelGroupCandidateFacts } from './pick.js';
-import { isSameEngine, pickRecoveryCandidate } from './recoveryPick.js';
+import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
@@ -37,6 +37,8 @@ export interface ModelGroupSwitchOfferSessionRow {
   agentDeviceId?: string | null;
   orcaRole?: string | null;
   contextTokens?: number | null;
+  effort?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
 }
 
 export interface ModelGroupSwitchOfferDeps {
@@ -250,19 +252,10 @@ export async function computeModelGroupSwitchOffer(
   };
   if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
 
-  const wanted = recovery?.current;
-  const preferredTaskEffort = storedBinding?.taskEffort
-    ? (storedBinding.taskEffortLevel ?? wanted?.effort ?? undefined)
-    : undefined;
-  const effectiveEffort = preferredTaskEffort ?? wanted?.effort ?? undefined;
+  const context = recoveryContext(bindingMatchesCurrent ? storedBinding : null, recovery?.current ?? row, recovery);
   const facts = await deps.candidateFacts(
     eligible,
-    wanted || preferredTaskEffort ? {
-      ...(recovery?.scheduled ? { scheduled: true } : {}),
-      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-      ...(wanted?.fastMode ? { fastMode: wanted.fastMode } : {}),
-      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
-    } : undefined,
+    context,
     sshHostId ? { sshHostId } : undefined,
   );
 
@@ -271,7 +264,7 @@ export async function computeModelGroupSwitchOffer(
     lastPickedKey,
     current,
     contextTokens: row.contextTokens,
-    hasImages: recovery?.hasImages,
+    context,
     manual: !recovery || recovery.manual,
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });

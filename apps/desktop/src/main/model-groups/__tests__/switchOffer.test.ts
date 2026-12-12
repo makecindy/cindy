@@ -124,6 +124,54 @@ function deps(overrides: {
 describe('automatic recovery and preflight routing', () => {
   const current = CANDIDATES[0];
   const request = { current, visited: new Set<string>(), accountUnavailable: true, recordUnavailable: vi.fn() };
+  const matchingPeers = () => {
+    const peers = [current, CANDIDATES[3], { ...current, providerId: 'acct-c' }];
+    const base = deps({
+      config: { routes: [{ ...route('expiring'), candidates: peers }] },
+      facts: [
+        FACTS[0],
+        { ...fact('B', null), effort: 'high', fastMode: true },
+        { ...fact('C', null), effort: 'xhigh', fastMode: 'ultrafast' },
+      ],
+    });
+    return { ...base, readBinding: () => ({ ...base.readBinding()!, taskEffort: true as const, taskEffortLevel: 'xhigh' }) };
+  };
+
+  it.each(['effort', 'speed'] as const)('scores pinned %s on preflight and runtime recovery', async axis => {
+    const peers = matchingPeers();
+    const source = { ...current, effort: 'high', fastMode: axis === 'speed' ? 'ultrafast' as const : false };
+    const d = axis === 'effort' ? peers : {
+      ...peers, readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey: CURRENT, at: 1 }),
+    };
+    expect(await evaluateModelGroupBeforeSend(d, 's1', source)).toMatchObject({
+      action: 'switch', target: { providerId: 'acct-c' },
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', { ...request, current: source })).toMatchObject({ providerId: 'acct-c' });
+  });
+
+  it('keeps the preview and manual retry on the same speed, respecting an explicit reset', async () => {
+    const peers = matchingPeers();
+    const d = {
+      ...peers,
+      readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey: CURRENT, at: 1 }),
+      readSession: async () => ({ ...ROW, fastMode: 'ultrafast' as const }),
+    };
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ providerId: 'acct-c' });
+    const manual = (fastMode: false | 'ultrafast') => computeModelGroupSwitchOffer(d, 's1', {
+      ...request, manual: true, current: { ...current, fastMode },
+    });
+    expect(await manual('ultrafast')).toMatchObject({ providerId: 'acct-c' });
+    expect(await manual(false)).toMatchObject({ providerId: 'acct-b' });
+  });
+
+  it('does not inherit pinned effort from an unrelated binding on a recovery override', async () => {
+    const peers = matchingPeers();
+    const d = { ...peers, readBinding: () => ({ ...peers.readBinding(), pickedKey: 'stale' }) };
+    const offer = await computeModelGroupSwitchOffer(d, 's1', { ...request, overrideSelection: { type: 'route', id: 'r1' } });
+    expect(offer).toMatchObject({ providerId: 'acct-b' });
+    expect(d.candidateFacts).toHaveBeenCalledWith(expect.anything(), {}, undefined);
+  });
+
   const checkBoth = async (d: ReturnType<typeof deps>, expected: string, hasImages = false, contextTokens = 0) => {
     const decision = await evaluateModelGroupBeforeSend(d, 's1', { ...current, contextTokens }, { hasImages });
     expect(decision).toMatchObject({ action: 'switch', target: { providerId: expected } });

@@ -25,7 +25,7 @@ import {
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
-import { fitsRecoveryContext, isSameEngine, pickRecoveryCandidate } from './recoveryPick.js';
+import { fitsRecoveryContext, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
@@ -104,6 +104,7 @@ export interface ModelGroupStatefulPickInput {
   route: ModelGroupRoute;
   facts: readonly ModelGroupCandidateFacts[];
   needsImage: boolean;
+  context?: ModelGroupResolveRequest['context'];
 }
 
 export interface ModelGroupStatefulPick {
@@ -185,19 +186,10 @@ export async function evaluateModelGroupBeforeSend(
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
   const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
-  const preferredTaskEffort = bindingActive && storedBinding.taskEffort
-    ? (storedBinding.taskEffortLevel ?? current.effort ?? undefined)
-    : undefined;
-  const effectiveContextEffort = preferredTaskEffort ?? current.effort ?? undefined;
+  const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
   const facts = await deps.candidateFacts(
     route,
-    {
-      ...(turn.hasImages ? { hasImages: true } : {}),
-      ...(turn.scheduled ? { scheduled: true } : {}),
-      ...(effectiveContextEffort ? { effort: effectiveContextEffort } : {}),
-      ...(current.fastMode ? { fastMode: current.fastMode } : {}),
-      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
-    },
+    context,
     { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );
 
@@ -205,6 +197,7 @@ export async function evaluateModelGroupBeforeSend(
     now,
     lastPickedKey: currentKey,
     needsImage: false,
+    context,
   });
 
   const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
@@ -341,11 +334,12 @@ export async function evaluateModelGroupBeforeSend(
       route,
       facts: compatibleFacts,
       needsImage,
+      context,
     };
     const stateful = compatibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
       ? (deps.pickWithRouteState
         ? await deps.pickWithRouteState(pickInput)
-        : { pick: pickModelGroupCandidate(route, compatibleFacts, { now, needsImage }) })
+        : { pick: pickModelGroupCandidate(route, compatibleFacts, { now, needsImage, context }) })
       : null;
     const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
     if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
@@ -384,7 +378,7 @@ export async function evaluateModelGroupBeforeSend(
       lastPickedKey: currentKey,
       current,
       contextTokens: knownContextTokens,
-      hasImages: turn.hasImages,
+      context,
     });
   } else {
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)
@@ -395,6 +389,7 @@ export async function evaluateModelGroupBeforeSend(
       now,
       keepKey: currentInRoute ? currentKey : null,
       needsImage: turn.hasImages === true && hasUsableVision,
+      context,
     }));
   }
 
