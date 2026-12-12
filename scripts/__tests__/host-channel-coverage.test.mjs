@@ -3,7 +3,9 @@ import { checkHostDeviceRegistrations, checkRegisteredOwners } from '../host-dev
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { reconcileShards, shardPath, formatPath } from '../host-channel-shards.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -234,6 +236,7 @@ test('completed companion and draft device invokes require a bound provider and 
     ['main.ts', 'companionControl: {', 'removedControl: {', companion],
     ['device-link.ts', 'handler(undefined, ...args)', 'handler(undefined)', companion],
     ['agent/companion-runtime.ts', 'active.transfer(botId, target, options)', 'active.transfer(botId, target)', ['maker:companion-cloud:hand-over']],
+    ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
     const issues = verifyDeviceInvokes(rows, source => {
@@ -385,6 +388,7 @@ test('reads the registrars the client-mode branch calls from the real bootstrap'
   const file = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
   const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
   assert.ok(clientModeRegistrars(sf).has('registerComputerUseIpc'));
+  assert.ok(clientModeRegistrars(sf).has('createSessionPreferenceWindow'));
   assert.equal(embeddedOnlyRegistrars(sf).has('registerSetupMigration'), false, 'setup-migration handlers must stay registered in client mode');
   const moved = ts.createSourceFile('x.ts', [
     'const registerMakerIpcsAfterSplash = async () => {',
@@ -695,7 +699,7 @@ test('embeddedOnlyRegistrars detects embedded-only calls in real bootstrap-elect
 function virtualService(ts, root, files) {
   const slash = name => name.replaceAll('\\', '/');
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
-  const fileNames = [...map.keys()];
+  const fileNames = Object.keys(files);
   const require = createRequire(path.join(root, 'apps/desktop/package.json'));
   for (const dependency of ['electron/electron.d.ts', '@types/node/events.d.ts', 'typescript/lib/lib.es5.d.ts']) {
     const name = require.resolve(dependency);
@@ -1400,4 +1404,316 @@ test('removing only the production worker bridge binding invalidates its device 
   });
   intact.delete(bridge);
   assert.deepEqual(remaining, intact);
+});
+
+function shardRepository(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-shards-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  const write = (rel, value) => {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  };
+  const commit = label => {
+    git('add', '.');
+    git('commit', '-qm', label);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-qb', 'main');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'maintenance.auto', 'false');
+  git('config', 'gc.auto', '0');
+  const rows = new Map();
+  for (let i = 0; i < 8; i++) {
+    const kind = i === 0 ? 'event' : 'invoke';
+    const channel = 'model-test:' + Math.max(1, i);
+    rows.set(kind + ':' + channel, '| `' + channel + '` | ' + kind + ' | A | — | 0 | `test.ts` |');
+  }
+  const doc = '# Host 通道覆盖清单（脚本生成）\n' + [...rows.values()].join('\n') + '\n';
+  const seed = JSON.stringify({ channels: [...rows.keys()] });
+  write(DOC_REL_PATH, doc);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  const legacy = commit('seed');
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  const paths = [...rows.keys()].map(key => shardPath(key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)));
+  write(formatPath, JSON.stringify({ version: 2, debt: sha(seed), document: sha(doc), routing: sha(paths.join('\n')) }));
+  const reconcile = (current, options) => reconcileShards(root, current,
+    new Set([...current].filter(([, row]) => row.includes(' | A |')).map(([key]) => key)), options);
+  reconcile(rows, { base: legacy, checkOnly: true });
+  const base = commit('cutover');
+  return { root, git, rows, seed, write, commit, base, reconcile };
+}
+
+test('read-only reconciliation detects new debt alongside unresolved registrations', t => {
+  const { root, base } = shardRepository(t);
+  const summary = {
+    rows: [{ kind: 'invoke', channel: 'extra', category: 'A', sites: ['test.ts'], used: 0 }],
+    unresolved: [{ file: 'test.ts', line: 1, expression: 'dynamic' }],
+  };
+  assert.match(checkCoverageInvariants(summary)[0], /unresolved IPC/);
+  assert.throws(() => handleCoverageFiles(summary, { root, base, checkOnly: true }), /New or revived Host debt: invoke:extra/);
+});
+
+test('shard accounting rejects new debt, changed seeds, stale rows, missing registration and incorrect domain', t => {
+  const { root, rows, write, seed, commit, base, reconcile } = shardRepository(t);
+  const [event, invoke] = rows.keys();
+  const changed = new Map(rows).set(invoke, rows.get(invoke).replace(' | A |', ' | contract |'));
+  const check = (r = rows, ref = base) => reconcile(r, { base: ref, checkOnly: true });
+  const rejected = (current, error, ref = base, checkOnly = true) => {
+    const input = JSON.stringify({ root, rows: [...current], debts: [...current].filter(([, row]) => row.includes(' | A |')).map(([key]) => key), base: ref, checkOnly });
+    const module = new URL('../host-channel-shards.mjs', import.meta.url).href;
+    const probe = `import { reconcileShards } from ${JSON.stringify(module)};
+      import { readFileSync } from 'node:fs';
+      const {root, rows, debts, ...options} = JSON.parse(readFileSync(0));
+      reconcileShards(root, new Map(rows), new Set(debts), options);`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { input, encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+  };
+  rejected(new Map(changed).set('invoke:extra', rows.get(event)), /New or revived/);
+  write(DEBT_BASELINE_REL_PATH, seed.replace(event, 'invoke:extra'));
+  rejected(rows, /Frozen/);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  const missing = new Map(rows);
+  missing.delete(event);
+  rejected(missing, /Explicit registration retirement/, base, false);
+  rejected(changed, /Stale or missing/);
+  rejected(rows, /unavailable-commit/, 'unavailable-commit');
+  reconcile(changed, { base });
+  const rel = shardPath('invoke', 'model-test:1');
+  const file = path.join(root, rel), wrong = rel.replace('/models/', '/sessions/');
+  const raw = fs.readFileSync(file, 'utf8');
+  write(wrong, raw);
+  rejected(changed, /Invalid shard/);
+  fs.unlinkSync(file);
+  rejected(changed, /Invalid shard/);
+  fs.unlinkSync(path.join(root, wrong));
+  write(rel, raw);
+  check(changed);
+  const retired = commit('retired');
+  fs.unlinkSync(file);
+  rejected(rows, /New or revived/, retired);
+  rejected(changed, /Stale or missing/, retired);
+});
+
+test('eight independent retirements merge pairwise and together without changing the inventory seeds', t => {
+  const { git, rows, commit, base, reconcile } = shardRepository(t);
+  const final = new Map(rows), branches = [];
+  for (const [key, row] of rows) {
+    const name = 'mount-' + branches.length;
+    git('switch', '-qc', name, base);
+    const migrated = row.replace(' | A |', ' | contract |');
+    const current = new Map(rows).set(key, migrated);
+    reconcile(current, { base });
+    commit(name);
+    branches.push(name);
+    final.set(key, migrated);
+  }
+  let pairs = 0;
+  for (const [i, first] of branches.entries()) {
+    for (const next of branches.slice(i + 1)) {
+      git('merge-tree', '--write-tree', first, next);
+      pairs++;
+    }
+  }
+  assert.equal(pairs, 28);
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--no-edit', ...branches);
+  assert.deepEqual(reconcile(final, { base, checkOnly: true }).channels, []);
+  assert.equal(git('diff', '--name-only', base, 'HEAD', '--', DOC_REL_PATH, DEBT_BASELINE_REL_PATH, formatPath), '');
+  assert.equal(git('diff', '--name-only', base, 'HEAD').split('\n').length, 8);
+  const mergedTree = git('rev-parse', 'HEAD^{tree}');
+  git('switch', '-qc', 'single-pass', base);
+  reconcile(final, { base });
+  commit('all eight in one generation');
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), mergedTree);
+});
+
+test('the Pack C format repair preserves frozen inputs and precedes the first retirement', t => {
+  const { root, write, commit } = shardRepository(t);
+  const frozen = name => fs.readFileSync(new URL('../../' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const document = frozen(DOC_REL_PATH), seed = frozen(DEBT_BASELINE_REL_PATH);
+  const repaired = frozen(formatPath);
+  const original = {
+    version: 2, document: 'b253a40a81848f6940e8aea47ff5d1e9348add57da99d968bd8110d20a838b65',
+    debt: '83d10d2edc32a5cc8a7d693ee80095af7f539693613960dd061d96b8ea542715',
+    routing: '8f0089c7417e4d862606c6458f640a984670eb1249c6541aed23dd01f21716cc',
+  };
+  const encode = value => JSON.stringify(value, null, 2) + '\n';
+  write(DOC_REL_PATH, document);
+  write(DEBT_BASELINE_REL_PATH, seed);
+  write(formatPath, encode(original));
+  const base = commit('Pack C seeds with pre-merge format');
+  const rows = new Map([...document.matchAll(/^(\| `([^`]+)` \| (invoke|event) \| .*\|)$/gm)]
+    .map(([, line, channel, kind]) => [kind + ':' + channel, line]));
+  const debt = new Set(JSON.parse(seed).channels);
+  const check = (ref = base, current = rows, debts = debt, checkOnly = true) =>
+    reconcileShards(root, current, debts, { base: ref, checkOnly });
+  write(formatPath, repaired);
+  assert.deepEqual(check().channels, [...debt]);
+  for (const [file, bytes] of [[DOC_REL_PATH, document], [DEBT_BASELINE_REL_PATH, seed]]) {
+    write(file, bytes.replaceAll('\n', '\r\n'));
+    assert.throws(() => check(), /Frozen channel inventory/);
+    write(file, bytes);
+  }
+  assert.throws(() => check(base, rows, new Set([...debt, 'invoke:unexpected'])), /New or revived/);
+  const key = [...debt].find(id => rows.get(id)?.includes(' | A（'));
+  assert.ok(key);
+  const reduced = new Set(debt);
+  reduced.delete(key);
+  const changed = new Map(rows).set(key, rows.get(key).replace(/ \| A（[^|]+ \| /, ' | W | '));
+  assert.throws(() => check(base, changed, reduced, false), /cannot change channels/);
+  const channel = key.slice(key.indexOf(':') + 1), kind = key.slice(0, key.indexOf(':'));
+  const shard = shardPath(kind, channel);
+  write(shard, encode({ kind, channel, row: rows.get(key), retiredDebt: false }));
+  assert.throws(() => check(base, rows, debt, false), /cannot change channels/);
+  fs.unlinkSync(path.join(root, shard));
+  write(formatPath, encode({ ...original, debt: JSON.parse(repaired).debt }));
+  const other = commit('different predecessor');
+  write(formatPath, repaired);
+  assert.throws(() => check(other), /Frozen channel inventory/);
+  const fixed = commit('repair');
+  check(fixed, changed, reduced, false);
+  assert.deepEqual(check(fixed, changed, reduced).channels, [...reduced]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, shard))).retiredDebt, true);
+});
+
+test('alignment repair moves only the four published contract rows and keeps every debt', t => {
+  const { root, write, commit } = shardRepository(t);
+  const frozen = name => fs.readFileSync(new URL('../../' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const document = frozen(DOC_REL_PATH), seed = frozen(DEBT_BASELINE_REL_PATH);
+  const channels = ['apply', 'pending', 'plan', 'undo'].map(name => 'model-groups:alignment-' + name);
+  const moved = channels.map(channel => '| `' + channel + '` | invoke | contract | — | 0 | `model-groups/ipc.ts` |');
+  const damaged = document.replace(/^\| `model-groups:apply-switch-offer`/m, moved.join('\n') + '\n$&');
+  write(DOC_REL_PATH, damaged);
+  write(formatPath, frozen(formatPath));
+  write(DEBT_BASELINE_REL_PATH, seed);
+  const base = commit('four rows written to frozen table');
+  const rows = new Map([...damaged.matchAll(/^(\| `([^`]+)` \| (invoke|event) \| .*\|)$/gm)]
+    .map(([, line, channel, kind]) => [kind + ':' + channel, line]));
+  const debt = new Set(JSON.parse(seed).channels);
+  const run = (current = rows, debts = debt, checkOnly = false, ref = base) =>
+    reconcileShards(root, current, debts, { base: ref, checkOnly });
+  assert.throws(() => run(), /Frozen channel inventory/);
+  write(DOC_REL_PATH, document);
+  assert.throws(() => run(rows, debt, true), /missing channel shard/);
+  const key = 'invoke:' + channels[0];
+  const incomplete = new Map(rows);
+  incomplete.delete(key);
+  for (const changed of [incomplete, new Map(rows).set(key, moved[1]), new Map(rows).set('invoke:extra', moved[0])]) {
+    assert.throws(() => run(changed), /Alignment relocation/);
+  }
+  assert.throws(() => run(rows, new Set([...debt, 'invoke:extra'])), /New or revived/);
+  assert.throws(() => run(rows, new Set([...debt].slice(1))), /Alignment relocation/);
+  write(DOC_REL_PATH, document + '\n');
+  assert.throws(() => run(), /Frozen channel inventory/);
+  write(DOC_REL_PATH, document);
+  assert.deepEqual(run().channels, [...debt]);
+  assert.deepEqual(run(rows, debt, true).channels, [...debt]);
+  for (const [i, channel] of channels.entries()) {
+    const shard = JSON.parse(fs.readFileSync(path.join(root, shardPath('invoke', channel)), 'utf8'));
+    assert.deepEqual(shard, { kind: 'invoke', channel, row: moved[i], retiredDebt: false });
+  }
+  const repaired = commit('relocate contract rows');
+  assert.deepEqual(run(rows, debt, true, repaired).channels, [...debt]);
+  write(DOC_REL_PATH, damaged);
+  assert.throws(() => run(rows, debt, true, repaired), /Frozen channel inventory/);
+});
+
+const desktopDeviceInvokes = [
+  ['device-link/ipc.ts', 'plugin-oauth', ['assist', 'device-code', 'submit-connection', 'submit-secret',
+    'submit-input', 'open-input-picture', 'answer-input-picture']],
+  ['device-link/directLink.ts', 'agent-net-rtc:host', ['event']],
+  ['device-link/directLink.ts', 'direct-link:host', ['event', 'register']],
+  ['device-link/filePeer.ts', 'file-peer:host', ['register', 'invoke', 'read', 'write', 'reply', 'closed']],
+].flatMap(([module, prefix, names]) => names.map(name => ({
+  channel: prefix + ':' + name, file: main(module), kind: 'invoke', line: 1,
+})));
+
+test('Desktop device invokes require the exact channel, registrar module and kind', () => {
+  for (const row of desktopDeviceInvokes) {
+    const { channel } = row;
+    assert.equal(owner(row), 'B', channel);
+    assert.match(classify(row, contract).reason, /设备身份/);
+    assert.equal(owner({ ...row, channel: channel + '-other' }), 'A', channel);
+    assert.equal(owner({ ...row, kind: 'event' }), 'A', channel);
+    assert.equal(owner({ ...row, file: main('unrelated/ipc.ts') }), 'A', channel);
+    assert.equal(owner(row, new Set(['invoke:' + channel])), 'contract', channel);
+  }
+  const row = desktopDeviceInvokes[0];
+  const registrations = [row, { ...row, file: main('other.ts') }];
+  assert.equal(summarize({ registrations, contract, unresolved: [] }).rows[0].category, 'A');
+});
+
+test('metered host traffic and deferred invoke and event debts retain their original owner', () => {
+  for (const [channel, file, kind = 'invoke'] of [
+    ['agent-net-rtc:host:traffic', 'device-link/directLink.ts'],
+    ['direct-link:host:traffic', 'device-link/directLink.ts'],
+    ['file-peer:host:traffic', 'device-link/filePeer.ts'],
+    ['maker:redeem-composer-attachment-drag', 'mcp-apps/ipc.ts'],
+    ['maker:project-automation:revoke-consent', 'maker-ipc/project-automation.ts'],
+  ]) assert.equal(owner({ channel, file: main(file), kind }), 'A', channel);
+});
+
+test('the real ghost development entry requires the unpackaged Electron app in every registration', () => {
+  const file = 'cindy-brain/index.ts', channel = 'ghosts:dev-runtime';
+  const source = fs.readFileSync(new URL('../../' + main(file), import.meta.url), 'utf8');
+  const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
+  assert.equal(category(source), 'B');
+  const imports = "import { app, ipcMain } from 'electron';\n";
+  const call = "ipcMain.handle('ghosts:dev-runtime', () => {});";
+  const guarded = 'if (!app.isPackaged) { ' + call + ' }';
+  for (const body of [call, 'if (app.isPackaged) { ' + call + ' }',
+    'if (!app.isPackaged) {} else { ' + call + ' }', guarded + call, call + guarded,
+    '{ const app = { isPackaged: false }; ' + guarded + ' }']) {
+    assert.equal(category(imports + body), 'A', body);
+  }
+  const row = { file: main(file), channel, developmentOnly: true };
+  assert.equal(owner({ ...row, kind: 'event' }), 'A');
+  assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
+  assert.equal(owner({ ...row, channel: channel + '-other' }), 'A');
+});
+
+test('client reachability of the retired device debts is checked against recorded snapshots', () => {
+  const report = name => JSON.parse(fs.readFileSync(new URL('../../docs/host/evidence/' + name, import.meta.url)));
+  const client = report('channel-usage-client-login.json'), embedded = report('channel-usage-mock-tour.json');
+  const registrations = [...desktopDeviceInvokes, { file: main('cindy-brain/index.ts'), channel: 'ghosts:dev-runtime',
+    kind: 'invoke', line: 1, developmentOnly: true }];
+  const inventory = { registrations, contract, unresolved: [] };
+  const healthy = summarize(inventory, embedded, client);
+  assert.equal(healthy.totals.B, 17);
+  assert.deepEqual(checkCoverageInvariants(healthy), []);
+  const missing = 'plugin-oauth:assist';
+  assert.ok(client.registered.invoke.includes(missing) && embedded.registered.invoke.includes(missing));
+  const missingClient = { ...client, registered: { ...client.registered,
+    invoke: client.registered.invoke.filter(key => key !== missing) } };
+  assert.match(checkCoverageInvariants(summarize(inventory, embedded, missingClient)).join('\n'), /invoke:plugin-oauth:assist/);
+});
+
+test('client startup registers the window session model preference receipt before a snapshot can observe it', () => {
+  const ts = createRequire(new URL('../../apps/desktop/package.json', import.meta.url))('typescript');
+  const startup = `
+    const registerMakerIpcsAfterSplash = () => { if (hostClientMode) return; };
+    function installHostClientMode() {
+      const receipt = createSessionPreferenceWindow(ipcMain);
+      if (otherMode) registerConditional();
+      const deferred = () => registerDeferred();
+      return true;
+    }`;
+  const invoked = 'const installed = hostClientMode && installHostClientMode();';
+  const registrars = text => clientModeRegistrars(ts.createSourceFile('bootstrap.ts', text, ts.ScriptTarget.Latest, true));
+  const row = { channel: 'maker:sync-session-model-pref', kind: 'event', enclosing: 'createSessionPreferenceWindow',
+    file: main('host-platform/session-model-preference.desktop.ts') };
+  assert.equal(owner(row), 'W');
+  assert.equal(owner({ ...row, kind: 'invoke' }), 'A');
+  assert.equal(owner({ ...row, file: main('irrelevant.ts') }), 'A');
+  const embedded = { registered: { invoke: [], event: [row.channel] } };
+  const client = { registered: { invoke: [], event: [] } };
+  assert.equal(clientBehavior(row, client, embedded, registrars(startup)), 'dropped');
+  const calls = registrars(startup + invoked);
+  assert.deepEqual([...calls], [row.enclosing]);
+  assert.equal(clientBehavior(row, client, embedded, calls), 'local-source');
 });

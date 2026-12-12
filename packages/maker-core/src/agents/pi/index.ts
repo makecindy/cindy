@@ -1,3 +1,4 @@
+import { runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
@@ -20,6 +21,10 @@ import { piSupportedEfforts } from '@cindy/model-providers/pi-thinking-levels';
 import { readPiGlobalContext } from './global-context.js';
 import { findPiCloudContextFile, piCloudContextDisplayPath } from './startup-context-diagnostic.js';
 import { scanPiSessionJsonl } from './session-jsonl-scan.js';
+import {
+  buildBridgeMcpFingerprints,
+  diffMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 
 function joinRemotePosixPath(...parts: string[]): string {
   return path.posix.join(...parts);
@@ -68,6 +73,7 @@ import {
   type PiNativePackageEntry,
   type PiNativeProviderSpec,
   type PiModelSwitchPreview,
+  type ExtraDirsUpdateOptions,
   type PiSubagentRunnerLaunchRequest,
   type PiSubagentRunnerProcess,
   type SendOptions,
@@ -78,6 +84,7 @@ import {
 } from '../base-agent.js';
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
+  CINDY_PI_PLAN_CALL_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -247,6 +254,7 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTerminal,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
@@ -494,6 +502,7 @@ const LOCAL_CONFIG_HOME_RUNTIME_ID_RE = /^[a-f0-9]{32}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const activeLocalConfigHomes = new Set<string>();
 const activeLocalConfigHomeSweeps = new Set<string>();
+const backgroundSetTimeout = globalThis.setTimeout;
 
 interface LocalConfigHomeOwnerV1 {
   version: 1;
@@ -658,7 +667,10 @@ async function removeLocalConfigHomeWithRetry(
   let lastError: unknown = new Error('pi configHome cleanup failed');
   for (const delayMs of LOCAL_CONFIG_HOME_REMOVE_RETRY_DELAYS_MS) {
     if (delayMs > 0) {
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => {
+        const timer = backgroundSetTimeout(resolve, delayMs);
+        timer.unref?.();
+      });
     }
     try {
       await fs.rm(configHome, { recursive: true, force: true });
@@ -685,16 +697,16 @@ async function sweepStaleLocalConfigHomes(
     });
     return;
   }
-  let roundStartedAt = Date.now();
+  let roundStartedAt = performance.now();
   let inspected = 0;
   for await (const entry of entries) {
     if (inspected >= LOCAL_CONFIG_HOME_SWEEP_ENTRY_BUDGET
-      || (inspected > 0 && Date.now() - roundStartedAt >= LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS)) {
+      || (inspected > 0 && performance.now() - roundStartedAt >= LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS)) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 0);
-        timer.unref();
+        const timer = backgroundSetTimeout(resolve, 0);
+        timer.unref?.();
       });
-      roundStartedAt = Date.now();
+      roundStartedAt = performance.now();
       inspected = 0;
     }
     inspected += 1;
@@ -729,7 +741,7 @@ function scheduleStaleLocalConfigHomeSweep(
   const sweepKey = localConfigHomeKey(path.resolve(agentHome, 'run-tmp'));
   if (activeLocalConfigHomeSweeps.has(sweepKey)) return;
   activeLocalConfigHomeSweeps.add(sweepKey);
-  const timer = setTimeout(() => {
+  const timer = backgroundSetTimeout(() => {
     void sweepStaleLocalConfigHomes(agentHome, logger)
       .catch((error) => {
         logger.debug('pi configHome orphan scan failed (non-fatal)', {
@@ -740,7 +752,7 @@ function scheduleStaleLocalConfigHomeSweep(
         activeLocalConfigHomeSweeps.delete(sweepKey);
       });
   }, 0);
-  timer.unref();
+  timer.unref?.();
 }
 
 function effortToPiThinkingLevel(effort: Effort): Exclude<Effort, 'ultra'> {
@@ -2359,6 +2371,8 @@ export class PiAgent extends BaseAgent {
     const remote = Boolean(opts.remoteHostId);
     const hosted = opts.deviceHosted && !remote ? opts.deviceHosted : undefined;
     const logicalWorkingDir = hosted?.workingDir ?? opts.workingDir;
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
+      ? opts.imProjectQuery : undefined;
     const hostedGuest = hosted?.guest === true;
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
@@ -3102,7 +3116,100 @@ export class PiAgent extends BaseAgent {
     };
     let permissionWriteChain: Promise<void> = Promise.resolve();
     let permissionWriteGen = 0;
+    let permissionRollbackFailure: Error | undefined;
+    const permissionWriterId = remote ? randomBytes(8).toString('hex') : undefined;
+    let permissionWriteSequence = 0;
+    const nextPermissionWriter = (): string | undefined => (
+      permissionWriterId ? `${permissionWriterId}:${++permissionWriteSequence}` : undefined
+    );
+    const serializePermissionSnapshot = (snapshot: PermissionSnapshot, writer?: string): string => JSON.stringify(
+      writer ? { ...snapshot, _writer: writer } : snapshot,
+    ) + '\n';
+    const matchesPermissionWriter = async (expectedWriter: string): Promise<boolean> => {
+      if (!(await statFile(permissionFile))?.isFile) return false;
+      const current = fileOps ? await fileOps.readFile(permissionFile) : await fs.readFile(permissionFile, 'utf8');
+      try {
+        const parsed = JSON.parse(current) as { _writer?: unknown };
+        return parsed?._writer === expectedWriter;
+      } catch {
+        return false;
+      }
+    };
+    const writePermissionSnapshot = async (
+      snapshot: PermissionSnapshot,
+      expectedWriter?: string,
+    ): Promise<string | undefined> => {
+      const writer = nextPermissionWriter();
+      const content = serializePermissionSnapshot(snapshot, writer);
+      if (fileOps) {
+        if (fileOps.writeFileAtomic) {
+          await fileOps.writeFileAtomic(permissionFile, content, expectedWriter ? { expectedWriter } : undefined);
+          return writer;
+        }
+        if (expectedWriter && !(await matchesPermissionWriter(expectedWriter))) {
+          return writer;
+        }
+        await fileOps.writeFile(permissionFile, content);
+        return writer;
+      }
+      await writeFile(permissionFile, content);
+      return writer;
+    };
+    const removePermissionFileIfOwned = async (expectedWriter?: string): Promise<void> => {
+      if (fileOps && expectedWriter) {
+        if (fileOps.rmFileIfWriterMatches) {
+          await fileOps.rmFileIfWriterMatches(permissionFile, expectedWriter);
+          return;
+        }
+        if (!(await matchesPermissionWriter(expectedWriter))) return;
+        await rmPath(permissionFile, undefined, true);
+        return;
+      }
+      await rmPath(permissionFile, undefined, true);
+    };
+    const stopOwnedSubagentRuns = async (): Promise<unknown[]> => {
+      const ownedActiveRuns = (await listPiSubagentRuns(subagentRunRoot))
+        .filter((run) => !isPiSubagentTerminal(run.state) && run.runtimeOwnerId === subagentRuntimeOwnerId);
+      if (ownedActiveRuns.length === 0) return [];
+      const activeCountByTaskId = new Map<string, number>();
+      for (const run of ownedActiveRuns) {
+        activeCountByTaskId.set(run.taskId, (activeCountByTaskId.get(run.taskId) ?? 0) + 1);
+      }
+      const stopped = await Promise.allSettled(ownedActiveRuns.map(async (run) => ({
+        run,
+        count: await controlPiSubagentRuns(subagentRunRoot, run.taskId, 'stop', {
+          runtimeOwnerId: subagentRuntimeOwnerId,
+        }),
+      })));
+      const failures: unknown[] = [];
+      const unconfirmedRuns: typeof ownedActiveRuns = [];
+      for (const result of stopped) {
+        if (result.status === 'rejected') {
+          failures.push(result.reason);
+        } else if (result.value.count < (activeCountByTaskId.get(result.value.run.taskId) ?? 1)) {
+          unconfirmedRuns.push(result.value.run);
+        }
+      }
+      if (unconfirmedRuns.length > 0) {
+        try {
+          const latestByRunId = new Map(
+            (await listPiSubagentRuns(subagentRunRoot)).map((run) => [run.runId, run]),
+          );
+          for (const run of unconfirmedRuns) {
+            const latest = latestByRunId.get(run.runId);
+            if (!latest || !isPiSubagentTerminal(latest.state)) {
+              failures.push(new Error(`Pi subagent run ${run.runId} did not confirm stop`));
+            }
+          }
+        } catch (verifyError) {
+          failures.push(verifyError);
+        }
+      }
+      return failures;
+    };
+    let pendingExtraDirsGuard: (() => void) | undefined;
     let autoReviewDirectoryGeneration = 0;
+    let proc: PiRpcProcess;
     const directoryPermissionsPendingPersistence = (): boolean => (
       requestedPermissionSnapshot.readOnlyRoots.length !== mutableExtraDirs.length
       || requestedPermissionSnapshot.readOnlyRoots.some((dir, index) => dir !== mutableExtraDirs[index])
@@ -3110,6 +3217,7 @@ export class PiAgent extends BaseAgent {
       || requestedPermissionSnapshot.writableRoots.some((dir, index) => dir !== mutableWritableDirs[index])
     );
     const writePermissionFile = (next: PermissionSnapshot): Promise<void> => {
+      if (permissionRollbackFailure) return Promise.reject(permissionRollbackFailure);
       const directoryPermissionsChanged =
         requestedPermissionSnapshot.readOnlyRoots.length !== next.readOnlyRoots.length
         || requestedPermissionSnapshot.readOnlyRoots.some((dir, index) => dir !== next.readOnlyRoots[index])
@@ -3127,6 +3235,7 @@ export class PiAgent extends BaseAgent {
         permissionMode = requestedPermissionSnapshot.mode;
       }
       const gen = ++permissionWriteGen;
+      const assertCurrent = pendingExtraDirsGuard;
       const snapshot = {
         ...requestedPermissionSnapshot,
         readOnlyRoots: [...requestedPermissionSnapshot.readOnlyRoots],
@@ -3134,27 +3243,55 @@ export class PiAgent extends BaseAgent {
         ...reviewPathSnapshot,
       };
       const run = permissionWriteChain.then(async () => {
-        if (gen !== permissionWriteGen) return;
+        if (permissionRollbackFailure) throw permissionRollbackFailure;
         try {
-          await writeFile(permissionFile, JSON.stringify(snapshot) + '\n');
+          assertCurrent?.();
+          if (gen !== permissionWriteGen) return;
+          const previous = persistedPermissionSnapshot;
+          const writtenWriter = await writePermissionSnapshot(snapshot);
           try {
+            assertCurrent?.();
             if (localSubagentSupported) {
-              await syncPiSubagentPermissions(subagentRunRoot, snapshot, subagentRuntimeOwnerId);
+              await syncPiSubagentPermissions(subagentRunRoot, snapshot, subagentRuntimeOwnerId, assertCurrent);
+              assertCurrent?.();
             }
           } catch (error) {
-            const activeRuns = await listPiSubagentRuns(subagentRunRoot).catch(() => []);
-            await Promise.all(activeRuns
-              .filter((run) =>
-                !isPiSubagentTerminal(run.state)
-                && run.runtimeOwnerId === subagentRuntimeOwnerId)
-              .map((run) => controlPiSubagentRuns(subagentRunRoot, run.taskId, 'stop', {
-                runtimeOwnerId: subagentRuntimeOwnerId,
-              })),
-            ).catch(() => undefined);
+            try {
+              await writePermissionSnapshot(previous, writtenWriter);
+              if (localSubagentSupported) {
+                await syncPiSubagentPermissions(subagentRunRoot, previous, subagentRuntimeOwnerId);
+              }
+            } catch (rollbackError) {
+              permissionMode = 'ask';
+              const cleanup = await Promise.allSettled([
+                removePermissionFileIfOwned(writtenWriter),
+                proc?.close(),
+                localSubagentSupported ? stopPiSubagentRunsForAccountBoundary(subagentRunRoot, {
+                  runtimeOwnerId: subagentRuntimeOwnerId,
+                }).then((stopped) => {
+                  if (!stopped) throw new Error('Pi subagent runs did not stop');
+                }) : undefined,
+              ]);
+              const cleanupFailures = cleanup.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+              permissionRollbackFailure = new AggregateError(
+                [error, rollbackError, ...cleanupFailures],
+                cleanupFailures.length > 0
+                  ? 'Pi permission rollback failed and shutdown did not complete'
+                  : 'Pi permission rollback failed',
+              );
+              throw permissionRollbackFailure;
+            }
+            const stopFailures = localSubagentSupported
+              ? await stopOwnedSubagentRuns().catch((listError: unknown) => [listError])
+              : [];
+            if (stopFailures.length > 0) {
+              throw new AggregateError([error, ...stopFailures], 'Pi permission rollback could not stop subagent runs');
+            }
             throw error;
           }
         } catch (error) {
           if (gen === permissionWriteGen) {
+            pendingExtraDirsGuard = undefined;
             requestedPermissionSnapshot = {
               mode: permissionMode,
               readOnlyRoots: [...persistedPermissionSnapshot.readOnlyRoots],
@@ -3165,20 +3302,21 @@ export class PiAgent extends BaseAgent {
           }
           throw error;
         }
+        persistedPermissionSnapshot = {
+          mode: snapshot.mode,
+          readOnlyRoots: [...snapshot.readOnlyRoots],
+          ...(snapshot.libraryRoot !== undefined ? { libraryRoot: snapshot.libraryRoot } : {}),
+          writableRoots: [...snapshot.writableRoots],
+          ...reviewPathSnapshot,
+        };
+        mutableExtraDirs = [...snapshot.readOnlyRoots];
+        mutableLibraryRoot = snapshot.libraryRoot;
+        mutableWritableDirs = [...snapshot.writableRoots];
+        directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
+        if (directorySnapshot.fingerprint) hasDirectoryGrantHistory = true;
         if (gen === permissionWriteGen) {
+          pendingExtraDirsGuard = undefined;
           permissionMode = snapshot.mode;
-          mutableExtraDirs = [...snapshot.readOnlyRoots];
-          mutableLibraryRoot = snapshot.libraryRoot;
-          mutableWritableDirs = [...snapshot.writableRoots];
-          directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
-          if (directorySnapshot.fingerprint) hasDirectoryGrantHistory = true;
-          persistedPermissionSnapshot = {
-            mode: snapshot.mode,
-            readOnlyRoots: [...snapshot.readOnlyRoots],
-            libraryRoot: snapshot.libraryRoot,
-            writableRoots: [...snapshot.writableRoots],
-            ...reviewPathSnapshot,
-          };
         }
       });
       permissionWriteChain = run.catch(() => {});
@@ -3234,6 +3372,23 @@ export class PiAgent extends BaseAgent {
       closeSessionInstance?.();
     };
     const registeredMcpServerNames = new Set<string>();
+    const collectPiProviderFingerprints = (vendorOpts: Record<string, unknown>): Map<string, string> => {
+      const out = new Map<string, string>();
+      const ctx = {
+        agentKind: 'pi' as const,
+        workingDir: opts.workingDir,
+        vendorOptions: vendorOpts,
+        sessionId: opts.sessionId,
+      };
+      for (const provider of this.deps.mcpProviders ?? []) {
+        const fp = provider.getConfigFingerprint?.(ctx);
+        if (fp !== undefined && !out.has(provider.name)) out.set(provider.name, fp);
+      }
+      return out;
+    };
+    let appliedMcpFingerprints = new Map<string, string>();
+    let appliedBotMemoryFacade = false;
+    let mcpGatewayRegisteredAtStart = false;
     const remoteSkipMcpBridge = Boolean(
       opts.remoteHostId && this.deps.remotePiSkipMcpBridge?.(opts.remoteHostId));
     const mcpReadyStartedAt = Date.now();
@@ -3275,6 +3430,14 @@ export class PiAgent extends BaseAgent {
             registeredMcpServerNames.add(server.name);
           }
         }
+        appliedMcpFingerprints = buildBridgeMcpFingerprints(
+          mcpBridge?.servers ?? [],
+          mcpBridge?.token ?? '',
+          mcpEnv,
+          collectPiProviderFingerprints(mutableVendorOptions),
+        );
+        appliedBotMemoryFacade = mcpBridge?.botMemoryFacade === true;
+        mcpGatewayRegisteredAtStart = (mcpBridge?.servers?.length ?? 0) > 0;
         mcpReadyStatus = 'ok';
       } catch (err) {
         mcpReadyStatus = 'degraded';
@@ -3603,6 +3766,7 @@ export class PiAgent extends BaseAgent {
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
+    const announcedPlanCalls = new Set<string>();
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -3636,8 +3800,9 @@ export class PiAgent extends BaseAgent {
     let receiveRetryHistory: ((message: string) => void) | undefined;
     const providerRefreshStages = new Map<string, {
       nonce: string;
-      operation: 'inspect' | 'refresh' | 'tool-catalog';
+      operation: 'inspect' | 'refresh' | 'tool-catalog' | 'mcp-sync';
       toolRequest?: { method: string; args: unknown[] };
+      mcpSync?: PiExtraSpawnConfig['mcpBridge'];
       env: Record<string, string>;
       aliases: ReturnType<typeof nativeProviderAdapterAliases>;
       acknowledge: (ok: boolean, code?: string, settings?: unknown) => void;
@@ -4587,7 +4752,6 @@ export class PiAgent extends BaseAgent {
     let planModeRevision = 0;
     let syncNativePlanMode: (() => void) | undefined;
 
-    let proc: PiRpcProcess;
     let nativeAutoCompactNeedsRollover = false;
     let sessionRpcChain: Promise<void> = Promise.resolve();
     const waitForSessionRpcIdle = async (): Promise<void> => {
@@ -4955,6 +5119,8 @@ export class PiAgent extends BaseAgent {
         ...(hosted ? { [DEVICE_HOSTED_PI_ENV]: deviceHostedPiEnvValue(hosted) } : {}),
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
+        CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQuery?.invoke ? '1' : '',
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
@@ -5039,6 +5205,34 @@ export class PiAgent extends BaseAgent {
         transport,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          if (event.type === 'extension_ui_request' && event.method === 'input'
+            && typeof event.title === 'string' && event.title.startsWith('cindy:project-query:')) {
+            const owner = activeTurnPermissionPolicyOwner;
+            const isCurrent = () => !closed && !proc.isClosed && !ctx.turnSettled && ctx.isStreaming
+              && !activeToolsDisabled && owner !== null && owner === activeTurnPermissionPolicyOwner;
+            const reply = (text?: string) => {
+              if (!closed && !proc.isClosed) proc.send({ type: 'extension_ui_response', id: event.id,
+                value: JSON.stringify(isCurrent() && text ? { text } : {}) });
+            };
+            if (!imQuery?.invoke || event.title !== 'cindy:project-query:' + runtimeInstanceId || !isCurrent()) {
+              reply();
+              return;
+            }
+            let input: unknown;
+            try { input = JSON.parse(typeof event.placeholder === 'string' ? event.placeholder : ''); } catch {}
+            void runProjectQuery(input, {
+              query: imQuery, deps: this.deps, policy: activeTurnPermissionPolicy, resolve: interactionResolver, isCurrent,
+              context: { agentKind: 'pi', workingDir: opts.workingDir, vendorOptions: mutableVendorOptions,
+                sessionId: opts.sessionId, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
+              memoryEnabled: sessionMemoryEnabled,
+            }).then(reply).catch(() => undefined);
+            return;
+          }
+          if (event.type === 'extension_ui_request' && event.method === 'notify'
+            && event.message === 'cindy:request-worktree:' + runtimeInstanceId) {
+            if (imQuery && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) imQuery.requested = true;
+            return;
+          }
           if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
             queuedDirectoryDeclaration = false;
             invalidateDirectoryContext();
@@ -5161,6 +5355,19 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
+              const id = event.statusText;
+              if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
+                announcedPlanCalls.add(id);
+              }
+              return;
+            }
+            if (event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+              if (!closed && !accountBoundaryTeardown && !hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable) {
+                translatePiEvent(event, queue, ctx);
+              }
+              return;
+            }
             if (event.method === 'input' &&
                 (event.title === 'cindy:provider-refresh' || event.title === 'cindy:provider-refresh-ack')) {
               const requestId = typeof event.id === 'string' ? event.id : '';
@@ -5174,7 +5381,8 @@ export class PiAgent extends BaseAgent {
                 proc.send(valid
                   ? { type: 'extension_ui_response', id: requestId,
                     value: JSON.stringify({ nonce: stage!.nonce, operation: stage!.operation, env: stage!.env, aliases: stage!.aliases,
-                      ...(stage!.toolRequest ? { toolRequest: stage!.toolRequest } : {}) }) }
+                      ...(stage!.toolRequest ? { toolRequest: stage!.toolRequest } : {}),
+                      ...(stage!.mcpSync ? { mcpSync: stage!.mcpSync } : {}) }) }
                   : { type: 'extension_ui_response', id: requestId, cancelled: true });
               } else {
                 if (valid) stage!.acknowledge(payload.ok === true, typeof payload.code === 'string' ? payload.code : undefined, payload.runtimeSettings);
@@ -5339,6 +5547,15 @@ export class PiAgent extends BaseAgent {
               dismissPending: true,
             });
           }
+          if (event.type === 'tool_execution_start') {
+            const cindyPlanCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
+            if (event.toolName === 'update_plan') {
+              event = { ...event, cindyPlanCall };
+            }
+          } else if (event.type === 'agent_start' || event.type === 'agent_settled'
+              || event.type === 'turn_end' || event.type === 'auto_retry_start') {
+            announcedPlanCalls.clear();
+          }
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
@@ -5368,7 +5585,7 @@ export class PiAgent extends BaseAgent {
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
-            queue.push(isCurrentTurnHostAbortRequested(ctx, true) ? {
+            pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
               type: 'done', data: { status: 'cancelled', usage }, source: 'pi',
             } : {
               type: 'error',
@@ -5401,7 +5618,7 @@ export class PiAgent extends BaseAgent {
           publishRuntimeCapabilities(undefined);
           runtimeCapabilityListeners.clear();
           if (!closed) {
-            if (!rpcDisconnected) queue.push(hostAbortRequested ? {
+            if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
               data: { status: 'cancelled', usage },
               source: 'pi',
@@ -5415,7 +5632,7 @@ export class PiAgent extends BaseAgent {
               },
               source: 'pi',
             });
-            if (!remote) {
+            if (!remote || code !== null || signal !== null) {
               try {
                 closeSessionInstanceOnce();
               } catch (err) {
@@ -5681,7 +5898,7 @@ export class PiAgent extends BaseAgent {
           persistedPermissionSnapshot.mode === 'bypassPermissions' &&
           (next.mode !== 'bypassPermissions' ||
             next.readOnlyRoots.some((root) => !persistedPermissionSnapshot.readOnlyRoots.includes(root)));
-        if (staleBypassWouldRemain) {
+        if (staleBypassWouldRemain && !permissionRollbackFailure) {
           await proc.close().catch(() => undefined);
         }
         throw error;
@@ -6137,24 +6354,27 @@ export class PiAgent extends BaseAgent {
     };
     let liveRuntimeSettings: PiNativeRuntimeSettings | undefined;
     const queryNativeRuntime = async (
-      operation: 'inspect' | 'refresh' | 'tool-catalog',
+      operation: 'inspect' | 'refresh' | 'tool-catalog' | 'mcp-sync',
       env: Record<string, string> = {},
       aliases: ReturnType<typeof nativeProviderAdapterAliases> = [],
       toolRequest?: { method: string; args: unknown[] },
-    ): Promise<{ ok: boolean; code?: string; toolCatalog?: unknown }> => {
+      mcpSync?: PiExtraSpawnConfig['mcpBridge'],
+    ): Promise<{ ok: boolean; code?: string; toolCatalog?: unknown; failedServers?: string[] }> => {
       const commands = await proc.request({ type: 'get_commands' });
       const entries = (commands.data as { commands?: Array<{ name?: unknown; source?: unknown }> } | undefined)?.commands;
       if (!commands.success || !entries?.some((entry) =>
         entry.name === 'cindy-native-provider-refresh' && entry.source === 'extension')) {
         if (operation === 'tool-catalog') throw new Error('UNSUPPORTED_CAPABILITY');
+        if (operation === 'mcp-sync') return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
         throw new Error('Cindy native provider refresh extension is unavailable; reopen this task with the current Cindy version.');
       }
       const nonce = randomBytes(24).toString('base64url');
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const ackTimeoutMs = operation === 'mcp-sync' ? 15_000 : 10_000;
       const ack = new Promise<{ ok: boolean; code?: string; settings?: unknown }>((resolve) => {
-        providerRefreshStages.set(nonce, { nonce, operation, env, aliases, toolRequest,
+        providerRefreshStages.set(nonce, { nonce, operation, env, aliases, toolRequest, mcpSync,
           acknowledge: (ok, code, settings) => resolve({ ok, code, settings }) });
-        timer = setTimeout(() => resolve({ ok: false, code: 'ACK_TIMEOUT' }), 10_000);
+        timer = setTimeout(() => resolve({ ok: false, code: 'ACK_TIMEOUT' }), ackTimeoutMs);
       });
       try {
         const response = await proc.request({ type: 'prompt', message: `/cindy-native-provider-refresh ${nonce}` });
@@ -6162,6 +6382,14 @@ export class PiAgent extends BaseAgent {
         const receipt = await ack;
         if (!receipt.ok) return receipt;
         if (operation === 'tool-catalog') return { ok: true, toolCatalog: receipt.settings };
+        if (operation === 'mcp-sync') {
+          const failedServers = Array.isArray((receipt.settings as { failedServers?: unknown } | undefined)?.failedServers)
+            ? ((receipt.settings as { failedServers: unknown[] }).failedServers).filter(
+                (name): name is string => typeof name === 'string' && name.length > 0,
+              )
+            : [];
+          return { ok: true, failedServers };
+        }
         const settings = parsePiNativeRuntimeSettings(receipt.settings);
         if (!settings) return { ok: false, code: 'INVALID_SETTINGS' };
         liveRuntimeSettings = settings;
@@ -6912,6 +7140,158 @@ export class PiAgent extends BaseAgent {
         if (!receipt.ok) throw new Error(receipt.code ?? 'NATIVE_TOOL_CATALOG_FAILED');
         return receipt.toolCatalog;
       },
+      syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
+        if (
+          closed || piProcessExited || proc.isClosed || accountBoundaryTeardown
+          || remote || hostedGuest || reviewMode || opts[LOCAL_AGENT_CLIENT]
+          || remoteSkipMcpBridge || !this.deps.preparePiExtraSpawnConfig
+        ) {
+          return { status: 'unsupported' };
+        }
+        const buildContext = (previewOnly: boolean, targetVendorOptions: Record<string, unknown>) => ({
+          sessionId: opts.sessionId,
+          ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
+          workingDir: opts.workingDir,
+          ...((sessionMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
+          memoryEnabled: sessionMemoryEnabled,
+          ...(isolatedBotProfile(opts.botRuntimeProfile)?.mcpPolicy
+            ? { botMcpPolicy: isolatedBotProfile(opts.botRuntimeProfile)!.mcpPolicy }
+            : {}),
+          vendorOptions: targetVendorOptions,
+          mcpCallerKind: 'root' as const,
+          mcpCallerAttested: true,
+          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+          ...(previewOnly ? { previewOnly: true } : {}),
+        });
+        const buildProbeVendorOptions = (): Record<string, unknown> => {
+          const copy = { ...mutableVendorOptions };
+          if (!isolatedBotProfile(opts.botRuntimeProfile) && !Array.isArray(copy.__cindyAllowedBuiltinPluginIds)) {
+            delete copy.__cindyDisabledBuiltinPluginIds;
+          }
+          return copy;
+        };
+        const previewVendorOptions = buildProbeVendorOptions();
+        const preview = await this.deps.preparePiExtraSpawnConfig(
+          this.deps.mcpProviders ?? [],
+          buildContext(true, previewVendorOptions),
+        );
+        const previewBridge = preview?.mcpBridge ?? null;
+        const previewEnv = preview?.mcpEnv ?? {};
+        const previewProviderFingerprints = collectPiProviderFingerprints(previewVendorOptions);
+        const previewFingerprints = buildBridgeMcpFingerprints(
+          previewBridge?.servers ?? [],
+          previewBridge?.token ?? '',
+          previewEnv,
+          previewProviderFingerprints,
+        );
+        const previewBotMemoryFacade = previewBridge?.botMemoryFacade === true;
+        preview?.disposeSessionCtx?.();
+        if (syncOpts?.signal?.aborted) return { status: 'unchanged' };
+        const diff = diffMcpFingerprints(appliedMcpFingerprints, previewFingerprints);
+        if (!diff.changed && previewBotMemoryFacade === appliedBotMemoryFacade) {
+          return { status: 'unchanged' };
+        }
+        if (
+          previewBotMemoryFacade !== appliedBotMemoryFacade
+          || (!mcpGatewayRegisteredAtStart && (previewBridge?.servers?.length ?? 0) > 0)
+        ) {
+          return { status: 'requires-recycle' };
+        }
+        const nextVendorOptions = buildProbeVendorOptions();
+        const nextExtra = await this.deps.preparePiExtraSpawnConfig(
+          this.deps.mcpProviders ?? [],
+          buildContext(false, nextVendorOptions),
+        );
+        if (!nextExtra) return { status: 'requires-recycle' };
+        const nextBridge = nextExtra.mcpBridge ?? null;
+        const nextEnv = nextExtra.mcpEnv ?? {};
+        const discardNext = (): void => {
+          try { nextExtra.closeSessionInstance?.(); } catch {}
+          try { nextExtra.disposeSessionCtx?.(); } catch {}
+        };
+        let committed = false;
+        try {
+          if (closed || piProcessExited || proc.isClosed) {
+            return { status: 'unsupported' };
+          }
+          if (syncOpts?.signal?.aborted) {
+            return { status: 'unchanged' };
+          }
+          const receipt = await queryNativeRuntime(
+            'mcp-sync',
+            nextEnv,
+            [],
+            undefined,
+            nextBridge ?? { token: '', servers: [] },
+          );
+          if (!receipt.ok || closed || piProcessExited || proc.isClosed) {
+            return { status: 'requires-recycle' };
+          }
+          const failedNames = new Set(receipt.failedServers ?? []);
+          const nextServersByName = new Map(
+            (nextBridge?.servers ?? []).map((server) => [server.name, server] as const),
+          );
+          const hasWorkingOrLocalFailure = [...failedNames].some((failedName) => {
+            if (appliedMcpFingerprints.has(failedName)) return true;
+            const server = nextServersByName.get(failedName);
+            return !server?.remote;
+          });
+          const nextAppliedFingerprints = buildBridgeMcpFingerprints(
+            nextBridge?.servers ?? [],
+            nextBridge?.token ?? '',
+            nextEnv,
+            collectPiProviderFingerprints(nextVendorOptions),
+          );
+          for (const failedName of failedNames) {
+            nextAppliedFingerprints.delete(failedName);
+          }
+          const prevClose = closeSessionInstance;
+          const prevDispose = disposeSessionCtx;
+          closeSessionInstance = nextExtra.closeSessionInstance;
+          disposeSessionCtx = nextExtra.disposeSessionCtx;
+          committed = true;
+          sessionInstanceClosed = false;
+          mcpBridge = nextBridge;
+          mcpEnv = nextEnv;
+          appliedMcpFingerprints = nextAppliedFingerprints;
+          appliedBotMemoryFacade = nextBridge?.botMemoryFacade === true;
+          registeredMcpServerNames.clear();
+          for (const server of nextBridge?.servers ?? []) {
+            if (typeof server.name === 'string' && server.name.length > 0 && !failedNames.has(server.name)) {
+              registeredMcpServerNames.add(server.name);
+            }
+          }
+          if (Array.isArray(nextVendorOptions.cindyRuntimeMcpServerNames)) {
+            mutableVendorOptions.cindyRuntimeMcpServerNames = nextVendorOptions.cindyRuntimeMcpServerNames.filter(
+              (name): name is string => typeof name === 'string' && !failedNames.has(name),
+            );
+          }
+          if (Array.isArray(nextVendorOptions.__cindyDisabledBuiltinPluginIds)) {
+            mutableVendorOptions.__cindyDisabledBuiltinPluginIds = nextVendorOptions.__cindyDisabledBuiltinPluginIds;
+          }
+          try { prevClose?.(); } catch {}
+          try { prevDispose?.(); } catch {}
+          if (hasWorkingOrLocalFailure) {
+            return { status: 'requires-recycle' };
+          }
+          const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
+          const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
+          const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));
+          if (effectiveAdded.length === 0 && effectiveRemoved.length === 0 && effectiveUpdated.length === 0) {
+            return { status: 'unchanged' };
+          }
+          return {
+            status: 'synced',
+            added: effectiveAdded,
+            removed: effectiveRemoved,
+            updated: effectiveUpdated,
+          };
+        } catch {
+          return { status: 'requires-recycle' };
+        } finally {
+          if (!committed) discardNext();
+        }
+      },
       disabledSkillPaths: disabledSkillSnapshot,
       hasProjectResourceDrift() {
         return projectResourceLaunchSnapshot !== null
@@ -7614,8 +7994,10 @@ export class PiAgent extends BaseAgent {
         }
       },
 
-      async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
+      async setExtraDirs(dirs: string[], libraryRoot?: string | null, _remote?: { hostId: string; directories: string[] }, options?: ExtraDirsUpdateOptions): Promise<void> {
         if (hardReadOnly) return;
+        options?.assertCurrent?.();
+        pendingExtraDirsGuard = options?.assertCurrent;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           readOnlyRoots: [...dirs],

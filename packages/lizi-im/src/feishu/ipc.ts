@@ -19,6 +19,8 @@ function createIpcState() {
   return {
     registered: false,
     registrationRunId: 0,
+    credentialAttempt: 0,
+    registrationScope: null as CapturedAccountScope | null,
   };
 }
 const S = () => scopeSlot(ipc_SLOT, createIpcState);
@@ -109,7 +111,8 @@ export function registerFeishuIpc(): void {
   });
 
   handle('feishuBot:registration-begin', async (payload) => {
-    const p = payload as { service?: unknown } | undefined;
+    const p = payload as { service?: unknown; assertWritable?: unknown } | undefined;
+    const assertWritable = typeof p?.assertWritable === 'function' ? (p.assertWritable as () => void) : undefined;
     if (p?.service !== 'feishu' && p?.service !== 'lark') {
       return { ok: false, error: '[INVALID_PAYLOAD] service required' };
     }
@@ -120,6 +123,7 @@ export function registerFeishuIpc(): void {
     if (!isAccountScopeCurrent(accountScope)) {
       return { ok: false, error: '[IM_NOT_READY] IM account is not active' };
     }
+    S().registrationScope = accountScope;
     try {
       const begin = await requestAppRegistration(host.httpPostForm, service);
       if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) {
@@ -134,6 +138,7 @@ export function registerFeishuIpc(): void {
         begin.interval,
         begin.expiresIn,
         accountScope,
+        assertWritable,
       );
       return { ok: true, ...begin, runId };
     } catch (err) {
@@ -147,6 +152,10 @@ export function registerFeishuIpc(): void {
     const p = payload as { runId?: unknown } | undefined;
     const cancelledRunId = S().registrationRunId;
     if (typeof p?.runId === 'number' && p.runId !== cancelledRunId) {
+      return { ok: true };
+    }
+    const runScope = S().registrationScope;
+    if (runScope && !isAccountScopeCurrent(runScope)) {
       return { ok: true };
     }
     cancelAppRegistration();
@@ -190,6 +199,7 @@ export async function saveAndConnect(
   service: LarkBrand = 'feishu',
   options: SaveAndConnectOptions = {},
 ): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
+  S().credentialAttempt += 1;
   const saved = storage.readCredentials();
   const credentialsUnchanged =
     saved?.appId === appId && saved.appSecret === appSecret && saved.service === service;
@@ -286,6 +296,7 @@ async function pollRegistrationInBackground(
   interval: number,
   expiresIn: number,
   accountScope: CapturedAccountScope,
+  assertWritable?: () => void,
 ): Promise<void> {
   const host = getHost();
   const log = getLog();
@@ -362,14 +373,21 @@ async function pollRegistrationInBackground(
 
       const service = success.tenantBrand ?? pollBrand;
       let verdict: 'connected' | 'conflict' | 'error' | 'pending';
+      let attempt = 0;
       try {
         const saved = await runInAccountScope(accountScope, async () => {
-          if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) {
-            return null;
-          }
-          return saveAndConnect(success.clientId, success.clientSecret, service, {
+          const writable = () => {
+            if (!isAccountScopeCurrent(accountScope)) throw new Error('[IM_NOT_READY] IM account changed during registration');
+            assertWritable?.();
+          };
+          if (runId !== S().registrationRunId) return null;
+          try { writable(); } catch { return null; }
+          const saving = saveAndConnect(success.clientId, success.clientSecret, service, {
             replacementOwnerOpenId: success.ownerOpenId,
+            ...(assertWritable ? { assertWritable: writable } : {}),
           });
+          attempt = S().credentialAttempt;
+          return saving;
         });
         if (saved === null) return;
         verdict = saved.verdict;
@@ -384,7 +402,10 @@ async function pollRegistrationInBackground(
         return;
       }
       if (runId !== S().registrationRunId) {
-        await rollbackCancelledRegistration(accountScope, success.clientId);
+        await rollbackCancelledRegistration(accountScope, () => {
+          if (S().credentialAttempt !== attempt || storage.readCredentials()?.appId !== success.clientId) return false;
+          try { assertWritable?.(); return true; } catch { return false; }
+        });
         return;
       }
       if (verdict === 'error') {
@@ -435,17 +456,18 @@ async function pollRegistrationInBackground(
 
 async function rollbackCancelledRegistration(
   accountScope: CapturedAccountScope,
-  appId: string,
+  ours: () => boolean,
 ): Promise<void> {
   try {
     await runInAccountScope(accountScope, async () => {
-      if (storage.readCredentials()?.appId !== appId) return;
+      if (!ours()) return;
       await wsClient.stop({
         reason: 'registration-cancelled',
         clearOwnerBeforeIdle: true,
         discardPendingTopicLeases: true,
+        announceOffline: false,
       });
-      if (storage.readCredentials()?.appId !== appId) return;
+      if (!ours()) return;
       outbound.forgetBoundAccount();
       storage.clearAll();
     });

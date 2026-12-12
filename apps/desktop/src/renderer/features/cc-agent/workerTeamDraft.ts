@@ -1,5 +1,6 @@
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
+import type { ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import type { SelectableCompanion } from './WorkerFormFields';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { createWorkerDraft, workerDraftFromSavedModel, type ExecutionDeviceOption, type WorkerDraftValues, type WorkerMemberDraft } from './workerFormDraft';
@@ -18,6 +19,7 @@ export interface WorkerTeamDraft {
 
 export interface WorkerTeamDevice extends ExecutionDeviceOption {
   online: boolean;
+  protocol?: ProtocolKind;
 }
 
 export interface WorkerTeamLimits {

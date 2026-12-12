@@ -485,7 +485,10 @@ export interface MobileMakerTransport {
   }): Promise<unknown>;
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
-  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
+  getModelGroupSwitchOffer(
+    sessionId: string,
+    options?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
+  ): Promise<unknown | null>;
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
   navigateSessionTree(
@@ -1249,6 +1252,7 @@ export function createMobileMakerTransport({
       call<unknown | null>("model-groups:switch-offer", [{
         sessionId,
         ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+        ...(options?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
       }])
         .catch((error: unknown) => {
           if (isPluginCatalogUnsupportedError(error)) return null;
@@ -1578,8 +1582,11 @@ export function createMobileMakerTransport({
         ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
-      createFromTemplate: (input) =>
-        call("maker:schedule:create-from-template", [input]),
+      createFromTemplate: (input) => {
+        if (input.overrides?.preRunHook !== null) return call("maker:schedule:create-from-template", [input]);
+        const { preRunHook: _empty, ...overrides } = input.overrides;
+        return call("maker:schedule:create-from-template", [{ ...input, overrides }]);
+      },
       create: (input) => call("maker:schedule:create", [input]),
       update: (id, patch) => call("maker:schedule:update", [id, patch]),
       listRuns: (id, limit) => call("maker:schedule:list-runs", [id, limit]),

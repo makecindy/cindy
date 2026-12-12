@@ -139,6 +139,15 @@ describe('inputProjection', () => {
     expect(normalizeInputProjection({ error: 'x' }).tailRecovery).toBeNull();
   });
 
+  it('preserves host errorInstanceId and errorPersistId when present', () => {
+    const withIds = normalizeInputProjection({ error: 'x', errorInstanceId: 'inst-1', errorPersistId: 'msg-1' });
+    expect(withIds.errorInstanceId).toBe('inst-1');
+    expect(withIds.errorPersistId).toBe('msg-1');
+    const withoutIds = normalizeInputProjection({ error: 'x' });
+    expect(withoutIds.errorInstanceId).toBeUndefined();
+    expect(withoutIds.errorPersistId).toBeUndefined();
+  });
+
   it('builds a text-only queued message that matches the desktop coordinator payload shape', () => {
     vi.setSystemTime(new Date('2026-01-01T00:00:03.000Z'));
     const queued = buildQueuedTextMessage(session(), '  hello mobile  ', new Date(), 'q-1');

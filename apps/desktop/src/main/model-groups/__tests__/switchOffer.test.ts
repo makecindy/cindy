@@ -9,6 +9,7 @@ import {
   type ModelGroupCandidate,
   type ModelGroupRoute,
   type ModelGroupsConfig,
+  type ModelGroupSwitchOffer,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
@@ -17,6 +18,12 @@ import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
 import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer, isModelGroupRecoverySource, type ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
+import {
+  applyModelGroupSwitchOfferCore,
+  buildManualSwitchOfferFallbackPlan,
+  deriveSafetyRefusalRetryIds,
+} from '../switchApplyCore.js';
+import { applyModelGroupSwitchOffer } from '../switchOfferCore.js';
 
 const paths = vi.hoisted(() => ({ file: '', owner: 'owner-1' as string | null }));
 
@@ -114,6 +121,118 @@ function deps(overrides: {
   };
 }
 
+describe('automatic recovery and preflight routing', () => {
+  const current = CANDIDATES[0];
+  const request = { current, visited: new Set<string>(), accountUnavailable: true, recordUnavailable: vi.fn() };
+  const matchingPeers = () => {
+    const peers = [current, CANDIDATES[3], { ...current, providerId: 'acct-c' }];
+    const base = deps({
+      config: { routes: [{ ...route('expiring'), candidates: peers }] },
+      facts: [
+        FACTS[0],
+        { ...fact('B', null), effort: 'high', fastMode: true },
+        { ...fact('C', null), effort: 'xhigh', fastMode: 'ultrafast' },
+      ],
+    });
+    return { ...base, readBinding: () => ({ ...base.readBinding()!, taskEffort: true as const, taskEffortLevel: 'xhigh' }) };
+  };
+
+  it.each(['effort', 'speed'] as const)('scores pinned %s on preflight and runtime recovery', async axis => {
+    const peers = matchingPeers();
+    const source = { ...current, effort: 'high', fastMode: axis === 'speed' ? 'ultrafast' as const : false };
+    const d = axis === 'effort' ? peers : {
+      ...peers, readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey: CURRENT, at: 1 }),
+    };
+    expect(await evaluateModelGroupBeforeSend(d, 's1', source)).toMatchObject({
+      action: 'switch', target: { providerId: 'acct-c' },
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', { ...request, current: source })).toMatchObject({ providerId: 'acct-c' });
+  });
+
+  it('keeps the preview and manual retry on the same speed, respecting an explicit reset', async () => {
+    const peers = matchingPeers();
+    const d = {
+      ...peers,
+      readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey: CURRENT, at: 1 }),
+      readSession: async () => ({ ...ROW, fastMode: 'ultrafast' as const }),
+    };
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ providerId: 'acct-c' });
+    const manual = (fastMode: false | 'ultrafast') => computeModelGroupSwitchOffer(d, 's1', {
+      ...request, manual: true, current: { ...current, fastMode },
+    });
+    expect(await manual('ultrafast')).toMatchObject({ providerId: 'acct-c' });
+    expect(await manual(false)).toMatchObject({ providerId: 'acct-b' });
+  });
+
+  it('does not inherit pinned effort from an unrelated binding on a recovery override', async () => {
+    const peers = matchingPeers();
+    const d = { ...peers, readBinding: () => ({ ...peers.readBinding(), pickedKey: 'stale' }) };
+    const offer = await computeModelGroupSwitchOffer(d, 's1', { ...request, overrideSelection: { type: 'route', id: 'r1' } });
+    expect(offer).toMatchObject({ providerId: 'acct-b' });
+    expect(d.candidateFacts).toHaveBeenCalledWith(expect.anything(), {}, undefined);
+  });
+
+  const checkBoth = async (d: ReturnType<typeof deps>, expected: string, hasImages = false, contextTokens = 0) => {
+    const decision = await evaluateModelGroupBeforeSend(d, 's1', { ...current, contextTokens }, { hasImages });
+    expect(decision).toMatchObject({ action: 'switch', target: { providerId: expected } });
+    const offer = await computeModelGroupSwitchOffer(d, 's1', { ...request, hasImages });
+    expect(offer).toMatchObject({ providerId: expected });
+  };
+
+  it.each([
+    ['primary', 'secondary', 'anthropic'],
+    ['secondary', 'fallback', 'anthropic'],
+    ['primary', 'primary', 'acct-b'],
+  ] as const)('compares cross-engine %s with same-engine %s before favoring continuity', async (cross, same, expected) => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier: cross };
+    group.candidates[3] = { ...CANDIDATES[3], tier: same };
+    await checkBoth(deps({ config: { routes: [group] } }), expected);
+  });
+
+  it('checks both merged source tiers and member tiers before preferring a local engine', async () => {
+    const group = route('expiring');
+    const via = { key: 'merged', strategy: 'expiring' as const, name: 'Merged' };
+    group.candidates[2] = { ...CANDIDATES[2], via, tier: 'primary' };
+    group.candidates[3] = { ...CANDIDATES[3], via, tier: 'fallback' };
+    await checkBoth(deps({ config: { routes: [group] } }), 'anthropic');
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'secondary' };
+    group.candidates[3] = { ...CANDIDATES[3], via: { ...via, tier: 'fallback' }, tier: 'primary' };
+    await checkBoth(deps({ config: { routes: [group] } }), 'anthropic');
+  });
+
+  it.each(['order', 'expiring'] as const)('keeps the available vision model across engines under %s', async strategy => {
+    const group = route(strategy);
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'fallback' };
+    const facts = FACTS.map((f, i) => ({ ...f, acceptsImage: i === 2 }));
+    const d = deps({ config: { routes: [group] }, facts });
+    await checkBoth(d, 'anthropic', true);
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      ...request, hasImages: true, coolingRoutes: [modelGroupCandidateKey(CANDIDATES[2])],
+    })).toMatchObject({ providerId: 'anthropic' });
+  });
+
+  it('requires a fitting context window before comparing automatic tiers', async () => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'secondary' };
+    const facts = FACTS.map((f, i) => ({ ...f, contextWindow: i === 2 ? 200_000 : 64_000 }));
+    const d = deps({ config: { routes: [group] }, row: { contextTokens: 100_000 }, facts });
+    await checkBoth(d, 'anthropic', false, 100_000);
+  });
+
+  it.each([
+    ['primary', 'anthropic'],
+    ['secondary', 'acct-b'],
+  ] as const)('considers cooling only within a tier when the alternative is %s', async (tier, expected) => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier };
+    const d = deps({ config: { routes: [group] } });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      ...request, coolingRoutes: [modelGroupCandidateKey(CANDIDATES[3])],
+    })).toMatchObject({ providerId: expected });
+  });
+});
+
 describe('computeModelGroupSwitchOffer', () => {
   it('honors a disabled group during recovery and keeps the manual switch offer', async () => {
     const d = deps({ config: { routes: [{ ...route('order'), autoSwitch: false }] } });
@@ -163,6 +282,75 @@ describe('computeModelGroupSwitchOffer', () => {
     });
     expect(auto?.agentDeviceId).toBe('share:friend');
     expect(auto?.accountId).toBeUndefined();
+  });
+
+  it('excludes same canonical model across accounts and gateways when excludeCurrentModel is set, while allowing a different model on the same gateway', async () => {
+    const mixedRoute: ModelGroupRoute = {
+      id: 'r1',
+      name: '主力编程',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'pi', providerId: 'xd', model: 'openai/gpt-5.4' },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+        { agentKind: 'codex', providerId: 'openai', model: 'openai-codex/gpt-5.4', accountId: 'sub2' },
+        { agentKind: 'pi', providerId: 'xd', model: 'claude-opus-4-6' },
+      ],
+    };
+    const facts = [
+      fact('GPT-5.4 · XD', used(10)),
+      fact('GPT-5.4 · OpenAI', used(10)),
+      fact('GPT-5.4 · OpenAI sub2', used(10)),
+      fact('Claude Opus 4.6 · XD', used(10)),
+    ];
+    const d = deps({
+      config: { routes: [mixedRoute] },
+      facts,
+      row: { agentKind: 'pi', providerId: 'xd', model: 'openai/gpt-5.4' },
+      pickedKey: modelGroupCandidateKey(mixedRoute.candidates[0]),
+    });
+
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true }))
+      .toMatchObject({ providerId: 'xd', model: 'claude-opus-4-6' });
+
+    const auto = await computeModelGroupSwitchOffer(d, 's1', {
+      current: mixedRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+    });
+    expect(auto).toMatchObject({ providerId: 'xd', model: 'claude-opus-4-6' });
+
+    const visitedBoth = new Set([
+      modelGroupCandidateKey(mixedRoute.candidates[0]),
+      modelGroupCandidateKey(mixedRoute.candidates[3]),
+    ]);
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current: mixedRoute.candidates[3],
+      visited: visitedBoth,
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+    })).toBeNull();
+  });
+
+  it('returns null on excludeCurrentModel when the route only contains the same model on multiple accounts', async () => {
+    const sameModelRoute: ModelGroupRoute = {
+      id: 'r1',
+      name: 'GPT-5.4',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', accountId: 'sub1' },
+        { agentKind: 'codex', providerId: 'openai', model: 'openai-codex/gpt-5.4', accountId: 'sub2' },
+      ],
+    };
+    const d = deps({
+      config: { routes: [sameModelRoute] },
+      facts: [fact('Sub 1', used(10)), fact('Sub 2', used(10))],
+      row: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+      pickedKey: modelGroupCandidateKey(sameModelRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true })).toBeNull();
   });
 
   it('keeps a paused member of an exhausted remote provider group and unrelated own computers eligible in Smart Routing', async () => {
@@ -422,6 +610,17 @@ describe('computeModelGroupSwitchOffer', () => {
       undefined,
       { sshHostId: 'host-1' },
     );
+
+    const crossEngineOnly = deps({
+      row: { remoteHostId: 'host-1', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], CANDIDATES[2]] }] },
+      facts: [FACTS[0], FACTS[2]],
+    });
+    expect(await computeModelGroupSwitchOffer(crossEngineOnly, 's1', {
+      current: CANDIDATES[0], accountUnavailable: false, excludeCurrentModel: true,
+      visited: new Set(), recordUnavailable: vi.fn(),
+    })).toBeNull();
+    expect(await computeModelGroupSwitchOffer(crossEngineOnly, 's1', undefined, { excludeCurrentModel: true })).toBeNull();
   });
 
   it('recovers a read-only guest lane only onto sources this computer can run read-only', async () => {
@@ -2124,5 +2323,164 @@ describe('evaluateModelGroupBeforeSend', () => {
     }, sid, { scheduled: false });
     expect(result).toEqual({ switched: false });
     expect(retireScheduledBaseline).not.toHaveBeenCalled();
+  });
+});
+
+describe('switchApplyCore', () => {
+  const offer: ModelGroupSwitchOffer = {
+    groupName: '主力路由',
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-sonnet-4-6',
+    modelName: 'Claude Sonnet 4.6',
+    sourceName: 'Anthropic',
+    selection: { type: 'route', id: 'r1' },
+    crossEngine: true,
+    crossLocation: false,
+  };
+
+  it('derives safety refusal retry and refused turn clientIds consistently across normal, multi-hop and continue turns', () => {
+    expect(deriveSafetyRefusalRetryIds({ clientId: 'u1' })).toEqual({
+      retryClientId: 'u1',
+      refusedTurnClientId: 'u1',
+    });
+    expect(deriveSafetyRefusalRetryIds({
+      clientId: 'u1-retry',
+      retrySourceClientId: 'u1',
+    })).toEqual({
+      retryClientId: 'u1',
+      refusedTurnClientId: 'u1-retry',
+    });
+    expect(deriveSafetyRefusalRetryIds({
+      clientId: 'u-cont',
+      retrySourceClientId: 'u1',
+      originalSyntheticTrigger: 'continue',
+    })).toEqual({
+      retryClientId: 'u-cont',
+      refusedTurnClientId: 'u-cont',
+    });
+    expect(deriveSafetyRefusalRetryIds({
+      clientId: 'u-cont-retry',
+      retrySourceClientId: 'u1',
+      supersedesUserClientId: 'u-cont',
+      originalSyntheticTrigger: 'continue',
+    }, 'u-cont')).toEqual({
+      retryClientId: 'u-cont',
+      refusedTurnClientId: 'u-cont',
+    });
+    expect(deriveSafetyRefusalRetryIds({
+      clientId: 'u-cont-2',
+      retrySourceClientId: 'u1',
+      supersedesUserClientId: 'u-cont-1',
+      originalSyntheticTrigger: 'continue',
+    })).toEqual({
+      retryClientId: 'u-cont-2',
+      refusedTurnClientId: 'u-cont-2',
+    });
+  });
+
+  it('builds excludeCurrentModel-aware recovery options and applies offers via pure ports', async () => {
+    const safetyPlan = buildManualSwitchOfferFallbackPlan(
+      offer,
+      { excludeCurrentModel: true },
+      {
+        kind: 'active-turn',
+        item: {
+          clientId: 'u-cont-2',
+          retrySourceClientId: 'u1',
+          supersedesUserClientId: 'u-cont-1',
+          originalSyntheticTrigger: 'continue',
+        },
+      },
+    );
+    expect(safetyPlan).toEqual({
+      recovery: {
+        retrySameSource: false,
+        accountUnavailable: false,
+        hasImages: false,
+        manual: true,
+        manualOffer: offer,
+        excludeCurrentModel: true,
+        retryClientId: 'u-cont-2',
+        refusedTurnClientId: 'u-cont-2',
+      },
+      fallbackReason: 'provider_safety_refusal',
+    });
+
+    const queueHeadPlan = buildManualSwitchOfferFallbackPlan(
+      offer,
+      { excludeCurrentModel: true },
+      { kind: 'queue-head', clientId: 'u-head' },
+    );
+    expect(queueHeadPlan.recovery).toMatchObject({
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      retryClientId: 'u-head',
+    });
+    expect(queueHeadPlan.recovery.refusedTurnClientId).toBeUndefined();
+
+    const normalPlan = buildManualSwitchOfferFallbackPlan(
+      offer,
+      { providerGroupExhausted: true },
+      { kind: 'active-turn', item: { clientId: 'u1' } },
+    );
+    expect(normalPlan).toEqual({
+      recovery: {
+        retrySameSource: false,
+        accountUnavailable: true,
+        hasImages: false,
+        manual: true,
+        manualOffer: offer,
+        providerGroupExhausted: true,
+      },
+    });
+
+    const readRecovery = vi.fn(() => ({ kind: 'active-turn' as const, item: { clientId: 'u2' } }));
+    const applyFallback = vi.fn(async () => ({ outcome: 'switched' }));
+    const logWarn = vi.fn();
+
+    expect(await applyModelGroupSwitchOfferCore({
+      readOffer: async () => offer,
+      readRecovery,
+      applyFallback,
+      logWarn,
+    }, 's1', offer, { excludeCurrentModel: true })).toBe('switched');
+    expect(readRecovery).toHaveBeenCalledWith('s1');
+    expect(applyFallback).toHaveBeenCalledWith('s1', expect.objectContaining({
+      fallbackReason: 'provider_safety_refusal',
+      recovery: expect.objectContaining({
+        accountUnavailable: false,
+        excludeCurrentModel: true,
+        retryClientId: 'u2',
+        refusedTurnClientId: 'u2',
+      }),
+    }));
+
+    expect(await applyModelGroupSwitchOfferCore({
+      readOffer: async () => ({ ...offer, model: 'different-model' }),
+      readRecovery,
+      applyFallback,
+      logWarn,
+    }, 's1', offer, { excludeCurrentModel: true })).toBe('stale');
+
+    expect(await applyModelGroupSwitchOfferCore({
+      readOffer: async () => offer,
+      applyFallback: async () => {
+        throw new Error('boom');
+      },
+      logWarn,
+    }, 's1', offer, {})).toBe('failed');
+    expect(logWarn).toHaveBeenCalled();
+
+    const applier = vi.fn(async () => 'switched' as const);
+    expect(await applyModelGroupSwitchOffer(
+      { sessionId: 's1', offer, providerGroupExhausted: true, excludeCurrentModel: true },
+      false,
+      () => applier,
+    )).toBe('switched');
+    expect(applier).toHaveBeenCalledWith('s1', offer, {
+      providerGroupExhausted: true,
+      excludeCurrentModel: true,
+    });
   });
 });
