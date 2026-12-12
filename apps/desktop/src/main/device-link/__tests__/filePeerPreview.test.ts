@@ -54,6 +54,9 @@ vi.mock('../../remote-desktop/captureWindow', () => ({
       this.liveContents = null;
     }
     assertSender() {}
+    retiringSender() {
+      return false;
+    }
     registered() {}
   },
 }));
