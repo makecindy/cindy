@@ -122,7 +122,7 @@
 | B | 窗口标注和邮件预览通过可信的桌面图片读取入口取得字节 | `^media:read-image-bytes$` | — |
 | B | 插件 UI 提示的稍后状态随桌面进程退出清空 | `^ghosts:defer-ui-prompt$` | — |
 | B | 窗口外壳、窗口布局与多窗口 | <code>^(window[-:]&#124;window$&#124;win:&#124;titlebar&#124;fullscreen&#124;toggle-fullscreen&#124;get-fullscreen-state&#124;get-window-maximized-state&#124;find-in-page&#124;page-zoom&#124;theme:&#124;app-menu:&#124;app-locale:&#124;startup-gate&#124;maker:secondary-window:&#124;maker:open-session-in-new-window&#124;maker:session-drag-preview&#124;maker:sidebar-tab-drag-preview&#124;maker:sidebar-tab-window&#124;sidebar-tab-window&#124;maker:rsb-window&#124;rsb-window&#124;resource-usage-window&#124;agent-island&#124;menubar)</code> | <code>^(sidebar-tab-window&#124;sidebarWindowExpansionIpc&#124;right-sidebar-window&#124;resource-usage-window&#124;agent-island&#124;menubar&#124;windowMaximizedStateIpc)&#92;b</code> |
-| B | 窗口快捷键的本机注册、设置与通知 | <code>^app-shortcuts:(set-override&#124;clear-override&#124;reset-all&#124;configure-wayland-global)$</code> | — |
+| B | 窗口快捷键的本机注册、设置与通知 | <code>^app-shortcuts:(set-override&#124;clear-override&#124;reset-all)$</code> | — |
 | B | 窗口登录前读取统计同意和协议状态 | `^analytics:settings-get$` | — |
 | A | 统计同意与协议交互留在窗口，Host 需承接账号库的撤销和上报基线 | <code>^analytics:(settings-set-enabled&#124;settings-reset-enabled&#124;consent-accept&#124;legal-terms-accept)$</code> | — |
 | B | 识别本机窗口的设备，登录前后都可读 | `^get-device-id$` | — |
@@ -203,7 +203,6 @@
 | `app-menu:set-locale` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 3 | `bootstrap-electron.ts` |
 | `app-preferences:reply` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `app-settings/preferences.ts` |
 | `app-shortcuts:clear-override` | invoke | B（窗口快捷键的本机注册、设置与通知） | 窗口本地照常处理 | 0 | `app-shortcuts/index.ts` |
-| `app-shortcuts:configure-wayland-global` | invoke | B（窗口快捷键的本机注册、设置与通知） | 两次快照都未注册（按需注册或未走到） | 0 | `app-shortcuts/index.ts` |
 | `app-shortcuts:get` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 1 | `app-shortcuts/index.ts` |
 | `app-shortcuts:reset-all` | invoke | B（窗口快捷键的本机注册、设置与通知） | 窗口本地照常处理 | 0 | `app-shortcuts/index.ts` |
 | `app-shortcuts:set-override` | invoke | B（窗口快捷键的本机注册、设置与通知） | 窗口本地照常处理 | 0 | `app-shortcuts/index.ts` |
