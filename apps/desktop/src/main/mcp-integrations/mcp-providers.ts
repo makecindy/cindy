@@ -241,6 +241,7 @@ import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
 import { captureSessionAgentRequest } from '../maker-ipc/register';
+import { verifiedReplyInput } from '../im/shared/replyInput';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
@@ -938,7 +939,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const lane = readChannelToolScope({ sessionId, sessionInstanceId: getTaskActionSession(sessionId)?.instanceId });
         const topicInput = lane?.channel === 'feishu' && lane.threadId ? { clientId: lane.inputClientId } : undefined;
         const captured = await captureSessionAgentRequest(sessionId, '', { sessionId });
-        const request = channelReplyRequestFor(captured.autoReviewUserText);
+        const request = await verifiedReplyInput(channelReplyRequestFor(captured.autoReviewUserText));
         return withScheduleReplyOrigin({ targetSessionId: sessionId,
           ...(request?.sessionId === sessionId ? { request } : {}) }, work, topicInput);
       },
