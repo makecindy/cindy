@@ -634,10 +634,12 @@ class UnverifiedMessageReceipt extends Error {
 function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, msgType: string, content: string, uuid?: string) {
   const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
   const digest = createHash('sha256').update(JSON.stringify([msgType, target.receiptContent ?? content, uuid])).digest('hex');
+  const contentDigest = createHash('sha256').update(JSON.stringify([msgType, content, uuid])).digest('hex');
   const legacyDigest = createHash('sha256').update(JSON.stringify([msgType, content])).digest('hex');
   const legacyKey = topicKey ? createHash('sha256').update(JSON.stringify([replyFileIdentity(), topicKey])).digest('hex') : undefined;
   const receiptKey = legacyKey ? createHash('sha256').update(JSON.stringify([legacyKey, digest])).digest('hex') : undefined;
-  return { topicKey, digest, legacyDigest, legacyKey, receiptKey };
+  const contentReceiptKey = legacyKey ? createHash('sha256').update(JSON.stringify([legacyKey, contentDigest])).digest('hex') : undefined;
+  return { topicKey, digest, contentDigest, contentReceiptKey, legacyDigest, legacyKey, receiptKey };
 }
 
 function reconcileTopicReceipt(
@@ -646,9 +648,14 @@ function reconcileTopicReceipt(
   assertCurrent?: () => void | Promise<void>,
 ): Promise<{ messageId: string } | undefined> | undefined {
   if (!target.expectedThread || !keys.receiptKey || !keys.legacyKey) return;
+  const receiptKey = keys.receiptKey;
+  const legacyKey = keys.legacyKey;
   const receipts = unknownTopicReceipts();
-  const legacy = receipts.get(keys.legacyKey);
-  const previous = receipts.get(keys.receiptKey) ?? (legacy?.digest === keys.legacyDigest ? legacy : undefined);
+  const legacy = receipts.get(legacyKey);
+  const contentReceiptKey = keys.contentReceiptKey;
+  const previousContent = contentReceiptKey && contentReceiptKey !== receiptKey
+    ? receipts.get(contentReceiptKey) : undefined;
+  const previous = previousContent ?? receipts.get(receiptKey) ?? (legacy?.digest === keys.legacyDigest ? legacy : undefined);
   if (!previous) return;
   const expectedThread = target.expectedThread;
   return (async () => {
@@ -663,7 +670,9 @@ function reconcileTopicReceipt(
       if (validation) await validation;
       ensureClient();
       receipts.remove(previous.key);
-      if (previous.digest === keys.digest || previous.digest === keys.legacyDigest) return { messageId: previous.messageId };
+      if (previous.key !== receiptKey) receipts.remove(receiptKey);
+      if (previous.digest === keys.digest || previous.digest === keys.contentDigest || previous.digest === keys.legacyDigest)
+        return { messageId: previous.messageId };
     } catch {
       ensureClient();
       throw new UnverifiedMessageReceipt(previous.messageId);

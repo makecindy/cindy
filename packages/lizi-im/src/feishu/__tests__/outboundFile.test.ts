@@ -282,6 +282,55 @@ describe('Feishu parent-chat file reuse', () => {
     });
   });
 
+  it.each(['report.txt', 'image.png'])('reconciles a pre-upgrade per-content receipt for %s', async (filename) => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    const credentials = { appId: 'cli_old_receipt', appSecret: 'test', service: 'feishu' as const };
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    const fileKey = 'file_from_previous_version';
+    const imageKey = 'image_from_previous_version';
+    const msgType = filename.endsWith('.png') ? 'image' : 'file';
+    const content = JSON.stringify(msgType === 'image' ? { image_key: imageKey } : { file_key: fileKey });
+    const digest = createHash('sha256').update(JSON.stringify([msgType, content, undefined])).digest('hex');
+    const topicKey = 'om_anchor:omt_topic:oc_original';
+    const identity = JSON.stringify([credentials.appId, credentials.service, 'ou_owner']);
+    const legacyKey = createHash('sha256').update(JSON.stringify([identity, topicKey])).digest('hex');
+    const oldReceiptKey = createHash('sha256').update(JSON.stringify([legacyKey, digest])).digest('hex');
+    stored.set('feishu_unknown_topic_receipts_v1', JSON.stringify({ version: 1, entries: [
+      { key: oldReceiptKey, digest, messageId: 'om_pre_upgrade' },
+    ] }));
+    const file = await fileFixture(filename, 'attachment from before upgrade');
+    mocks.getMessage.mockImplementation(async ({ path: target }) => ({ data: { items: [{
+      ...location,
+      message_id: target.message_id,
+    }] } }));
+    if (msgType === 'image') mocks.createImage.mockResolvedValue({ image_key: imageKey });
+    else mocks.createFile.mockResolvedValue({ file_key: fileKey });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: {
+      ...location, message_id: 'om_duplicate',
+    } });
+
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(file));
+      try {
+        expect(await outbound.sendFile('g/oc_original/omt_topic', file, filename, {
+          replyToMessageId: 'om_anchor',
+        })).toMatchObject({ ok: true, messageId: 'om_pre_upgrade' });
+        expect(msgType === 'image' ? mocks.createImage : mocks.createFile).toHaveBeenCalledOnce();
+        expect(mocks.replyMessage).not.toHaveBeenCalled();
+        expect(mocks.getMessage).toHaveBeenCalledWith({ path: { message_id: 'om_pre_upgrade' } });
+        expect(JSON.parse(stored.get('feishu_unknown_topic_receipts_v1')!).entries)
+          .not.toContainEqual(expect.objectContaining({ key: oldReceiptKey }));
+      } finally {
+        outbound.unbindClient();
+      }
+    });
+  });
+
   it('background file is delivered to the original group once and rejects escaped paths', async () => {
     const secrets = new Map<string, string>();
     const scope = createFeishuScope({ host: { secrets: {
