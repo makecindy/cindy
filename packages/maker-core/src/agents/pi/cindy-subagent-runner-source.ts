@@ -1,5 +1,6 @@
 import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
+import { createControlRequestMarker } from './control-request-marker.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
 
@@ -8,6 +9,7 @@ export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash, createHmac, randomUUID } = require('node:crypto');
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
+const controlRequestMarker = ${createControlRequestMarker.toString()}();
 const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
@@ -218,7 +220,7 @@ function terminateOwnedTree(child, signal) {
 }
 
 function safeAppendTranscript(state, record) {
-  if (state.transcriptTruncated) return;
+  if (state.transcriptTruncated) return false;
   const line = JSON.stringify(record) + '\n';
   const bytes = Buffer.byteLength(line, 'utf8');
   if (state.transcriptBytes + bytes > MAX_TRANSCRIPT_BYTES) {
@@ -232,12 +234,15 @@ function safeAppendTranscript(state, record) {
       state.transcriptBytes += markerBytes;
     }
     state.transcriptTruncated = true;
-    return;
+    return false;
   }
   try {
     fs.appendFileSync(state.transcriptPath, line, { encoding: 'utf8', mode: 0o600 });
     state.transcriptBytes += bytes;
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function main() {
@@ -337,6 +342,7 @@ function main() {
     lastControlSeq: 0,
     lastLegacyControlRequestId: '',
     processedControlIds: new Map(),
+    recordedControlRequests: new Set(),
     receiptCount: 0,
     lastReceiptSweepAt: 0,
     statusTimer: undefined,
@@ -347,6 +353,38 @@ function main() {
     terminal: false,
     resultWritten: false,
   };
+
+  function readRecordedControlRequestIds() {
+    const ids = new Set();
+    let raw = '';
+    try { raw = fs.readFileSync(transcriptPath, 'utf8'); } catch (_) { return ids; }
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      let record = null;
+      try { record = JSON.parse(line); } catch (_) { continue; }
+      if (!record || record.type !== 'cindy.subagent.control') continue;
+      const requestId = record.control && typeof record.control.requestId === 'string'
+        ? record.control.requestId
+        : '';
+      if (!requestId) continue;
+      ids.add(requestId);
+      while (ids.size > MAX_PROCESSED_CONTROL_IDS) {
+        const oldest = ids.values().next().value;
+        if (typeof oldest !== 'string') break;
+        ids.delete(oldest);
+      }
+    }
+    return ids;
+  }
+  state.recordedControlRequests = readRecordedControlRequestIds();
+
+  const bridgeKnowsMarker = (() => {
+    try {
+      return fs.readFileSync(config.bridgeExtension, 'utf8').includes(controlRequestMarker.token);
+    } catch (_) {
+      return true;
+    }
+  })();
 
   function statusPayload() {
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
@@ -563,7 +601,15 @@ function main() {
       }
       return outcome;
     };
-    safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
+    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
+    if (recorded && requestId) {
+      state.recordedControlRequests.add(requestId);
+      while (state.recordedControlRequests.size > MAX_PROCESSED_CONTROL_IDS) {
+        const oldest = state.recordedControlRequests.values().next().value;
+        if (typeof oldest !== 'string') break;
+        state.recordedControlRequests.delete(oldest);
+      }
+    }
     const target = typeof control.childId === 'string' ? control.childId : undefined;
     const selected = target ? tasks.filter(function (task) { return task.childId === target; }) : tasks;
     if (control.action === 'stop') {
@@ -637,7 +683,9 @@ function main() {
         const command = {
           id: control.action + '-' + randomUUID(),
           type: control.action === 'steer' ? 'steer' : 'follow_up',
-          message: control.message,
+          message: recorded && bridgeKnowsMarker
+            ? controlRequestMarker.append(control.message, requestId)
+            : control.message,
         };
         if (send(task, command)) accepted = true;
         else if (task.status === 'queued') {
@@ -964,6 +1012,13 @@ function main() {
           const receipt = !task.stopRequested && !state.stopRequested ? cacheInputTracker.read(request && request.key) : undefined;
           send(task, { type: 'extension_ui_response', id: event.id, value: JSON.stringify(receipt || {}) });
           return;
+        }
+        const echoRequestId = controlRequestMarker.takeFromEvent(event);
+        if (echoRequestId && state.recordedControlRequests.has(echoRequestId)) return;
+        if (event.type === 'queue_update') {
+          for (const key of ['steering', 'followUp']) {
+            if (Array.isArray(event[key])) event[key] = event[key].map(function (text) { return controlRequestMarker.strip(text); });
+          }
         }
         safeAppendTranscript(state, { type: 'cindy.subagent.child_event', at: Date.now(), childId: task.childId, event: event });
         if (event.type === 'extension_ui_request') {
