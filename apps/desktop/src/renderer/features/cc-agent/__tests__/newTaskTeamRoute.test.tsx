@@ -12,7 +12,7 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import i18n from '@/i18n';
 import type { Session } from '@/lib/ccAgent.types';
-import { clearDraft, getDraftPresence } from '@/lib/composerDraftStore';
+import { clearDraft, discardDraft, getDraftPresence } from '@/lib/composerDraftStore';
 import { registerDesktopRemoteOutboxHandlers } from '@/lib/desktopRemoteOutbox';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getDraft, patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
@@ -471,24 +471,30 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     };
     const teamMember = (role: 'developer' | 'reviewer') => within(screen.getByTestId('worker-team-canvas'))
       .queryByRole('button', { name: i18n.t(`orca.createWorker.templates.${role}.name`) });
-    const expectRestoredTeam = async () => {
+    const expectRestoredTeam = async (initialTask: string) => {
       await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
       expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamView.addMember') })).toBeNull();
       expect(teamMember('reviewer')).toBeTruthy();
       await user.click(teamMember('developer')!);
       expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') })).value)
-        .toBe(unsentTask);
+        .toBe(initialTask);
     };
     await setInitialTask(unsentTask);
     await closePlanner();
     expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) })).toBeNull();
     expect(editor.textContent).toBe(leadText);
     await reopenPlanner();
-    await expectRestoredTeam();
+    await expectRestoredTeam(unsentTask);
     await closePlanner();
 
-    if (recoveryRemoteDraft) {
-      act(() => patchDraft({ deviceLinkDeviceId: secondDeviceId, deviceLinkDeviceName: 'Second Team Host' }));
+    if (remote) {
+      const secondTask = 'A separate instruction for the second computer';
+      const switchHost = async (device: string, name: string) => {
+        act(() => patchDraft({ deviceLinkDeviceId: device, deviceLinkDeviceName: name }));
+        const nextEditor = await getLeadEditor();
+        await waitFor(() => expect(nextEditor.textContent).toBe(leadText));
+      };
+      await switchHost(secondDeviceId, 'Second Team Host');
       await reopenPlanner();
       await screen.findByRole('radio', { name: i18n.t('orca.teamMode.single'), checked: true });
       await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
@@ -500,20 +506,27 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await user.click(teamMember('developer')!);
       const instruction = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') });
       expect(instruction.value).toBe('');
-      await setInitialTask('A separate instruction for the second computer');
+      await setInitialTask(secondTask);
       await closePlanner();
 
-      act(() => patchDraft({ deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Team Host' }));
+      await switchHost(deviceId, 'Team Host');
       await reopenPlanner();
-      await expectRestoredTeam();
+      await expectRestoredTeam(unsentTask);
       await closePlanner();
+
+      await switchHost(secondDeviceId, 'Second Team Host');
+      await reopenPlanner();
+      await expectRestoredTeam(secondTask);
+      await closePlanner();
+      await switchHost(deviceId, 'Team Host');
     }
     expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) })).toBeNull();
     const draftKey = recoveryRemoteDraft ? `remote-create-draft-${recoveryId}`
       : remote ? remoteNewMakerDraftKey(deviceId) : NEW_MAKER_DRAFT_KEY;
     const owner = getDataOwnerGeneration();
     const scope = newTaskWorkerTeamDraftScope(owner, draftKey, remote ? deviceId : undefined)!;
-    const secondScope = recoveryRemoteDraft && newTaskWorkerTeamDraftScope(owner, draftKey, secondDeviceId)!;
+    const secondDraftKey = recoveryRemoteDraft ? draftKey : remoteNewMakerDraftKey(secondDeviceId);
+    const secondScope = remote && newTaskWorkerTeamDraftScope(owner, secondDraftKey, secondDeviceId)!;
     expect(readWorkerTeamDraftMemory(scope).draft?.members).toHaveLength(total);
     if (secondScope) expect(readWorkerTeamDraftMemory(secondScope).draft?.members).toHaveLength(total);
     await user.click(screen.getByRole('button', { name: i18n.t('newChat.sendButton.send') }));
@@ -528,7 +541,13 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     }
     expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:session:enable-orca')).toBe(false);
     await waitFor(() => expect(readWorkerTeamDraftMemory(scope)).toEqual({}));
-    if (secondScope) expect(readWorkerTeamDraftMemory(secondScope)).toEqual({});
+    if (secondScope) {
+      if (!recoveryRemoteDraft) {
+        expect(readWorkerTeamDraftMemory(secondScope).draft?.members).toHaveLength(total);
+        discardDraft(secondDraftKey);
+      }
+      expect(readWorkerTeamDraftMemory(secondScope)).toEqual({});
+    }
     return;
   }
   const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
