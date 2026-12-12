@@ -1,3 +1,5 @@
+import { formatDirectoryGrants } from '../shared/directory-grants.js';
+
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
 export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
 
@@ -316,32 +318,12 @@ export function formatPluginEngineDirectoryGrants(
   libraryRoot?: string | null,
   options?: PluginEngineDirectoryGrantFormatOptions,
 ): string {
-  const bypassPermissions = options?.bypassPermissions === true;
-  const sections: string[] = [];
-  const dedupReadOnly = [...new Set(readOnlyDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupReadOnly.length > 0) {
-    const userDirs = typeof libraryRoot === 'string'
-      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
-      : dedupReadOnly;
-    sections.push(
-      '<cindy-extra-reference-directories>',
-      'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
-      ...userDirs.map((dir) => `- ${dir}`),
-      '</cindy-extra-reference-directories>',
-    );
-  }
-  const dedupWritable = [...new Set(writableDirs.map((dir) => dir.trim()).filter(Boolean))];
-  if (dedupWritable.length > 0) {
-    sections.push(
-      '<cindy-extra-writable-directories>',
-      bypassPermissions
-        ? 'The user also listed additional writable locations for this task. Full access is enabled, so writes outside the task working directory are not restricted to this list; do not write the plugin library root.'
-        : 'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...dedupWritable.map((dir) => `- ${dir}`),
-      '</cindy-extra-writable-directories>',
-    );
-  }
-  return sections.join('\n');
+  return formatDirectoryGrants(
+    readOnlyDirs.map((dir) => dir.trim()),
+    writableDirs.map((dir) => dir.trim()),
+    libraryRoot,
+    options?.bypassPermissions,
+  );
 }
 
 export function formatPluginEngineDirectoryGrantsUpdate(
@@ -356,9 +338,7 @@ export function formatPluginEngineDirectoryGrantsUpdate(
     return [
       '<cindy-directory-grants-update>',
       'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
-      bypassPermissions
-        ? 'No extra reference directories are currently listed. Full access is enabled, so writes outside the task working directory are allowed.'
-        : 'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
+      'No extra reference directories or extra writable directories are currently authorized; stay within the task working directory.',
       '</cindy-directory-grants-update>',
     ].join('\n');
   }
@@ -368,11 +348,9 @@ export function formatPluginEngineDirectoryGrantsUpdate(
     '<cindy-directory-grants-update>',
     'Updated task directory grants (replaces earlier extra reference and extra writable directory grants).',
     ...(dedupReadOnly ? [] : ['No extra reference directories are currently authorized.']),
-    ...(bypassPermissions
-      ? ['Full access is enabled; writes outside the task working directory are not restricted to extra writable directory grants.']
-      : dedupWritable
-        ? []
-        : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
+    ...(bypassPermissions || dedupWritable
+      ? []
+      : ['No extra writable directories are currently authorized; do not write outside the task working directory.']),
     '</cindy-directory-grants-update>',
   ];
   return `${notes.join('\n')}\n${formatted}`;

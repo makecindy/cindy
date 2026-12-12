@@ -121,6 +121,36 @@ describe('PiAgent.compactSession (mocked pi process)', () => {
     return knobs.deliveries.at(-1)!.message;
   }
 
+  it('honors full access across drive references, mode changes and compaction without new folder grants', async () => {
+    const handle = await start({ permissionMode: 'bypassPermissions' });
+    try {
+      expect(await deliver(handle)).toBe('next');
+      expect(await deliver(handle, 'steer')).toBe('next');
+      await handle.setExtraDirs!(['C:\\']);
+      await handle.setWritableDirs!(['D:\\work']);
+      const drives = await deliver(handle);
+      expect(drives).toContain('- C:\\');
+      expect(drives).toContain('- D:\\work');
+      expect(drives).toContain('Full access is enabled');
+      expect(drives).not.toContain('Stay inside those grants');
+      expect(drives).not.toContain('Do not modify them');
+      await handle.setPermissionMode!('ask');
+      const restricted = await deliver(handle);
+      expect(restricted).toContain('Stay inside those grants');
+      expect(restricted).not.toContain('Full access is enabled');
+      expect(restricted).toContain('Full access is now disabled');
+      await handle.setPermissionMode!('bypassPermissions');
+      expect(await deliver(handle)).toContain('Full access is enabled');
+      await handle.setExtraDirs!([]);
+      await handle.setWritableDirs!([]);
+      expect(await deliver(handle)).toContain('No extra folder grant is needed');
+      await handle.compactSession!();
+      expect(await deliver(handle)).toContain('Full access is enabled');
+      await handle.setPermissionMode!('auto');
+      expect(await deliver(handle)).toContain('Disregard all earlier extra directory grants');
+    } finally { await handle.close(); }
+  });
+
   it('sends the directory prefix once across 50 ordinary prompt and steer RPCs', async () => {
     const handle = await start({ extraDirs: ['/refs/a'], writableDirs: ['/dest'] });
     try {

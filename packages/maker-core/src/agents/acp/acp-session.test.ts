@@ -4738,6 +4738,20 @@ describe('AcpSession extraDirs and writableDirs', () => {
     }
   });
 
+  it('declares full access once even without any extra directories', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode: 'bypassPermissions' });
+    try {
+      for (const index of [0, 1]) {
+        await session.send({ type: 'user', content: 'Check disk usage' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(index + 1));
+        const prompt = JSON.stringify(agent.prompts[index]!.params.prompt);
+        expect(prompt.includes('No extra folder grant is needed')).toBe(index === 0);
+        agent.prompts[index]!.settle.resolve({ stopReason: 'end_turn' });
+      }
+    } finally { await session.close(); }
+  });
+
   it('omits write-restriction guidance under bypassPermissions and syncs directory guidance across full-access toggles', async () => {
     const root = mkdtempSync(join(tmpdir(), 'acp-bypass-dir-guidance-'));
     try {
@@ -4769,6 +4783,8 @@ describe('AcpSession extraDirs and writableDirs', () => {
       const fullTurn1 = promptTextAt(fullAgent, 0);
       expect(fullTurn1).toContain('<cindy-extra-writable-directories>');
       expect(fullTurn1).toContain(`- ${writeDir}`);
+      expect(fullTurn1).not.toContain('Do not modify them');
+      expect(fullTurn1).toContain('Never write the plugin library root');
       expect(fullTurn1).not.toContain('Stay inside those grants');
       expect(fullTurn1).toContain('Full access is enabled');
       fullAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
@@ -4904,6 +4920,7 @@ describe('AcpSession extraDirs and writableDirs', () => {
       });
       await resumedSession.send({ type: 'user', content: 'Resumed turn 1' });
       await vi.waitFor(() => expect(resumedAgent.prompts).toHaveLength(1));
+      expect(promptTextAt(resumedAgent, 0)).toContain('No extra folder grant is needed');
       expect(promptTextAt(resumedAgent, 0)).not.toContain('<cindy-directory-grants-update>');
       resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await resumedSession.close();

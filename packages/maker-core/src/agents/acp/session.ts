@@ -968,7 +968,8 @@ export class AcpSession {
     this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
       ? undefined
       : init.options.libraryRoot;
-    this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
+    this.initialDirectoryBriefingPending = !this.reviewMode
+      && (init.resumeOutcome === 'new' || init.options.permissionMode === 'bypassPermissions');
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
     this.providerId = init.options.providerId;
