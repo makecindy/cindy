@@ -1,4 +1,3 @@
-//! 临时实验：每 8 个包抢先复制一个、领先 50 毫秒时上传慢多少；和没人复制比，换网和不换网各一遍。
 use agent_net_core::Config;
 use agent_net_sim::LinkProfile;
 use agent_net_sim::migration::{Attack, Move, Scenario, run_moves};

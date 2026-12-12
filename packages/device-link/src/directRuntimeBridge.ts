@@ -15,8 +15,6 @@ export type DirectRuntimeEvent =
   | { type: 'message'; connection: string; text: string }
   | { type: 'buffer'; connection: string; sequence: number; buffered: number };
 
-/** Same bridge on Desktop IPC and Mobile WebView. Buffers include messages still
- * crossing the native bridge; a frozen renderer cannot look like an empty channel. */
 export function createDirectRuntimeBridge(options: { maxPeers?: number; reservedPeers?: number } = {}) {
   const capacity = new DirectCapacityPool(options.maxPeers, options.reservedPeers);
   let transport: ((command: DirectRuntimeCommand) => void) | undefined;
@@ -33,7 +31,7 @@ export function createDirectRuntimeBridge(options: { maxPeers?: number; reserved
     for (const [id, p] of pending) if (p.connection === connection) {
       pending.delete(id); clearTimeout(p.timer); p.reject(new Error('DIRECT_CHANNEL_CLOSED'));
     }
-    if (notify) { try { transport?.({ id: String(++nextId), action: 'close', connection }); } catch { /* Host gone. */ } }
+    if (notify) { try { transport?.({ id: String(++nextId), action: 'close', connection }); } catch { } }
     s.events.closed(reason);
   };
   const invoke = (connection: string, action: 'offer' | 'accept' | 'answer', sdp?: string) => new Promise<string>((resolve, reject) => {
@@ -103,14 +101,12 @@ export function createDirectRuntimeBridge(options: { maxPeers?: number; reserved
         for (const sequence of s.queue.keys()) if (sequence <= (e.sequence as number)) s.queue.delete(sequence);
         s.acknowledged = e.sequence as number;
         s.buffered = e.buffered as number;
-        // IPC/WebView delivery may be synchronous in hosts/tests; don't reenter sendReliableFrames.
         void Promise.resolve().then(() => { if (sessions.get(e.connection as string) === s) s.events.drained(); });
       }
     },
   };
 }
 
-/** Runs only in the data-only browser process. Only the host creates connection IDs. */
 export function createDirectRuntimeHost(runtime: DirectRuntime, emit: (event: DirectRuntimeEvent) => void) {
   const sessions = new Map<string, { session: DirectRuntimeSession; sequence: number }>();
   const close = (id: string) => { const s = sessions.get(id); sessions.delete(id); s?.session.close(); };

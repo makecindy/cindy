@@ -12,6 +12,7 @@ import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 import type { DbClient } from '../DbClient.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 
+import { memberFenceVersion, memberWriter } from '../../../device-link/memberWriteFence.js';
 import { createDbClient } from '../DbClient.js';
 
 describe('DbClient', () => {
@@ -42,7 +43,6 @@ describe('DbClient', () => {
   it('falls back to worker-thread when utility-process is requested', async () => {
     const client = await createDbClient({ transport: 'utility-process', useInlineWorker: true });
     try {
-      // Should not throw — utility-process falls back to worker-thread
       await client.exec('CREATE TABLE fallback_test (id INTEGER PRIMARY KEY)');
       const rows = await client.query<{ id: number }>('SELECT id FROM fallback_test');
       expect(rows).toEqual([]);
@@ -73,10 +73,75 @@ describe('DbClient', () => {
   });
 });
 
-// #9555: production DbClient + native SQLite, not injected error responses.
-// Existing tests only cover healthy databases. The unique synthetic WAL fixture
-// invalidates one B-tree page after checkpoint/cache eviction; no user data.
-// Tier: db (existing localDb client tests); inline and default file-worker paths.
+it.each(['file', 'inline', 'handle'])('checks the captured member generation inside the %s transaction', async mode => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'member-tx-'));
+  const dbPath = path.join(dir, 'members.db');
+  const drizzleDir = path.join(dir, 'migrations');
+  fs.mkdirSync(drizzleDir);
+  const observer = new Database(dbPath);
+  let client: DbClient | undefined;
+  try {
+    const workerScriptPath = mode === 'file' ? await buildDbWorkerBundle(path.join(dir, 'build')) : undefined;
+    client = mode === 'handle' ? createDbClientForHandle({ db: observer, drizzle: drizzle(observer, { schema }) })
+      : await createDbClient({ dbPath, drizzleDir, workerScriptPath, useInlineWorker: mode === 'inline',
+        betterSqliteModulePath: require.resolve('better-sqlite3') });
+    await client.query('SELECT 1');
+    observer.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE sessions (id TEXT, status TEXT, source TEXT, orca_role TEXT);
+      CREATE TABLE orca_teams (id TEXT, status TEXT, lead_session_id TEXT);
+      INSERT INTO sessions VALUES ('lead','active','desktop',NULL);
+      INSERT INTO orca_teams VALUES ('team','active','lead');`);
+    const peerKey = 'orca-member:controller:fixture';
+    const version = () => memberFenceVersion(observer, peerKey);
+    const captured = version();
+    observer.prepare('INSERT INTO migration_meta VALUES (?,?)').run(peerKey, 'allow:restored');
+    const write = (version: string) => memberWriter.run({ peerKey, version }, () =>
+      client!.tx('orca.markMemberRole', { sessionId: 'lead', role: 'lead' }, [], () => {}));
+    await expect(write(captured)).rejects.toThrow('Member authority changed');
+    expect(observer.prepare('SELECT orca_role FROM sessions').pluck().get()).toBeNull();
+    await expect(write(version())).resolves.toMatchObject({ changed: true });
+  } finally {
+    await client?.dispose();
+    observer.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['file', 'inline', 'handle'])('rolls back side-chat promotion on lease loss at commit in %s mode', async mode => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-promotion-tx-'));
+  const dbPath = path.join(dir, 'promotion.db');
+  const drizzleDir = path.join(dir, 'migrations');
+  fs.mkdirSync(drizzleDir);
+  const observer = new Database(dbPath);
+  let client: DbClient | undefined;
+  try {
+    const workerScriptPath = mode === 'file' ? await buildDbWorkerBundle(path.join(dir, 'build')) : undefined;
+    client = mode === 'handle' ? createDbClientForHandle({ db: observer, drizzle: drizzle(observer, { schema }) })
+      : await createDbClient({ dbPath, drizzleDir, workerScriptPath, useInlineWorker: mode === 'inline',
+        betterSqliteModulePath: require.resolve('better-sqlite3') });
+    await client.query('SELECT 1');
+    observer.exec(`CREATE TABLE sessions (id TEXT, source TEXT, status TEXT, side_chat_promoted INTEGER, parent_session_id TEXT);
+      CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT);
+      CREATE TABLE orca_workers (id TEXT, team_id TEXT);
+      INSERT INTO sessions VALUES ('lead', 'side-chat', 'active', 0, 'parent');
+      INSERT INTO orca_teams VALUES ('team', 'lead');
+      INSERT INTO orca_workers VALUES ('worker', 'team');`);
+    const args = { sessionId: 'lead', teamId: 'team', workerId: 'worker' };
+    const assertCommit = vi.fn(() => undefined);
+    assertCommit.mockImplementationOnce(() => undefined);
+    if (mode !== 'handle') assertCommit.mockImplementationOnce(() => undefined);
+    assertCommit.mockImplementationOnce(() => { throw new Error('Lease expired'); });
+    await expect(client.tx('orca.promoteSideChatLead', args, [], assertCommit)).rejects.toThrow(/expired/i);
+    expect(observer.prepare('SELECT side_chat_promoted FROM sessions').pluck().get()).toBe(0);
+    await expect(client.tx('orca.promoteSideChatLead', args, [], assertCommit)).resolves.toEqual({ parentSessionId: 'parent' });
+    expect(observer.prepare('SELECT side_chat_promoted FROM sessions').pluck().get()).toBe(1);
+  } finally {
+    await client?.dispose();
+    observer.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe('runtime SQLite corruption containment', () => {
   it.each(['inline', 'file', 'handle'])('isolates a damaged instance and preserves other databases (%s)', async (mode) => {
     const useInlineWorker = mode === 'inline';
@@ -95,12 +160,8 @@ describe('runtime SQLite corruption containment', () => {
         dispose: async () => { handle.close(); }, onCorruption: notify }) : await createDbClient({ useInlineWorker, workerScriptPath, dbPath, drizzleDir, onCorruption: notify,
         betterSqliteModulePath: require.resolve('better-sqlite3'),
         sqliteVecExtPath: path.join(dir, 'no-vector') });
-      // Catalog scans also read other owners' read-only databases. Their
-      // corruption must fail the scan, without quarantining this healthy client.
       await client.exec('CREATE TABLE sessions(id TEXT, status TEXT, working_dir TEXT)');
       const catalogPath = path.join(dir, 'cindy-current.db');
-      // The reader requires the production basename; use a separate isolated
-      // client below rather than renaming an open SQLite database.
       const otherPath = path.join(dir, 'cindy-other.db');
       const other = new Database(otherPath);
       other.exec('CREATE TABLE sessions(id TEXT, status TEXT, working_dir TEXT)');
@@ -126,8 +187,6 @@ describe('runtime SQLite corruption containment', () => {
         let nativeFailure: unknown;
         expect(() => client!.drizzle.transaction((tx) => {
           try { tx.get(sql`SELECT count(*) AS n FROM damaged`); } catch (error) { nativeFailure = error; }
-          // Even a caller swallowing the native failure cannot commit the
-          // remainder of the transaction or continue through a cached builder.
           return 'must not commit';
         }, { behavior: 'immediate' })).toThrow(expect.objectContaining({ code: 'DB_TRANSPORT_NOT_SENT' }));
         expect(nativeFailure).toMatchObject({ code: 'SQLITE_CORRUPT' });
@@ -148,7 +207,6 @@ describe('runtime SQLite corruption containment', () => {
       expect(await healthy.queryOne('SELECT 42 AS n')).toEqual({ n: 42 });
       await client.dispose();
       await client.dispose();
-      // A new instance has no inherited corruption latch.
       expect(await healthy.queryOne('SELECT 43 AS n')).toEqual({ n: 43 });
     } finally {
       post.mockRestore();
@@ -159,13 +217,11 @@ describe('runtime SQLite corruption containment', () => {
   }, 15_000);
 });
 
-/** Shared real-WAL failure input; caller owns the exclusively synthetic path. */
 async function damageFixture(client: Pick<DbClient, 'query' | 'queryOne' | 'exec'>, dbPath: string): Promise<void> {
   await client.query('PRAGMA journal_mode = WAL');
   await client.exec('CREATE TABLE damaged(id INTEGER PRIMARY KEY, payload TEXT)');
   await client.exec("WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000) INSERT INTO damaged SELECT x, printf('%0500d',x) FROM n");
   expect(await client.queryOne('SELECT count(*) AS n FROM damaged')).toEqual({ n: 1000 });
-  // A syntax error containing 'malformed' is recoverable, never corruption.
   await expect(client.query('malformed SQL')).rejects.toMatchObject({ code: 'SQLITE_ERROR' });
   expect(await client.queryOne('SELECT 7 AS n')).toEqual({ n: 7 });
   const root = await client.queryOne<{ rootpage: number }>("SELECT rootpage FROM sqlite_master WHERE name='damaged'");
@@ -180,8 +236,6 @@ async function damageFixture(client: Pick<DbClient, 'query' | 'queryOne' | 'exec
 }
 
 
-// Same worker entry as the shipped client; backpressure only changes whether
-// follow-up work has crossed postMessage when the first corrupt response arrives.
 it.each([1, 128])('does not execute queued/posted writes after corruption (capacity=%s)', async (maxInFlightRpcs) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-corrupt-queue-'));
   const dbPath = path.join(dir, 'synthetic.db');

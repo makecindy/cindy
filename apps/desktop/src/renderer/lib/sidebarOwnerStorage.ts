@@ -83,8 +83,6 @@ try {
     });
   }
 } catch {
-  // Partial unit-test mocks of dataOwnerGeneration may omit subscribeDataOwnerGeneration;
-  // every cache lookup still verifies readCurrentDataOwnerGeneration() directly.
 }
 
 function safeStorage(): Storage | null {
@@ -208,24 +206,16 @@ function tryReuseSettledSessionAuthority(
     settledSessionAuthority = null;
     return null;
   }
-  // Never reuse a session-scoped cache before the immutable envelope exists in
-  // localStorage: initialization requires live exclusivity (`canInitialize`)
-  // and commit fences from Main.
   if (!state || state.kind !== 'envelope') {
     return null;
   }
   const authority = settledSessionAuthority.authority;
   if (requireFreshPinnedConsumed) {
-    // `pinnedLegacyConsumed` is monotonic (false -> true). Once Main has
-    // recorded it for the claimed owner, it can never revert.
     return authority.claimed && authority.pinnedLegacyConsumed ? authority : null;
   }
   if (state.envelope.ownerId === ownerId) {
-    // Same-owner envelope: immutable once claimed; never cache blocked/unclaimed state.
     return authority.claimed ? authority : null;
   }
-  // Foreign envelope: this owner can never claim or read it and only needs
-  // confirmation that `ownerId` is the active generation-fenced owner.
   return authority;
 }
 
@@ -304,8 +294,6 @@ function readOwnerAuthority(
   }
   if (available) return authority?.dataOwnerId === ownerId ? authority : null;
 
-  // Renderer storage unit tests run without preload. Production renderer calls
-  // always have the synchronous Main authority above.
   return import.meta.env.MODE === 'test'
     ? {
         dataOwnerId: ownerId,
@@ -321,13 +309,6 @@ function sameAuthority(left: OwnerAuthority, right: OwnerAuthority): boolean {
   return left.dataOwnerId === right.dataOwnerId && left.ownerGeneration === right.ownerGeneration;
 }
 
-/**
- * Decide the only safe transition before a first owner-scoped write.
- *
- * Existing scoped state is already authoritative. Otherwise an unresolved or
- * malformed shared claim must not be shadowed; a known foreign claim is safe
- * because its legacy snapshot can never belong to the current owner.
- */
 function scopedWritePlan(
   state: ClaimState,
   ownerId: string,
@@ -360,10 +341,6 @@ function initializeLegacyEnvelope(
 
   let values: LegacySidebarValues;
   try {
-    // A bare v1 marker was written by an unreleased intermediate build. It
-    // reserved an owner but did not record which roots were already consumed.
-    // Upgrading it with an empty fallback avoids guessing that downgrade-era
-    // unscoped writes belong to that owner.
     values =
       previous.kind === 'bare'
         ? emptyLegacyValues()
@@ -442,7 +419,6 @@ function getLegacyEnvelope(
   return initializeLegacyEnvelope(storage, ownerId, state, authority);
 }
 
-/** Read scoped state first, then the immutable first-upgrade fallback. */
 export function readSidebarOwnerStorage(baseKey: string, ownerId: string | null): string | null {
   if (!ownerId) return null;
   const storage = safeStorage();
@@ -491,10 +467,6 @@ export function writeSidebarOwnerStorage(
   }
 }
 
-/**
- * Pinned order migrates to Main storage. The envelope keeps the captured bytes
- * durable until Main reports an authoritative owner-scoped snapshot.
- */
 export function readClaimedLegacySidebarStorage(
   baseKey: string,
   ownerId: string | null,
@@ -524,9 +496,6 @@ export function clearClaimedLegacySidebarStorage(baseKey: string, ownerId: strin
   });
   if (!authority?.claimed) return;
   if (baseKey === PINNED_ORDER_KEY && !authority.pinnedLegacyConsumed) return;
-  // Main's monotonic consumed bit makes the captured pin staging unreadable.
-  // Keep the unscoped root untouched so a concurrently running parent release
-  // never loses the compatibility state it still owns.
   getLegacyEnvelope(storage, ownerId, authority, state);
 }
 

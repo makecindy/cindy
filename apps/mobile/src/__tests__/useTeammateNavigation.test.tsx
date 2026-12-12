@@ -38,8 +38,6 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 describe('header/home shared navigation', () => {
-  // Behavior tier: selecting a teammate updates shared preferences, but must not render the
-  // root navigator again just because its startup gate subscribed to unrelated preferences.
   it('keeps the startup gate idle while teammate navigation and home preferences change', async () => {
     const releaseSplash = vi.fn();
     let gateRenders = 0;
@@ -63,8 +61,6 @@ describe('header/home shared navigation', () => {
     expect(gateRenders - hydratedRenders).toBe(0);
     expect(releaseSplash).toHaveBeenCalledTimes(1);
   });
-  // Behavior tier: narrowing the startup subscription must still start the read itself and
-  // wait for each account's stored state, without relying on a mounted home/navigation hook.
   it('releases the splash only after the current account preferences finish loading', async () => {
     const releaseSplash = vi.fn();
     const reads: Array<(raw: string | null) => void> = [];
@@ -82,9 +78,6 @@ describe('header/home shared navigation', () => {
     await act(async () => reads[1](JSON.stringify({ teammatesCollapsed: true })));
     expect(releaseSplash).toHaveBeenCalledTimes(1);
   });
-  // PR #7079: the drawer must unmount before routing. Existing tests only covered immediate home
-  // pushes; one teammate or creation receipt with a deferred host push reproduces the regression.
-  // Unit tier, real navigation hook; the queued route must survive the source hook's unmount.
   it.each(['existing', 'created'] as const)('waits for the drawer to close before opening an %s teammate', async (kind) => {
     let routeAfterClose: (() => void) | undefined;
     await render(href => { routeAfterClose = () => h.push(href); });
@@ -95,8 +88,6 @@ describe('header/home shared navigation', () => {
     routeAfterClose?.();
     expect(h.push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: '/resources/[collectionId]/[resourceId]' }));
   });
-  // Unit: #7929 changed the existing default. An old fold-only record must show avatars
-  // without writing an override; explicit false must survive remounts and account switches.
   it('restores the ordinary avatar choice after toggling the inbox choice during a late read', async () => {
     vi.useFakeTimers();
     let finish!: (raw: string) => void;
@@ -157,7 +148,6 @@ describe('header/home shared navigation', () => {
     expect(result.showCollapsedTeammateAvatars).toBe(true);
     expect(result.teammatesCollapsed).toBe(true);
   });
-  // Unit: a rejected storage read has no user override and must retain the original default.
   it('keeps avatars on without writing an override when reading preferences fails', async () => {
     h.get.mockRejectedValueOnce(new Error('storage unavailable'));
     await render();
@@ -182,8 +172,6 @@ describe('header/home shared navigation', () => {
     expect(await readHomeNavigationPreferences(result.owner)).toEqual({ lastTeammate: teammateIdentity(teammate) });
     expect(h.set).toHaveBeenCalledTimes(1);
   });
-  // Tier: behavior. After "continue on another computer" the cloud view replaced itself with the new chat, but the old
-  // computer's chat it was opened from stayed underneath, so back showed it ("Computer not connected") before the list.
   it('handing over from the cloud view also drops the old computer\'s chat, so back goes to the list', async () => {
     const moved = { ...teammate, key: 'win:writer', host: { deviceId: 'win', deviceName: 'Studio' } };
     const old = { name: 'resources/[collectionId]/[resourceId]', key: 'old', params: { resourceId: 'writer', deviceId: 'mac' } };
@@ -194,7 +182,6 @@ describe('header/home shared navigation', () => {
       collectionId: 'teammates', resourceId: 'writer', resourceKind: 'bot', deviceId: 'win', deviceName: 'Studio', title: 'Writer',
     } }] });
     expect(h.replace).not.toHaveBeenCalled();
-    // Opened straight from the list: only the cloud view is replaced.
     h.reset.mockClear(); h.routes = [list, cloud];
     await act(async () => result.openTeammate(moved, { replace: true, leaving: { botId: 'writer', deviceId: 'mac' } }));
     expect(h.reset).not.toHaveBeenCalled(); expect(h.replace).toHaveBeenCalledTimes(1);

@@ -12,12 +12,10 @@ function unsupportedMarker(reason: ScheduleUnsupportedReason): string {
   return `[SCHEDULE_UNSUPPORTED:${reason}]`;
 }
 
-/** Detail of an existing INVALID_PARAMS reply. Older clients can show the fallback text. */
 export function formatScheduleUnsupportedMessage(reason: ScheduleUnsupportedReason, detail: string = FALLBACK_MESSAGES[reason]): string {
   return `${unsupportedMarker(reason)} ${detail}`;
 }
 
-/** Only interpret known markers at the start of a decoded INVALID_PARAMS reason. */
 export function parseScheduleUnsupportedReason(message: string): ScheduleUnsupportedReason | undefined {
   return UNSUPPORTED_REASONS.find(reason => message.startsWith(unsupportedMarker(reason) + ' '));
 }

@@ -4,7 +4,6 @@ import { auxiliaryUsageReceipts, dailySessionUsage, sessions } from './schema.js
 import { localDayKey } from './dailySpend.js';
 import { getDbClient } from './client/current.js';
 
-/** 每日 × 任务的 token 行 (daily_session_usage)。 */
 export interface DailySessionUsageRow {
   day: string;
   sessionId: string;
@@ -12,7 +11,6 @@ export interface DailySessionUsageRow {
   auxiliaryTokens?: number;
 }
 
-/** 用量历史展示任务所需的元数据 (取任务当前值, 不是每轮事实)。 */
 export interface UsageTaskMeta {
   sessionId: string;
   title: string;
@@ -21,11 +19,9 @@ export interface UsageTaskMeta {
   source?: string | null;
   contextTokens: number;
   contextWindow: number;
-  /** userSendAt 与 updatedAt 中较新者 (unix ms)。 */
   lastActiveAt: number;
 }
 
-/** 给某任务当天累加一笔 turn token(与 daily_model_usage 同一处调用)。 */
 export async function incrementDailySessionUsage(
   sessionId: string,
   tokens: number,
@@ -43,10 +39,6 @@ export async function incrementDailySessionUsage(
     .run();
 }
 
-/**
- * 所有记过用量、且仍存在(未删除)的任务的当前元数据。
- * 这是任务元数据的完整集合:调用方据此覆盖旧元数据,不在集合里的任务视为已删除。
- */
 export async function getUsageTaskMeta(client = getDbClient()): Promise<UsageTaskMeta[]> {
   const db = client.drizzle;
   const rows = await db
@@ -92,10 +84,6 @@ export async function getUsageTaskMeta(client = getDbClient()): Promise<UsageTas
   }));
 }
 
-/**
- * 读取 sinceDay(含)之后的每日 × 任务行,并附上全部任务的当前元数据(getUsageTaskMeta)。
- * 已删除任务的行不返回 —— 与侧栏一致, 删掉的任务不再出现在排行里。
- */
 export async function getSessionUsageSince(
   sinceDay: string,
 ): Promise<{ rows: DailySessionUsageRow[]; tasks: UsageTaskMeta[] }> {

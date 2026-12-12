@@ -13,38 +13,23 @@ import {
 
 export type QuestionRequest = Extract<InteractionRequest, { kind: 'ask_user_question' }>;
 
-/** Hook interaction.request 一张卡最多带的按钮数。 */
 const MAX_CARD_BUTTONS = 24;
 
-/**
- * 单题卡的呈现参数（官方飞书 / Lark 一题一张卡）。不传时为多题合卡：题号 + 「题号·选项号」按钮。
- * 只换呈现，答案模型、防旧按钮与提交规则不变。
- */
 export interface QuestionCardLook {
-  /** 卡片标题，默认「❓」。 */
   title?: string;
-  /** 需要显式提交时的按钮文字，默认「提交答案」。 */
   submitLabel?: string;
-  /**
-   * 单题版式：只渲染第一题，正文不加题号，按钮只写选项文字；答完后收成回执——标题写结论，
-   * 正文只留弱化的原问题，不再列选项和提示。正文按 Markdown 输出（带说明的选项名加粗）。
-   */
   single?: boolean;
-  /** 把一行文字写成渠道的弱化样式（如飞书的灰色字），用于选项说明、提示语和回执里的原问题。不传则原样。 */
   muted?: (line: string) => string;
 }
 
-/** 回执标题里能直接写下的答案长度；更长或多行的答案放进正文，标题只留题目的短标签。 */
 const RECEIPT_TITLE_ANSWER_MAX = 60;
 
-/** 题干已自带「可多选」说明时不再追加（模型常把它写进题干，追加后会重复两遍）。 */
 function withMultiSelectHint(question: QuestionRequest['questions'][number]): string {
   if (!question.multiSelect) return question.question;
   const hint = imText('imBot.text.questions.multiSelectHint');
   return question.question.includes(hint.trim()) ? question.question : `${question.question}${hint}`;
 }
 
-/** One shared choice model for every IM transport. Host owns the final answer. */
 export function createQuestionCard(
   request: QuestionRequest,
   controls: QuestionControls,
@@ -58,7 +43,6 @@ export function createQuestionCard(
   let revision = 0;
   let closed = false;
   let submitted = false;
-  /** Host 收口时的最终答案（在 App 里答的也算）；收口前为 undefined，展示用本卡上的选择。 */
   let settledAnswers: Record<string, string> | undefined;
   let tail = Promise.resolve();
   const requiresSubmit = request.questions.length > 1
@@ -70,7 +54,6 @@ export function createQuestionCard(
     return encodeAskOptionAnswers(q.multiSelect === true,
       [...(selections.get(qi) ?? [])].sort((a, b) => a - b).map(oi => q.options![oi].label));
   };
-  /** 卡片上展示的答案：收口后以 Host 的最终答案为准（查找顺序同 Host 侧），之前是本卡上的选择。 */
   const shownAnswer = (qi: number): string => {
     if (!settledAnswers) return answerFor(qi);
     const q = request.questions[qi];
@@ -96,13 +79,9 @@ export function createQuestionCard(
       ...resolvedLine(i),
     ].join('\n')).join('\n\n');
   };
-  /** 按钮总数超过传输上限时不发选项按钮(见 render): 选项必须逐行写在正文里, 靠编号文字作答。 */
   const choiceButtonsOmitted = (): boolean =>
     request.questions.reduce((count, q) => count + (q.options?.length ?? 0), 0) + (requiresSubmit ? 1 : 0)
       > MAX_CARD_BUTTONS;
-  // 单题版式：题干单独成段（不以「1.」开头，避免 Markdown 把后面的行并进同一个列表项）；
-  // 选项只有带说明、预览、或按钮放不下时才逐行列出，否则按钮已经写全了选项。带说明或预览时
-  // 选项名加粗、说明弱化，一眼分得清哪段是选项、哪段是解释与预览。
   const singleBody = (): string => {
     const q = request.questions[0];
     const options = q.options ?? [];
@@ -119,10 +98,6 @@ export function createQuestionCard(
       ...resolvedLine(0).flatMap(line => ['', line]),
     ].join('\n');
   };
-  /**
-   * 单题版式答完（或 Host 收口）后的回执：标题写结论，正文只留弱化的原问题。答完还把题干、全部选项
-   * 和提示留在卡片上，聊天里就堆着一张张过期的表单。还在作答、或被中止时返回 undefined，照常画题目。
-   */
   const receipt = (): InteractiveCardSpec | undefined => {
     if (!look.single || !(closed || submitted)) return undefined;
     const q = request.questions[0];
@@ -130,7 +105,6 @@ export function createQuestionCard(
     const question = muted(q.question);
     const base = { buttonLayout: 'list' as const, buttons: [] };
     if (!answer) {
-      // 没拿到这道题的答案就收口了（超时、轮次结束）：标题不变，只说明卡片已失效。
       return settledAnswers
         ? { ...base, title: look.title ?? '❓', body: `${question}\n\n${imText('imBot.text.questions.expired')}` }
         : undefined;
@@ -156,11 +130,8 @@ export function createQuestionCard(
     return {
       title: look.title ?? '❓',
       body: [body(), status ?? hintText()].filter(Boolean).join('\n\n'),
-      // 选项文案常常较长: 一行一个满宽按钮, 不挤在同一行被压缩。
       buttonLayout: 'list',
       buttons: closed || submitted ? [] : [
-        // Hook interaction.request allows 24 buttons. Oversized forms retain all
-        // choices in the numbered body and the same text-answer/submit path.
         ...(choices.length + submit.length <= MAX_CARD_BUTTONS ? choices : []),
         ...submit,
       ],
@@ -178,7 +149,6 @@ export function createQuestionCard(
     settledAnswers = decision.kind === 'ask_user_question' ? decision.answers : {};
     const answers = formatAskAnswersForDisplay(settledAnswers);
     if (!answers) return update(imText('imBot.text.questions.expired'));
-    // 每道题下面已经写着它的最终答案，末尾不再重复一遍「已选」；答案对不上任何一题时才用汇总行兜底。
     return update(request.questions.some((_, qi) => displayAnswer(qi))
       ? '' : imText('imBot.text.questions.resolved', { option: answers }));
   }, () => { closed = true; return update(); }).catch(() => undefined);
@@ -219,8 +189,6 @@ export function createQuestionCard(
           const value = answerFor(qi);
           answers[answerKey(q)] = value;
         });
-        // 还有必答题没答(或答案不合约束)时不提交, 但要在卡片上说明缺哪几题 —— 否则用户点了提交、
-        // 渠道已回「已收到」, 卡片却毫无变化, 看起来像点击失效。
         const missing = request.questions.flatMap((q, qi) =>
           (!answers[answerKey(q)] && q.answerConstraints?.required !== false)
             || askAnswerError(q, answers[answerKey(q)]!) ? [qi + 1] : []);

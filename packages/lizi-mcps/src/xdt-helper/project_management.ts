@@ -88,7 +88,6 @@ export function registerProjectManagementTools(
     format: (data: T) => Record<string, unknown>,
   ) {
     const context = deps.getSessionContext();
-    // A plugin acts on the current account without borrowing a task.
     if (!context.sessionId && context.hostCaller?.kind !== "plugin")
       return errorPayload(
         "NO_SESSION_CONTEXT",

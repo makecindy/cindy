@@ -1,5 +1,3 @@
-/** Settings → Personalization: native Codex compaction preference. */
-
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 

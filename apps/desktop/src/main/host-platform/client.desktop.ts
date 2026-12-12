@@ -1,3 +1,11 @@
+import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
+import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
+import { contributionTransferStatus } from '../plugin-contributions/host.js';
+import { readOwnedPublisherTransfer } from '../plugin-publisher/host.js';
+import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
+import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
+import { registeredDesktopClientId } from '../devStartupStatus.js';
+import { runSshWindowRequest } from './ssh-window.desktop.js';
 import { checkForwardedProjectWrite } from './project-writes.desktop.js';
 import { app, webContents } from 'electron';
 import { randomUUID } from 'node:crypto';
@@ -6,16 +14,17 @@ import { COMPUTER_TOOL_NAMES } from '@cindy/mcps/computer';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import { getAuthState } from '../authManager.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getComputerMcpDeps, cleanupComputerDriverSession, hasActiveComputerDriverOperations } from '../mcp-integrations/computer.desktop.js';
 import { isComputerPermissionGuideActive } from '../computer-permission-guide/window.js';
 import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.desktop.js';
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
 import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maintenance-lease.js';
 
-/** Only Main owns this socket and its bearer. It delegates to the existing signed
- * input and embedded browser implementations, not a second input coordinator. */
-export function connectHostPlatformClient(config: HostDelegationConfig) {
+import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
+
+export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null,
+  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>, applyPreference?: ReturnType<typeof createSessionPreferenceWindow>) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -41,8 +50,6 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
     if (closed || isAppSessionBoundaryPending() || (ownerId && (getAuthState().user?.id !== ownerId || activeOwnerScopeKey() !== ownerScope)))
       throw Error('PLATFORM_OWNER_CHANGED');
   };
-  // Install the webview admission fence before evaluating live state. There is
-  // no await between the scan and freezing: a new guest cannot slip past it.
   const guarded = new Set<Electron.WebContents>();
   const beforeAttach = (event: Electron.Event) => { if (pause) event.preventDefault(); };
   const guard = (contents: Electron.WebContents) => {
@@ -67,7 +74,10 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
           throw Error('PLATFORM_OWNER_CHANGED');
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
-        return { protocol: 1, id, pid: process.pid, frozen: pause !== null };
+        const registrationId = registeredDesktopClientId();
+        return { protocol: 1, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true,
+          ...(registrationId && { sshWindowRegistrationId: registrationId }),
+        };
       }
       if (!ownerId) throw Error('PLATFORM_IDENTITY_REQUIRED');
       check(); signal.throwIfAborted();
@@ -75,10 +85,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
       if (op.method === 'freeze') {
         if (pause) return true;
         if (!browser.canReleaseClient()) return false;
-        // Even an unreported guest can carry an in-progress form or page script.
         if (webContents.getAllWebContents().some(contents => !contents.isDestroyed() && contents.getType() === 'webview')) return false;
-        // Window-local CuaDriver installs, updates, and permission guides run in this
-        // Electron process; swapping the window while one is active would interrupt it.
         const nextMaintenancePause = pauseComputerDriverMaintenanceForClientUpgrade(
           () => hasActiveComputerDriverOperations() || isComputerPermissionGuideActive(),
         );
@@ -100,6 +107,52 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'preference.prepareSessionModel':
+        case 'preference.applySessionModel': {
+          if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
+          const receipt = await applyPreference(op.method === 'preference.prepareSessionModel'
+            ? { method: op.method, owner: op.owner, pref: op.pref }
+            : { method: op.method, owner: op.owner, ticket: op.ticket }, signal);
+          check();
+          return receipt;
+        }
+        case 'plugin.publisherStatus':
+        case 'plugin.contributionStatus': {
+          if (typeof op.transferId !== 'string' || !op.transferId.trim() || op.transferId.length > 256 ||
+            op.ownerId !== ownerId) throw Error('PLATFORM_OPERATION_INVALID');
+          check(); signal.throwIfAborted();
+          if (op.method === 'plugin.publisherStatus') {
+            const progress = readOwnedPublisherTransfer(op.transferId, getActiveAppSession());
+            if (!progress) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+            return checkedTransferStatus(op.method, op.transferId, { progress });
+          }
+          return checkedTransferStatus(op.method, op.transferId, contributionTransferStatus(op.transferId));
+        }
+        case 'im.readTaskDefaults': return imTaskDefaults?.read() ?? null;
+        case 'ssh.window-confirmation': {
+          if (!isSshWindowConfirmation(value) || value.ownerId !== ownerId
+            || value.registrationId !== registeredDesktopClientId()) {
+            throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+          }
+          const answer = await runSshWindowRequest(getMainWindow?.(), value.request, signal);
+          check(); signal.throwIfAborted();
+          if (value.registrationId !== registeredDesktopClientId()) throw Error('PLATFORM_SSH_WINDOW_SCOPE_INVALID');
+          return { nonce: value.nonce, ownerId, answer };
+        }
+        case 'review.workspace':
+        case 'review.confirm':
+        case 'review.verify': {
+          check(); signal.throwIfAborted();
+          return requestWindowReview(op.ticket, op.operation, op.child, op.method, op.payload);
+        }
+        case 'review.consume': {
+          check(); signal.throwIfAborted();
+          return consumeWindowReview(op.ticket, op.operation, op.child);
+        }
+        case 'review.release': {
+          check(); signal.throwIfAborted();
+          return releaseWindowReview(op.ticket, op.operation, op.child);
+        }
         case 'project.check': return checkForwardedProjectWrite(op.requestId, op.check, signal);
         case 'computer.status': return computer.getStatus();
         case 'computer.describe': return computer.describeDesktop?.();
@@ -136,14 +189,12 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
       followRedirects: false, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
     });
     const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute });
-    socket.on('error', () => { /* No payload/header logging. close drives recovery. */ });
+    socket.on('error', () => { });
     socket.once('close', () => {
-      // Cancellation is not completion. Wait for every dispatched operation to
-      // settle locally before admitting this process on a replacement socket.
       void peer.whenDrained().then(() => {
         if (closed) return;
         try { check(); } catch { return; }
-        retryTimer = setTimeout(() => { if (!closed) { try { connect(); } catch { /* owner changed */ } } }, retryMs);
+        retryTimer = setTimeout(() => { if (!closed) { try { connect(); } catch { } } }, retryMs);
         retryMs = Math.min(retryMs * 2, 5000);
       });
     });
@@ -153,8 +204,6 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
     if (closed) return;
     closed = true; clearTimeout(retryTimer); rpc.close(); socket.terminate();
     await rpc.whenDrained();
-    // Drain calls before owner teardown; cleanup must finish before another
-    // account connects. A browser cleanup failure must not leave input frozen.
     const cleanup = await Promise.allSettled([browser.dispose(),
       ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);
     computerSessions.clear();
@@ -167,5 +216,5 @@ export function connectHostPlatformClient(config: HostDelegationConfig) {
   })();
   connect();
   app.once('before-quit', () => { void close(); });
-  return { close };
+  return { close, id };
 }

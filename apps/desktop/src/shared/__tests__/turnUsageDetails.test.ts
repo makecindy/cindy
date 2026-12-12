@@ -204,9 +204,6 @@ describe('mergeTurnUsageDetailsForMessage', () => {
   });
 });
 
-// 生产入口：buildTurnUsageDetails / normalizeTurnUsageDetails（轮末落库与读回消息用量明细）。
-// 规则依据：轨迹只用于重现速度图，来自引擎事件与旧数据的原始值；格式不对只能丢掉图，
-// 不能让整条用量明细失效，读回落库数据时也不能把图弄丢。unit。
 describe('turn generation trace', () => {
   const tokens = { inputTokens: 10, outputTokens: 20 };
   const trace = { durationMs: 9000, requests: 3, speed: [[1000, 42.5]], marks: [[3000, 516, 1], [6000, 0, 1], [9000, -1, 1]], reportedOutputTokens: 1500 };

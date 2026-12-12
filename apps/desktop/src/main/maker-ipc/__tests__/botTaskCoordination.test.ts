@@ -45,7 +45,6 @@ it('revalidates the execution on restored queue dispatch', async () => {
   db.exec('UPDATE bot_delegations SET run_sequence = 3');
   await expect(assertBotTaskCoordination('parent', receipt)).rejects.toThrow('changed');
 });
-// A coordination message queued by a V1 delegated task before the upgrade still restores and dispatches.
 it('keeps the source and body durable, but puts the coordination instruction only in model input', () => {
   const input = { message: 'File ownership agreement', persistedContent: '[UI_ACTION_TRIGGER]File ownership agreement', botTaskCoordination: receipt };
   const item = { ...input, text: input.persistedContent, agentOmitsTriggerPrefix: true,
@@ -62,8 +61,6 @@ it('keeps the source and body durable, but puts the coordination instruction onl
   expect(JSON.stringify(wire)).not.toContain('[UI_ACTION_TRIGGER]');
   expect(redactQueueItemForSharedGuest(restored)).not.toHaveProperty('botTaskCoordination');
   expect(redactMessageOriginForSharedGuest({ botTaskCoordinationInput: receipt })).toEqual({});
-  // New route snapshots include the owner's private provider/computer identity;
-  // guests retain the existing attribution boundary on both history and pushes.
   expect(redactMessageOriginForSharedGuest({ dispatchRoute: { providerId: 'private', agentDeviceId: 'private' } })).toEqual({});
 });
 it('strips forged receipts from direct renderer/device-link sends', () => {

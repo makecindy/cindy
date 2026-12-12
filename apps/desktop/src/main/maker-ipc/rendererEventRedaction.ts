@@ -1,23 +1,28 @@
-/**
- * The renderer-boundary projection of an agent event, shared by Desktop and the Node Host. Moved
- * verbatim from maker-ipc/register.ts, which imports it; the tool-input redaction it applies comes
- * from toolInputRedaction.ts, the function register.ts already used through the message
- * persistence. Every other import is unchanged.
- */
-
+import { createHash } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { HOST_TURN_EVENT_TYPES, type HostTurnMark } from '@cindy/maker-shared';
 import { redactToolInputForUntrustedBoundary } from '../toolInputRedaction.js';
 
+export function hostTurnFor(event: AgentEvent): HostTurnMark | undefined {
+  if (!HOST_TURN_EVENT_TYPES.has(event.type) || event.turnScope === 'background') return undefined;
+  const instanceId = event.sessionInstanceId;
+  const seq = event.sessionTurnGeneration;
+  if (typeof instanceId !== 'string' || !instanceId) return undefined;
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return undefined;
+  return { runtime: createHash('sha256').update(instanceId).digest('base64url').slice(0, 22), seq };
+}
+
 export function redactEventForRenderer(event: AgentEvent): AgentEvent {
-  // These are main/maker-core lifecycle fields, not renderer data. Keep them on the main-side
-  // event used for bookkeeping but never expose them through the raw renderer channel.
   const rendererEvent = { ...event };
   delete rendererEvent.turnAttemptToken;
   delete rendererEvent.backgroundTurnStartedAt;
   delete rendererEvent.sessionTurnGeneration;
   delete rendererEvent.sessionInstanceId;
   delete rendererEvent.runtimeRecovery;
+  delete rendererEvent.hostTurn;
+  const hostTurn = hostTurnFor(event);
+  if (hostTurn) rendererEvent.hostTurn = hostTurn;
   if (!event.data || typeof event.data !== 'object') return rendererEvent;
 
   const data = event.data as Record<string, unknown>;
@@ -37,9 +42,6 @@ export function redactEventForRenderer(event: AgentEvent): AgentEvent {
       changed = true;
     }
   }
-  // Main consumes this Cindy-owned durable projection marker before the event
-  // crosses renderer/device-link boundaries. Live task-card payloads therefore
-  // keep their existing wire shape and older mobile clients need no upgrade.
   if (event.type === 'agent_task_update') {
     for (const key of [
       'subagentObservation',

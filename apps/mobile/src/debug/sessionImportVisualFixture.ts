@@ -1,4 +1,3 @@
-/** Synthetic import candidates for the existing __DEV__ visual-mock provider; no real computer is read. */
 const COLLECTION = 'session-import';
 const PRIMITIVE = 'session-import';
 const DAY = 86_400_000;

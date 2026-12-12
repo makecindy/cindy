@@ -351,7 +351,7 @@
  },
  {
   "glob": "apps/desktop/src/renderer/features/cc-agent/lib/runningIndicatorPalette.ts",
-  "reason": "状态动画光球预设配色:6 套预设各按浅色/深色写固定色点(绯红、极光、海洋、日落、薄荷、银白),是装饰性动画的取色参数,不是界面语义色;Light/Dark 分别定值以保证在两种底色上的对比度。设计规范 DESIGN.md「光球 / 像素猫状态配色」登记",
+  "reason": "状态动画光球预设配色:6 套预设各按浅色/深色写固定色点(绯红、极光、海洋、日落、薄荷、银白);闪光 / 点阵单色预设同理(点阵另有荧绿),是装饰性动画的取色参数,不是界面语义色;Light/Dark 分别定值以保证在两种底色上的对比度。设计规范 DESIGN.md「光球 / 像素猫状态配色」登记",
   "matches": [
    {
     "value": "#DF0C27",
@@ -591,6 +591,14 @@
    },
    {
     "value": "#CBD5E1",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#167A3B",
+    "before": "(?:light|dark):\\s*'"
+   },
+   {
+    "value": "#4ADE80",
     "before": "(?:light|dark):\\s*'"
    }
   ],

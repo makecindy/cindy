@@ -23,14 +23,17 @@
   `xdt_image_urls`，取数组第一项(例如 `const selectedImageUrl = result.xdt_image_url ?? result.xdt_image_urls?.[0]`)。
   仅当它是 `cindy-media://` 地址时，才把它原样交给本次要调用的终点工具：缺省为
   `ghost_forge_pack({ dir, icon_source: selectedImageUrl })`；用户已明确要求直接安装时为
-  `ghost_forge_install({ dir, icon_source: selectedImageUrl })`。主机会转成 1024×1024 PNG
-  并嵌入安装包。根据工具回执的 `note` 报告是否嵌入。处理失败时使用原图标或默认符号。
+  `ghost_forge_install({ dir, icon_source: selectedImageUrl })`。主机会转成跨端兼容 PNG
+  （≤ 180 KiB，优先保留 1024×1024，超限时自动缩放压缩以保证手机端正常显示）并嵌入安装包。
+  根据工具回执的 `note` 报告是否嵌入。处理失败时使用原图标或默认符号。
   `icon_source` 只对本次产物生效。后续重新打包或安装时，继续传入已选图片的可用引用。
   需要随源码维护时，用经授权取得的原图替代临时引用，保存为包内图片并在清单中声明。
   对于已有签名的源码，pack 会保留原图标和原签名。需要改包时走发布流水线重新签名。
 - **上传图片**：让用户提供图片，保存到 `assets/icon.png`，并同步把
   `ghost.json` 的 `icon` 字段设为 `assets/icon.png` 后继续；不要要求用户先把图片
-  处理成圆角，宿主负责最终显示形态。
+  处理成圆角，宿主负责最终显示形态。包内图标文件体积不得超过 **180 KiB**（推荐 256×256–512×512
+  压缩 PNG 或 WebP）；`ghost_forge_pack`、`ghost_forge_install` 与公开市场审核都会拦截超限图标，
+  避免旧版手机端因 data URL 超长而退化为默认拼图。
 用户明确要求暂不设置图标时，保持 `icon` 缺省，使用客户端默认符号继续；不要把默认
 符号或纯色色块写成插件包内的图片。缺图不新增打包或安装校验限制，存量插件照常可用。
 
@@ -42,6 +45,10 @@
 
 根据用户请求选交付工具。只需要 `.cindy` 产物时用 `ghost_forge_pack`。用户明确要求安装
 或更新时直接用 `ghost_forge_install`，它已经包含校验和打包。
+
+`ghost_forge_install` 安装到当前会话所在的 Cindy 实例。若另启了独立 Dev 实例用于联调，
+用 `ghost_forge_pack` 生成 `.cindy`，再在目标 Dev 实例中导入。需要在 Dev 预演事件时，从 Dev
+自己的本机会话按授权走 Forge 安装，并使用该实例的回执。
 
 依赖宿主服务的插件沿用 `agent.hostTools` 的声明和批准；动态更新、启停与换版的资源退出规则见
 [宿主服务依赖与生命周期](plugin-host-tools.md#服务依赖与生命周期)。开发迭代继续安装明确选择的本地实例，不新增插件管理写入口。
@@ -86,7 +93,8 @@
    本地安装另有一条临时例外，只对 root 实例生效，见 §4.7：仅 `ghostId` 精确等于 `mivo-canvas`、namespace 为 null 或尚未确认，且精确 oidc-token host 仅为 `mivo-canvas.dsworks.cn` 的组织成员本地安装可解析 audience；
 4. 安装后用本次回执中的实例和版本核对实际入口。有 `command` 时可用
    `$<command> <内容>`，原生按钮和面板按实际位置打开，需要配置时先验证设置或 Setup，
-   依赖事件的插件则用对应的事件验证。界面按约定检查语言和深浅主题。
+   声明 `subscribe.topics` 或 `controlPoints` 的插件用 [`ghost_forge_simulate`（§4.6.5）](plugin-forge-simulation.md)
+   和 Forge 安装回执的 `instanceId` 先预演投递与批准边界，再用真实入口验证插件处理逻辑。界面按约定检查语言和深浅主题。
    交付时区分已打包、已安装或更新以及已运行验证，并说明尚未验证的场景。
 
 发布先沿用用户已选的目标，再用 `ghost_forge_pack`、`ghost_forge_install` 或

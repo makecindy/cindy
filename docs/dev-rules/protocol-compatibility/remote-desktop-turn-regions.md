@@ -17,4 +17,4 @@
 
 ## 验证入口
 
-`packages/device-link/src/__tests__/remoteDesktopIceConfig.test.ts` 与 `remoteDesktopViewerMedia.test.ts` 覆盖分组顺序、无公共区域、过期或错误索引、旧端、撤销和晚到结果。Desktop `captureBoundary.test.ts` 验证授权身份、筛组和捕获边界；Mobile `screen.test.tsx` 验证查询和原生桥交付。自建中转按[协议兼容](../protocol-compatibility.md#自建中转同步维护)运行两包测试与 `@cindy/device-link-relay run interop`。端到端探测和真实设备体验分别验收，SDK 单元测试不代替它们。
+`packages/device-link/src/__tests__/remoteDesktopIceConfig.test.ts` 与 `remoteDesktopViewerMedia.test.ts` 覆盖分组顺序、无公共区域、过期或错误索引、旧端、撤销和晚到结果。Desktop `captureBoundary.test.ts` 验证授权身份、筛组和捕获边界；Mobile `screen.test.tsx` 验证查询和原生桥交付。自建中转按[协议兼容](../protocol-compatibility.md)运行两包测试与 `pnpm --filter @cindy/device-link-relay run interop`。端到端探测和真实设备体验分别验收，SDK 单元测试不代替它们。

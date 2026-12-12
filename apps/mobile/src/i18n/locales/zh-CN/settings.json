@@ -73,6 +73,8 @@
       "saveFailed": "未能保存壁纸设置。",
       "static": "静态",
       "dynamic": "动态",
+      "visibilityLabel": "壁纸可见度",
+      "blurLabel": "壁纸模糊",
       "motionLabel": "展示方式",
       "options": {
         "none": "无",
@@ -189,7 +191,7 @@
     "checking": "检查中…",
     "checkingAccessibility": "正在检查更新",
     "testFlightCheckingAccessibility": "正在检查内容更新",
-    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请在 TestFlight 中安装；可在 TestFlight 开启「自动更新」后台静默升级。",
     "testFlightNoContentUpdate": "当前没有可用的内容更新。",
     "testFlightContentUpdateUnavailable": "当前构建无法检查内容更新。",
     "googlePlayUpdateManaged": "新版本请在 Google Play 中更新。",
@@ -236,7 +238,15 @@
     "actionReplyPlaceholder": "输入回复",
     "actionNotDelivered": "没有送到电脑，请打开 Cindy 处理。",
     "actionReplyNotDelivered": "回复没有发出，请打开 Cindy 重新发送：{{text}}",
-    "actionRequestEnded": "这条请求已被处理或已过期。"
+    "actionRequestEnded": "这条请求已被处理或已过期。",
+    "liveActivity": "灵动岛与实时活动",
+    "liveActivityHint": "在锁屏和灵动岛上显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveActivitySystemOff": "iOS 设置里关闭了 {{appName}} 的「实时活动」，需要在系统设置中开启后才会显示。",
+    "liveActivityOpenSystem": "打开系统设置",
+    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。",
+    "liveUpdates": "实时更新",
+    "liveUpdatesHint": "在锁屏和状态栏显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveUpdatesSystemOff": "Android 设置里关闭了 {{appName}} 的「实时更新」，需要在系统设置中开启后才会显示。"
   },
   "about": {
     "sectionTitle": "关于这台手机",
@@ -554,7 +564,32 @@
     "keepEditing": "继续编辑",
     "discard": "放弃修改",
     "colors": {
-      "default": "默认色（跟随主题）"
+      "default": "默认色（跟随主题）",
+      "soft": "柔和",
+      "vivid": "鲜明",
+      "gradient": "渐变",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黄",
+      "lime": "青柠",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "长春花",
+      "lilac": "丁香",
+      "orchid": "兰花",
+      "sakura": "樱粉",
+      "rosy": "蔷薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青柠",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "极地",
+      "gradient-tropic": "热带"
     },
     "directories": "项目目录",
     "directoriesHint": "从下一轮起应用于此项目的所有任务。已有任务单独添加的目录会保留。",
@@ -642,6 +677,61 @@
     "configureRealtimeFallback": "配置备用实时语音模型与音色",
     "restoreDefaults": "恢复默认语音设置",
     "sharedSectionTitle": "共享识别能力",
-    "sharedSectionHint": "个人语音词典与声纹过滤同时作用于语音对话与语音输入。"
+    "sharedSectionHint": "个人语音词典与声纹过滤同时作用于语音对话与语音输入。",
+    "realtimeTierStandard": "默认（标准档）",
+    "realtimeTierPro": "高质量（Pro 档）",
+    "realtimeTierCustom": "自定义",
+    "realtimeTierCustomHint": "选择 Cindy AI 或自配的兼容实时语音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 约 {{price}} / 分钟",
+    "realtimeCustomModelTitle": "自定义实时语音模型"
+  },
+  "connection": {
+    "title": "连接"
+  },
+  "aboutCindy": {
+    "title": "关于 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享与礼品卡"
+  },
+  "community": {
+    "sectionTitle": "社区",
+    "officialGroupLabel": "Cindy 反馈交流群",
+    "officialGroupHint": "在 Cindy 内加入官方群聊，与团队和其他用户交流体验、反馈问题。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问题反馈",
+    "toggle": "自动发送崩溃与异常诊断",
+    "footer": "正式版默认关闭，TestFlight、Beta、Canary 等内测版本默认开启，可随时关闭。只发送脱敏后的错误类型、错误码和计数，不会上传对话内容、附件或手机上的详细调试日志。",
+    "unconfigured": "当前版本未配置诊断上传。",
+    "status": {
+      "idle": "暂无待发送的诊断",
+      "uploading": "正在发送…",
+      "pending": "{{n}} 条待发送",
+      "lastUpload": "最近上传 {{time}}",
+      "lastUploadCode": "最近上传 {{time}} · #{{code}}",
+      "waitingNetwork": "等待联网后自动补发"
+    },
+    "snapshot": "发送当前状态快照",
+    "upload": "上传诊断记录",
+    "sending": "发送中…",
+    "enabledFeedback": "已开启，出现崩溃或异常时会自动发送诊断。",
+    "disabledFeedback": "已关闭，手机上待发送的诊断已清空。",
+    "saveFailed": "设置未能保存，重启后可能恢复原值。",
+    "result": {
+      "uploaded": "已发送，反馈编号 #{{code}}",
+      "uploadedCopied": "已发送，反馈编号 #{{code}} 已复制",
+      "uploadedNoCode": "已发送",
+      "queuedOffline": "网络不可用，联网后会自动补发。",
+      "queuedRetry": "暂未发送成功，稍后会自动重试。",
+      "offline": "网络不可用，请联网后重试。",
+      "unconfigured": "当前版本未配置诊断上传。",
+      "consentRequired": "需先同意隐私政策才能上传诊断。",
+      "consentUnknown": "暂时无法确认隐私授权状态，请稍后重试。",
+      "authPending": "正在确认登录状态，请稍后重试。",
+      "busy": "正在发送，请稍候。",
+      "disabled": "请先开启自动发送崩溃与异常诊断。",
+      "failed": "发送失败，请稍后重试。"
+    }
   }
 }

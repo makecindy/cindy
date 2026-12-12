@@ -8,7 +8,6 @@ const isByokVisible = ({ mode, voiceInput }: SettingsSearchContext) =>
 const isCustomAsrVisible = (context: SettingsSearchContext) =>
   isByokVisible(context) && context.voiceInput?.asrProvider === 'custom-realtime-asr';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const voiceInputSettings = defineSettings({
   voiceInput: {
     id: 'voiceInput',
@@ -38,6 +37,30 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.conversation.realtimeModel.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.conversation.realtimeModel.hint',
+    keywordKeys: [
+      'settings.voiceInput.conversation.realtimeModel.tierActiveHint',
+      'settings.voiceInput.conversation.realtimeModel.tierActiveHintWithPrice',
+      'settings.voiceInput.conversation.realtimeModel.tierOptionWithPrice',
+      'settings.voiceInput.conversation.realtimeModel.byokGroup',
+    ],
+    options: [
+      { value: 'tier:standard', labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.standard' },
+      { value: 'tier:pro', labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.pro' },
+      {
+        value: 'custom',
+        labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.custom',
+        descriptionKey: 'settings.voiceInput.conversation.realtimeModel.tiers.customHint',
+      },
+    ],
+  },
+  conversationRealtimeCustomModel: {
+    id: 'settings.voiceInput.conversation.realtimeModel.customModelLabel',
+    fallbackTargetId: 'settings-search-voice-conversation-realtime-model',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-realtime-custom-model',
+    titleKey: 'settings.voiceInput.conversation.realtimeModel.customModelLabel',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.realtimeModel.customModelHint',
   },
   conversationSpeechModel: {
     id: 'settings.voiceInput.conversation.speechModel.label',
@@ -253,8 +276,6 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
-    // The local hint only appears in local mode; it is indexed through
-    // descriptionKeyForContext so cloud search never matches hidden copy.
     keywordKeys: [
       'settings.voiceInput.serviceSource.activeDefaultHint',
       'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',

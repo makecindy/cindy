@@ -1,7 +1,8 @@
 import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { Alert, AppState } from "react-native";
+import { Alert, AppState, Platform } from "react-native";
+import { requireOptionalNativeModule } from "expo-modules-core";
 import { useAuth } from "@/auth/AuthContext";
 import {
   getMobileAuthOwner,
@@ -9,12 +10,15 @@ import {
   subscribeMobileAuthOwner,
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink, type DeviceLinkInvokeOptions } from "@/device-link/DeviceLinkContext";
+import { localNetworkStore } from "@/device-link/localNetworkStatus";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
+  classifyOutboxCreationFailure,
   describeOutboxEnqueueRefusal,
   formatRemoteError,
   isAutoRecoveringRemoteError,
 } from "@/device-link/remoteStatus";
+import { unresponsiveDevicesStore } from "@/device-link/unresponsiveDevicesStore";
 import { i18n } from "@/i18n";
 import {
   bindOutboxProjection,
@@ -33,15 +37,8 @@ import {
   initializeOutboxFiles,
 } from "./durableOutboxFiles";
 import { uploadRetainedAttachment } from "./newSessionAttachmentUploads";
-import {
-  buildRemoteCreateSessionOptions,
-  normalizeCreateSessionResult,
-  resolveNewSessionSkillDraft,
-  shouldDeferDialogueRuntimeStart,
-} from "./newSession";
-import { agentAuthGateHint, confirmNewSessionAgentAuth } from "./agentAuthGate";
-import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from "./agentCapabilitiesCache";
-import { revalidateNewSessionDraftAfterAuth } from "./newSessionRuntimeReconciliation";
+import { resolveNewSessionSkillDraft, sessionFromCreateResult } from "./newSession";
+import { createMobileOutboxCreationHandlers } from "./mobileOutboxCreation";
 import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from "./inputProjection";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { outboxItemAttachments } from "./sessionOutbox";
@@ -61,12 +58,36 @@ import {
 } from "./sessionReferences";
 import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from "./remoteSessionStore";
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
-import { cacheOutboxHistory, hasObservedOutboxHistory } from "./outboxHistoryCache";
+import { cacheOutboxHistory, observedOutboxHistory, readHistoryAnchor } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
 import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
-import type { DurableOutboxRecord } from "./durableOutbox";
+import { createAttachmentBackgroundContinuation } from './attachmentBackgroundContinuation';
+import { finishDurableUploadTransfer } from './durableOutboxUpload';
+import { cancelAdoptedInFlightUploads } from './inFlightUploadAdoption';
+import { beginBackgroundWork } from '@/notifications/backgroundWork';
+import {
+  configureNativeBackgroundUploadRuntime,
+  finishNativeBackgroundUploadEvents,
+  subscribeNativeBackgroundUploadComplete,
+  type NativeBackgroundUploadModule,
+} from './nativeBackgroundUpload';
+
+if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
+  configureNativeBackgroundUploadRuntime({
+    platform: Platform.OS,
+    native: requireOptionalNativeModule<NativeBackgroundUploadModule>('CindyBackgroundWork'),
+    getAppState: () => AppState?.currentState ?? 'active',
+    getNotificationText: () => i18n.t('session.new.slowSend.uploading'),
+    addAppStateListener: (listener) => (
+      typeof AppState?.addEventListener === 'function'
+        ? AppState.addEventListener('change', listener)
+        : { remove() {} }
+    ),
+  });
+}
+import { isDurableOutboxSettled, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,
@@ -76,11 +97,9 @@ import {
   outboxNeedsReconciliation,
   outboxSessionKey,
   peekOutboxSessionClearBoundary,
-  seedOutboxSessionHandoff,
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
 
-/** Runs only while the OS gives the app execution time; foreground/reconnect resume the same ledger. */
 export function MobileOutboxBridge() {
   const auth = useAuth();
   const link = useDeviceLink();
@@ -98,12 +117,20 @@ export function MobileOutboxBridge() {
   const runnerRef = useRef<ReturnType<
     typeof createDurableOutboxDelivery
   > | null>(null);
+  const prevLinkStateRef = useRef<{
+    relayOnline: boolean;
+    connectionEpoch: number;
+    peerReady: Map<string, boolean>;
+  }>({
+    relayOnline: link.status === 'online',
+    connectionEpoch: link.connectionEpoch,
+    peerReady: new Map(),
+  });
   useChatOutboxDelivery(accountId);
   useEffect(() => {
     try {
       initializeComposerAttachmentStage();
     } catch {
-      // A later retain retries before writing; stage cleanup must not block existing outbox delivery.
     }
     let active = true;
     const isCurrent = () =>
@@ -117,12 +144,9 @@ export function MobileOutboxBridge() {
     const needsReconciliation = (record: DurableOutboxRecord) =>
       outboxNeedsReconciliation(record,
         findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
-    // A Host can support durable input for only some tasks. Reuse evidence from
-    // this task and connection when its clear boundary is also known.
     const durableTasks = new Map<string, number>();
+    const durableDevices = new Map<string, number>();
     const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
-    // What a host answered belongs to the connection it answered on: a host that
-    // restarted or was replaced by an older build must be asked again.
     const connectionEpochFor = (deviceId: string) =>
       latest.current.link.getConnectionEpoch?.(deviceId)
       ?? latest.current.link.getConnectionState?.(deviceId).connectionEpoch
@@ -131,12 +155,22 @@ export function MobileOutboxBridge() {
       if (!projection || typeof projection !== 'object') return;
       const value = projection as { inputDeliveryVersion?: unknown; clearBoundaryMs?: unknown };
       const key = outboxSessionKey(r);
-      if (value.inputDeliveryVersion === 1) durableTasks.set(key, epoch);
+      if (value.inputDeliveryVersion === 1) {
+        durableTasks.set(key, epoch);
+        durableDevices.set(r.deviceId, epoch);
+      }
       if (value.clearBoundaryMs === null
         || (typeof value.clearBoundaryMs === 'number' && Number.isFinite(value.clearBoundaryMs))) {
         knownClearBoundaries.set(key, { epoch, value: value.clearBoundaryMs });
       }
     };
+    const attachmentContinuation = createAttachmentBackgroundContinuation({
+      holdConnection: () => latest.current.link.holdBackgroundConnection?.() ?? (() => {}),
+      requestWork: beginBackgroundWork,
+      onIdle: () => {
+        void finishNativeBackgroundUploadEvents().catch(() => undefined);
+      },
+    });
     const { hidden, invokeOwned, readSessionOnce, canRun, sessionPolicy } = createOutboxSessionAccess({
       getSessions: () => remoteSessionStore.getSessions(),
       getRecords: () => mobileDurableOutbox.getSnapshot(),
@@ -160,13 +194,28 @@ export function MobileOutboxBridge() {
         ) {
           knownClearBoundaries.set(outboxSessionKey(record), { epoch, value: null });
         }
-        return session;
+        if (session) return session;
+        if (!record.creation) {
+          const cached = remoteSessionStore.getSessions().find(
+            (candidate) => candidate.id === record.item.sessionId
+              && candidate.deviceLinkDeviceId === record.deviceId
+              && !candidate.pendingLocalCreation
+              && Boolean(candidate.workingDir)
+              && Boolean(candidate.model),
+          );
+          if (cached) return cached;
+        }
+        return undefined;
       },
       isForeground: () => AppState.currentState !== "background" && AppState.currentState !== "inactive",
-      canContinueInBackground: (record) => canDeliverNewSessionInBackground(record) || hasOutboxBackgroundSend(record),
-      canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId),
-      // The list owns an in-flight archive/delete. Avoid delivering the first
-      // input (which would unarchive its task) while that write is settling.
+      canContinueInBackground: (record) =>
+        canDeliverNewSessionInBackground(record)
+        || hasOutboxBackgroundSend(record)
+        || attachmentContinuation.canContinue(record),
+      canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId, {
+        localNetworkStatus: localNetworkStore.getSnapshot().status,
+        isDeviceUnresponsive: unresponsiveDevicesStore.has,
+      }),
       isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
@@ -197,6 +246,21 @@ export function MobileOutboxBridge() {
       dismissCancelled: dismissRecoveredPrecreatedSession,
       store: remoteSessionStore,
     });
+    const {
+      createSessionAndEnqueue,
+      createMissingSession,
+      afterHostSessionReady,
+      cancelUncreatedSession,
+      onDeletedSessionRetired,
+    } = createMobileOutboxCreationHandlers({
+        ownerAccountKey: owner.accountKey,
+        isCurrent,
+        canRun,
+        hidden,
+        getRecords: () => mobileDurableOutbox.getSnapshot(),
+        connectionEpochFor,
+        maker,
+      });
     const delivery = createDurableOutboxDelivery({
       store: mobileDurableOutbox,
       isCurrent,
@@ -206,54 +270,23 @@ export function MobileOutboxBridge() {
         const statusWrite = sessionMetaWriteGuard.begin(sessionId, [], ['status', 'archive-preflight']);
         return () => statusWrite.isLatest() && !sessionPendingWrites.pendingFields(sessionId).includes('status');
       },
-      createMissingDialogue: async (record) => {
-        if (hidden(record)) return false;
-        const draft = record.creation!.draft;
-        const host = maker(record);
-        const auth = await confirmNewSessionAgentAuth(record.deviceId, draft.agentKind, () => host.listProviders());
-        if (auth.unauthenticated) throw new Error(agentAuthGateHint(draft.agentKind));
-        const route = auth.fresh && revalidateNewSessionDraftAfterAuth(draft, auth.fresh,
-          () => getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(record.deviceId, draft.agentKind))?.hasFastMode === true,
-          (key, values) => i18n.t(key, values));
-        if (!canRun(record) || hidden(record)) return false;
-        const effectiveDraft = { ...draft, ...route };
-        const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
-        const epochBeforeCreate = connectionEpochFor(record.deviceId);
-        const result = normalizeCreateSessionResult(await host.createSession({
-          ...buildRemoteCreateSessionOptions(effectiveDraft),
-          id: record.item.sessionId,
-          ...(deferRuntimeStart ? { deferRuntimeStart: true } : {}),
-        }));
-        if (result?.sessionId !== record.item.sessionId) throw new Error(i18n.t('session.new.sessionIdNotAdopted'));
-        const epochAfterCreate = connectionEpochFor(record.deviceId);
-        if (result.session) {
-          remoteSessionStore.upsertDeviceSession(record.deviceId, record.creation?.deviceName ?? '', {
-            ...result.session,
-            ...(result.session.source === undefined ? { source: null } : {}),
-            pendingLocalCreation: false,
-          });
-          if (epochBeforeCreate === epochAfterCreate) {
-            seedOutboxSessionHandoff({
-              accountKey: owner.accountKey,
-              deviceId: record.deviceId,
-              sessionId: record.item.sessionId,
-              clientId: record.item.clientId,
-              connectionEpoch: epochAfterCreate,
-              session: result.session,
-            });
-          }
-        } else {
-          const row = remoteSessionStore.getSessions()
-            .find((session) => session.id === record.item.sessionId && session.deviceLinkDeviceId === record.deviceId);
-          remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
-            pendingLocalCreation: false,
-            creationPreviewOnly: false,
-            ...(row && row.source === undefined ? { source: null } : {}),
-            ...(result.workDir ? { workingDir: result.workDir } : {}),
-          });
-        }
-        return true;
+      classifyCreationFailure: classifyOutboxCreationFailure,
+      createSessionAndEnqueue,
+      optimisticSessionForCreation: (record) => {
+        if (!record.creation) return undefined;
+        const cached = remoteSessionStore.getSessions().find(
+          (candidate) => candidate.id === record.item.sessionId && candidate.deviceLinkDeviceId === record.deviceId,
+        );
+        if (cached) return cached;
+        return sessionFromCreateResult({ sessionId: record.item.sessionId }, {
+          ...record.creation.draft,
+          attachments: outboxItemAttachments(record.item),
+        });
       },
+      createMissingSession,
+      afterHostSessionReady,
+      cancelUncreatedSession,
+      onDeletedSessionRetired,
       onHostSessionReady: (record, session) => {
         if (session.status === 'archived') {
           remoteSessionStore.applySessionPatch(record.deviceId, session.id, { status: 'archived' });
@@ -293,7 +326,7 @@ export function MobileOutboxBridge() {
       knownProjection: (r) => {
         const epoch = connectionEpochFor(r.deviceId);
         const key = outboxSessionKey(r);
-        if (durableTasks.get(key) !== epoch) return undefined;
+        if (durableTasks.get(key) !== epoch && durableDevices.get(r.deviceId) !== epoch) return undefined;
         let boundary = knownClearBoundaries.get(key);
         if (boundary?.epoch !== epoch) {
           const handedOffBoundary = peekOutboxSessionClearBoundary({
@@ -314,15 +347,17 @@ export function MobileOutboxBridge() {
           clearBoundaryMs: boundary.value,
         };
       },
+      canSkipPreSendProjection: (r) => !r.creation && r.clearBoundaryMs !== undefined,
       staleClearBoundary: (error) =>
         formatRemoteError(error).includes("REMOTE_OPTIMISTIC_INPUT_CLEARED"),
       trace: (event, fields) => mobileDebugLog("debug", "device-link", event, {
         ...fields, appState: AppState.currentState,
       }),
       session: (r) => maker(r).getSession(r.item.sessionId),
+      confirmMissingCreationSession: (r, error) => maker(r).confirmMissingCreationSession(r.item.sessionId, error),
       bindProjection: (r) => {
         const apply = bindOutboxProjection(
-          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+          remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
         );
         return (projection) => {
           guard();
@@ -334,7 +369,7 @@ export function MobileOutboxBridge() {
       prepare: async (r, prefetchedSession) => {
         const session = prefetchedSession ?? await readSessionOnce(r);
         guard();
-        if (!session?.workingDir)
+        if (!session?.workingDir && r.creation?.draft.workspaceKind !== 'dialogue')
           throw new Error(i18n.t("session.screen.missingWorkingDir"));
         const item = r.item;
         const firstMessage = r.creation?.draft.selectedSkill
@@ -354,6 +389,7 @@ export function MobileOutboxBridge() {
             pastedTextRanges: item.pastedTextRanges,
             slashCommandRanges: item.slashCommandRanges,
             replyQuote: readChatReplyQuote(item.replyQuote) ?? undefined,
+            voiceDictation: item.voiceDictation === true,
           },
         );
         guard();
@@ -380,8 +416,23 @@ export function MobileOutboxBridge() {
           r.deviceId,
         );
       },
-      upload: (r, upload) => uploadRetainedAttachment(r, upload, () => latest.current.auth.getAccessToken(),
-        () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
+      onUploadCommitted: finishDurableUploadTransfer,
+      upload: (r, upload, opts) => uploadRetainedAttachment(
+        r,
+        upload,
+        () => latest.current.auth.getAccessToken(),
+        () => isCurrent() && mobileDurableOutbox.getSnapshot().some(
+          (entry) =>
+            entry.accountId === r.accountId
+            && entry.deviceId === r.deviceId
+            && entry.item.sessionId === r.item.sessionId
+            && entry.item.clientId === r.item.clientId
+            && !entry.cancelRequested
+            && !isDurableOutboxSettled(entry),
+        ),
+        opts?.signal,
+        opts?.onPendingTransfer,
+      ),
       onHandedOff: endNewSessionBackgroundDelivery,
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
@@ -389,9 +440,9 @@ export function MobileOutboxBridge() {
         await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
         guard();
       },
-      // A later projection can confirm delivery even if the enqueue reply was lost.
       accepted: async (record) => {
         endOutboxBackgroundSend(record);
+        endNewSessionBackgroundDelivery(record);
       },
       enqueue: async (r, preSend, onRequestWritten) => {
         const projection = await maker(r, preSend ? { preSend, onRequestWritten } : undefined).input.enqueue(
@@ -405,10 +456,7 @@ export function MobileOutboxBridge() {
           },
         );
         endOutboxBackgroundSend(r);
-        // An automatic first-message delivery must not undo a later archive.
         if (r.creation) return projection;
-        // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
-        // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
         void unarchiveSessionAfterSend(
           r.item.sessionId,
           r.deviceId,
@@ -423,7 +471,7 @@ export function MobileOutboxBridge() {
         ) === true,
       cancel: async (r, unsentGeneration) => {
         const apply = unsentGeneration ? bindOutboxProjection(
-          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+          remoteSessionStore, r.item.sessionId, r.deviceId, () => connectionEpochFor(r.deviceId),
         ) : undefined;
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
@@ -443,19 +491,19 @@ export function MobileOutboxBridge() {
         const messages = await maker(r, fresh ? { noResultCache: true } : undefined).aroundMessagesByClientId(
           r.item.sessionId,
           r.item.clientId,
-          { radius: 1 },
+          { radius: r.historyConfirmed ? 0 : 1 },
         );
         guard();
-        const found = messages.some(
+        const match = messages.find(
           (m) => m.sessionId === r.item.sessionId && m.clientId === r.item.clientId && m.role === "user",
         );
-        if (found)
-          remoteSessionStore.mergeMessages(r.item.sessionId, messages, {
-            authority,
-          });
-        return found;
+        if (!match) return false;
+        remoteSessionStore.mergeMessages(r.item.sessionId, messages, {
+          authority,
+        });
+        return readHistoryAnchor(match) ?? true;
       },
-      observedHistory: (r) => hasObservedOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId),
+      observedHistory: (r) => observedOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId),
       legacyHistory: async (r) => {
         const sessionId = r.item.sessionId;
         const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
@@ -469,10 +517,10 @@ export function MobileOutboxBridge() {
         }));
         if (!row) return false;
         remoteSessionStore.mergeMessages(sessionId, [row], { authority });
-        return true;
+        return readHistoryAnchor(row) ?? true;
       },
-      cacheHistory: (r) => cacheOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId,
-        () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
+      cacheHistory: (r, anchor) => cacheOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId,
+        () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r), anchor ?? r.historyAnchor),
       cleanup: (record, cancelled) =>
         cleanupOutboxResources(
           record,
@@ -507,9 +555,8 @@ export function MobileOutboxBridge() {
         scheduled = false;
         if (!isCurrent()) return;
         messageLeases.refresh();
-        // User cancellation can settle a record outside the delivery runner.
         for (const record of mobileDurableOutbox.getSnapshot()) {
-          if (record.cleanupOutcome === "cancelled") {
+          if (record.cleanupOutcome === "cancelled" || record.state === "failed" || record.state === "host-owned") {
             endNewSessionBackgroundDelivery(record);
             endOutboxBackgroundSend(record);
           }
@@ -521,7 +568,6 @@ export function MobileOutboxBridge() {
       .activate(accountId)
       .then(() => {
         if (!isCurrent()) return;
-        // New file copies await this same sweep in retainOutboxFile.
         void initializeOutboxFiles().catch(() => undefined);
         run();
       })
@@ -530,9 +576,54 @@ export function MobileOutboxBridge() {
       });
     const off = subscribeNewSessionCreationTasks(run, "delivery");
     const offSessions = remoteSessionStore.subscribe(run);
+    let prevUnresponsive = new Set(unresponsiveDevicesStore.getSnapshot());
+    const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
+      const nextUnresponsive = unresponsiveDevicesStore.getSnapshot();
+      for (const deviceId of prevUnresponsive) {
+        if (!nextUnresponsive.has(deviceId)) delivery.wake(deviceId);
+      }
+      prevUnresponsive = new Set(nextUnresponsive);
+      run();
+    });
+    let prevLocalNetwork = localNetworkStore.getSnapshot().status;
+    const offNetwork = localNetworkStore.subscribe(() => {
+      const nextStatus = localNetworkStore.getSnapshot().status;
+      const recovered = prevLocalNetwork === 'unavailable' && nextStatus !== 'unavailable';
+      prevLocalNetwork = nextStatus;
+      if (recovered) delivery.wake();
+      run();
+    });
     const timer = setInterval(run, 2_000);
+    const syncAttachmentContinuation = () => {
+      if (!isCurrent()) return;
+      const records = mobileDurableOutbox.getSnapshot();
+      for (const record of records) {
+        if (record.cancelRequested || record.cleanupOutcome === "cancelled") cancelAdoptedInFlightUploads(record);
+      }
+      attachmentContinuation.sync(
+        getCurrentMobileOutboxRecords(),
+        AppState.currentState !== "active",
+      );
+    };
+    const offOutboxContinuation = mobileDurableOutbox.subscribe(syncAttachmentContinuation);
+    const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => {
+      if (!isCurrent()) return;
+      if (AppState.currentState !== "active") {
+        if (attachmentContinuation.activate(getCurrentMobileOutboxRecords(), true)) {
+          delivery.wake();
+          run();
+        }
+        return;
+      }
+      delivery.wake();
+      run();
+    });
     const appState = AppState.addEventListener("change", (state) => {
+      syncAttachmentContinuation();
       if (state === "active") {
+        delivery.wake();
+        run();
+      } else if (attachmentContinuation.activate(getCurrentMobileOutboxRecords())) {
         delivery.wake();
         run();
       }
@@ -541,16 +632,19 @@ export function MobileOutboxBridge() {
       active = false;
       delivery.stop();
       if (runnerRef.current === delivery) runnerRef.current = null;
+      attachmentContinuation.dispose();
       off();
       offSessions();
+      offUnresponsive();
+      offNetwork();
+      offOutboxContinuation();
+      offBgUploadComplete();
       clearOutboxSessionHandoffs();
       clearInterval(timer);
       appState.remove();
       messageLeases.dispose();
     };
   }, [accountId, owner]);
-  // Remember texts still on the way when the user leaves, including one saved
-  // just after Home from the editor's hidden snapshot.
   useEffect(() => {
     const sync = () => syncOutboxLeftInBackground(getCurrentMobileOutboxRecords(), AppState.currentState === "background");
     sync();
@@ -562,8 +656,41 @@ export function MobileOutboxBridge() {
     };
   }, [accountId, owner]);
   useEffect(() => {
-    runnerRef.current?.wake();
+    const currentLink = latest.current.link;
+    const prev = prevLinkStateRef.current;
+    const nextRelayOnline = currentLink.status === 'online';
+    const relayRecovered = (!prev.relayOnline && nextRelayOnline)
+      || prev.connectionEpoch !== currentLink.connectionEpoch;
+    const nextPeerReady = new Map<string, boolean>();
+    const recoveredDevices: string[] = [];
+    const deviceIds = new Set(
+      getCurrentMobileOutboxRecords()
+        .filter((record) => !record.chat && record.deviceId)
+        .map((record) => record.deviceId),
+    );
+    for (const deviceId of deviceIds) {
+      const ready = canConnectOutboxPeer(currentLink, deviceId, {
+        localNetworkStatus: localNetworkStore.getSnapshot().status,
+        isDeviceUnresponsive: unresponsiveDevicesStore.has,
+      });
+      nextPeerReady.set(deviceId, ready);
+      if (ready && prev.peerReady.get(deviceId) === false) {
+        recoveredDevices.push(deviceId);
+      }
+    }
+    prevLinkStateRef.current = {
+      relayOnline: nextRelayOnline,
+      connectionEpoch: currentLink.connectionEpoch,
+      peerReady: nextPeerReady,
+    };
+    if (relayRecovered) {
+      runnerRef.current?.wake();
+    } else {
+      for (const deviceId of recoveredDevices) {
+        runnerRef.current?.wake(deviceId);
+      }
+    }
     void runnerRef.current?.run().catch(() => undefined);
-  }, [link.status, link.connectionEpoch, link.getConnectionState]);
+  }, [link.status, link.connectionEpoch, link.presenceVersion, link.getConnectionState]);
   return null;
 }

@@ -1,8 +1,3 @@
-/**
- * legal-terms-store 的真实落盘行为。依据:协议更新确认会挡住整个应用,同意记录读写故障时
- * 不能把已同意的用户锁在外面(fail open)。经真实文件读写验证,不 mock 存储。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +41,6 @@ describe('legal terms consent store', () => {
     expect(store.readLegalTermsConsentStatus()).toBe('outdated');
   });
 
-  // 损坏的记录不能被当成「从未同意」:那会把已同意的人挡住。
   it('reports an unreadable record as unknown and keeps the file', async () => {
     fs.writeFileSync(file(), '{not json');
     const store = await importStore();
@@ -55,8 +49,6 @@ describe('legal terms consent store', () => {
     expect(fs.readFileSync(file(), 'utf8')).toBe('{not json');
   });
 
-  // 目录只读时点「同意」写不进去,本次运行内仍视为已同意,不会反复被拦。
-  // Windows 上 chmod 不能让目录只读,这条只在 POSIX 上验证。
   it.skipIf(process.platform === 'win32')('treats agreeing as accepted for this run when the record cannot be written', async () => {
     const store = await importStore();
     fs.chmodSync(dir.value, 0o500);

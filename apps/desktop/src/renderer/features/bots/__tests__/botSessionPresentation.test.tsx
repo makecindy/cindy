@@ -17,7 +17,6 @@ vi.mock('../companionCloudStore', async (importOriginal) => {
   const original = await importOriginal<typeof import('../companionCloudStore')>();
   return { ...original, useCompanionCloud: () => h.cloud ?? original.useCompanionCloud() };
 });
-// 工作台在右侧栏里有自己的数据订阅，这里只验证伙伴对话的挂载与读位。
 vi.mock('../botStore', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
@@ -39,14 +38,11 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../useBotIslandVisibleSession', () => ({ useBotIslandVisibleSession: () => {} }));
-// The private-chat topic host belongs to the chat surface these tests isolate.
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ botIdentity, botInvitationStage, readOnly, botMentions, shortcutFocusKey }: { shortcutFocusKey?: string; botIdentity?: BotChatBinding; botInvitationStage?: string; readOnly?: boolean; botMentions?: Array<{ id: string }> }) => {
     const sessions = useRemoteProjectSessions();
     const identity = resolveBotChatIdentity(botIdentity, h.params.sessionId);
-    // The real chat header requires session metadata from this mirror. Keep the
-    // production gate/store path; omit the unrelated editor and transcript tree.
     if (h.params.deviceId && !sessions.some(row => row.id === h.params.sessionId)) return <div>metadata-loading</div>;
     return <div data-shortcut-focus={shortcutFocusKey} data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
   },
@@ -74,8 +70,6 @@ it('mounts the simplified chat only after verifying the durable link, without an
   ] }));
   expect(screen.getByText('companion:bot')).toBeTruthy();
 });
-// #15768 / unit. A late read for the first shortcut must never arm the
-// destination composer after a second shortcut has selected another Buddy.
 it('arms focus only for the last shortcut after its canonical link is verified', async () => {
   const result = (id: string) => ({ id, status: 'active', sessions: [
     { id: 'main-' + id, kind: 'chat', status: 'active', role: 'canonical' },
@@ -161,7 +155,6 @@ it('never shows the first-hello wait in a channel-routed (non-canonical) task of
   expect(screen.queryByText('companion:bot')).toBeNull();
 });
 
-// Legacy URLs retain the exact task and host; the ordinary page owns access and recovery.
 it.each([undefined, 'remote computer'])('redirects history to the ordinary task page (%s)', async deviceId => {
   h.params = { botId: 'bot', sessionId: 'old/task', deviceId };
   await act(async () => { render(<BotHistorySessionView />); });
@@ -172,7 +165,6 @@ it.each([undefined, 'remote computer'])('redirects history to the ordinary task 
 });
 it('offers only teammates that run here to send to or delegate to, not copies that run elsewhere or were retired there', async () => {
   h.get.mockResolvedValue({ id: 'bot', name: 'Melody', status: 'active', sessions: [{ id: 'chat', kind: 'chat', status: 'active', role: 'canonical' }] });
-  // @ candidates come from the shared roster projection, not a second full list read.
   h.profiles = [{ id: 'bot', name: 'Melody' }, { id: 'kept', name: 'Kept' }, { id: 'retired', name: 'Retired' }, { id: 'away', name: 'Away' }] as typeof h.profiles;
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: ['retired'], actors: [
     { id: 'a-away', externalId: 'away', name: 'Away', avatar: null, homeDeviceId: 'laptop' }] };

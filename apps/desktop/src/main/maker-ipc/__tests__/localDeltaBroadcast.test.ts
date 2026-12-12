@@ -105,7 +105,6 @@ describe('LocalMakerDeltaBatcher', () => {
       send,
       isOwnerScopeCurrent: () => true,
     });
-    // Main-agent delta has no parentUuid: must flush subagent first instead of inheriting parentUuid.
     batcher.tryCoalesce({
       payload: {
         sessionId: 'sess-1',
@@ -121,7 +120,6 @@ describe('LocalMakerDeltaBatcher', () => {
       send,
       isOwnerScopeCurrent: () => true,
     });
-    // Missing persistId must not merge into defined persistId.
     batcher.tryCoalesce({
       payload: {
         sessionId: 'sess-1',
@@ -173,7 +171,6 @@ describe('LocalMakerDeltaBatcher', () => {
       isOwnerScopeCurrent: () => true,
     });
 
-    // Account switch + /clear occur inside the 8ms batch window.
     currentOwner = 'owner-b:2';
     batcher.discardSession('sess-cleared');
     vi.advanceTimersByTime(LOCAL_DELTA_IPC_BATCH_MS);

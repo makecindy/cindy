@@ -9,7 +9,6 @@ const h = vi.hoisted(() => ({
   prepend: vi.fn(),
   get: vi.fn(),
   saveDraft: vi.fn(),
-  /** Main creates the per-task worktree; tests only need a deterministic path per run. */
   prepareWorkspace: vi.fn(async (runId: string) => ({
     path: `/Users/test/Cindy/worktrees/${runId}`,
     branch: `cindy-make/${runId}`,
@@ -91,7 +90,6 @@ function report(runId: string, status: MakeDoctorReport['status'] = 'completed')
   };
 }
 
-/** Exercise the actual store and IPC client; only Main's asynchronous boundary is simulated. */
 function mainApi() {
   const listeners = new Set<Listener>();
   const runs = new Map<string, ReturnType<typeof deferred<Result>>>();
@@ -292,8 +290,6 @@ describe('doctor cards in the message stream', () => {
     makerChatStore.updateSystemCardData(id, messages(id)[0].clientId!, {
       report: { ...report(runId), upstream },
     });
-    // This card has no checkout yet; without a window the historical prepare
-    // path is inert, which keeps the assertion about the recorded choice alone.
     vi.unstubAllGlobals();
     chooseMakeUpstream(id, runId, 'personal');
     await main.complete(runId, { upstream });
@@ -554,7 +550,6 @@ describe('doctor task placement', () => {
       const created = { id: sid() };
       pending.resolve(created);
       expect(await result).toBeNull();
-      // An already-created task still belongs in its owner's sidebar, not a new account's.
       if (boundary === 'account') expect(h.prepend).not.toHaveBeenCalled();
       else expect(h.prepend).toHaveBeenCalledWith(created);
       expect(main.api.executeDesktopCommand).not.toHaveBeenCalled();

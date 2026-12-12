@@ -1,4 +1,3 @@
-/** Production handover phases shared with process-level fault rehearsals. */
 export async function activatePreparedCandidate(store, release, {databasePlan, migrate, launch, verifyRetry, record}) {
   try {
     if (databasePlan) {

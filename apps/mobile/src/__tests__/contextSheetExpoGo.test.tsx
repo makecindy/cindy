@@ -65,7 +65,7 @@ function mountSheet() {
 describe('Expo Go sheet release boundary', () => {
   it.each(['tap', 'micro move', 'return to start', 'cancel'])('preserves an external expansion during %s', (event) => {
     const sheet = mountSheet();
-    runtime.animationHeight = 450; // External half -> full animation has not reached its destination.
+    runtime.animationHeight = 450;
     sheet.input.snap = 'full';
     sheet.rerender();
     runtime.animationHeight = undefined;
@@ -84,7 +84,7 @@ describe('Expo Go sheet release boundary', () => {
     const sheet = mountSheet();
     sheet.begin(); sheet.move(-250); sheet.release();
     expect(sheet.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
-    expect(sheet.input.snap).toBe('half'); // Parent acknowledgement is pending.
+    expect(sheet.input.snap).toBe('half');
     sheet.begin(); sheet.move(300); sheet.cancel();
     expect(sheet.height).toBe(700);
     expect(sheet.input.onSnapChange).toHaveBeenCalledTimes(1);

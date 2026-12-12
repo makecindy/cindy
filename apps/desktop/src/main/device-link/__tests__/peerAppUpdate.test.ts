@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：createPeerAppUpdateHandler(...).handle(dispatch 拦截后的远程/本机应用更新入口)。
- *   覆盖 status 只读查询（含 dev/不支持构建、busy fail-closed、短缓存）与 install 触发（锁定 expectedVersion、
- *   先回包后延迟调内置 apply、账号切换在 beforeRelaunch/beforeSpawn 拦截、后台失败错误码经 status 回传）。
- * - Bug/规则依据：2026-11-26 用户确认的 Agent-Net 卡片更新功能；必须复用 updateService 既有状态机，
- *   并在账号切换或版本漂移时拒绝误装；macOS 本地已 ready 时不能在 RPC 回包前直接退出进程。
- * - 现有覆盖缺口：updateService.test.ts 只覆盖本机调用，未覆盖 peer 协议参数校验、延迟回包、并发幂等与失败回传。
- * - 最小失败输入：无效版本号、expectedVersion 不匹配、安装中途切换账号、isBusy 抛错、后台 download_failed。
- * - tier：unit（进程内 fake ports 与 fake timers，无网络或磁盘 I/O）。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseSelfHostedRelayCommand } from '../../../shared/selfHostedRelay';
 
@@ -139,10 +128,8 @@ describe('createPeerAppUpdateHandler', () => {
       state: 'downloading',
       targetVersion: '0.1.145',
     });
-    // Reply leaves before built-in apply starts.
     expect(ctx.apply).not.toHaveBeenCalled();
 
-    // Same version while active is idempotent; different version is busy.
     await expect(ctx.handler.handle({ action: 'install', expectedVersion: '0.1.145' }, 'ctrl-1', 'Studio Mac'))
       .resolves.toEqual(accepted);
     await expect(ctx.handler.handle({ action: 'install', expectedVersion: '0.1.146' }, 'ctrl-1', 'Studio Mac'))
@@ -225,11 +212,9 @@ describe('createPeerAppUpdateHandler', () => {
     });
     expect(ctx.check).toHaveBeenCalledTimes(1);
 
-    // forceRefresh bypasses the 30s status cache.
     await ctx.handler.handle({ action: 'status', forceRefresh: true }, 'ctrl-1', 'Mac');
     expect(ctx.check).toHaveBeenCalledTimes(2);
 
-    // set-policy persists and returns refreshed status.
     const updated = await ctx.handler.handle(
       { action: 'set-policy', autoRelaunchOnIdle: true, autoUpdateWindow: { startHour: 3, durationHours: 2 } },
       'ctrl-1',
@@ -244,7 +229,6 @@ describe('createPeerAppUpdateHandler', () => {
       autoUpdateWindow: { startHour: 3, durationHours: 2 },
     });
 
-    // Rejects policy changes once account scope is no longer current.
     ctx.setOwnerCurrent(false);
     await expect(
       ctx.handler.handle({ action: 'set-policy', autoRelaunchOnIdle: false }, 'ctrl-1', 'Mac'),

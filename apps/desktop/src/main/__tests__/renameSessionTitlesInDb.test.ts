@@ -1,10 +1,3 @@
-/**
- * renameSessionTitlesInDb 回归测试。
- *
- * 批量改名的 expected_current_title / expected_updated_at 必须进入 UPDATE 谓词;
- * 如果 SELECT 后写入前数据变化,整批事务应失败,且不能广播部分成功的 patch。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -114,8 +107,6 @@ describe('renameSessionTitlesInDb', () => {
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
 
-  // #6399: admission alone misses revocation during SELECT. Unit boundary is the
-  // production batch writer; the existing conditional-title test only covers DB races.
   it('does not rename after the admitted input is replaced during the read', async () => {
     h.selectRows.push({ id: 'target', title: 'Old', workingDir: null, updatedAt: 1_700_000_000_000 });
     let current = true;

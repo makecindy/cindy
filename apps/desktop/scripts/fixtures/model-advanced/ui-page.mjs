@@ -4,6 +4,8 @@ export default {
   real:'ModelAdvancedDrawer, ModelPriceOverrideDialog, buildUnionRows, bundled per-engine reasoning metadata, preference writes, themes and translations',
   notCovered:'Account entitlement, live model calls and persistent quote storage; quote API, host context result and speed availability use fixtures',
   cases:{
+    'byok-bound':{about:'BYOK model with a built-in engine and an available enterprise-bound plugin engine'},
+    'byok-plugin-only':{about:'Plugin-only BYOK model with an unavailable local engine and a settings action'},
     pricing:{about:'Inline API price editing through the unchanged quote API'},
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
     'image-unknown':{about:'Undeclared image input: two explicit choices, no default'},
@@ -21,6 +23,33 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case.startsWith('byok-')) {
+      await page.getByRole('button', { name: await ui.t('settings.providers.models.advanced.openAria', { name: ui.case === 'byok-plugin-only' ? 'Sonnet 5.5 · Droid' : 'Sonnet 5.5' }) }).click();
+      const dialog = page.getByRole('dialog');
+      const row = dialog.getByRole('group', { name: 'Factory Droid', exact: true });
+      await row.locator('img').waitFor();
+      await row.getByText(await ui.t('newChat.pluginEngines.byokEnterpriseManaged')).waitFor();
+      if (await row.getByRole('switch').count()) throw new Error('The enterprise plugin row must be read-only');
+      if (ui.case === 'byok-plugin-only') {
+        const settings = row.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
+        await settings.waitFor();
+        await row.getByText('Droid 尚未登录', { exact: false }).waitFor();
+        const box = await settings.boundingBox();
+        const width = await page.evaluate(() => window.innerWidth);
+        if (!box || box.height < 36 || box.width < 36 || box.x < 0 || box.x + box.width > width)
+          throw new Error('Plugin settings is too small or clipped');
+        if (await dialog.getByRole('switch').count()) throw new Error('Plugin-only models have no built-in engine switches');
+        for (const section of ['capability', 'pricing', 'identity'])
+          await dialog.getByRole('heading', { name: await ui.t(`settings.providers.models.advanced.${section}`) }).waitFor();
+        await dialog.getByText(/^¥1\s*\//).waitFor();
+        await dialog.getByText(/^¥2\s*\//).waitFor();
+        await dialog.getByRole('button', { name: await ui.t('settings.providers.models.disableModel') }).waitFor();
+      } else {
+        await dialog.getByRole('switch', { name: /Claude Code/ }).waitFor();
+      }
+      await ui.capture('engine-support');
+      return;
+    }
     if (ui.case === 'claude-400k' || ui.case === 'gpt-presets') {
       const presets = page.locator('[data-context-limit-presets]');
       await presets.waitFor();
@@ -108,7 +137,6 @@ export default {
     };
     await imageInput.scrollIntoViewIfNeeded();
     await imageInput.click();
-    // A disabled first row may describe a mixed or legacy current state; only two values are choosable.
     if (await page.locator('[role=option]:not([data-disabled])').count() !== 2) throw Error('Image input must have exactly two choices');
     await ui.capture('image-input-options');
     await page.getByRole('option', { name: await label(false), exact: true }).click();
@@ -130,14 +158,12 @@ export default {
     await page.keyboard.press('Escape');
     const compaction = page.locator('[data-model-compaction]');
     await compaction.locator('summary').click();
-    // 滑杆用键盘驱动（与 model-speed fixture 同一手法）：90 → 80 共十次 ArrowLeft。
     const thumb = compaction.getByRole('slider');
     await thumb.focus();
     await ui.capture('compaction-slider');
     for (let step = 0; step < 10; step += 1) {
       const before = await thumb.getAttribute('aria-valuenow');
       await thumb.press('ArrowLeft');
-      // 等数值真的前进一步再按下一格，不靠固定时序赌写入快慢。
       await page.waitForFunction(
         (prev) => document.querySelector('[data-model-compaction] [role="slider"]')?.getAttribute('aria-valuenow') !== prev,
         before,

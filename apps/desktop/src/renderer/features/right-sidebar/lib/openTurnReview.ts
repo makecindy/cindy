@@ -11,11 +11,6 @@ export async function openTurnReview(
     selectedDiffId?: string | null;
     selectedPath?: string | null;
     requestNonce?: number;
-    /**
-     * 承载 review tab 的 RSB 桶(缺省 = sessionId 自身)。协同面板里 worker 流
-     * 的入口传 lead sessionId —— worker 自己的桶在协同视图下不可见,tab 开进去
-     * 用户看不到任何反应。
-     */
     hostSessionId?: string | null;
   } = {},
 ): Promise<void> {
@@ -45,7 +40,6 @@ export async function openTurnReview(
     const messageSnapshot = {
       kind: 'turn-set' as const,
       changeSetIds,
-      // 目标会话与宿主桶不同(跨会话审查 worker 的轮次)时,review 插件按它取数。
       targetSessionId: sessionId,
     };
     delete preserved.turnTarget;

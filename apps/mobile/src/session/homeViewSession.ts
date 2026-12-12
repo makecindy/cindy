@@ -1,8 +1,6 @@
 import { useCallback, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from 'react';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
-/** Ephemeral Home state shared by its full-width and sidebar presentations.
- * No task data or disk writes; changing account ownership drops the entire view. */
 export class HomeViewSession {
   private values = new Map<string, unknown>();
   private listeners = new Map<string, Set<() => void>>();
@@ -36,7 +34,6 @@ export function getHomeViewSession(): HomeViewSession {
   return current;
 }
 
-/** Retain committed interactions synchronously, before navigation can mount Home elsewhere. */
 export function useRetainedHomeState<T>(
   session: HomeViewSession | undefined,
   key: string,
@@ -48,8 +45,6 @@ export function useRetainedHomeState<T>(
   const [localValue, setValue] = useState<T>(() => session
     ? session.read(key, initial)
     : typeof initial === 'function' ? (initial as () => T)() : initial);
-  // Home remains mounted behind the task. Sidebar edits must update that same
-  // state before it is uncovered; remounting is no longer the synchronization mechanism.
   const subscribe = useCallback((listener: () => void) => session?.subscribe(key, listener) ?? (() => {}), [session, key]);
   const getSnapshot = useCallback(() => session ? session.read(key, localValue) : localValue, [session, key, localValue]);
   const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

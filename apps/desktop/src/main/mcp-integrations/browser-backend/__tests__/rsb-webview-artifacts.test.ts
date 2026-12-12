@@ -64,9 +64,6 @@ function downloadItem(
 
 let root = '';
 
-// Most cases exercise handling after a known download event, not the production
-// grace window. Keep those cases deterministic; the delayed-start case opts
-// into a short non-zero window to preserve that separate timing contract.
 function createArtifacts(downloadGraceMs = 0): RsbWebviewArtifacts {
   return new RsbWebviewArtifacts(() => root, { warn: vi.fn() }, downloadGraceMs);
 }

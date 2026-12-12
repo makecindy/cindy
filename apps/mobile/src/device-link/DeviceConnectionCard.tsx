@@ -10,7 +10,7 @@ import type { DeviceManagementListProps } from './DeviceManagementList.types';
 import { devicePlatform, signalBars } from './deviceManagementConnection';
 import { formatDeviceListHighLoadAlert, formatDeviceListLiveHeadline, resolveLiveDeviceBusy } from './machineStatusPresentation';
 import { canProbeMobilePeerUpdate, type PeerUpdateConfirmTarget } from './peerAppUpdateStore';
-import { DevicePlatformGlyph } from './DevicePlatformGlyph';
+import { MobileDeviceIcon } from './MobileDeviceIcon';
 
 const routeIcons = { direct: ArrowUpRight, relay: Waypoints, deviceLink: Link2, offline: Unplug, pending: CircleDashed };
 const grades = ['unavailable', 'slow', 'fair', 'good', 'excellent'] as const;
@@ -61,6 +61,10 @@ export function deviceConnectionCardInfo(
     id, platform, platformLabel, name, status, path, pathLabel, transport, bars, quality, latency, label,
     online: device.online, canOpen: row.canOpen, dotToken: deviceManagementDotToken(row, busy),
     alert, onBattery, updateTarget, updating,
+    devicePlatformRaw: device.platform ?? null,
+    modelLabel: device.deviceInfo?.modelLabel ?? null,
+    osVersion: device.deviceInfo?.osVersion ?? null,
+    app: device.app ?? null,
   } as const;
 }
 
@@ -80,7 +84,16 @@ export function DeviceConnectionCard({ info }: { info: ReturnType<typeof deviceC
   return (
     <View style={styles.card} pointerEvents="none">
       <View style={styles.glyph}>
-        <DevicePlatformGlyph platform={info.platform} color={deviceConnectionGlyphColor(info, colors, colorBlindFriendly)} />
+        <MobileDeviceIcon
+          deviceId={info.id}
+          platform={info.devicePlatformRaw}
+          modelLabel={info.modelLabel}
+          osVersion={info.osVersion}
+          name={info.name}
+          app={info.app}
+          size={iconSize.xl}
+          color={deviceConnectionGlyphColor(info, colors, colorBlindFriendly)}
+        />
         {info.online ? <View style={[styles.statusDot, {
           backgroundColor: colors[info.dotToken],
         }]} /> : null}

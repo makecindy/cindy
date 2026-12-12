@@ -15,7 +15,6 @@ vi.mock('react-native', () => {
     setValue(value: number) { this.value = value; h.opacity.push(value); }
     interpolate() { return this; }
     stopAnimation() {
-      // Native stop reports an unfinished animation to its completion callback.
       for (const fade of h.fades.splice(0)) fade.finish(false);
     }
   }
@@ -61,7 +60,6 @@ it('holds each caption for at least one second, then fades out and back in with 
   expect(node.textContent).toBe('Thinking…');
   expect(h.fades).toHaveLength(0);
   await act(async () => { vi.advanceTimersByTime(1); });
-  // Fade out uses the shared fast motion token; the copy only swaps once invisible.
   expect(h.fades[0]).toMatchObject({ toValue: 0, duration: 150 });
   expect(node.textContent).toBe('Thinking…');
   await finishFade();
@@ -69,7 +67,6 @@ it('holds each caption for at least one second, then fades out and back in with 
   expect(h.fades[0]).toMatchObject({ toValue: 1, duration: 150 });
   await finishFade();
   expect(h.opacity).toEqual([0, 1]);
-  // The next change waits a full interval from this commit.
   await render('Checking code…');
   await act(async () => { vi.advanceTimersByTime(999); });
   expect(node.textContent).toBe('Reading files…');

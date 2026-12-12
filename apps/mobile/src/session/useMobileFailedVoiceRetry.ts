@@ -5,11 +5,6 @@ import {
   type RetainedFailedVoiceAudio,
 } from '@cindy/voice-input-core';
 
-/**
- * Holds at most one failed voice recording in bounded memory for one-click
- * re-recognition, with automatic cleanup on TTL expiry, scope switch,
- * replacement, or unmount.
- */
 export function useMobileFailedVoiceRetry(scopeKey?: string) {
   const retainedRef = useRef<RetainedFailedVoiceAudio | null>(null);
   const expireTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

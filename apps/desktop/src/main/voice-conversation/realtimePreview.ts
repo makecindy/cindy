@@ -7,25 +7,40 @@ import {
 } from './realtimeSession.js';
 import { connectRealtimeSocket } from './realtimeSocket.js';
 import { SpeechError } from './speechError.js';
-import { DEFAULT_OPENAI_REALTIME_SPEED } from '../../shared/realtimeVoice.js';
+import { DEFAULT_OPENAI_REALTIME_SPEED, guidedRealtimeOutput, type RealtimeVoiceGuide } from '../../shared/realtimeVoice.js';
 
 const SAMPLE_RATE = 24_000;
 const MAX_BYTES = SAMPLE_RATE * 2 * 60;
 
-/** One text turn on the selected realtime model. No audio input or companion context. */
 export class RealtimeVoicePreview {
   private socket?: WebSocket;
   private reader?: ReadableStreamDefaultReader<ArrayBuffer>;
   private first?: ArrayBuffer;
+  private guideRefreshUsed = false;
 
   constructor(
     private readonly binding: RealtimeConnection,
     private readonly model: string,
     private readonly assertCurrent: () => void,
+    private readonly loadGuide?: (force: boolean) => Promise<RealtimeVoiceGuide | undefined>,
   ) {}
 
-  async start({ voice, speed, text }: { voice: string; speed?: number; text: string }) {
-    const adapter = new RealtimeProtocolAdapter(this.binding.protocol);
+  async start(options: { voice: string; speed?: number; text: string }) {
+    try {
+      return await this.play(options);
+    } catch (error) {
+      if (!(error instanceof SpeechError) || error.code !== 'realtime_guide_reconnect') throw error;
+      this.assertCurrent();
+      return this.play(options);
+    }
+  }
+
+  private async play({ voice, speed, text }: { voice: string; speed?: number; text: string }) {
+    const adapter = new RealtimeProtocolAdapter(this.binding.protocol, {
+      gatewayNative: this.binding.gatewayNative,
+    });
+    let guide = await this.loadGuide?.(false);
+    this.assertCurrent();
     const socket = await connectRealtimeSocket(this.binding, this.assertCurrent);
     this.socket = socket;
     let received = 0;
@@ -49,11 +64,29 @@ export class RealtimeVoicePreview {
         };
         const send = (event: object) => {
           this.assertCurrent();
-          const encoded = adapter.encode(event);
-          if (encoded !== null) socket.send(encoded);
+          for (const encoded of adapter.encodeEvents(event)) socket.send(encoded);
+        };
+        let refreshedHere = false;
+        let refreshing = false;
+        let lastStartEventId: string | undefined;
+        const start = (omitSpeed = false) => {
+          const output = this.loadGuide ? guidedRealtimeOutput(guide, voice, speed) : { voice, speed: requestedSpeed };
+          lastStartEventId = this.loadGuide ? crypto.randomUUID() : undefined;
+          send({
+            ...adapter.start({
+              kind: 'preview',
+              model: this.model,
+              voice: output.voice ?? '',
+              speed: omitSpeed ? undefined : output.speed,
+              speedRange: guide?.speed,
+            }),
+            ...(lastStartEventId ? { event_id: lastStartEventId } : {}),
+          });
         };
         socket.on('error', () => {
-          if (!handshakeRefused) finish(new SpeechError('request'));
+          if (!handshakeRefused) {
+            finish(new SpeechError(refreshedHere && !requested ? 'realtime_guide_reconnect' : 'request'));
+          }
         });
         socket.once('unexpected-response', (_request, response) => {
           handshakeRefused = true;
@@ -74,6 +107,10 @@ export class RealtimeVoicePreview {
         });
         socket.on('close', (_code, reasonBuffer) => {
           if (handshakeRefused) return;
+          if (refreshedHere && !requested) {
+            finish(new SpeechError('realtime_guide_reconnect'));
+            return;
+          }
           const rawReason = Buffer.isBuffer(reasonBuffer)
             ? reasonBuffer.toString('utf8')
             : typeof reasonBuffer === 'string'
@@ -86,18 +123,7 @@ export class RealtimeVoicePreview {
           );
         });
         socket.once('open', () => {
-          try {
-            send(
-              adapter.start({
-                kind: 'preview',
-                model: this.model,
-                voice,
-                ...(requestedSpeed !== undefined ? { speed: requestedSpeed } : {}),
-              }),
-            );
-          } catch {
-            finish(new SpeechError('unavailable'));
-          }
+          try { start(); } catch { finish(new SpeechError('unavailable')); }
         });
         socket.on('message', (raw) => {
           if (ended) return;
@@ -150,15 +176,33 @@ export class RealtimeVoicePreview {
                     : new SpeechError(quotaExceeded ? 'quota' : 'request'),
                 );
               } else if (event.type === 'error') {
+                if (event.error?.code === 'realtime_guide_outdated') {
+                  if (lastStartEventId && event.error.event_id && event.error.event_id !== lastStartEventId) continue;
+                  if (refreshing) continue;
+                  if (!this.loadGuide || this.guideRefreshUsed) {
+                    finish(new SpeechError('realtime_guide_outdated'));
+                    return;
+                  }
+                  this.guideRefreshUsed = refreshedHere = refreshing = true;
+                  void this.loadGuide(true).then(next => {
+                    refreshing = false;
+                    if (!ended) {
+                      guide = next;
+                      start();
+                    }
+                  }).catch(() => finish(new SpeechError('realtime_guide_outdated')));
+                  continue;
+                }
                 if (
                   !requested &&
+                  !this.loadGuide &&
                   requestedSpeed !== undefined &&
                   !retriedWithoutSpeed &&
                   (event.error?.type === 'invalid_request_error' ||
                     String(event.error?.param ?? '').includes('speed'))
                 ) {
                   retriedWithoutSpeed = true;
-                  send(adapter.start({ kind: 'preview', model: this.model, voice }));
+                  start(true);
                   return;
                 }
                 const quotaExceeded = isRealtimeQuotaErrorPayload(

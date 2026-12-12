@@ -12,14 +12,10 @@ import kotlin.math.roundToInt
 enum class WidgetKind { Quota, Usage }
 
 enum class WidgetFamily(val refWidth: Float, val refHeight: Float) {
-  /** One launcher row (Android only; iOS has no equivalent): the sources side by side, tube beside its numbers. */
   Strip(110f, 48f), Small(158f, 158f), Medium(338f, 158f), Large(338f, 354f);
 
   companion object {
-    /** Which iOS layout a launcher cell grid is closest to; a single row gets the strip. */
     fun of(widthDp: Float, heightDp: Float): WidgetFamily = when {
-      // One launcher row is 40–110dp tall depending on the launcher. Wide enough for the sources to sit side by
-      // side (four fit from about 260dp), the strip beats a shrunk tile; a narrower row keeps the shrunk Small tile.
       heightDp < 120f && widthDp >= 250f && widthDp >= heightDp * 1.4f -> Strip
       widthDp < 220f -> Small
       heightDp >= 240f -> Large
@@ -28,11 +24,6 @@ enum class WidgetFamily(val refWidth: Float, val refHeight: Float) {
   }
 }
 
-/**
- * Draws the quota and daily usage widgets as bitmaps, laid out like the iOS widgets: the same
- * three layouts at the iOS point sizes, scaled down uniformly when the launcher cell is smaller
- * and stretched through the flexible spaces when it is larger.
- */
 object WidgetRenderer {
   fun render(
     context: Context, kind: WidgetKind, state: WidgetState, widthDp: Float, heightDp: Float, density: Float, dark: Boolean,
@@ -43,7 +34,6 @@ object WidgetRenderer {
     val pxHeight = max(1, (heightDp * density).roundToInt())
     val bitmap = Bitmap.createBitmap(pxWidth, pxHeight, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    // Smaller than the iOS size in either direction: shrink everything together; never enlarge.
     val scale = min(1f, min(widthDp / family.refWidth, heightDp / family.refHeight))
     val width = widthDp / scale
     val height = heightDp / scale
@@ -71,7 +61,6 @@ object WidgetRenderer {
     }
   }
 
-  /** Warm tint with the panel's faint Heart Orange glow in the top-left corner. */
   private fun drawBackdrop(p: WidgetPainter, pal: WidgetPalette, width: Float, height: Float, corner: Float) {
     p.fillRect(RectF(0f, 0f, width, height), corner, pal.background)
     p.clipped(RectF(0f, 0f, width, height), corner) {
@@ -82,13 +71,10 @@ object WidgetRenderer {
 
   private class Scene(
     val p: WidgetPainter, val pal: WidgetPalette, val f: WidgetFormat, val w: Float, val h: Float, val family: WidgetFamily,
-    /** Leading sources the widget's settings placed first; the narrow layouts keep them as placed. */
     val pinnedCount: Int = 0,
   ) {
     fun sys(size: Float, color: Int, weight: Weight = Weight.Regular) = TextStyle(size, color, weight)
     fun num(size: Float, color: Int, weight: Weight = Weight.Semibold) = TextStyle(size, color, weight, barlow = true)
-
-    // ---------------------------------------------------------------- shared pieces
 
     fun empty(title: String, body: String, pad: Float = 16f) {
       if (family == WidgetFamily.Strip) {
@@ -107,14 +93,12 @@ object WidgetRenderer {
       p.paragraph(body, pad, bodyTop, width, bodyStyle, 3)
     }
 
-    /** Orange "updated 7 hours ago" line, shown only when the readings are old. */
     fun staleLine(text: String, x: Float, y: Float, width: Float): Float {
       val style = sys(11f, pal.warn, Weight.Medium)
       p.fitText(text, x, y, style, width)
       return p.lineHeight(style)
     }
 
-    /** The Mac panel's glass tube, without motion: widgets are still snapshots. */
     fun tube(s: WidgetSource, x: Float, y: Float, width: Float, height: Float) {
       val inset = 3f
       val radius = min(13f, width / 2)
@@ -140,10 +124,44 @@ object WidgetRenderer {
           }
         }
         val liquid = if (fraction > 0) max(3f, fraction * well.height()) else 0f
+        val cycleFraction = (s.cycleFill ?: 0.0).coerceIn(0.0, 1.0).toFloat()
+        val cycleHeight = if (!s.reserve && cycleFraction > fraction + 0.01f) max(liquid + 2f, cycleFraction * well.height()) else 0f
+        if (cycleHeight > 0f) {
+          val partialCap = cycleFraction < 0.985f
+          p.clipped(well, max(0f, radius - inset)) {
+            val cycleRect = RectF(well.left, well.bottom - cycleHeight, well.right, well.bottom)
+            val surface = if (partialCap) min(4f, cycleHeight / 2) else 0f
+            val cycleShape = Path().apply {
+              addRoundRect(
+                cycleRect,
+                floatArrayOf(surface, surface, surface, surface, 0f, 0f, 0f, 0f),
+                Path.Direction.CW,
+              )
+            }
+            p.fillPath(cycleShape, withAlpha(pal.ink4, 0.30f))
+            val hatch = Path()
+            var hx = -cycleHeight
+            while (hx < well.width()) {
+              hatch.moveTo(well.left + hx, well.bottom)
+              hatch.lineTo(well.left + hx + cycleHeight, well.bottom - cycleHeight)
+              hx += 6f
+            }
+            p.clipped(cycleRect, 0f) { p.strokePath(hatch, 1.0f, withAlpha(pal.ink3, 0.45f)) }
+            if (partialCap) {
+              val cap = Path()
+              var dx = well.left
+              val y = cycleRect.top + 0.5f
+              while (dx < well.right) {
+                cap.moveTo(dx, y)
+                cap.lineTo(min(well.right, dx + 3f), y)
+                dx += 5.5f
+              }
+              p.strokePath(cap, 1.0f, withAlpha(pal.ink3, 0.72f))
+            }
+          }
+        }
         if (liquid > 0) {
           p.clipped(well, max(0f, radius - inset)) {
-            // The surface's corners are softly rounded (4dp, less for a very low level) rather
-            // than a hard flat edge, as on iPhone; the well's rounded bottom still shapes low levels.
             val surface = min(4f, liquid / 2)
             val shape = Path().apply {
               addRoundRect(
@@ -159,7 +177,6 @@ object WidgetRenderer {
       }
     }
 
-    /** Number above the tube; it keeps its ink at every level, the liquid alone carries the quota color. */
     fun sourceValue(s: WidgetSource, x: Float, bottom: Float, width: Float, size: Float, unitSize: Float) {
       val value = s.value
       if (value == null) {
@@ -189,9 +206,8 @@ object WidgetRenderer {
       if (unit != null) p.textAt(unit, left + p.textWidth(value, numStyle) + 1f, baseline, unitStyle)
     }
 
-    /** Reset time under a tube; it colors only when quota will go unused at the reset. */
     fun sourceWhen(text: String, level: String, size: Float, x: Float, y: Float, width: Float) {
-      val style = sys(size, pal.level(level) ?: pal.ink2, Weight.Medium)
+      val style = sys(size, pal.resetTint(level) ?: pal.ink2, Weight.Medium)
       p.fitText(text, x, y, style, width, Align.Center)
     }
 
@@ -230,7 +246,6 @@ object WidgetRenderer {
       sourceWhen(f.whenText(s, coarseWhen), f.resetLevel(s), whenSize, x, y, width)
     }
 
-    /** A row of columns, bottom-anchored between `top` and `bottom`; the tube takes the spare height. */
     fun columns(
       list: List<WidgetSource>, left: Float, right: Float, top: Float, bottom: Float, gap: Float,
       tubeWidth: Float, tubeHeight: Float, maxTubeHeight: Float, valueSize: Float, unitSize: Float,
@@ -240,14 +255,11 @@ object WidgetRenderer {
       val fixed = columnHeight(valueSize, nameSize, whenSize, stacked) + creditHeaderHeight
       val tubeH = (bottom - top - fixed).coerceIn(max(8f, min(tubeHeight, 32f) - creditHeaderHeight), min(maxTubeHeight, tubeWidth * 8))
       val colWidth = (right - left - gap * (list.size - 1)) / list.size
-      // Taller than the tubes can sensibly grow (a tall, narrow cell): center the block instead of leaving the top empty.
       val blockTop = top + max(0f, (bottom - top - fixed - tubeH) / 2)
       list.forEachIndexed { i, s ->
         column(s, left + i * (colWidth + gap), blockTop, colWidth, tubeWidth, tubeH, valueSize, unitSize, nameSize, whenSize, stacked, coarseWhen, creditHeaderHeight)
       }
     }
-
-    // ---------------------------------------------------------------- quota widget
 
     fun quota(state: WidgetState) {
       when (state) {
@@ -266,7 +278,6 @@ object WidgetRenderer {
       }
     }
 
-    /** One row: each source is a short tube with its number, name and reset time stacked beside it. */
     private fun quotaStrip(sources: List<WidgetSource>) {
       val pool = subscriptionsFirst(sources)
       val pad = 10f
@@ -311,15 +322,11 @@ object WidgetRenderer {
         y += p.lineHeight(valueStyle) + extra
         p.fitText(s.name, tx, y, nameStyle, textWidth)
         y += p.lineHeight(nameStyle)
-        p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.level(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
+        p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
         p.canvas.restore()
       }
     }
 
-    /**
-     * The narrow layouts' pick: accounts the widget placed first as placed, then subscriptions
-     * (the Cindy balance is not a subscription), or every other source when there are none.
-     */
     private fun subscriptionsFirst(sources: List<WidgetSource>): List<WidgetSource> {
       val rest = sources.drop(pinnedCount)
       val subscriptions = rest.filter { it.kind == "subscription" }
@@ -356,11 +363,8 @@ object WidgetRenderer {
       }
     }
 
-    // ---------------------------------------------------------------- month card
-
     fun monthCardHeight(): Float = 18f + max(28f, p.lineHeight(sys(10.5f, pal.ink3)) + p.lineHeight(num(22f, pal.ink)))
 
-    /** "Last 30 days · All devices" total with the stacked area chart, as on the Mac panel. */
     fun monthCard(snapshot: WidgetSnapshot?, x: Float, y: Float, width: Float, height: Float) {
       val daily = snapshot?.usage?.daily ?: emptyList()
       val total = daily.sumOf { it.total }
@@ -380,8 +384,6 @@ object WidgetRenderer {
       val chart = RectF(chartLeft, y + (height - 28f) / 2, x + width - 12, y + (height + 28f) / 2)
       if (chart.width() > 20) p.stackedArea(daily, UsageBreakdown(snapshot, true), chart)
     }
-
-    // ---------------------------------------------------------------- single source
 
     private fun detailHeader(s: WidgetSource, d: WidgetDetail, x: Float, y: Float, width: Float, size: Float = 13f): Float {
       val title = sys(size, pal.ink, Weight.Semibold)
@@ -418,7 +420,6 @@ object WidgetRenderer {
       return rowHeight
     }
 
-    /** Nested rings with the big value in the middle, sized like the Mac detail page. */
     private fun detailRings(d: WidgetDetail, cx: Float, cy: Float, size: Float, showCaption: Boolean = true) {
       val lineWidth = (size * (if (d.rings.size > 1) 0.06f else 0.068f)).roundToInt().toFloat()
       val gap = max(2f, size / 63f)
@@ -453,7 +454,6 @@ object WidgetRenderer {
     private fun resetLine(s: WidgetSource): String =
       if (s.resetsAtMs == null) s.whenText else f.s("resetsIn", mapOf("duration" to f.whenText(s)))
 
-    /** One source: the Mac detail ring instead of a lone tube in an empty row. */
     private fun singleSource(s: WidgetSource, d: WidgetDetail) {
       val stale = f.staleLabel(6.0)
       when (family) {
@@ -471,7 +471,7 @@ object WidgetRenderer {
           detailHeader(s, d, 14f, 16f, w - 28f - updatedWidth - 8f)
           p.fitText(updated, w - 14f - updatedWidth, 16f, update, updatedWidth, Align.End)
           val card = monthCardHeight()
-          val whenStyle = sys(11f, pal.level(f.resetLevel(s)) ?: pal.ink2, Weight.Medium)
+          val whenStyle = sys(11f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium)
           val bottomBlock = card + 8f
           val legendHeight = if (d.legend.isNotEmpty()) 10f + p.lineHeight(sys(11f, pal.ink2)) else 0f
           val whenHeight = 4f + p.lineHeight(whenStyle)
@@ -506,10 +506,8 @@ object WidgetRenderer {
     }
 
     private fun sourceWhenStart(text: String, level: String, size: Float, x: Float, y: Float, width: Float) {
-      p.fitText(text, x, y, sys(size, pal.level(level) ?: pal.ink2, Weight.Medium), width)
+      p.fitText(text, x, y, sys(size, pal.resetTint(level) ?: pal.ink2, Weight.Medium), width)
     }
-
-    // ---------------------------------------------------------------- daily usage widget
 
     fun usage(state: WidgetState) {
       when (state) {
@@ -526,7 +524,6 @@ object WidgetRenderer {
       }
     }
 
-    /** Today's tokens as the headline: Barlow digits with a quiet "token" unit. */
     private fun tokenFigure(tokens: Double, x: Float, top: Float, width: Float, size: Float): Float {
       val color = if (tokens > 0) pal.ink else pal.ink3
       val text = f.tokens(tokens)
@@ -556,7 +553,6 @@ object WidgetRenderer {
       val days = snapshot.usage.days
       val today = daily.last()
       val average = daily.sumOf { it.totalTokens } / daily.size
-      // A snapshot that outlived its day shows its real date, never "today".
       val lastDay = days.last()
       val isCurrent = f.isToday(lastDay)
       val todayLabel = if (isCurrent) f.s("today") else f.monthDay(lastDay)
@@ -618,7 +614,6 @@ object WidgetRenderer {
           p.fitText(detailValue, left, y, small, width, minScale = 0.8f)
           y += p.lineHeight(small)
 
-          // Everything below hangs from the bottom; the space above absorbs the rest.
           val rows = breakdown.ranked(4) { key -> daily.sumOf { breakdown.value(it, key) } }
           val gridStyle = sys(10.5f, pal.ink2)
           val rowHeight = max(6f, max(p.lineHeight(gridStyle), p.lineHeight(num(14f, pal.ink))))
@@ -695,7 +690,6 @@ object WidgetRenderer {
       }
     }
 
-    /** Full-width legend rows leave room for the model version and variant. */
     private fun breakdownSplit(
       rows: List<Pair<Int, Double>>, total: Double, breakdown: UsageBreakdown, x: Float, y: Float, width: Float, rowHeight: Float,
     ) {

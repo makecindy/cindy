@@ -79,6 +79,7 @@ vi.mock('@/lib/localCatalogSnapshot', () => ({
 vi.mock('@/lib/memorySettingsStore', () => ({
   setMemorySettingsOwner: mocks.setMemorySettingsOwner,
   bootstrapMemorySettingsFromMain: mocks.bootstrapMemorySettingsFromMain,
+  observeMemorySettingsChanges: () => () => {},
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
@@ -287,10 +288,6 @@ describe('AuthContext session cache boundaries', () => {
   });
 
   it('preserves a generation-zero pending rollback from a startup-local boundary', async () => {
-    // A renderer opened while a process that started in local mode is leaving
-    // that owner receives the transient signed-out projection at generation 0.
-    // The explicit pending marker disambiguates it from a stable signed-out
-    // startup snapshot.
     mocks.service.initialize.mockResolvedValue({
       ...authState(null),
       ownerGeneration: 0,
@@ -482,6 +479,26 @@ describe('AuthContext session cache boundaries', () => {
     expect(mocks.cancelRemoteOptimisticSendsForDataOwnerBoundary).toHaveBeenCalledTimes(2);
   });
 
+  it('applies a completed native local exit even when a login action starts before it returns', async () => {
+    mocks.service.initialize.mockResolvedValue(localAuthState());
+    const exited = { ...authState(null), ownerGeneration: 4 };
+    const reply = Promise.withResolvers<typeof exited>();
+    mocks.service.exitLocalMode.mockImplementationOnce(() => reply.promise);
+    Object.assign(mocks.service, { cancelAddAccount: vi.fn(async () => undefined) });
+    const view = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(view.result.current.dataOwnerId).toBe('local-v1'));
+
+    let exit!: Promise<void>;
+    act(() => { exit = view.result.current.exitLocalMode(); });
+    await act(async () => { await view.result.current.cancelAddAccount(); });
+    reply.resolve(exited);
+    await act(async () => { await exit; });
+
+    expect(view.result.current.mode).toBe('signed-out');
+    expect(view.result.current.dataOwnerId).toBeNull();
+    expect(getDataOwnerGeneration()).toEqual({ dataOwnerId: null, generation: 4 });
+  });
+
   it('does not consume the rollback marker on a same-owner push during teardown', async () => {
     let rejectLogout!: (error: Error) => void;
     mocks.service.logout.mockReturnValueOnce(
@@ -533,8 +550,6 @@ describe('AuthContext session cache boundaries', () => {
       mocks.emitAuth({ ...authState(null), ownerGeneration: 1, ownerBoundaryPending: true }),
     );
     act(() => mocks.emitAuth({ ...authState('account-b'), ownerGeneration: 2 }));
-    // A second window starts another boundary after the first commit but
-    // before the first window receives its own IPC promise settlement.
     act(() =>
       mocks.emitAuth({ ...authState(null), ownerGeneration: 2, ownerBoundaryPending: true }),
     );
@@ -737,7 +752,6 @@ describe('AuthContext session cache boundaries', () => {
     const epochBefore = result.current.dataOwnerRecoveryEpoch;
     mocks.reset.mockClear();
 
-    // Same-owner projection repair: generation advances, owner and epoch do not.
     act(() => {
       mocks.emitAuth({ ...authState('a'), ownerGeneration: 2 });
     });
@@ -867,11 +881,6 @@ describe('AuthContext session cache boundaries', () => {
     ).toBeNull();
   });
 
-  /**
-   * 本地模式也是一次 dataOwnerId 切换。enterLocalMode / exitLocalMode 必须走完整
-   * applyIncomingState,不能自己拼半套 setter —— 漏接任一 owner 分区都会让本地模式
-   * 读写上一个身份的数据:跨身份可见,还会把改动写进别人的账号。
-   */
   it('repartitions unified-picker favorites, recents and engine overrides across local mode', async () => {
     resetFavorites();
     resetEnginePrefs();
@@ -886,7 +895,6 @@ describe('AuthContext session cache boundaries', () => {
     await act(async () => {
       await view.result.current.enterLocalMode!();
     });
-    // 本地模式是另一个分区:云端身份存的东西一条都不该露出来。
     expect(listModelFavorites()).toHaveLength(0);
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBeUndefined();
     expect(listRecentModels()).toHaveLength(0);
@@ -903,7 +911,6 @@ describe('AuthContext session cache boundaries', () => {
     await act(async () => {
       await view.result.current.exitLocalMode();
     });
-    // 退出本地模式:云端那一份原样回来,本地模式里写的东西留在本地分区。
     expect(listModelFavorites().map((item) => item.uid)).toEqual([cloudUid]);
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
     expect(getModelEngineOverride('anthropic', 'claude-opus-5')).toBeUndefined();
@@ -931,9 +938,6 @@ describe('AuthContext session cache boundaries', () => {
     expect(view.result.current.accountDeletionRestored).toBe(false);
   });
 
-  // §8.6: Host-pushed direct A -> B switch (without this window calling runDataOwnerBoundary)
-  // finalizes A's session cache, resets sessionsStore & workers cache, switches partitioned
-  // stores to B, and discards late-arriving in-flight responses issued under A.
   it('cleans up A state and discards stale A responses on a direct Host-pushed A to B auth_changed event (§8.6)', async () => {
     resetFavorites();
     resetEnginePrefs();
@@ -941,14 +945,12 @@ describe('AuthContext session cache boundaries', () => {
     const view = renderHook(() => useAuth(), { wrapper });
     await waitFor(() => expect(view.result.current.user?.id).toBe('account-a'));
 
-    // Seed account-A partitioned state
     addModelFavorite({ providerId: 'xd', modelId: 'model-a', agent: 'cc' });
     setModelEngineOverride('xd', 'model-a', 'cc');
     recordRecentModel({ providerId: 'xd', modelId: 'model-a', agent: 'cc' }, 1000);
     const generationUnderA = getDataOwnerGeneration();
     expect(generationUnderA.dataOwnerId).toBe('account-a');
 
-    // Start an in-flight renderer read under account A that will settle ONLY AFTER B arrives
     let resolveWorkdirsA!: (entries: Array<{ path: string; lastUsedAt: string; exists: boolean }>) => void;
     const prevElectronApi = window.electronAPI;
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -972,7 +974,6 @@ describe('AuthContext session cache boundaries', () => {
       mocks.setModelVisibilityOwner.mockClear();
       mocks.setMemorySettingsOwner.mockClear();
 
-      // Host pushes B directly (no local runDataOwnerBoundary fence)
       act(() => {
         mocks.emitAuth({
           ...authState('account-b'),
@@ -994,13 +995,11 @@ describe('AuthContext session cache boundaries', () => {
       );
       expect(mocks.setMemorySettingsOwner).toHaveBeenCalledWith('account-b');
 
-      // Partitioned stores now belong to B with zero leakage from A
       expect(listModelFavorites()).toHaveLength(0);
       expect(getModelEngineOverride('xd', 'model-a')).toBeUndefined();
       expect(listRecentModels()).toHaveLength(0);
       expect(isDataOwnerGenerationCurrent(generationUnderA)).toBe(false);
 
-      // Late A response arrives after B's push: must be discarded, never populating B's store
       resolveWorkdirsA([{ path: '/private/account-a-project', lastUsedAt: '2026-12-05T00:00:00Z', exists: true }]);
       await inflightA;
       expect(recentWorkdirsStore.get()).toBeNull();

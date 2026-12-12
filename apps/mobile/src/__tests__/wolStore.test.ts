@@ -1,18 +1,7 @@
-/**
- * Test value:
- * - Production entry & observable result: Mobile `wolStore` (`probeMobileWolProxies`,
- *   `deriveMobileWolTargets`, `wakeMobileOfflineDevice`, `syncMobileWolOnlineDevices`).
- * - Rule basis: docs/dev-rules/protocol-compatibility/device-link-wol.md (Mobile pure-TS WOL
- *   discovery, waking/waiting state lifecycle, legacy proxy CHANNEL_NOT_ALLOWED upgrade notice,
- *   account-change cleanup).
- * - Existing coverage gap: new Mobile WOL store with no prior tests.
- * - Minimal failing inputs: legacy proxy returning CHANNEL_NOT_ALLOWED, target coming back online
- *   clearing waiting phase, rate-limited proxy short-circuiting fallback.
- * - Tier: unit (in-process store with mocked invoke, <100ms).
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkError, WOL_WAKE_CHANNEL, type DeviceView } from '@cindy/device-link';
+import { DeviceLinkError, readWolPeerLinkIdentity, WOL_PEER_VERDICT_TTL_MS, WOL_WAKE_CHANNEL, type DeviceView } from '@cindy/device-link';
 import { toDeviceListItems } from '@/device-link/devices';
+import { probeDeviceListLive } from '@/device-link/deviceListLiveProbe';
 import type { MachineStatusInvoker } from '@/device-link/machineStatusStore';
 import {
   deriveMobileWolTargets,
@@ -20,6 +9,7 @@ import {
   probeMobileWolProxies,
   syncMobileWolOnlineDevices,
   wakeMobileOfflineDevice,
+  type MobileWolPeerReader,
 } from '@/device-link/wolStore';
 
 function makeDevice(device: Partial<DeviceView> & { deviceId: string }): DeviceView {
@@ -101,8 +91,10 @@ describe('Mobile wolStore', () => {
     });
     expect(mobileWolStore.getSnapshot().wakePhases.get('offline-pc')).toBe('waiting');
 
-    // Presence reports offline-pc is now online -> waiting phase clears immediately.
-    syncMobileWolOnlineDevices(['online-mac', 'offline-pc']);
+    syncMobileWolOnlineDevices(
+      [{ deviceId: 'online-mac', online: true }, { deviceId: 'offline-pc', online: true }],
+      { loaded: true },
+    );
     expect(mobileWolStore.getSnapshot().wakePhases.has('offline-pc')).toBe(false);
   });
 
@@ -153,5 +145,157 @@ describe('Mobile wolStore', () => {
 
     const wakeResult = await wakeMobileOfflineDevice(invoke, 'offline-pc', ['legacy-mac']);
     expect(wakeResult).toEqual({ ok: false, errorCode: 'WOL_PROXY_UPDATE_REQUIRED' });
+  });
+
+  it('asks an older proxy once per link identity and directory version from the device list probe', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const calls: Record<string, string[]> = {};
+    let legacySupportsWol = false;
+    const invoke = vi.fn(async (deviceId: string, _channel: string, args?: unknown[]) => {
+      const op = (args?.[0] as { op: string }).op;
+      (calls[deviceId] ??= []).push(op);
+      if (deviceId === 'legacy-mac' && legacySupportsWol) {
+        return { version: 1, selfSubnets: [], wakeableTargets: [], remotePowerEnabled: false };
+      }
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`);
+    }) as unknown as MachineStatusInvoker;
+    const carrier = { epoch: 4, generation: 2 };
+    const connection = {
+      getConnectionEpoch: () => carrier.epoch,
+      getPeerLinkGeneration: () => carrier.generation,
+    };
+    const linkSource = { connectionFor: () => connection };
+    let directoryVersion: string | null = '0.1.157';
+    const readWolPeer: MobileWolPeerReader = (deviceId) => ({
+      link: readWolPeerLinkIdentity(linkSource, deviceId),
+      appVersion: directoryVersion,
+    });
+    const listRound = async (force: boolean) => {
+      await probeDeviceListLive(invoke, [], [], { force, wolProxyTargets: ['legacy-mac'], readWolPeer });
+      vi.advanceTimersByTime(16_000);
+    };
+
+    for (let round = 0; round < 6; round += 1) await listRound(round % 2 === 0);
+    expect(calls['legacy-mac']).toEqual(['probe']);
+    expect(mobileWolStore.getSnapshot().proxyEntries.get('legacy-mac')?.kind).toBe('update-required');
+
+    directoryVersion = null;
+    await listRound(true);
+    expect(calls['legacy-mac']).toHaveLength(1);
+
+    carrier.generation += 1;
+    for (let round = 0; round < 3; round += 1) await listRound(false);
+    carrier.epoch += 1;
+    for (let round = 0; round < 3; round += 1) await listRound(true);
+    expect(calls['legacy-mac']).toEqual(['probe', 'probe', 'probe']);
+
+    directoryVersion = '0.1.161';
+    legacySupportsWol = true;
+    await listRound(false);
+    expect(calls['legacy-mac']).toHaveLength(4);
+    expect(mobileWolStore.getSnapshot().proxyEntries.get('legacy-mac')?.kind).toBe('ready');
+
+    for (let round = 0; round < 3; round += 1) {
+      await probeDeviceListLive(invoke, [], [], { wolProxyTargets: ['other-legacy'] });
+      vi.advanceTimersByTime(16_000);
+    }
+    expect(calls['other-legacy']).toEqual(['probe', 'probe', 'probe']);
+  });
+  it('asks again right away, inside the cooldown, once the update-required verdict no longer holds', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    let probes = 0;
+    const invoke = vi.fn(async () => {
+      probes += 1;
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`);
+    }) as unknown as MachineStatusInvoker;
+    const connection = { getConnectionEpoch: () => 4, getPeerLinkGeneration: () => 1 };
+    let version = '0.1.157';
+    const readWolPeer: MobileWolPeerReader = (deviceId) => ({
+      link: readWolPeerLinkIdentity({ connectionFor: () => connection }, deviceId),
+      appVersion: version,
+    });
+    const listProbe = () => probeDeviceListLive(invoke, [], [], { wolProxyTargets: ['legacy-mac'], readWolPeer });
+
+    await listProbe();
+    vi.advanceTimersByTime(5_000);
+    await listProbe();
+    expect(probes).toBe(1);
+
+    version = '0.1.161';
+    await listProbe();
+    expect(probes).toBe(2);
+  });
+
+  it('bounds the update-required verdict by time, by going offline and by changes while the probe is in flight', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    let probes = 0;
+    let duringProbe: (() => Promise<void> | void) | null = null;
+    const connection = { generation: 1, getConnectionEpoch: () => 4, getPeerLinkGeneration: () => connection.generation };
+    const invoke = vi.fn(async () => {
+      probes += 1;
+      const during = duringProbe;
+      duringProbe = null;
+      await during?.();
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`);
+    }) as unknown as MachineStatusInvoker;
+    const readWolPeer: MobileWolPeerReader = (deviceId) => ({
+      link: readWolPeerLinkIdentity({ connectionFor: () => connection }, deviceId),
+      appVersion: '0.1.157',
+    });
+    const round = async (advanceMs = 60_000) => {
+      await probeDeviceListLive(invoke, [], [], { force: true, wolProxyTargets: ['legacy-mac'], readWolPeer });
+      vi.advanceTimersByTime(advanceMs);
+    };
+    const listed = (online: boolean) => [{ deviceId: 'legacy-mac', online }];
+    const offlineAndBack = () => {
+      syncMobileWolOnlineDevices(listed(false), { loaded: true });
+      syncMobileWolOnlineDevices(listed(true), { loaded: true });
+    };
+
+    for (let i = 0; i < 15; i += 1) await round();
+    expect(probes).toBe(1);
+    await round();
+    expect(WOL_PEER_VERDICT_TTL_MS).toBe(15 * 60_000);
+    expect(probes).toBe(2);
+
+    offlineAndBack();
+    await round();
+    await round();
+    expect(probes).toBe(3);
+
+    offlineAndBack();
+    duringProbe = () => { connection.generation += 1; };
+    await round();
+    await round();
+    await round();
+    expect(probes).toBe(5);
+
+    offlineAndBack();
+    let release: () => void = () => {};
+    duringProbe = () => new Promise<void>((resolve) => { release = resolve; });
+    const held = probeDeviceListLive(invoke, [], [], { force: true, wolProxyTargets: ['legacy-mac'], readWolPeer });
+    await vi.advanceTimersByTimeAsync(0);
+    syncMobileWolOnlineDevices(listed(false), { loaded: true });
+    release();
+    await held;
+    syncMobileWolOnlineDevices(listed(true), { loaded: true });
+    await round();
+    await round();
+    expect(probes).toBe(7);
+
+    syncMobileWolOnlineDevices([], { loaded: false });
+    syncMobileWolOnlineDevices(listed(true), { loaded: true });
+    await round();
+    await round();
+    expect(probes).toBe(7);
+
+    syncMobileWolOnlineDevices([], { loaded: true });
+    syncMobileWolOnlineDevices(listed(true), { loaded: true });
+    await round();
+    await round();
+    expect(probes).toBe(8);
   });
 });

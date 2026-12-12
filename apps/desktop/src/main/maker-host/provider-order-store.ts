@@ -1,12 +1,3 @@
-/**
- * provider-order-store — owner-scoped provider display-order override.
- *
- * File: the active owner's namespace via ownerScopedUserDataPath('provider-order-prefs.json').
- * The persisted list is the order in which providers have appeared in Settings,
- * subsequently adjusted by explicit drag operations. Cindy AI seeds an empty list;
- * every other newly visible provider appends at the end.
- */
-
 import {
   mergeObservedProviderOrder,
   normalizeProviderOrder,
@@ -57,9 +48,7 @@ export function setProviderOrder(visibleProviderIds: readonly string[]): boolean
   return true;
 }
 
-/** Stage an exact slot removal; rollback preserves edits to the other slots. */
 export function stageProviderOrderClear(providerId: string): () => boolean {
-  // A failed DB deletion may settle after a switch of the active owner.
   const file = prefsPath();
   const ownerStore = createStore(() => file);
   const previous = ownerStore.readStrict().providerOrder;
@@ -83,5 +72,4 @@ export function stageProviderOrderClear(providerId: string): () => boolean {
 
 export const __testing = { normalize, reset: () => store.reset() };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const providerOrderPortableSettings = portableOverrideSettings(store);

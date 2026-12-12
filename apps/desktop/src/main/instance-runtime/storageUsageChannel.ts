@@ -7,12 +7,9 @@ import type { SettingsOwnerStamp } from '../../shared/hostSettings.js';
 import type { ManagementExecution } from '../host-settings/management.js';
 
 export interface StorageUsageChannelDeps {
-  /** The managed instance exists and its signed-in member is the instance owner. */
   isInstanceOwner(): boolean;
   owner(): SettingsOwnerStamp | null;
-  /** The instance's storage handlers through the closed cloud management call set. */
   call(channel: string, args: unknown[], execution: ManagementExecution): Promise<unknown>;
-  /** Total and free bytes of the volume holding Cindy's data. */
   disk(): Promise<{ totalBytes: number; freeBytes: number }>;
   timeoutMs?: number;
 }
@@ -25,10 +22,6 @@ const size = (value: unknown): number | null =>
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 
-/**
- * The owner's cloud storage page reads the same totals as the local storage page, plus the
- * instance disk. Read-only: only byte counts cross, never paths or file names.
- */
 export function createStorageUsageChannel(deps: StorageUsageChannelDeps) {
   const ownerAtIngress = (): SettingsOwnerStamp => {
     if (!deps.isInstanceOwner()) fail('PERMISSION_DENIED', 'not the instance owner');
@@ -63,7 +56,6 @@ export function createStorageUsageChannel(deps: StorageUsageChannelDeps) {
       if (!cloudStorageUsageRequestSchema.safeParse(raw).success)
         fail('INVALID_PARAMS', 'invalid storage usage request');
       const run = execution(owner);
-      // One failed measurement leaves its figure unknown, like the local page.
       const [media, database, disk] = await Promise.allSettled([
         deps.call('cindy-media:storage-stats', [], run),
         deps.call('database-size-warning:measure', [], run),

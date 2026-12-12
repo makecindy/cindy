@@ -18,7 +18,6 @@ import { manageAppSettings } from '../app-settings/sections.js';
 type Reply = { caller: string; finish(value: unknown, error?: string): void };
 const replies = new Map<string, Reply>();
 
-/** Only the trusted owning renderer can acknowledge an actual editor/layout operation. */
 export function finishPluginUiAction(caller: string, id: string, result: unknown, error?: string): void {
   const pending = replies.get(id);
   if (!pending || pending.caller !== caller) throw new Error('MCP_APP_ACTION_UNAVAILABLE');
@@ -38,8 +37,6 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
   await assertCurrent();
   signal.throwIfAborted();
   const source = callerWindow(caller);
-  // Layout commands use the existing main-window sidebar controller. Full App
-  // windows own their drafts; only sidebar-only windows need the main editor.
   const composerQuery = input.kind === 'contains';
   const window = !composerQuery && (input.kind === 'open' || isRsbWindowWebContentsId(source.webContents.id))
     ? getDeepLinkMainWindow() : source;
@@ -56,7 +53,7 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
       window.webContents.removeListener('destroyed', abort);
       replies.delete(requestId);
       if (observe && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-        try { window.webContents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { /* Window closed. */ }
+        try { window.webContents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
       }
     };
     const finish = (value: unknown, error?: string) => {
@@ -96,7 +93,6 @@ const tool = (name: string, description: string, properties: Record<string, obje
   name: `cindy.ui.${name}`, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 
-/** Resolve declarations in Main. A page never chooses an instance, task or resource. */
 export function bindPluginUiResource(caller: string, sessionId: string | null, instance: string, viewId: string,
   revision: (config: NonNullable<ReturnType<typeof readPluginHostUi>>['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
@@ -104,14 +100,11 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   const entry = readPluginHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
   if (!entry || !view || view.scope === 'task' && sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  // Global resources have genuinely global scope, even when opened beside a task.
   if (view.scope !== 'task' && sessionId !== null) throw new Error('MCP_APP_INVALID_SCOPE');
   const window = callerWindow(caller);
   if (inlineAction && (sessionId === null || isRsbWindowWebContentsId(window.webContents.id) ||
     !entry.host.contributions?.some(item => item.id === inlineAction.contributionId && item.view === viewId &&
       isInlineComposerAction(item, entry.host.views)))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  // Only the trusted open-resource request supplies this binding. Context and
-  // page tool arguments cannot provide or change the occurrence identifier.
   const composerAction = inlineAction ? { ...inlineAction, instanceId: instance } : undefined;
   const owner = activeOwnerScopeKey();
   const capabilities = entry.host.capabilities ?? [];

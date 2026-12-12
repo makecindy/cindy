@@ -57,7 +57,6 @@ it.each([false, true])('negotiates chunk reads, bots category and grok-bot sourc
   h.channel = 'maker:remote-resources:get';
   h.remote.mockResolvedValueOnce({ preview: { id: 'preview', entries: [] } });
   await h.handlers.get('maker:remote-resources:get')!({}, { ref: { collectionId: 'companion-import', kind: 'import', id: 'preview:source' }, client: { protocolVersion: 1, primitives: ['companion-import', ...(supported ? ['companion-import-chunks-v1', 'companion-import-bots-v1', 'companion-import-grok-bot-v1'] : [])] } });
-  // A controller that never advertised the bots or grok-bot primitives stays compatible with legacy projections.
   expect(h.remote).toHaveBeenLastCalledWith('preview:source', 'phone', supported, supported, supported);
 });
 

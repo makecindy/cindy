@@ -15,7 +15,6 @@ const KINDS: Detail['kind'][] = [
   'generic',
 ];
 
-// 列表分隔符随语言：中文与日文用「、」，不混入英文逗号（DESIGN.md §11.2）。
 const IDENTITY_SEPARATOR: Record<string, string> = {
   en: ', ',
   'zh-CN': '、',
@@ -32,7 +31,6 @@ const IDENTITY_SEPARATOR: Record<string, string> = {
   'zh-Hans-x-lzh': '、',
 };
 
-// 非英文语言包按需加载；getFixedT(locale) 只读已加载的语言。
 beforeAll(async () => {
   await i18n.loadLanguages([...SUPPORTED_LOCALES]);
 });
@@ -60,7 +58,6 @@ describe('formatRemoteAuthFailure (#4201)', () => {
       expect(text).not.toMatch(/\{\{|\}\}/);
       expect(text).not.toContain('settings.remote.authFailure');
       expect(text).toContain('deploy@10.0.0.5');
-      // 技术原文默认折叠(DESIGN.md §4):不进主文案,只经 formatRemoteAuthFailureCause 提供。
       expect(text).not.toContain('All configured authentication methods failed');
       expect(formatRemoteAuthFailureCause(t, d)).toContain('All configured authentication methods failed');
       if (d.command) expect(text).toContain(`\`${d.command}\``);

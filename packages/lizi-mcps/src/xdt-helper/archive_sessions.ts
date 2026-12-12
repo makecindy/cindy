@@ -1,19 +1,3 @@
-/**
- * xdt-helper/archive_sessions.ts —— 批量归档 / 取消归档 / 稍后处理任务(control 类)。
- *
- * 归档 = 把 sessions.status 置为 'archived'(从 sidebar 的 active 桶移出,可随时取消);
- * 取消归档 = 置回 'active'。两者都不删数据,可逆。
- * 稍后处理(snooze_sessions) = 写 snoozedUntil,与收件箱「稍后处理 / 取回」同一字段与入口。
- *
- * 本机走 setSessionsStatusInDb；远程复用 patchSessionMetaInDb(状态校验 + 广播),
- * 因此改动会即时反映到 sidebar / agent-island,无需用户刷新或重启。
- *
- * 工具层护栏:
- *  - 写库需要绑定当前 session 上下文(NO_SESSION_CONTEXT);
- *  - 不允许归档"当前正在运行的这个 session"(会把脚下的地毯抽走),需先切到别的会话;
- *  - 批量大小 1..MAX_BATCH;同批 id 去重。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { z } from 'zod';
@@ -26,7 +10,6 @@ import { stringArrayParam } from './_array-param.js';
 import { parseQualifiedSessionId } from './send_to_session.js';
 
 const MAX_BATCH_SIZE = 50;
-/** Same limit as the host's snooze validation. */
 const MAX_SNOOZE_MS = 366 * 86_400_000;
 
 export type SessionStatus = 'active' | 'archived';
@@ -38,11 +21,6 @@ export interface SessionStatusChangeItem {
   status: SessionStatus | 'deleted';
 }
 
-/**
- * host 回调结果。NOT_FOUND 表示批次里至少有一个 id 不存在；
- * PRECONDITION_FAILED 表示目标已经删除，通用状态工具不能将其复活。
- * 两种情况 host 都不做任何写入（全有且可变更才写，避免半应用）。
- */
 export type SetSessionsStatusResult = ControlResult<
   { changed: SessionStatusChangeItem[] },
   'NOT_FOUND' | 'PRECONDITION_FAILED'
@@ -66,7 +44,6 @@ export interface SessionSnoozeChangeItem {
   snoozedUntil: string | null;
 }
 
-/** Local and remote batches report the same way: stop at the first failure, keep what was written. */
 export type SetSessionsSnoozeResult =
   | { ok: true; changed: SessionSnoozeChangeItem[] }
   | {
@@ -80,7 +57,6 @@ export type SetSessionsSnoozeResult =
 
 export interface SnoozeSessionsDeps {
   getSessionContext(): LiziMcpSessionContext;
-  /** `snoozedUntil` null wakes the task now; the indefinite value keeps it until woken. */
   setSessionsSnooze(params: { sessionIds: string[]; snoozedUntil: string | null }): Promise<SetSessionsSnoozeResult>;
   setRemoteSessionsSnooze?(params: {
     deviceId: string;
@@ -95,7 +71,6 @@ export interface ArchiveSessionsDeps {
     sessionIds: string[];
     status: SessionStatus;
   }): Promise<SetSessionsStatusResult>;
-  /** One remote device per batch; sequential, stop on failure, no rollback/replay. */
   setRemoteSessionsStatus?(params: {
     deviceId: string;
     sessionIds: string[];
@@ -149,7 +124,6 @@ function hostNotReady() {
   return errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程会话服务尚未就绪。请告知用户稍等几秒后重试。`);
 }
 
-/** One computer per batch: local ids lose a `local::` prefix, remote ids keep their device. */
 function resolveBatch(
   sessionIds: string[],
   ctx: LiziMcpSessionContext,
@@ -171,7 +145,6 @@ function resolveBatch(
   if (!ctx.sessionId && !ctx.hostCaller) {
     return { error: errorPayload('NO_SESSION_CONTEXT', `本次 MCP 调用没有绑定 ${BRAND_NAME} session,无法写库。`) };
   }
-  // 归档不允许把"当前正在运行的这个 session"自己归档掉(取消归档时它已是 active,无需拦)。
   if (opts.rejectCurrent && ctx.sessionId && ids.includes(ctx.sessionId)) {
     return {
       error: errorPayload(
@@ -286,12 +259,10 @@ const SNOOZE_DESCRIPTION =
   'REMOTE_RESULT_UNKNOWN 表示失败项可能已生效，先查询状态再决定是否重试。' +
   '失败码: NOT_FOUND / PRECONDITION_FAILED(目标已删除) / NO_SESSION_CONTEXT / HOST_NOT_READY / INVALID_ARGS / REMOTE_*。';
 
-/** Normalize to the host's stored form so the receipt can be compared exactly. */
 function parseSnoozeUntil(until: string, now = Date.now()): string | null | { error: string } {
   const value = until.trim();
   if (value === 'cancel') return null;
   if (value === 'indefinite') return INDEFINITE_SNOOZE_UNTIL;
-  // A bare date or a time without offset would be read in the host's zone; require it explicitly.
   if (!/T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) {
     return { error: 'until 需要带时区的 ISO 8601 时间（如 2026-11-23T09:00:00+08:00），或 indefinite / cancel。' };
   }

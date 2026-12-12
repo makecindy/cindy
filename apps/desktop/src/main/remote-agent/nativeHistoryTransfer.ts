@@ -1,5 +1,3 @@
-/** Native history transport. Only the authenticated same-account host may call this API.
- * Copies are streamed in bounded chunks; source records are never modified or removed. */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -118,7 +116,6 @@ export async function nativeHistoryDigest(file: string, range?: { start?: number
   return hash.digest('hex');
 }
 
-/** Reject a live Pi file which has already started recording a subsequent turn. */
 async function validatePiCheckpoint(file: string, assistantSha256: string): Promise<void> {
   const stream = createReadStream(file, { encoding: 'utf8' });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
@@ -150,12 +147,11 @@ export interface NativeHistoryStorage {
   restore(file: string, manifest: NativeHistoryManifest, workingDir: string, assertCurrent: () => void): Promise<string>;
 }
 
-/** Transfer handles are bound to the owner generation, device and task by the caller. */
 export function createNativeHistoryTransfer(root: string, storage: NativeHistoryStorage) {
   let creating = 0;
   const transfers = new Map<string, {
     scope: string; file: string; manifest: NativeHistoryManifest; direction: 'export' | 'import';
-    offset: number; touched: number; busy: boolean; assertOwner: () => void;
+    offset: number; touched: number; busy: boolean; assertCurrent: () => void; assertReleaseAllowed: () => void;
   }>();
   const expiry = new Map<string, ReturnType<typeof setTimeout>>();
   const remove = async (id: string) => {
@@ -175,7 +171,7 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
     expiry.set(id, timer);
   };
   return async (scope: string, raw: unknown, workingDir: string, assertCurrent: () => void,
-    checkpoint?: NativeHistoryCheckpointSnapshot): Promise<unknown> => {
+    checkpoint?: NativeHistoryCheckpointSnapshot, assertReleaseAllowed = assertCurrent): Promise<unknown> => {
     const command = parseNativeHistoryCommand(raw);
     if (command.action === 'checkpoint-export') invalid();
     assertCurrent();
@@ -225,12 +221,12 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
           await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 });
         }
         const prefix = checkpoint?.prefix;
-        // Only negotiate a tail when the source actually contains the exact saved prefix.
         const offset = prefix && prefix.bytes <= manifest.bytes
           && (prefix.bytes === manifest.bytes ? manifest.sha256 : await nativeHistoryDigest(file, { end: prefix.bytes - 1 })) === prefix.sha256
           ? prefix.bytes : 0;
         assertCurrent();
-        transfers.set(id, { scope, file, manifest, direction: command.action, offset: 0, touched: Date.now(), busy: false, assertOwner: assertCurrent });
+        transfers.set(id, { scope, file, manifest, direction: command.action, offset: 0, touched: Date.now(), busy: false,
+          assertCurrent, assertReleaseAllowed });
         renew(id);
         if (checkpoint) return { id, manifest, offset };
         return { id, manifest };
@@ -243,7 +239,8 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
     }
     const entry = transfers.get(command.id);
     if (!entry || entry.scope !== scope) throw new Error('REMOTE_AGENT_NOT_FOUND');
-    entry.assertOwner();
+    if (command.action === 'release') entry.assertReleaseAllowed();
+    else entry.assertCurrent();
     if (entry.busy) throw new Error('REMOTE_AGENT_BUSY');
     entry.busy = true;
     entry.touched = Date.now();
@@ -281,7 +278,7 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
 
 export type NativeHistoryEndpoint = (command: NativeHistoryCommand) => Promise<unknown>;
 export async function transferNativeHistory(source: NativeHistoryEndpoint, target: NativeHistoryEndpoint,
-  kind: Kind, nativeId: string, assertCurrent: () => void): Promise<string> {
+  kind: Kind, nativeId: string, assertCurrent: () => void, onProgress?: () => void): Promise<string> {
   let exported: string | undefined;
   let imported: string | undefined;
   try {
@@ -291,15 +288,22 @@ export async function transferNativeHistory(source: NativeHistoryEndpoint, targe
     const manifest = parseNativeHistoryManifest(snapshot.manifest);
     if (manifest.kind !== kind || manifest.nativeId !== nativeId) invalid();
     assertCurrent();
+    onProgress?.();
     imported = text(record(await target({ action: 'import', manifest })).id, 36);
+    assertCurrent();
+    onProgress?.();
     for (let offset = 0; offset < manifest.bytes;) {
       assertCurrent();
       const data = text(record(await source({ action: 'read', id: exported, offset })).data, Math.ceil(NATIVE_HISTORY_CHUNK_BYTES / 3) * 4);
       const bytes = Buffer.from(data, 'base64');
       if (!bytes.length || bytes.length > NATIVE_HISTORY_CHUNK_BYTES || offset + bytes.length > manifest.bytes) invalid();
+      assertCurrent();
+      onProgress?.();
       const receipt = record(await target({ action: 'write', id: imported, offset, data }));
       offset += bytes.length;
       if (receipt.offset !== offset) invalid();
+      assertCurrent();
+      onProgress?.();
     }
     assertCurrent();
     const restored = text(record(await target({ action: 'restore', id: imported })).nativeId);

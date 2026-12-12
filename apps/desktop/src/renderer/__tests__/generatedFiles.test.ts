@@ -1,3 +1,4 @@
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -30,8 +31,22 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
-  // Tier 1: the paired successful pack is the evidence for a generated plugin package;
-  // an identically named tool from another server or a publish hint is not.
+  it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
+    const path = '/work/report.txt ';
+    const input = { file_path: '/work/other.txt', content: 'x'.repeat(10000) };
+    const acp = { kind: 'edit', path };
+    const compact = compactAcpToolInput(toolName, input, acp);
+    for (const args of [input, compact, compactAcpToolInput(toolName, compact, acp)]) {
+      const row = { ...toolUse(toolName, args), acp };
+      expect(collectGeneratedFiles([row], WORKDIR).map(file => file.path)).toEqual([path]);
+      expect(collectGeneratedFiles([{ ...row, toolName: 'Edit' }], WORKDIR)).toEqual([]);
+      expect(collectGeneratedFiles([{ ...row, mcpToolName: 'mcp:server:lookup' }], WORKDIR)).toEqual([]);
+    }
+    const absent = { kind: 'edit' };
+    const over = compactAcpToolInput(toolName, { file_path: 'x'.repeat(4097), path: 'other.txt' }, absent);
+    expect(collectGeneratedFiles([{ ...toolUse(toolName, over), acp: absent }], WORKDIR)).toEqual([]);
+  });
+
   it('carries the local Forge package into the turn and ignores publish tickets', () => {
     const path = '/work/quiet/quiet-1.0.0.cindy';
     const packed = (toolName: string, result: object) => collectGeneratedFiles([
@@ -195,7 +210,6 @@ describe('collectGeneratedFiles', () => {
       ),
     ).toBeUndefined();
     expect(extractDocumentArtifactMetadata('make_docx', input, 'not-json')).toBeUndefined();
-    // 历史消息没有保存 tool_result 时仍保留兼容重建。
     expect(extractDocumentArtifactMetadata('make_docx', input)).toBeDefined();
   });
 
@@ -383,12 +397,10 @@ describe('collectGeneratedFiles', () => {
       WORKDIR,
     );
     expect(files.map((f) => f.name)).toEqual(['report.md', 'out.csv']);
-    // 相对路径按 workingDir 解析成绝对路径。
     expect(files[0].path.replace(/\\/g, '/')).toContain('/work/report.md');
   });
 
   it('collects codex file_change add entries but not updates', () => {
-    // codex 协议形态:change 需带 kind.type 与 diff 字符串,缺任一整次降级 generic。
     const files = collectGeneratedFiles(
       [
         toolUse('file_change', {
@@ -428,7 +440,6 @@ describe('collectGeneratedFiles', () => {
   });
 
   it('folds case only for Windows-shaped paths, keeps POSIX case-sensitive', () => {
-    // Windows 绝对路径:大小写不敏感,C:/A.md 与 c:/a.md 视为同一文件。
     const win = collectGeneratedFiles(
       [
         toolUse('Write', { file_path: 'C:/work/A.md', content: '1' }),
@@ -438,7 +449,6 @@ describe('collectGeneratedFiles', () => {
     );
     expect(win).toHaveLength(1);
 
-    // POSIX 绝对路径:大小写敏感,/w/A.txt 与 /w/a.txt 是两个不同文件,不合并。
     const posix = collectGeneratedFiles(
       [
         toolUse('write', { path: '/w/A.txt', content: '1' }),
@@ -461,7 +471,6 @@ describe('collectGeneratedFiles', () => {
   });
 
   it('collects script-generated paths from Bash commands as command-source candidates', () => {
-    // Issue 场景:xlsx 由 python openpyxl 脚本生成,没有文件工具记录。
     const cmd =
       'python -c "\nimport openpyxl\nwb = openpyxl.Workbook()\n' +
       "wb.save(r'C:\\Users\\Admin\\Documents\\测试表格.xlsx')\nprint('done')\n\"\n";
@@ -472,9 +481,6 @@ describe('collectGeneratedFiles', () => {
   });
 
   it('canonicalizes Windows-shaped paths to backslashes and dedupes across slash forms', () => {
-    // 正斜杠 Windows 路径(命令文本常见)必须归一成反斜杠本机形态:Explorer
-    // /select 与 shell.openPath 对正斜杠会失败;且与 Write 记录的反斜杠形态
-    // 是同一文件,不归一会重复出 chip。
     const files = collectGeneratedFiles(
       [
         toolUse('Write', { file_path: 'C:\\work\\report.docx', content: 'x' }),
@@ -491,8 +497,6 @@ describe('collectGeneratedFiles', () => {
   });
 
   it('collapses doubled backslashes so escaped wrapper commands do not duplicate chips', () => {
-    // 包装脚本里的写出路径可能带转义残留(`C:\\Users\\...`);同轮另一条命令用
-    // 正斜杠形态。fs 层它们是同一文件(Windows 归并重复分隔符),不折叠会出两个同名 chip。
     const files = collectGeneratedFiles(
       [
         toolUse('Bash', {
@@ -506,7 +510,6 @@ describe('collectGeneratedFiles', () => {
     );
     const registry = files.filter((f) => f.name === 'registry.json');
     expect(registry).toHaveLength(1);
-    // 画布路径本身也折叠成单反斜杠本机形态,不带转义残留。
     expect(registry[0].path).toBe('C:\\Users\\U\\pr-watch\\registry.json');
   });
 
@@ -524,8 +527,6 @@ describe('collectGeneratedFiles', () => {
   });
 
   it('excludes command mentions of files edited by file tools this turn', () => {
-    // 编码会话形态:Edit 改了源码文件,随后命令引用它(跑测试)。它是编辑不是
-    // 新建,不能因 mtime 落在本轮窗口就被当成产物。
     const files = collectGeneratedFiles(
       [
         toolUse('Bash', { command: 'pnpm vitest run C:/work/src/openWithApps.test.ts' }),
@@ -538,7 +539,6 @@ describe('collectGeneratedFiles', () => {
       ],
       'C:/work',
     );
-    // Edit 出现在命令之后也要生效(两遍扫描),真产物 report.csv 不受影响。
     expect(files.map((f) => f.name)).toEqual(['report.csv']);
   });
 
@@ -682,7 +682,6 @@ describe('extractCommandOutputPathCandidates', () => {
       extractCommandOutputPathCandidates("save('C:\\Users\\A\\AppData\\Local\\Temp\\x.xlsx')"),
     ).toEqual([]);
     expect(extractCommandOutputPathCandidates('cat /dev/null && echo done')).toEqual([]);
-    // 纯文件名不收(随机带点 token 误报率太高),相对路径需含分隔符。
     expect(extractCommandOutputPathCandidates("save('输出.xlsx')")).toEqual([]);
     expect(extractCommandOutputPathCandidates("save('out/输出.xlsx')")).toEqual(['out/输出.xlsx']);
     expect(extractCommandOutputPathCandidates('curl https://x.com/a.js')).toEqual([]);
@@ -766,8 +765,6 @@ describe('extractCommandOutputPathCandidates', () => {
     ).toEqual(['artifacts/result.html']);
   });
 
-  // 真机场景:PDF 是命令转换出来的,既没有文件工具记录,输出位置也不一定在命令
-  // 文本里字面出现。下面每条转换器语义都配一条「只读输入」的反例。
   describe('converter and headless-browser write-out semantics', () => {
     it('takes the Chromium --print-to-pdf / --screenshot switch value', () => {
       expect(
@@ -792,7 +789,6 @@ describe('extractCommandOutputPathCandidates', () => {
       expect(
         extractCommandOutputPathCandidates('chrome --headless --dump-dom file:///work/in.html'),
       ).toEqual([]);
-      // Chrome 开关只吃 `--switch=value`;空格形态里的路径是位置参数,不会被写出。
       expect(
         extractCommandOutputPathCandidates('chrome --headless --print-to-pdf out/report.pdf'),
       ).toEqual([]);
@@ -812,7 +808,6 @@ describe('extractCommandOutputPathCandidates', () => {
           '/usr/bin/soffice --headless --convert-to=pdf --outdir=/work/out /work/in/plan.pptx',
         ),
       ).toEqual(['/work/out/plan.pdf']);
-      // 带过滤器参数的目标格式:冒号前那一段才是扩展名。多输入各出一件。
       expect(
         extractCommandOutputPathCandidates(
           'soffice --headless --convert-to csv:"Text - txt - csv (StarCalc)" --outdir out/ a.xlsx b.xlsx',
@@ -853,28 +848,14 @@ describe('extractCommandOutputPathCandidates', () => {
           'pandoc docs/plan.md --output=artifacts/plan.docx --standalone',
         ),
       ).toEqual(['artifacts/plan.docx']);
-      // 同一 gap 的另一半:未加引号的重定向目标。
       expect(extractCommandOutputPathCandidates('node gen.js > out/result.json')).toEqual([
         'out/result.json',
       ]);
-      // 反例:pandoc 只读输入,没有 -o 就没有候选。
       expect(extractCommandOutputPathCandidates('pandoc docs/plan.md --to=html')).toEqual([]);
     });
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：extractCommandOutputPathCandidates（经 generatedFiles 再导出，生成文件卡的
- *   命令产物候选）；用户在「本轮产出」里看到的文件——复制／移动的目标、重定向与 tee 写出的文件。
- * - Bug／规则依据：2026-08-11 一批修复 1ecb5271a9e、1c5e5c93a86、d3b5336d02f、a8f7bd8ac7c、d54c11738b5、
- *   ac65730f76c、3347af6b2f7、70603e810dc、cf9e346ad6c、1d8b0acbcb1（复制／移动目标、PowerShell 写出、
- *   引号与目录目标）。
- * - 现有覆盖缺口：样例逐个钉住命令形态；没有「形态 × 引号 × 目录／文件目标 × 参数顺序」的组合。
- * - 最小失败输入（revert 实测）：`Copy-Item -Destination aa/ -Path aa.txt` 报 `aa/` 而非 `aa/aa.txt`；
- *   `mv a_.txt 'a0/a_.txt'` 报 []；`cp aa.txt aa.txt` 报 []；`… | tee 'a0/aa.txt'` 报 []。
- * - tier：unit（纯函数）；实测耗时：两条性质合计约 55 ms，整文件约 3 s（含收集）。
- */
 describe('extractCommandOutputPathCandidates properties from fix history', () => {
   const segmentArb = fc.stringMatching(/^[a-z][a-z0-9_]{1,5}$/).filter((s) => !/^(tmp|temp)$/i.test(s));
   const fileArb = fc.tuple(segmentArb, fc.constantFrom('.txt', '.pdf', '.xlsx', '.png', '.csv')).map(([stem, ext]) => stem + ext);
@@ -898,9 +879,6 @@ describe('extractCommandOutputPathCandidates properties from fix history', () =>
   it('a copy or move reports exactly its destination file, never its source', () => {
     fc.assert(
       fc.property(transferArb, ({ verb, source, target, sourceQuote, targetQuote: rawTargetQuote, named, destinationFirst }) => {
-        // A bare relative file inside a directory (`cp a.txt out/b.txt`) is not collected: bare
-        // relative tokens are only taken when directory-shaped or a plain filename (documented
-        // false-positive trade-off in commandOutputPaths), so such targets are quoted here.
         const targetQuote = !target.isDir && target.path.includes('/') && !rawTargetQuote ? "'" : rawTargetQuote;
         const src = quoted(source, sourceQuote);
         const dst = quoted(target.path, targetQuote);
@@ -924,8 +902,6 @@ describe('extractCommandOutputPathCandidates properties from fix history', () =>
         fc.tuple(dirArb, fileArb).map(([dir, file]) => `${dir}/${file}`),
         quoteArb,
         (writer, output, rawQuote) => {
-          // Bare relative files are only taken after -o / --output and shell redirects (documented
-          // false-positive trade-off in commandOutputPaths); other writers need a quoted path.
           const quote = writer.startsWith('>') || rawQuote ? rawQuote : "'";
           expect(extractCommandOutputPathCandidates(`node gen.js ${writer} ${quoted(output, quote)}`)).toEqual([output]);
         },

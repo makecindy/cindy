@@ -5,9 +5,8 @@ import type {
 import { extractIpcError } from '@/utils/ipcError';
 import type { SpeechPlayer } from './PcmSpeechPlayer';
 
-type Phase = 'idle' | 'preparing' | 'playing' | 'complete' | 'error' | 'timeout' | 'quota';
+type Phase = 'idle' | 'preparing' | 'playing' | 'complete' | 'error' | 'timeout' | 'quota' | 'guideOutdated';
 
-/** Playback-only preview. It never captures the microphone, submits a message or saves a preference. */
 export class VoicePreviewController {
   private phase: Phase = 'idle';
   private generation = 0;
@@ -53,7 +52,6 @@ export class VoicePreviewController {
     const id = crypto.randomUUID();
     let player: SpeechPlayer;
     try {
-      // Construct/resume AudioContext during the user's click, before awaiting IPC.
       player = this.deps.player();
     } catch {
       this.update('error');
@@ -81,15 +79,16 @@ export class VoicePreviewController {
         this.update(
           code === 'VOICE_SPEECH_TIMEOUT'
             ? 'timeout'
-            : code === 'VOICE_QUOTA_EXCEEDED'
-              ? 'quota'
-              : 'error',
+            : code === 'VOICE_REALTIME_GUIDE_OUTDATED'
+              ? 'guideOutdated'
+              : code === 'VOICE_QUOTA_EXCEEDED'
+                ? 'quota'
+                : 'error',
         );
       }
     } finally {
       player.close();
       if (this.current?.id === id) this.current = null;
-      // Include teardown in the next preview/call's barrier, including a late start.
       const stop = this.deps.api.stopPreview(id).catch(() => undefined);
       this.stopping = Promise.all([this.stopping, stop]).then(() => undefined);
       await this.stopping;

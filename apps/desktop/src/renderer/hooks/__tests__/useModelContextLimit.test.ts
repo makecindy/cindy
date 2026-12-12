@@ -30,8 +30,6 @@ beforeEach(() => {
   });
 });
 
-// B2: existing ownership tests did not overlap provider notifications with saves.
-// Unit tier: deferred IPC drives the real hook; assert committed values and visible errors.
 describe('provider refresh during model settings saves', () => {
   const piTarget = { ...target, agent: 'pi' as const };
   const saved = { ...view(128_000), compaction: { pct: 90, isCustomized: false } };
@@ -87,7 +85,6 @@ describe('provider refresh during model settings saves', () => {
     let saving!: Promise<void>;
     await act(async () => { saving = hook.result.current.setLimit(256_000); });
     await act(async () => { providersChanged(); });
-    // Main snapshots preferences before awaiting native metadata; a second window can update them meanwhile.
     const latest = { ...saved, ...view(240_000), compaction: { pct: 80, isCustomized: true } };
     await act(async () => {
       get.mockResolvedValue(latest);

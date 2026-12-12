@@ -92,8 +92,6 @@ export function RemoteDesktopClipboardButton({
                   ? "remoteDesktop.clipboardCopyFailed"
                   : "remoteDesktop.clipboardPasteFailed",
           );
-        // Keep errors in the same presented modal; presenting Alert during its
-        // dismissal can lose the error on iOS.
         if (loadingVisible.current) setFailure(message);
         else Alert.alert(t("remoteDesktop.clipboard"), message);
       }

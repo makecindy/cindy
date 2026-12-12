@@ -18,30 +18,23 @@ export interface ViewerClipboard {
   write(json: string, version: string | undefined, current: () => boolean): Promise<string>;
 }
 
-/** The viewer's own clipboard helper failing is not the computer being locked. */
 const VIEWER_CLIPBOARD_UNAVAILABLE = 'DESKTOP_VIEWER_CLIPBOARD_UNAVAILABLE';
 const RETRY_MS = 1500;
 const MAX_BACKOFF_MS = 5000;
 
 export interface ViewerClipboardFailure {
   code: string;
-  /** Status key for the viewer window; null keeps whatever is shown. */
   notice: string | null;
-  /** Milliseconds until the next attempt; null waits for focus or a copy/paste wakeup. */
   delay: number | null;
-  /** Settles by itself (locked computer, a copy mid-read); never grows the backoff. */
   transient: boolean;
 }
 
-/** How one sync failure is retried. Only unexplained failures back off, and briefly. */
 export function viewerClipboardFailure(error: unknown, failures: number): ViewerClipboardFailure {
   const shared = clipboardSyncFailure(error, failures);
   const code = clipboardSyncErrorCode(error);
   if (shared.delay === null) return { ...shared, transient: false };
   if (code === 'CLIPBOARD_CONFLICT')
     return { code, notice: 'clipboardSyncConflict', delay: RETRY_MS, transient: true };
-  // The computer's clipboard is refused while its screen is locked or it is busy.
-  // Sync resumes by itself, so the locked state stays silent.
   if (
     code.endsWith('_CHANGED') ||
     [
@@ -60,7 +53,6 @@ export function viewerClipboardFailure(error: unknown, failures: number): Viewer
   };
 }
 
-/** One lease's opt-ins. Clipboard payloads stay in Main; callers only receive status. */
 export class ViewerSafety {
   private clipboard: ViewerClipboard | undefined;
   private revision = 0;
@@ -70,11 +62,9 @@ export class ViewerSafety {
     this.invalidate();
     await this.settled;
   }
-  /** Resolves once in-flight work has settled, so a caller can run a fresh tick. */
   idle(): Promise<void> {
     return this.settled;
   }
-  /** User returned or copied/pasted: permissions may have changed in Settings. */
   wake(): void {
     this.retryAt = 0;
     this.failures = 0;
@@ -123,7 +113,6 @@ export class ViewerSafety {
   private recordClipboardFailure(error: unknown): void {
     const failure = viewerClipboardFailure(error, this.failures);
     if (!failure.transient) this.failures++;
-    // Only the computer refusing sync needs it re-enabled; a local helper failure does not.
     if (failure.code === 'DESKTOP_CLIPBOARD_UNAVAILABLE') {
       this.applied.delete('clipboardSync');
       this.clearClipboardErrorNotice();
@@ -140,10 +129,6 @@ export class ViewerSafety {
     clipboard?: ViewerClipboard;
     request<T>(request: RemoteDesktopRequest, check: () => void): Promise<T>;
   }): Promise<RemoteViewerSafety> {
-    // One pass at a time, and a caller that finds one in flight shares its
-    // result. Two wakeups that waited on the same idle() race for the fresh
-    // pass; the loser must not settle on a stale snapshot and open the paste
-    // gate before that pass has pushed the clipboard.
     if (this.inflight) return this.inflight;
     if (!options.current()) return this.snapshot();
     this.clipboard = options.clipboard;
@@ -190,7 +175,6 @@ export class ViewerSafety {
         this.notices.delete(op);
       } catch (error) {
         if (!valid()) return this.snapshot();
-        // Retry is explicit for safety failures; synchronization follows its own schedule.
         if (op === 'clipboardSync') this.recordClipboardFailure(error);
         else {
           this.notices.set(op, op === 'privacyScreen' ? 'privacyFailed' : 'hostMuteFailed');
@@ -253,8 +237,6 @@ export class ViewerSafety {
       },
       this.baseline,
     );
-    // Authority changes stop pending reads. Their late results must not count
-    // as sync failures for the next control session.
     const { local: previousLocal, remote: previousRemote } = this.baseline;
     try {
       await engine.tick();
@@ -266,8 +248,6 @@ export class ViewerSafety {
       if (!current()) return this.snapshot();
       this.recordClipboardFailure(error);
     }
-    // Count accepted snapshots once, after skipped-content can become a conflict.
-    // Idle polls, backoff and rejected/stale reads must not replay the old toast.
     if (
       current() &&
       (this.baseline.local !== previousLocal || this.baseline.remote !== previousRemote) &&

@@ -25,7 +25,6 @@ export function invalidatePublishComparison(path?: string): void {
 function onFocus(): void {
   if (document.visibilityState === 'hidden' || Date.now() - lastFocusRefresh < 200) return;
   lastFocusRefresh = Date.now();
-  // Reuse fresh results on rapid focus/navigation; local mutations explicitly invalidate them.
   listeners.forEach((listener) => listener());
 }
 
@@ -42,7 +41,6 @@ function compare(key: string, skillId: string, absolutePath: string, owner: Data
   const consumers = new Set([current]);
   const promise = new Promise<SkillhubPublishComparison>((resolve) => {
     queue.push(() => {
-      // Leaving a page also cancels work that has not reached the IPC yet.
       if (![...consumers].some((consumer) => consumer())) { resolve({ status: 'unavailable' }); return; }
       const finish = (value: SkillhubPublishComparison) => {
         if (isDataOwnerGenerationCurrent(owner)) {
@@ -57,19 +55,16 @@ function compare(key: string, skillId: string, absolutePath: string, owner: Data
         .then((result): SkillhubPublishComparison => result && ['same', 'different', 'not-owner', 'unavailable'].includes(result.status)
           ? result : { status: 'unavailable' }, (): SkillhubPublishComparison => ({ status: 'unavailable' }))
         .then((value) => {
-          // A failing service must not turn the remaining queue into a request burst.
           if (value.status === 'unavailable' && value.reason === 'service' && isDataOwnerGenerationCurrent(owner)) retryAfter = Date.now() + FRESH_MS;
           finish(value);
         }).finally(() => { active--; drain(); });
     });
   }).finally(() => { inFlight.delete(key); });
   inFlight.set(key, { promise, consumers });
-  // Let StrictMode's cleanup/remount subscribe before evaluating queued consumers.
   queueMicrotask(drain);
   return promise;
 }
 
-/** Owner-scoped short-lived results; explicit mutations refresh immediately, with no polling. */
 export function useSkillPublishComparison(skill: SkillhubSkill | null) {
   const absolutePath = skill?.kind === 'skill' && !skill.builtIn ? skill.absolutePath : null;
   const skillId = skill?.id ?? '';

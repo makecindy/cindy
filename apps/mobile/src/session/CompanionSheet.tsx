@@ -15,17 +15,11 @@ export type CompanionSheetProps = ComposerSheetProps & {
   onShow?(): void;
   keyboardAvoidingBehavior?: 'height' | 'padding';
 };
-/**
- * Android shell with the iOS dismissal contract (`interactiveDismissDisabled`): while a draft is
- * unsaved or a submit is in flight, the backdrop, the grabber and the system back key neither close
- * nor prompt. The system back key stays the in-page Back when a secondary page offers one.
- */
 export function CompanionSheet({ visible, title, onClose, onClosed, onShow, onBack, children, footer, testID, preventDismiss, leadingAction, trailingAction, balanceTitleForTrailingAction, initialSnap = 'half', keyboardAvoidingBehavior = 'padding' }: CompanionSheetProps) {
   const { colors } = useTheme();
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [surfaceEpoch, setSurfaceEpoch] = useState(0);
-  // A blocked drag-dismiss remounts the surface so it springs back to its detent.
   const dismiss = () => { if (preventDismiss) setSurfaceEpoch(value => value + 1); else onClose(); };
   const requestClose = () => { if (onBack) onBack(); else if (!preventDismiss) onClose(); };
   const [snap, setSnap] = useState<ContextSheetSnap>(initialSnap);

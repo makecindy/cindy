@@ -23,10 +23,6 @@ import * as profile from '../localProfileDataMigration.js';
 import * as native from '../maker-host/nativeProviderAuthBinding.js';
 import { __testing, withGhostSkillProjectionOwnerCommit } from '../authBoundaryQuarantine.js';
 
-// Unit: run the production cloud-commit transaction with real temporary ownership
-// records and credential/adoption guards. Prior tests tested each namespace alone;
-// the historical A/B split failed only when authManager combined them at login.
-// No real credentials, login requests, Electron runtime or user profile is used.
 const source = fs.readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
 const parsed = createSourceFile('authManager.ts', source, ScriptTarget.ES2022, true);
 const functions = [
@@ -77,8 +73,6 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(context.root, { recursive: true, force: true }));
 
 describe('cloud login with independent legacy asset owners', () => {
-  // #12399: the settings login route first exits local mode. The authenticated
-  // commit must distinguish that signed-out edge from token refresh and account switching.
   it.each([
     { previous: 'local-v1', login: true, existing: 'none', expected: true },
     { previous: null, login: true, existing: 'none', expected: true },
@@ -107,7 +101,6 @@ describe('cloud login with independent legacy asset owners', () => {
     expect(context.owner).toBe(owner);
     expect([fs.readFileSync(profileFile(), 'utf8'), fs.readFileSync(nativeFile(), 'utf8')]).toEqual(before);
     expect(native.isNativeProviderAuthBound('openai')).toBe(owner === 'owner-b');
-    // A repair must not make another namespace available to the current owner.
     expect(auth.repairStableCloudOwnerDataReservationsWhileLocked(owner)).toBe(owner === 'owner-b');
     native.migrateLocalNativeProviderAuthBindings(owner);
     expect([fs.readFileSync(profileFile(), 'utf8'), fs.readFileSync(nativeFile(), 'utf8')]).toEqual(before);
@@ -150,8 +143,6 @@ describe('cloud login with independent legacy asset owners', () => {
     })).rejects.toThrow('test-only commit rejected');
     expect(context.owner).toBeNull();
     expect(read(profileFile())).toBe(before[0]);
-    // An absent binding may become an empty object after provisional rollback;
-    // it must not retain authority or a reservation token.
     if (before[1] !== null) expect(read(nativeFile())).toBe(before[1]);
     else expect(native.readLegacyNativeProviderAuthOwner()).toEqual({ status: 'none' });
   });

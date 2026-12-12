@@ -1,13 +1,3 @@
-/**
- * permissionSessionApproval.test.ts
- * ---------------------------------------------------------------------------
- * Regression coverage for "Always allow for session".
- *
- * The UI is fed through maker interaction IPC, then responds through
- * resolveInteraction. Both hops must preserve vendor permission suggestions;
- * otherwise the button behaves like "Allow once".
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -135,7 +125,6 @@ function deferred<T>() {
 }
 
 describe('permission interaction IPC', () => {
-  // #8706 unit: the actual interaction listener and pending store must not discard the safe cause.
   it('projects quota metadata from main into the pending permission', () => {
     makerChatStore.initGlobalListeners();
     listeners.interaction?.({ sessionId: SESSION_ID, request: { kind: 'permission', requestId: 'quota', toolName: 'Bash', input: {},
@@ -187,8 +176,6 @@ describe('permission interaction IPC', () => {
     expect(snap.agentStatus.isRunning).toBe(true);
   });
 
-  // 回归依据：远程/本机插件引擎(acp)任务在窗口刷新后经 maker:list-active 回水，
-  // 此前 isActiveSessionSnapshot 漏了 'acp'，导致 running 状态丢失、远程供应商拓扑为空。
   it('rehydrates a running ACP plugin-engine turn instead of dropping the active snapshot', async () => {
     listActive.mockResolvedValueOnce([
       {
@@ -294,7 +281,6 @@ describe('permission interaction IPC', () => {
     makerChatStore.initGlobalListeners();
     showPermission();
     makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' });
-    // A repeated push must not re-enable buttons during submission.
     showPermission();
     makerChatStore.respondToPermission(SESSION_ID, { behavior: 'deny' });
     expect(resolveInteraction).toHaveBeenCalledTimes(1);
@@ -419,8 +405,6 @@ describe('PermissionPrompt source contract', () => {
   });
 });
 
-// unit: page approvals must not replace the composer/model prompt. Smallest failure:
-// two page tools plus one model permission; answering/cancelling one leaves the others.
 it('keeps concurrent page approvals separate and answers the exact Host request', async () => {
   makerChatStore.initGlobalListeners();
   showPermission('model');

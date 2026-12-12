@@ -58,7 +58,6 @@ const log = createLogger('cindy-make');
 let controller: PersonalRemoteController | undefined;
 let contribution: PersonalContribution | undefined;
 
-/** Called explicitly at bootstrap; the module itself has no import-time side effects. */
 export function configurePersonalRemote(): void {
   const userData = app.getPath('userData');
   const root = makeSourceRoot(userData);
@@ -66,8 +65,6 @@ export function configurePersonalRemote(): void {
   const source = makeSourceCheckoutPath(userData);
   const readRaw = () => readAtomicFileSync(file);
   const read = () => parsePersonalRemoteRecord(readRaw());
-  // Same credential order as the shared GitHub connection: the gh login, then
-  // the current account's saved token. Neither is ever returned to the renderer.
   const identity = () =>
     readGithubIdentity({
       readToken: async () =>
@@ -124,7 +121,6 @@ export function configurePersonalRemote(): void {
     identity,
     inspectFork: (identity, repository) => inspectPersonalFork(outboundFetch, identity, repository),
     git,
-    // The latest completed round of this computer's change: its creation baseline and content.
     change: (runId) => {
       const record = captureMakeHistoryStore().read(runId);
       const completion = record?.completions.findLast((entry) => entry.tree && entry.baseTree);
@@ -155,14 +151,10 @@ export function configurePersonalRemote(): void {
         const sessionId = captureMakeHistoryStore().read(runId)?.sessionId;
         if (sessionId) broadcastMakeRemoteChanged(sessionId);
       } catch {
-        // A missing or malformed history record must not affect a successful submission.
       }
     },
     now: Date.now,
   });
-  // Share each newly established personal version: after a generation settles
-  // (a failed one has already been rolled back) and after an official update this
-  // session watched being adopted. A result restored at startup is not replayed.
   let building = cindyMakeManager.isPersonalBuildRunning();
   let merge = cindyMakeManager.getState().upstreamMerge;
   let recorded = '';
@@ -172,21 +164,13 @@ export function configurePersonalRemote(): void {
     if (building && !running) changed = true;
     building = running;
     const next = state.upstreamMerge;
-    // Every adopted official update or combine (also one restored at startup) is lineage
-    // that lets the upload replace the fork's version without losing a change.
     const rewrite = next && adoptedRewrite(next);
     const lineage = rewrite ? `${next!.id}:${rewrite.to}` : '';
-    // Only an adopted result is recorded here (and by the pre-move journal): a
-    // candidate the user abandons must never evict a real, still-reachable
-    // source from the trust ledger.
     if (rewrite && lineage !== recorded) {
       recorded = lineage;
       try {
         journalMergeProvenance(next!);
       } catch (error) {
-        // A late re-record of an already-adopted result may fail harmlessly: the
-        // pre-move journal has guarded the adoption itself (see
-        // `journalMergeProvenance`).
         log.warn('cindy-make personal remote: lineage not recorded', {
           error: error instanceof Error ? error.name : 'unknown',
         });
@@ -204,15 +188,6 @@ export function configurePersonalRemote(): void {
   });
 }
 
-/**
- * Whether the personal version at `commit` carries changes that are not generated
- * on this computer yet and a failed generation could still undo (or a build
- * rollback is pending): it is not established yet. The managed source is shared
- * by every Cindy account on the device while the build history stays
- * account-isolated, so the answer combines the account's own facts with the
- * device-level record kept beside the source (see `pendingBuild`): "this account
- * has no receipts for it" never reads as "nothing is pending".
- */
 export async function hasUnbuiltPersonalChanges(commit: string, tree: string): Promise<boolean> {
   const userData = app.getPath('userData');
   return unbuiltPersonalChanges(
@@ -223,15 +198,6 @@ export async function hasUnbuiltPersonalChanges(commit: string, tree: string): P
   );
 }
 
-/**
- * Durably record where an adopted update or combine carried content this computer
- * has not verified yet, and the rewrite that carries it under new commits. Called
- * before the personal source moves to the rewritten result: afterwards the old tip
- * is no longer an ancestor of the result, and a crash between the move and the
- * merged-state publish must never leave the carried content looking verified.
- * A failure to write these facts must stop the adoption, so it is never swallowed
- * here — only the subscriber's late re-record may tolerate one.
- */
 export function journalMergeProvenance(state: {
   status: string;
   feature?: unknown;
@@ -245,9 +211,6 @@ export function journalMergeProvenance(state: {
   if (!controller) throw new Error('personal remote not configured');
   if (state.remote?.commit) controller.recordUnverifiedRemote(state.remote.commit);
   controller.recordRewrite(rewrite.from, rewrite.to);
-  // Recorded pending facts follow the content into the rewritten result that
-  // carries them; a result that combined in a GitHub version carries changes
-  // that are not generated on this computer yet either way (see `pendingBuild`).
   if (state.commit && state.tree) {
     const root = makeSourceRoot(app.getPath('userData'));
     rewritePendingBuilds(root, rewrite.from, { commit: state.commit, tree: state.tree });
@@ -255,7 +218,6 @@ export function journalMergeProvenance(state: {
   }
 }
 
-/** The GitHub steps of Sync; undefined when the personal version is not shared there. */
 export function personalRemoteForSync(): PersonalSyncRemote | undefined {
   const remote = controller;
   const state = remote?.state();
@@ -267,7 +229,6 @@ export function personalRemoteForSync(): PersonalSyncRemote | undefined {
   };
 }
 
-/** Public, read-only facts for Mobile's Cindy Make task resource. */
 export async function readPersonalRemoteProjection(): Promise<
   MakeRemotePersonalSnapshot | undefined
 > {
@@ -281,7 +242,6 @@ export async function readPersonalRemoteProjection(): Promise<
         ...(state.error ? { error: state.error } : {}),
       };
   } catch {
-    // A malformed trust ledger remains unreadable and must not be normalized for a remote read.
   }
   personalSync = cindyMakeManager.getState().personalSync;
   let contributions: MakeRemotePersonalSnapshot['contributions'];
@@ -305,16 +265,13 @@ export async function readPersonalRemoteProjection(): Promise<
   };
 }
 
-/** A new task branches from `cindy-personal`: include changes saved by other computers first. */
 export async function syncPersonalRemoteBeforeTask(): Promise<void> {
   try {
     await controller?.syncBeforeTask();
   } catch {
-    // Never block a task; the Settings row reports a failed synchronization.
   }
 }
 
-/** IPC body for `app:cindy-make-personal-remote`; local Desktop only, no device-link grant. */
 export async function actPersonalRemote(raw: unknown): Promise<CindyMakePersonalRemoteState> {
   if (typeof raw !== 'string' || !(CINDY_MAKE_REMOTE_ACTIONS as readonly string[]).includes(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid personal remote action');
@@ -346,7 +303,6 @@ export async function actPersonalRemote(raw: unknown): Promise<CindyMakePersonal
 const textField = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length <= max;
 
-/** IPC body for `app:cindy-make-contribution`; submitting is local Desktop only. */
 export async function actCindyMakeContribution(
   raw: unknown,
 ): Promise<CindyMakeContributionView[] | CindyMakeContributionDraft | CindyMakeContributionView> {

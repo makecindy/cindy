@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { AppState } from "react-native";
+import { getEffectiveAppState, subscribeAppForegroundState } from "../platform/appForegroundState";
 import { mobileDebugLog, setMobileDebugSink } from "./mobileDebugLog";
 import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 import {
@@ -13,7 +14,8 @@ import {
 } from "./mobileDebugFiles";
 import { getMobileMarkdownRenderMetrics } from "../session/mobileMarkdownRenderMetrics";
 import { getMobileMessageWebViewMetrics } from "../session/mobileMessageWebViewMetrics";
-import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
+import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHealthSource, takeJankMetrics, takeSyncWorkMetrics } from "./jankMetrics";
+import { readRuntimeHealthMetrics } from "./runtimeHealth";
 import { createUiThreadProbe, createWorkletUiPing, UI_THREAD_STALL_MS } from "./uiThreadProbe";
 import {
   MAX_DIAGNOSTIC_EVENTS,
@@ -47,7 +49,6 @@ let debugBatch = "";
 let debugBytes = 0;
 let dropped = 0;
 const MAX_PENDING_BYTES = 512 * 1024;
-/** About every 30 s on the 2 s probe, plus immediately after any stall. */
 const JANK_METRICS_EVERY_TICKS = 15;
 
 function updateDebugSink(): void {
@@ -77,7 +78,6 @@ function retainedEvents(value: unknown): DiagnosticEvent[] {
   );
 }
 
-/** Explicitly hydrated, bounded local journal. No upload and no global console interception. */
 export function hydrateDiagnostics(): Promise<void> {
   return (hydration ??= (async () => {
     try {
@@ -110,7 +110,6 @@ export function hydrateDiagnostics(): Promise<void> {
       }
       enabled = override ?? DEFAULT_ENABLED;
     } catch {
-      // Read failures cannot silently turn an existing opt-out back on.
       enabled = false;
       override = false;
     }
@@ -127,7 +126,6 @@ export function diagnosticsEnabled(): boolean {
   return enabled;
 }
 
-/** Revalidate before either export or upload; never return mutable journal state. */
 export async function diagnosticSnapshot(): Promise<DiagnosticEvent[]> {
   await hydrateDiagnostics();
   return retainedEvents(events);
@@ -144,7 +142,6 @@ export function recordDiagnostic(...args: unknown[]): void {
 }
 
 export function flushDiagnostics(): Promise<void> {
-  // Keep only the bounded live buffer while a disk write is pending, not a queue of large snapshots.
   if (flushing) return writes.then(flushDiagnostics);
   const retained = retainedEvents(events);
   if (retained.length !== events.length) {
@@ -166,7 +163,6 @@ export function flushDiagnostics(): Promise<void> {
   debugBatch = "";
   debugBytes = 0;
   dropped = 0;
-  // Snapshot before enqueueing; sequential writes prevent an older flush resurrecting cleared logs.
   const snapshotOverride = override;
   const snapshotOpenedAt = cardOpenedAt;
   const snapshotRequestId = cardRequestId;
@@ -176,12 +172,9 @@ export function flushDiagnostics(): Promise<void> {
     : undefined;
   let snapshotPersisted = !needsSnapshotWrite;
   const pending = writes.then(async () => {
-    // File failure must not discard a pending settings/summary write,
-    // and debug-file-only ticks must not rewrite the unchanged AsyncStorage snapshot.
     try {
       appendMobileDebugFile(batch);
     } catch (error) {
-      // Count records in the failed batch; a settings-only failure did not lose the file contents.
       if (batch) dropped += batch.split("\n").length - 1;
       throw error;
     } finally {
@@ -198,8 +191,6 @@ export function flushDiagnostics(): Promise<void> {
   writes = pending
     .catch(() => {
       if (!snapshotPersisted) dirty = true;
-      // Do not grow an unbounded retry queue when storage is unavailable.
-      // A later successful flush explicitly records the gap.
     })
     .finally(() => {
       flushing = false;
@@ -219,7 +210,6 @@ export function subscribeDiagnosticsRecording(listener: () => void): () => void 
 export async function setDiagnosticsEnabled(value: boolean, card?: { autoClose: boolean; requestId: string }): Promise<void> {
   if (!ready) await hydrateDiagnostics();
   if (card && (enabled || override === true)) return;
-  // Opt-out stops collection before any storage await; a failed save restores the durable state.
   if (!value) {
     enabled = false;
     updateDebugSink();
@@ -232,7 +222,6 @@ export async function setDiagnosticsEnabled(value: boolean, card?: { autoClose: 
   try {
     await flushDiagnostics();
   } finally {
-    // The switch and probe reflect the last durable preference, including failed opt-outs.
     override = persistedOverride;
     cardOpenedAt = persistedCardOpenedAt;
     cardRequestId = persistedCardRequestId;
@@ -248,15 +237,12 @@ export async function setDiagnosticsEnabled(value: boolean, card?: { autoClose: 
 
 function expireCardRecording(): void {
   if (autoCloseAt === undefined || Date.now() < autoCloseAt) return;
-  // A storage failure must never extend a time-limited consent to record.
   enabled = false;
   override = false;
   cardOpenedAt = undefined;
   cardRequestId = undefined;
   autoCloseAt = undefined;
   dirty = true;
-  // updateDebugSink also notifies all recording state subscribers, before
-  // storage I/O; settings and open cards must not show an expired consent.
   updateDebugSink();
   void flushDiagnostics().catch(() => {});
 }
@@ -298,19 +284,17 @@ export async function exportDiagnostics(): Promise<void> {
   }
 }
 
-/** Lifecycle flush plus a low-frequency foreground-only stall probe; no Metro dependency. */
 export function startLocalDiagnostics(): () => void {
   if (!clearedInterruptedUploads) {
     clearedInterruptedUploads = true;
-    try { clearInterruptedDiagnosticUploads(); } catch { /* Cache housekeeping only. */ }
+    try { clearInterruptedDiagnosticUploads(); } catch { }
   }
-  // Retention is independent of recording. Reuse the write queue and lifecycle, not a timer.
   const prune = () => {
     writes = writes.then(pruneMobileDebugFiles).catch(() => {});
   };
   prune();
   let stopped = false;
-  let state = AppState.currentState;
+  let state = getEffectiveAppState();
   let lastTick = performance.now();
   let lastWallTick = Date.now();
   let lifecycleAt = lastTick;
@@ -324,7 +308,7 @@ export function startLocalDiagnostics(): () => void {
     if (!stopped)
       mobileDebugLog("info", "lifecycle", "app started", { appState: state });
   });
-  const listener = AppState.addEventListener("change", (next) => {
+  const listener = subscribeAppForegroundState((next) => {
     if (next === "active") { prune(); expireCardRecording(); }
     state = next;
     lastTick = performance.now();
@@ -332,7 +316,7 @@ export function startLocalDiagnostics(): () => void {
     lifecycleAt = lastTick;
     lastRenderSnapshot = undefined;
     uiProbe?.reset();
-    lastLoopSample = lastTick;
+    syncLoopSampler();
     mobileDebugLog("info", "lifecycle", `app ${next}`);
     void flushDiagnostics().catch(() => {});
   });
@@ -345,7 +329,6 @@ export function startLocalDiagnostics(): () => void {
     if (stalled)
       mobileDebugLog("warn", "lifecycle", "js stall", {
         elapsedMs: now - lastTick - 2000,
-        // A timer gap alone cannot distinguish busy JS from process suspension.
         wallElapsedMs: Math.max(0, Date.now() - lastWallTick - 2000),
         lifecycleElapsedMs: Math.max(0, now - lifecycleAt),
       });
@@ -364,8 +347,6 @@ export function startLocalDiagnostics(): () => void {
         lastRenderAt = now;
       }
     }
-    // Counters cover the interval since the previous line, so a line written
-    // right after a stall attributes the work that ran during it.
     ticksSinceJankMetrics += 1;
     if (
       enabled &&
@@ -377,25 +358,38 @@ export function startLocalDiagnostics(): () => void {
     }
     void flushDiagnostics().catch(() => {});
   };
+  const stopLoopSampler = () => {
+    if (loopTimer !== undefined) clearInterval(loopTimer);
+    loopTimer = undefined;
+  };
+  const syncLoopSampler = () => {
+    if (state !== "active" || timer === undefined) {
+      stopLoopSampler();
+      return;
+    }
+    lastLoopSample = performance.now();
+    if (loopTimer !== undefined) return;
+    loopTimer = setInterval(() => {
+      const sampledAt = performance.now();
+      recordLoopLag(Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS));
+      lastLoopSample = sampledAt;
+    }, LOOP_LAG_SAMPLE_MS);
+  };
   const syncProbe = () => {
     setJankMetricsEnabled(enabled && !stopped);
     if (!enabled || stopped) {
+      setRuntimeHealthSource(null);
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
-      if (loopTimer !== undefined) clearInterval(loopTimer);
-      loopTimer = undefined;
+      stopLoopSampler();
       uiProbe = null;
     } else if (timer === undefined) {
+      setRuntimeHealthSource(readRuntimeHealthMetrics);
       lastTick = performance.now();
       lastWallTick = Date.now();
       lastRenderSnapshot = undefined;
       timer = setInterval(tick, 2000);
-      lastLoopSample = lastTick;
-      loopTimer = setInterval(() => {
-        const sampledAt = performance.now();
-        if (state === "active") recordLoopLag(Math.max(0, sampledAt - lastLoopSample - LOOP_LAG_SAMPLE_MS));
-        lastLoopSample = sampledAt;
-      }, LOOP_LAG_SAMPLE_MS);
+      syncLoopSampler();
       const ping = createWorkletUiPing();
       uiProbe = ping && createUiThreadProbe({
         ping,

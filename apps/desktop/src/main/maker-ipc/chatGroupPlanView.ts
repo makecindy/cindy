@@ -21,9 +21,7 @@ export function projectChatServerPlan(ports: {
     workDir: workspace?.plans[plan.id]?.workDir ?? null, branch: workspace?.plans[plan.id]?.branch ?? null,
     ...(plan.kind ? { kind: plan.kind,
       canManage: !readOnly && (plan.creator_id === selfId || members.some(m => m.ownerActorId === selfId && m.state === 'joined' && ['owner', 'admin'].includes(m.role))),
-      // Same rule as sendMessage's commentPlan: additions are written as the human, so a teammate's role does not count.
       canAdd: plan.creator_id === selfId || members.some(m => m.id === selfId && ['owner', 'admin'].includes(m.role)) } : {}),
-    // Only a 分工 started here follows this computer's choice; its 继续 is pressed from here.
     ...(startedHere(plan, workspace) ? { autoContinue: workspace?.autoContinue === true } : {}),
     createdAt: Date.parse(plan.created_at), updatedAt: Date.parse(plan.updated_at) };
 }

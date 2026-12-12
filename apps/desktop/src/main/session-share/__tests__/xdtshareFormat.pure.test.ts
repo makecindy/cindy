@@ -89,7 +89,7 @@ describe('xdtshare header', () => {
     expect(() => decodeXdtshareHeader(header.subarray(0, 30))).toThrowError(XdtshareError);
 
     const evil = Buffer.from(header);
-    evil.writeUInt8(31, 12); // logN=31 → 128GB 内存放大
+    evil.writeUInt8(31, 12);
     try {
       decodeXdtshareHeader(evil);
       expect.unreachable();
@@ -164,7 +164,6 @@ describe('validateManifest', () => {
       agentKind: 'acp',
       providerId: 'acp-plugin:demo:helper',
     });
-    // Non-ACP manifest without providerId leaves providerId absent.
     expect('providerId' in validateManifest(validManifest())).toBe(false);
   });
 

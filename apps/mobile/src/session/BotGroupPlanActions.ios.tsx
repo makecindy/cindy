@@ -4,7 +4,6 @@ import { accessibilityLabel, background, buttonStyle, contentShape, disabled, fo
 import type { MainWindowAction } from '@/components/MobilePrimitives';
 import { spacing, typeScale, useTheme } from '@/theme';
 
-/** Native card buttons: a 38pt capsule inside a 44pt tappable label. */
 export function BotGroupPlanActions({ actions }: { actions: readonly MainWindowAction[] }) {
   const { colors, mode } = useTheme();
   return <Host colorScheme={mode} matchContents ignoreSafeArea="all">
@@ -21,7 +20,6 @@ export function BotGroupPlanActions({ actions }: { actions: readonly MainWindowA
           <HStack modifiers={[
             padding({ horizontal: spacing.md }), frame({ height: 38 }), frame({ minWidth: 44 }),
             background(primary ? colors.cta : colors.surfaceChip, shapes.capsule()),
-            // Keep the extra touch area inside the native Button label, outside its visible capsule.
             frame({ minHeight: 44 }), contentShape(shapes.rectangle()),
           ]}>
             {action.busy ? <ProgressView /> : <Text>{action.label}</Text>}

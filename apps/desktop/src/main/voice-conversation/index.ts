@@ -1,3 +1,4 @@
+import { loadGatewayRealtimeGuide, peekGatewayRealtimeGuide } from '../model-access/index.js';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
@@ -6,12 +7,17 @@ import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
-import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
+import {
+  normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
+  normalizeRealtimeVoiceTierVoicePreference,
+} from '../../shared/realtimeVoice.js';
 import { loadSpeechVoices } from './voices.js';
 import { realtimeCustomVoiceConnection, realtimeModels, resolveRealtimeConnection, type RealtimeConnection } from './realtimeModels.js';
 import { realtimeHeaders, realtimeSocketUrl } from './realtimeProtocol.js';
 import { ipcMain, webContents, type IpcMainInvokeEvent } from 'electron';
 import type { AsrProvider, AudioGate } from '@cindy/voice-input-core';
+import { isScopedPeer } from '@cindy/device-link';
 import { isLoopbackProviderUrl, storedCustomProviderId } from '@cindy/model-providers';
 import {
   normalizeCompanionVoiceOverride,
@@ -20,7 +26,11 @@ import {
   normalizeSpeechModelSelection,
   type VoiceConversationPreference,
 } from '../../shared/voiceConversation.js';
-import { getActiveCatalog, getXdGatewayModels } from '../maker-host/active-catalog.js';
+import {
+  getActiveCatalog,
+  getXdGatewayModels,
+  getXdRealtimeVoiceDefaults,
+} from '../maker-host/active-catalog.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -31,7 +41,9 @@ import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
+  ownerScopedUserDataPath,
 } from '../appSessionState.js';
+import { hasCommittedOwner } from '../ownerContext.js';
 import { getBotRemoteResourceSource } from '../localDb/ipc/bots.js';
 import { isProviderModelRouteDisabled } from '../utility-model/oneShotCandidates.js';
 import {
@@ -46,8 +58,15 @@ import type {
   VoiceCallStatusUpdate,
 } from '../../shared/voiceConversation.js';
 import { VoiceConversationService } from './service.js';
-import { clearOpeningGreetingAudioCache } from './realtimeSession.js';
+import {
+  clearOpeningGreetingAudioCache,
+  configureOpeningGreetingAudioCacheDir,
+} from './realtimeSession.js';
 import { RemoteVoiceCallBridge } from './remoteBridge.js';
+import {
+  DesktopRemoteVoiceClient,
+  type DesktopRemoteVoiceTransport,
+} from './remoteClient.js';
 import { SpeechError } from './speechError.js';
 import { resolveSpeechConnection, resolveSpeechConnectionForRequest, speechModels, type SpeechCatalogDeps } from './models.js';
 import {
@@ -56,8 +75,10 @@ import {
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
+  reconcileRealtimeTierVoicePreference,
   updateGlobalOpeningGreeting,
   updateGlobalRealtimePreference,
+  updateGlobalRealtimeTierPreference,
   updateGlobalSpeechPreference,
   updateGlobalVoiceMode,
   updateRealtimeVoicePreference,
@@ -72,7 +93,6 @@ import { runVoiceConductorBenchmark } from './benchmark/index.js';
 
 const log = createLogger('voice-conversation');
 
-/** What a remote Desktop's voice settings page needs; the IPC channels stay local to this window. */
 export interface VoiceSettingsHostApi {
   selfPreference(botId: string): Promise<ReturnType<typeof selfVoicePreference>>;
   models(): ReturnType<VoiceConversationService['models']>;
@@ -96,12 +116,17 @@ export function getVoiceSettingsHostApi(): VoiceSettingsHostApi | null {
 }
 
 let remoteVoiceBridge: RemoteVoiceCallBridge | null = null;
+let configuredRemoteVoiceTransport: DesktopRemoteVoiceTransport | null = null;
 let greetingCacheInvalidationBound = false;
 export function getRemoteVoiceCallBridge(): RemoteVoiceCallBridge | null {
   return remoteVoiceBridge;
 }
+export function configureDesktopRemoteVoiceTransport(
+  transport: DesktopRemoteVoiceTransport | null,
+): void {
+  configuredRemoteVoiceTransport = transport;
+}
 
-/** Status comes from the trusted main window; bound only what Main itself reads. */
 function readVoiceCallStatusUpdate(raw: unknown): VoiceCallStatusUpdate | null {
   const value = requireObject(raw);
   if (value.status === null) return { status: null };
@@ -129,6 +154,12 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
         ? bot.id.trim()
         : ''
       : boundedString(bot.id, 'botId', 256);
+    let deviceId: string | undefined;
+    if (bot.deviceId !== undefined && bot.deviceId !== '') {
+      const candidate = boundedString(bot.deviceId, 'deviceId', 256).trim();
+      if (isScopedPeer(candidate)) throwIpcError('INVALID_PARAMS', 'Invalid deviceId');
+      deviceId = candidate;
+    }
     return {
       type: 'start',
       sessionId,
@@ -136,6 +167,8 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
         id,
         name: boundedString(bot.name, 'botName', 256),
         ...(isSession ? { kind: 'session' as const } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        ...(deviceId ? optional('deviceName', 256) : {}),
         ...optional('projectName', 256),
         ...optional('templateId', 256),
         ...optional('avatar', 4_096),
@@ -164,22 +197,23 @@ export type VoiceConversationDictationCoordinator = {
   resumeFromDictation(): Promise<void>;
 };
 
-/**
- * Local top-level renderer only; the IPC channels are deliberately absent from device-link and plugin
- * allowlists. Model catalog and per-teammate preference are also served to the teammate settings host.
- */
 export function registerVoiceConversationIpc(deps: {
   createProvider(): Promise<AsrProvider>;
-  /** `onFiltered` runs each time the gate mutes someone else's speech. */
   createAudioGate(onFiltered: () => void): AudioGate | undefined;
   hasDictation(): boolean;
   getSettings(): VoiceInputSettings;
   updateSettings(patch: Partial<VoiceInputSettings>): VoiceInputSettings;
+  getRemoteTransport?(): DesktopRemoteVoiceTransport | null;
 }): VoiceConversationDictationCoordinator {
+  configureOpeningGreetingAudioCacheDir(() =>
+    !isAppSessionBoundaryPending() && hasCommittedOwner()
+      ? ownerScopedUserDataPath('voice-opening-greeting-cache')
+      : null,
+  );
   if (!greetingCacheInvalidationBound && typeof onAppSessionInvalidated === 'function') {
     greetingCacheInvalidationBound = true;
     onAppSessionInvalidated(() => {
-      clearOpeningGreetingAudioCache();
+      clearOpeningGreetingAudioCache({ includeDisk: false });
     });
   }
   const catalogDeps = (): SpeechCatalogDeps => {
@@ -187,6 +221,8 @@ export function registerVoiceConversationIpc(deps: {
     return {
       catalog: getActiveCatalog(),
       gatewayModels: getXdGatewayModels(),
+      realtimeVoiceDefaults: getXdRealtimeVoiceDefaults(),
+      realtimeGuide: peekGatewayRealtimeGuide,
       gatewayAllowed: getAppCapabilities().canUseCindyGateway,
       disabled: isProviderModelRouteDisabled,
       visibilityOverride: getModelVisibilityOverride,
@@ -198,6 +234,13 @@ export function registerVoiceConversationIpc(deps: {
         apiKey: getProviderSecretStore().get('xd') ?? '',
       }),
     };
+  };
+  const prepareRealtimeModels = async () => {
+    const owner = activeOwnerScopeKey();
+    await Promise.all(realtimeModels(catalogDeps()).filter(model => model.providerId === 'xd')
+      .map(model => loadGatewayRealtimeGuide(model.id)));
+    if (activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+    return realtimeModels(catalogDeps());
   };
   const assertCompanion = async (botId: string, sessionId: string) => {
     const bot = await getBotRemoteResourceSource(botId);
@@ -234,6 +277,7 @@ export function registerVoiceConversationIpc(deps: {
         getVoiceInputSettings: () => deps.getSettings(),
       }),
     realtimeConnection: selection => resolveRealtimeConnection(catalogDeps(), selection),
+    realtimeGuide: loadGatewayRealtimeGuide,
     ...deps,
     log,
     owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
@@ -299,6 +343,24 @@ export function registerVoiceConversationIpc(deps: {
       if ('mode' in patch && patch.mode !== undefined) {
         Object.assign(mergedPatch, updateGlobalVoiceMode(patch.mode));
       }
+      if (
+        ('realtimeTier' in patch && patch.realtimeTier !== undefined) ||
+        ('realtimeTierVoice' in patch && patch.realtimeTierVoice !== undefined)
+      ) {
+        const tier =
+          patch.realtimeTier !== undefined
+            ? patch.realtimeTier
+            : (globalVoicePreference(next).realtimeTier ?? 'standard');
+        Object.assign(
+          mergedPatch,
+          reconcileRealtimeTierVoicePreference(
+            next,
+            tier,
+            patch.realtimeTierVoice,
+            realtimeModels(catalogDeps()),
+          ),
+        );
+      }
       if ('realtimeSelection' in patch && patch.realtimeSelection !== undefined) {
         if (patch.realtimeSelection) {
           resolveRealtimeConnection(catalogDeps(), patch.realtimeSelection);
@@ -343,10 +405,31 @@ export function registerVoiceConversationIpc(deps: {
       ),
     waitForCatalogReady: () => waitForModelVisibilityMirror(),
     realtimeModels: () => realtimeModels(catalogDeps()),
+    prepareRealtimeModels,
+    prepareRealtimeGuide: async modelId => {
+      const owner = activeOwnerScopeKey();
+      await loadGatewayRealtimeGuide(modelId);
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+    },
     speechModels: () => speechModels(catalogDeps()),
     log,
   });
   remoteVoiceBridge = remoteBridge;
+  const remoteClient = new DesktopRemoteVoiceClient({
+    getTransport: () => deps.getRemoteTransport?.() ?? configuredRemoteVoiceTransport,
+    hasDictation: deps.hasDictation,
+    isBusy: () => service.isBusy(),
+    isAccountChanging: () => isAppSessionBoundaryPending(),
+    owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
+    createAudioGate: deps.createAudioGate,
+    emit: (sender, event) => {
+      const target = webContents.fromId(sender);
+      if (target && !target.isDestroyed()) target.send('voice-conversation:event', event);
+    },
+    log,
+    onAppSessionInvalidated:
+      typeof onAppSessionInvalidated === 'function' ? onAppSessionInvalidated : undefined,
+  });
   const catalogRequests = new Map<number, { id: string; controller: AbortController }>();
   const observed = new Set<number>();
   const observe = (event: IpcMainInvokeEvent): void => {
@@ -357,14 +440,13 @@ export function registerVoiceConversationIpc(deps: {
       catalogRequests.get(sender)?.controller.abort();
       catalogRequests.delete(sender);
       void service.end(sender);
+      void remoteClient.end(sender);
       voiceCallCoordinator.windowGone(sender);
     };
     event.sender.once('destroyed', () => {
       observed.delete(sender);
       released();
     });
-    // A reload loses the renderer's controller without destroying its webContents.
-    // In-page routing is a separate event, so task navigation never reaches this.
     event.sender.on('did-navigate', released);
   };
   const handle = (
@@ -376,10 +458,14 @@ export function registerVoiceConversationIpc(deps: {
       try {
         return await action(event, ...args);
       } catch (error) {
-        // Do not log args or upstream errors: either can include text or secrets.
         log.warn('IPC operation failed', { operation: name });
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
+        if (error instanceof Error && error.message === 'realtime_guide_outdated')
+          throwIpcError(
+            'VOICE_REALTIME_GUIDE_OUTDATED',
+            'Realtime voice settings changed. Open Voice settings and try again.',
+          );
         if (
           (error instanceof SpeechError && error.code === 'quota') ||
           (error instanceof Error && error.message === 'quota_exceeded')
@@ -387,6 +473,12 @@ export function registerVoiceConversationIpc(deps: {
           throwIpcError('VOICE_QUOTA_EXCEEDED', 'Voice conversation quota exhausted.');
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
+        if (error instanceof Error && error.message === 'remote_model_unavailable')
+          throwIpcError('VOICE_MODEL_UNAVAILABLE', 'Voice conversation model is not configured on the host.');
+        if (error instanceof Error && error.message === 'remote_unsupported_host')
+          throwIpcError('VOICE_UNSUPPORTED_HOST', 'The remote computer does not support voice calls.');
+        if (error instanceof Error && error.message === 'remote_host_offline')
+          throwIpcError('VOICE_HOST_OFFLINE', 'The remote computer is offline.');
         throwIpcError('PRECONDITION_FAILED', 'Voice conversation is unavailable.');
       }
     });
@@ -397,7 +489,7 @@ export function registerVoiceConversationIpc(deps: {
   });
   handle('realtime-models', async () => {
     await waitForModelVisibilityMirror();
-    return realtimeModels(catalogDeps());
+    return prepareRealtimeModels();
   });
   handle('realtime-custom-voices', async (event, raw, requestId) => {
     const id = boundedString(requestId, 'requestId', 64);
@@ -475,7 +567,6 @@ export function registerVoiceConversationIpc(deps: {
       if (value !== undefined) {
         const selection = value === null ? null : normalizeVoiceConversationSelection(value);
         if (selection === undefined) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
-        // Validate explicit speed against Main's actual endpoint/model binding.
         if (selection?.speed !== undefined) resolveSpeechConnection(catalogDeps(), selection);
         patch.conversationSelections = updateCompanionVoicePreference(settings, botId, selection);
       }
@@ -500,6 +591,33 @@ export function registerVoiceConversationIpc(deps: {
     const mode = rawMode === null ? null : normalizeVoiceCallMode(rawMode);
     if (mode === undefined) throwIpcError('INVALID_PARAMS', 'Invalid voice call mode');
     return globalVoicePreference(deps.updateSettings(updateGlobalVoiceMode(mode)));
+  });
+  handle('set-global-realtime-tier', (_event, rawTier, rawVoicePref) => {
+    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
+    const tier = rawTier === null ? null : normalizeRealtimeVoiceTier(rawTier);
+    if (tier === undefined) throwIpcError('INVALID_PARAMS', 'Invalid realtime voice tier');
+    let voicePref: ReturnType<typeof normalizeRealtimeVoiceTierVoicePreference> | null | undefined;
+    if (rawVoicePref !== undefined) {
+      if (rawVoicePref === null) {
+        voicePref = null;
+      } else {
+        voicePref = normalizeRealtimeVoiceTierVoicePreference(rawVoicePref);
+        if (voicePref === undefined) {
+          throwIpcError('INVALID_PARAMS', 'Invalid realtime voice tier preference');
+        }
+      }
+    }
+    const settings = deps.getSettings();
+    return globalVoicePreference(
+      deps.updateSettings(
+        reconcileRealtimeTierVoicePreference(
+          settings,
+          tier,
+          voicePref,
+          realtimeModels(catalogDeps()),
+        ),
+      ),
+    );
   });
   handle('set-global-realtime', (_event, value) => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
@@ -541,9 +659,13 @@ export function registerVoiceConversationIpc(deps: {
     }
     return globalVoicePreference(deps.updateSettings(updateGlobalOpeningGreeting(enabled)));
   });
-  handle('play-opening-greeting', (event, id) =>
-    service.playOpeningGreeting(event.sender.id, boundedString(id, 'callId', 64)),
-  );
+  handle('play-opening-greeting', (event, id) => {
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.playOpeningGreeting(event.sender.id, callId);
+    }
+    return service.playOpeningGreeting(event.sender.id, callId);
+  });
   handle('set-companion-override', (_event, rawBotId, rawOverride) =>
     preferenceBot(rawBotId, (botId) => {
       const override =
@@ -570,7 +692,7 @@ export function registerVoiceConversationIpc(deps: {
     return resolveEffectiveVoiceCallConfig({
       settings: deps.getSettings(),
       botId,
-      realtimeModels: realtimeModels(catalogDeps()),
+      realtimeModels: await prepareRealtimeModels(),
       speechModels: service.models(),
     });
   });
@@ -584,13 +706,15 @@ export function registerVoiceConversationIpc(deps: {
   }));
   handle('realtime-question', (event, id, pending) => {
     if (typeof pending !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid question state');
-    service.setRealtimeQuestion(event.sender.id, boundedString(id, 'callId', 64), pending);
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.setRealtimeQuestion(event.sender.id, callId, pending);
+    }
+    service.setRealtimeQuestion(event.sender.id, callId, pending);
   });
   handle('set-preference', (_event, raw, value, sentencePlayback) =>
     writePreference(raw, value, sentencePlayback),
   );
-  // The settings page of a remote Desktop reads and writes the same preference through the
-  // teammate settings host. Calls, previews and audio stay on the IPC channels above.
   settingsApi = {
     models: () => service.models(),
     voices: (raw) => {
@@ -606,6 +730,27 @@ export function registerVoiceConversationIpc(deps: {
     handle(operation, async (event, raw) => {
       if (isAppSessionBoundaryPending()) throw new Error('changing_account');
       const value = requireObject(raw);
+      if (operation === 'start' && value.remote === true) {
+        const deviceId = boundedString(value.deviceId, 'deviceId', 256).trim();
+        if (isScopedPeer(deviceId)) throw new Error('remote_unsupported_host');
+        const botId =
+          value.botId === undefined || value.botId === ''
+            ? undefined
+            : boundedString(value.botId, 'botId', 256);
+        const locale =
+          value.locale === undefined || value.locale === ''
+            ? undefined
+            : boundedString(value.locale, 'locale', 64);
+        observe(event);
+        return remoteClient.start(event.sender.id, {
+          remote: true,
+          deviceId,
+          callId: boundedString(value.callId, 'callId', 64),
+          ...(botId ? { botId } : {}),
+          sessionId: boundedString(value.sessionId, 'sessionId', 256),
+          ...(locale ? { locale } : {}),
+        });
+      }
       const selection = value.mode === 'realtime' && operation === 'start'
         ? normalizeRealtimeVoiceSelection(value) : normalizeVoiceConversationSelection(value);
       if (!selection) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
@@ -644,26 +789,39 @@ export function registerVoiceConversationIpc(deps: {
           value.inputGeneration < 0)
       )
         return;
+      const callId = boundedString(value.callId, 'callId', 64);
+      if (remoteClient.ownsCall(event.sender.id, callId)) {
+        remoteClient.audio(event.sender.id, callId, value.pcm, value.inputGeneration);
+        return;
+      }
       service.audio(
         event.sender.id,
-        boundedString(value.callId, 'callId', 64),
+        callId,
         value.pcm,
         undefined,
         value.inputGeneration,
       );
     } catch {
-      /* Untrusted or late frames are ignored; no payload is logged. */
     }
   });
   handle('promote-turn', (event, id, inputId) => service.promoteTurn(event.sender.id, boundedString(id, 'callId', 64), boundedString(inputId, 'inputId', 128)));
   handle('submit-turn', (event, id, inputId, text, forceHandoff) => {
     if (typeof forceHandoff !== 'boolean') throw new Error('invalid_handoff');
-    return service.submitTurn(event.sender.id, boundedString(id, 'callId', 64),
-      boundedString(inputId, 'inputId', 128), boundedString(text, 'text', 32000), forceHandoff);
+    const callId = boundedString(id, 'callId', 64);
+    const turnId = boundedString(inputId, 'inputId', 128);
+    const utterance = boundedString(text, 'text', 32000);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.submitTurn(event.sender.id, callId, turnId, utterance);
+    }
+    return service.submitTurn(event.sender.id, callId, turnId, utterance, forceHandoff);
   });
-  handle('finish-utterance', (event, id) =>
-    service.finishUtterance(event.sender.id, boundedString(id, 'callId', 64)),
-  );
+  handle('finish-utterance', (event, id) => {
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.finishUtterance(event.sender.id, callId);
+    }
+    return service.finishUtterance(event.sender.id, callId);
+  });
   handle('classify-exit', (event, id, utteranceId, inputGeneration) => {
     if (
       typeof inputGeneration !== 'number' ||
@@ -681,7 +839,11 @@ export function registerVoiceConversationIpc(deps: {
   handle('set-input-muted', (event, id, muted) => {
     if (typeof muted !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid microphone state');
     if (!muted && isAppSessionBoundaryPending()) throw new Error('changing_account');
-    return service.setInputMuted(event.sender.id, boundedString(id, 'callId', 64), muted);
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.setInputMuted(event.sender.id, callId, muted);
+    }
+    return service.setInputMuted(event.sender.id, callId, muted);
   });
   handle('call-status', (event) => {
     observe(event);
@@ -701,7 +863,13 @@ export function registerVoiceConversationIpc(deps: {
       log.warn('IPC operation failed', { operation: 'call-publish' });
     }
   });
-  handle('end', (event, id) => service.end(event.sender.id, boundedString(id, 'callId', 64)));
+  handle('end', async (event, id) => {
+    const callId = boundedString(id, 'callId', 64);
+    await Promise.all([
+      service.end(event.sender.id, callId),
+      remoteClient.end(event.sender.id, callId),
+    ]);
+  });
   handle('interrupt', (event, id, raw, throughResponse) => {
     if (throughResponse !== undefined && (typeof throughResponse !== 'number' || !Number.isSafeInteger(throughResponse) || throughResponse < 0 || throughResponse > 2_000))
       throwIpcError('INVALID_PARAMS', 'Invalid response position');
@@ -712,7 +880,16 @@ export function registerVoiceConversationIpc(deps: {
         throwIpcError('INVALID_PARAMS', 'Invalid playback position');
       position = { itemId: boundedString(value.itemId, 'itemId', 128), playedMs: value.playedMs };
     }
-    service.interrupt(event.sender.id, boundedString(id, 'callId', 64), position, throughResponse as number | undefined);
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.interrupt(
+        event.sender.id,
+        callId,
+        position,
+        throughResponse as number | undefined,
+      );
+    }
+    service.interrupt(event.sender.id, callId, position, throughResponse as number | undefined);
   });
   handle('speak', (event, raw) => {
     const value = requireObject(raw);
@@ -726,15 +903,14 @@ export function registerVoiceConversationIpc(deps: {
       value.streaming === true,
     );
   });
-  handle('read-speech', (event, id, requestId) =>
-    service.readSpeech(
-      event.sender.id,
-      boundedString(id, 'callId', 64),
-      boundedString(requestId, 'requestId', 128),
-    ),
-  );
-  // Opt-in isolated dev-only IPC for `pnpm benchmark:voice-conductor --cdp`.
-  // Never registered in packaged builds or normal dev sessions.
+  handle('read-speech', (event, id, requestId) => {
+    const callId = boundedString(id, 'callId', 64);
+    const reqId = boundedString(requestId, 'requestId', 128);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.readSpeech(event.sender.id, callId, reqId);
+    }
+    return service.readSpeech(event.sender.id, callId, reqId);
+  });
   if (
     process.env.XDT_ISOLATED === '1' &&
     process.env.CINDY_VOICE_BENCHMARK_IPC === '1' &&
@@ -776,16 +952,27 @@ export function registerVoiceConversationIpc(deps: {
       const rawModels = Array.isArray(value.models)
         ? value.models.map(parseModelSpec).filter((m): m is NonNullable<typeof m> => m !== null)
         : [];
-      const models = rawModels.length
+      const catalogXdModels: Array<{ modelId: string; voice: string; label?: string }> =
+        realtimeModels(catalogDeps())
+          .filter((model) => model.providerId === 'xd')
+          .map((model) => ({
+            modelId: model.id,
+            voice: model.realtimeVoice?.defaultVoiceId || defaultVoice,
+          }));
+      const models: Array<{ modelId: string; voice: string; label?: string }> = rawModels.length
         ? rawModels
-        : [
-            { modelId: 'cindy/realtime', voice: defaultVoice },
-            { modelId: 'cindy/realtime-pro', voice: defaultVoice },
-          ];
+        : catalogXdModels.length
+          ? catalogXdModels
+          : [
+              { modelId: 'cindy/realtime', voice: defaultVoice },
+              { modelId: 'cindy/realtime-pro', voice: defaultVoice },
+            ];
       const targetKind = value.targetKind === 'session' ? 'session' : 'companion';
       const scenarioIds = Array.isArray(value.scenarioIds)
         ? value.scenarioIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined;
+      const split =
+        value.split === 'core' || value.split === 'held-out' ? value.split : 'all';
       const runs =
         typeof value.runs === 'number' && Number.isFinite(value.runs)
           ? Math.max(1, Math.min(10, Math.floor(value.runs)))
@@ -813,10 +1000,6 @@ export function registerVoiceConversationIpc(deps: {
             protocol: 'openai-realtime',
           });
         } catch (err) {
-          // Dev-only isolated benchmark allows testing internal/beta Gateway
-          // aliases (e.g. cindy/realtime-beta, cindy/realtime:qwen) before they
-          // appear in the public catalog, while enforcing the same URL/disabled
-          // guards as production `realtimeModels.ts`.
           if (
             !/^cindy\/[A-Za-z0-9._:-]{1,96}$/.test(modelId) ||
             !cDeps.gatewayAllowed ||
@@ -859,6 +1042,7 @@ export function registerVoiceConversationIpc(deps: {
         mode: 'cdp',
         targetKind,
         scenarioIds,
+        split,
         runs,
         probeProtocol,
         audioVad,
@@ -872,8 +1056,14 @@ export function registerVoiceConversationIpc(deps: {
     });
   }
   return {
-    canSuspendForDictation: () => service.canSuspendForDictation(),
-    suspendForDictation: () => service.suspendForDictation(),
-    resumeFromDictation: () => service.resumeFromDictation(),
+    canSuspendForDictation: () =>
+      remoteClient.isBusy()
+        ? remoteClient.canSuspendForDictation()
+        : service.canSuspendForDictation(),
+    suspendForDictation: () =>
+      remoteClient.isBusy() ? remoteClient.suspendForDictation() : service.suspendForDictation(),
+    resumeFromDictation: async () => {
+      await Promise.all([service.resumeFromDictation(), remoteClient.resumeFromDictation()]);
+    },
   };
 }

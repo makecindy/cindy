@@ -26,8 +26,6 @@ beforeEach(() => { vi.mocked(execFile).mockReset(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('official CLI subscription display name', () => {
-  // Unit: CLI 2.1.321 reports Ultra as pro in JSON and only names it in text.
-  // Existing auth/parser coverage never exercises that two-format disagreement.
   it('uses matching official text without changing classification or profile context', async () => {
     reply(json);
     reply(text);
@@ -97,17 +95,12 @@ describe('official CLI subscription display name', () => {
   });
 });
 
-// Unit, 2026-11-24 long-lived Claude token. The official JSON status reports every bearer token as
-// `oauth_token` (measured on CLI 2.1.321: a relay token and a `claude setup-token` token are
-// identical there); only the text status names the source. Until now every `oauth_token` login was
-// refused as "not a subscription". Minimal failing input: the two payloads below.
 describe('long-lived subscription token', () => {
   const tokenJson = JSON.stringify({ loggedIn: true, authMethod: 'oauth_token', apiProvider: 'firstParty', loginExpiresAt: null });
 
   it.each([
     ['Auth token: CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR\n', { loggedIn: true, authMethod: 'oauth_token', longLivedToken: 'descriptor' }],
     ['Auth token: CLAUDE_CODE_OAUTH_TOKEN\n', { loggedIn: true, authMethod: 'oauth_token', longLivedToken: 'settings' }],
-    // A relay token must never be taken for a subscription.
     ['Auth token: ANTHROPIC_AUTH_TOKEN\n', { loggedIn: false, notSubscription: true }],
     ['Auth token: CLAUDE_CODE_OAUTH_TOKEN\nAuth token: ANTHROPIC_AUTH_TOKEN\n', { loggedIn: false, notSubscription: true }],
     [undefined, { loggedIn: false, notSubscription: true }],
@@ -124,7 +117,6 @@ describe('long-lived subscription token', () => {
       subscriptionType: 'pro', planTier: 'pro', planDisplayName: 'Ultra', email: 'user@example.com',
       loginExpiresAt: '2026-12-21T17:12:41.249Z',
     });
-    // The third read leaves the user's settings out, so the CLI answers from the stored login.
     expect(vi.mocked(execFile).mock.calls.map(call => call[1])).toEqual([
       ['auth', 'status', '--json'], ['auth', 'status', '--text'], ['--setting-sources', '', 'auth', 'status', '--json'],
     ]);
@@ -152,7 +144,6 @@ describe('long-lived subscription token', () => {
       expect(first?.longLivedTokenVersion).toMatch(/^settings:/);
       expect(first?.longLivedTokenVersion).not.toContain('test-stub-');
 
-      // Atomic replacement (temp + rename, like writePrivateFile) changes inode and version.
       const tmp = path.join(dir, 'settings.json.tmp');
       writeFileSync(tmp, JSON.stringify({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'test-stub-second' } }));
       renameSync(tmp, settingsPath);

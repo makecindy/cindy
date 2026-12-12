@@ -61,24 +61,15 @@ import type {
 
 type Props = {
   tab: CloudSettingsTab;
-  /** Target device; model pickers read its catalog. */
   deviceId: string;
-  /** The instance's display name. */
   name: string;
   states: Partial<Record<CloudSettingsDomain, CloudSettingsState>>;
   disabled: boolean;
   cpuCount?: number;
-  /** Instance runtime version from CIS; About shows it like the local app version. */
   appVersion?: string;
   trial: boolean;
-  /** The Claude Code, Codex and Pi rows under the Cindy memory switch. */
   memoryAgentRows?: boolean;
-  /**
-   * Groups the instance still does not answer after the page's automatic reads: each shows a
-   * notice where it would be, named as on the page.
-   */
   unreadableNotice?: { reload(): void; disabled: boolean };
-  /** Groups showing their last value read because the latest read failed: not editable. */
   stale?: (domain: CloudSettingsDomain) => boolean;
   save(
     state: CloudSettingsState,
@@ -89,20 +80,12 @@ type Props = {
 };
 const num = (s: CloudSettingsState, key: string) => Number(s.value?.[key]);
 const bool = (s: CloudSettingsState, key: string) => s.value?.[key] === true;
-// Section spacing mirrors SettingsView: General sections are py, the rest pb.
 const section = (id: string, content: ReactNode, className = 'pb-[18px]') => (
   <section id={id} key={id} className={className}>
     {content}
   </section>
 );
 const generalSection = (id: string, content: ReactNode) => section(id, content, 'py-[18px]');
-/**
- * A group whose latest read failed keeps its last values in place, faded and not editable. Its
- * heading row stays as it is and carries the failure on its right, where the group's own action
- * would be, so 「重试」 stays usable. The shared views have no
- * faded state, so the rest of the group is marked from outside: everything beside the heading row
- * (and the description right under it) is faded and inert.
- */
 function StaleFade({ target }: { target: string }) {
   const marker = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -110,8 +93,6 @@ function StaleFade({ target }: { target: string }) {
     const heading = group?.querySelector<HTMLElement>('h1, h2, h3, h4');
     const status = group?.querySelector<HTMLElement>('[data-cloud-group-status]');
     if (!group || !(heading || status)) return;
-    // The heading row: what holds both the heading and the failure on its right (a card whose
-    // first row is its heading: that row).
     let row = (status ?? heading!.parentElement ?? heading)!;
     if (status)
       while (row.parentElement && row.parentElement !== group && !(heading && row.contains(heading)))
@@ -120,7 +101,6 @@ function StaleFade({ target }: { target: string }) {
     for (let node = row; node !== group && node.parentElement; node = node.parentElement)
       for (const sibling of node.parentElement.children) {
         if (sibling === node || !(sibling instanceof HTMLElement)) continue;
-        // The group's description, when it follows the heading row instead of sitting in it.
         if (node === row && sibling.tagName === 'P' && sibling.previousElementSibling === row) continue;
         sibling.inert = true;
         sibling.style.opacity = '0.5';
@@ -135,10 +115,6 @@ function StaleFade({ target }: { target: string }) {
   }, [target]);
   return <span ref={marker} hidden />;
 }
-/**
- * The heading each group has on this page, for the notice that takes its place when the instance
- * does not answer it. Groups sharing one card (tips, About) name the card's rows.
- */
 export const CLOUD_GROUP_TITLE_KEYS: Partial<Record<CloudSettingsDomain, string>> = {
   desktopGeneral: 'settings.language.title',
   collaboration: 'settings.sections.collaboration',
@@ -161,7 +137,6 @@ export const CLOUD_GROUP_TITLE_KEYS: Partial<Record<CloudSettingsDomain, string>
   desktopNotifications: 'settings.about.debugLogLabel',
   diagnostics: 'settings.about.logUpload.crashAutoLabel',
 };
-/** Languages the instance listed; an instance that lists none accepts only the original six. */
 const displayLocales = (state: CloudSettingsState): readonly LocalePreference[] => {
   const listed = state.choices?.locale?.map((choice) => choice.value);
   return listed?.length
@@ -305,15 +280,10 @@ export function NativeCloudSections(props: Props) {
     stale,
   } = props;
   const { t, i18n } = useTranslation();
-  // In Chinese a Latin word next to Chinese text gets a space (「读不到 Agent 资源占用设置」).
   const spaced = (text: string) =>
     i18n?.language?.startsWith('zh')
       ? `${/^[A-Za-z0-9]/.test(text) ? ' ' : ''}${text}${/[A-Za-z0-9]$/.test(text) ? ' ' : ''}`
       : text;
-  /**
-   * The failure in the group's heading row, on the right where its own action would be: a red
-   * icon, 「加载失败」 and an icon-only 「重试」.
-   */
   const groupStatus = (names: string[]) =>
     unreadableNotice && (
       <div data-cloud-group-status className="flex shrink-0 items-center gap-1">
@@ -323,8 +293,6 @@ export function NativeCloudSections(props: Props) {
             names: spaced(names.join(t('cloudSettings.groupNameSeparator'))),
           })}
         </span>
-        {/* The local restore control in this slot (DefaultOverrideControls.tsx): an icon-only
-            quiet button with a tooltip, the list's 「刷新」 icon. */}
         <Tip text={t('commonUi.retry')} side="top">
           <Button
             variant="secondary"
@@ -344,22 +312,15 @@ export function NativeCloudSections(props: Props) {
   const namesOf = (domains: CloudSettingsDomain[]) => [
     ...new Set(domains.map((d) => t(CLOUD_GROUP_TITLE_KEYS[d]!))),
   ];
-  /** Of these groups, the ones showing values from an earlier read: their status for the heading row. */
   const keptStatus = (domains: CloudSettingsDomain[]) => {
     const kept = domains.filter((d) => states[d]?.status === 'ready' && stale?.(d));
     return kept.length ? groupStatus(namesOf(kept)) || undefined : undefined;
   };
-  /**
-   * These groups when the instance did not answer them. Read before: the last values stay, faded
-   * and not editable, and the heading row says so (keptStatus, passed to the group's view). Never
-   * read: only the heading row, the group's name on the left and the failure on the right.
-   */
   const unreadableHere = (domains: CloudSettingsDomain[], id: string, className?: string) => {
     const missing = domains.filter((d) => states[d]?.status === 'unreadable');
     const kept = domains.filter((d) => states[d]?.status === 'ready' && stale?.(d));
     return (
       <>
-        {/* Marked again once the failure shows in the heading row: its slot is no longer faded. */}
         {kept.length > 0 && <StaleFade key={`${id}-stale-${!!unreadableNotice}`} target={id} />}
         {unreadableNotice &&
           missing.length > 0 &&
@@ -376,9 +337,6 @@ export function NativeCloudSections(props: Props) {
       </>
     );
   };
-  // The three-mode Git control requires the native mode wire field. The legacy
-  // boolean cloud field cannot distinguish existing repositories from all projects.
-  // The trial can demonstrate the native control; production does not guess a mode.
   const [trialGitMode, setTrialGitMode] = useState<'off' | 'existing-git' | 'all-projects'>(
     'all-projects',
   );
@@ -388,7 +346,6 @@ export function NativeCloudSections(props: Props) {
     if (!s || stale?.(d)) throw Error('NOT_READY');
     return save(s, set, clear);
   };
-  // Resolves true once the target confirmed the write; failures are reported here.
   const confirmSave = async (
     d: CloudSettingsDomain,
     set: Record<string, unknown>,
@@ -412,8 +369,6 @@ export function NativeCloudSections(props: Props) {
   const reset = (d: CloudSettingsDomain) => attempt(d, {}, Object.keys(states[d]?.defaults ?? {}));
   const s = (d: CloudSettingsDomain) => states[d]!;
   const c = (d: CloudSettingsDomain) => !!s(d).isCustomized;
-  // One saved key's "customized" mark and reset, for rows the local page shows without one: the
-  // instance stores the value even when it equals the default, as this computer does.
   const keyReset = (d: CloudSettingsDomain, key: string) => ({
     customized: !!s(d).customizedKeys?.includes(key),
     disabled,
@@ -436,7 +391,6 @@ export function NativeCloudSections(props: Props) {
         {states.desktopGeneral?.status === 'unavailable' &&
           generalSection(
             'settings-search-target-general-language',
-            // A display language newer than the cloud wire stays in the instance's own settings.
             <div className="flex flex-col gap-[14px]">
               <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
                 {t('settings.language.title')}
@@ -486,7 +440,6 @@ export function NativeCloudSections(props: Props) {
         {ready('lsp') &&
           generalSection(
             'settings-search-target-general-experimental',
-            // The Beta update channel is not shown: CIS updates the instance image.
             <ExperimentalSectionView
               headingStatus={keptStatus(['lsp'])}
               rows={[
@@ -509,7 +462,6 @@ export function NativeCloudSections(props: Props) {
   if (tab === 'personalization')
     return (
       <>
-        {/* A client that reports the prompt (the trial) keeps it; real instances answer over DeviceLink. */}
         {ready('personalization') ? (
           section(
             'settings-search-target-personalization-user-prompt',
@@ -558,8 +510,6 @@ export function NativeCloudSections(props: Props) {
               makerEnabled={bool(s('memory'), 'maker')}
               makerTogglePending={disabled}
               makerResetPending={false}
-              // Like the local page, Cindy memory turns the native Claude Code and Codex memory off
-              // at runtime without rewriting their saved choices.
               slots={{
                 'claude-code': {
                   enabled: !bool(s('memory'), 'maker') && bool(s('memory'), 'claudeCode'),
@@ -569,7 +519,6 @@ export function NativeCloudSections(props: Props) {
                   enabled: !bool(s('memory'), 'maker') && bool(s('memory'), 'codex'),
                   pending: disabled,
                 },
-                pi: { enabled: bool(s('memory'), 'pi'), pending: disabled },
               }}
               handleResetSettings={() => reset('memory')}
               handleMakerToggle={(next) => attempt('memory', { maker: next })}
@@ -670,12 +619,10 @@ export function NativeCloudSections(props: Props) {
     return (
       <>
       {unreadableHere(['builtinTools', 'browserTools'], 'settings-builtin-tools')}
-      {/* The group the failure fades: the shared view has no id of its own here. */}
       <div id="settings-builtin-tools">
       <BuiltinToolsSectionView
         headingStatus={keptStatus(['builtinTools', 'browserTools'])}
         plugins={[
-          // The browser tool is the same switch as browser automation; local lists it first.
           ...(ready('browserTools')
             ? [
                 {
@@ -733,8 +680,6 @@ export function NativeCloudSections(props: Props) {
                 onChange={(next) => void attempt('browserTools', { browser: next })}
                 reset={keyReset('browserTools', 'browser')}
               />
-              {/* Real-profile reuse, Chrome detection and the login window act on the
-                  target computer's browser; they are not settings and stay local-only. */}
               {ready('browserBackend') && (
                 <BrowserBackendSubsection
                   active={String(s('browserBackend').value?.kind) as BrowserBackendKind}
@@ -774,7 +719,6 @@ export function NativeCloudSections(props: Props) {
   if (tab === 'storage')
     return (
       <StorageSectionFrame description={t('cloudSettings.storageDescription')}>
-        {/* The instance disk is fixed in size; the preview has none. */}
         {!trial && (
           <CloudStorageUsage
             deviceId={deviceId}
@@ -804,7 +748,6 @@ export function NativeCloudSections(props: Props) {
   if (tab === 'about')
     return (
       <>
-      {/* The rows share one card: its failure goes in the page heading, and the card fades. */}
       {unreadableHere(['privacy', 'desktopNotifications', 'diagnostics'], 'settings-about')}
       <div id="settings-about">
       <AboutSectionView

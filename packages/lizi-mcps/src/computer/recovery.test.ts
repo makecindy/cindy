@@ -33,9 +33,6 @@ async function harness(dispatch: ComputerMcpDeps["callTool"], isSecureTarget?: C
 }
 
 describe("bounded Computer Use recovery", () => {
-  // Production MCP entry, unit tier: the 0.37 audit exposed redundant reads and
-  // lost CLI leases. Existing recovery tests deliberately forbid token reuse;
-  // explicit observe must instead keep the session and return usable new tokens.
   it('returns one usable observation after an action, preserving the read scope and session', async () => {
     let reads = 0;
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
@@ -95,10 +92,6 @@ describe("bounded Computer Use recovery", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
-  // Bench 2026-12-05: about 30 of 112 calls were full re-reads straight after a postcheck,
-  // because the automatic diff never authorized element actions. Unit MCP entry: a diff that
-  // proves every row kept its index carries its tokens and password-field marks. Structural
-  // changes and incomplete evidence cannot authorize element actions.
   const unchanged = { since: 's1', since_status: 'no_change', tree_diff: 'no change since s1' };
   const valuesOnly = {
     since: 's1', since_status: 'diff', diff_counts: { added: 0, changed: 1, removed: 0 },
@@ -151,10 +144,6 @@ describe("bounded Computer Use recovery", () => {
     expect(dispatch.mock.calls[before]).toEqual(['click', expect.objectContaining({ element_index: 0, snapshot_id: 's2' }), expect.any(Object)]);
   });
 
-  // Bench 2026-12-05 (fixed build): Calculator swaps AllClear for Clear at the same index after
-  // a digit, the driver diffs `+ [8] / - [8]` and its header says to use the new tokens; two of
-  // four tasks then hit STALE_SNAPSHOT because Cindy had not registered them. Unit MCP entry:
-  // the swap stays evidence-only and the driver no longer advertises unregistered tokens.
   it('strips token advice when a diff swaps two rows at the same index', async () => {
     const header = 'since s1: 1 added, 1 changed, 1 removed. Use element_tokens s2:N for + and ~ rows and unchanged rows; - ids are from s1.';
     const swap = {
@@ -173,10 +162,6 @@ describe("bounded Computer Use recovery", () => {
     expect(await call('click', { pid: 1, element_token: 's2:8' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
   });
 
-  // Review 2026-12-05 (Bugbot): a batch kept checking targeted text against the pre-batch
-  // observation after a step that may have changed the window. Unit MCP entry: after a click,
-  // key chord or menu step, targeted text is refused and the batch reads back once; a run of
-  // text entry (the Safari form batch in the bench) still dispatches with the password probe.
   it('keeps a run of targeted text entry in one batch until a window step', async () => {
     const field = (index: number) => ({ element_index: index, element_token: `s1:${index}`, role: 'AXTextField', frame: { x: 20, y: 10 + 30 * index, w: 20, h: 10 } });
     let reads = 0;
@@ -255,10 +240,6 @@ describe("bounded Computer Use recovery", () => {
     expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state', 'get_window_state']);
   });
 
-  // 2026-09..12 audit: 469 of 1,034 readable action -> same-window re-reads came right after an
-  // action that already returned its observation, while the driver's next_call still said to
-  // read again. Unit MCP entry: an attached usable read replaces that advice; evidence-only
-  // postchecks keep it.
   it.each<{ label: string; args: Record<string, unknown>; diff: Record<string, unknown>; attached?: string }>([
     { label: 'explicit observation', args: { observe: {} }, diff: { elements: [{ element_index: 0, element_token: 's2:0' }] }, attached: 'observation' },
     { label: 'carried postcheck', args: {}, diff: unchanged, attached: 'postcheck' },
@@ -283,9 +264,6 @@ describe("bounded Computer Use recovery", () => {
     expect(result.data.hint).toContain(`The ${attached} in this result is that read`);
   });
 
-  // Same bench: without observe, a batch of unconfirmed steps must still leave evidence,
-  // as a single action would. Unit MCP entry: one read after the batch, diffed against the
-  // read the batch started from, never one per step.
   it('reads once after a run_steps batch whose steps have no confirmed effect', async () => {
     let reads = 0;
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
@@ -348,8 +326,6 @@ describe("bounded Computer Use recovery", () => {
     expect(dispatch.mock.calls.map(([name]) => name)).toEqual(["type_text", "get_window_state"]);
   });
 
-  // PR #6811 P1: unlike returned uncertainty, a thrown partial input skipped
-  // explicit observe. Unit MCP entry: assert usable tokens AND preserved failure.
   it.each([false, true])('honors observe after partial input without replay, even if observation fails (failedRead=%s)', async (failedRead) => {
     let reads = 0;
     const inputProgress = { completed_chars: 2, remaining_chars: 3 };
@@ -382,8 +358,6 @@ describe("bounded Computer Use recovery", () => {
       : { ok: true });
   });
 
-  // PR #6811 P2: recovery and failed reads invalidated both tokens and scope.
-  // Existing unit tests only observed immediately after a successful read.
   it.each(['automatic evidence', 'failed read', 'failed verification'])('inherits the last successful scope after %s while keeping old tokens stale', async (invalidation) => {
     let reads = 0;
     const dispatch = vi.fn(async (name: string) => {
@@ -506,7 +480,6 @@ describe("bounded Computer Use recovery", () => {
       postcheck: { reusable_snapshot: false },
     });
     const pendingResult = (await pending) as { postcheck?: { data?: Record<string, unknown>; hint?: string } };
-    // Non-reusable postcheck strips driver snapshot_id and elements so callers cannot synthesize stale tokens.
     expect(pendingResult.postcheck?.data).not.toHaveProperty('snapshot_id');
     expect(pendingResult.postcheck?.data).not.toHaveProperty('elements');
     expect(pendingResult.postcheck?.hint).toContain('get_window_state');
@@ -665,8 +638,6 @@ describe("bounded Computer Use recovery", () => {
     );
   });
 
-  // Review (#8227 round 13): launch-app discovery carried every window's full process
-  // command line, burying the error and exposing arguments to the model.
   it.each([1, 2])(
     "keeps process command lines out of launch_app window discovery (%s matching processes)",
     async (processes) => {

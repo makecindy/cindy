@@ -24,8 +24,6 @@ export function registerPreferenceControlIpc(): void {
   });
 }
 
-/** Finite host→main-window request; no arbitrary renderer command or storage key. */
-/** Fields the cloud build adds to a request; each belongs to its own operation. */
 export type AppPreferenceExtras = Pick<AppPreferenceRequest, 'modelEngine' | 'userPrompt' | 'modelEffort'>;
 export async function manageAppPreferences(operation: AppPreferenceRequest['operation'], patch?: Record<string, unknown>, modelVisibility?: AppPreferenceRequest['modelVisibility'], extras: AppPreferenceExtras & { expected?: Readonly<Record<string, unknown>> } = {}) {
   if (extras.userPrompt !== undefined && extras.userPrompt.length > 8000) throw new Error('USER_PROMPT_TOO_LONG');

@@ -1,9 +1,3 @@
-/**
- * 2026-10-24 phone interruption regression, through real Session + Claude adapter + CLI.
- * Native tier (explicit CINDY_CLAUDE_TEST_BINARY): unit mocks cannot prove that the SDK
- * consumes another user input while its background Agent is still running. The model
- * endpoint is loopback and uses a fake key; the child response is explicitly released.
- */
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -46,7 +40,6 @@ describe.skipIf(!binaryPath)(
           {
             type: "message_start",
             message: {
-              // #15185: proxy placeholder IDs are not request identities.
               id: reuseResponseId ? "msg_gateway_placeholder" : `msg_${++responseId}`,
               type: "message",
               role: "assistant",
@@ -87,7 +80,6 @@ describe.skipIf(!binaryPath)(
         events.push({ type: "message_stop" });
         res.writeHead(200, { "content-type": "text/event-stream" });
         if (stopAfterConsumption && content.some(block => block.text === "CORRECTION_ACK")) {
-          // Keep the consumed-input response open until Session.abort().
           res.write(events.slice(0, -2).map(event =>
             `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
           return;
@@ -131,7 +123,6 @@ describe.skipIf(!binaryPath)(
           texts.some((text: string) => text.includes("BACKGROUND_STEER_START"))
         ) {
           parentRequests++;
-          // Mid-tool steers may be nested inside a tool_result reminder.
           const corrected = JSON.stringify(body.messages).includes("BACKGROUND_STEER_CORRECTION");
           if (corrected) correctionRequests++;
           reply(
@@ -182,8 +173,6 @@ describe.skipIf(!binaryPath)(
       try {
         const agent = new ClaudeCodeAgent({
           binaryPath: binaryPath!,
-          // Query.close() requests shutdown but does not await OS process exit.
-          // Windows keeps its cwd locked until that exact process has exited.
           registerLocalAgentProcess: () => {
             let exited!: () => void;
             processExits.push(new Promise<void>(resolve => { exited = resolve; }));

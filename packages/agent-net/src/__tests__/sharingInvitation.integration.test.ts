@@ -1,14 +1,3 @@
-/**
- * Integration: real member/guest HTTP proofs, WebSocket authentication and encrypted media on a
- * self-hosted relay, with synthetic identities and a unique temporary directory; no account service.
- * Regression: native Windows CI run 46711294605 exhausted one 10s budget across two independent
- * sharing flows plus startup/cleanup. Unit invitation tests fake HTTP and cannot cover these proofs.
- * Keep the shared-task lifecycle (including revocation) together; provider approval has its own case.
- * Minimal input: one private task with an 8192-byte attachment, and one provider invitation.
- * A controlled 750ms delay before each real durable state write times out the old combined case;
- * the two cases and fixture hooks retain the existing 10s limits. This does not reproduce CI scheduling.
- * Tier: integration, using the existing agent-net integration selection and native gate.
- */
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

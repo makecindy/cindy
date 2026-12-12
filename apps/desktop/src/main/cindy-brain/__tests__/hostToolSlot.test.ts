@@ -6,8 +6,8 @@ import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
-// One registry for every temp directory this file creates, removed once at the end.
 const tempDirs: string[] = [];
 const tempDir = (prefix: string) => {
   const created = mkdtempSync(join(tmpdir(), prefix));
@@ -46,7 +46,7 @@ const uiPipe = createGhostProductionCallbacks<{
 }>({ variables: ['executionPipe'], callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
 const production = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 const lifecycle = createGhostProductionCallbacks<{ getGhostRuntime(): GhostRuntime }>({
   functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices'], initialize: 'let runtimeSingleton = null;',
@@ -56,9 +56,6 @@ const hostLifecycle = createGhostProductionCallbacks<{ runtime: GhostRuntime }>(
   variables: ['disposeRuntimeHostServices', 'chromiumFailure', 'runtime'],
 });
 
-// Test value: the production gateway must preserve raw tool results and enforce §1.2/§3
-// approval and owner/install fences for a caller without a Session. Existing taskSlot tests
-// cover plugin-owned tasks, not arbitrary Host tools. Unit; minimal single approved plugin.
 function fixture() {
   let ghost: InstalledGhost | null = {
     enabled: true, dir: '/fixture/dashboard', approval: { state: 'approved', revision: 'r1' },
@@ -92,10 +89,6 @@ function fixture() {
   return { ports, invoke, result, call, closePage: () => { pageLive = false; }, get ghost() { return ghost!; }, remove: () => { ghost = null; }, changeOwner: () => { generation++; } };
 }
 
-// Unit with isolated input files: exercise each registered service handler
-// through the plugin gateway. Only backend effects are replaced. A regression
-// requiring a current task in any handler must fail despite correct admission.
-// Isolated file run: 7.02 s total, including 6.12 s of collection.
 const serviceGroups = ['scheduler', 'browser', 'computer', 'ssh', 'docs'] as const;
 const noEffect = async () => {};
 const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent' } as const;
@@ -237,9 +230,6 @@ it.each(serviceGroups)('enforces declared %s group admission and executes every 
 
 const code = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) => JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}').errorCode;
 
-// Unit / whole-install Host tool permissions: the real registry and gateway
-// must admit GitHub only for enabled, approved installs that declare it.
-// Existing non-GitHub groups cannot prove that this new group reaches the handler.
 it('admits GitHub through the current whole-install approval and denies missing or revoked grants', async () => {
   const f = fixture();
   const call = vi.fn(async () => ({ ok: true, state: 'open' }));
@@ -267,8 +257,6 @@ it('admits GitHub through the current whole-install approval and denies missing 
   expect(call).toHaveBeenCalledTimes(1);
 });
 
-// Unit: the quota endpoint is new; existing history tests cannot prove that settings
-// permission alone cannot read it. Exercise the actual helper registry through the plugin gateway.
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
@@ -295,7 +283,6 @@ it('requires usage permission and suppresses a quota result after plugin revocat
   expect(JSON.stringify(late)).not.toContain('only-owner-account');
 });
 
-// Unit / #11274: existing usage-only approval admits the new method without history.
 it('admits session quota under the existing usage group only', async () => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['history'];
@@ -316,9 +303,6 @@ it('admits session quota under the existing usage group only', async () => {
   expect(readSession).toHaveBeenCalledOnce();
 });
 
-// Unit / #10794 P1: raw provider reads must use the declared usage group. The
-// existing quota test covers only get_subscription_usage, not these registry
-// entries. One approved plugin declaring settings is the minimal failing input.
 it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage instead of settings for %s', async tool => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
@@ -341,9 +325,6 @@ it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage in
   expect(call).toHaveBeenCalledOnce();
 });
 
-// Unit, plugin installation authority: the real gateway previously asked the Agent
-// policy again after group approval, including a model patch retaining ask. Existing
-// cases expected that extra prompt. One installed group must dispatch without any UI.
 describe('installed group approval', () => {
   it.each([
     { server: 'cindy_helper', tool: 'list_sessions', group: 'history', args: { limit: 10 } },
@@ -407,11 +388,9 @@ describe('installed group approval', () => {
 
 const desktopEntry = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 describe('plugin Host tool entry', () => {
-  // Unit, §1.2: runtime.close is asynchronous too. The old last check ran
-  // before cleanup, so an owner switch during close could return old data.
   it.each(['owner', 'approval'] as const)('rechecks %s after asynchronous runtime cleanup before returning tool data', async change => {
     const f = fixture(), create = f.ports.createRuntime;
     const close = vi.fn(async () => {
@@ -423,11 +402,6 @@ describe('plugin Host tool entry', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  // Unit performance regression: the new service admission constructed a runtime
-  // for undeclared groups, and Desktop created directories before approval. The
-  // existing policy cases asserted only the final error, missing these side effects.
-  // Include Node's shared browser/computer providers: an undeclared request must
-  // not probe a provider, ask for approval or reach a confirmation before returning.
   it.each([
     ['cindy_docs', 'read_sheet'], ['cindy_browser', 'browser'], ['cindy_computer', 'status'],
   ])('rejects undeclared %s before constructing its runtime', async (server, tool) => {
@@ -459,12 +433,6 @@ describe('plugin Host tool entry', () => {
     expect(mkdirSync).not.toHaveBeenCalled();
     expect(mkdir).toHaveBeenCalledExactlyOnceWith('/fixture/private', { recursive: true });
   });
-  // Item 28, unit: the real sandbox lifecycle and production exit callback must
-  // close the native service scope. Node stop coverage missed the logic-page
-  // stop/crash/update path added for computer connections in item 26.
-  // #9825 review: resident Node resources can predate the first logic page.
-  // Prior stop/crash/update coverage opened connections only after starting.
-  // Execute both production callbacks with the real GhostRuntime transitions.
   it.each([
     ['desktop', 'stop'], ['desktop', 'crash'], ['desktop', 'update'],
     ['host', 'stop'], ['host', 'crash'], ['host', 'update'],
@@ -480,7 +448,9 @@ describe('plugin Host tool entry', () => {
     } }], owner);
     const handles: Array<SandboxHandle & { gone(): void }> = [];
     const noop = () => {};
-    const deps = { GhostRuntime,
+    const retire = vi.fn(async () => {});
+    const gate = { admit: () => null, retire };
+    const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
         let onGone: ((details: { reason: string }) => void) | null = null;
         const handle = { load: async () => {}, destroy: noop, onGone: (fn: (details: { reason: string }) => void) => { onGone = fn; },
@@ -497,11 +467,11 @@ describe('plugin Host tool entry', () => {
       invocationRuntimeGenerations: new Map(), broadcastGhostRuntimeStates: noop,
     };
     const runtime = environment === 'desktop' ? lifecycle(deps).getGhostRuntime() : hostLifecycle({
-      GhostRuntime, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
+      GhostRuntime, retirement: gate, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
-      profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -512,6 +482,7 @@ describe('plugin Host tool entry', () => {
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
+      expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);
       expect((await createHostToolRuntime('cindy_computer', caller)!.call('status')).content[0]).toMatchObject({ text: '1' });
@@ -537,7 +508,6 @@ describe('plugin Host tool entry', () => {
       call: async () => ({ content: [{ type: 'text' as const, text: String(++count) }] }), close,
     }; });
     setHostToolProviders([{ name: 'cindy_computer', isEnabled: () => enabled, toClaudeSdkConfig: () => null, toHostTools: create }], owner);
-    // Catalog inspection closes its own detached descriptor before active calls.
     create.mockClear(); close.mockClear();
     try {
       const first = createHostToolRuntime('cindy_computer', caller)!;
@@ -558,8 +528,6 @@ describe('plugin Host tool entry', () => {
     } finally { setHostToolProviders([], { ...owner, ownerGeneration: 6 }); }
   });
 
-  // Item 26: these existing services were inaccessible from the public plugin entry.
-  // One approved plugin is enough to expose group/category confusion and risky calls.
   it.each([
     ['cindy_browser', 'browser', 'browser', { action: 'status' }],
     ['cindy_browser', 'browser', 'browser', { action: 'setBackend', backend: 'user-browser' }],
@@ -617,7 +585,6 @@ describe('plugin Host tool entry', () => {
       return f.result;
     });
     expect(await f.call('archive_sessions')).toBe(f.result);
-    // Captured write/delivery fences outlive the temporary caller context.
     expect(beforeWrite).not.toThrow();
     await expect(beforeDelivery!()).resolves.toBeUndefined();
     f.changeOwner();
@@ -625,8 +592,6 @@ describe('plugin Host tool entry', () => {
     await expect(beforeDelivery!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   });
 
-  // Unit #9801/622jIH: real Host admission + existing queued-input guard.
-  // Prior gateway tests kept the page alive; only normal page retirement changes here.
   it.each(['none', 'owner', 'disabled', 'removed', 'directory', 'revision', 'group', 'target', 'body', 'client'] as const)(
     'keeps accepted delivery after page close while rejecting real change: %s', async change => {
       const f = fixture();
@@ -712,8 +677,6 @@ describe('plugin Host tool entry', () => {
   });
 });
 
-// Unit, #9801 security: use the production UI/Node gateway and real scheduler
-// registry. Earlier tests covered group approval but never shell-bearing inputs.
 describe('plugin scheduler command boundary', () => {
   const command = "printf 'complete command'";
   function schedulerFixture(node = false, allow = true, script = true) {
@@ -763,7 +726,6 @@ describe('plugin scheduler command boundary', () => {
       setHook: () => { Object.assign(schedule, { preRunHook: { command } }); } };
   }
 
-  // Unit, #9801: removing the declaration must still stop ordinary non-shell schedules.
   it('rechecks revocation between separate calls', async () => {
     const f = schedulerFixture(false, true, false);
     await f.call('schedule_run_now', { id: 'automation' });
@@ -820,9 +782,6 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // Unit, #9801 / Greptile 4535245940: a real engine must reject an ordinary
-  // schedule changed to a script after schedule_get, before writes or runner fire.
-  // Prior tests only rejected a definition already containing a command.
   it.each(['schedule_update', 'schedule_run_now', 'schedule_resume'] as const)('rejects a concurrent script change at the existing engine guard for %s', async tool => {
     const f = schedulerFixture(false, true, false);
     let stored: Schedule = { id: 'automation', name: 'Automation', prompt: 'run', kind: 'cron',
@@ -845,8 +804,6 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // Unit, same boundary on the existing remote wire: schedule_get adds view
-  // metadata and qualified task IDs that must not enter the persisted comparison.
   it.each(['schedule_update', 'schedule_run_now', 'schedule_resume'] as const)('passes the original remote definition to the existing %s guard', async tool => {
     const f = schedulerFixture(false, true, false);
     const definition = { id: 'automation', name: 'Automation', executionMode: 'agent', targetSessionId: 'task', sessionId: 'bound' };
@@ -876,10 +833,6 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // 回归(飞书 follow_card(finish=true) 收尾中断 + Greptile P1 / Codex P2 手动停止回归):
-  // 1) 工具调用内收尾(显式 callId 或存量插件未传 callId 且无手动交互)豁免本轮 run;
-  // 2) 工具尚未返回时用户从卡片(card-action)或面板(userGesture)手动停止 → 不得豁免,立即 abort;
-  // 3) 显式 callId 无效/不属于当前在途调用时不回退、立即 abort;无在途调用时照常 abort。
   it.each(['schedule_delete', 'schedule_pause'] as const)(
     'exempts self-cleanup during %s and still aborts on manual card/panel stop even while a plugin tool call is pending',
     async (tool) => {
@@ -937,7 +890,6 @@ describe('plugin scheduler command boundary', () => {
           isSessionCardActionBusy: (sid) => activity.isSessionBusy(sid),
         }));
 
-      // 场景 1:存量插件(不传 callId)在定时轮次内收尾 → 豁免本轮 run,自然跑完
       const run1 = scheduler.runNow('automation');
       await new Promise((r) => setTimeout(r, 5));
       const tool1 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
@@ -955,7 +907,6 @@ describe('plugin scheduler command boundary', () => {
       await run1;
       expect(scheduler.getInflightCount('automation')).toBe(0);
 
-      // 场景 2(Greptile P1 / Codex P2):工具尚未返回时,用户点卡片手动停止(card-action 活跃) → 必须 abort 本轮
       stored = freshSchedule();
       aborted = false;
       pendingCallId = '';
@@ -972,7 +923,6 @@ describe('plugin scheduler command boundary', () => {
       dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
       await tool2;
 
-      // 场景 3(Codex P2):工具尚未返回时,用户在插件面板点击手动停止(userGesture 活跃) → 必须 abort 本轮
       stored = freshSchedule();
       aborted = false;
       pendingCallId = '';
@@ -985,11 +935,10 @@ describe('plugin scheduler command boundary', () => {
       expect(stop3.isError).not.toBe(true);
       await run3;
       expect(aborted).toBe(true);
-      now += 10_000; // gesture expires
+      now += 10_000;
       dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
       await tool3;
 
-      // 场景 4:显式 callId 精确绑定 — 有效 callId 豁免本轮,无效 callId 不回退、照常 abort
       stored = freshSchedule();
       aborted = false;
       pendingCallId = '';
@@ -997,11 +946,10 @@ describe('plugin scheduler command boundary', () => {
       await new Promise((r) => setTimeout(r, 5));
       const tool4 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
       await new Promise((r) => setTimeout(r, 5));
-      errandSlot.noteUserGesture('dashboard'); // 即使有无关面板点击,显式 callId 仍精确识别本条在途调用
+      errandSlot.noteUserGesture('dashboard');
       const stop4 = await f.call(tool, { id: 'automation' }, pendingCallId) as { isError?: boolean };
       expect(stop4.isError).not.toBe(true);
       expect(aborted).toBe(false);
-      // 传入未知 callId 时绝不回退到兜底豁免,立即 abort
       stored = freshSchedule();
       const stop5 = await f.call(tool, { id: 'automation' }, 'unknown-call-id') as { isError?: boolean };
       expect(stop5.isError).not.toBe(true);
@@ -1013,14 +961,10 @@ describe('plugin scheduler command boundary', () => {
   );
 });
 
-// Unit, plugin rules「工具结果大载荷」: only a plugin that declared and was approved for
-// `did-tool-result` may page an oversized result back out of Host memory, and an
-// out-of-range read answers with an empty page instead of an error.
 describe('retained tool result readback', () => {
   const TOKEN = 'aaaaaaaaaaaaaaaa';
   const dir = tempDir('cindy-lifecycle-');
   let seq = 0;
-  // The Host keeps only the handle; the original is the bridge-written utf16le file.
   const keepFile = (text: string) => {
     const file = join(dir, `keep-${++seq}.txt`);
     writeFileSync(file, Buffer.from(text, 'utf16le'));
@@ -1049,13 +993,10 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
     expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
 
-    // Declaring `did-tool-result` alone does not grant access to another task's retained output.
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
   });
 
-  // Unit boundary: a token delivered under a companion grant becomes unreadable
-  // when it is revoked. Task-only readback tests cannot catch that fallback.
   it('checks the companion grant on each retained model-request page', async () => {
     const f = fixture();
     f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
@@ -1082,7 +1023,6 @@ describe('retained tool result readback', () => {
     expect(nextAlias).not.toBe(alias);
     expect(body(await page(alias, 3))).toMatchObject({ text: '', nextOffset: null });
     expect(body(await page(nextAlias, 3))).toMatchObject({ text: 'ker', nextOffset: null });
-    // Legacy task selection can still read the underlying original.
     expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
   });
 
@@ -1107,7 +1047,6 @@ describe('retained tool result readback', () => {
       chars: 15,
     });
 
-    // Cross-owner entry returns an empty page without leaking handle existence.
     const OTHER = 'cccccccccccccccc';
     store.put(OTHER, {
       sessionId: 'session-2',
@@ -1139,8 +1078,6 @@ describe('retained tool result readback', () => {
     expect(body(tail)).toMatchObject({ ok: true, nextOffset: null, chars: 25_000 });
     expect((body(tail) as { text: string }).text).toHaveLength(5_000);
 
-    // Out of range and evicted handles are not errors: the plugin tells the model
-    // what it already saw instead of retrying.
     const past = await lifecycleCall(f, store, { token: TOKEN, offset: 999_999 });
     expect(body(past)).toEqual({ ok: true, text: '', nextOffset: null, chars: 25_000 });
     expect(body(await lifecycleCall(f, store, { token: 'bbbbbbbbbbbbbbbb' })))
@@ -1155,14 +1092,6 @@ describe('retained tool result readback', () => {
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
   });
 
-  // Test value:
-  // - Entry & observable result: setHostToolProviders / clearHostToolProviders / createHostToolRuntime;
-  //   switching account owners replaces cached provider hostTools immediately so old owner callers are
-  //   rejected and new owner calls never observe stale owner deps.
-  // - Bug/rule basis: per-provider hostTools cache invalidation across account switches.
-  // - Coverage gap: existing tests checked cindy_computer disposal, not cached cindy_helper provider swap.
-  // - Minimal failing input & tier: two owners with distinct xdtHelper storage deps swapped via
-  //   setHostToolProviders then cleared via clearHostToolProviders; unit tier.
   it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {
     const makeProviders = (label: string) => createLiziMcpProviders({
       xdtHelper: {
@@ -1195,19 +1124,6 @@ describe('retained tool result readback', () => {
   });
 });
 
-/* 测试价值（GLOBAL-BGGY-NGBV 性能回归 + 插件安全不变量）
- * - 生产入口与可观察结果：经真实 requestPluginHostToolCall / handlePluginHostToolRequest /
- *   withPluginSchedulerApproval / authorizePluginHostToolCall / createTaskToolCallAuthorizer 执行单次
- *   cindy_helper 与 cindy_scheduler 宿主工具调用；断言单次调用的目标读取次数显著低于历史 ~20x 基线、
- *   非 cindy_computer 调用不在 createRuntime 重复查盘，且跨 await 撤权与脱离 callerScope 的延迟
- *   decision.run 仍严格拒绝（零跨调用/跨 await 批准缓存）。
- * - Bug／规则依据：GLOBAL-BGGY-NGBV（主进程热路径 ~20x 同步查盘）；docs/dev-rules/plugin-security-and-authoring.md。
- * - 现有覆盖缺口：既有 hostToolSlot 测试只断言功能/拒绝结果，未断言单次宿主工具调用的重复查盘上界及
- *   脱离 callerScope 的延迟 decision.run 复核行为。
- * - 最小失败输入：单次 cindy_helper:list_sessions（改前触发 20+ 次 getGhost）、单次 cindy_scheduler:schedule_list，
- *   以及 authorizePluginHostToolCall 返回的 decision.run 在外部范围延迟执行后发生撤权。
- * - tier：unit（纯内存 fixture + 真实生产入口，毫秒级）。
- */
 describe('plugin Host tool authorization read budget and boundary rechecks', () => {
   it('bounds getGhost reads per call across cindy_helper and cindy_scheduler while rechecking across async boundaries', async () => {
     const f = fixture();
@@ -1259,7 +1175,6 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
       type: 'host-tool-request', server: 'cindy_helper', tool: 'list_sessions', args: {},
     }, () => true);
     expect(helperRes).toBe(f.result);
-    // Entry (1) only before createRuntime; total reads stay <= 5 (entry, post-paceIdlePoll, authorize, admit, post-close).
     expect(createRuntimeReads).toBe(1);
     expect(reads).toBeLessThanOrEqual(5);
 
@@ -1271,7 +1186,6 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
     expect(createRuntimeReads).toBe(1);
     expect(reads).toBeLessThanOrEqual(5);
 
-    // Mid-call revocation across an async boundary inside operation() still fails closed.
     f.invoke.mockImplementationOnce(async () => {
       await Promise.resolve();
       f.ghost.enabled = false;
@@ -1306,7 +1220,6 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
     );
     expect(decision.ok).toBe(true);
     if (!decision.ok) return;
-    // Invoking decision.run outside runPluginHostToolCall still binds callerScope and re-verifies after operation().
     await expect(decision.run!(async () => {
       expect(getPluginHostToolCaller()?.caller).toEqual(caller);
       active = false;
@@ -1331,12 +1244,6 @@ describe('plugin Host tool authorization read budget and boundary rechecks', () 
   });
 });
 
-// `model-prices` exposes the Host's public model registry reference prices to
-// approved plugins. Prices are public reference data — no user content, no
-// credentials, no system capability — so the read is exempt from host-tool
-// group approval, mirroring `lifecycle`. The projection never touches the
-// fused pricing layer: BYOK connection prices and user overrides are user
-// configuration and stay inside the Host.
 describe('plugin model price quotes', () => {
   const price = (inputPerMtok: number) => ({
     currency: 'USD' as const, variant: 'standard' as const, inputPerMtok,
@@ -1359,11 +1266,14 @@ describe('plugin model price quotes', () => {
     models: unknown,
     tool = 'quote',
     registryOverride?: unknown,
+    overrides?: () => ModelPriceOverridesSnapshot,
+    displayProvider: (id: string) => undefined = () => undefined,
   ) => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'model-prices', tool, args: { models },
   }, () => true, {
     ...f.ports,
     ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
+    modelPriceOverrides: overrides ? { read: overrides, displayProvider } : undefined,
   });
   const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
     JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
@@ -1375,16 +1285,67 @@ describe('plugin model price quotes', () => {
     expect(answer.at).toEqual(expect.any(String));
     expect(answer.source).toBe('model-registry');
     const entries = Object.fromEntries(answer.quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry]));
-    // 同一价目只在一条报价上出现；`agents` 保留引擎维度。
     expect(entries['glm-5.3-flash'].quotes).toHaveLength(1);
     expect(entries['glm-5.3-flash'].quotes[0]).toMatchObject({ providerId: 'z-ai', modelId: 'glm-5.3-flash', inputPerMtok: 0.15, agents: ['pi'] });
     expect(entries['z-ai/glm-5.3-flash'].quotes).toHaveLength(1);
     expect(entries['z-ai/glm-5.3-flash'].quotes[0].modelId).toBe('glm-5.3-flash');
     expect(entries['deepseek-v4.1-flash'].quotes[0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
-    // 目录未收录 → 空数组，显式呈现，不假装零。
     expect(entries['step-5'].quotes).toEqual([]);
-    // Not-priced fields are projected as explicit nulls, never fabricated zeros.
     expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('appends matching local overrides alongside unchanged reference quotes for approved usage callers', async () => {
+    const f = fixture();
+    const displayProvider = vi.fn(() => undefined);
+    const overrides = vi.fn((): ModelPriceOverridesSnapshot => ({
+      [JSON.stringify(['anthropic', 'claude-code', 'claude-sonnet-4-6'])]: {
+        providerId: 'anthropic', agent: 'claude-code', modelId: 'claude-sonnet-4-6',
+        values: { inputPerMtok: 2 }, baseReference: { currency: 'USD',
+          inputPerMtok: 3, outputPerMtok: 9, cacheReadPerMtok: null, cacheCreatePerMtok: null },
+        updatedAt: '2026-01-01',
+      },
+      [JSON.stringify(['custom:gateway', 'codex', 'private-model'])]: {
+        providerId: 'custom:gateway', agent: 'codex', modelId: 'private-model',
+        values: { currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null },
+        baseReference: null, updatedAt: '2026-01-01',
+      },
+    }));
+    const models = ['anthropic/sonnet', 'CUSTOM:GATEWAY/PRIVATE-MODEL', 'private-model', 'anthropic/private-model', 'missing'];
+    const publicResult = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).not.toHaveBeenCalled();
+    expect(displayProvider).not.toHaveBeenCalled();
+    expect(publicResult.capabilities).toBeUndefined();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, models, 'quote', registry(), overrides, displayProvider));
+    expect(overrides).toHaveBeenCalledOnce();
+    expect(displayProvider.mock.calls).toEqual([['anthropic'], ['custom:gateway']]);
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.source).toBe('model-registry');
+    expect(answer.quotes[0].quotes[0]).toEqual(publicResult.quotes[0].quotes[0]);
+    expect(answer.quotes[0].quotes[1]).toMatchObject({
+      providerId: 'anthropic', modelId: 'claude-sonnet-4-6', agents: ['claude-code'], source: 'user-override',
+      inputPerMtok: 2, outputPerMtok: 9,
+    });
+    for (const index of [1, 2]) {
+      expect(answer.quotes[index].quotes).toEqual([expect.objectContaining({
+        providerId: 'custom:gateway', modelId: 'private-model', agents: ['codex'], source: 'user-override',
+        currency: 'CNY', inputPerMtok: 4, outputPerMtok: 0, cacheReadPerMtok: null,
+      })]);
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('updatedAt');
+      expect(answer.quotes[index].quotes[0]).not.toHaveProperty('baseReference');
+    }
+    expect(answer.quotes.slice(3)).toEqual(publicResult.quotes.slice(3));
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, models, 'quote', registry(), overrides))).toBe('PERMISSION_DENIED');
+    expect(overrides).toHaveBeenCalledOnce();
+  });
+
+  it('advertises override support for an approved usage caller with an empty local store', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    const answer = body(await pricesCall(f, ['missing'], 'quote', registry(), () => ({})));
+    expect(answer.capabilities).toEqual({ userOverrides: true });
+    expect(answer.quotes).toEqual([{ model: 'missing', quotes: [] }]);
   });
 
   it('normalizes dated anthropic wire ids and bare family aliases', async () => {
@@ -1400,11 +1361,8 @@ describe('plugin model price quotes', () => {
         (entry) => [entry.model, entry.quotes],
       ),
     );
-    // Claude Code 实际上报的带日期 wire id（含/不含 provider 前缀）都归一到稳定路由 id，
-    // 不把已有价目静默当成未收录（与宿主 getModelPriceQuote 的 Anthropic 规则同源）。
     expect(entries['anthropic/claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
     expect(entries['claude-sonnet-4-6-20260701'].map((q) => q.inputPerMtok)).toEqual([3]);
-    // 裸家族别名按 registry 声明序取第一条 `claude-<family>-` 路由（服务端策展的当前家族）。
     expect(entries['sonnet'].map((q) => q.inputPerMtok)).toEqual([3]);
   });
 
@@ -1424,13 +1382,8 @@ describe('plugin model price quotes', () => {
       body(await pricesCall(f, ['vendor/foo-20260701', 'anthropic/sonnet', 'sonnet'], 'quote', registry()))
         .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
     );
-    // `vendor/foo-20260701` 不是 Claude id：日期尾不得回落到 vendor/foo 的价目，保持未收录。
     expect(entries['vendor/foo-20260701']).toEqual([]);
-    // `anthropic/sonnet` 即使网关兄弟路由声明在前，也按 provider 提示命中 anthropic 的价目。
     expect(entries['anthropic/sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
-    // 裸别名无 provider 提示：按宿主判法逐 provider 求候选。家族别名只在 anthropic 下展开
-    // （`modelPriceQuoteCandidates` 的既有规则），gateway-x/sonnet 在宿主里同样不命中，
-    // 通道不得比宿主更宽。
     expect(entries['sonnet'].map((q: { inputPerMtok: number }) => q.inputPerMtok)).toEqual([3]);
   });
 
@@ -1448,8 +1401,6 @@ describe('plugin model price quotes', () => {
       body(await pricesCall(f, ['chatgpt/gpt-5.5', 'gpt-5.5'], 'quote', withOpenai))
         .quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry.quotes]),
     );
-    // 宿主候选会把 `chatgpt/gpt-5.5` 剥成 `gpt-5.5`，下一个 key `gpt-5.5` 又命中同一份；
-    // 聚合按报价身份去重，同一报价只出现一次（重复项会让插件重复计金额）。
     expect(entries['chatgpt/gpt-5.5']).toHaveLength(1);
     expect(entries['chatgpt/gpt-5.5'][0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5', inputPerMtok: 1.25 });
     expect(entries['gpt-5.5']).toHaveLength(1);
@@ -1470,8 +1421,6 @@ describe('plugin model price quotes', () => {
       body(await pricesCall(f, ['gpt-5.5'], 'quote', withTwo))
         .quotes.map((entry: { model: string; quotes: Array<{ providerId: string }> }) => [entry.model, entry.quotes]),
     );
-    // 两家同价：每家各留一条——插件需要知道自己的路由也有价；互吞会让
-    // 第二家的用户拿不到报价。同 provider 的重复候选 key 才合并。
     expect(entries['gpt-5.5']).toHaveLength(2);
     expect(entries['gpt-5.5'].map((quote: { providerId: string }) => quote.providerId).sort())
       .toEqual(['gateway-x', 'openai']);
@@ -1490,8 +1439,6 @@ describe('plugin model price quotes', () => {
     };
     const answer = body(await pricesCall(f, ['claude-opus-5'], 'quote', split));
     const quotes = answer.quotes[0].quotes as Array<{ agents: string[]; inputPerMtok: number }>;
-    // 两个引擎价目不同 → 分别成条，各带自己的引擎。引擎无关解析（Pi）按宿主既有
-    // 口径取第一条带价目的路由，因此只叠加到该条上，不会凭空造出第三种价格。
     const byInput = Object.fromEntries(quotes.map((quote) => [quote.inputPerMtok, quote.agents]));
     expect(byInput[15]).toEqual(['claude-code', 'pi']);
     expect(byInput[12]).toEqual(['codex']);
@@ -1509,10 +1456,8 @@ describe('plugin model price quotes', () => {
       }],
     };
     const merged = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', same));
-    // 同价目在 claude-code / codex / pi 下一致 → 合并一条并列出全部引擎。
     expect(merged.quotes[0].quotes).toHaveLength(1);
     expect(merged.quotes[0].quotes[0].agents).toEqual(['claude-code', 'codex', 'pi']);
-    // 只剥最外一层：`x/vendor/glm-5.3-flash` → `vendor/glm-5.3-flash`，不削成尾段。
     const nested = body(await pricesCall(f, ['x/vendor/glm-5.3-flash'], 'quote', same));
     expect(nested.quotes[0].quotes).toHaveLength(1);
     expect(nested.quotes[0].quotes[0]).toMatchObject({ providerId: 'vendor', modelId: 'vendor/glm-5.3-flash' });
@@ -1520,7 +1465,6 @@ describe('plugin model price quotes', () => {
 
   it('does not stack stripped-key quotes on top of an exact match for the same provider', async () => {
     const f = fixture();
-    // 斜杠是 modelId 本身的一部分：完整名与剥后名都是目录里真实 route，价目不同。
     const slashIds = {
       schemaVersion: 5,
       models: [{
@@ -1531,14 +1475,11 @@ describe('plugin model price quotes', () => {
       }],
     };
     const answer = body(await pricesCall(f, ['Pro/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
-    // 完整 key 已精确命中 → 同 provider 不再叠加剥离 key 的另一条价目；
-    // provider-only 取价不再出现二义。
     expect(answer.quotes[0].quotes).toHaveLength(1);
     expect(answer.quotes[0].quotes[0]).toMatchObject({
       providerId: 'siliconflow-cn',
       modelId: 'Pro/Qwen/Qwen2.5-7B-Instruct',
     });
-    // 完整名查无此模型时，剥离 key 回退照常工作（另一 provider 的剥离命中不受影响）。
     const miss = body(await pricesCall(f, ['x/Qwen/Qwen2.5-7B-Instruct'], 'quote', slashIds));
     expect(miss.quotes[0].quotes).toHaveLength(1);
     expect(miss.quotes[0].quotes[0]).toMatchObject({
@@ -1549,8 +1490,6 @@ describe('plugin model price quotes', () => {
 
   it('keeps an unpriced exact route unpriced instead of inheriting a sibling tariff', async () => {
     const f = fixture();
-    // 完整名在目录里真实存在（route 声明），但参考价是日期范围的：此快照无活跃价。
-    // 若无价 route 不参与精确匹配判定，剥离 key 回退会拿兄弟 route 的价目冒充。
     const futurePrice = { ...price(0.35), effectiveFrom: '2099-01-01' };
     const unpricedExact = {
       schemaVersion: 5,
@@ -1562,9 +1501,7 @@ describe('plugin model price quotes', () => {
       }],
     };
     const answer = body(await pricesCall(f, ['Pro/ModelX'], 'quote', unpricedExact));
-    // unpriced 保持 unpriced：不继承兄弟 route 的价目。
     expect(answer.quotes[0].quotes).toHaveLength(0);
-    // 兄弟 route 自身仍可查价。
     const sibling = body(await pricesCall(f, ['ModelX'], 'quote', unpricedExact));
     expect(sibling.quotes[0].quotes).toHaveLength(1);
     expect(sibling.quotes[0].quotes[0]).toMatchObject({
@@ -1575,8 +1512,6 @@ describe('plugin model price quotes', () => {
 
   it('keeps an excluded-provider route unpriced instead of falling through to a sibling provider', async () => {
     const f = fixture();
-    // xd route 被投影排除（XD 售价不进公开参考价层），但目录里真实存在；
-    // openai 同名模型有价。限定请求 `xd/gpt-5.5` 不得回退吃 openai 的价。
     const xdBlocked = {
       schemaVersion: 5,
       models: [{
@@ -1588,7 +1523,6 @@ describe('plugin model price quotes', () => {
     };
     const answer = body(await pricesCall(f, ['xd/gpt-5.5'], 'quote', xdBlocked));
     expect(answer.quotes[0].quotes).toHaveLength(0);
-    // 裸名不受影响：仍聚合到 openai 的有价报价。
     const bare = body(await pricesCall(f, ['gpt-5.5'], 'quote', xdBlocked));
     expect(bare.quotes[0].quotes).toHaveLength(1);
     expect(bare.quotes[0].quotes[0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5' });
@@ -1609,7 +1543,6 @@ describe('plugin model price quotes', () => {
   it('reports an unwired pricing directory instead of an empty success', async () => {
     const f = fixture();
     const answer = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', null));
-    // 承载进程没接上公开目录时，空成功会被当成“目录没有这个模型”，必须报不支持。
     expect(answer.ok).toBe(false);
     expect(answer.message).toBe('pricing_directory_unavailable');
   });
@@ -1633,7 +1566,6 @@ describe('plugin model price quotes', () => {
     };
     const answer = body(await pricesCall(f, ['glm-5.4'], 'quote', tiered));
     const quote = answer.quotes[0].quotes[0];
-    // 长上下文分档与快档价目变了算法结果，不能只保留基线价。
     expect(quote.inputTokenPriceBands.map((band: { minInputTokens: number; inputPerMtok: number }) => [band.minInputTokens, band.inputPerMtok]))
       .toEqual([[0, 0.6], [200_000, 1.2]]);
     expect(quote.priority).toMatchObject({ inputPerMtok: 1.5 });
@@ -1646,5 +1578,48 @@ describe('plugin model price quotes', () => {
     f.ghost.enabled = true;
     f.ghost.approval = { state: 'invalid' };
     expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
+  });
+});
+
+describe('provider-info host tool', () => {
+  const call = (f: ReturnType<typeof fixture>, args: Record<string, unknown> = { providerId: 'openai' }) =>
+    handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
+      () => true, f.ports);
+
+  it('requires approved usage before resolving any route', async () => {
+    const f = fixture();
+    f.ports.providerInfo = vi.fn();
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    expect(code(await call(f, { providerId: 'openai', sessionId: null }))).toBe('INVALID_PARAMS');
+    expect(f.ports.providerInfo).not.toHaveBeenCalled();
+  });
+
+  it('passes the validated session through the real host slot and redacts errors', async () => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => ({
+      connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered',
+    } as const));
+    const args = { providerId: 'openai', sessionId: 'owned-task', agentKind: 'codex' };
+    const result = await call(f, args);
+    expect(f.ports.providerInfo).toHaveBeenCalledWith(args);
+    const response = result.content[0];
+    expect(JSON.parse(response.type === 'text' ? response.text : '{}')).toMatchObject({ connected: true, billingMode: 'metered', quota: null });
+    f.ports.providerInfo = vi.fn(async () => { throw new Error('PERMISSION_DENIED'); });
+    expect(code(await call(f, args))).toBe('PERMISSION_DENIED');
+  });
+
+  it.each(['owner', 'approval', 'uninstall'])('drops results when %s changes during lookup', async change => {
+    const f = fixture();
+    f.ghost.manifest.agent!.hostTools = ['usage'];
+    f.ports.providerInfo = vi.fn(async () => {
+      if (change === 'owner') f.changeOwner();
+      else if (change === 'approval') f.ghost.approval = { state: 'approved', revision: 'r2' };
+      else f.remove();
+      return { connected: true, topology: 'local', accessKind: 'api', billingMode: 'metered' } as const;
+    });
+    expect(code(await call(f))).toBe('PERMISSION_DENIED');
   });
 });

@@ -1,10 +1,8 @@
-/**
- * 模型组的桌面 IPC 薄装配(业务主体在 handlersCore.ts，供 Desktop 与 Node Host 共用)。
- */
+import { applyModelGroupSwitchOffer, type SwitchOfferApplier } from './switchOfferCore.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { ipcMain } from 'electron';
 
-import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult, type ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
+import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -15,9 +13,8 @@ import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtim
 import { markProviderGroupReleased } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
-import { desktopModelGroupRuntime, warmDesktopAutoUsageProfile } from './desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
@@ -27,38 +24,10 @@ export function registerModelGroupPendingSelection(ports: typeof pendingSelectio
   pendingSelectionPorts = ports;
 }
 
-type SwitchOfferApplier = (
-  sessionId: string,
-  expected: ModelGroupSwitchOffer,
-  hint: { providerGroupExhausted?: boolean },
-) => Promise<ModelGroupApplySwitchOfferResult>;
 let switchOfferApplier: SwitchOfferApplier | null = null;
 
-/** register.ts 装上自动接替同一条切换(maybeApplySessionRuntimeFallback)；装上之前按没换成处理。 */
 export function registerModelGroupSwitchOfferApplier(applier: SwitchOfferApplier): void {
   switchOfferApplier = applier;
-}
-
-function readExpectedSwitchOffer(raw: unknown): {
-  sessionId: string;
-  expected: ModelGroupSwitchOffer;
-  hint: { providerGroupExhausted?: boolean };
-} {
-  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-  const offer = value.offer && typeof value.offer === 'object' ? value.offer as Record<string, unknown> : null;
-  const text = (input: unknown) => typeof input === 'string' && input.length > 0 && input.length <= 512 ? input : undefined;
-  const sessionId = text(value.sessionId);
-  const selection = offer?.selection && typeof offer.selection === 'object' ? offer.selection as Record<string, unknown> : null;
-  const agentKind = offer?.agentKind;
-  if (!sessionId || !offer || !selection || !text(selection.type) || !text(selection.id) || !text(offer.providerId) || !text(offer.model)
-    || (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')) {
-    throwIpcError('INVALID_PARAMS', 'model group switch offer is invalid');
-  }
-  return {
-    sessionId,
-    expected: offer as unknown as ModelGroupSwitchOffer,
-    hint: value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {},
-  };
 }
 
 const routeNotePorts: ModelGroupRouteNotePorts = {
@@ -90,6 +59,7 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   isDeviceLink: () => isDeviceLinkInvoke(),
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+  readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
   withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
@@ -98,7 +68,11 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
     if (!pendingSelectionPorts.saveDeferredRouteChoice) throw new Error('Model selection is unavailable');
     await pendingSelectionPorts.saveDeferredRouteChoice(...args);
   },
-  cancelDeferredRouteChoice: async (sessionId) => pendingSelectionPorts.cancelDeferredRouteChoice?.(sessionId) ?? false,
+  cancelDeferredRouteChoice: async (sessionId, beforeMutation) => {
+    if (pendingSelectionPorts.cancelDeferredRouteChoice) return pendingSelectionPorts.cancelDeferredRouteChoice(sessionId, beforeMutation);
+    await beforeMutation?.();
+    return false;
+  },
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
       if (pluginEngineKeyFromProviderId(providerId)) {
@@ -115,9 +89,7 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
 });
 
 export function registerModelGroupsIpc(): void {
-  // 启动后先读一次目录：重启前就在用供应商路由的任务，第一条消息之前就要认得它的路由。
   void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
-  // 后台异步预热近 14 天本机用量画像，不阻塞启动和首次选模型。
   setTimeout(() => warmDesktopAutoUsageProfile(), 1_500).unref();
   ipcMain.handle(MODEL_GROUPS_IPC.GET, (event, rawOptions?: unknown) =>
     desktopModelGroupHandlers.get(rawOptions, () => assertTrustedAppRendererEvent(event)));
@@ -137,9 +109,7 @@ export function registerModelGroupsIpc(): void {
     desktopModelGroupHandlers.switchOffer(raw, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.APPLY_SWITCH_OFFER, async (event, raw: unknown): Promise<ModelGroupApplySwitchOfferResult> => {
     assertTrustedAppRendererEvent(event);
-    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'model group switch offer can only be applied locally');
-    const { sessionId, expected, hint } = readExpectedSwitchOffer(raw);
-    return switchOfferApplier ? switchOfferApplier(sessionId, expected, hint) : 'failed';
+    return applyModelGroupSwitchOffer(raw, isDeviceLinkInvoke(), () => switchOfferApplier);
   });
   ipcMain.handle(MODEL_GROUPS_IPC.ROUTE_NOTE, (event, raw: unknown) =>
     desktopModelGroupHandlers.routeNote(raw, () => assertTrustedAppRendererEvent(event)));

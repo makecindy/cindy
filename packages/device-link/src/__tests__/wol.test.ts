@@ -1,24 +1,16 @@
-/**
- * Test value:
- * - Production entry & observable result: `@cindy/device-link` WOL helpers (`collectWolInterfacesFromNetworkMap`,
- *   `buildWolMagicPacket`, `matchWolInterfacesBySubnet`, `parseWolRequest`, `WolRateLimiter`, `extractWolErrorCode`,
- *   `REMOTE_INVOKE_ALLOWLIST`, `SHARED_TASK_INVOKE_ALLOWLIST`, `INVOKE_TIMEOUT_OVERRIDES_MS`).
- * - Rule basis: docs/dev-rules/protocol-compatibility/device-link-wol.md (NIC filtering, 102-byte magic packet,
- *   private LAN subnet matching, anti-abuse rate limit, same-account allowlist isolation, legacy downgrade).
- * - Existing coverage gap: new protocol module with no prior test coverage.
- * - Minimal failing inputs: virtual/tunnel/public NICs, multicast/zero MACs, arbitrary MAC override in wake payload,
- *   mismatched subnet broadcast, repeated wake within cooldown, legacy CHANNEL_NOT_ALLOWED.
- * - Tier: unit (pure in-process, deterministic injected clock, <100ms).
- */
 import { describe, expect, it } from 'vitest';
 import {
   buildWolMagicPacket,
   collectWolInterfacesFromNetworkMap,
   extractWolErrorCode,
   INVOKE_TIMEOUT_OVERRIDES_MS,
+  createWolPeerVerdict,
+  isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   normalizeWolMac,
   parseWolRequest,
+  readWolPeerLinkIdentity,
+  WOL_PEER_VERDICT_TTL_MS,
   REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs,
   WOL_MAGIC_PACKET_BYTES,
@@ -70,7 +62,7 @@ describe('LAN proxy WOL protocol helpers', () => {
     for (const invalid of [
       '00:00:00:00:00:00',
       'FF:FF:FF:FF:FF:FF',
-      '01:00:5E:00:00:01', // multicast I/G bit set
+      '01:00:5E:00:00:01',
       'A4:83:E7:12:34',
       'A4:83-E7:12:34:56',
       'not-a-mac',
@@ -87,7 +79,6 @@ describe('LAN proxy WOL protocol helpers', () => {
     const target = [
       { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
       { mac: 'A4:83:E7:12:34:57', broadcastAddress: '192.168.2.255', subnetCidr: '192.168.2.0/24' },
-      // Forged broadcast address not matching CIDR must be dropped
       { mac: 'A4:83:E7:12:34:58', broadcastAddress: '192.168.1.254', subnetCidr: '192.168.1.0/24' },
     ];
     expect(matchWolInterfacesBySubnet(proxy, target)).toEqual([
@@ -126,7 +117,6 @@ describe('LAN proxy WOL protocol helpers', () => {
 
     expect(limiter.checkWake('ctrl-1', 'target-a').allowed).toBe(true);
     limiter.recordWake('ctrl-1', 'target-a');
-    // Immediate retry within 10s cooldown blocked
     expect(limiter.checkWake('ctrl-1', 'target-a')).toMatchObject({ allowed: false });
 
     clock += 10_000;
@@ -136,15 +126,12 @@ describe('LAN proxy WOL protocol helpers', () => {
     clock += 10_000;
     limiter.recordWake('ctrl-1', 'target-a');
     clock += 10_000;
-    // 3rd hit reached targetMaxInWindow=3 within 300s
     expect(limiter.checkWake('ctrl-1', 'target-a').allowed).toBe(false);
 
-    // Different target still allowed until controller cap (4)
     expect(limiter.checkWake('ctrl-1', 'target-b').allowed).toBe(true);
     limiter.recordWake('ctrl-1', 'target-b');
     expect(limiter.checkWake('ctrl-1', 'target-c').allowed).toBe(false);
 
-    // Power cooldown
     expect(limiter.checkPower().allowed).toBe(true);
     limiter.recordPower();
     expect(limiter.checkPower().allowed).toBe(false);
@@ -162,20 +149,103 @@ describe('LAN proxy WOL protocol helpers', () => {
         message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
       }),
     ).toBe('WOL_PROXY_UPDATE_REQUIRED');
+    expect(
+      extractWolErrorCode({
+        code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+        message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
+      }),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
+    expect(
+      extractWolErrorCode(
+        new Error(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${WOL_WAKE_CHANNEL}' not allowed remotely`),
+      ),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
     expect(extractWolErrorCode(new Error('[UNSUPPORTED_CAPABILITY] legacy host'))).toBe(
       'WOL_PROXY_UPDATE_REQUIRED',
     );
-    // Transport-policy and scope denials must NOT be misclassified as an outdated proxy.
     for (const policyMessage of [
       'Encrypted transport required',
       'Untrusted transport mode',
       'Transport disabled by current host policy',
+      `channel '${WOL_WAKE_CHANNEL}' not allowed`,
       `channel '${WOL_WAKE_CHANNEL}' not allowed for shared providers`,
       'An account-owned link is required',
     ]) {
       expect(
         extractWolErrorCode({ code: 'CHANNEL_NOT_ALLOWED', message: policyMessage }),
       ).toBe('WOL_UNAVAILABLE');
+      expect(
+        extractWolErrorCode({ code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', message: policyMessage }),
+      ).toBe('WOL_UNAVAILABLE');
     }
+  });
+
+  it('keeps a WOL unsupported-peer verdict only for the same link, app version and time limit', () => {
+    const state = { epoch: 3, generation: 5 };
+    const primary = { getConnectionEpoch: () => state.epoch, getPeerLinkGeneration: () => state.generation };
+    const share = { getConnectionEpoch: () => state.epoch, getPeerLinkGeneration: () => state.generation };
+    let carrier: typeof primary = primary;
+    const source = { connectionFor: () => carrier };
+    const read = () => readWolPeerLinkIdentity(source, 'mac-mini');
+    const t0 = 1_700_000_000_000;
+    const verdict = createWolPeerVerdict(read(), read(), '0.1.157', t0)!;
+
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, read(), null, t0)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.161', t0)).toBe(false);
+    expect(isWolPeerVerdictCurrent(createWolPeerVerdict(read(), read(), null, t0)!, read(), '0.1.157', t0)).toBe(false);
+    expect(isWolPeerVerdictCurrent(verdict, null, '0.1.157', t0)).toBe(false);
+    expect(readWolPeerLinkIdentity(null, 'mac-mini')).toBeNull();
+
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0 + WOL_PEER_VERDICT_TTL_MS - 1)).toBe(true);
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0 + WOL_PEER_VERDICT_TTL_MS)).toBe(false);
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0 - 1)).toBe(false);
+
+    state.generation += 1;
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(false);
+    state.generation -= 1;
+    state.epoch += 1;
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(false);
+    state.epoch -= 1;
+    carrier = share;
+    expect(isWolPeerVerdictCurrent(verdict, read(), '0.1.157', t0)).toBe(false);
+  });
+
+  it('remembers nothing when the link changed while the request was in flight, and binds unknown links by time', () => {
+    const t0 = 1_700_000_000_000;
+    const state = { generation: 1 };
+    const connection = { getConnectionEpoch: () => 3, getPeerLinkGeneration: () => state.generation };
+    const source = { connectionFor: () => connection };
+    const atRequest = readWolPeerLinkIdentity(source, 'mac-mini');
+    state.generation += 1;
+    expect(createWolPeerVerdict(atRequest, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157', t0)).toBeNull();
+
+    const unknown = createWolPeerVerdict(null, null, '0.1.157', t0)!;
+    expect(isWolPeerVerdictCurrent(unknown, null, '0.1.157', t0 + 60_000)).toBe(true);
+    expect(isWolPeerVerdictCurrent(unknown, null, '0.1.161', t0 + 60_000)).toBe(false);
+    expect(isWolPeerVerdictCurrent(unknown, null, '0.1.157', t0 + WOL_PEER_VERDICT_TTL_MS)).toBe(false);
+    expect(isWolPeerVerdictCurrent(unknown, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157', t0)).toBe(false);
+  });
+
+  it('compares both link layers of a session routing layer', () => {
+    const counters = { deviceLinkGeneration: 1, sessionGeneration: 0 };
+    const deviceLinkConnection = {};
+    const router = {
+      getConnectionEpoch: () => 3,
+      getPeerLinkGeneration: () => 1,
+      getPeerLinkCounters: () => ({ connection: deviceLinkConnection, connectionEpoch: 3, ...counters }),
+    };
+    const source = { connectionFor: () => router };
+    const read = () => readWolPeerLinkIdentity(source, 'mac-mini');
+    const t0 = 1_700_000_000_000;
+    const verdict = createWolPeerVerdict(read(), read(), null, t0)!;
+    expect(verdict.link?.connection).toBe(deviceLinkConnection);
+    expect(isWolPeerVerdictCurrent(verdict, read(), null, t0)).toBe(true);
+
+    counters.sessionGeneration = 1;
+    expect(isWolPeerVerdictCurrent(verdict, read(), null, t0)).toBe(false);
+    const onSession = createWolPeerVerdict(read(), read(), null, t0)!;
+    counters.deviceLinkGeneration = 2;
+    expect(isWolPeerVerdictCurrent(onSession, read(), null, t0)).toBe(false);
   });
 });

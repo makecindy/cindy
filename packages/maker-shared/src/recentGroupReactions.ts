@@ -6,7 +6,6 @@ interface ReactionUse { emoji: string; usedAt: number }
 interface Storage {
   getItem(key: string): string | null | Promise<string | null>;
   setItem(key: string, value: string): void | Promise<void>;
-  /** Desktop windows share a storage key but have independent in-process queues. */
   withWriteLock?<T>(key: string, write: () => Promise<T>): Promise<T>;
 }
 
@@ -23,7 +22,6 @@ function decode(raw: string | null): ReactionUse[] {
   } catch { return []; }
 }
 
-/** Both pickers use tap order even when the server acknowledges additions out of order. */
 export function createRecentGroupReactions(storage: Storage) {
   const history = new Map<string, ReactionUse[]>();
   const choices = new Map<string, string[]>();
@@ -34,7 +32,6 @@ export function createRecentGroupReactions(storage: Storage) {
   function update(owner: string | null, use?: ReactionUse) {
     if (!owner) return;
     const key = historyKey(owner);
-    // Serialize read/merge/write on mobile, including a picker opening during a write.
     const merge = async () => {
       let saved: ReactionUse[] = [];
       let readable = true;
@@ -53,7 +50,7 @@ export function createRecentGroupReactions(storage: Storage) {
       if (use && readable) await storage.setItem(key, JSON.stringify(recent));
     };
     pending = pending.then(() => use && storage.withWriteLock ? storage.withWriteLock(key, merge) : merge())
-      .catch(() => { /* Keep this session's choices if storage is unavailable. */ });
+      .catch(() => { });
     return pending;
   }
 
@@ -69,8 +66,6 @@ export function createRecentGroupReactions(storage: Storage) {
       if (!history.has(owner)) update(owner);
       return pending.then(() => next());
     }
-    // Request the lock on tap, before either window can receive its server reply.
-    // Only the order is reserved. A rejected addition never enters the emoji list.
     const key = historyKey(owner);
     const cursorKey = key + '/order';
     return storage.withWriteLock(key, async () => {
@@ -78,7 +73,7 @@ export function createRecentGroupReactions(storage: Storage) {
       const floor = Number.isSafeInteger(cursor) && cursor > 0 ? cursor
         : Math.max(0, ...decode(await storage.getItem(key)).map(item => item.usedAt));
       const order = next(floor);
-      try { await storage.setItem(cursorKey, String(order)); } catch { /* Keep the in-memory order. */ }
+      try { await storage.setItem(cursorKey, String(order)); } catch { }
       return order;
     }).catch(() => next());
   }
@@ -90,7 +85,6 @@ export function createRecentGroupReactions(storage: Storage) {
       return () => { listeners.delete(listener); };
     },
     load: (owner: string | null) => update(owner),
-    // Capture order at selection time. Only the successful final add calls the returned function.
     addition(owner: string | null, emoji: string) {
       if (!owner) return () => {};
       const order = reserveOrder(owner);

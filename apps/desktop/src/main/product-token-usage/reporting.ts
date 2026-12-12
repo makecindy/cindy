@@ -1,5 +1,6 @@
 import { app } from 'electron';
-import { createHash, randomBytes } from 'node:crypto';
+import { enrollTokenReporting, reportingWindowId, type TokenEnrollment } from './enrollmentCore.js';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManager.js';
 import { isAnalyticsAllowed } from '../analytics-settings-store.js';
@@ -16,7 +17,6 @@ import { MODEL_FAMILY_RE, normalizeHarness } from './dimensions.js';
 import {
   contribution,
   inferPublicModelFamily,
-  newGrant,
   publicModel,
   readAccountFirstDay,
   readLedger,
@@ -27,7 +27,6 @@ import {
 
 const log = createLogger('product-token-usage');
 const day = (time: number) => new Date(time).toISOString().slice(0, 10);
-const windowId = (secret: string) => createHash('sha256').update(secret).digest('hex');
 const file = () => path.join(app.getPath('userData'), 'product-token-grants-v1.json');
 interface AccountGrant extends Grant {
   startsAt: number;
@@ -46,7 +45,6 @@ function identity() {
 let revision = 0;
 let active: AbortController | undefined;
 let sending = false;
-// Frequent turns using the same model should not re-read the grants file.
 let seenChoices: { owner: string; day: string; models: Set<string> } | undefined;
 export function interruptTokenReporting() {
   revision++;
@@ -66,8 +64,6 @@ export function revokeAllTokenReporting() {
       )
       .catch(() => log.warn('Local first-day window cleanup deferred'));
 }
-// Share enrollment across startup, selection and the periodic reporter. Otherwise two
-// first visits to the same profile could install different generations in its SQLite worker.
 let enrollment:
   | {
       owner: string;
@@ -89,34 +85,14 @@ async function ensureBaseline() {
   )
     return enrollment.promise;
   const version = revision;
-  const startsAt = Date.now();
-  const start = day(startsAt);
-  const generation = randomBytes(32).toString('hex');
-  const promise = (async () => {
-    const window = windowId(generation);
-    await snapshot.client.exec(
-      `INSERT INTO token_reporting_window(id,generation,day,starts_at) VALUES(1,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,day=excluded.day,starts_at=excluded.starts_at`,
-      [window, start, startsAt],
-    );
-    await snapshot.client.exec(
-      `DELETE FROM token_reporting_first_day WHERE generation<>? AND
-      EXISTS (SELECT 1 FROM token_reporting_window WHERE id=1 AND generation=?)`,
-      [window, window],
-    );
-    const rows = await readLedger(snapshot.client, start);
-    if (
-      version !== revision ||
-      owner !== identity() ||
-      snapshot !== getCurrentDbClientSnapshot() ||
-      !isAnalyticsAllowed()
-    )
-      return;
-    const grants = load();
-    grants[owner] ??= newGrant(randomBytes(32).toString('hex'), start, rows);
-    grants[owner].account = { ...newGrant(generation, start, []), startsAt, choices: {} };
-    atomicWriteFileSync(file(), JSON.stringify(grants));
-  })();
+  const check = () => {
+    if (version !== revision || owner !== identity() || snapshot !== getCurrentDbClientSnapshot() || !isAnalyticsAllowed())
+      throw new Error('Token reporting permission changed');
+  };
+  const promise = enrollTokenReporting(snapshot.client, check).then(value => {
+    check();
+    storeEnrollment(owner, value);
+  });
   enrollment = { owner, revision: version, snapshot, promise };
   try {
     await promise;
@@ -125,14 +101,19 @@ async function ensureBaseline() {
   }
 }
 
+function storeEnrollment(owner: string, value: TokenEnrollment) {
+  const grants = load();
+  grants[owner] ??= value.legacy;
+  grants[owner].account = value.account;
+  atomicWriteFileSync(file(), JSON.stringify(grants));
+}
+
 export function prepareTokenReporting() {
   void ensureBaseline().catch(() => log.warn('Model usage baseline deferred'));
 }
 
 function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
   const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
-  // Keep ordinary public choices on their legacy keys. An explicit Magpie family
-  // that differs from the public ID needs to survive decoding from the local ledger.
   return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
     (model === 'other' || model === 'byok' || modelFamily !== inferPublicModelFamily(model))
     ? `${base}:f:${modelFamily}`
@@ -163,7 +144,6 @@ function decodeChoiceEntry(entry: string): {
   return { model, harness, modelFamily };
 }
 
-// Capture permission and owner at dispatch. Keep just one public choice per UTC day and harness.
 export function captureModelChoice(
   rawModel: string,
   rawHarness?: string,
@@ -269,7 +249,7 @@ export async function reportTokenUsage() {
             snapshot.client,
             grant.account.day,
             grant.account.startsAt,
-            windowId(grant.account.secret),
+            reportingWindowId(grant.account.secret),
           )
         : [];
     const contributionOpts = {

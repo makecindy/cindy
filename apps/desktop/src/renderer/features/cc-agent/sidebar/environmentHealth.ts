@@ -45,7 +45,6 @@ export interface EnvironmentHealthAlert {
   titleParams?: Record<string, string | number>;
   descriptionKey: string;
   descriptionParams?: Record<string, string | number>;
-  /** Optional localized reason segments combined into `descriptionParams.reasons` by the strip. */
   reasonSegments?: readonly EnvironmentHealthReasonSegment[];
   actionLabelKey: string;
   action: EnvironmentHealthAction;
@@ -98,9 +97,7 @@ export interface EnvironmentHealthInputs {
   scheduleSessions?: readonly EnvironmentHealthSessionInput[];
   scheduleFocusPath?: (scheduleId: string) => string;
   worktreeRecycles?: readonly WorktreeRecycleStatus[];
-  /** Locale for formatting reset timestamps in alert summaries. */
   locale?: string;
-  /** Reference timestamp for validating future reset times (defaults to Date.now()). */
   now?: number;
 }
 
@@ -116,6 +113,10 @@ function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']):
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc';
     case 'submodule':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
+    case 'missing':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc';
+    case 'locked':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleLockedDesc';
     case 'identity':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleIdentityDesc';
     case 'storage':
@@ -205,18 +206,11 @@ function singleAutomationDescription(
   }
 }
 
-/**
- * Pure aggregator for Desktop Inbox environment-level health alerts.
- * Only surfaces persistent, user-actionable blockers; transient network/rate-limit/
- * model-overload errors and superseded auto-resume failures are intentionally excluded
- * to preserve zero-noise calm.
- */
 export function buildEnvironmentHealthAlerts(
   inputs: EnvironmentHealthInputs,
 ): EnvironmentHealthAlert[] {
   const alerts: EnvironmentHealthAlert[] = [];
 
-  // 1. Model provider authentication expired / unauthorized (skip transient network/upstream).
   const authBrokenProviders = (inputs.providers ?? [])
     .filter(
       (provider) =>
@@ -259,7 +253,6 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 2. GitHub connection missing or expired while active PR references exist (plugin-first flow).
   const ghAuth = inputs.prAuth?.github;
   if (ghAuth && ghAuth.affectedPrCount > 0) {
     const isMissing = ghAuth.reason === 'gh-missing';
@@ -278,8 +271,6 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 3. Configured GitLab connection expired (401) while active MR references exist.
-  // Unconfigured GitLab hosts are not escalated here because self-hosted MR URLs are an open set.
   const glAuth = inputs.prAuth?.gitlab;
   if (glAuth && glAuth.affectedPrCount > 0) {
     const rawHosts = glAuth.hosts?.length ? glAuth.hosts : glAuth.host ? [glAuth.host] : [];
@@ -299,7 +290,6 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 4. Auxiliary model chain unavailable (config/runtime) or degraded without backup failover.
   const degradedAuxMap = new Map<string, AuxiliaryHealthInput>();
   for (const route of inputs.auxiliaryRoutes ?? []) {
     if (route.switchedToBackup) continue;
@@ -338,9 +328,6 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 5. Active automations blocked / failing (exclude transient rate limits, 24h quiet
-  // transient prechecks, upstream model overloads, app-restart interruptions, execution
-  // failures superseded by newer clean session progress, and recovered runs).
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
     const activeFailureIds = activeScheduleFailures(
@@ -379,9 +366,9 @@ export function buildEnvironmentHealthAlerts(
         brokenBySchedule.set(run.scheduleId, run);
       }
     }
-    const brokenSchedules = [...brokenBySchedule.values()].sort((a, b) =>
-      a.scheduleId.localeCompare(b.scheduleId),
-    );
+    const brokenSchedules = [...brokenBySchedule.values()]
+      .filter((run) => run.readAt == null)
+      .sort((a, b) => a.scheduleId.localeCompare(b.scheduleId));
     const now = inputs.now ?? Date.now();
     const classifiedFailures: AutomationFailureContext[] = brokenSchedules.map((run) => {
       const reason = classifyScheduleFailureReason(
@@ -474,9 +461,6 @@ export function buildEnvironmentHealthAlerts(
           };
         }
       } else if (uniqueCategories.some((cat) => cat !== 'execution')) {
-        // Mixed causes with at least one specific diagnosis: show concise cause breakdown + names.
-        // Keep every cause: the title counts all blocked automations, so the
-        // breakdown must add up and never drop a smaller segment.
         reasonSegments = [...counts.entries()]
           .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
           .map(([category, count]) => ({
@@ -504,7 +488,6 @@ export function buildEnvironmentHealthAlerts(
     }
   }
 
-  // 6. Paused local worktree cleanup requests that require user review or retry.
   const pausedRecycles = (inputs.worktreeRecycles ?? [])
     .filter((item) => item.state === 'paused')
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -550,7 +533,6 @@ export function filterDismissedEnvironmentHealthAlerts(
   return alerts.filter((alert) => !dismissedFingerprints.has(alert.fingerprint));
 }
 
-/** Viewing an automation alert dismisses it from the inbox strip until a newer failure arrives. */
 export function shouldDismissEnvironmentHealthAlertOnAction(
   alert: Pick<EnvironmentHealthAlert, 'kind'>,
 ): boolean {

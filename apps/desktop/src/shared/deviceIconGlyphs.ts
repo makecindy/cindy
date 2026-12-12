@@ -1,176 +1,15 @@
-/**
- * deviceIconGlyphs —— 设备图标的单色几何：形态 / 发行版图标、系统标志与场景预设。
- * ---------------------------------------------------------------------------
- * Renderer 的 DeviceIcon 与 main 的菜单栏设备页（menubar/deviceIcons.ts）共用这一份几何，
- * 同一台设备在 App 里和菜单栏面板里是同一个图标。
- *
- * 形态图标最小要在 14px（侧栏设备下拉）里看清，所以按三条规矩画：
- *
- * 1. 机身是线框，线宽统一 1.75；只有细节是实心：指示灯、接口、盘位、笔记本底座、
- *    iMac 下巴。整块实心的机身在列表里是一团黑，比旁边的笔记本和显示器重得多。
- * 2. 细节要粗、要少。14px 下 1 格只有 0.58px，圆点半径不小于 1、槽高不小于 1.7，
- *    每个形态最多留一组记号，细线和小点会糊掉。
- * 3. 全部是正视图，每个形态只留一个记号：Mac mini 是一颗指示灯，Mac Studio 是
- *    两个接口加卡槽，iMac 是下巴，MacBook 是刘海，Mac Pro 是孔阵加提手。
- *
- * 实心部分按 evenodd 填充，所以同一条 solid 路径里的子路径不能互相重叠（只能相切），
- * 重叠处会被抵消成缝。发行版标志是 Simple Icons 的原路径，按 nonzero 填充。
- */
-
 import {
-  ALPINE_MARK,
-  ARCH_MARK,
-  DEBIAN_MARK,
-  DOCKER_MARK,
-  FEDORA_MARK,
-  NIXOS_MARK,
-  RASPBERRY_PI_MARK,
-  UBUNTU_MARK,
-} from './deviceBrandMarkPaths.js';
+  DEVICE_HARDWARE_GLYPHS,
+  isDeviceHardwareGlyphId,
+  type DeviceHardwareGlyphDef,
+  type DeviceHardwareGlyphId,
+} from '@cindy/maker-shared/device-icons';
 import type { DevicePresetIcon } from './deviceIconPresets.js';
 
-/** 形态图标的线框线宽（24 网格）。 */
+export { DEVICE_HARDWARE_GLYPHS, isDeviceHardwareGlyphId, type DeviceHardwareGlyphDef, type DeviceHardwareGlyphId };
+
 export const DEVICE_HARDWARE_LINE_WIDTH = 1.75;
 
-export interface DeviceHardwareGlyphDef {
-  /** 线框部分（机身、屏幕边框、提手），线宽 1.75。 */
-  line?: string;
-  /** 实心细节（指示灯、接口、底座），evenodd 填充。 */
-  solid?: string;
-  /** 品牌标志原路径，nonzero 填充。 */
-  mark?: string;
-  /** 品牌标志各自占满 24 网格，按光学大小留边，让它和硬件剪影看起来一样大。 */
-  viewBox?: string;
-  /** 笔画偏细的标志在小尺寸下补一圈同色描边加粗。 */
-  embolden?: number;
-}
-
-/** 圆角矩形（顺时针）。 */
-function box(x: number, y: number, w: number, h: number, r: number): string {
-  return `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1-${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1-${r}-${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r}-${r}z`;
-}
-
-/** 两端半圆的横槽。 */
-function slot(x: number, y: number, w: number, h: number): string {
-  const r = h / 2;
-  return `M${x + r} ${y}h${w - h}a${r} ${r} 0 0 1 0 ${h}h-${w - h}a${r} ${r} 0 0 1 0-${h}z`;
-}
-
-/** 圆点。 */
-function dot(cx: number, cy: number, r: number): string {
-  return `M${cx} ${cy - r}a${r} ${r} 0 1 0 0 ${2 * r}a${r} ${r} 0 0 0 0-${2 * r}z`;
-}
-
-/** 笔记本屏幕：下沿敞开，直接坐在底座上。 */
-const LAPTOP_SCREEN = 'M4 16.6V7.5a1.7 1.7 0 0 1 1.7-1.7h12.6A1.7 1.7 0 0 1 20 7.5v9.1';
-const LAPTOP_BASE = 'M1.2 16.8h21.6v.3a2.1 2.1 0 0 1-2.1 2.1H3.3a2.1 2.1 0 0 1-2.1-2.1z';
-
-export const DEVICE_HARDWARE_GLYPHS = {
-  /** MacBook：屏幕顶部的刘海 + 底座正中的开盖凹槽。 */
-  macbook: {
-    line: LAPTOP_SCREEN,
-    solid: `M9.8 5.8h4.4v.9a1 1 0 0 1-1 1h-2.4a1 1 0 0 1-1-1z${LAPTOP_BASE}M9.7 16.8h4.6a.9.9 0 0 1-.9.9h-2.8a.9.9 0 0 1-.9-.9z`,
-  },
-  /** Mac Studio：厚铝块，正面两个 USB-C 加一道 SD 卡槽。 */
-  'mac-studio': {
-    line: box(2.4, 5.5, 19.2, 13, 3),
-    solid: `${dot(7, 14.4, 1.2)}${dot(10.5, 14.4, 1.2)}${slot(13.25, 13.4, 4.9, 2)}`,
-  },
-  /** Mac mini：扁铝块，正面只有一颗指示灯。 */
-  'mac-mini': {
-    line: box(2.4, 7.7, 19.2, 8.6, 2.7),
-    solid: dot(17.2, 12, 1.2),
-  },
-  /** iMac：屏幕下方一整条实心下巴，接梯形支架。 */
-  imac: {
-    line: box(2.9, 3.4, 18.2, 13, 2),
-    solid:
-      'M2.025 14.2h19.95v.2a2.875 2.875 0 0 1-2.875 2.875H14.12l.88 3.225a.6.6 0 0 1-.58.76H9.58a.6.6 0 0 1-.58-.76l.88-3.225H4.9a2.875 2.875 0 0 1-2.875-2.875z',
-  },
-  /** Mac Pro：正面孔阵的塔式机身，顶上一道不锈钢提手。 */
-  'mac-pro': {
-    line: `M8.6 6.5V4.9a1.4 1.4 0 0 1 1.4-1.4h4a1.4 1.4 0 0 1 1.4 1.4v1.6${box(6.9, 6.5, 10.2, 14.6, 2)}`,
-    solid: `${dot(10.1, 10.2, 1)}${dot(13.9, 10.2, 1)}${dot(12, 13.6, 1)}${dot(10.1, 17, 1)}${dot(13.9, 17, 1)}`,
-  },
-  /** 通用笔记本：和 MacBook 同一副骨架，没有刘海和凹槽。 */
-  laptop: {
-    line: LAPTOP_SCREEN,
-    solid: LAPTOP_BASE,
-  },
-  /** 显示器 / 一体机：细颈加横底座，和 iMac 的下巴区分开。 */
-  desktop: {
-    line: box(2.9, 3.4, 18.2, 12.6, 2),
-    solid: 'M10.7 16h2.6v3.3h3.1a1 1 0 0 1 0 2H7.6a1 1 0 0 1 0-2h3.1z',
-  },
-  /** 塔式机箱：两道光驱位加电源键。 */
-  'pc-case': {
-    line: box(6.6, 2.9, 10.8, 18.2, 2.2),
-    solid: `${slot(9.3, 6, 5.4, 1.7)}${slot(9.3, 9.1, 5.4, 1.7)}${dot(12, 16.6, 1.25)}`,
-  },
-  /** 迷你主机（NUC / 零刻）：方角小盒，两个 USB-A 加圆形电源键。 */
-  'mini-pc': {
-    line: box(2.4, 7.2, 19.2, 9.6, 1.7),
-    solid: `${box(5.6, 11.15, 3.4, 1.7, 0.4)}${box(10.2, 11.15, 3.4, 1.7, 0.4)}${dot(17.4, 12, 1.2)}`,
-  },
-  /** 服务器：两层机架，各带状态灯和拉手槽。 */
-  server: {
-    line: `${box(2.9, 3.3, 18.2, 7, 2)}${box(2.9, 13.7, 18.2, 7, 2)}`,
-    solid: `${dot(6.7, 6.8, 1.1)}${slot(12, 5.95, 5.4, 1.7)}${dot(6.7, 17.2, 1.1)}${slot(12, 16.35, 5.4, 1.7)}`,
-  },
-  /** NAS：三个竖向盘位加一颗状态灯。 */
-  nas: {
-    line: box(3.9, 2.9, 16.2, 18.2, 2.2),
-    solid: `${box(7.15, 6.1, 1.9, 8.2, 0.95)}${box(11.05, 6.1, 1.9, 8.2, 0.95)}${box(14.95, 6.1, 1.9, 8.2, 0.95)}${dot(15.9, 17.6, 1)}`,
-  },
-  /** 云端 / 虚拟机。 */
-  cloud: {
-    line: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z',
-  },
-  /** 掌机（Steam Deck / ROG Ally）：中间屏幕，两侧各一个摇杆。 */
-  handheld: {
-    line: `${box(1.9, 6.4, 20.2, 11.2, 4.2)}${box(8.4, 9.6, 7.2, 4.8, 0.7)}`,
-    solid: `${dot(5.1, 12, 1.15)}${dot(18.9, 12, 1.15)}`,
-  },
-  /** 手机：全面屏只剩一圈边框，顶部一颗灵动岛。 */
-  smartphone: {
-    line: `${box(6.6, 2.4, 10.8, 19.2, 2.8)}M10.9 5.7h2.2`,
-  },
-  /** 平板：边框加底部横条。 */
-  tablet: {
-    line: `${box(4.4, 2.4, 15.2, 19.2, 2.6)}M10.6 18.3h2.8`,
-  },
-  /** 终端 / WSL：窗口里的 >_ 提示符。 */
-  terminal: {
-    line: `${box(2.9, 4.4, 18.2, 15.2, 2.4)}M7.2 9.5l2.7 2.5-2.7 2.5M12.7 14.7h4`,
-  },
-  'raspberry-pi': { mark: RASPBERRY_PI_MARK, viewBox: '-1.2 -1.2 26.4 26.4', embolden: 0.8 },
-  docker: { mark: DOCKER_MARK, viewBox: '-1 -1 26 26' },
-  ubuntu: { mark: UBUNTU_MARK, viewBox: '-1.5 -1.5 27 27' },
-  debian: { mark: DEBIAN_MARK, viewBox: '-1.6 -1.6 27.2 27.2', embolden: 1 },
-  arch: { mark: ARCH_MARK, viewBox: '-1.5 -1.5 27 27' },
-  fedora: { mark: FEDORA_MARK, viewBox: '-2 -2 28 28' },
-  nixos: { mark: NIXOS_MARK, viewBox: '-1 -1 26 26' },
-  alpine: { mark: ALPINE_MARK, viewBox: '-1.5 -1.5 27 27' },
-} satisfies Record<string, DeviceHardwareGlyphDef>;
-
-export type DeviceHardwareGlyphId = keyof typeof DEVICE_HARDWARE_GLYPHS;
-
-export function isDeviceHardwareGlyphId(id: string): id is DeviceHardwareGlyphId {
-  return Object.prototype.hasOwnProperty.call(DEVICE_HARDWARE_GLYPHS, id);
-}
-
-
-// ---------------------------------------------------------------------------
-// 系统标志
-// ---------------------------------------------------------------------------
-
-/*
- * 系统类型用标志表示（用户要求 2026-11-06）。全部单色，颜色由外层决定。来源：
- * - Apple：与登录页同一份 Apple Design Resources「Sign in with Apple - Logo Only」路径
- *   （assets/login/icons/apple.svg），按光学中心裁切 viewBox。
- * - Linux（Tux）/ Android：Simple Icons（CC0 1.0）的单色标志。
- * - Windows：四格窗标的几何形，按 24 网格绘制。
- */
 const APPLE_MARK =
   'M28.2226562,20.3846154 C29.0546875,20.3846154 30.0976562,19.8048315 30.71875,19.0317864 C31.28125,18.3312142 31.6914062,17.352829 31.6914062,16.3744437 C31.6914062,16.2415766 31.6796875,16.1087095 31.65625,16 C30.7304687,16.0362365 29.6171875,16.640178 28.9492187,17.4494596 C28.421875,18.06548 27.9414062,19.0317864 27.9414062,20.0222505 C27.9414062,20.1671964 27.9648438,20.3121424 27.9765625,20.3604577 C28.0351562,20.3725366 28.1289062,20.3846154 28.2226562,20.3846154 Z M25.2929688,35 C26.4296875,35 26.9335938,34.214876 28.3515625,34.214876 C29.7929688,34.214876 30.109375,34.9758423 31.375,34.9758423 C32.6171875,34.9758423 33.4492188,33.792117 34.234375,32.6325493 C35.1132812,31.3038779 35.4765625,29.9993643 35.5,29.9389701 C35.4179688,29.9148125 33.0390625,28.9122695 33.0390625,26.0979021 C33.0390625,23.6579784 34.9140625,22.5588048 35.0195312,22.474253 C33.7773438,20.6382708 31.890625,20.5899555 31.375,20.5899555 C29.9804688,20.5899555 28.84375,21.4596313 28.1289062,21.4596313 C27.3554688,21.4596313 26.3359375,20.6382708 25.1289062,20.6382708 C22.8320312,20.6382708 20.5,22.5950413 20.5,26.2911634 C20.5,28.5861411 21.3671875,31.013986 22.4335938,32.5842339 C23.3476562,33.9129053 24.1445312,35 25.2929688,35 Z';
 
@@ -180,12 +19,10 @@ const LINUX_MARK =
 const ANDROID_MARK =
   'M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z';
 
-/** 四格窗标：两列两行等宽方格，中缝 1.5（24 网格）。 */
 const WINDOWS_MARK = 'M3 3h8.25v8.25H3z M12.75 3H21v8.25h-8.25z M3 12.75h8.25V21H3z M12.75 12.75H21V21h-8.25z';
 
 export type DevicePlatformGlyphKind = 'apple' | 'windows' | 'linux' | 'android';
 
-/** 四种标志外形差很多，各自按光学大小裁 viewBox，让它们在同一图块里看起来一样大（约占八成）。 */
 export const DEVICE_PLATFORM_GLYPHS: Record<DevicePlatformGlyphKind, { path: string; viewBox: string }> = {
   apple: { path: APPLE_MARK, viewBox: '16.4 13.9 23.2 23.2' },
   windows: { path: WINDOWS_MARK, viewBox: '0 0 24 24' },
@@ -209,17 +46,7 @@ export function platformGlyphKind(platform: string | null | undefined): DevicePl
   }
 }
 
-// ---------------------------------------------------------------------------
-// 场景 / 角色预设
-// ---------------------------------------------------------------------------
-
-/**
- * 场景 / 角色类预设不是硬件形态。Renderer 直接用 lucide-react 的同名图标；main 不能渲染
- * React，这里留一份 lucide-react 0.468.0（ISC）的原始节点，升级 lucide 时一并核对。
- * 按 lucide 默认描边画：fill none、round 端点与拐角，线宽与 Renderer 相同取 1.8。
- */
 export const DEVICE_ROLE_GLYPH_STROKE_WIDTH = 1.8;
-/** Renderer 把场景图标画成图块的 92%，与硬件剪影看起来一样大。 */
 export const DEVICE_ROLE_GLYPH_SCALE = 0.92;
 
 type RoleGlyphNode =
@@ -303,14 +130,6 @@ export function isDeviceRolePreset(id: string): id is DeviceRolePreset {
   return Object.prototype.hasOwnProperty.call(DEVICE_ROLE_GLYPHS, id);
 }
 
-// ---------------------------------------------------------------------------
-// 独立 SVG 文档（菜单栏面板）
-// ---------------------------------------------------------------------------
-
-/*
- * 菜单栏面板用 NSImage 载入 SVG 文档、按模板图着色（Windows 托盘卡用 CSS mask），
- * 所以这里只画纯黑形状：颜色由面板按浅色 / 深色模式决定。
- */
 const svgDocument = (viewBox: string, body: string): string =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="${viewBox}">${body}</svg>`;
 
@@ -333,7 +152,6 @@ function hardwareGlyphDocument(id: DeviceHardwareGlyphId): string {
 }
 
 function roleGlyphDocument(id: DeviceRolePreset): string {
-  // Same optical size as the Renderer: the 24 grid drawn at 92% of the tile, centred.
   const side = 24 / DEVICE_ROLE_GLYPH_SCALE;
   const origin = 12 - side / 2;
   const viewBox = `${round(origin)} ${round(origin)} ${round(side)} ${round(side)}`;
@@ -360,10 +178,6 @@ export function platformGlyphDocument(kind: DevicePlatformGlyphKind): string {
   return svgDocument(glyph.viewBox, `<path fill="#000" d="${glyph.path}"/>`);
 }
 
-/**
- * 预设图标的独立 SVG 文档；`cindy` 返回 null（面板各自内置 Cindy 标志）。
- * 与 Renderer 的 renderDevicePresetGlyph 同一套映射。
- */
 export function devicePresetGlyphDocument(preset: DevicePresetIcon): string | null {
   if (preset === 'cindy') return null;
   if (isDeviceHardwareGlyphId(preset)) return hardwareGlyphDocument(preset);

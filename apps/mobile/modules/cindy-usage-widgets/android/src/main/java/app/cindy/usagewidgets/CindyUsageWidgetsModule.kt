@@ -4,15 +4,10 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 
-/**
- * Writes the widget store into the app's files directory, where the providers read it, then
- * redraws the widgets. The JS side is the same as the iOS module's.
- */
 class CindyUsageWidgetsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("CindyUsageWidgets")
 
-    /** Returns false when the file could not be written. */
     Function("writeSnapshot") { json: String ->
       val context = appContext.reactContext ?: return@Function false
       try {
@@ -36,7 +31,6 @@ class CindyUsageWidgetsModule : Module() {
       if (file.exists()) file.readText() else null
     }
 
-    /** Computers some widget is set to, so the app asks them as well as the automatic one. */
     Function("readPinnedDeviceIds") {
       val context = appContext.reactContext ?: return@Function emptyList<String>()
       WidgetStore.pinnedDeviceIds(context)

@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Leaf module (no Electron) so the Node Host can share the Codex runtime config.
-/** Windows keeps the inherited PATH; only prepend bin for an actual Codex package. */
 export function codexPackagePathPrepends(binaryPath: string | undefined, platform: NodeJS.Platform): string[] {
   if (platform !== 'win32' || !binaryPath) return [];
   const paths = path.win32;

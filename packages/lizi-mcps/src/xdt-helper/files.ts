@@ -7,7 +7,6 @@ export interface FileToolCallbacks {
   call(context: LiziMcpSessionContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>;
 }
 
-/** Agent tools and plugin calls enter the same Host filesystem service. */
 export function registerFileTools(registry: XdtHelperToolRegistry, callbacks: FileToolCallbacks,
   current: () => LiziMcpSessionContext): void {
   registry.register({ name: 'file_request', category: 'files',

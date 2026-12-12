@@ -1,4 +1,3 @@
-//! Background notification decryption has no access to a transport/signing key or endpoint.
 use crate::{bytes, encoded, text, crypto::NativeCrypto};
 use ring::{aead, hkdf};
 use serde_json::{Value, json};
@@ -75,6 +74,5 @@ pub(crate) fn open(input: &Value) -> Result<Value, &'static str> {
         || text(payload, "title")?.len() > 512 || text(payload, "deepLink")?.len() > 512
         || !(text(payload, "deepLink")?.starts_with("cindy://") || text(payload, "deepLink")?.starts_with("/"))
     { return Err("INVALID_NOTIFICATION_PAYLOAD"); }
-    // ASCII/base64 only across JNI; modified UTF-8 must never corrupt arbitrary notification text.
     Ok(json!({"id":a[5], "expiresAt":until, "payload":encoded(payload.to_string().as_bytes())}))
 }

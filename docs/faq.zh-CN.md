@@ -80,7 +80,8 @@ Cindy 运行自带的 Claude Code、Codex 和 Pi，不依赖你 PATH 里的版�
   可以在 **设置 → 模型供应商**，在添加向导的「检测到本机服务」里导入（支持 cc-switch、Claude Code、
   Codex、OpenCode 等），或手动添加自定义端点。
 - **已有记录**：Claude Code 和 Codex 的历史记录可以在 **设置 → 任务导入** 中导入，
-  并在 Cindy 里接着做。
+  并在 Cindy 里接着做。若分组显示「目录状态尚未确认」，点「重新扫描」。确认目录可读后，
+  「仅选目录仍在的」会选中该组的任务。空首页和首次引导会列出目录已确认的项目任务，以及无需项目目录的对话。
 
 ## 为什么手机看不到我的电脑？
 
@@ -142,4 +143,4 @@ Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号
   <https://learn.chatgpt.com/docs/pricing>、
   [移动端](https://openai.com/index/work-with-codex-from-anywhere/)、
   [GitHub 集成](https://developers.openai.com/codex/integrations/github)
-- Cindy：本仓库，见 [README](../README.zh-CN.md) 与[团队架构](dev-rules/orca-team-architecture.md)。
+- Cindy：本仓库，见 [README](../README.zh-CN.md)。

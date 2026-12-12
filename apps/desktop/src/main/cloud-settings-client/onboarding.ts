@@ -46,9 +46,6 @@ export function continuation(baseUrl: string, result: unknown) {
   return { url: url.href, id: id!, secret };
 }
 
-/** The existing CIS login page owns SSO and any additional verification. Its
- * short-lived capability goes from Main to the pinned CIS browser page only,
- * never to Renderer, logs or storage. Instance credentials stay on CIS/runtime. */
 export function createCloudInstanceOnboarding(deps: {
   identity(): CloudClientIdentity | null;
   http: CloudClientHttp;
@@ -67,7 +64,6 @@ export function createCloudInstanceOnboarding(deps: {
       const value = continuation(baseUrl, result);
       void deps.http.cancelLogin?.(baseUrl, value.id, value.secret).catch(() => undefined);
     } catch {
-      /* Invalid/unconfirmed capabilities are never forwarded. */
     }
   }
   async function perform<T>(
@@ -133,8 +129,6 @@ export function createCloudInstanceOnboarding(deps: {
     capacity(caller: CloudClientCaller) {
       return perform(caller, false, async (call) => parseCapacity(await call(instancesPath)));
     },
-    /** New cloud instances are not claimed from the client: the request is refused before it
-     * reaches CIS, so nothing is created or woken. Instances the owner already has stay listed. */
     claim(_caller: CloudClientCaller, _another = false): Promise<never> {
       return Promise.reject(new CloudClientError('CLOUD_SETTINGS_ADMISSION_CLOSED'));
     },
@@ -172,8 +166,6 @@ export function createCloudInstanceOnboarding(deps: {
             }
           } catch (error) {
             check();
-            // The browser may have cancelled/expired the old capability. Only
-            // a definite missing attempt permits creating another one.
             if (error instanceof CloudClientError && error.code === 'CLOUD_SETTINGS_NOT_READY') {
               attempts.delete(key);
               cached = undefined;

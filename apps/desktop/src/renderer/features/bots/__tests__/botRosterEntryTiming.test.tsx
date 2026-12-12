@@ -1,18 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Roster timing around entering a companion, with the real botStore and
- * controllable (deferred) `bots.list` reads (issue #12004, PR #11998).
- *
- * It separates "a roster snapshot is usable" from "this refresh finished":
- * - opening a healthy companion from the sidebar must not wait for a background
- *   refresh that is still in flight;
- * - after "continue on this computer" finished and the demotion cleared, the
- *   recovery page must wait for the refresh that brings the companion back, then
- *   enter only that companion (the order #11831 protects).
- *
- * A separate file because botSessionRead / remoteBotSession mock botStore and the
- * router at module level; these cases need the real store and a real router.
- */
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,8 +25,6 @@ vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { childre
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ readOnly }: { readOnly?: boolean }) => <div data-testid="chat" data-readonly={String(!!readOnly)} />,
 }));
-// The recovery view's own takeover IPC is replaced by the step it ends with
-// (`ensureBotProfilesLoaded(true)`), driven by the test below.
 vi.mock('../CloudCompanionOfflineView', () => ({ CloudCompanionOfflineView: () => <div>recovery-view</div> }));
 vi.mock('../useRemoteBots', () => ({ markRemoteBotRead: vi.fn(), useRemoteBots: () => [] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -71,7 +55,6 @@ function setCloud(next: CompanionCloudSnapshot) {
   for (const listener of h.cloudListeners) listener();
 }
 
-/** Stands in for BotsHomeView at /bots/:botId: which companion was entered, on which roster. */
 function EnteredProbe() {
   const { botId } = useParams();
   const roster = useBotProfiles().map((bot) => bot.id).join(',');
@@ -83,7 +66,6 @@ const list = vi.fn();
 const get = vi.fn();
 
 beforeEach(() => {
-  // A new data owner gives the module-level roster store a clean projection.
   setDataOwnerGeneration(`roster-timing-${++owner}`, owner);
   list.mockReset();
   get.mockReset();
@@ -103,7 +85,7 @@ describe('roster timing when entering a companion', () => {
     await ensureBotProfilesLoaded();
     const refresh = deferred<unknown[]>();
     list.mockReturnValueOnce(refresh.promise);
-    refreshBotProfiles(); // e.g. a message notification; this read stays pending
+    refreshBotProfiles();
     get.mockResolvedValue(row('writer'));
 
     render(
@@ -112,7 +94,6 @@ describe('roster timing when entering a companion', () => {
       </MemoryRouter>,
     );
 
-    // The fresh Bot read still gates writing; only the in-flight list refresh is not awaited.
     await waitFor(() => expect(screen.getByTestId('chat').dataset.readonly).toBe('false'));
     expect(get).toHaveBeenCalledWith('writer');
     expect(list).toHaveBeenCalledTimes(2);
@@ -135,8 +116,6 @@ describe('roster timing when entering a companion', () => {
     );
     await screen.findByText('recovery-view');
 
-    // "Continue on this computer" finished: the recovery view re-reads the roster
-    // (held back here) and the cloud clears the demotion.
     const refresh = deferred<unknown[]>();
     list.mockReturnValueOnce(refresh.promise);
     let reread!: Promise<unknown>;

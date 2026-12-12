@@ -45,48 +45,152 @@ button:disabled { opacity: .3; cursor: default; }
 .headline .secondary { font-size: 14px; font-weight: 600; line-height: 1.3; }
 .secondary[data-alert=true]::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--warn); }
 .sources { display: flex; gap: 8px; padding: 10px 16px 0; }
-/* More than six sources tighten the gaps, as the Swift panel's cell row does. */
+.sources[data-drilled=true] { padding-top: 0; }
 .sources[data-dense=true] { gap: 4px; }
-.source { flex: 1 1 0; min-width: 0; text-align: center; padding: 4px 0; }
+.source { flex: 1 1 0; min-width: 0; text-align: center; padding: 4px 0 2px; display: flex; flex-direction: column; align-items: center; }
 .source:hover, .more:hover { background: none; }
 .more:hover { color: var(--ink); }
 .count { position: relative; display: inline-block; }
 .count > :first-child { visibility: hidden; }
 .count > :last-child { position: absolute; top: 0; right: 0; white-space: nowrap; }
-.source > span:not(.logo), .source > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .metric { font-family: "Quota Barlow", "Segoe UI", sans-serif; font-weight: 600; font-variant-numeric: tabular-nums; }
-/*
- * The Swift panel's 22pt value header: one line, bottom-aligned, so every tube starts at the same
- * height; SourceValue scales a value too wide for its column down to fit.
- */
-.source > .value { display: flex; justify-content: center; align-items: flex-end; height: 22px; line-height: 1; white-space: nowrap; color: var(--ink); }
+.source > .value { display: flex; justify-content: center; align-items: flex-end; width: 100%; height: 22px; line-height: 1; white-space: nowrap; color: var(--ink); }
 .value > span { flex: none; transform-origin: center bottom; }
 .value[data-kind=number] { font-size: 18px; }
 .value[data-kind=balance] { font-size: 16px; }
 .source > .value small { font-family: inherit; font-size: 11px; margin-left: 1px; }
-/*
- * Credits have no percentage: the unit sits under the amount, as on the Swift panel (15pt over
- * 8pt there), at the 10px type floor here, so the pair rises a little above the fixed header.
- */
 .value[data-kind=reserve] { font-size: 14px; }
 .value[data-kind=reserve] > span { display: flex; flex-direction: column; align-items: center; }
 .source > .value[data-kind=reserve] small { font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 10px; margin: 0; }
 .value[data-kind=label] { font-size: 11px; font-weight: 600; color: var(--ink2); }
 .metric small { font-family: inherit; font-size: 60%; }
-.tube { position: relative; overflow: hidden; margin: 8px auto; height: var(--tube-height); width: 100%; max-width: 40px; background: linear-gradient(var(--wellTop), var(--wellBottom)); box-shadow: inset 0 1px 3px var(--wellShade); border-radius: 12px; }
-/* Drawn inside the wall like the Swift strokeBorder, so the recommended tube is no bigger than the rest. */
+.tube-stage { position: relative; margin: 8px auto 7px; height: var(--tube-height); width: 100%; max-width: 40px; }
+.tube-echoes { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 0; }
+.tube-echo-shape { fill: var(--wellTop); stroke: var(--ink4); stroke-width: .75px; }
+.tube-echo-shape.tube-echo-1 { fill-opacity: .9; stroke-opacity: .95; }
+.tube-echo-shape.tube-echo-2 { fill-opacity: .65; stroke-opacity: .65; }
+.tube-echo-1 { transform: translateX(5px); }
+.tube-echo-2 { transform: translateX(9px); }
+.tube-glow { position: absolute; left: 50%; bottom: -4px; width: 34px; height: 12px; translate: -50% 0; border-radius: 50%; filter: blur(4px); opacity: .45; pointer-events: none; z-index: 0; }
+.tube-stage[data-level=warn] .tube-glow { background: var(--warn); }
+.tube-stage[data-level=error] .tube-glow { background: var(--error); }
+.tube, .quota-bar { background: linear-gradient(var(--wellTop), var(--wellBottom)); }
+.tube { position: relative; z-index: 1; overflow: hidden; height: 100%; width: 100%; box-shadow: inset 0 0 0 .5px var(--ink4), inset 0 1px 3px var(--wellShade); border-radius: 12px; }
 .tube[data-best=true] { box-shadow: inset 0 0 0 1px var(--ink2), inset 0 1px 3px var(--wellShade); }
 .well { position: absolute; inset: 3px; overflow: hidden; border-radius: 8px; }
+.reserve-hatch { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.tube .cycle-fill, .quota-bar .cycle-fill { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--liquid) 14%, transparent), color-mix(in srgb, var(--liquid) 14%, transparent) 3px, transparent 3px, transparent 6px); }
+.tube .cycle-fill { position: absolute; inset: auto 0 0; border-radius: 4px 4px 0 0; border-top: 1px dashed color-mix(in srgb, var(--ink3) 75%, transparent); }
+.tube .cycle-fill[data-full=true] { border-radius: 0; border-top: none; }
 .tube i { position: absolute; inset: auto 0 0; }
-.tube svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: var(--liquid); }
-.tube[data-level=error] svg { fill: var(--error); }
-.tube[data-level=warn] svg { fill: var(--warn); }
-.source > small[data-level=error] { color: var(--error); }
-.source > small[data-level=warn] { color: var(--warn); }
+.tube i > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: var(--liquid); }
+.tube[data-level=error] i > svg { fill: var(--error); }
+.tube[data-level=warn] i > svg { fill: var(--warn); }
 .logo { display: inline-block; width: 14px; height: 14px; background: currentColor; mask-size: contain; mask-position: center; mask-repeat: no-repeat; flex: none; }
-.source > .logo { margin: 0 auto 4px; color: var(--ink); }
-.source > span:not(.logo) { color: var(--ink2); font-size: 12px; }
-.source > small { margin-top: 3px; }
+.source-brand { display: inline-flex; align-items: center; justify-content: center; gap: 3px; margin: 0 auto 3px; color: var(--ink); line-height: 1; }
+.source-brand > .logo { width: 13px; height: 13px; }
+.source-stack-count { font-style: normal; font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink3); line-height: 1; }
+.source-name { display: inline-flex; align-items: center; justify-content: center; gap: 2px; max-width: 100%; color: var(--ink2); font-size: 11px; line-height: 1.25; }
+.source-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-chevron { flex: none; color: var(--ink3); }
+.source-when { display: inline-flex; align-items: center; justify-content: center; gap: 3px; max-width: 100%; margin-top: 2px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink2); white-space: nowrap; }
+.source-when > span { overflow: hidden; text-overflow: ellipsis; }
+.source-when[data-spare=true] { color: var(--spare); }
+.source-when .spare-pie { margin: 0; flex: none; }
+
+.quota-bar-header { padding: 4px 14px 0 18px; }
+.quota-section[data-short=true] .quota-bar-header { padding-top: 2px; }
+.quota-header-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 8px; flex-wrap: wrap; min-height: 28px; }
+.quota-header-title { font-size: 12.5px; font-weight: 600; color: var(--ink2); white-space: nowrap; }
+.quota-scope-tabs { display: flex; align-items: center; gap: 12px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.quota-scope-tabs::-webkit-scrollbar { display: none; }
+.quota-scope-tabs button { position: relative; flex: none; min-height: 24px; padding: 2px 0 4px; font-size: 12.5px; font-weight: 500; color: var(--ink3); white-space: nowrap; border-radius: 0; }
+.quota-scope-tabs button:hover { background: none; color: var(--ink2); }
+.quota-scope-tabs button[aria-selected=true] { font-weight: 600; color: var(--ink); }
+.quota-scope-tabs button[aria-selected=true]::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1.5px; border-radius: 9999px; background: var(--ink); }
+.quota-notices { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.quota-alert-pill, .expiring-pill { display: inline-flex; align-items: center; gap: 4.5px; height: 22px; min-height: 22px; padding: 0 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; white-space: nowrap; border: .5px solid transparent; }
+.quota-alert-pill i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.quota-alert-pill[data-level=warn] { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); border-color: color-mix(in srgb, var(--warn) 24%, transparent); }
+.quota-alert-pill[data-level=warn] i { background: var(--warn); }
+.quota-alert-pill[data-level=error] { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); border-color: color-mix(in srgb, var(--error) 24%, transparent); }
+.quota-alert-pill[data-level=error] i { background: var(--error); }
+.expiring-pill { padding: 0 6.5px 0 6px; color: var(--spare); background: color-mix(in srgb, var(--spare) 12%, transparent); border-color: color-mix(in srgb, var(--spare) 24%, transparent); }
+.expiring-pill .spare-pie { margin: 0; flex: none; }
+button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, transparent); border-color: color-mix(in srgb, var(--spare) 36%, transparent); }
+.quota-breadcrumb { display: flex; align-items: center; gap: 2px; min-width: 0; min-height: 28px; flex: 1 1 auto; overflow: hidden; }
+.quota-back { width: 24px; height: 24px; min-height: 24px; margin-left: -6px; }
+.quota-crumb-part { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.quota-crumb-sep { flex: none; color: var(--ink4); }
+.quota-crumb-btn { min-height: 22px; height: 22px; padding: 0 4px; border-radius: 8px; font-size: 12px; font-weight: 500; color: var(--ink3); white-space: nowrap; }
+.quota-crumb-btn:hover { color: var(--ink); background: var(--ink5); }
+.quota-crumb-current { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; padding: 0 3px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.quota-crumb-current > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quota-crumb-current .spare-pie { align-self: center; margin: 0; flex: none; }
+.quota-crumb-value { font-size: 13.5px; color: var(--ink2); flex: none; }
+.quota-crumb-spare-count { font-size: 13px; color: var(--spare); flex: none; }
+.branch-rail-wrap { padding: 2px 16px 0; }
+.branch-rail { display: block; width: 100%; height: 12px; stroke: var(--ink4); stroke-width: 1px; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.quota-empty-copy { padding: 10px 18px 4px; }
+.quota-empty-primary { margin: 0 0 2px; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
+
+.expiring-list { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px 0; }
+.expiring-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 10px; border-radius: 8px; text-align: left; }
+.expiring-row-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--ink5); color: var(--ink); flex: none; }
+.expiring-row-icon > .logo { width: 12px; height: 12px; }
+.expiring-row-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.expiring-row-text strong, .expiring-row-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expiring-row-text strong { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.expiring-row-metrics { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.expiring-row-metrics > b { font-size: 14px; color: var(--ink); }
+.expiring-row-when { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 56px; color: var(--spare); font-weight: 500; font-variant-numeric: tabular-nums; }
+.expiring-row-when .spare-pie { margin: 0; flex: none; }
+.expiring-row-chevron { color: var(--ink4); flex: none; }
+.expiring-row:hover .expiring-row-chevron { color: var(--ink2); }
+
+.all-models { padding: 6px 14px 2px; }
+.all-models[data-short=true] { padding-top: 4px; }
+.quota-verdict { padding: 0 4px 6px; }
+.quota-verdict-main { display: flex; align-items: center; gap: 6px; }
+.quota-verdict-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--warn); }
+.quota-verdict[data-level=error] .quota-verdict-dot { background: var(--error); }
+.quota-verdict-text { font-size: 12px; font-weight: 600; color: var(--ink); flex: 1; min-width: 0; }
+.quota-verdict[data-level=normal] .quota-verdict-text { font-weight: 500; color: var(--ink2); }
+.quota-verdict-count { flex: none; color: var(--ink3); font-variant-numeric: tabular-nums; }
+.quota-verdict-detail { display: block; margin-top: 2px; color: var(--ink3); }
+.all-models-rows { display: flex; flex-direction: column; }
+.all-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; min-height: 26px; padding: 0 4px; border-radius: 8px; text-align: left; }
+.all-models[data-short=true] .all-row { height: 24px; min-height: 24px; }
+.all-row-logo { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--ink); }
+.all-row-logo > .logo { width: 13px; height: 13px; }
+.all-row-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 5px; font-size: 11.5px; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.all-row-name > span { overflow: hidden; text-overflow: ellipsis; }
+.all-row[data-quiet=true] .all-row-name { font-weight: 400; color: var(--ink2); }
+.all-pool-count { font-variant-numeric: tabular-nums; color: var(--ink3); flex: none; }
+.quota-bar { position: relative; width: 88px; height: 8px; flex: none; border-radius: 9999px; box-shadow: inset 0 0 0 .5px var(--ink4), inset 0 .5px 1.5px var(--wellShade); overflow: hidden; }
+.quota-bar[data-drained=true] { box-shadow: inset 0 0 0 1px var(--error), inset 0 .5px 1.5px var(--wellShade); }
+.quota-bar-well { position: absolute; inset: 1.5px; border-radius: 9999px; overflow: hidden; }
+.quota-bar .cycle-fill { position: absolute; inset: 0 auto 0 0; border-radius: 9999px 0 0 9999px; border-right: 1px dashed color-mix(in srgb, var(--ink3) 75%, transparent); }
+.quota-bar .cycle-fill[data-full=true] { border-radius: 9999px; border-right: none; }
+.quota-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 9999px; background: var(--liquid); transform-origin: left center; }
+.quota-bar[data-level=warn] .quota-bar-fill { background: var(--warn); }
+.quota-bar[data-level=error] .quota-bar-fill { background: var(--error); }
+.all-row-value { width: 44px; flex: none; text-align: right; font-size: 15px; color: var(--ink); white-space: nowrap; line-height: 1; }
+.all-row-value small { font-family: inherit; font-size: 10px; color: var(--ink3); margin-left: 1px; }
+.all-row-value[data-reserve=true] { display: flex; flex-direction: column; align-items: flex-end; line-height: 1; }
+.all-row-value[data-reserve=true] b { font-size: 12.5px; }
+.all-row-value[data-reserve=true] small { font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 8.5px; margin: 0; }
+.all-row-value[data-label=true] { font-size: 11px; color: var(--ink3); }
+.all-row-when { width: 60px; flex: none; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.all-row-when[data-spare=true] { color: var(--spare); }
+.all-pool-bars { display: flex; align-items: center; gap: 3px; width: 140px; flex: none; }
+.all-pool-bars .quota-bar { flex: 1 1 0; width: auto; min-width: 0; }
+.all-pool-chevron { display: inline-flex; align-items: center; justify-content: flex-end; color: var(--ink3); }
+.all-summary-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink3); }
+.all-summary-row[data-level=warn] .all-summary-dot { background: var(--warn); }
+.all-summary-row[data-level=error] .all-summary-dot { background: var(--error); }
+.all-reason-status { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink3); }
+.all-reason-chevron { flex: none; color: var(--ink4); }
 .tabs { display: flex; gap: 16px; padding: 12px 20px 6px; flex-wrap: wrap; }
 .tabs button { font-size: 12px; font-weight: 500; color: var(--ink3); position: relative; white-space: nowrap; }
 .tabs small { margin-left: 4px; font-size: inherit; }
@@ -123,7 +227,6 @@ footer[hidden] { display: none; }
 kbd { font: inherit; opacity: .45; }
 .unmeasured { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 4px 12px; padding: 6px; text-align: left; }
 .unmeasured > span:not(.logo) { flex: 1; min-width: 0; }
-/* The header's device button: other devices online, and the menu-bar dot while this computer is controlled. */
 .devices-button { margin-left: auto; position: relative; display: inline-flex; align-items: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 8px; border-radius: 9999px; color: var(--ink2); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .devices-button:hover { color: var(--ink); }
 .devices-button + .refresh { margin-left: 0; }
@@ -138,7 +241,6 @@ kbd { font: inherit; opacity: .45; }
 .device-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
 .device-row[data-online=false] { opacity: .6; }
 .device-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--ink5); color: var(--ink2); }
-/* Same size as the app's device tiles: a 16px glyph, or the user's picture with 25% corners. */
 .device-icon > .logo { width: 16px; height: 16px; }
 .device-image { width: 16px; height: 16px; border-radius: 25%; object-fit: cover; }
 .device-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
@@ -173,6 +275,10 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .detail { text-align: center; }
 .detail > .logo { width: 24px; height: 24px; }
 .detail h1 { margin-top: 8px; font-size: 18px; overflow-wrap: anywhere; }
+.detail h2[data-spare] { color: var(--spare); }
+.spare-pie { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+.spare-pie circle:first-child { fill: var(--ink4); }
+.spare-pie circle:last-child { fill: none; stroke: var(--spare); stroke-width: 5; }
 .detail-segments { display: flex; gap: 2px; padding: 3px; margin: 12px 0 0; border-radius: 12px; background: var(--ink5); }
 .detail-segments button { flex: 1 1 0; min-width: 0; min-height: 28px; padding: 4px 6px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: var(--ink2); white-space: nowrap; }
 .detail-segments button[aria-selected=true] { background: var(--segmentThumb); color: var(--ink); box-shadow: 0 1px 3px var(--wellShade); }
@@ -219,14 +325,15 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .usage-page .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; }
 .usage-page > .list-title { margin: 0; padding: 12px 20px 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 
-/*
- * Motion of the Swift panel (native/menubar/macos-menubar-helper.swift), same curves and
- * durations: Motion.fill/page 500ms, Motion.liquid 900ms, Motion.quick 200ms ease-out. It starts
- * once the prewarmed card is shown, and everything is still under reduced motion.
- */
 @media (prefers-reduced-motion: no-preference) {
   .panel[data-visible=true] { --quota-ease: cubic-bezier(.22, 1, .36, 1); --quota-spring: cubic-bezier(.3, 1.5, .5, 1); }
-  .panel[data-visible=true] :is(.tube, .well) { animation-delay: inherit; }
+  .panel[data-visible=true] :is(.tube-stage, .tube, .well) { animation-delay: inherit; }
+  .panel[data-visible=true] :is(.tube-echo-1, .tube-echo-2) { transition: transform 250ms var(--quota-ease); }
+  .source:hover .tube-echo-1 { transform: translateX(6.5px); }
+  .source:hover .tube-echo-2 { transform: translateX(11.5px); }
+  .panel[data-visible=true] .source-chevron { transition: transform 200ms ease-out, color 200ms ease-out; }
+  .source:hover .source-chevron { color: var(--ink2); transform: translateX(1.5px); }
+  .panel[data-visible=true] .quota-bar-fill { animation: quota-bar-in 700ms var(--quota-ease) backwards; transition: width 700ms var(--quota-ease); }
   .panel[data-visible=true] .tube i {
     transform-origin: center bottom;
     animation: quota-rise 900ms var(--quota-ease) backwards;
@@ -237,14 +344,11 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
     animation: quota-ring 500ms var(--quota-ease) backwards;
     transition: stroke-dasharray 500ms var(--quota-ease);
   }
-  /* Pages: the overview slides a third of the way left, the others move in from the right. */
   .panel[data-visible=true] .page[data-kind=sub] { animation: quota-page-sub 500ms var(--quota-ease) backwards; }
   .panel[data-visible=true] .page[data-kind=main][data-returning=true] { animation: quota-page-main 500ms var(--quota-ease) backwards; }
-  /* The page being left eases out on the same curve, not a reversed one that would hold it opaque. */
   .panel[data-visible=true] .page[data-leaving][data-kind=sub] { animation: quota-page-sub-out 500ms var(--quota-ease) forwards; }
   .panel[data-visible=true] .page[data-leaving][data-kind=main] { animation: quota-page-main-out 500ms var(--quota-ease) forwards; }
   .panel[data-visible=true] button { transition: background-color 200ms ease-out, color 200ms ease-out; }
-  /* A source lifts under the pointer, squeezes when pressed and springs back. */
   .panel[data-visible=true] .source { transition: translate 250ms var(--quota-ease), scale 350ms var(--quota-spring); }
   .source:hover { translate: 0 -3px; }
   .panel[data-visible=true] .source:active { scale: .95; transition: translate 250ms var(--quota-ease), scale 100ms ease-out; }
@@ -252,7 +356,6 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
   .usage.tile:hover { translate: 0 -1px; }
   .panel[data-visible=true] :is(.primary, .range button) { transition: background-color 200ms ease-out, scale 120ms ease-out; }
   :is(.primary, .range button):active { scale: .97; }
-  /* The logo's ">" slides in on opening, leans forward on hover and pushes on press. */
   .panel[data-visible=true] .open-app > svg {
     transform-origin: right center;
     animation: quota-mark 700ms var(--quota-ease) 450ms backwards;
@@ -264,13 +367,13 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
   .panel[data-visible=true] .refresh svg { transition: rotate 900ms cubic-bezier(.4, .1, .3, 1); }
   .panel[data-visible=true] .devices-toggle svg { transition: rotate 200ms ease-out; }
   input[role=switch], input[role=switch]::before { transition: background-color 200ms ease-out, left 200ms ease-out; }
-  /* A running task's icon sends out a slow ring. */
   .panel[data-visible=true] .task-icon[data-running=true]::after {
     content: ''; position: absolute; inset: -3px; border: 1px solid var(--ink3); border-radius: 12px;
     animation: quota-pulse 2200ms ease-out infinite;
   }
 }
 @keyframes quota-rise { from { transform: scaleY(0); } }
+@keyframes quota-bar-in { from { transform: scaleX(0); } }
 @keyframes quota-ring { from { stroke-dasharray: 0 1; } }
 @keyframes quota-page-sub { from { opacity: 0; transform: translateX(100%); } }
 @keyframes quota-page-main { from { opacity: 0; transform: translateX(-30%); } }

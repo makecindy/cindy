@@ -1,11 +1,3 @@
-/**
- * 0-task empty state fallback card for the local new-task home.
- *
- * Shown only when the user has zero local tasks, a usable model is already connected,
- * the get-started guide is closed, the card has not been dismissed for this owner,
- * and a read-only local scan finds recent external tasks to continue.
- * Disappears permanently once dismissed or once any task exists.
- */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -18,7 +10,7 @@ import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore'
 import { list as listLocalSessions } from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import type { ImportCandidate } from '../../../shared/sessionImport';
+import { canQuickImport, type ImportCandidate } from '../../../shared/sessionImport';
 
 const PREVIEW_LIMIT = 3;
 const DISMISS_KEY_PREFIX = 'cindy.homeEmptyImport.dismissed.';
@@ -39,7 +31,6 @@ export function dismissHomeEmptyImport(ownerId: string | null): void {
   try {
     if (!readDismissed(ownerId)) window.localStorage.setItem(dismissStorageKey(ownerId), '1');
   } catch {
-    // Ignore storage restrictions; dismissal still holds in memory for this session.
   }
 }
 
@@ -101,7 +92,7 @@ export function HomeEmptyImportCard({
         if (cancelled || !result) return;
         scannedOwnerRef.current = ownerId;
         const items = result.candidates
-          .filter((c) => !c.hidden && !c.missingDir && !c.unsupportedVersion)
+          .filter(canQuickImport)
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .slice(0, PREVIEW_LIMIT);
         setRecent(items);

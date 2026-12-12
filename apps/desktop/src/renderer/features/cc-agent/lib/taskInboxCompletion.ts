@@ -14,13 +14,6 @@ export async function shouldKeepCompletedTaskActive(
   );
 }
 
-/**
- * Records Done on a task that stays open (pinned or bound to an active automation) on the task's
- * own computer, which stamps `inboxHandledAt` with its clock so it compares with the task's
- * activity there. Reading alone no longer settles the task, so without this write it would stay
- * in Pending. A host that predates the field reports none (`undefined`): reading still settles
- * its tasks, so nothing is written and Done succeeds as before.
- */
 export async function markCompletedTaskHandled(
   id: string,
   session?: Pick<Session, 'deviceLinkDeviceId' | 'inboxHandledAt' | 'lastActivityAt' | 'userSendAt'>,

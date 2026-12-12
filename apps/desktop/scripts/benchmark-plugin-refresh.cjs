@@ -1,8 +1,3 @@
-/** Isolated --mock acceptance; never run against a signed-in/shared profile.
- * node apps/desktop/scripts/benchmark-plugin-refresh.cjs <label> <output-dir> [cdp-port] [inspector-port]
- * Enable the mock Electron's inspector with process._debugProcess(itsVerifiedPid).
- * Installs synthetic packages via the real manager; no production instrumentation is added.
- */
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -24,7 +19,6 @@ async function connectInspector(port) {
       if (typeof complete !== 'function') return;
       complete(m);
     } else if (m.method === 'Debugger.paused') {
-      // This benchmark only consumes pause events; never dispatch by a remote name.
       const onPaused = listeners.get('Debugger.paused');
       if (typeof onPaused === 'function') onPaused(m.params);
     }
@@ -150,7 +144,6 @@ async function main() {
       console.log('Starting scenario', subscribers);
       const subscriberId = await inspector.evaluate(`__pluginBench.manager.list().find(g=>g.manifest.id==='refresh-fixture-0').instanceKey`);
       await page.evaluate(({id,enabled}) => window.electronAPI.ghosts.setEnabled(id,enabled), {id:subscriberId, enabled:subscribers===1});
-      // Warm the actual route / notification / sandbox path before timing.
       for (const id of tasks) { await page.evaluate(id => { location.hash = '/cc-agent/' + id; }, id); await settle(); }
       await inspector.evaluate('__pluginBench.reset()');
       await page.evaluate(() => {

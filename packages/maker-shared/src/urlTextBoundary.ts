@@ -1,29 +1,7 @@
-/**
- * 裸 http(s) URL 在聊天正文里的切边权威。
- *
- * Desktop 用户消息、Desktop GFM autolink 后处理、Mobile markdown 分词共用这一份，
- * 避免「URL 后面粘着（说明）」这类尾巴在一端被切掉、另一端点进 404。
- * 匹配可以按扫描器各自写；href 从哪一刀结束只问 `clipBareHttpAutolink`。
- */
-
-// 尾部 ASCII 标点集合：GFM spec 会剥掉 ? ! . , : * _ ~，此处额外加了 ;
-// 以便把 `https://x.com/foo; 然后` 这类散文分号也视为 URL 边界。
-
 const PROSE_TRAILING_PUNCT = new Set(['?', '!', '.', ',', ':', ';']);
 const MARKDOWN_FORMATTING_TRAILING_PUNCT = new Set(['*', '_', '~']);
 export const MARKDOWN_WRAP_MARKERS = ['**', '__', '~~', '*', '_', '~'] as const;
 
-/**
- * 找出裸 URL 中第一个应回退给 prose 的未配对括号位置。
- *
- * GFM autolink 会把 `https://x.com/1(base main)` 的 `base` 当成 URL path
- * 吃掉，因为空格才结束匹配；在聊天文本里 path 末尾这类未配对 `(` 基本
- * 都是 URL 后的说明。配对括号默认保留，兼容 Wikipedia 类 `/Foo_(bar)`；
- * 只有 code-host 数字资源路径（如 `/pull/283`）后的配对括号才按说明切掉。
- * Query / fragment 里的未配对括号默认不动，避免误伤 `?q=(foo` /
- * `?q=a)b` 这类真实 URL；只有 code-host 资源 URL 后明显是状态说明
- * 开头的截断前缀（如 `#discussion_r1(base`）才切回 prose。
- */
 export function cutBeforeUnbalancedParenProse(
   raw: string,
   cut: number = raw.length,
@@ -176,11 +154,6 @@ function trimUnmatchedTrailingClosers(raw: string, cut: number): number {
   return end;
 }
 
-/**
- * Cut authority/path-level square/brace brackets that GFM autolink may treat
- * as URL text. Query and fragment are left alone because brackets are common
- * there after copy/paste from search URLs or app-specific links.
- */
 export function cutBeforePathBracketProse(raw: string): number {
   const schemeIndex = raw.indexOf('://');
   const authorityStart = schemeIndex >= 0 ? schemeIndex + 3 : 0;
@@ -288,12 +261,6 @@ function countUnmatchedClosingParens(text: string): number {
   return closeCount;
 }
 
-/**
- * 从给定切点继续向左收缩，剥掉 autolink 末尾不该属于 URL 的字符。
- *
- * 保留配对括号，兼容 Wikipedia 类 URL `/Foo_(bar)`；剥掉悬空的 `(` 和
- * 未配对的 `)`，匹配 GFM 对裸 URL 边界的处理习惯。
- */
 export function shrinkAutolinkTrailingJunk(
   url: string,
   cut: number = url.length,
@@ -340,12 +307,6 @@ export function shrinkAutolinkTrailingJunk(
   return end;
 }
 
-/**
- * 扫描器用的裸 http(s) 源。任意 Unicode 空白 / 尖括号 / 引号 / 省略号 /
- * 真正的 CJK·全角标点处结束。全角字母、半角片假名、々 等字母
- * 留在地址里；U+3002 / U+FF0E / U+FF61 是 IDN 点号，留给 clip 按
- * authority 决定。半角括号留给 `clipBareHttpAutolink` 按配对处理。
- */
 export const BARE_HTTP_URL_RE_SOURCE =
   String.raw`https?://[^\s<>"\u2013-\u2015\u2018-\u201F\u2022\u2026\u3000-\u3001\u3003\u3008-\u3011\u3014-\u301F\u3030\u303D\u30FB\uFE10-\uFE19\uFF01-\uFF0D\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF60\uFF62-\uFF65]+`;
 
@@ -360,7 +321,6 @@ function isAutolinkPunctuationBoundary(ch: string): boolean {
   return /^\p{P}$/u.test(ch) || /^\p{Z}$/u.test(ch);
 }
 
-/** URL 标准会把这三者归一成 `.` 的域名分隔符。 */
 function isIdnDomainDot(ch: string | undefined): boolean {
   const code = ch?.codePointAt(0);
   return code === 0x3002 || code === 0xff0e || code === 0xff61;
@@ -374,7 +334,6 @@ function firstAuthDelimiterIndex(text: string, from = 0): number {
   return text.length;
 }
 
-/** IDN 点号只在 hostname 内保留；端口和 IPv6 `]` 之后仍是正文边界。 */
 function hostnameRange(raw: string): { start: number; end: number } {
   const scheme = raw.match(/^https?:\/\//i);
   let start = scheme ? scheme[0].length : 0;
@@ -393,8 +352,6 @@ function hostnameRange(raw: string): { start: number; end: number } {
 
 function isHostLabelChar(ch: string | undefined): boolean {
   if (ch == null || isIdnDomainDot(ch)) return false;
-  // ASCII 只按主机名 LDH 规则（字母、数字、`-`）计入标签；`)` `[` `*` `_` 等是包裹括号或
-  // markdown 标记，不能把 `例．例)后面`、`例．例例__` 并成一个超长 CJK 标签再整段切掉。
   if (ch.charCodeAt(0) < 0x80) return /[A-Za-z0-9-]/.test(ch);
   return !isAutolinkPunctuationBoundary(ch);
 }
@@ -427,19 +384,13 @@ function isIdnDotInHostname(
   const labelEnd = nextHostLabelEnd(raw, index + 1, hostEnd);
   const chars = [...raw.slice(index + 1, labelEnd)];
   if (chars.length === 0) return false;
-  // 俄文/拉丁等字母脚本是真 IDN 标签，不限长度。
   if (chars.some((ch) => /^\p{L}$/u.test(ch) && !isCjkLetter(ch))) return true;
   if (chars.some((ch) => /[A-Za-z0-9]/.test(ch))) return true;
-  // 纯汉字标签：后面还有域名分隔符，或已有 path/port/query，说明主机还没完。
-  // 无路径的歧义场景才用 1–3 字 TLD 上限，避免 `。这是说明` 并进主机名。
   const after = raw[labelEnd];
   if (after === '.' || isIdnDomainDot(after) || hostEnd < raw.length) return true;
   return chars.length <= 3;
 }
 
-/**
- * 标点是正文边界。hostname 里真 IDN 点号留下；完整主机后的 `。这是说明` 切掉。
- */
 function findAutolinkProseBoundary(raw: string): number {
   const { start: hostStart, end: hostEnd } = hostnameRange(raw);
   for (let index = 0; index < raw.length; ) {
@@ -472,14 +423,9 @@ export type ClipBareHttpAutolinkOptions = {
   prefix?: string | null;
   markdownWrapMarker?: string | null;
   stripMarkdownFormattingPunct?: boolean | 'auto';
-  /** Desktop GFM 会把 path 里的 `[]`/`{}` 当说明；Mobile 原匹配器会保留。 */
   cutPathBrackets?: boolean;
 };
 
-/**
- * 返回 `raw` 里真实 href 的结束下标（不含）。
- * prefix 是 URL 前面的正文，用来识别包裹括号 / 引号 / markdown 开标记。
- */
 export function clipBareHttpAutolink(
   raw: string,
   options: ClipBareHttpAutolinkOptions = {},

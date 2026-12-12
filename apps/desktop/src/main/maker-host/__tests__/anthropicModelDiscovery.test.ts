@@ -1,21 +1,8 @@
-/**
- * model-discovery/anthropic 单测。
- *
- * 覆盖:SDK ModelInfo 映射(别名过滤 / dated id 与 [1m] 归一 / 能力字段在场 = 权威、
- * 全缺席 = 未知按确定性默认合成 / haiku 默认收起)、contextWindow 规则(旧缓存明示 >
- * 目录 > 默认 1M / haiku 200k)、
- * SDK 捕获入口的登录态门控(hasClaudeNativeLogin)与合并纪律(登出不注入 / 无能力信息
- * 保留已精化条目 / 退化快照只合并能力补丁 / 旧版 HTTP 明说窗口不被 SDK 打回猜测值 /
- * 磁盘缓存恢复 explicitWindows)。
- * Claude 订阅凭证只在内置 Claude Code CLI 里,Cindy 不再直连 Anthropic `/v1/models`,
- * 因此这里没有 HTTP 通道:SDK 捕获路径也不得发出任何网络请求。
- */
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
 
-// 规则 23:测试涉及路径一律用 os.tmpdir() 下的临时目录,收尾清理。
 const { TEST_USER_DATA } = await vi.hoisted(async () => {
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -32,19 +19,24 @@ vi.mock('electron', () => ({
   safeStorage: { isEncryptionAvailable: vi.fn(() => false) },
 }));
 
-// 登录态门控:「Cindy 已连接本机 Claude Code 登录」(CLI 已登录 + Cindy 绑定)。
 const authState = vi.hoisted(() => ({ loggedIn: true }));
 vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLogin: () => authState.loggedIn,
   hasClaudeNativeLoginUnbound: () => authState.loggedIn,
 }));
 
-// Unit, #11880 review: prior probe tests only exercised successful wrapping; the pool
-// must receive a typed network failure rather than null. Capture the real wrapper's port.
-const poolProbe = vi.hoisted(() => ({ set: vi.fn() }));
+const poolProbe = vi.hoisted(() => ({
+  set: vi.fn(),
+  readPool: vi.fn(() => null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null),
+  refresh: vi.fn(async () => false),
+}));
+vi.mock('../../subscription-accounts/store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../subscription-accounts/store.js')>(),
+  readPool: poolProbe.readPool,
+}));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   hasConnectedSubscriptionPool: () => false,
-  refreshSubscriptionPoolClaudeModels: vi.fn(async () => false),
+  refreshSubscriptionPoolClaudeModels: poolProbe.refresh,
   resetDefaultSubscriptionClaudeDiscovery: vi.fn(),
   setSubscriptionPoolClaudeModelProbe: poolProbe.set,
 }));
@@ -88,10 +80,6 @@ afterAll(async () => {
   await fsp.rm(TEST_USER_DATA, { recursive: true, force: true });
 });
 
-/**
- * registry-free 基线:本文件验 discovery 登录门控/合并纪律,与 registry 实体化层
- * (bundled registry 的 status=active 条目会独立长实体,见 modelPlane.test.ts)隔离。
- */
 function bundledWithoutRegistry(): Catalog {
   const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   delete catalog.modelRegistry;
@@ -136,7 +124,6 @@ describe('mapAnthropicSdkModels', () => {
       defaultEffort: 'high',
       supportsFastMode: true,
     });
-    // supportsEffort=false → 不可调;fast 缺省 false;haiku → 200k,不再写死默认收起。
     expect(out[1]).toMatchObject({ hasEffortInfo: true, hasFastModeInfo: false });
     expect(out[1].model).toMatchObject({
       id: 'claude-haiku-4-5',
@@ -164,7 +151,7 @@ describe('mapAnthropicSdkModels', () => {
   });
 
   it('SDK 未下发窗口时使用目录中的官方窗口', () => {
-    setActiveCatalog(BUNDLED_CATALOG); // 这三例正要用 bundled registry 的官方窗口基线
+    setActiveCatalog(BUNDLED_CATALOG);
 
     const out = mapAnthropicSdkModels([
       { value: 'claude-opus-5', displayName: 'Opus 5' },
@@ -176,7 +163,6 @@ describe('mapAnthropicSdkModels', () => {
       ['claude-opus-4-5', 200_000],
       ['claude-sonnet-4-5', 200_000],
     ]);
-    // 目录窗口是显式声明的真实上限,可用于收敛运行期上报值。
     expect(out.every(({ model }) => model.contextWindowVerified === true)).toBe(true);
   });
 
@@ -186,7 +172,6 @@ describe('mapAnthropicSdkModels', () => {
       { value: 'claude-haiku-9-unknown', displayName: 'Haiku 9' },
       { value: 'claude-haiku-4-9-unknown', displayName: 'Haiku 4.9' },
     ]);
-    // 目录没有该模型、也没有旧缓存明示窗口 → 1M / 200k 是猜的,只能展示。
     expect(out[0].model.contextWindow).toBe(1_000_000);
     expect(out[0].model.contextWindowVerified).toBeUndefined();
     expect(out[1].model.contextWindow).toBe(1_000_000);
@@ -295,14 +280,13 @@ describe('mapAnthropicSdkModels', () => {
       { value: 'claude-sonnet-5', displayName: 'Sonnet 5 dup' },
     ]);
     expect(out.map((e) => e.model.id)).toEqual(['claude-sonnet-5']);
-    expect(out[0].model.name).toBe('Sonnet 5'); // dated 先出现,first-wins
+    expect(out[0].model.name).toBe('Sonnet 5');
   });
 
   it('SDK 系列简称按说明里的版本解析为目录已登记的具体 id,名称取目录', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const out = mapAnthropicSdkModels([
       { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5.5 with 1M context · Most capable' },
-      // Claude Code 2.1.280 实报形态:简称可带 [1m],显式 id 的 displayName 只有系列名。
       { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5.5 with 1M context · Best for everyday, complex tasks' },
       { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks' },
       { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks' },
@@ -316,18 +300,14 @@ describe('mapAnthropicSdkModels', () => {
       ['claude-haiku-4-5', 'Haiku 4.5'],
       ['claude-opus-4-5', 'Opus 4.5'],
     ]);
-    // 只有系列名的 displayName 不是供应商对具体型号的命名,不进入实报资料。
     expect(out[0]!.model.discoveredMetadata?.name).toBeUndefined();
     expect(out[1]!.model.discoveredMetadata?.name).toBeUndefined();
     expect(out[4]!.model.discoveredMetadata?.name).toBe('Opus 4.5');
   });
 
-  // 最初的回归是 Fable 5.2 登记进目录之前被显示成 5.1。用目录不会收录的 9.9 作例子,
-  // 这样目录以后补登记新型号时,这条用例仍然在测「未登记」的分支。
   it('目录未登记的新版本照样显示,id 与名称按说明里的版本生成(不被显示成已登记的旧版本)', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const out = mapAnthropicSdkModels([
-      // 简称指向目录还不认识的 9.9:按说明生成 claude-fable-9-9,不映射到已登记的 5.1。
       { value: 'fable', displayName: 'Fable', description: 'Fable 9.9 · Newest' },
       { value: 'claude-fable-5-1', displayName: 'Fable', description: 'Fable 5.1 · Previous' },
     ]);
@@ -335,10 +315,8 @@ describe('mapAnthropicSdkModels', () => {
       ['claude-fable-9-9', 'Fable 9.9'],
       ['claude-fable-5-1', 'Fable 5.1'],
     ]);
-    // 目录未知:资料用未知模型默认值,窗口不标记为已核实。
     expect(out[0]!.model.contextWindowVerified).toBeUndefined();
 
-    // 显式 id 形态同理,名称按 id 推导,不取目录里 5.1 的名称。
     const explicit = mapAnthropicSdkModels([
       { value: 'claude-fable-9-9[1m]', displayName: 'Fable', description: 'Fable 9.9 · Newest' },
     ]);
@@ -350,7 +328,6 @@ describe('mapAnthropicSdkModels', () => {
   it('名称里只有上下文长度(1M)时不当作版本号,改用目录名称或按 id 推导', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const out = mapAnthropicSdkModels([
-      // 没有排在前面的 default 条目时,opus[1m] 是该型号的首个条目。
       { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5.5 with 1M context · Best' },
       { value: 'sonnet[1m]', displayName: 'Sonnet (1M context)', description: 'Sonnet 5.6 with 1M context · New' },
     ]);
@@ -379,8 +356,7 @@ describe('mapAnthropicSdkModels', () => {
       { value: 'claude-opus-4-8-20260401[1m]', displayName: 'Opus 4.8' },
     ]);
     expect(out.map((e) => e.model.id)).toEqual(['claude-fable-5', 'claude-opus-4-8']);
-    expect(out[0].model.name).toBe('Fable 5'); // first-wins
-    // 归一化前 [1m] id 查不到 registry 基线,会塌回合成三档;归一化后按裸 id 命中。
+    expect(out[0].model.name).toBe('Fable 5');
     expect(out[0].model.efforts).toContain('xhigh');
   });
 
@@ -399,11 +375,9 @@ describe('mapAnthropicSdkModels', () => {
 
 describe('isDegenerateModelListShrink(退化快照护栏,纯函数)', () => {
   it('骤减(一次少 2 条以上且掉到不足现值一半)判退化;增长 / 持平 / 首次 / 单步递减放行', () => {
-    // 事故形态:7 条被单条家族级响应打塌。
     expect(isDegenerateModelListShrink(7, 1)).toBe(true);
     expect(isDegenerateModelListShrink(5, 2)).toBe(true);
     expect(isDegenerateModelListShrink(3, 1)).toBe(true);
-    // 合法演进:首次发现 / 增长 / 持平 / 单步递减(含 2→1,review P1) / 恰好半数。
     expect(isDegenerateModelListShrink(0, 1)).toBe(false);
     expect(isDegenerateModelListShrink(3, 7)).toBe(false);
     expect(isDegenerateModelListShrink(7, 7)).toBe(false);
@@ -414,7 +388,6 @@ describe('isDegenerateModelListShrink(退化快照护栏,纯函数)', () => {
 });
 
 describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () => {
-  // Cindy 不持有订阅凭证,发现路径(SDK 捕获 / 缓存加载 / 退化合并)一律不得直连网络。
   const fetchSpy = vi.fn(async () => {
     throw new Error('anthropic model discovery must not perform HTTP requests');
   });
@@ -437,8 +410,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     await fsp.rm(TEST_USER_DATA, { recursive: true, force: true });
   });
 
-  // unit 回归：2.1.321 实报 resolvedModel，description 不再带版本；旧用例只有带版本说明。
-  // 经主动发现入口验证活动目录，避免内核支持 5.2 而选择器仍只显示 5.1。
   it.each([
     ['Connection error', true],
     ['Request timed out: supportedModels probe', true],
@@ -451,6 +422,22 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     if (unreachable) await expect(result).rejects.toBeInstanceOf(AccountServiceUnreachableError);
     else await expect(result).rejects.toBe(failure);
     setAnthropicModelProbe(null);
+  });
+
+  it('dispatches to pool discovery only when this test supplies a pool', async () => {
+    const standaloneProbe = vi.fn(async () => true);
+    setAnthropicModelProbe(standaloneProbe);
+    poolProbe.readPool.mockReturnValue({ strategy: 'order', accounts: [] });
+    poolProbe.refresh.mockResolvedValueOnce(true);
+    try {
+      await expect(refreshAnthropicModelsFromProbe()).resolves.toBe(true);
+      expect(poolProbe.refresh).toHaveBeenLastCalledWith(true);
+      expect(standaloneProbe).not.toHaveBeenCalled();
+    } finally {
+      poolProbe.readPool.mockReturnValue(null);
+    }
+    await expect(refreshAnthropicModelsFromProbe()).resolves.toBe(true);
+    expect(standaloneProbe).toHaveBeenCalledOnce();
   });
 
   it('主动探测接受 SDK resolvedModel 并保留 Fable 5.2 的 Fast 能力', async () => {
@@ -477,7 +464,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     expect(anthropicIds()).toEqual(['claude-opus-4-8']);
 
     setAnthropicModelProbe(async (onModels) => {
-      // 探测在途时发生登出 / 换号(授权边界收口让世代自增)。
       await clearAnthropicDiscoveredModels();
       onModels([{ value: 'claude-opus-4-8', displayName: 'Account A Opus 4.8' }]);
       return true;
@@ -520,7 +506,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
   });
 
   it('终端里直接换号(不经登出):先清旧账号清单与在途探测,再为新账号读取', async () => {
-    // 生产中同一个 maker 的探测函数在换号前后不变,作废只能靠授权世代。
     let deliverA!: () => void;
     const probe = vi.fn<(onModels: (models: unknown[]) => void) => Promise<boolean>>();
     probe.mockImplementationOnce(
@@ -540,22 +525,16 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
 
     syncAnthropicModelsWithClaudeLogin({ loggedIn: true, email: 'a@example.test' });
     await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
-    // B 的请求不能复用 A 的在途探测。
     syncAnthropicModelsWithClaudeLogin({ loggedIn: true, email: 'b@example.test' });
     await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(anthropicIds()).toEqual(['claude-sonnet-4-5']));
 
-    // A 的迟到结果被丢弃。
     deliverA();
     await waitForAnthropicDiscoveryIdleForTest();
     expect(anthropicIds()).toEqual(['claude-sonnet-4-5']);
     setAnthropicModelProbe(null);
   });
 
-  // Standard / #11036 review: the existing status test checked display notifications,
-  // but not their model-discovery side effects. Ultra -> missing -> Ultra must
-  // update the public status without launching another model probe; a real tier,
-  // identity or logout change must still update the available model catalog.
   it('keeps display-name changes out of model discovery while preserving login changes', async () => {
     resetClaudeCliLoginStatusForTest();
     const display = vi.fn();
@@ -644,7 +623,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     const cache = path.join(TEST_USER_DATA, 'model-discovery', 'anthropic-models.json');
     await expect(fsp.access(cache)).resolves.toBeUndefined();
 
-    // 模拟 CLI 登录已换成账号 B、但 B 的 SDK 捕获尚未返回任何清单。
     await clearAnthropicDiscoveredModels();
 
     expect(anthropicIds()).toEqual([]);
@@ -666,10 +644,8 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     const persisted = JSON.parse(await fsp.readFile(cacheFile, 'utf-8')) as Record<string, unknown>;
     expect(persisted.explicitEffortModelIds).toEqual(['claude-fable-5']);
     expect(persisted.explicitFastModeModelIds).toEqual(['claude-fable-5']);
-    // HTTP 骤减收敛已随 HTTP 通道一起移除,缓存不再携带 pendingShrink 记账。
     expect(persisted).not.toHaveProperty('pendingShrink');
 
-    // 「重启」:清内存态后仅凭磁盘缓存恢复;明确 effort 不被目录基线刷新覆盖。
     resetAnthropicDiscoveryForTest();
     setAnthropicDiscoveredModels([]);
     expect(anthropicIds()).toEqual([]);
@@ -738,7 +714,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     await loadAnthropicModelsFromDiskCache();
     expect(anthropicIds()).toEqual([]);
 
-    // 同一份缓存在已连接时正常恢复,证明上面是门控而非缓存本身无效。
     authState.loggedIn = true;
     await loadAnthropicModelsFromDiskCache();
     expect(anthropicIds()).toEqual(['claude-opus-4-8']);
@@ -806,13 +781,9 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     );
 
     await loadAnthropicModelsFromDiskCache();
-    // 脏 id 归一化 + first-wins 去重:选中 claude-fable-5 的会话恢复来源匹配。
     expect(anthropicIds()).toEqual(['claude-fable-5', 'claude-opus-4-8']);
     expect(anthropicModel('claude-fable-5')?.name).toBe('Fable 5');
 
-    // explicitWindows / explicitEffort 记账按归一化 id 跟随:后续 SDK 捕获(注册表仍报
-    // [1m] 变体)归一化后能命中记账——精确窗口保留在 contextWindowMax(不被打回猜测值),
-    // 工作默认按 Claude 400K 投影,已精化档位不被抹掉。
     noteAnthropicSdkSupportedModels([{ value: 'claude-fable-5[1m]', displayName: 'Fable 5' }]);
     expect(anthropicModel('claude-fable-5')).toMatchObject({
       contextWindow: 400_000,
@@ -829,7 +800,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
       { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5' },
     ]);
     expect(anthropicIds()).toHaveLength(4);
-    // cc 只回当前模型一条:清单不塌,且只声明 fast 时不能清空已有 effort 基线。
     noteAnthropicSdkSupportedModels([
       {
         value: 'claude-fable-5',
@@ -843,7 +813,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
       defaultEffort: 'high',
       supportsFastMode: true,
     });
-    // 后续 effort-only 补丁只精化档位,不能把刚明确的 fastMode 打回 false。
     noteAnthropicSdkSupportedModels([
       {
         value: 'claude-fable-5',
@@ -865,9 +834,7 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
       'xhigh',
       'max',
     ]);
-    // 退化快照不再触发任何 HTTP 兜底刷新(订阅凭证只在 CLI 内,Cindy 不直连 Anthropic)。
     expect(fetchSpy).not.toHaveBeenCalled();
-    // 后续单条若不带能力字段,未知不能把刚精化的 xhigh 擦掉。
     noteAnthropicSdkSupportedModels([{ value: 'claude-fable-5', displayName: 'Fable' }]);
     expect(anthropicIds()).toHaveLength(4);
     expect(anthropicModel('claude-fable-5')?.efforts).toEqual([
@@ -876,7 +843,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
       'high',
       'xhigh',
     ]);
-    // 逐个下架(4→3)是合法演进,照常生效。
     noteAnthropicSdkSupportedModels([
       { value: 'claude-fable-5', displayName: 'Fable 5' },
       { value: 'claude-opus-4-8', displayName: 'Opus 4.8' },
@@ -901,7 +867,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
         supportsFastMode: true,
       },
     ]);
-    // 第二次捕获:同模型但 CLI 没填能力字段(未知 ≠ 不支持)。
     noteAnthropicSdkSupportedModels([{ value: 'claude-opus-4-8', displayName: 'Opus 4.8' }]);
     expect(anthropicModel('claude-opus-4-8')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -931,7 +896,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
             status: 'active',
           },
         ],
-        // 旧整模型来源字段有歧义,不能据此把历史三档当成明确 effort。
         explicitCapabilityModelIds: ['claude-fable-5'],
       }),
       'utf-8',
@@ -945,7 +909,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
       'max',
     ]);
 
-    // 下一次 SDK 捕获同样不带能力字段:目录基线沿用,来源仍记为非明确。
     noteAnthropicSdkSupportedModels([{ value: 'claude-fable-5', displayName: 'Fable 5' }]);
     await waitForAnthropicDiscoveryIdleForTest();
 
@@ -1127,8 +1090,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     noteAnthropicSdkSupportedModels([
       { value: 'claude-opus-4-8', displayName: 'Opus 4.8', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
     ]);
-    // SDK 覆盖能力字段,但上游容量保留旧缓存里 HTTP 明说的 900k(contextWindowMax),
-    // 不回退 contextWindowFor 的 1M;工作默认保持 Claude 400K。
     expect(anthropicModel('claude-opus-4-8')).toMatchObject({
       contextWindow: 400_000,
       contextWindowMax: 900_000,
@@ -1136,10 +1097,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     });
   });
 
-  // 磁盘缓存里可能带着上一版目录算出的 contextWindowVerified。若该模型在新版目录里被移除、
-  // 且不在 explicitWindows(命中目录的窗口不进那张表)里,重载会走启发式分支 —— 残留的
-  // true 会盖在猜测值上,得到一个「已核实」的启发式窗口。Haiku 这种残留 200K 而运行期真实
-  // 1M 的情形,反倒会把上报值压小,正是本 PR 要消除的失败模式。
   it('磁盘缓存重载抹掉旧 provenance,不让启发式窗口冒充已核实', async () => {
     const cacheDir = path.join(TEST_USER_DATA, 'model-discovery');
     await fsp.mkdir(cacheDir, { recursive: true });
@@ -1149,13 +1106,12 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
         fetchedAt: '2026-07-19T00:00:00.000Z',
         models: [
           {
-            // 目录里没有这个 id、也没有 explicitWindows 记录 → 重载必须落到启发式。
             id: 'claude-haiku-removed-from-catalog',
             name: 'Haiku (removed)',
             group: 'anthropic',
             sortOrder: 0,
             contextWindow: 200_000,
-            contextWindowVerified: true, // 上一版目录留下的陈旧标记
+            contextWindowVerified: true,
             efforts: [],
             defaultEffort: null,
             supportsFastMode: false,
@@ -1168,15 +1124,10 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     await loadAnthropicModelsFromDiskCache();
 
     const reloaded = anthropicModel('claude-haiku-removed-from-catalog');
-    // 窗口按启发式重算(id 含 haiku → 200K),但**不得**再声称已核实。
     expect(reloaded?.contextWindow).toBe(200_000);
     expect(reloaded?.contextWindowVerified).toBeUndefined();
   });
 
-  // 目录里**没有**的新模型:旧版缓存里 HTTP 记下的 max_input_tokens 是它唯一的已核实窗口。SDK 通道
-  // 重新映射时走「无 explicit」分支(落到启发式、不带标记),恢复 explicitWindows 时
-  // 只覆盖 contextWindow 会把 provenance 静默擦掉 —— 之后就不再用这个真实上限收敛
-  // 虚高的上报值了。
   it('SDK 重映射不得擦掉旧缓存 HTTP 明说窗口的 provenance(目录未覆盖的新模型)', async () => {
     const cacheDir = path.join(TEST_USER_DATA, 'model-discovery');
     await fsp.mkdir(cacheDir, { recursive: true });
@@ -1215,7 +1166,6 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
     expect(anthropicModel('claude-brandnew-9')).toMatchObject({
       contextWindow: 400_000,
       contextWindowMax: 640_000,
-      // 关键:标记必须一起恢复,不能只留数值。
       contextWindowVerified: true,
       efforts: ['low', 'high'],
     });

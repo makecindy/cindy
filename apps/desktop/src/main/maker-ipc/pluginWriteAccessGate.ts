@@ -1,5 +1,4 @@
-type Mode = 'acceptEdits' | 'auto';
-/** Process-local refusal memory. Reloading a plugin does not renew an automatic attempt. */
+type Mode = 'acceptEdits' | 'auto' | 'bypassPermissions';
 export class PluginWriteAccessGate {
   private readonly attempts = new Map<string, { identity: string; mode: Mode; pending: boolean }>();
 

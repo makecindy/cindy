@@ -2,12 +2,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { AsrEvent } from '@cindy/voice-input-core';
 import { DictationRefiner } from '@cindy/voice-input-core';
 
-// #6656 / discussion_r4399404049: invoke the handlers registered by real main,
-// with the real controller/queue. Only Electron, account services and providers
-// are in-memory. The previous queue-only tests could not catch missing wiring,
-// detached provider disposal or a stale cancel releasing another run's lease.
-// Minimal input: delayed topic start -> replacement -> old runId cancel.
-// Unit tier: no socket, credentials, disk or real clock waits.
 const m = vi.hoisted(() => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
   const deferred = () => {
@@ -38,6 +32,7 @@ const m = vi.hoisted(() => {
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
     isOverlaySender: false,
+    isTrustedTopLevelSender: false,
     overlayTarget: null as { processName: string; bundleId?: string } | null,
     overlayContext: null as { selectionBefore: string; selectedText: string; selectionAfter: string } | null,
     voiceConversationLease: false,
@@ -76,7 +71,10 @@ vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {
 vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => 'https://example.invalid' }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: true }) }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: vi.fn() }));
-vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+  isTrustedTopLevelCindyRendererEvent: () => m.isTrustedTopLevelSender,
+}));
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({ reportCindyGatewayKeyRejected: vi.fn() }));
 vi.mock('../FallbackAsrProvider.js', () => ({ FallbackAsrProvider: m.Provider }));
 vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER: 'auto',
@@ -100,7 +98,6 @@ vi.mock('../local-asr/index.js', () => ({
 }));
 vi.mock('loudness', () => ({ default: { getMuted: async () => m.muted,
   setMuted: async (value: boolean) => { await m.setMuted(value); m.muted = value; } } }));
-// Keep the production guard and OS mutation queue; only the OS API is fake.
 vi.mock('../SystemAudioMuteGuard.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../SystemAudioMuteGuard.js')>();
   const guard = new actual.SystemAudioMuteGuard();
@@ -160,6 +157,7 @@ beforeEach(() => {
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
   m.isOverlaySender = false;
+  m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
   m.overlayContext = null;
   m.voiceConversationLease = false;
@@ -180,15 +178,28 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
-  // PR #13807: the setting can hide the download row immediately; cancelling
-  // centrally must stop the transfer even if the user leaves this page.
+  it('serves live start checks only to the trusted top-level voice overlay and current owner', async () => {
+    const event = windowEvent();
+    m.isTrustedTopLevelSender = true;
+    expect(() => invoke('get-overlay-start-checks', event)).toThrow('PERMISSION_DENIED');
+    m.isOverlaySender = true;
+    m.isTrustedTopLevelSender = false;
+    expect(() => invoke('get-overlay-start-checks', event)).toThrow('PERMISSION_DENIED');
+    m.isTrustedTopLevelSender = true;
+    await invoke('get-readiness', event);
+    expect(invoke('get-overlay-start-checks', event)).toMatchObject({
+      accessibility: { ok: true },
+      readiness: { ok: true, provider: 'litellm-volcengine-sauc-asr' },
+    });
+    m.owner = 'owner-b';
+    expect(invoke('get-overlay-start-checks', event)).toMatchObject({ readiness: null });
+  });
+
   it('cancels the model transfer when offline recognition is switched off', () => {
     m.settingsUpdated!({ offlineAsrEnabled: true, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: false, offlineAsrAlwaysLocal: false });
     expect(m.cancelOfflineDownload).toHaveBeenCalledOnce();
     expect(m.releaseOfflineEngine).toHaveBeenCalledOnce();
   });
-  // PR #13807: the press-prewarmed chain must retain the offline last resort
-  // when the run claims that in-flight connection, not only on a cold start.
   it('claims a prewarmed chain with the ready on-device fallback', async () => {
     m.offlineEnabled = true;
     m.offlineReady = true;
@@ -204,9 +215,6 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect((await starting).ok).toBe(true);
     expect(m.providers).toHaveLength(1);
   });
-  // PRRT_kwDOTgdRUs62LQU0: existing cancellation tests disabled refinement,
-  // so event suppression hid a post-cancel billable dispatch. Real registered
-  // handlers/controller; only the external refiner is replaced. Unit tier.
   it.each([false, true])('dispatches refinement after delayed flush only when not cancelled (%s)', async cancelled => {
     const refine = vi.spyOn(DictationRefiner.prototype, 'refine').mockResolvedValue({
       accepted: false, sourceSegmentIds: [], basedOnText: 'spoken', elapsedMs: 0,
@@ -223,8 +231,6 @@ describe('registered main dictation lifecycle (#6656)', () => {
       expect(m.providers.at(-1)!.dispose).toHaveBeenCalledOnce();
     } finally { flush.resolve(); refine.mockRestore(); }
   });
-  // The recording-scoped lease must survive neither a rejected ASR stop nor
-  // window teardown. Existing error coverage only exercised startup failure.
   it('releases the recording lease and provider when cancellation rejects', async () => {
     const event = windowEvent(); const provider = plan();
     provider.connect.resolve(); provider.disposed.resolve();
@@ -273,9 +279,6 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect(m.muted).toBe(false);
   });
 
-  // discussion_r4558610003: failure cleanup can precede a cue-delayed mute.
-  // Existing startup-failure coverage mutes first and has no pending OS restore.
-  // Real start/mute/restore handlers and guard, deferred OS boundary; unit tier.
   it.each(['renderer', 'destroyed'])('releases a late mute after failed startup via %s cleanup', async cleanup => {
     const event = windowEvent();
     await invoke('mute-system-audio', event, { recordingId: 'closed-topic' });
@@ -331,8 +334,6 @@ describe('registered main dictation lifecycle (#6656)', () => {
     event.sender.once.mock.calls.find(([name]) => name === 'destroyed')![1]();
     await vi.waitFor(() => expect(m.muted).toBe(false));
   });
-  // discussion_r4496889755: old disposal must not release a pending new
-  // recording's lease. Real main handlers/controller/queue/audio guard.
   it('retains the replacement mute while old cancellation is disposing', async () => {
     const event = windowEvent(); const old = plan(); old.connect.resolve();
     await invoke('mute-system-audio', event, { recordingId: 'old' });

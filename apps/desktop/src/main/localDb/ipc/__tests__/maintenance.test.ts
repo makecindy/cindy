@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../../client/DbClient';
-import { archiveCutoffForAge, createLocalDbMaintenanceIpcHandlers } from '../maintenance';
+import { archiveCutoffForAge, createDbMaintenanceCommands } from '../maintenance';
 import {
   readDbSlimmingRequest,
   writeDbSlimmingRequest,
@@ -17,6 +17,7 @@ let dbFilePath: string;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-maintenance-ipc-'));
+  fs.mkdirSync(path.join(tmpDir, 'backups'));
   dbFilePath = path.join(tmpDir, 'cindy-owner.db');
   fs.writeFileSync(dbFilePath, 'database-bytes');
 });
@@ -43,7 +44,7 @@ function createHarness() {
   const confirmWithoutBackup = vi.fn(async () => true);
   const revealFile = vi.fn(async () => true);
   const relaunch = vi.fn();
-  const handlers = createLocalDbMaintenanceIpcHandlers({
+  const handlers = createDbMaintenanceCommands({
     captureOwner: () => ({ ...owner }),
     isOwnerCurrent: (snapshot) =>
       snapshot.ownerId === owner.ownerId && snapshot.scopeKey === owner.scopeKey,

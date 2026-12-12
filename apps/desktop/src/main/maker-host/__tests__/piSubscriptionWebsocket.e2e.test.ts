@@ -59,8 +59,6 @@ describe.skipIf(!existsSync(binary))('actual Pi subscription incremental transpo
     { label: 'independent account', source: 'account-b', provider: 'openai-codex-account', fast: false, fallback: false, reconnect: false },
     { label: 'reconnect', source: 'openai', provider: 'openai-codex', fast: false, fallback: false, reconnect: true },
     { label: 'native SSE fallback', source: 'openai', provider: 'openai-codex', fast: false, fallback: true, reconnect: false },
-    // Regression #7427: exercise the native 1009 fallback on the first request,
-    // a reused connection and reconnect, without rewriting or discarding history.
     { label: 'oversized first history', source: 'openai', provider: 'openai-codex', fast: false, fallback: false, reconnect: false, oversized: 'initial' },
     { label: 'oversized reused socket', source: 'openai', provider: 'openai-codex', fast: false, fallback: false, reconnect: false, oversized: 'tool' },
     { label: 'oversized reconnect history', source: 'openai', provider: 'openai-codex', fast: false, fallback: false, reconnect: true, oversized: 'reconnect' },
@@ -86,7 +84,6 @@ describe.skipIf(!existsSync(binary))('actual Pi subscription incremental transpo
       connections++;
       ws.handleUpgrade(req, socket, head, client => {
         client.once('close', acknowledgeDisconnect);
-        // A real upstream rejects oversized messages with close 1009.
         client.on('error', () => {});
         client.on('message', async raw => {
           uploads.push({ transport: 'websocket', bytes: Buffer.byteLength(raw.toString()) });
@@ -136,7 +133,6 @@ describe.skipIf(!existsSync(binary))('actual Pi subscription incremental transpo
       } } }));
       await writeFile(join(directory, 'auth.json'), '{}');
       await writeFile(join(directory, 'options.json'), JSON.stringify({ fast: scenario.fast }));
-      // Keep the global setting at SSE: only the production subscription adapter may override it.
       await writeFile(join(directory, 'settings.json'), JSON.stringify({ transport: 'sse', retry: { enabled: false } }));
       await writeFile(join(directory, 'adapter.ts'), PI_NATIVE_PROVIDER_ADAPTER_SOURCE + '\n' + fastHookSource + `
 import { Type } from '@earendil-works/pi-ai';
@@ -160,7 +156,6 @@ export default async function(pi: any) {
     } });
 }
 `);
-      // Supply the large initial history through a file rather than exceeding argv limits.
       await writeFile(join(directory, 'prompt.txt'), 'Run the fixture tool.\n' + 'fixture-context '.repeat(scenario.oversized === 'initial' ? 1_200_000 : 65_536));
       child = spawn(binary, ['--print', '--mode', 'json', '--no-session', '--no-extensions', '--extension', join(directory, 'adapter.ts'),
         '--provider', scenario.provider, '--model', model, `@${join(directory, 'prompt.txt')}`], {
@@ -177,8 +172,6 @@ export default async function(pi: any) {
       const [exit] = await once(child, 'exit'); clearTimeout(timer);
       expect(exit, errors + output.slice(-3000)).toBe(0);
       expect(output).toContain('fixture-complete');
-      // Body bytes observed at the receiving endpoint: WS JSON versus native
-      // zstd SSE. Excludes handshake, RFC6455, HTTP and TLS framing overhead.
       console.info('Pi fixture request body bytes', JSON.stringify({ scenario: scenario.label, uploads }));
       expect(requests).toHaveLength(scenario.missingContinuation ? 5 : 4);
       if (scenario.baseline) {

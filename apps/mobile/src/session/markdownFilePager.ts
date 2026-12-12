@@ -6,7 +6,6 @@ export function parseMarkdownPageSwipe(data: string): MarkdownPageDirection | nu
   return null;
 }
 
-/** Parse a WebView tap message requesting ImageLightbox for a document image index. */
 export function parseMarkdownImageOpen(data: string): number | null {
   if (!data || !data.startsWith('markdown-image:open:')) return null;
   const raw = data.slice('markdown-image:open:'.length);
@@ -15,12 +14,6 @@ export function parseMarkdownImageOpen(data: string): number | null {
   return Number.isSafeInteger(index) && index >= 0 ? index : null;
 }
 
-/**
- * Classify inside the document, where the touched scroll container is known.
- * Passive listeners leave vertical scrolling, formula panning, carousel swiping,
- * and selection native. The host receives only a completed page swipe, never
- * document content.
- */
 export const MARKDOWN_FILE_PAGER_SCRIPT = `
 (function () {
   if (window.__cindyMarkdownPager) return;

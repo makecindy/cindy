@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-// 2026-11-13 主人试用反馈：模式不能收藏、也不在「全部」里。现在「全部」整段列出模式，行尾 ☆ 收藏后出现在「收藏」，
-// 点 ☆ 只收藏不选中。真实入口：ModelGroupsPickerSection + 本机收藏存储(localStorage)。Tier: unit。
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +8,10 @@ import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
 const i18nValue = { t: (key: string) => key };
 vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner-a' }) }));
+
+import { MODEL_GROUP_FAVORITE_PROVIDER_ID } from '@cindy/device-link';
+
+import { __resetForTest, __STORAGE_KEY, addModelFavorite, listModelFavorites, removeModelFavorite } from '@/state/modelFavorites';
 
 import { ModelGroupsPickerSection } from '../ModelGroupsPickerSection';
 
@@ -20,7 +22,10 @@ const config = {
   ],
 } as unknown as ModelGroupsConfig;
 
-afterEach(() => localStorage.clear());
+afterEach(() => {
+  __resetForTest();
+  localStorage.clear();
+});
 
 describe('ModelGroupsPickerSection', () => {
   it('lists every mode in 全部, and a starred mode shows up under 收藏 without being selected', () => {
@@ -42,15 +47,32 @@ describe('ModelGroupsPickerSection', () => {
     expect(onSelect).toHaveBeenCalledWith({ type: 'route', id: 'cheap' });
     favorites.unmount();
 
-    // 选择器都关着时，同账号的另一个窗口取消了收藏(本窗口这时不听 storage 事件)：再打开要看到最新的。
-    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', '[]');
+    expect(listModelFavorites()).toEqual([
+      expect.objectContaining({ providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: 'cheap' }),
+    ]);
+
+    const stored = JSON.parse(localStorage.getItem(__STORAGE_KEY)!) as { items: unknown[] };
+    localStorage.setItem(__STORAGE_KEY, JSON.stringify({ ...stored, items: [] }));
+    window.dispatchEvent(new StorageEvent('storage', { key: __STORAGE_KEY, storageArea: localStorage }));
     const reopened = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
     expect(reopened.container.querySelector('[data-model-group-favorite="cheap"]')?.getAttribute('aria-pressed')).toBe('false');
     reopened.unmount();
   });
 
-  // 回归(2026-12-01 PR 设置跟进模型选模型组无反应): 异步 onSelect 解析前不得提前调 onPicked 关闭弹窗，
-  // 否则像 GhostCardModelSelect / PluginModelPickerPopover 这类关闭即结算的选择器会吞掉选择。Tier: unit。
+  it('migrates legacy local route favorites into the synced favorites once', () => {
+    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
+    const picker = { config, active: null, onSelect: vi.fn(), onManage: vi.fn() };
+    const view = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
+    expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBeNull();
+    const migrated = listModelFavorites().find((item) => item.modelId === 'dev');
+    expect(migrated?.providerId).toBe(MODEL_GROUP_FAVORITE_PROVIDER_ID);
+
+    act(() => removeModelFavorite(migrated!.uid));
+    expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('false');
+    view.unmount();
+  });
+
   it('waits for async onSelect before calling onPicked and stays open when selection returns false or rejects', async () => {
     let settle!: (applied: boolean) => void;
     const onSelect = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
@@ -62,14 +84,12 @@ describe('ModelGroupsPickerSection', () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: 'dev' });
     expect(onPicked).not.toHaveBeenCalled();
 
-    // 解析期间重复点击不并发触发第二次解析。
     fireEvent.click(screen.getByText('Cheap'));
     expect(onSelect).toHaveBeenCalledTimes(1);
 
     await act(async () => { settle(false); });
     expect(onPicked).not.toHaveBeenCalled();
 
-    // 失败后释放锁，再次点击成功时才收起。
     onSelect.mockImplementationOnce(() => Promise.reject(new Error('network')));
     await act(async () => { fireEvent.click(screen.getByText('Cheap')); });
     expect(onPicked).not.toHaveBeenCalled();
@@ -80,7 +100,6 @@ describe('ModelGroupsPickerSection', () => {
     view.unmount();
   });
 
-  // 2026-12-02 回归：自定义路由 note 在选择器行内展示，且输入 note 关键词时可匹配到对应路由。
   it('displays route note and matches search queries against note text', () => {
     const notedConfig = {
       routes: [
@@ -101,8 +120,6 @@ describe('ModelGroupsPickerSection', () => {
     filtered.unmount();
   });
 
-  // PR #15216: the mounted managed picker must not detach during an async route choice,
-  // even though earlier coverage only checked a second choice. Select, try detach, then reject. Tier: unit.
   it('keeps the existing binding during selection and allows detach after a failed selection', async () => {
     let settle!: (applied: boolean) => void;
     const onDetach = vi.fn();
@@ -125,9 +142,11 @@ describe('ModelGroupsPickerSection', () => {
     expect(onPicked).toHaveBeenCalledOnce();
   });
 
-  // 回归(PR #14880 review): 插件表单 / 选模弹窗传入临时 favoritesOverride 时，点星标只改草稿副本，不写全局 localStorage。Tier: unit。
-  it('routes star toggles to favoritesOverride without mutating localStorage', () => {
-    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
+  it('routes star toggles to favoritesOverride without mutating the global favorites', () => {
+    addModelFavorite({ providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID, modelId: 'dev', agent: 'cc' });
+    const globalRouteFavorites = () => listModelFavorites()
+      .filter((item) => item.providerId === MODEL_GROUP_FAVORITE_PROVIDER_ID)
+      .map((item) => item.modelId);
     let draft = ['dev'];
     const toggle = vi.fn((id: string) => {
       draft = draft.includes(id) ? draft.filter((item) => item !== id) : [...draft, id];
@@ -145,7 +164,7 @@ describe('ModelGroupsPickerSection', () => {
     expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(view.container.querySelector('[data-model-group-favorite="cheap"]')!);
     expect(toggle).toHaveBeenCalledExactlyOnceWith('cheap');
-    expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBe(JSON.stringify(['dev']));
+    expect(globalRouteFavorites()).toEqual(['dev']);
 
     view.rerender(
       <ModelGroupsPickerSection
@@ -159,5 +178,40 @@ describe('ModelGroupsPickerSection', () => {
     expect(screen.getByText('Dev')).toBeTruthy();
     expect(screen.getByText('Cheap')).toBeTruthy();
     view.unmount();
+  });
+
+  it('keeps the legacy localStorage key intact when persisting migrated favorites fails', () => {
+    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    try {
+      const picker = { config, active: null, onSelect: vi.fn() };
+      const view = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
+      expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBe(JSON.stringify(['dev']));
+      view.unmount();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('does not re-enter the legacy migration on its own failed writes', () => {
+    localStorage.setItem(__STORAGE_KEY, JSON.stringify({ uidSeq: 1, items: [] }));
+    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev', 'cheap']));
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+    try {
+      const picker = { config, active: null, onSelect: vi.fn() };
+      const view = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
+      expect(setItemSpy.mock.calls.filter(([key]) => key === __STORAGE_KEY).length).toBeLessThanOrEqual(2);
+      expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(view.container.querySelector('[data-model-group-favorite="cheap"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBe(JSON.stringify(['dev', 'cheap']));
+      view.unmount();
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 });

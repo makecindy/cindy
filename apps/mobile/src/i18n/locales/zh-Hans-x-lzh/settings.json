@@ -73,6 +73,8 @@
       "saveFailed": "桌布之设未能存妥。",
       "static": "静",
       "dynamic": "动",
+      "visibilityLabel": "壁纸显度",
+      "blurLabel": "壁纸朦胧",
       "motionLabel": "展示之式",
       "options": {
         "none": "无",
@@ -189,7 +191,7 @@
     "checking": "方察",
     "checkingAccessibility": "方察更新",
     "testFlightCheckingAccessibility": "方察内容更新",
-    "testFlightUpdateManaged": "新测试版请于 TestFlight 中安装。",
+    "testFlightUpdateManaged": "新测试版请于 TestFlight 中安装；亦可在 TestFlight 启「自动更新」，静候后台自升。",
     "testFlightNoContentUpdate": "今无可用之内容更新。",
     "testFlightContentUpdateUnavailable": "此建置不能察内容更新。",
     "googlePlayUpdateManaged": "新版请于 Google Play 中更新。",
@@ -236,7 +238,15 @@
     "actionReplyPlaceholder": "书覆",
     "actionNotDelivered": "未达电脑，请启 Cindy 处之。",
     "actionReplyNotDelivered": "覆未发出，请启 Cindy 再发：{{text}}",
-    "actionRequestEnded": "此请已决，或已逾期。"
+    "actionRequestEnded": "此请已决，或已逾期。",
+    "liveActivity": "灵动岛与实时活动",
+    "liveActivityHint": "于锁屏及灵动岛示方行之差事。与讯告分设，两不相涉。",
+    "liveActivitySystemOff": "iOS 设置已阖 {{appName}} 之「实时活动」，须于系统设置启之，方得显示。",
+    "liveActivityOpenSystem": "启系统设置",
+    "liveActivitySaveFailed": "此番已生效，然未能存之。",
+    "liveUpdates": "实时更新",
+    "liveUpdatesHint": "于锁屏及状态栏示方行之差事。与讯告分设，两不相涉。",
+    "liveUpdatesSystemOff": "Android 设置已阖 {{appName}} 之「实时更新」，须于系统设置启之，方得显示。"
   },
   "about": {
     "sectionTitle": "关于此手机",
@@ -554,7 +564,32 @@
     "keepEditing": "继续编辑",
     "discard": "放弃修改",
     "colors": {
-      "default": "本色（随主题）"
+      "default": "本色（随主题）",
+      "soft": "柔和",
+      "vivid": "鲜明",
+      "gradient": "渐变",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黄",
+      "lime": "青柠",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "长春花",
+      "lilac": "丁香",
+      "orchid": "兰花",
+      "sakura": "樱粉",
+      "rosy": "蔷薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青柠",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "极地",
+      "gradient-tropic": "热带"
     },
     "directories": "專案目錄",
     "directoriesHint": "自下轮起用于本项目诸任务；各任务既有目录仍存。",
@@ -642,6 +677,61 @@
     "configureRealtimeFallback": "设备用实时语音模型与音色",
     "restoreDefaults": "复归常例语音之设",
     "sharedSectionTitle": "共参辨识",
-    "sharedSectionHint": "私家语音词典与声纹滤别并行于语音对谈与语音输入。"
+    "sharedSectionHint": "私家语音词典与声纹滤别并行于语音对谈与语音输入。",
+    "realtimeTierStandard": "预设（标准档）",
+    "realtimeTierPro": "高质（Pro 档）",
+    "realtimeTierCustom": "自定",
+    "realtimeTierCustomHint": "择 Cindy AI 或自设之兼容实时语音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 约 {{price}} / 分",
+    "realtimeCustomModelTitle": "自定实时语音模型"
+  },
+  "connection": {
+    "title": "连接"
+  },
+  "aboutCindy": {
+    "title": "关于 {{appName}}"
+  },
+  "sharing": {
+    "title": "分享与礼卡"
+  },
+  "community": {
+    "sectionTitle": "群贤",
+    "officialGroupLabel": "Cindy 议事群",
+    "officialGroupHint": "于 Cindy 中入官群，与同道商榷得失、陈言献策。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问疾",
+    "toggle": "自遣崩溃与异常之诊",
+    "footer": "正式之版默闭，TestFlight、Beta、Canary 诸试版默启，可随时闭之。仅遣去敏后之误类、误码与计数，不上呈言谈、附件及手机所存之详录。",
+    "unconfigured": "此版未设诊断上呈。",
+    "status": {
+      "idle": "无待遣之诊",
+      "uploading": "方遣…",
+      "pending": "待遣 {{n}} 条",
+      "lastUpload": "近呈于 {{time}}",
+      "lastUploadCode": "近呈于 {{time}} · #{{code}}",
+      "waitingNetwork": "待联网后自补遣"
+    },
+    "snapshot": "遣今时状态之摹",
+    "upload": "上呈诊断记录",
+    "sending": "方遣…",
+    "enabledFeedback": "已启，遇崩溃或异常则自遣其诊。",
+    "disabledFeedback": "已闭，手机待遣之诊已清。",
+    "saveFailed": "设置未能存，重启后或复原值。",
+    "result": {
+      "uploaded": "已遣，编号 #{{code}}",
+      "uploadedCopied": "已遣，编号 #{{code}} 已录",
+      "uploadedNoCode": "已遣",
+      "queuedOffline": "网络不通，联网后自补遣。",
+      "queuedRetry": "暂未遣成，稍后自再试。",
+      "offline": "网络不通，请联网后再试。",
+      "unconfigured": "此版未设诊断上呈。",
+      "consentRequired": "上呈诊断前，须同意隐私政策。",
+      "consentUnknown": "暂不能明隐私之许，请稍后再试。",
+      "authPending": "方验登录之状，请稍后再试。",
+      "busy": "方遣，请稍候。",
+      "disabled": "请先启自遣崩溃与异常之诊。",
+      "failed": "遣而未成，请稍后再试。"
+    }
   }
 }

@@ -7,7 +7,6 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useCindyVersions } from '@/lib/useCindyVersions';
 import type { CindyVersionInfo, CindyVersionsState } from '../../../shared/cindyVersions';
 
-/** One overview: the running app first, followed by its personal source. */
 export function CindyMakeVersionsPanel({
   active = true,
   busy = false,

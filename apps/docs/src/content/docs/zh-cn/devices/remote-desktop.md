@@ -7,7 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
-  - "docs/product-rules/privacy-screen.md"
+  - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "docs/faq.md"
 verified: 2026-12-02
 verifiedRevision: 61d72d02296c6431f4d56a21b88f98e76ebb6292

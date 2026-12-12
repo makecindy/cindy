@@ -1,3 +1,4 @@
+import { createHostTitlePrompt } from './title-prompt.js';
 import { and, eq } from 'drizzle-orm';
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
@@ -53,7 +54,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     if (held) throw holdError(held);
   }
 
-  function makeOneShotCore(startGen: number) {
+  function makeOneShotCore(startGen: number, owner = getCurrentDbClientSnapshot(), ownerScope = activeOwnerScopeKey()) {
     const review = deps.getAutoReview();
     const maker = deps.getMaker();
     if (!review || !maker) return null;
@@ -66,7 +67,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
       isAgentOneShotRouteDisabled: (agentKind, model) => review.isOneShotRouteDisabled(agentKind, model),
       getMaker: () => maker,
       requestText: (prompt, opts) => review.oneShot.requestUtilityText(maker, prompt, opts),
-      isDispatchAllowed: () => isRunCurrent(startGen),
+      isDispatchAllowed: () => isRunCurrent(startGen) && owner === getCurrentDbClientSnapshot() && ownerScope === activeOwnerScopeKey(),
     });
   }
 
@@ -100,39 +101,23 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
     sessionId: string,
     title: string,
     expectedTitle: string = DEFAULT_DRAFT_SESSION_TITLE,
-    startGen: number = holdGeneration(),
+    owner: ReturnType<typeof getCurrentDbClientSnapshot>,
+    stillCurrent: () => boolean,
   ): Promise<boolean> {
-    const owner = getCurrentDbClientSnapshot();
-    const stillCurrent = () =>
-      owner !== null &&
-      getCurrentDbClientSnapshot() === owner &&
-      isRunCurrent(startGen);
-    if (!stillCurrent()) return false;
+    if (!owner || !stillCurrent()) return false;
     const cleanTitle = normalizeAutoTitle(title);
     if (!cleanTitle || cleanTitle === DEFAULT_DRAFT_SESSION_TITLE) return false;
-    const db = getDbClient().drizzle;
+    const db = owner.client.drizzle;
     if (cleanTitle === expectedTitle) {
-      const [current] = await db
-        .select({ title: sessionTable.title })
-        .from(sessionTable)
-        .where(eq(sessionTable.id, sessionId))
-        .limit(1);
-      return stillCurrent() && !!current && current.title === cleanTitle;
+      const current = db.select({ title: sessionTable.title }).from(sessionTable)
+        .where(eq(sessionTable.id, sessionId)).limit(1).get();
+      return stillCurrent() && current?.title === cleanTitle;
     }
-    if (!stillCurrent()) return false;
-    await db
-      .update(sessionTable)
-      .set({ title: cleanTitle })
+    const update = db.update(sessionTable).set({ title: cleanTitle })
       .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.title, expectedTitle)));
-    const [after] = await db
-      .select({ title: sessionTable.title })
-      .from(sessionTable)
-      .where(eq(sessionTable.id, sessionId))
-      .limit(1);
-    if (!after || after.title !== cleanTitle) return false;
-    if (stillCurrent()) {
-      deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle } });
-    }
+    if (!stillCurrent()) return false;
+    if (update.run().changes !== 1) return false;
+    deps.publish({ type: 'session_changed', sessionId, patch: { title: cleanTitle } });
     return true;
   }
 
@@ -154,15 +139,19 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
   }
 
   function scopedAutoTitleDeps(startGen: number): SessionAutoTitleDeps {
+    const owner = getCurrentDbClientSnapshot();
+    const ownerScope = activeOwnerScopeKey();
+    const stillCurrent = () => owner !== null && owner === getCurrentDbClientSnapshot()
+      && ownerScope === activeOwnerScopeKey() && isRunCurrent(startGen);
     return {
       resolveOverwritableTitle: async (sessionId, synthesizedPlaceholder) => {
-        if (!isRunCurrent(startGen)) return null;
+        if (!stillCurrent()) return null;
         return resolveOverwritableTitle(sessionId, synthesizedPlaceholder);
       },
-      generateTitle: (message, agentKind, sessionId) =>
-        generateMakerSessionTitle(message, agentKind, sessionId, startGen),
+      generateTitle: (message, agentKind, sessionId) => stillCurrent()
+        ? generateMakerSessionTitle(message, agentKind, sessionId, startGen) : Promise.resolve(null),
       persistTitle: (sessionId, title, expectedTitle) =>
-        persistTitle(sessionId, title, expectedTitle, startGen),
+        persistTitle(sessionId, title, expectedTitle, owner, stillCurrent),
     };
   }
 
@@ -175,6 +164,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
   core.setUserMessageScreeningProbe(() => deps.hasEnabledUserMessageHookGhost());
 
   return {
+    ...createHostTitlePrompt(deps),
     createdTaskTitleWriter: {
       refine: core.refineCreatedTaskTitle,
       mayRefine: core.mayRefineTaskTitle,
@@ -235,12 +225,13 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
       assertNotHeld();
       const startGen = holdGeneration();
       const owner = getCurrentDbClientSnapshot();
+      const ownerScope = activeOwnerScopeKey();
       const { sessionId } = parseRegenerateTitleRequest(rawRequest);
       const pendingBeforeDrain = deps.isSessionTurnPendingCompletion(sessionId) === true;
       await deps.drainHistories();
       assertNotHeld();
       if (
-        owner !== getCurrentDbClientSnapshot() ||
+        owner !== getCurrentDbClientSnapshot() || ownerScope !== activeOwnerScopeKey() ||
         isAppSessionBoundaryPending() ||
         holdGeneration() !== startGen
       ) {
@@ -254,7 +245,7 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
         return pendingObserved;
       };
       latestTurnIsPendingCompletion();
-      const oneShot = makeOneShotCore(startGen);
+      const oneShot = makeOneShotCore(startGen, owner, ownerScope);
       const title = await regenerateMakerSessionTitleCore(
         sessionId,
         {

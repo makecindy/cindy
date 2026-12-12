@@ -9,7 +9,6 @@ import {
 import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 
-/** One state source for the capsule action and the selected branch's status row. */
 export function useBranchSync(
   baseRepo: string | undefined,
   branch: string,
@@ -158,9 +157,6 @@ export function useBranchSync(
       if (currentKey.current !== key || id !== request.current) return;
       const message =
         extractIpcError(error)?.message ?? (error instanceof Error ? error.message : String(error));
-      // Host-classified failures are terminal (including expired handles).
-      // Transport errors leave the operation unknown: an explicit click resumes
-      // the same handle instead of starting another mutation.
       if (message.startsWith(BRANCH_SYNC_ERROR_PREFIX)) continuation.current = undefined;
       setSnapshot((old) => ({ ...old, busy: false, error: message }));
       toast.error(

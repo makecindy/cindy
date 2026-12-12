@@ -1,7 +1,3 @@
-/**
- * scheduler/resume.ts — schedule_resume tool
- */
-
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';

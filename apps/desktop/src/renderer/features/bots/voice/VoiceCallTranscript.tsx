@@ -10,7 +10,6 @@ import { hasVoiceCallContent } from './voiceCallPresentation';
 export { visibleVoiceCallMessages } from './voiceCallPresentation';
 import './voiceConversation.css';
 
-/** Only the open live transcript ticks; historical cards never start a timer. */
 export function VoiceCallDuration({
   record,
   live = false,
@@ -64,8 +63,6 @@ export function VoiceCallTranscript({
       scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [record, live, unsent, questionDraft, transcript]);
   const lastUser = record?.turns.findLast((turn) => turn.role === 'user');
-  // An admitted turn that later failed is already in the saved transcript.
-  // Keep its retry action without appending the same original a second time.
   const drafts = [
     {
       key: 'unsent',
@@ -173,7 +170,6 @@ export function VoiceCallTranscript({
   );
 }
 
-/** A single durable timeline entry; expansion never starts capture or inference. */
 export function VoiceCallCard({
   record,
   assistantLabel,
@@ -225,8 +221,6 @@ export function VoiceCallCard({
   );
 }
 
-/** The stored input remains verbatim and user-role for provenance/turn ownership.
- * This entry only makes its call origin explicit; it never claims acceptance. */
 export function VoiceCallTaskEntry({ text }: { text: string }) {
   const { t } = useTranslation();
   return (

@@ -1,4 +1,3 @@
-/** Shared identity for model-specific voice preferences. */
 export function voiceModelKey(model: {
   providerId?: string;
   agent?: string;
@@ -23,7 +22,6 @@ export type RemoteVoiceCallHandoff = {
   state: 'sending' | 'accepted' | 'failed' | 'completed';
 };
 
-/** Structurally identical to `@cindy/maker-shared/voice-call-record`'s `VoiceCallRecord`. */
 export type RemoteVoiceCallRecord = {
   callId: string;
   startedAt: number;
@@ -32,41 +30,27 @@ export type RemoteVoiceCallRecord = {
   handoffs: RemoteVoiceCallHandoff[];
 };
 
-/**
- * Remote companion realtime voice call control & audio uplink channel (controller → host).
- *
- * Same-account only: desktop dispatch rejects shared-task guests and provider-share
- * guests with CHANNEL_NOT_ALLOWED. All model credentials (Cindy AI Gateway / BYOK)
- * stay exclusively in Desktop Main; raw `voice-conversation:*` Electron IPC channels
- * are never exposed to device-link.
- */
 export const DL_VOICE_CALL_CHANNEL = 'device-link:voice:call';
 
-/**
- * Remote companion realtime voice call event & downlink audio push channel (host → controller).
- * Carries live transcript updates, call-record snapshots, reconnect status, and 24 kHz PCM16
- * audio chunks directly to the owning mobile controller.
- */
 export const DL_VOICE_CALL_EVENT_CHANNEL = 'device-link:voice:call:event';
 
-/** Maximum raw PCM16 bytes per uplink audio frame (1 second of 16 kHz mono PCM16). */
 export const REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000;
-/** Maximum base64 length corresponding to REMOTE_VOICE_CALL_AUDIO_MAX_BYTES. */
 export const REMOTE_VOICE_CALL_AUDIO_MAX_BASE64_CHARS = 44_000;
-/** Keepalive interval sent by mobile while a remote call is open (including while muted). */
 export const REMOTE_VOICE_CALL_PING_INTERVAL_MS = 15_000;
-/** Host watchdog timeout when no uplink audio, control frame, or ping arrives from the controller. */
 export const REMOTE_VOICE_CALL_IDLE_TIMEOUT_MS = 45_000;
-/** Mobile invoke timeout budgets for remote voice call operations. */
 export const REMOTE_REPLY_SEGMENT_TIMEOUT_MS = 45_000;
 export const REMOTE_VOICE_CALL_START_TIMEOUT_MS = 30_000;
 export const REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS = 8_000;
 
-/** Dedicated Cindy AI Gateway hidden realtime aliases. */
 export const REMOTE_CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
 export const REMOTE_CINDY_REALTIME_PRO_MODEL_ID = 'cindy/realtime-pro';
 
 export type RemoteVoiceCallMode = 'realtime' | 'speech';
+export type RemoteVoiceCallRealtimeTier = 'standard' | 'pro';
+export type RemoteVoiceCallTierVoicePreference = {
+  voice?: string;
+  speed?: number;
+};
 
 export type RemoteVoiceCallProtocol =
   | 'openai-realtime'
@@ -105,8 +89,9 @@ export type RemoteVoiceCallModelOption = {
   protocol?: RemoteVoiceCallProtocol;
   protocolLocked: boolean;
   pickerVisible?: boolean;
+  recommendedTier?: RemoteVoiceCallRealtimeTier;
   systemVoices: RemoteVoiceCallVoiceOption[];
-  /** Append-only optional live per-minute estimate computed by the Desktop host. */
+  realtimeVoice?: { defaultVoiceId: string; speed?: { min: number; max: number; default: number } } | null;
   estimatedPerMinute?: RemoteVoiceCallPerMinuteEstimate;
 };
 
@@ -131,7 +116,6 @@ export type RemoteVoiceCallSelection = {
   modelId: string;
   voice: string;
   protocol: RemoteVoiceCallProtocol;
-  /** Optional OpenAI Realtime native `audio.output.speed` (0.25–1.5). */
   speed?: number;
 };
 
@@ -160,10 +144,14 @@ export type RemoteVoiceCallSettingsResult = {
   selection: RemoteVoiceCallSelection | null;
   previousSelection: RemoteVoiceCallSelection | null;
   resolvedDefault: RemoteVoiceCallSelection | null;
-  /** Append-only v2 fields for unified global voice settings & speech mode. */
   speechModels?: RemoteVoiceCallSpeechModelOption[];
   globalMode?: RemoteVoiceCallMode;
   globalModeCustomized?: boolean;
+  globalRealtimeTier?: RemoteVoiceCallRealtimeTier;
+  globalRealtimeTierCustomized?: boolean;
+  globalRealtimeTierVoicePreferences?: Partial<
+    Record<RemoteVoiceCallRealtimeTier, RemoteVoiceCallTierVoicePreference>
+  >;
   globalRealtimeSelection?: RemoteVoiceCallSelection | null;
   globalSpeechSelection?: RemoteVoiceCallSpeechSelection | null;
   resolvedSpeechDefault?: RemoteVoiceCallSpeechSelection | null;
@@ -220,6 +208,8 @@ export type RemoteVoiceCallRequest =
       op: 'set-settings';
       scope: 'global';
       mode?: RemoteVoiceCallMode | null;
+      realtimeTier?: RemoteVoiceCallRealtimeTier | null;
+      realtimeTierVoice?: RemoteVoiceCallTierVoicePreference | null;
       realtimeSelection?: RemoteVoiceCallSelection | null;
       speechSelection?: RemoteVoiceCallSpeechSelection | null;
       sentencePlayback?: boolean | null;
@@ -245,6 +235,7 @@ export type RemoteVoiceCallRequest =
       inputGeneration: number;
       pcmBase64: string;
     }
+  | { op: 'submit-turn'; callId: string; inputId: string; text: string }
   | {
       op: 'finish-utterance';
       callId: string;
@@ -298,9 +289,9 @@ export type RemoteVoiceCallStartResult = {
   protocol: string;
   modelName: string;
   voice: string;
-  /** Append-only host preferences for entry sound cues & spoken opening greeting. */
   playInteractionSound?: boolean;
   openingGreeting?: boolean;
+  submitRetainedText?: true;
 };
 
 export type RemoteVoiceCallOpeningGreetingResult = {
@@ -365,7 +356,38 @@ const VALID_SPEECH_PROTOCOLS = new Set<string>([
   'dashscope-tts',
 ]);
 const VALID_VOICE_MODES = new Set<string>(['realtime', 'speech']);
+const VALID_REALTIME_TIERS = new Set<string>(['standard', 'pro']);
 const VALID_VOICE_AGENTS = new Set<string>(['claude-code', 'codex', 'pi']);
+
+function parseRemoteTierVoicePreference(raw: unknown): RemoteVoiceCallTierVoicePreference | null {
+  if (!isPlainRecord(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (key !== 'voice' && key !== 'speed') return null;
+  }
+  let voice: string | undefined;
+  if (raw.voice !== undefined) {
+    const parsed = parseRemoteVoiceId(raw.voice);
+    if (!parsed) return null;
+    voice = parsed;
+  }
+  let speed: number | undefined;
+  if (raw.speed !== undefined) {
+    if (
+      typeof raw.speed !== 'number' ||
+      !Number.isFinite(raw.speed) ||
+      raw.speed < 0.01 ||
+      raw.speed > 10
+    ) {
+      return null;
+    }
+    speed = raw.speed;
+  }
+  if (voice === undefined && speed === undefined) return null;
+  return {
+    ...(voice !== undefined ? { voice } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
+}
 
 function parseRemoteVoiceId(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 128) return null;
@@ -484,11 +506,11 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
   if (raw.mode !== 'realtime') return null;
   const providerId = boundedNonEmptyString(raw.providerId, 256);
   const modelId = boundedNonEmptyString(raw.modelId, 256);
-  const voice = boundedNonEmptyString(raw.voice, 256);
+  const voice = providerId === 'xd' && raw.voice === '' ? '' : boundedNonEmptyString(raw.voice, 256);
   const protocol = typeof raw.protocol === 'string' && VALID_VOICE_PROTOCOLS.has(raw.protocol)
     ? (raw.protocol as RemoteVoiceCallProtocol)
     : null;
-  if (!providerId || !modelId || !voice || !protocol) return null;
+  if (!providerId || !modelId || voice === null || !protocol) return null;
   if (/[\r\n\0]/.test(voice)) return null;
   const rawSpeed = raw.speed;
   let speed: number | undefined;
@@ -497,12 +519,12 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
       protocol !== 'openai-realtime' ||
       typeof rawSpeed !== 'number' ||
       !Number.isFinite(rawSpeed) ||
-      rawSpeed < 0.25 ||
-      rawSpeed > 1.5
+      rawSpeed < (providerId === 'xd' ? 0.01 : 0.25) ||
+      rawSpeed > (providerId === 'xd' ? 10 : 1.5)
     ) {
       return null;
     }
-    speed = Math.round(rawSpeed * 100) / 100;
+    speed = providerId === 'xd' ? rawSpeed : Math.round(rawSpeed * 100) / 100;
   }
   if (providerId === 'xd') {
     if (raw.agent !== undefined || protocol !== 'openai-realtime') return null;
@@ -531,7 +553,6 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
   };
 }
 
-/** Validate a controller → host remote voice call invoke request. */
 export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallRequest | null {
   if (!isPlainRecord(raw) || typeof raw.op !== 'string') return null;
   switch (raw.op) {
@@ -596,6 +617,29 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
             result.mode = raw.mode as RemoteVoiceCallMode;
           } else {
             return null;
+          }
+          hasField = true;
+        }
+        if ('realtimeTier' in raw && raw.realtimeTier !== undefined) {
+          if (raw.realtimeTier === null) {
+            result.realtimeTier = null;
+          } else if (
+            typeof raw.realtimeTier === 'string' &&
+            VALID_REALTIME_TIERS.has(raw.realtimeTier)
+          ) {
+            result.realtimeTier = raw.realtimeTier as RemoteVoiceCallRealtimeTier;
+          } else {
+            return null;
+          }
+          hasField = true;
+        }
+        if ('realtimeTierVoice' in raw && raw.realtimeTierVoice !== undefined) {
+          if (raw.realtimeTierVoice === null) {
+            result.realtimeTierVoice = null;
+          } else {
+            const parsed = parseRemoteTierVoicePreference(raw.realtimeTierVoice);
+            if (!parsed) return null;
+            result.realtimeTierVoice = parsed;
           }
           hasField = true;
         }
@@ -690,6 +734,12 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
         ...(locale ? { locale } : {}),
       };
     }
+    case 'submit-turn': {
+      const callId = boundedNonEmptyString(raw.callId, 64);
+      const inputId = boundedNonEmptyString(raw.inputId, 128);
+      const text = boundedNonEmptyString(raw.text, 32_000);
+      return callId && inputId && text ? { op: 'submit-turn', callId, inputId, text } : null;
+    }
     case 'finish-utterance': {
       const callId = boundedNonEmptyString(raw.callId, 64);
       if (!callId) return null;
@@ -779,7 +829,6 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
   }
 }
 
-/** Validate a host → controller remote voice call push payload. */
 export function parseRemoteVoiceCallPushPayload(raw: unknown): RemoteVoiceCallPushPayload | null {
   if (!isPlainRecord(raw)) return null;
   const callId = boundedNonEmptyString(raw.callId, 64);

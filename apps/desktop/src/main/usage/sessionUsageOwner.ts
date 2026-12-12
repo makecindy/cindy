@@ -9,14 +9,11 @@ function captureAccount() {
   return {
     mode, dataOwnerId, lifetime,
     current() {
-      // The commit point advances lifetime exactly when mode or dataOwnerId changes.
       return dataOwnerId !== null && lifetime === getDataOwnerLifetime() && getCurrentDbClientUserId() === dataOwnerId;
     },
   };
 }
 
-/** A retained Session still describes its original task. A different login cannot adopt it.
- * A new send after returning to the task's account can start a fresh lifetime. */
 export function bindSessionUsageAccount(onNewLifetime?: () => void) {
   let admitted = captureAccount();
   let firstGeneration = 0;
@@ -46,8 +43,6 @@ export function bindSessionUsageAccount(onNewLifetime?: () => void) {
       if (candidate?.generation === generation) candidate.dispatching = true;
     },
     forEvent(generation: number) {
-      // Until dispatch, the provider can only be finishing the previously admitted turn.
-      // Some providers produce their first real event before send() acknowledges.
       admitCandidate(generation);
       return generation < firstGeneration ? expired : admitted.current;
     },

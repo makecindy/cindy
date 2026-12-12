@@ -1,6 +1,5 @@
 export type PrProvider = 'github' | 'gitlab';
 
-/** Missing identity fields are legacy public GitHub. GitLab owner is the full namespace. */
 export interface PrIdentity {
   provider?: PrProvider;
   host?: string;
@@ -26,7 +25,6 @@ export function prKindLabel(ref: PrIdentity): 'PR' | 'MR' {
   return ref.provider === 'gitlab' ? 'MR' : 'PR';
 }
 
-/** A separate channel prevents older hosts from interpreting MR queries as GitHub. */
 export async function remotePrStatuses(
   queries: PrIdentity[],
   sessionId: string,
@@ -45,7 +43,6 @@ export async function remotePrStatuses(
       if (Array.isArray(value)) results.push(...(value as PrStatusResult[]));
     } catch (error) {
       if (provider === 'github') throw error;
-      // Keep diagnostics separate from UI results; never retry an MR as a GitHub PR.
       reportError?.(error);
       const structuredCode =
         error && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -68,7 +65,6 @@ export async function remotePrStatuses(
   return results;
 }
 
-/** session 关联的一条 PR 引用(session_pr_refs 行)。 */
 export interface SessionPrRef extends PrIdentity {
   id: string;
   sessionId: string;
@@ -78,23 +74,19 @@ export interface SessionPrRef extends PrIdentity {
   url: string;
   firstSeenAt: number;
   lastSeenAt: number;
-  /** Explicit user choices; absent on older hosts. */
   pinned?: boolean;
   priority?: number;
   manuallyAdded?: boolean;
   removedAt?: number | null;
-  /** Absent on older hosts. Active message references use explicit with origin=message. */
   associationSource?: string;
   associationOrigin?: string | null;
 }
 
-/** Counts for the current PR head, across check runs and commit statuses. */
 export interface PrChecksSummary {
   total: number;
   failed: number;
   passed: number;
   pending: number;
-  /** Neutral/skipped checks are complete, but are not reported as passing. */
   skipped: number;
 }
 
@@ -108,10 +100,6 @@ export type SessionPrRefAction =
 
 export type PrStatusKind = 'open' | 'draft' | 'merged' | 'closed';
 
-/**
- * 任务行 / 话题列表的 PR 图标右上角角点：open / draft 且存在未解决 review 评论
- * 或 CI 检查失败（`checks.failed > 0`）时显示；merged / closed 视为历史终态不打点。
- */
 export function shouldShowPrAttentionDot(
   kind: PrStatusKind | null,
   unresolvedCount: number | null | undefined,
@@ -124,7 +112,6 @@ export function shouldShowPrAttentionDot(
   );
 }
 
-/** git-context:pr-status 单条结果。 */
 export type PrStatusResult =
   | {
       ok: true;
@@ -136,17 +123,12 @@ export type PrStatusResult =
       status: PrStatusKind;
       title: string;
       htmlUrl: string;
-      /** PR 源分支名(GitHub `head.ref`);徽标拿不到本地工作目录时兜底显示分支。 */
       branch: string;
-      /** 未解决 review thread 数;null = 查询失败 / token 不支持 GraphQL。 */
       unresolvedCount: number | null;
-      /** Missing on older hosts; null means unavailable, not zero. */
+      commentCount?: number | null;
       checks?: PrChecksSummary | null;
-      /** GitHub mergeStateStatus (CLEAN / DIRTY / BEHIND / BLOCKED …). Missing on older hosts. */
       mergeState?: string | null;
-      /** Merge conflict; missing on older hosts or while the provider is still calculating. */
       conflicts?: boolean | null;
-      /** GitHub reviewDecision (APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED). Missing on older hosts. */
       reviewDecision?: string | null;
       headSha?: string;
       baseBranch?: string;
@@ -162,19 +144,13 @@ export type PrStatusResult =
       repo: string;
       prNumber: number;
       reason: PrStatusFailureReason;
-      /** Local-only flag: a previously configured credential for this host was rejected (401). */
       authExpired?: boolean;
     };
 
-/**
- * 镜像 main/git-context/prStatusService.ts 的 PrStatusFailureReason:
- *   gh-missing / gh-not-logged-in = 本机 gh 缺失 / 未登录,徽标点击引导 Agent 处理
- *   no-token  = 拿不到 token 且不给原因(device-link 远端结果、gh 子进程超时)
- *   not-found = 404;fetch-failed = 网络等其它错误
- */
 export type PrStatusFailureReason =
   | 'gh-missing'
   | 'gh-not-logged-in'
+  | 'gh-sso-required'
   | 'glab-missing'
   | 'glab-not-logged-in'
   | 'unsupported'
@@ -188,11 +164,6 @@ export type PrStatusItemKey =
   | 'merged' | 'closed' | 'draft'
   | 'mergeConflict' | 'mergeBehind' | 'mergeReady' | 'mergeChanges' | 'mergeApproval' | 'mergeWaiting';
 
-/**
- * 插件卡片 PR 状态位的条目(检查、未解决意见、能否合并),桌面与手机共用同一套取舍;
- * 文案由各端按 key 翻译。检查按标题栏 PR 汇总的分类逐项给出数量(失败、进行中、通过、
- * 跳过或中立,只列非零项),卡片与标题栏读法一致。旧版宿主不带合并字段时省掉合并一项,不猜。
- */
 export function prStatusItemKeys(
   status: Extract<PrStatusResult, { ok: true }>,
 ): Array<{ tone: PrStatusItemTone; key: PrStatusItemKey; count?: number }> {
@@ -223,23 +194,14 @@ export function prStatusItemKeys(
   return items;
 }
 
-/** 只对最近的几条 PR 引用查状态(徽标也只展示这几条)。 */
 export const MAX_STATUS_QUERIES = 3;
 
-/**
- * PR 状态的兜底刷新周期——聊天顶栏与侧栏徽标(PrRefsContext)共用同一节拍。
- * GitHub 侧 open→merged / review 评论 resolve 这类变化不会产生本地
- * pr-refs-changed 事件,只靠初次加载会一直显示旧状态。取值刻意 > main 侧
- * 60s TTL,保证每次 tick 都真的打到远端。
- */
 export const PR_STATUS_REFRESH_INTERVAL_MS = 90_000;
 
-/** Host-qualified identity prevents collisions across providers and GitLab instances. */
 export function prStatusKey(ref: PrIdentity): string {
   return `${ref.provider ?? 'github'}:${(ref.host ?? 'github.com').toLowerCase()}/${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.prNumber}`;
 }
 
-/** Navigation is derived from the associated identity, never an arbitrary response URL. */
 export function sessionPrUrl(ref: PrIdentity): string {
   const project = `${ref.owner}/${ref.repo}`.split('/').map(encodeURIComponent).join('/');
   if (ref.provider === 'gitlab') {
@@ -249,7 +211,6 @@ export function sessionPrUrl(ref: PrIdentity): string {
   return `https://github.com/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/pull/${ref.prNumber}`;
 }
 
-/** Host only: no credentials, path, port, query or fragment. */
 export function isPrHost(host: unknown): host is string {
   if (typeof host !== 'string' || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host)) return false;
   try {
@@ -259,7 +220,6 @@ export function isPrHost(host: unknown): host is string {
   }
 }
 
-/** Parse a complete PR/MR page link into its canonical association identity. */
 export function parseSessionPrUrl(value: string): (PrIdentity & { url: string }) | null {
   if (value.length > 2048 || !value.startsWith('https://')) return null;
   try {
@@ -281,7 +241,6 @@ export function parseSessionPrUrl(value: string): (PrIdentity & { url: string })
   } catch { return null; }
 }
 
-/** Older GitHub cards store a short slot key. GitLab cards use the complete MR URL to distinguish instances. */
 export function cardPrSlotKey(value: string): string | null {
   const short = /^([a-z\d_.-]{1,100}\/[a-z\d_.-]{1,100})#([1-9]\d{0,8})$/i.exec(value.trim());
   if (short) return short[0].toLowerCase();

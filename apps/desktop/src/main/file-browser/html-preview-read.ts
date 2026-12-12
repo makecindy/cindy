@@ -22,7 +22,6 @@ const TRANSPORT_ERRORS = {
   CHANNEL_ERROR: 'DEVICE_LINK_NOT_CONNECTED',
 } satisfies Record<string, IpcErrorCode>;
 
-/** Keep both SSH reads together so cancellation also covers connection rebuilds. */
 export async function statSshPreviewMetadata(
   browser: Pick<RemoteFileBrowserManager, 'request'>,
   args: HtmlPreviewArgs,
@@ -44,9 +43,6 @@ export async function statSshPreviewMetadata(
     signal?.throwIfAborted();
     return browser.request(args.origin.remoteHostId, 'stat', { workdir: root, relPath }, options);
   }
-  // Outside-workdir HTML preview: strictly confined to the HTML file's own
-  // directory (`baseDir: root`), enforced via lexical + realpath + sensitive
-  // blocklist on the remote daemon.
   const targetAbs = path.posix.join(root, relPath);
   const res = await browser.request(
     args.origin.remoteHostId,
@@ -62,7 +58,6 @@ export async function statSshPreviewMetadata(
   };
 }
 
-/** Closed vocabulary; never expose the remote error text or path to the UI. */
 export function previewTransportErrorCode(error: unknown): IpcErrorCode | undefined {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   const key =
@@ -76,7 +71,6 @@ export function previewTransportErrorCode(error: unknown): IpcErrorCode | undefi
     : undefined;
 }
 
-/** Retry only the preview's read-only stat, never a whole remote-op channel or download. */
 export async function readPreviewMetadata<T>(
   read: (signal: AbortSignal) => Promise<T>,
   signal: AbortSignal,

@@ -1,14 +1,3 @@
-/**
- * providerTopologyModel —— Agent-Net「远程供应商」拓扑的纯状态推导与三栏布局几何。
- * ---------------------------------------------------------------------------
- * 纯函数、零 DOM / 零 IPC / 零网络副作用，可直接单测。
- * 输入全部来自本机已有内存与缓存（会话列表、同账号设备、Agent-Net 链路快照、本机供应商组、
- * 已收到的跨账号分享），绝不发起额外网络探测或目录查询。
- *
- * 隐私边界（provider-sharing-hidden-computer-names.md）：
- * 跨账号分享机器一律只使用分享者显示名与匿名组台数，永不读取或展示分享者电脑名。
- */
-
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { ProviderShareReceived } from '@cindy/device-link';
 
@@ -25,13 +14,8 @@ import type {
 import { shapeD, type LineShape } from './topologyGeometry';
 import { flowOf, mergeFlows, type LinkTransport, type TopologyFlow } from './topologyModel';
 
-/** 数据实际走哪种连接：Agent-Net 或 Device Link；还没建链或不知道时为 null。 */
 export type ProviderLinkProtocol = 'agent-net' | 'device-link';
 
-/**
- * 与设备连接拓扑同一套底层传输写法（product-rules/agent-net.md 拓扑节）：
- * Agent-Net 直连是 UDP、经中转随中转实际走法（UDP / WS）；Device Link 直连是 WebRTC、经中转是 WS。
- */
 function providerLinkTransport(
   protocol: ProviderLinkProtocol | null,
   path: 'direct' | 'relay' | null,
@@ -42,7 +26,6 @@ function providerLinkTransport(
   return path === 'direct' ? 'udp' : relayTransport;
 }
 
-/** 同账号电脑：开着的控制链路说了算（加密的新版连接是 Agent-Net），没有时 Agent-Net 已有路径即 Agent-Net；与设备连接页一致。 */
 function ownLinkProtocol(
   path: 'direct' | 'relay' | null,
   encrypted: boolean | undefined,
@@ -56,7 +39,6 @@ export type ProviderMachineKind = 'own' | 'share';
 export type ProviderRelayKind = 'official' | 'self-hosted' | 'sharer-relay';
 export type ProviderMachineStatus = 'direct' | 'relay' | 'connecting' | 'unlinked' | 'error' | 'offline';
 
-/** 本机任务借用某台远程供应商机器的模型（点击后直接跳转对应会话）。 */
 export interface ProviderTopologyTask {
   id: string;
   title: string;
@@ -64,11 +46,9 @@ export interface ProviderTopologyTask {
   providerId: string | null;
   running: boolean;
   updatedAt: string;
-  /** 仅用于导航路由解析（resolveSessionRoute），保留原始会话引用。 */
   session: Session;
 }
 
-/** 中转站节点：区分我的自建中转、官方中转（含跨区）与分享方自建中转。 */
 export interface ProviderTopologyRelay {
   id: string;
   kind: ProviderRelayKind;
@@ -80,26 +60,20 @@ export interface ProviderTopologyRelay {
   status: 'ok' | 'error';
 }
 
-/** 右栏活跃远程供应商机器（同账号电脑或跨账号分享入口）。 */
 export interface ProviderTopologyMachine {
   id: string;
   kind: ProviderMachineKind;
-  /** 同账号设备为 deviceId；跨账号分享为 shareId。 */
   targetId: string;
-  /** 同账号设备为 deviceId；跨账号分享为 `share:<shareId>`。 */
   agentDeviceId: string;
   groupId: string | null;
   name: string;
-  /** 仅用于头像首字回退（跨账号分享取分享者昵称而非「来自 xxx 的分享」）。 */
   avatarLabel: string;
   platform: string | null;
   isMobile: boolean;
   modelLabel: string | null;
   avatarUrl: string | null;
   shareProviderId: string | null;
-  /** 跨账号分享组的台数（不暴露分享者电脑名）；非组为 null。 */
   shareGroupSize: number | null;
-  /** 本机任务在这台机器上实际用到的模型/供应商集合（去重）。 */
   usedModels: string[];
   status: ProviderMachineStatus;
   routeMode: 'direct' | 'relay' | 'unlinked';
@@ -114,13 +88,10 @@ export interface ProviderTopologyMachine {
   busy: boolean;
   online: boolean;
   errorReason: 'unresponsive' | 'paused' | 'offline' | 'needs-update' | null;
-  /** 全量绑定到此机器的活跃任务（未受筛选过滤）。 */
   allTasks: ProviderTopologyTask[];
-  /** 当前范围与搜索词过滤后的可见任务。 */
   visibleTasks: ProviderTopologyTask[];
 }
 
-/** 供应商组内当前未承载本机任务的其余成员摘要（支持同账号组原地展开）。 */
 export interface ProviderGroupIdleMember {
   key: string;
   kind: 'own' | 'share';
@@ -134,7 +105,6 @@ export interface ProviderGroupIdleMember {
   rttMs: number | null;
 }
 
-/** 右栏视觉块：本机建的供应商组（框住多个活跃成员 + 其余成员折叠池）或单台机器。 */
 export interface ProviderTopologyGroupBlock {
   kind: 'group';
   id: string;
@@ -152,7 +122,6 @@ export interface ProviderTopologyStandaloneBlock {
 
 export type ProviderTopologyBlock = ProviderTopologyGroupBlock | ProviderTopologyStandaloneBlock;
 
-/** 当前无任何任务调用、但在线待命的独立远程供应商机器。 */
 export interface IdleStandbyProvider {
   id: string;
   kind: ProviderMachineKind;
@@ -191,33 +160,27 @@ export interface ProviderTopologyModel {
   relayById: Map<string, ProviderTopologyRelay>;
   idleProviders: IdleStandbyProvider[];
   stats: ProviderTopologyStats;
-  /** 所有活跃远程任务（不受 scope/query 过滤，供顶栏计数）。 */
   unfilteredTaskCount: number;
   unfilteredRunningCount: number;
 }
 
 export interface BuildProviderTopologyInput {
   sessions: readonly Session[];
-  /** 来自 makerChatStore 的运行中会话 ID 集合（纯本机内存，零 IPC）。 */
   runningSessionIds: ReadonlySet<string>;
   devices: readonly DeviceLinkDeviceView[];
   peerLinks: DeviceLinkPeerLinksSnapshot;
   localGroups: Readonly<Record<string, ProviderGroupConfig>>;
   receivedShares: readonly ProviderShareReceived[];
-  /** 由 providerShareDisplayNames 产出的合规显示名（不含分享者电脑名）。 */
   shareDisplayNames: ReadonlyMap<string, string>;
-  /** 本机主连接中转名（自建名或官方中转本地化文案）。 */
   primaryRelayName: string;
   primarySelfHosted: boolean;
   officialRelayLabel: string;
   unresponsiveIds: ReadonlySet<string>;
   scope: ProviderTopologyScope;
   query: string;
-  /** 无标题任务的占位文案（传给 getSessionDisplayTitle）。 */
   unnamedSessionLabel?: string;
 }
 
-/** 一台机器关联达到此任务数时，左侧自动收束为「任务束」卡片，避免几十个会话撑爆拓扑高度。 */
 export const TASK_BUNDLE_THRESHOLD = 3;
 
 function parseShareAgentDeviceId(value: string | null | undefined): string | null {
@@ -243,7 +206,6 @@ function formatModelShort(model: string): string {
         if (items.length > 0) return items.slice(0, 2).join(' · ');
       }
     } catch {
-      // Fallback to raw string below
     }
   }
   const slash = trimmed.lastIndexOf('/');
@@ -284,8 +246,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     (input.peerLinks.providerShareRoutes ?? []).map((r) => [r.shareId, r] as const),
   );
 
-  // 1) 按目标远程机器（own deviceId 或 share:<shareId>）归集本机任务里借用别的电脑模型的活跃任务。
-  //    住在别的电脑上的任务（经远程控制浏览到的，带 deviceLinkDeviceId）跑的是那台电脑自己的模型，
   const tasksByAgentDevice = new Map<string, ProviderTopologyTask[]>();
   const seenSessionIds = new Set<string>();
 
@@ -316,7 +276,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     list.sort(compareTasks);
   }
 
-  // 2) 建立中转站登记表（按需创建，确保同中转的机器汇聚到同一中转节点）
   const relaysMap = new Map<string, ProviderTopologyRelay>();
   const ensurePrimaryRelay = (): ProviderTopologyRelay => {
     const id = input.primarySelfHosted ? 'relay:primary:self-hosted' : 'relay:primary:official';
@@ -400,7 +359,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     return r;
   };
 
-  // 3) 归属本机建的供应商组：按 (agentDeviceId, providerId) 精准匹配，避免同一台电脑上不同供应商任务混入同一个组
   const groupByDeviceAndProvider = new Map<string, { groupId: string; providerId: string; config: ProviderGroupConfig }>();
   const groupIdsByAgentDevice = new Map<string, Set<string>>();
   const localGroupEntries = Object.entries(input.localGroups).filter(([, cfg]) => {
@@ -446,7 +404,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     return null;
   };
 
-  // 4) 为每个有任务绑定的远程机器构造节点
   const allMachines: ProviderTopologyMachine[] = [];
   const usedAgentDevices = new Set<string>();
 
@@ -606,14 +563,12 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     }
   }
 
-  // 5) 统计未过滤的全量任务数（供顶部「全部关联任务 / 仅运行中」计数）
   const unfilteredTaskCount = allMachines.reduce((sum, m) => sum + m.allTasks.length, 0);
   const unfilteredRunningCount = allMachines.reduce(
     (sum, m) => sum + m.allTasks.filter((t) => t.running).length,
     0,
   );
 
-  // 6) 应用 scope（全部 / 仅运行中）与搜索词 query 过滤
   const q = input.query.trim().toLowerCase();
   const filteredMachines: ProviderTopologyMachine[] = [];
 
@@ -647,7 +602,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     }
   }
 
-  // 7) 聚合成右栏块（供应商组容器 + 独立机器）并按中转分组排序，最大程度避免连线交叉
   const usedRelayIds = new Set(
     filteredMachines
       .filter((m) => m.routeMode === 'relay' && m.relayId)
@@ -661,7 +615,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     });
   const relayOrder = new Map(activeRelays.map((r, i) => [r.id, i] as const));
 
-  // 更新每个中转站状态：若挂载的机器全错则中转标错
   for (const r of activeRelays) {
     const attached = filteredMachines.filter((m) => m.routeMode === 'relay' && m.relayId === r.id);
     if (attached.length > 0 && attached.every((m) => m.status === 'error' || m.status === 'offline')) {
@@ -748,7 +701,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
     return minA - minB || a.id.localeCompare(b.id);
   });
 
-  // 8) 汇总当前无执行中任务调用、但在线待命的独立远程供应商机器（默认折叠在底栏）
   const activeAgentDevices = new Set(filteredMachines.map((m) => m.agentDeviceId));
   const activeGroupIds = new Set(blocks.filter((b) => b.kind === 'group').map((b) => b.id));
   const hasActiveGroup = (agentDeviceId: string): boolean => {
@@ -864,8 +816,6 @@ export function buildProviderTopology(input: BuildProviderTopologyInput): Provid
   };
 }
 
-// ─── 三栏零交叉布局几何（纯函数，可直接单测碰撞） ────────────────────────
-
 export interface ProviderLineGeom {
   id: string;
   shape: LineShape;
@@ -902,9 +852,7 @@ export interface ProviderMachineLayout {
   leftH: number;
   taskBoxes: ProviderTaskBoxLayout[];
   joinPoint: { x: number; y: number } | null;
-  /** 直连徽章：w 是放得下的最小宽度，maxW 是束点到机器卡片之间可用的最大宽度（徽章按文字撑开，不超过它）。 */
   directPillPos: { x: number; y: number; w: number; maxW: number } | null;
-  /** 中转到机器那段线上的延迟标签；maxW 是中转站与机器卡片之间的可用宽度（协议标签不超过它）。 */
   branchRttPos: { x: number; y: number; w: number; maxW: number } | null;
   flow: TopologyFlow | null;
 }
@@ -917,10 +865,6 @@ export interface ProviderRelayLayout {
   h: number;
   cy: number;
   flow: TopologyFlow | null;
-  /**
-   * 经这台中转的机器都走同一种协议时就是它（写在中转站下面）；中转只转发，前后两段一定是同一种协议。
-   * 不同机器混用 Agent-Net 与 Device Link 时为 null，并由 mixedProtocols 让各条分支各写各的。
-   */
   protocol: ProviderLinkProtocol | null;
   mixedProtocols: boolean;
 }
@@ -988,7 +932,6 @@ const GRP_FOOT_H = 28;
 const IDLE_ROW_H = 30;
 const BLOCK_GAP = 16;
 const RELAY_H = 44;
-/** 中转站下面写协议（Agent-Net / Device Link）的那一行高度。 */
 const RELAY_LABEL_H = 20;
 
 export function layoutProviderTopology(
@@ -1136,7 +1079,6 @@ export function layoutProviderTopology(
 
   let h = Math.max(140, cursorY - BLOCK_GAP + 10);
 
-  // 计算每台中转站垂直位置（同中转机器均值 + 垂直碰撞避让；中转站下面留出写协议的一行）
   const relays: ProviderRelayLayout[] = [];
   const relayLayoutById = new Map<string, ProviderRelayLayout>();
   for (const relay of model.relays) {
@@ -1186,7 +1128,6 @@ export function layoutProviderTopology(
           ? 'live'
           : 'ok';
 
-    // 1) 左侧：任务 / 任务束 -> 束点
     if (ml.useBundle) {
       const shape = straightShape(xTaskOut, Math.round(ml.cy), xJoin);
       lines.push({
@@ -1215,7 +1156,6 @@ export function layoutProviderTopology(
       }
     }
 
-    // 2) 中段：直连 / 未建链直线 vs 经中转站两段曲线
     const xTargetIn = ml.xMachCard;
     if (m.routeMode === 'relay' && m.relayId && relayLayoutById.has(m.relayId)) {
       const rl = relayLayoutById.get(m.relayId)!;

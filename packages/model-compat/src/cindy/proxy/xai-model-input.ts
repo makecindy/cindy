@@ -1,22 +1,5 @@
-/**
- * xAI Responses `input[]` 归一化。
- *
- * Codex / PI / LiteLLM 历史里的 `agent_message`、`custom_tool_call`、
- * Chat 形态 `role:"tool"`、reasoning 空壳对不上 xAI 的 untagged
- * `ModelInput` 就会整包 422。但官方下一轮要 append 的 `response.output`
- * （`web_search_call` / `code_interpreter_call` / `file_search_call` 等）
- * 以及 `input_file` / `input_image.detail` 是合法回放，不能当未知项丢掉。
- *
- * 本模块是单一真相源：订阅直连、Gateway / LiteLLM 中转、PI 原生转发、
- * 以及 422 透明重试都走这里。只改顶层 `input[]`，不动 tools / messages。
- */
-
 import type { RecoveryRule, RequestTransform } from "./types.js";
 
-/**
- * xAI / OpenAI Responses 官方会回放的 server-side tool item。
- * 下一轮应原样 append `response.output`，不得当未知 type 丢掉。
- */
 const XAI_PASSTHROUGH_INPUT_TYPES = new Set([
   "web_search_call",
   "file_search_call",
@@ -37,7 +20,6 @@ const XAI_PASSTHROUGH_INPUT_TYPES = new Set([
   "mcp_approval_response",
 ]);
 
-/** 归一化后允许进入 xAI `input[]` 的 type。 */
 const XAI_MODEL_INPUT_TYPES = new Set([
   "message",
   "function_call",
@@ -53,10 +35,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * 网关 `x-ai/grok-*`、订阅 `xai/grok-*`、裸 `grok-*` 都算 xAI Responses 上游。
- * 不依赖 catalog：本包零 runtime 依赖，判定只看 id 形态。
- */
 export function looksLikeXaiResponsesModel(model: unknown): boolean {
   if (typeof model !== "string" || model.trim().length === 0) return false;
   const id = model.trim().toLowerCase();
@@ -66,18 +44,12 @@ export function looksLikeXaiResponsesModel(model: unknown): boolean {
   );
 }
 
-/** 去掉 `xai/` / `x-ai/` / LiteLLM 命名空间后的裸 model id。 */
 export function xaiBareModelId(model: unknown): string | null {
   if (typeof model !== "string" || model.trim().length === 0) return null;
   const id = model.trim();
   return id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
 }
 
-/**
- * 与 anthropic-responses-bridge / oneShotCandidates 同源：
- * `grok-code*` / `grok-build*` 不支持 reasoning（带上会 400）。
- * 未知通用 Grok 默认当作支持，避免每出新模型就误剥回放。
- */
 export function supportsXaiReasoningModel(model: unknown): boolean {
   const bare = xaiBareModelId(model)?.toLowerCase();
   if (!bare) return true;
@@ -200,9 +172,6 @@ function isToolAttachment(part: unknown): boolean {
 
 function normalizeFunctionCallOutput(output: unknown): string | unknown[] {
   if (Array.isArray(output) && output.some(isToolAttachment)) {
-    // xAI accepts input_text / input_image / input_file arrays in tool outputs.
-    // Reuse message-part normalization, but keep the media attached to its call_id
-    // instead of flattening it to text or inventing a user message.
     const { item } = normalizeXaiInputItem({
       type: "message",
       role: "user",
@@ -250,7 +219,6 @@ function normalizeXaiInputItem(item: unknown): {
     return { item, changed: false };
   }
 
-  // EasyInput 兼容:只有 role/content、缺 type 的 message 先补 type。
   const base: Record<string, unknown> =
     !("type" in item) && typeof item.role === "string" && "content" in item
       ? { type: "message", ...item }
@@ -285,7 +253,6 @@ function normalizeXaiInputItem(item: unknown): {
     return functionCallOutputFrom(base, base.output ?? base.content);
   }
 
-  // LiteLLM / Chat Completions 回放: `{type:"function"|"tool_call", function:{name,arguments}}`
   if (type === "function" || type === "tool_call") {
     const fn = isPlainObject(base.function) ? base.function : base;
     const name =
@@ -303,10 +270,6 @@ function normalizeXaiInputItem(item: unknown): {
     );
   }
 
-  // Codex multi-agent collab 历史项。OpenAI 会话里的 agent_message 带着 author/
-  // recipient 和 content 里的 encrypted_content part；xAI ModelInput 不认这个 type，
-  // 跨源 resume 到 grok 时整轮 422。降级成 assistant message，只保留可读文本
-  // （collab 密文 part 解不开，丢掉）。
   if (type === "agent_message") {
     const bodyText = textFromResponsesContent(base.content).trim();
     const author =
@@ -372,13 +335,6 @@ function normalizeXaiInputItem(item: unknown): {
       : { item: base, changed: false };
   }
 
-  // 回放的 reasoning 项必须逐字回到上游签发时的形状 —— xAI 校验不过就整轮 400
-  // "Could not decode the compaction blob. Ensure it is unmodified from the compact response."
-  // codex 的结构体会把自己没用上的 `Option` 字段一并序列化(实测 `content: null`),
-  // 那是 xAI 从没发过的键;带着它回放等于「被改过」。这里收敛成 Responses 契约里
-  // reasoning 该有的四个键 —— 与 anthropic-responses-bridge 回放的形状同口径
-  // (那条路上的 grok-4.5 一直是通的)。
-  // encrypted_content / summary / id 原样搬,一个字节都不改写。
   if (type === "reasoning") {
     const next: Record<string, unknown> = { type: "reasoning" };
     if (typeof base.id === "string" && base.id.length > 0) next.id = base.id;
@@ -400,8 +356,6 @@ function normalizeXaiInputItem(item: unknown): {
   }
 
   if (type === "message") {
-    // LiteLLM / Chat Completions 把 tool 结果写成 role=tool 的 message。
-    // xAI message 变体不认这个 role，转成 function_call_output。
     if (base.role === "tool" || base.role === "function") {
       return functionCallOutputFrom(base, base.content);
     }
@@ -525,7 +479,6 @@ function normalizeXaiInputItem(item: unknown): {
       : { item: base, changed: false };
   }
 
-  // 未知 type 不透传：xAI untagged ModelInput 任一 item 对不上就整包 422。
   return {
     item: base,
     changed:
@@ -535,24 +488,13 @@ function normalizeXaiInputItem(item: unknown): {
 }
 
 export interface SanitizeXaiModelInputOptions {
-  /**
-   * false = 丢掉全部 reasoning（含带密文的）。
-   * 省略时：能识别的 grok-code* / grok-build* 为 false，能识别的通用 Grok
-   * 为 true；看不出底层型号的自定义别名保守为 false（否则 coding 模型
-   * 会在修完 agent_message 后仍因 reasoning 被拒）。
-   */
   supportsReasoning?: boolean;
 }
 
 export interface XaiModelInputCompatOptions {
-  /** 覆盖默认的 grok-code / grok-build 判定；订阅直连可注入 catalog。 */
   supportsReasoningForModel?: (model: unknown) => boolean;
 }
 
-/**
- * 把 Responses 请求体的 `input[]` 收成 xAI 可反序列化的形态。
- * 无 input 数组 / 无需改写 → null。
- */
 export function sanitizeXaiModelInputBody(
   body: Record<string, unknown>,
   opts: SanitizeXaiModelInputOptions = {},
@@ -591,8 +533,6 @@ export function sanitizeXaiModelInputBody(
 }
 
 function defaultSupportsReasoning(model: unknown): boolean {
-  // 自定义 LiteLLM 别名看不出底层是 grok-4.5 还是 grok-code：保守丢掉 reasoning，
-  // 避免唯一一次 422 重试修完非法 item 后仍被 coding 模型拒。
   if (!looksLikeXaiResponsesModel(model)) return false;
   return supportsXaiReasoningModel(model);
 }
@@ -611,7 +551,6 @@ function resolveSupportsReasoning(
   return defaultSupportsReasoning(model);
 }
 
-/** Recovery / active-strip 用：非 JSON 或无需改写 → null。 */
 export function sanitizeXaiModelInputFromBody(
   rawBody: Buffer,
   opts: {
@@ -637,9 +576,6 @@ export function sanitizeXaiModelInputFromBody(
   }
 }
 
-/**
- * 发送前主动清洗：只对 grok / xAI 形态的 model 动手，GPT / Claude 历史原样透传。
- */
 export function createXaiModelInputSanitizeTransform(
   opts: XaiModelInputCompatOptions = {},
 ): RequestTransform {
@@ -654,11 +590,6 @@ export function createXaiModelInputSanitizeTransform(
   };
 }
 
-/**
- * 422 ModelInput 恢复规则：命中后按同一套清洗重发一次。
- * 模型 id 不像 grok 的自定义 LiteLLM 路由靠这条兜底；onRetry 后由
- * active-strip 在后续 turn 发送前预洗。
- */
 export function createXaiModelInputRecoveryRule(
   opts: {
     enabled?: () => boolean;

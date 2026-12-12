@@ -14,14 +14,6 @@ import {
   type AuthorizedKeysTarget,
 } from '../authorizedKeysFile.js';
 
-// 测试价值
-// - 生产入口与可观察结果：authorizedKeysFile.ts 的 read / render / write / removeHeld，在真实临时目录里断言磁盘上的字节、
-//   权限位与拒写结果（用户的 authorized_keys 是 sshd 的授权正本，写坏或漏写都直接影响能否登录）。
-// - Bug／规则依据：决定 9（用户行逐字节保留、冲突检查的原子写、0600、~/.ssh 0700）；决定 12 与 2026-11-26 补充（云电脑
-//   文件首行必须是标记行；没有标记的文件是手工维护的）；同机两个 profile 互不覆盖。
-// - 现有覆盖缺口：新模块。
-// - 最小失败输入：没有末尾换行的用户文件；读写之间被改动的文件；另一个 profile 的块；没有标记的云电脑文件。
-// - tier：unit（真实 fs 但只在 mkdtemp 目录，单文件约 0.1s）。
 const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
 const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
 const KEY_C = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJKEt0idaTeuNCEMu+wXT8G+Y6mBJ+zDXpCTg20sfDgC';
@@ -53,7 +45,6 @@ describe('user authorized_keys block', () => {
     if (POSIX_MODES) expect((await fs.stat(target.filePath)).mode & 0o777).toBe(0o600);
     expect((await readAuthorizedKeys(target, 'profileA')).current).toEqual([KEY_A]);
 
-    // Unchanged lines → nothing to write.
     expect((await apply(target, 'profileA', [device(KEY_A, 'laptop')])).next).toBeNull();
     await apply(target, 'profileA', []);
     expect(await read(target)).toBe(own);
@@ -66,7 +57,6 @@ describe('user authorized_keys block', () => {
       expect((await fs.stat(target.sshDir)).mode & 0o777).toBe(0o700);
       expect((await fs.stat(target.filePath)).mode & 0o777).toBe(0o600);
     }
-    // No keys and no block: the person's (absent) file is not created.
     const other = authorizedKeysTarget(path.join(home, 'other'), 'user');
     expect((await apply(other, 'p1', [])).next).toBeNull();
     await expect(fs.stat(other.filePath)).rejects.toMatchObject({ code: 'ENOENT' });

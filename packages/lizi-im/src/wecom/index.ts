@@ -19,6 +19,7 @@ import {
 
 import { classifyInboundAttachment } from "../inboundKind.js";
 import { BaseIM } from "../BaseIM.js";
+import { sendTextChunks } from "../sendTextChunks.js";
 import type {
   ImFinalOutput,
   OutboundTurnToken,
@@ -150,27 +151,14 @@ interface CardRecord {
   };
 }
 
+type WecomRuntimeLease = { signal: AbortSignal; assertCurrent(): void };
 export interface WecomIMOptions {
+  captureOwnership?(botId: string): WecomRuntimeLease;
   clientFactory?: (options: WSClientOptions) => WSClient;
   now?: () => number;
-  /**
-   * 凭证在 host.secrets 里的键名前缀。缺省为空 = 设置页那份个人 bot 的历史键名;
-   * 伙伴自有连接各给一个前缀, 同一进程里多份实例互不读写对方的凭证。
-   */
   secretKeyPrefix?: string;
-  /**
-   * 是否注册 `wecomBot:*` 设置卡 IPC 并广播状态(缺省 true)。通道名固定, 同进程
-   * 第二份实例必须关掉, 由宿主自己的 IPC 按实例分发。
-   */
   ipc?: boolean;
-  /**
-   * 个人 bot 的「群成员也能提问」(宿主按群现读): 主人之外的人在这个群里 @ 机器人也进业务层,
-   * 带非主人标记。缺省 = 只有主人。私聊永远只认主人。
-   */
   admitMember?: (chatId: string) => boolean;
-  /**
-   * 是否允许发送上线 / 离线生命周期公告（用于避免共享配置的开发预览实例重复发上线通知）。
-   */
   shouldAnnounceLifecycle?: () => boolean;
 }
 
@@ -182,13 +170,11 @@ export interface WecomConfigState {
   saveErrorStatus?: IMStatus;
 }
 
-/** 原生图片/视频消息的 MIME: 共用判据认出同类就用它, 否则按消息类型的默认容器。 */
 function nativeMediaMime(fileName: string, kind: "image" | "av", fallback: string): string {
   const classified = classifyInboundAttachment(mimeTypeForFilename(fileName), fileName);
   return classified.kind === kind ? classified.mimeType : fallback;
 }
 
-/** Enterprise WeChat transport with live streaming, native template cards, QR onboarding, and durable terminal delivery. */
 export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly statusHandlers = new Set<StatusHandler>();
@@ -203,6 +189,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly seenMessageIds = new Set<string>();
   private readonly now: () => number;
   private client: WSClient | null = null;
+  private connectionOwnership?: { botId: string; lease: WecomRuntimeLease };
+  private releaseLeaseListener?: () => void;
   private status: IMStatus = { kind: "idle" };
   private botId = "";
   private ownerUserId = "";
@@ -212,6 +200,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private lastAuthFailureReason = "";
   private generation = 0;
   private registrationRunId = 0;
+  private registrationLease?: WecomRuntimeLease;
   private accountToken: unknown = NO_ACCOUNT_SCOPE;
 
   constructor(
@@ -242,12 +231,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.announcedOnline = false;
     this.announceNextOnline = false;
     this.clearTransientRuntimeState();
+    this.releaseLeaseListener?.();
     this.client?.disconnect();
     this.client = null;
     this.setStatus({ kind: "idle" });
   }
 
-  /** 本实例的 secret 键名(见 WecomIMOptions.secretKeyPrefix)。 */
   private key(base: string): string {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
@@ -268,15 +257,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     };
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
-  /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
-   * 避免 TOFU 在迁移后换人。写不进安全存储时返回 false, 内存态不变。
-   */
   presetOwnerUserId(ownerUserId: string): boolean {
     const next = ownerUserId.trim();
     if (!next) return false;
@@ -285,12 +269,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return true;
   }
 
-  /**
-   * 保存凭证并建连(设置卡与伙伴连接共用)。凭证写不进安全存储时回滚并返回
-   * saveErrorStatus; 建连是异步的, 返回时 status 通常还是 connecting, 调用方按
-   * onStatusChange 等终态。
-   */
-  async setConfig(payload: unknown): Promise<WecomConfigState> {
+  async setConfig(payload: unknown, registrationLease?: WecomRuntimeLease): Promise<WecomConfigState> {
     const record = isRecord(payload) ? payload : {};
     const botId = typeof record.botId === "string" ? record.botId.trim() : "";
     const secret = typeof record.secret === "string" ? record.secret.trim() : "";
@@ -311,24 +290,75 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       return this.getConfigState(failed);
     }
 
+    registrationLease?.assertCurrent();
+    const lease = this.options.captureOwnership?.(botId);
+    lease?.assertCurrent();
     const previousBotId = this.host.secrets.read(this.key(BOT_ID_SECRET_KEY));
     const previousSecret = this.host.secrets.read(this.key(BOT_SECRET_SECRET_KEY));
-    const previousOwner = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY));
+    const previousLease = this.client && this.connectionOwnership?.botId === previousBotId?.trim()
+      ? this.connectionOwnership?.lease : undefined;
+    const accountScope = this.host.accountScope;
+    const accountToken = accountScope?.capture();
+    const isSameAccount = () => !accountScope || (accountToken !== null && accountScope.isCurrent(accountToken));
+    const attemptGeneration = this.generation + 1;
+    const canRollback = () => isSameAccount() && (!lease || this.generation === attemptGeneration);
+    const assertSaveCurrent = () => {
+      lease?.assertCurrent();
+      if (lease && !canRollback()) throw new Error("WECOM_CONNECTION_REPLACED");
+    };
+    const restoreConnection = () => {
+      if (!lease || this.generation !== attemptGeneration) return;
+      this.closeConnection();
+      try {
+        if (isSameAccount() && previousLease && previousBotId?.trim() && previousSecret?.trim()) {
+          this.connect(previousBotId.trim(), previousSecret.trim(), { announceOnline: false }, previousLease);
+          return;
+        }
+      } catch (error) {
+        this.log.warn("previous WeCom connection could not be restored", safeError(error));
+      }
+      this.setStatus({ kind: "idle" });
+    };
     const botChanged = Boolean(
       previousBotId?.trim() && previousBotId.trim() !== botId,
     );
-    const saved =
-      this.host.secrets.write(this.key(BOT_ID_SECRET_KEY), botId) &&
-      this.host.secrets.write(this.key(BOT_SECRET_SECRET_KEY), secret);
+    const botIdKey = this.key(BOT_ID_SECRET_KEY);
+    const botSecretKey = this.key(BOT_SECRET_SECRET_KEY);
+    let writingCredentials = false;
+    let writingSecret = false;
+    let saved = false;
+    try {
+      if (lease) {
+        const opened = await this.openForSave(botId, secret, lease);
+        registrationLease?.assertCurrent();
+        assertSaveCurrent();
+        if (this.client !== opened) throw new Error("WECOM_CONNECTION_REPLACED");
+      }
+      writingCredentials = true;
+      const wroteBotId = this.host.secrets.write(botIdKey, botId);
+      assertSaveCurrent();
+      if (wroteBotId) {
+        writingSecret = true;
+        const wroteSecret = this.host.secrets.write(botSecretKey, secret);
+        assertSaveCurrent();
+        saved = wroteSecret;
+      }
+    } finally {
+      if (!saved) {
+        try {
+          if (writingCredentials && canRollback()) this.restoreSecret(botIdKey, botId, previousBotId);
+          if (writingSecret && canRollback()) this.restoreSecret(botSecretKey, secret, previousSecret);
+        } finally {
+          restoreConnection();
+        }
+      }
+    }
     if (!saved) {
-      this.restoreSecret(this.key(BOT_ID_SECRET_KEY), previousBotId);
-      this.restoreSecret(this.key(BOT_SECRET_SECRET_KEY), previousSecret);
-      this.restoreSecret(this.key(OWNER_USER_ID_SECRET_KEY), previousOwner);
       const failed: IMStatus = {
         kind: "error",
         reason: secretWriteFailedReason(),
       };
-      this.setStatus(failed);
+      if (!this.client || !lease) this.setStatus(failed);
       return this.getConfigState(failed);
     }
     if (botChanged) {
@@ -336,21 +366,26 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       this.ownerUserId = "";
     }
     this.botId = botId;
-    this.connect(botId, secret, { announceOnline: false });
+    if (!lease) this.connect(botId, secret, { announceOnline: false });
     return this.getConfigState();
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
   async clearCredentials(): Promise<WecomConfigState> {
+    const lease = this.options.captureOwnership?.(this.botId);
+    lease?.assertCurrent();
     this.cancelRegistrationInternal();
     this.generation += 1;
     this.announcedOnline = false;
     this.announceNextOnline = false;
+    this.releaseLeaseListener?.();
     this.client?.disconnect();
     this.client = null;
     this.clearTransientRuntimeState();
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(BOT_ID_SECRET_KEY));
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(BOT_SECRET_SECRET_KEY));
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET_KEY));
     this.botId = "";
     this.ownerUserId = "";
@@ -359,8 +394,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   }
 
   registerIpc(): void {
-    // 伙伴自有连接不注册设置卡 IPC: 通道名固定, 第二份实例会重复注册;
-    // 它们由宿主的伙伴连接 IPC 按连接 id 分发到实例方法。
     if (this.options.ipc === false) return;
     const runAccountScoped = <T>(operation: () => Promise<T>): Promise<T> => {
       const accountScope = this.host.accountScope;
@@ -393,6 +426,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.host.ipc.handle("wecomBot:set-lifecycle-announcement", (payload) =>
       runAccountScoped(async () => {
         const record = isRecord(payload) ? payload : {};
+        this.options.captureOwnership?.(this.botId)?.assertCurrent();
         const enabled = typeof record.enabled === "boolean" ? record.enabled : true;
         if (
           !this.host.secrets.write(
@@ -424,6 +458,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   }
 
   private cancelAppRegistration(requestedRunId?: number): void {
+    if (!this.leaseCurrent(this.registrationLease)) return;
     const currentRunId = this.registrationRunId;
     if (requestedRunId !== undefined && requestedRunId !== currentRunId) return;
     this.registrationRunId += 1;
@@ -444,12 +479,15 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     runId?: number;
     error?: string;
   }> {
+    const lease = this.options.captureOwnership?.(this.botId);
+    lease?.assertCurrent();
     this.registrationRunId += 1;
     const runId = this.registrationRunId;
+    this.registrationLease = lease;
     const accountScope = this.host.accountScope;
     const token = accountScope ? accountScope.capture() : NO_ACCOUNT_SCOPE;
     const isScopeCurrent = () =>
-      !accountScope || (token !== null && accountScope.isCurrent(token));
+      (!accountScope || (token !== null && accountScope.isCurrent(token))) && this.leaseCurrent(lease);
     if (!isScopeCurrent()) {
       return { ok: false, error: "[IM_NOT_READY] IM account is not active" };
     }
@@ -466,6 +504,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         begin.interval,
         begin.expiresIn,
         token,
+        lease,
       );
       return {
         ok: true,
@@ -490,10 +529,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     intervalSeconds: number,
     expiresInSeconds: number,
     accountToken: unknown,
+    lease?: WecomRuntimeLease,
   ): Promise<void> {
     const accountScope = this.host.accountScope;
     const isCurrent = () =>
-      runId === this.registrationRunId &&
+      runId === this.registrationRunId && this.leaseCurrent(lease) &&
       (!accountScope ||
         (accountToken !== NO_ACCOUNT_SCOPE &&
           accountToken !== null &&
@@ -543,7 +583,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
             this.setConfig({
               botId: poll.result.botId,
               secret: poll.result.secret,
-            });
+            }, lease);
           const state = accountScope
             ? await accountScope.run(accountToken, apply)
             : await apply();
@@ -614,16 +654,25 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.outboundTurns.delete(token);
   }
 
-  async sendText(userId: string, text: string): Promise<{ messageId: string }> {
+  async sendText(
+    userId: string,
+    text: string,
+    opts?: NonNullable<Parameters<RichChannelIM["sendText"]>[2]> & { assertCurrent?: () => void },
+  ): Promise<{ messageId: string }> {
     const chunks = chunkWecomMarkdown(escapeWecomMarkdown(text));
-    return this.sendChunks(userId, chunks);
+    return this.sendChunks(userId, chunks, "newest", opts?.assertCurrent);
   }
 
   async sendMarkdownText(
     userId: string,
     markdown: string,
+    opts?: Parameters<WecomIM["sendText"]>[2],
   ): Promise<{ messageId: string }> {
-    return this.sendChunks(userId, chunkWecomMarkdown(markdown));
+    return this.sendChunks(userId, chunkWecomMarkdown(markdown), "newest", opts?.assertCurrent);
+  }
+
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeWecomLane(userId).kind === "group");
   }
 
   async sendInteractiveCard(
@@ -640,11 +689,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const targetId = deliverToOwnerDm ? this.ownerUserId : lane.targetId;
     const ownerDmNote = deliverToOwnerDm ? opts?.ownerDmNote : undefined;
     const taskId = `cindy_${randomUUID().replace(/-/g, "")}`;
-    // The caller supplies the verified source summary in the permission body.
-    // This transport has no verified message URL to add to that summary.
     const built = buildWecomTemplateCard(withOwnerDmNote(spec, ownerDmNote), taskId);
 
-    // Full markdown companion when body is longer than template_card's compact quote area.
     if (built.longBodyMarkdown) {
       await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
     }
@@ -714,8 +760,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
 
     if (record.spec !== spec || !this.isCurrent(client, generation)) return;
-    // Without a live click callback, publish the current body (including the text reply code).
-    // A successful in-place update only needs a companion message when the body was truncated.
     const markdown = updated ? built.longBodyMarkdown : visibleSpec.body.trim() || visibleSpec.title;
     if (markdown) await this.sendCardMarkdown(client, record.targetId, markdown);
   }
@@ -734,11 +778,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   async startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; turn?: OutboundTurnToken },
+    opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean },
   ): Promise<StreamingTextHandle> {
     const client = this.requireConnectedClient();
     const generation = this.generation;
-    // A resumed stream belongs to the same logical turn. It must not consume the next queued input.
     const turn = opts?.turn === undefined ? undefined : this.outboundTurns.get(opts.turn);
     const claimFrame = turn
       ? turn.userId === userId && !turn.claimed
@@ -746,7 +789,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           (activeTurn) => activeTurn.userId === userId,
         );
     if (turn && claimFrame) turn.claimed = true;
-    const frame = claimFrame ? this.claimOldestFrame(userId) : null;
+    const frame = claimFrame && !opts?.activeOnly ? this.claimOldestFrame(userId) : null;
     const streamId = randomUUID();
     const initialText = initial?.trim()
       ? stripXdtForStreaming(initial.trim())
@@ -868,6 +911,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         this.clearStreamTimers(state);
         this.activeStreams.delete(streamId);
         await state.inFlight.catch(() => undefined);
+        const deliveryCurrent = opts?.activeOnly ? () => this.isCurrent(client, generation) : undefined;
+        if (deliveryCurrent && !deliveryCurrent()) return;
         await this.deliverTerminalPayload(
           {
             userId,
@@ -883,6 +928,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
             startedAt: state.startedAt,
             passiveStarted: state.passiveStarted,
           },
+          deliveryCurrent,
         );
       },
       close: () => {
@@ -892,8 +938,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           clearTimeout(state.timer);
           state.timer = null;
         }
-        // Leave `activeStreams` entry briefly so an immediate `commitFinal({ progressMessageId })`
-        // can finalize this exact stream in place without creating a second message bubble.
         if (state.frame && state.passiveStarted) {
           state.closeTimer = setTimeout(() => {
             state.closeTimer = null;
@@ -922,17 +966,22 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     userId: string,
     absPath: string,
     displayName?: string,
-    opts?: { threadTs?: string; usePendingFrame?: boolean },
+    opts?: { threadTs?: string; usePendingFrame?: boolean; deliveryCurrent?: () => boolean },
   ): Promise<SendFileResult> {
     let uploaded = false;
     try {
       const client = this.requireConnectedClient();
+      const generation = this.generation;
+      const deliveryCurrent = () =>
+        this.isCurrent(client, generation) && client.isConnected && (opts?.deliveryCurrent?.() ?? true);
       const local = await readWecomOutboundFile(absPath, displayName);
+      if (!deliveryCurrent()) return { ok: false, reason: "SEND_FAIL" };
       const result = await client.uploadMedia(local.buffer, {
         type: local.mediaType,
         filename: local.filename,
       });
       uploaded = true;
+      if (!deliveryCurrent()) return { ok: false, reason: "SEND_FAIL" };
       const lane = decodeWecomLane(userId);
       const frame =
         opts?.usePendingFrame === false ? null : this.claimNewestFrame(userId);
@@ -947,6 +996,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           );
         }
       }
+      if (frame && !deliveryCurrent()) return { ok: false, reason: "SEND_FAIL" };
       await client.sendMediaMessage(
         lane.targetId,
         local.mediaType,
@@ -969,11 +1019,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  /**
-   * Preserve the callback reply window before the Agent starts. The final
-   * response reuses this stream id; after the safe window it falls back to an
-   * active markdown message.
-   */
   async beginReply(userId: string): Promise<void> {
     const client = this.requireConnectedClient();
     const response: PendingResponse = {
@@ -1024,6 +1069,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private async deliverTerminalPayload(
     output: ImFinalOutput,
     response: PendingResponse | null,
+    deliveryCurrent?: () => boolean,
   ): Promise<void> {
     const fileLinks = collectXdtFileLinks(output.text);
     const imageUrls = collectXdtImageUrls(output.text);
@@ -1101,14 +1147,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           ? tt("imBot.text.transport.wecom.attachmentsBelow", "📎 附件如下")
           : ""),
     );
-    await this.sendFinalChunks(output.userId, chunks, response);
+    if (deliveryCurrent && !deliveryCurrent()) return;
+    await this.sendFinalChunks(output.userId, chunks, response, deliveryCurrent);
     let failedAttachmentCount = 0;
     for (const attachment of attachments.slice(0, MAX_TERMINAL_ATTACHMENTS)) {
+      if (deliveryCurrent && !deliveryCurrent()) return;
       const result = await this.sendFile(
         output.userId,
         attachment.absPath,
         attachment.displayName,
-        { usePendingFrame: false },
+        { usePendingFrame: false, deliveryCurrent },
       );
       if (!result.ok) {
         failedAttachmentCount += 1;
@@ -1117,7 +1165,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         });
       }
     }
-    if (failedAttachmentCount > 0) {
+    if (failedAttachmentCount > 0 && (!deliveryCurrent || deliveryCurrent())) {
       try {
         await this.sendChunks(
           output.userId,
@@ -1139,17 +1187,56 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
+  private openForSave(botId: string, secret: string, lease: WecomRuntimeLease): Promise<WSClient> {
+    return new Promise((resolve, reject) => {
+      let client: WSClient | undefined;
+      const finish = (error?: Error) => {
+        clearTimeout(timeout);
+        lease.signal.removeEventListener("abort", revoked);
+        client?.off("connected", connected);
+        client?.off("error", failed);
+        if (error || !client) reject(error ?? new Error("WECOM_CONNECTION_REPLACED"));
+        else resolve(client);
+      };
+      const connected = () => finish();
+      const failed = () => finish(new Error("WECOM_CONNECTION_FAILED"));
+      const revoked = () => finish(new Error("WECOM_OWNERSHIP_CHANGED"));
+      const timeout = setTimeout(failed, 15_000);
+      timeout.unref();
+      lease.signal.addEventListener("abort", revoked, { once: true });
+      try {
+        this.connect(botId, secret, { announceOnline: false }, lease, candidate => {
+          client = candidate;
+          candidate.once("connected", connected);
+          candidate.once("error", failed);
+        });
+      } catch { failed(); }
+    });
+  }
+
+  private closeConnection(): void {
+    this.releaseLeaseListener?.();
+    this.releaseLeaseListener = undefined;
+    this.connectionOwnership = undefined;
+    const client = this.client;
+    this.client = null;
+    client?.disconnect();
+    this.clearTransientRuntimeState();
+  }
+
   private connect(
     botId: string,
     secret: string,
     opts?: { announceOnline?: boolean },
+    lease = this.options.captureOwnership?.(botId),
+    beforeConnect?: (client: WSClient) => void,
   ): void {
+    lease?.assertCurrent();
     const generation = (this.generation += 1);
     this.accountToken = this.host.accountScope
       ? this.host.accountScope.capture()
       : NO_ACCOUNT_SCOPE;
-    this.client?.disconnect();
-    this.clearTransientRuntimeState();
+    this.closeConnection();
     this.lastAuthFailureReason = "";
     this.announceNextOnline = opts?.announceOnline === true;
     this.announcedOnline = false;
@@ -1160,11 +1247,23 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const client = clientFactory({
       botId,
       secret,
+      ...(lease ? { wsOptions: { finishRequest(request: import("node:http").ClientRequest) {
+        try { lease.assertCurrent(); } catch { request.destroy(); return; }
+        request.end();
+      } } } : {}),
       maxReconnectAttempts: -1,
       maxAuthFailureAttempts: 3,
       logger: createSdkLogger(this.log, botId, secret),
     });
     this.client = client;
+    this.connectionOwnership = lease ? { botId, lease } : undefined;
+    const closeRevoked = () => {
+      if (this.client !== client) return;
+      this.closeConnection();
+      this.setStatus({ kind: "idle" });
+    };
+    lease?.signal.addEventListener("abort", closeRevoked, { once: true });
+    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", closeRevoked);
     let serverConflict = false;
 
     client.on("authenticated", () => {
@@ -1244,15 +1343,23 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       ),
     );
     try {
+      beforeConnect?.(client);
+      lease?.assertCurrent();
       client.connect();
     } catch (error) {
-      if (!this.isCurrent(client, generation)) return;
-      this.client = null;
-      const reason = sanitizeReason(
-        error instanceof Error ? error.message : String(error),
-      );
-      this.log.warn("connection start failed", safeError(error));
-      this.setStatus({ kind: "error", reason });
+      if (this.client === client && this.generation === generation) {
+        if (this.isCurrent(client, generation)) {
+          this.closeConnection();
+          const reason = sanitizeReason(
+            error instanceof Error ? error.message : String(error),
+          );
+          this.log.warn("connection start failed", safeError(error));
+          this.setStatus({ kind: "error", reason });
+        } else {
+          closeRevoked();
+        }
+      }
+      if (beforeConnect) throw error;
     }
   }
 
@@ -1333,7 +1440,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         )
       : tt(
           "imBot.text.transport.wecom.welcomeUnbound",
-          "你好！发一条消息即可完成本机主人绑定并开始使用 Cindy，发送 /help 查看全部命令。",
+          "你好！发一条消息即可完成本机用户绑定并开始使用 Cindy，发送 /help 查看全部命令。",
         );
     try {
       await client.replyWelcome(frame, {
@@ -1386,8 +1493,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       return;
     }
 
-    // A text-only update leaves the old buttons visible. Only dispatch the action that was
-    // actually shown, and only while the current card still offers that action.
     const button = record.displayedSpec.buttons[parsedKey.index];
     if (!button || !record.spec.buttons.some(
       (candidate) => candidate.id === button.id && isDeepStrictEqual(candidate.payload, button.payload),
@@ -1873,7 +1978,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  /** 主人 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
   private async acceptSender(body: BaseMessage): Promise<"owner" | "member" | null> {
     if (await this.acceptOwner(body)) return "owner";
     if (!this.ownerUserId || body.chattype !== "group" || !body.chatid) return null;
@@ -1924,7 +2028,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         },
       };
     }
-    // 图片只进 cindy-media 总仓; host 未提供时不下载, 不写 legacy 目录。
     if (!this.host.media) return null;
     try {
       const downloaded = await client.downloadFile(image.url, image.aeskey);
@@ -1962,8 +2065,14 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     userId: string,
     chunks: string[],
     framePreference: "newest" | "oldest" | "none" = "newest",
+    assertCurrent?: () => void,
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
+    const generation = this.generation;
+    const assertDelivery = () => {
+      assertCurrent?.();
+      if (!client.isConnected || !this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    };
     const lane = decodeWecomLane(userId);
     const firstId = randomUUID();
     const frame =
@@ -1973,24 +2082,25 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           ? this.claimOldestFrame(userId)
           : this.claimNewestFrame(userId);
 
-    let start = 0;
-    if (frame && chunks.length > 0) {
-      try {
-        await client.replyStream(frame, firstId, chunks[0]!, true);
-        start = 1;
-      } catch (error) {
-        this.log.warn(
-          "passive text reply failed; using active send",
-          safeError(error),
-        );
+    await sendTextChunks(chunks, async (chunk, index) => {
+      if (index === 0 && frame) {
+        assertDelivery();
+        try {
+          await client.replyStream(frame, firstId, chunk, true);
+          return;
+        } catch (error) {
+          this.log.warn(
+            "passive text reply failed; using active send",
+            safeError(error),
+          );
+        }
       }
-    }
-    for (let index = start; index < chunks.length; index += 1) {
+      assertDelivery();
       await client.sendMessage(lane.targetId, {
         msgtype: "markdown",
-        markdown: { content: chunks[index]! },
+        markdown: { content: chunk },
       });
-    }
+    });
     return { messageId: firstId };
   }
 
@@ -1998,6 +2108,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     userId: string,
     chunks: string[],
     response: PendingResponse | null,
+    deliveryCurrent?: () => boolean,
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
     const lane = decodeWecomLane(userId);
@@ -2026,6 +2137,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
 
     for (let index = start; index < chunks.length; index += 1) {
+      if (deliveryCurrent && !deliveryCurrent()) break;
       await client.sendMessage(lane.targetId, {
         msgtype: "markdown",
         markdown: { content: chunks[index]! },
@@ -2087,7 +2199,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const previous = this.inboundTails.get(lane) ?? Promise.resolve();
     const current = previous
       .catch(() => {
-        // One malformed message must not block later messages in the lane.
       })
       .then(operation)
       .catch((error) => {
@@ -2159,8 +2270,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return false;
   }
 
+  private leaseCurrent(lease?: WecomRuntimeLease): boolean {
+    try { lease?.assertCurrent(); return true; } catch { return false; }
+  }
+
   private isCurrent(client: WSClient, generation: number): boolean {
-    if (this.client !== client || this.generation !== generation) return false;
+    if (this.client !== client || this.generation !== generation || !this.leaseCurrent(this.connectionOwnership?.lease)) return false;
     const accountScope = this.host.accountScope;
     if (!accountScope) return true;
     return (
@@ -2187,7 +2302,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.broadcastStatus();
   }
 
-  private restoreSecret(key: string, previous: string | null): void {
+  private restoreSecret(key: string, attempted: string, previous: string | null): void {
+    if (attempted === previous || this.host.secrets.read(key) !== attempted) return;
     if (previous === null) this.host.secrets.remove(key);
     else this.host.secrets.write(key, previous);
   }

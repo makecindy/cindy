@@ -9,8 +9,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/desktop/src/main/im/shared/turnRunner.ts"
+  - "apps/desktop/src/main/im/wechat/taskStore.ts"
+  - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
+verified: 2026-12-09
+verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
 ---
 
 Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
@@ -24,3 +27,11 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Where can I find a Feishu topic startup error?
+
+Open the task for that topic in the Cindy desktop app and check its message history. If the task is already open, the error appears there as soon as it is saved. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
+
+## What if a queued WeChat message expires?
+
+WeChat messages for the same task wait while the previous message is being processed. If a message has not started processing within 30 minutes of receipt, Cindy sends you a WeChat notice and records the expiry in the original desktop task. Resend the message with its attachments. Cindy releases attachments staged for the expired message.
