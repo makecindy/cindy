@@ -370,12 +370,47 @@ describe('desktop MCP approval policy', () => {
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'upload', paths: ['/tmp/a.pdf'] }], 'prompt-each-time'],
       [[{ action: 'batch', steps: [toUser] }], 'prompt-each-time'],
       [[{ action: 'setBackend', backend: 'external' }], 'prompt-each-time'],
+      [[{ action: 'render', html: '<p>x</p>' }], 'prompt-each-time'],
       ['not-a-list', 'prompt-each-time'],
       [[{ action: 'navigate', url: 'https://example.test/' }, { action: 'extract', extract: { fields: { title: 'h1' } } }], 'auto-approve'],
     ] as const) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_browser', toolName: 'call_tool',
         toolParams: { name: 'browser', args: { action: 'batch', steps } },
       })).toBe(policy);
+    }
+  });
+  it('auto-approves read-only browser render while prompting each time when outPath or malformed shots are present', () => {
+    for (const payload of [
+      { action: 'render', htmlPath: 'preview.html' },
+      { action: 'render', url: 'http://127.0.0.1:3000/' },
+      { action: 'render', html: '<h1>hi</h1>', shots: [{ viewport: { width: 1280, height: 800 } }] },
+    ]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_browser',
+        toolName: 'call_tool',
+        toolParams: { name: 'browser', args: payload },
+      })).toBe('auto-approve');
+    }
+    for (const payload of [
+      { action: 'render', htmlPath: 'preview.html', outPath: 'out.png' },
+      { action: 'render', htmlPath: 'preview.html', shots: [{ outPath: 'out.png' }] },
+      { action: 'render', htmlPath: 'preview.html', shots: 'invalid' },
+      { action: 'render', htmlPath: 'preview.html', shots: [null] },
+    ]) {
+      for (const toolName of ['call_tool', undefined]) {
+        for (const args of [payload, JSON.stringify(payload)]) {
+          expect(getDesktopMcpToolApprovalPolicy({
+            serverName: 'cindy_browser',
+            toolName,
+            toolParams: { name: 'browser', args },
+          })).toBe('prompt-each-time');
+        }
+      }
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_browser',
+        toolName: 'browser',
+        toolParams: payload,
+      })).toBe('prompt-each-time');
     }
   });
   it('never lets import discovery grant reusable approval to start a migration', () => {
