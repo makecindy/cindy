@@ -475,12 +475,12 @@ export async function commitShareImport(
     if (row?.id !== reconcile.receipt.sessionId) {
       throw codedError('PRECONDITION_FAILED', 'Import outcome unknown');
     }
-    drafts.delete(opts.draftId);
     await closeReplacedSharedTasks(reconcile.receipt.replacedSessions, dbClient);
     assertStillValid();
     for (const sessionId of reconcile.sessionIds) {
       await guarded(() => recordPrRefsForImportedMessages(sessionId));
     }
+    if (drafts.get(opts.draftId) === draft) drafts.delete(opts.draftId);
     return structuredClone(reconcile.receipt);
   }
   if (!draft.zip || !draft.manifest) {

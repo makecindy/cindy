@@ -196,7 +196,12 @@ describe('share import PR associations', () => {
         throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
       },
     } as unknown as DbClient;
-    const runEmbedded = (draftId: string, dbClient: DbClient, workingDir: string | null = root) =>
+    const runEmbedded = (
+      draftId: string,
+      dbClient: DbClient,
+      workingDir: string | null = root,
+      assertValid = scope.assertStillValid,
+    ) =>
       commitShareImport(
         {
           draftId,
@@ -205,7 +210,7 @@ describe('share import PR associations', () => {
           sharedMediaRootOverride: path.join(root, 'media'),
           piSessionsRootOverride: path.join(root, 'pi'),
         },
-        { ...scope, dbClient },
+        { ...scope, dbClient, assertStillValid: assertValid },
       );
 
     await expect(runEmbedded(committedBundle.draftId, lostAfterCommitClient)).rejects.toMatchObject({
@@ -217,6 +222,14 @@ describe('share import PR associations', () => {
     await expect(runEmbedded(committedBundle.draftId, lostAfterCommitClient, null)).rejects.toMatchObject({
       code: 'PRECONDITION_FAILED',
     });
+    let checks = 0;
+    await expect(
+      runEmbedded(committedBundle.draftId, lostAfterCommitClient, root, () => {
+        checks += 1;
+        if (checks === 4) throw Object.assign(new Error('transient lease interruption'), { code: 'PERMISSION_DENIED' });
+        scope.assertStillValid();
+      }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     const recovered = await runEmbedded(committedBundle.draftId, lostAfterCommitClient);
     expect(txCalls).toBe(1);
     expect(db.select().from(sessions).all()).toHaveLength(2);
