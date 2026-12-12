@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
-import { createContext, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { createContext, memo, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindowContext';
@@ -44,6 +44,55 @@ function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
     && previous.route === next.route;
 }
 
+export const ANDROID_MAX_RESIDENT_HISTORIES = 2;
+
+const ResidentHistoryItem = memo(function ResidentHistoryItem({
+  entryKey,
+  entry,
+  active,
+  covered,
+  foreground,
+  namespace,
+  showWallpaper,
+  surfaceColor,
+}: {
+  entryKey: string;
+  entry: Entry;
+  active: boolean;
+  covered: boolean;
+  foreground: boolean;
+  namespace: string;
+  showWallpaper: boolean;
+  surfaceColor: string;
+}) {
+  const content = <NavigationContext.Provider value={entry.navigation}>
+    <NavigationRouteContext.Provider value={entry.route}>
+      <HomePresentationFocus active={active}>
+        <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
+          <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
+            <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
+          </MessageHistoryPositioning.Provider>
+        </RemoteSessionStoreSubscriptionGate>
+      </HomePresentationFocus>
+    </NavigationRouteContext.Provider>
+  </NavigationContext.Provider>;
+  if (NativeHistoryHost) return <NativeHistoryHost surfaceId={namespace + entryKey}
+    pointerEvents="none" style={{ position: 'absolute', width: entry.frame.width, height: entry.frame.height }}>
+    {content}
+  </NativeHistoryHost>;
+  const top = Math.min(entry.frame.height, Math.max(0, entry.topInset));
+  const bottom = Math.min(entry.frame.height - top, Math.max(0, entry.bottomInset));
+  return <View collapsable={false} pointerEvents={active && entry.interactive ? 'auto' : 'none'}
+    accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+    style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
+      width: entry.frame.width, height: entry.frame.height - top - bottom,
+      backgroundColor: showWallpaper && active ? 'transparent' : surfaceColor, opacity: active || covered ? 1 : 0 }]}>
+    <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
+      {content}
+    </View>
+  </View>;
+});
+
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const { selected, appearance } = useWallpaper();
@@ -70,7 +119,14 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const coveredTaskKey = sheetParams.sideChat === '1' && sheetParams.sideChatParentId
     ? recentTaskKey({ deviceId: sheetParams.deviceId, sessionId: sheetParams.sideChatParentId }) : null;
   const onTaskRoute = segments[0] === 'sessions' && segments[1] === '[sessionId]';
-  const allowed = useMemo(() => new Set(tasks.map(task => recentTaskKey(task.params))), [tasks]);
+  const hasNativeHistoryHost = Boolean(NativeHistoryHost);
+  const allowed = useMemo(() => {
+    const allKeys = tasks.map(task => recentTaskKey(task.params));
+    if (hasNativeHistoryHost || Platform.OS !== 'android') return new Set(allKeys);
+    const retained = new Set(allKeys.slice(-ANDROID_MAX_RESIDENT_HISTORIES));
+    if (coveredTaskKey && allKeys.includes(coveredTaskKey)) retained.add(coveredTaskKey);
+    return retained;
+  }, [tasks, hasNativeHistoryHost, coveredTaskKey]);
   const publish = useCallback((entry: Entry) => {
     setEntries(previous => {
       const cached = previous.get(entry.key);
@@ -107,35 +163,19 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   return <Context.Provider value={context}>
     <View ref={host} collapsable={false} style={styles.container}>
       {children}
-      {[...entries].filter(([key]) => allowed.has(key)).map(([key, entry]) => {
-        const active = onTaskRoute && entry.focused;
-        const content = <NavigationContext.Provider value={entry.navigation}>
-          <NavigationRouteContext.Provider value={entry.route}>
-            <HomePresentationFocus active={active}>
-              <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
-                <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
-                  <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
-                </MessageHistoryPositioning.Provider>
-              </RemoteSessionStoreSubscriptionGate>
-            </HomePresentationFocus>
-          </NavigationRouteContext.Provider>
-        </NavigationContext.Provider>;
-        if (NativeHistoryHost) return <NativeHistoryHost key={key} surfaceId={namespace + key}
-          pointerEvents="none" style={{ position: 'absolute', width: entry.frame.width, height: entry.frame.height }}>
-          {content}
-        </NativeHistoryHost>;
-        const top = Math.min(entry.frame.height, Math.max(0, entry.topInset));
-        const bottom = Math.min(entry.frame.height - top, Math.max(0, entry.bottomInset));
-        return <View key={key} collapsable={false} pointerEvents={active && entry.interactive ? 'auto' : 'none'}
-          accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-          style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
-            width: entry.frame.width, height: entry.frame.height - top - bottom,
-            backgroundColor: showWallpaper && active ? 'transparent' : colors.surface, opacity: active || key === coveredTaskKey ? 1 : 0 }]}>
-          <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
-            {content}
-          </View>
-        </View>;
-      })}
+      {[...entries].filter(([key]) => allowed.has(key)).map(([key, entry]) => (
+        <ResidentHistoryItem
+          key={key}
+          entryKey={key}
+          entry={entry}
+          active={onTaskRoute && entry.focused}
+          covered={key === coveredTaskKey}
+          foreground={foreground}
+          namespace={namespace}
+          showWallpaper={showWallpaper}
+          surfaceColor={colors.surface}
+        />
+      ))}
       {onTaskRoute ? [...overlays].map(([owner, content]) => <View key={owner}
         pointerEvents="box-none" style={styles.overlay}>{content}</View>) : null}
     </View>

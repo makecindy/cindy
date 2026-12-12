@@ -2,7 +2,7 @@ import type { PluginModelPickerOptions, PluginModelPickerResult } from './plugin
 import type { GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
-export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any> }) {
+export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
   const listeners = new Set<HostMessageListener>();
   let consumerRevision = 0;
   const uiConsumers = new Map<string, Set<string>>();
@@ -54,6 +54,35 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     } catch (error) { active.forEach(update => update.reject(error)); }
     finally { uiSending = false; if (uiUpdates.size) scheduleUiUpdates(); }
   }
+  type DownloadConfirmation = { ok: false; message: string; cancelled?: true }
+    | { ok: true; start: () => Promise<unknown> };
+  const confirmDownload = async (req: Record<string, unknown>): Promise<DownloadConfirmation> => {
+    try {
+      const { id, url, sha256, bytes, body, confirmText } = req;
+      const artifact = { id, url, sha256, bytes };
+      const reply = await ports.send({ ...artifact, body, confirmText, type: 'download-request', kind: 'confirm' });
+      if (reply?.ok !== true || typeof reply.grant !== 'string') {
+        return { ok: false, ...(reply?.cancelled === true ? { cancelled: true } : {}),
+          message: typeof reply?.message === 'string' ? reply.message : 'Download confirmation unavailable' };
+      }
+      const grant: string = reply.grant;
+      let used = false;
+      return {
+        ok: true,
+        start: async () => {
+          if (used) return { ok: false, message: 'Download confirmation has already been used' };
+          used = true;
+          try {
+            return await ports.send({ ...artifact, type: 'download-request', kind: 'confirmed-start', grant });
+          } catch {
+            return { ok: false, message: 'Download confirmation is no longer available' };
+          }
+        },
+      };
+    } catch {
+      return { ok: false, message: 'Download confirmation unavailable' };
+    }
+  };
   const api = {
   checks: {
     list: (): Promise<unknown> => ports.send({ type: 'change-checks-request', action: 'list' }),
@@ -85,7 +114,12 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     listeners.add(cb);
     return () => listeners.delete(cb);
   },
-  send: (payload: unknown): Promise<unknown> => ports.send(payload),
+  send: (payload: unknown): Promise<unknown> => {
+    const request = payload as { type?: unknown; kind?: unknown } | null;
+    if (request?.type === 'download-request' && (request.kind === 'confirm' || request.kind === 'confirmed-start'))
+      return Promise.resolve({ ok: false, message: 'Use cindy.downloads.confirm' });
+    return ports.send(payload);
+  },
   host: {
     capabilities: (): Promise<GhostHostCapabilitiesResult> =>
       ports.send({ type: 'host-request', kind: 'capabilities' }),
@@ -105,6 +139,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'network-request', op }),
   ])),
   downloads: {
+    ...(ports.supportsDownloadConfirm ? { confirm: confirmDownload } : {}),
     start: (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'download-request', kind: 'start' }),
     cancel: (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'download-request', kind: 'cancel' }),
   },
