@@ -122,6 +122,8 @@ export interface SendOrigin {
   goalSessionId?: string;
 }
 
+export const ERROR_DRAIN_COMPLETE = Symbol('cindy.errorDrainComplete');
+
 export interface AgentEvent {
   type: AgentEventType;
   data: unknown;
@@ -138,6 +140,7 @@ export interface AgentEvent {
   standaloneText?: true;
   turnContinuationId?: number;
   agentMeta?: Record<string, unknown>;
+  [ERROR_DRAIN_COMPLETE]?: true;
 }
 
 export function isTerminalAgentErrorEvent(event: AgentEvent): boolean {

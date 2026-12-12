@@ -5280,4 +5280,54 @@ describe('ordinary task on-demand checkout', () => {
       expect((err?.data as { message?: string })?.message).toContain('continuation failed');
     } finally { await f.maker.shutdown(); }
   });
+
+  it('reopens a read-only engine so a failed checkout activation can be retried on the next send', async () => {
+    const retryEvents = createAsyncQueue<AgentEvent>();
+    const retryInitial = createHandle({ id: '1111' });
+    retryInitial.events = () => retryEvents;
+    retryInitial.send = vi.fn(async () => {});
+    retryInitial.close = vi.fn(async () => retryEvents.end());
+    let attempt = 0;
+    const activate = vi.fn(async () => {
+      if (attempt++ === 0) throw new Error('disk full');
+    });
+    const f = fixture(activate);
+    let readOnlyCount = 0;
+    f.start.mockImplementation(async (opts: CreateSessionOptions) => (
+      opts.readOnlyTools ? (readOnlyCount++ === 0 ? f.initial : retryInitial) : f.next
+    ));
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+      expect(session.getStatus()).toBe('active');
+      expect(f.initial.close).toHaveBeenCalledWith({ reason: 'navigation' });
+      expect(f.start).toHaveBeenCalledTimes(1);
+      expect(f.next.send).not.toHaveBeenCalled();
+
+      await session.setPermissionMode('ask');
+      expect(f.initial.setPermissionMode).not.toHaveBeenCalled();
+
+      await session.send('Retry edit');
+      expect(f.start).toHaveBeenCalledTimes(2);
+      expect(f.start.mock.calls[1][0]).toMatchObject({
+        readOnlyTools: true, extraDirs: [], writableDirs: [], permissionMode: 'ask', resumeSessionId: '1111',
+      });
+      expect(f.initial.send).toHaveBeenCalledTimes(1);
+      expect(retryInitial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Retry edit') }), expect.anything());
+
+      f.query.requested = true;
+      retryEvents.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(f.start.mock.calls[2][0]).toMatchObject({
+        workingDir: '/isolated', permissionMode: 'ask', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      f.write.push({ type: 'done', data: {} });
+    } finally { await f.maker.shutdown(); }
+  });
 });

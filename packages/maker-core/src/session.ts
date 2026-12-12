@@ -52,6 +52,7 @@ import type {
   SendOrigin,
 } from './types/events.js';
 import {
+  ERROR_DRAIN_COMPLETE,
   isTerminalAgentErrorEvent,
   isTerminalTurnEvent,
   parseToolLoopErrorDetails,
@@ -2902,7 +2903,8 @@ export class Session {
       this.lastObservedTerminalKind = event.type === 'error' ? 'error' : 'done';
       if (event.type === 'error') {
         this.terminalEventObservedKind = 'error';
-        this.armTerminalErrorDrain(this.turnGeneration);
+        if (event[ERROR_DRAIN_COMPLETE] === true) this.clearTerminalErrorDrain();
+        else this.armTerminalErrorDrain(this.turnGeneration);
       } else {
         if (!sameGenerationError) {
           this.terminalEventObservedKind = 'done';

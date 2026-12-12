@@ -695,6 +695,7 @@ interface CreatedSnapshot {
   backgroundCheckout?: Promise<void>;
   backgroundCheckoutAbort?: AbortController;
   checkoutIncomplete?: boolean;
+  worktreeAddIncomplete?: boolean;
   checkoutCleanupUnconfirmed?: boolean;
   pendingReceipt?: { sessionId: string; generation: string; path: string; branch: CreatedBranchOrigin };
 }
@@ -710,6 +711,7 @@ function recordIncompleteWorktreeCreate(
   if (!pathPreexisted) {
     snap.worktreeAdded = { path: worktreePath, baseRepo, multibox };
     snap.checkoutIncomplete = true;
+    snap.worktreeAddIncomplete = true;
   }
   if (branchOrigin && !branchOrigin.preexisted) {
     snap.createdBranch = branchOrigin;
@@ -780,22 +782,24 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
           return !(await pathExists(wp));
         }
         if (!multibox && snap.checkoutIncomplete) {
-          const dirExists = await pathExists(wp);
-          const registered = await isRegisteredWorktreePath(baseRepo, wp);
-          if (!dirExists && !registered) return true;
-          if (!registered && dirExists) {
-            if (await pathExists(path.join(wp, '.git'))) {
-              if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
-              if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
-            } else if ((await fs.readdir(wp)).length > 0) {
-              return false;
+          if (snap.worktreeAddIncomplete) {
+            const dirExists = await pathExists(wp);
+            const registered = await isRegisteredWorktreePath(baseRepo, wp);
+            if (!dirExists && !registered) return true;
+            if (!registered && dirExists) {
+              if (await pathExists(path.join(wp, '.git'))) {
+                if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
+                if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
+              } else if ((await fs.readdir(wp)).length > 0) {
+                return false;
+              }
+              await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+              return !(await pathExists(wp));
             }
-            await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-            return !(await pathExists(wp));
-          }
-          if (registered && !dirExists) {
-            await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
-            return true;
+            if (registered && !dirExists) {
+              await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+              return true;
+            }
           }
           if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
           if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
@@ -1859,7 +1863,7 @@ async function createWorktreeInner(
       const meta: WorktreeMeta = {
         ...receipt,
         creationMs: Date.now() - totalStartedAt,
-        ...(scopedReceipt && owner.dataOwnerId ? { ownerStamp: { dataOwnerId: owner.dataOwnerId } } : {}),
+        ...((scopedReceipt || reservation) && owner.dataOwnerId ? { ownerStamp: { dataOwnerId: owner.dataOwnerId } } : {}),
         ...(bgPromise && !bgFinished ? { backgroundCheckoutPending: true } : {}),
         ...(useMultibox ? { multibox: true } : {}),
         ...(multiboxEnv ? { multiboxEnv } : {}),

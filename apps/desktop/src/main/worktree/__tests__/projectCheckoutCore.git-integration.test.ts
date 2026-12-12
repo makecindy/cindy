@@ -103,7 +103,7 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
   expect(await fs.readFile(path.join(meta.path, 'project.txt'), 'utf8')).toBe('original');
   expect(await fs.readFile(path.join(repo, 'project.txt'), 'utf8')).toBe('new contents');
-  expect(getForRead(id)).toMatchObject({ path: meta.path, sourceBranch: 'main', branch: meta.branch });
+  expect(getForRead(id)).toMatchObject({ path: meta.path, sourceBranch: 'main', branch: meta.branch, ownerStamp: { dataOwnerId: owner } });
   expect(getForRead(id)?.pendingCommit).toBeUndefined();
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
 }, 30_000);
@@ -174,9 +174,14 @@ it.each(['branch-and-dir', 'branch-only'] as const)(
     expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
     expect(getForRead(id)?.generation).toBe(meta.generation);
     await checkReservation(meta);
-    await snapshot.activate(new AbortController().signal);
+    const promoted = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(promoted).toMatchObject({ ok: true, meta: { ownerStamp: { dataOwnerId: owner } } });
     expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
     expect(getForRead(id)?.pendingCommit).toBeUndefined();
+    expect(getForRead(id)?.ownerStamp).toEqual({ dataOwnerId: owner });
   },
   30_000,
 );

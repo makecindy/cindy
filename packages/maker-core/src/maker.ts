@@ -815,7 +815,18 @@ export class Maker {
         let sessionForCheckout: Session | undefined;
         if (query?.snapshot) {
           registerSessionForCheckout = (session) => { sessionForCheckout = session; };
-          const initial = await engine.startSession({ ...launch, extraDirs: [], writableDirs: [] });
+          const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => engine.startSession({
+            ...launch,
+            ...(previous?.model ? { model: previous.model } : {}),
+            ...changes,
+            extraDirs: [],
+            writableDirs: [],
+            ...(previous ? {
+              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : launch.resumeSessionId,
+              isNewMakerTask: previous.id && !previous.id.startsWith('<') ? undefined : launch.isNewMakerTask,
+            } : {}),
+          });
+          const initial = await startReadOnly();
           handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
             await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
             activationSignal.throwIfAborted();
@@ -828,7 +839,7 @@ export class Maker {
             ? async (continuationSignal) => {
                 if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
               }
-            : undefined);
+            : undefined, startReadOnly);
         } else {
           handle = await engine.startSession(launch);
         }
