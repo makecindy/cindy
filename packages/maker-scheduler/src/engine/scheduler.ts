@@ -1434,6 +1434,13 @@ export class Scheduler extends EventEmitter {
       await this.storage.insertRun(initialRun);
     } catch (err) {
       this.logger?.error?.('insertRun failed', err);
+      if (schedule.recurring && plannedFireAt !== undefined) {
+        await this.replanAfterStalledClaim(
+          { scheduleId: schedule.id, runId, startedAt: firedAt, source: 'automatic' },
+          this.clock.now(),
+        );
+        this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      }
       return;
     }
     if (!this.inflightAttempts.has(runId)) {
@@ -1853,7 +1860,7 @@ export class Scheduler extends EventEmitter {
         patch.lastFiredAt = interruptedAutomaticRun
           ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
           : firedAt;
-        if (current.recurring) {
+        if (!current.manual && current.recurring) {
           let nextAt: number;
           if (nextCheckAt !== undefined) {
             nextAt = nextCheckAt;
@@ -1891,7 +1898,7 @@ export class Scheduler extends EventEmitter {
             }
           }
           patch.nextFireAt = beforeDeadline(current, nextAt);
-        } else if (current.status !== 'paused') {
+        } else if (!current.manual && current.status !== 'paused') {
           patch.status = 'expired';
           patch.nextFireAt = undefined;
         }

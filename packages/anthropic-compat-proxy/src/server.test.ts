@@ -4247,6 +4247,51 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(0);
     expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(0);
   });
+
+  it('413 恢复重试后的上游故障不被上一笔 forward 误报成客户端断开', async () => {
+    let cutUpstream: () => void = () => undefined;
+    const upstream = await startFakeUpstream((idx, _body, res) => {
+      if (idx === 0) {
+        res.writeHead(413, { 'content-type': 'application/json' });
+        res.end('too large');
+        return;
+      }
+      if (idx === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write('{"output":');
+        cutUpstream = () => res.destroy();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+    upstreamClose = upstream.close;
+    const infoLogs: string[] = [];
+    const errorLogs: string[] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      oversizedRequestRecovery: () => async () => Buffer.from('{}'),
+      logger: {
+        info: (msg) => { infoLogs.push(msg); },
+        error: (msg) => { errorLogs.push(msg); },
+      },
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'test-model' }),
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('expected a response body');
+    let seen = '';
+    while (seen.length < '{"output":'.length) seen += Buffer.from((await reader.read()).value ?? []).toString();
+    cutUpstream();
+    await expect(reader.read()).rejects.toThrow();
+    expect(await post(proxy.url, { model: 'test-model' })).toEqual({ status: 200, text: '{"ok":true}' });
+    expect(upstream.bodies).toHaveLength(3);
+    expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(1);
+    expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(0);
+  });
 });
 
 describe('anthropic-compat-proxy 入站请求体 dump 开关(debugDumpRequestBody,默认关)', () => {

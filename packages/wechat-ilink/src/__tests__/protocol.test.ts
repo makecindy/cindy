@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import type { FetchLike } from "../apiClient.js";
+import { uploadWechatCiphertext } from "../mediaTransfer.js";
 import {
   IlinkApiClient,
   TencentIlinkTransport,
@@ -15,6 +17,15 @@ import {
 } from "../index.js";
 
 const signal = () => new AbortController().signal;
+
+const stalledFetch: FetchLike = (_input, init) =>
+  new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener(
+      "abort",
+      () => reject(new DOMException("aborted", "AbortError")),
+      { once: true },
+    );
+  });
 
 describe("pure protocol utilities", () => {
   it("round-trips AES-128-ECB and validates padded sizes", () => {
@@ -192,6 +203,54 @@ describe("pure protocol utilities", () => {
       ),
     ).rejects.toMatchObject({ code: "PROTOCOL_ERROR" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("bounds a stalled CDN transfer instead of hanging the caller's loop", async () => {
+    vi.useFakeTimers();
+    try {
+      const download = downloadWechatMedia(
+        {
+          kind: "image",
+          downloadUrl: "https://cdn.weixin.qq.com/c2c/download?id=stalled",
+          aesKeyBase64: Buffer.alloc(16, 7).toString("base64"),
+        },
+        stalledFetch,
+        signal(),
+      );
+      const upload = uploadWechatCiphertext(
+        {
+          uploadFullUrl: "https://cdn.weixin.qq.com/c2c/upload",
+          fileKey: "f".repeat(32),
+          ciphertext: new Uint8Array(16),
+        },
+        stalledFetch,
+        signal(),
+      );
+      const settled = Promise.all([
+        expect(download).rejects.toMatchObject({ code: "TIMEOUT" }),
+        expect(upload).rejects.toMatchObject({ code: "TIMEOUT" }),
+      ]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps caller cancellation distinct from a transfer timeout", async () => {
+    const abort = new AbortController();
+    const pending = downloadWechatMedia(
+      {
+        kind: "image",
+        downloadUrl: "https://cdn.weixin.qq.com/c2c/download?id=cancelled",
+        aesKeyBase64: Buffer.alloc(16, 7).toString("base64"),
+      },
+      stalledFetch,
+      abort.signal,
+    );
+    const settled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    abort.abort();
+    await settled;
   });
 });
 

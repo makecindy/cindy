@@ -142,6 +142,21 @@ describe('ScriptScheduleRunner', () => {
     killProcessTreeMock.mockClear();
   });
 
+  it('reports the terminating signal when the script is killed by a signal', async () => {
+    spawnMock.mockImplementation(() => {
+      const child = childProcess();
+      setImmediate(() => {
+        child.stderr.write('terminated by oom killer\n');
+        child.emit('close', null, 'SIGKILL');
+      });
+      return child;
+    });
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+    await expect(runner.fire(schedule(), {
+      runId: 'run-signal', firedAt: 1, signal: new AbortController().signal,
+    })).rejects.toThrow(/^script was killed by signal SIGKILL: terminated by oom killer\n$/);
+  });
+
   it.each([
     ['before-hook', false], ['after-hook', false], ['before-hook', true], ['after-hook', true],
   ] as const)('settles an invalidated script dispatch (%s, manual project %s)', async (boundary, manual) => {

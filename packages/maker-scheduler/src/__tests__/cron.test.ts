@@ -226,6 +226,27 @@ describe('nextRun', () => {
     expect(nextHalf).toBe(Date.UTC(2026, 2, 9, 6, 30, 0));
   });
 
+  it('rejects a day and month that no year can satisfy without walking the calendar', () => {
+    const proto = Intl.DateTimeFormat.prototype;
+    const original = proto.formatToParts;
+    let wallClockReads = 0;
+    proto.formatToParts = function (this: Intl.DateTimeFormat, date?: number | Date) {
+      wallClockReads += 1;
+      return original.call(this, date);
+    };
+    try {
+      const from = Date.UTC(2026, 11, 6, 16, 0, 0);
+      for (const expr of ['0 0 31 4 *', '0 0 30 2 *', '0 0 31 2 *', '0 0 31 2,4,6,9,11 *']) {
+        expect(() => nextRun(expr, from, 'Asia/Shanghai')).toThrow(/Could not find next run/);
+      }
+      expect(wallClockReads).toBeLessThan(1_000);
+      expect(nextRun('0 0 30 4 *', from, 'Asia/Shanghai')).toBe(Date.UTC(2027, 3, 29, 16, 0, 0));
+      expect(nextRun('0 0 31 4 5', from, 'Asia/Shanghai')).toBe(Date.UTC(2027, 3, 1, 16, 0, 0));
+    } finally {
+      proto.formatToParts = original;
+    }
+  });
+
   it('DST 切换附近不跳过合法槽位，也不在重复段第一遍提前触发', () => {
     const cases = [
       ['*/5 1 * * *', 'Europe/London', '2026-10-25T00:37:36Z', '2026-10-25T01:00:00Z'],

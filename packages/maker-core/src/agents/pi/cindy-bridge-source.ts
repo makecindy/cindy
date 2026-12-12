@@ -5759,15 +5759,24 @@ export default async function cindyBridge(piApi: any) {
     ) {
       return { block: true, reason: 'Cindy could not verify the real file-write target.' };
     }
+    const structuredWrite = Boolean(targetPath) && FILE_WRITE_BUILTINS.has(event.toolName);
+    const realAgentHomeDir = structuredWrite && agentHomeDir && !CINDY_HOSTED
+      ? resolveFileWriteTargetPath(agentHomeDir)
+      : null;
+    const realSubagentRunDir = structuredWrite && subagentRunDir && !CINDY_HOSTED
+      ? resolveFileWriteTargetPath(subagentRunDir)
+      : null;
+    const insideControlRoot = (candidate: string, root: string, realRoot: string | null): boolean =>
+      isInsideRoot(candidate, root) || (realRoot !== null && isInsideRoot(candidate, realRoot));
     const writeInsideAgentHome = agentHomeDir
       && (
-        isInsideRoot(targetPath, agentHomeDir)
-        || (writeTargetResolved !== null && isInsideRoot(writeTargetResolved, agentHomeDir))
+        insideControlRoot(targetPath, agentHomeDir, realAgentHomeDir)
+        || (writeTargetResolved !== null && insideControlRoot(writeTargetResolved, agentHomeDir, realAgentHomeDir))
       );
     const writeInsideSubagentRun = subagentRunDir
       && (
-        isInsideRoot(targetPath, subagentRunDir)
-        || (writeTargetResolved !== null && isInsideRoot(writeTargetResolved, subagentRunDir))
+        insideControlRoot(targetPath, subagentRunDir, realSubagentRunDir)
+        || (writeTargetResolved !== null && insideControlRoot(writeTargetResolved, subagentRunDir, realSubagentRunDir))
       );
     const controlPlaneWrite = Boolean(
       targetPath

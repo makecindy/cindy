@@ -5,7 +5,7 @@ import path from 'node:path';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { on, once } from 'node:events';
-import type { AddressInfo, Socket } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { createHmac } from 'node:crypto';
@@ -1408,5 +1408,24 @@ describe('independent V2 relay', () => {
       JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
     );
     expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
+  });
+
+  it('rejects an upgrade whose request target is not a valid URL and keeps serving', async () => {
+    const f = await fixture();
+    const { hostname, port } = new URL(f.relay.url);
+    const upgrade = (target: string) => new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), hostname, () => socket.write('GET ' + target + ' HTTP/1.1\r\nHost: localhost\r\n'
+        + 'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'));
+      let response = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk: string) => { response += chunk; });
+      socket.on('error', reject);
+      socket.on('close', () => resolve(response));
+    });
+    expect(await upgrade('//[')).toMatch(/^HTTP\/1\.1 400 /);
+    expect(await upgrade('//a:b')).toMatch(/^HTTP\/1\.1 400 /);
+    expect(await upgrade('/api/agent-net/nowhere')).toMatch(/^HTTP\/1\.1 404 /);
+    expect((await fetch(f.relay.url + '/health')).status).toBe(200);
+    const owner = await f.client.connect(); f.uplinks.push(owner);
   });
 });

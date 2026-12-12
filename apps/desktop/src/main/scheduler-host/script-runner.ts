@@ -546,9 +546,17 @@ export class ScriptScheduleRunner {
       },
     });
 
-    const exitPromise = new Promise<{ code: number | null; spawnError?: string }>((resolve) => {
+    const exitPromise = new Promise<{
+      code: number | null;
+      signal?: NodeJS.Signals | null;
+      spawnError?: string;
+    }>((resolve) => {
       let settled = false;
-      const settle = (value: { code: number | null; spawnError?: string }): void => {
+      const settle = (value: {
+        code: number | null;
+        signal?: NodeJS.Signals | null;
+        spawnError?: string;
+      }): void => {
         if (settled) return;
         settled = true;
         resolve(value);
@@ -567,8 +575,8 @@ export class ScriptScheduleRunner {
           settle({ code: null, spawnError }),
         );
       });
-      child.on('close', (code) => {
-        if (!spawnErrorPending) settle({ code });
+      child.on('close', (code, signal) => {
+        if (!spawnErrorPending) settle({ code, signal });
       });
     });
 
@@ -624,7 +632,11 @@ export class ScriptScheduleRunner {
             : exit.spawnError
               ? new Error(`script spawn failed: ${exit.spawnError}`)
               : exit.code !== 0
-                ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
+                ? new Error(
+                    exit.code === null && exit.signal
+                      ? `script was killed by signal ${exit.signal}: ${stderrTail}`
+                      : `script exited with code ${exit.code}: ${stderrTail}`,
+                  )
                 : null);
       if (preTerminalError) {
         await drainInflightCalls();

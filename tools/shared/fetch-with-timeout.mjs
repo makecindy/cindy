@@ -169,7 +169,8 @@ export async function downloadToFileWithTimeout(url, destPath, init = {}, overri
 
   const partPath = `${destPath}.part`;
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    const fetchImpl = overrides.fetchImpl ?? fetch;
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
     clearTimeout(connectTimer);
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}: ${url}`);
     if (!res.body) throw new Error(`Empty response body: ${url}`);

@@ -8656,7 +8656,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
 
-  ipcMain.on(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, (_e, payload: unknown) => {
+  ipcMain.on(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, (event, payload: unknown) => {
+    if (!guardTrustedAppRendererIpcOnEvent(event, MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY)) return;
     if (!payload || typeof payload !== 'object') return;
     setProviderModelMemoryCache(payload as ProviderModelMemorySnapshot);
     broadcastNewMakerDraftChanged();
@@ -9709,8 +9710,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   ipcMain.handle(MAKER_INVOKE.EXECUTE_DESKTOP_COMMAND, async (e, name: unknown, ctx: unknown) => {
+    assertTrustedAppRendererEvent(e);
     if (name === 'cindy-make-doctor' || name === 'cindy-make') {
-      assertTrustedAppRendererEvent(e);
       assertCindyMakeEnabled();
       if (ctx != null && (typeof ctx !== 'object' || Array.isArray(ctx)))
         throwIpcError('INVALID_PARAMS', 'Invalid Make context');

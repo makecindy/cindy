@@ -953,6 +953,14 @@ function rememberCarriedCompanionCollabSource(
   }
 }
 
+export function useSessionConsumedGuard(sessionId: string | undefined) {
+  const consumedRef = useRef(false);
+  useEffect(() => {
+    consumedRef.current = false;
+  }, [sessionId]);
+  return consumedRef;
+}
+
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const inheritedNavigationMode = useSessionNavigationMode();
@@ -5819,7 +5827,7 @@ function CCAgentSessionContent({
     [sessionId, t],
   );
 
-  const pendingConsumedRef = useRef(false);
+  const pendingConsumedRef = useSessionConsumedGuard(sessionId);
   useEffect(() => {
     if (awaitingCreation || creationPreview?.dispatching || !sessionId || !historyLoaded || !session) return;
     const workingDir = session.workingDir;
@@ -6026,7 +6034,7 @@ function CCAgentSessionContent({
     sessionId,
   ]);
 
-  const pendingGoalConsumedRef = useRef(false);
+  const pendingGoalConsumedRef = useSessionConsumedGuard(sessionId);
   useEffect(() => {
     if (!sessionId || !historyLoaded) return;
     if (pendingGoalConsumedRef.current) return;
@@ -6147,11 +6155,6 @@ function CCAgentSessionContent({
     });
     return off;
   }, [insertSystemCard, sessionId]);
-
-  useEffect(() => {
-    pendingConsumedRef.current = false;
-    pendingGoalConsumedRef.current = false;
-  }, [sessionId]);
 
   const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden

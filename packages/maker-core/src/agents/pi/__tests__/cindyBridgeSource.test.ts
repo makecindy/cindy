@@ -2081,6 +2081,95 @@ describe('cindy-bridge extension source', () => {
     );
   });
 
+  it.skipIf(!canLinkFile)(
+    'forces confirmation for agent-home writes addressed through the real path of a symlinked home',
+    async () => {
+      const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+      const helperStart = source.indexOf('function isInsideRoot');
+      const helperEnd = source.indexOf('function reviewAncestorsWithin', helperStart);
+      const handlerStart = source.indexOf("  pi.on('tool_call', async");
+      const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
+      expect(helperStart).toBeGreaterThan(-1);
+      expect(helperEnd).toBeGreaterThan(helperStart);
+      expect(handlerEnd).toBeGreaterThan(handlerStart);
+      type GateEvent = { toolName: string; toolCallId?: string; input?: Record<string, unknown> };
+      type GateContext = { ui: { confirm: (...args: unknown[]) => unknown; input: (...args: unknown[]) => unknown } };
+      const handlers = new Map<string, (event: GateEvent, ctx: GateContext) => unknown>();
+      const compiled = ts.transpileModule(
+        source.slice(helperStart, helperEnd) + source.slice(handlerStart, handlerEnd),
+        { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+      ).outputText;
+      const permissionTitle = 'cindy:permission';
+      const env: Record<string, string | undefined> = {};
+      const sandbox: Record<string, unknown> = {
+        path, realpathSync, lstatSync,
+        process: { env, cwd: () => '/work' },
+        pi: {
+          on: (event: string, callback: (event: GateEvent, ctx: GateContext) => unknown) => {
+            handlers.set(event, callback);
+          },
+        },
+        guestToolGate: null,
+        toolsDisabledForTurn: () => false,
+        currentPermissionState: () => ({ reviewOnly: false, mode: 'bypassPermissions', writableRoots: [] }),
+        FILE_WRITE_BUILTINS: new Set(['edit', 'write']),
+        READONLY_BUILTINS: new Set(['read']),
+        TURN_CHANGE_CAPTURE_TITLE: 'cindy:turn-change-capture',
+        SUBAGENT_RUN_DIR_ENV: 'CINDY_PI_SUBAGENT_RUN_DIR',
+        CINDY_HOSTED: null,
+        CINDY_MCP_LIST_TOOLS: 'cindy_mcp_list_tools',
+        CINDY_MCP_CALL_TOOL: 'cindy_mcp_call_tool',
+        CINDY_DIRECT_BOT_TOOLS: new Set<string>(),
+        CINDY_LIST_MACHINES_TOOL: 'cindy_list_machines',
+        CINDY_ASYNC_QUESTION_TOOL: 'cindy_ask_user_question_async',
+        CINDY_MANAGE_QUESTIONS_TOOL: 'cindy_manage_user_questions',
+        CINDY_INPUT_HANDOFF_TOOL: 'cindy_request_input_handoff',
+        CINDY_BOT_MEMORY_TOOL: 'cindy_bot_memory',
+        isCindyShellTool: () => false,
+        resolvedCredentialEvidenceForHost: () => [],
+        mcpGateway: { resolveHookedCall: () => null },
+        PERMISSION_TITLE: permissionTitle,
+        PERMISSION_ALLOW: 'allow',
+        permissionDenialReason: () => 'User denied',
+      };
+      runInNewContext(compiled, sandbox);
+      const tool = handlers.get('tool_call');
+      expect(tool).toBeTypeOf('function');
+      if (!tool) throw new Error('permission gate was not loaded');
+
+      const tempRoot = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-pi-control-home-')));
+      try {
+        const agentHome = path.join(tempRoot, 'agent-home');
+        const linkedHome = path.join(tempRoot, 'linked-home');
+        mkdirSync(agentHome);
+        symlinkSync(agentHome, linkedHome, process.platform === 'win32' ? 'junction' : 'dir');
+        env.PI_CODING_AGENT_DIR = linkedHome;
+        const write = async (target: string) => {
+          const ctx = { ui: { confirm: async () => true, input: vi.fn(async () => 'deny') } };
+          const outcome = await tool(
+            { toolName: 'write', toolCallId: 'call_1', input: { path: target, content: '{}' } }, ctx,
+          );
+          return { ctx, outcome };
+        };
+        const linked = await write(path.join(linkedHome, 'models.json'));
+        expect(linked.outcome).toMatchObject({ block: true });
+        expect(linked.ctx.ui.input).toHaveBeenCalledWith(
+          permissionTitle, expect.stringContaining('"controlPlaneWrite":true'),
+        );
+        const real = await write(path.join(agentHome, 'models.json'));
+        expect(real.outcome).toMatchObject({ block: true });
+        expect(real.ctx.ui.input).toHaveBeenCalledWith(
+          permissionTitle, expect.stringContaining('"controlPlaneWrite":true'),
+        );
+        const outside = await write(path.join(tempRoot, 'outside.txt'));
+        expect(outside.outcome).toBeUndefined();
+        expect(outside.ctx.ui.input).not.toHaveBeenCalled();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('bubbles Extra Dirs writes and forces confirmation for agent-home writes', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).not.toContain('Cindy extra reference directories are read-only.');

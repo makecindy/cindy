@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 import {
   binaryRelativePathFor,
@@ -12,6 +13,7 @@ import {
   isValidBinary,
   isValidDirDist,
   listSiblingWorktreeRoots,
+  pinnedBinarySha256,
   readInstalledVersion,
   SUPPORTED_BINARY_KINDS,
   supportsCdnFallback,
@@ -300,6 +302,38 @@ test('tryReuseFromSiblingWorktree: falls through bad candidates to the first goo
   });
   assert.equal(reusedFrom, good);
   assert.deepEqual(fs.readFileSync(path.join(dest, 'rg')), REAL_BINARY);
+});
+
+test('tryReuseFromSiblingWorktree: skips a sibling copy that differs from the pinned sha256', () => {
+  const pinnedSha256 = createHash('sha256').update(REAL_BINARY).digest('hex');
+  const replaced = makeBinDir('1.2.3', 'claude', Buffer.alloc(REAL_BINARY.length, 9));
+  const good = makeBinDir('1.2.3', 'claude', REAL_BINARY);
+  const dest = tmpDir('reuse-dest-');
+  const options = { binFile: 'claude', version: '1.2.3', destDir: dest, expectedSha256: pinnedSha256 };
+  assert.equal(tryReuseFromSiblingWorktree({ ...options, candidates: [replaced] }), null);
+  assert.deepEqual(fs.readdirSync(dest), []);
+  assert.equal(tryReuseFromSiblingWorktree({ ...options, candidates: [replaced, good] }), good);
+  assert.deepEqual(fs.readFileSync(path.join(dest, 'claude')), REAL_BINARY);
+
+  const noPinDest = tmpDir('reuse-dest-');
+  assert.equal(tryReuseFromSiblingWorktree({
+    ...options, expectedSha256: null, destDir: noPinDest, candidates: [replaced],
+  }), replaced);
+  assert.deepEqual(fs.readFileSync(path.join(noPinDest, 'claude')), Buffer.alloc(REAL_BINARY.length, 9));
+});
+
+test('pinnedBinarySha256: only a pin whose asset is the raw binary itself yields a comparable hash', () => {
+  const claudePin = JSON.parse(fs.readFileSync(new URL('../../tools/claude/latest.json', import.meta.url), 'utf8'));
+  assert.equal(pinnedBinarySha256('claude', 'darwin-arm64', 'claude'), claudePin.runtimeAssets['darwin-arm64'].sha256);
+  assert.equal(pinnedBinarySha256('claude', 'win32-x64', 'claude.exe'), claudePin.runtimeAssets['win32-x64'].sha256);
+  assert.equal(pinnedBinarySha256('ripgrep', 'darwin-arm64', 'rg'), null);
+  assert.equal(pinnedBinarySha256('ripgrep', 'win32-x64', 'rg.exe'), null);
+  assert.equal(pinnedBinarySha256('claude', 'linux-riscv64', 'claude'), null);
+
+  assert.match(
+    fs.readFileSync(new URL('../ensure-agent-binaries.mjs', import.meta.url), 'utf8'),
+    /tryReuseFromSiblingWorktree\(\{\s*\.\.\.reuseOptions,\s*expectedSha256: pinnedBinarySha256\(kind, platformKey, binFile\),?\s*\}\)/,
+  );
 });
 
 test('listSiblingWorktreeRoots: returns [] outside a git repository', () => {

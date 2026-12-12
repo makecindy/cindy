@@ -5,12 +5,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { verifyFileSha256OrRemove } from '../shared/verify-sha256.mjs';
+import {
+  TimeoutError,
+  downloadToFileWithTimeout,
+  fetchJsonWithTimeout,
+  resolveTimeouts,
+} from '../shared/fetch-with-timeout.mjs';
+import { normalizeExpectedSha256, verifyFileSha256OrRemove } from '../shared/verify-sha256.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
@@ -115,9 +119,7 @@ function assertStableRelease(meta) {
 
 async function fetchReleaseMeta(tag) {
   const url = tag ? RELEASES_BY_TAG_URL(tag) : RELEASES_LATEST_URL;
-  const res = await fetch(url, { headers: ghHeaders() });
-  if (!res.ok) throw new Error(`GitHub releases ${res.status}: ${url}`);
-  const meta = await res.json();
+  const meta = await fetchJsonWithTimeout(url, { headers: ghHeaders() });
   assertStableRelease(meta);
   return meta;
 }
@@ -186,27 +188,42 @@ function findAsset(meta, name) {
   return asset;
 }
 
-export async function fetchReleaseAsset(url, { fetchImpl = fetch, wait = delay } = {}) {
-  for (let attempt = 1; ; attempt++) {
-    const res = await fetchImpl(url, { headers: ghHeaders() });
-    if (res.ok) return res;
-    await res.body?.cancel();
-    if (res.status < 500 || res.status >= 600 || attempt >= 3) {
-      throw new Error(`Download failed ${res.status}: ${url}`);
+export async function fetchReleaseAsset(url, { fetchImpl = fetch, wait = delay, signal } = {}) {
+  const { totalTimeoutMs } = resolveTimeouts();
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new TimeoutError(`total timeout ${totalTimeoutMs}ms: ${url}`, 'total')),
+    totalTimeoutMs,
+  );
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  try {
+    for (let attempt = 1; ; attempt++) {
+      const res = await fetchImpl(url, { headers: ghHeaders(), signal: requestSignal });
+      if (res.ok) return res;
+      await res.body?.cancel();
+      if (res.status < 500 || res.status >= 600 || attempt >= 3) {
+        throw new Error(`Download failed ${res.status}: ${url}`);
+      }
+      await wait(attempt * 1_000, undefined, { signal: requestSignal });
     }
-    await wait(attempt * 1_000);
+  } catch (err) {
+    if (controller.signal.reason instanceof TimeoutError) throw controller.signal.reason;
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function fetchText(url) {
-  const res = await fetchReleaseAsset(url);
-  return await res.text();
+async function downloadFile(url, destPath, { throughputGuard = false, fetchImpl = fetch } = {}) {
+  return downloadToFileWithTimeout(url, destPath, {}, {
+    minThroughputBytesPerSec: throughputGuard ? undefined : 0,
+    fetchImpl: (target, { signal }) => fetchReleaseAsset(target, { fetchImpl, signal }),
+  });
 }
 
-async function downloadFile(url, destPath) {
-  const res = await fetchReleaseAsset(url);
-  if (!res.body) throw new Error(`Download returned no body: ${url}`);
-  await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(destPath));
+async function fetchText(url, destPath, options) {
+  await downloadFile(url, destPath, options);
+  return fs.readFileSync(destPath, 'utf8');
 }
 
 function sha256File(filePath) {
@@ -329,13 +346,23 @@ function findFileRecursive(root, fileName) {
   return null;
 }
 
+function hasVerifiedCache(binPath) {
+  if (!isUsableCache(binPath)) return false;
+  let storedHash = null;
+  try {
+    storedHash = normalizeExpectedSha256(fs.readFileSync(`${binPath}.sha256.bin`, 'utf8'));
+  } catch {
+  }
+  return storedHash !== null && sha256File(binPath) === storedHash;
+}
+
 function allUpdateBinariesExist(version) {
   return PLATFORMS.every((platform) => (
-    isUsableCache(path.join(UPDATES_DIR, version, platform.key, platform.binFile))
+    hasVerifiedCache(path.join(UPDATES_DIR, version, platform.key, platform.binFile))
   ));
 }
 
-async function downloadPlatform(meta, version, platform, { force = false } = {}) {
+async function downloadPlatform(meta, version, platform, { force = false, throughputGuard = false } = {}) {
   const name = archiveName(version, platform);
   const shaName = `${name}.sha256`;
   const archiveAsset = findAsset(meta, name);
@@ -344,9 +371,9 @@ async function downloadPlatform(meta, version, platform, { force = false } = {})
   const finalBinPath = path.join(destDir, platform.binFile);
 
   fs.mkdirSync(destDir, { recursive: true });
-  if (!force && isUsableCache(finalBinPath)) {
+  if (!force && hasVerifiedCache(finalBinPath)) {
     const size = fs.statSync(finalBinPath).size;
-    console.log(`  [${platform.key}] skip (already exists, ${formatMB(size)})`);
+    console.log(`  [${platform.key}] skip (cached, sha256 ok, ${formatMB(size)})`);
     return;
   }
 
@@ -357,10 +384,10 @@ async function downloadPlatform(meta, version, platform, { force = false } = {})
   fs.mkdirSync(extractDir, { recursive: true });
 
   try {
-    const shaText = await fetchText(shaAsset.browser_download_url);
+    const shaText = await fetchText(shaAsset.browser_download_url, path.join(tmpRoot, shaName), { throughputGuard });
     const expectedHash = parseSha256(shaText, shaName);
 
-    await downloadFile(archiveAsset.browser_download_url, tmpArchive);
+    await downloadFile(archiveAsset.browser_download_url, tmpArchive, { throughputGuard });
     const actualHash = sha256File(tmpArchive);
     if (actualHash !== expectedHash) {
       throw new Error(`SHA256 mismatch for ${name}: expected ${expectedHash}, got ${actualHash}`);
@@ -376,6 +403,7 @@ async function downloadPlatform(meta, version, platform, { force = false } = {})
     if (!platform.binFile.endsWith('.exe')) {
       try { fs.chmodSync(finalBinPath, 0o755); } catch { }
     }
+    fs.writeFileSync(`${finalBinPath}.sha256.bin`, sha256File(finalBinPath) + '\n');
 
     const size = fs.statSync(finalBinPath).size;
     console.log(`    -> ${finalBinPath} (${formatMB(size)}, sha256 ok)`);
@@ -438,7 +466,7 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   const platform = PLATFORMS.find((p) => p.key === platformKey);
   if (!platform) throw new Error(`Unknown platform key for ripgrep: ${platformKey}`);
   const meta = await fetchReleaseMeta(v);
-  await downloadPlatform(meta, v, platform, { force });
+  await downloadPlatform(meta, v, platform, { force, throughputGuard: true });
   promoteOnePlatform(v, platform);
 }
 
@@ -459,9 +487,7 @@ export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.r
   const tmpSuffix = `.pinned-${randomUUID()}`;
   const writes = [];
   try {
-    const res = await fetchReleaseAsset(asset.url, { fetchImpl });
-    if (!res.body) throw new Error(`Download returned no body: ${asset.url}`);
-    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpArchive));
+    await downloadFile(asset.url, tmpArchive, { fetchImpl });
     verifyFileSha256OrRemove(tmpArchive, asset.sha256, label);
     const size = fs.statSync(tmpArchive).size;
     if (asset.size != null && size !== asset.size) throw new Error(`Size mismatch for ${label}: expected ${asset.size}, got ${size}`);

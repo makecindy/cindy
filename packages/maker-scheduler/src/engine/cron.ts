@@ -204,6 +204,16 @@ export function fromWallClock(y: number, mo: number, d: number, h: number, mi: n
 
 const MAX_ITERATIONS = 366 * 24 * 60;
 
+function hasNoSatisfiableDate(cron: ParsedCron): boolean {
+  if (!cron.domRestricted || cron.dowRestricted || cron.month.length === 12) return false;
+  return cron.month.every((mo) => cron.dayOfMonth.every((day) => day > maxDaysInMonth(mo)));
+}
+
+function maxDaysInMonth(mo: number): number {
+  if (mo === 2) return 29;
+  return mo === 4 || mo === 6 || mo === 9 || mo === 11 ? 30 : 31;
+}
+
 function isOwnWallInstant(ms: number, tz: string): boolean {
   const w = wallClock(ms, tz);
   return fromWallClock(w.y, w.mo, w.d, w.h, w.mi, tz) === ms;
@@ -244,6 +254,9 @@ function wallClockAtOrAfter(y: number, mo: number, d: number, h: number, mi: num
 
 export function nextRun(expr: string, fromMs: number, tz: string): number {
   const cron = parseCron(expr);
+  if (hasNoSatisfiableDate(cron)) {
+    throw new Error(`Could not find next run within iteration limit for "${cron.expr}"`);
+  }
   const startMs = skipFirstPass(Math.floor(fromMs / 60_000) * 60_000 + 60_000, tz);
   let cur = startMs;
 
