@@ -82,15 +82,15 @@ function shouldStyleFlowchart({ diagramType, config }: ParseResult): boolean {
   );
 }
 
-function roundDecisionCorners(svg: string): string {
+function styleDecisionNodes(svg: string): string {
   if (!svg.includes('<polygon')) return svg;
   const template = document.createElement('template');
   template.innerHTML = svg;
-  const decisions = template.content.querySelectorAll<SVGPolygonElement>(
-    '.node.default > polygon.label-container:not([style])',
+  const polygons = template.content.querySelectorAll<SVGPolygonElement>(
+    '.node polygon.label-container',
   );
   let changed = false;
-  for (const polygon of decisions) {
+  for (const polygon of polygons) {
     if (polygon.points.length !== 4) continue;
     const [bottom, right, top, left] = Array.from(polygon.points);
     const r = bottom.x;
@@ -106,10 +106,14 @@ function roundDecisionCorners(svg: string): string {
     )
       continue;
 
+    polygon.classList.add('decision');
+    changed = true;
+    if (!polygon.matches('.node.default > polygon:not([style])')) continue;
+
     const radius = Math.min(14, r * 0.32);
     const side = (r - radius) * Math.SQRT2 + 2 * radius;
     const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    rect.setAttribute('class', 'label-container decision');
+    rect.setAttribute('class', polygon.classList.value);
     rect.setAttribute('rx', String(radius));
     rect.setAttribute('x', String(-side / 2));
     rect.setAttribute('y', String(-side / 2));
@@ -120,7 +124,6 @@ function roundDecisionCorners(svg: string): string {
       `${polygon.getAttribute('transform') ?? ''} translate(${r} ${-r}) rotate(45)`,
     );
     polygon.replaceWith(rect);
-    changed = true;
   }
   return changed ? template.innerHTML : svg;
 }
@@ -174,7 +177,7 @@ export function renderMermaidDiagram(
     const stagingId = `staging-${id}`;
     const { svg } = await mermaid.render(stagingId, source);
     if (isCancelled()) return null;
-    return (styled ? roundDecisionCorners(svg) : svg).replaceAll(stagingId, id);
+    return (styled ? styleDecisionNodes(svg) : svg).replaceAll(stagingId, id);
   });
   renderQueue = task.then(
     () => undefined,

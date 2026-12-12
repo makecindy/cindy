@@ -292,25 +292,37 @@ try {
     window.fixture.render(`flowchart LR
       A[Start] --> B{Ready?} --> C{Done?}
       B --> D{{Hexagon}} --> E[/Input/] --> F[/Output\\]
+      B --> G{Linked?} --> H{Outlined?}:::accent
+      click G "https://example.org/"
+      click H "https://example.org/"
+      classDef accent stroke:tomato
       style C fill:gold`),
   );
   const flowchart = page.locator('#root [data-chat-mermaid] svg.flowchart');
-  await flowchart.locator('rect.decision').waitFor();
+  await flowchart.locator('rect.decision').first().waitFor();
   assert.equal(
     await flowchart.locator('.node rect.basic').evaluate((el) => window.getComputedStyle(el).rx),
     '14px',
   );
-  const fill = (text) =>
+  const colors = (text) =>
     flowchart
       .locator('.node')
       .filter({ hasText: text })
       .locator('.label-container')
-      .evaluate((el) => window.getComputedStyle(el).fill);
-  const step = await fill('Start');
-  assert.notEqual(await fill('Ready?'), step);
-  assert.equal(await fill('Done?'), 'rgb(255, 215, 0)');
+      .evaluate((el) => {
+        const { fill, stroke } = window.getComputedStyle(el);
+        return { fill, stroke };
+      });
+  const step = await colors('Start');
+  const decision = await colors('Ready?');
+  assert.notEqual(decision.fill, step.fill);
+  assert.notEqual(decision.stroke, step.stroke);
+  assert.equal(await flowchart.locator('a .label-container').count(), 2);
+  assert.deepEqual(await colors('Linked?'), decision);
+  assert.deepEqual(await colors('Done?'), { ...decision, fill: 'rgb(255, 215, 0)' });
+  assert.deepEqual(await colors('Outlined?'), { ...decision, stroke: 'rgb(255, 99, 71)' });
   for (const text of ['Hexagon', 'Input', 'Output']) {
-    assert.equal(await fill(text), step);
+    assert.deepEqual(await colors(text), step);
   }
   assert.deepEqual(pageErrors, []);
   console.log(
