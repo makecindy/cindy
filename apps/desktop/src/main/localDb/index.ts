@@ -32,9 +32,13 @@ import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRep
 import * as schema from './schema';
 import { loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
 import {
+  beginMigrationStartupSnapshotScope,
   checkMigrationCompatibility,
+  clearWorkerMigrationSnapshot,
   prepareMigrationRuntimeManifest,
+  publishWorkerMigrationSnapshot,
   readSchemaVersion,
+  type MigrationDirectorySnapshot,
 } from './migrationRunner';
 import {
   acquireSchemaStartupLease,
@@ -345,6 +349,8 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     assertRuntimeDbAvailable(filePath);
     return work();
   };
+  let capturedMigrationSnapshot: MigrationDirectorySnapshot | undefined;
+  const migrationSnapshotScope = beginMigrationStartupSnapshotScope();
   try {
     const schemaStartup = await runSchemaStartupPolicy({
       sharedPassive: passiveSharedUserData,
@@ -374,6 +380,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     });
     assertRuntimeDbAvailable(filePath);
     if (!schemaStartup.ready) {
+      clearWorkerMigrationSnapshot();
       const compatibility = schemaStartup.compatibility;
       const message = schemaMaintenanceReadOnly
         ? buildPackagedReadOnlyCompatibilityMessage(compatibility)
@@ -398,6 +405,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
       );
       return { ready: false, error: { code: 'MIGRATE_FAILED', message } };
     }
+    capturedMigrationSnapshot = migrationSnapshotScope.scope.get(path.resolve(getDrizzleDir()));
     if (schemaStartup.compatibility) {
       log.info(
         JSON.stringify({
@@ -411,6 +419,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
       );
     }
   } catch (err) {
+    clearWorkerMigrationSnapshot();
     if (runtimeCorruptFiles.has(filePath)) {
       closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
       throw runtimeCorruptFiles.get(filePath);
@@ -428,6 +437,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     showFatalDialog('本地数据库 schema 迁移失败', message, 'MIGRATE_FAILED');
     return { ready: false, error: { code: 'MIGRATE_FAILED', message } };
   } finally {
+    migrationSnapshotScope.restore();
     startupWriterLease?.release();
     startupWriterLease = null;
   }
@@ -487,6 +497,13 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     throw corruption;
   }
   startOptimizeSchedule();
+  if (capturedMigrationSnapshot) {
+    publishWorkerMigrationSnapshot(
+      capturedMigrationSnapshot,
+      filePath,
+      localDbHostUi().isPackaged(),
+    );
+  }
 
   log.info(JSON.stringify({ event: 'localDb.ensureReady.ok', userId, dbPath: filePath }));
   return { ready: true };
@@ -553,6 +570,7 @@ export function markRuntimeDbCorrupt(userId = _currentUserId, error?: Error): vo
     runtimeCorruptFiles.set(filePath, error ?? Object.assign(new Error('Database access stopped after SQLite corruption.'), { code: 'SQLITE_CORRUPT' }));
   }
   if (_currentDbPath === filePath) stopOptimizeSchedule();
+  clearWorkerMigrationSnapshot();
 }
 
 export interface CloseDbOptions {
