@@ -275,4 +275,75 @@ describe('concurrent recovery for aliases of the same source file', () => {
     }
     expect(selectFile).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps distinct Windows files in a case-sensitive directory separate during recovery', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    stat.mockReset();
+    const upper = 'C:\\WeChat\\Report.png';
+    const lower = 'C:\\WeChat\\report.png';
+    const granted = new Set<string>();
+    stat.mockImplementation(async (target: string) => {
+      if (target === upper) return { isFile: () => true, dev: 1n, ino: 42n };
+      if (target === lower) return { isFile: () => true, dev: 1n, ino: 43n };
+      throw new Error('ENOENT');
+    });
+    const selectFile = vi.fn(async (target: string) => {
+      granted.add(target);
+      return target;
+    });
+    const readUpper = vi.fn(async () => {
+      if (!granted.has(upper)) throw deniedFor(upper);
+      return 'upper-ok';
+    });
+    const readLower = vi.fn(async () => {
+      if (!granted.has(lower)) throw deniedFor(lower);
+      return 'lower-ok';
+    });
+    try {
+      const results = await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.all([
+        readWithSourceFileAccessRecovery(upper, readUpper),
+        readWithSourceFileAccessRecovery(lower, readLower),
+      ]));
+      expect(results).toEqual(['upper-ok', 'lower-ok']);
+      expect(selectFile).toHaveBeenCalledTimes(2);
+      expect(selectFile).toHaveBeenNthCalledWith(1, upper);
+      expect(selectFile).toHaveBeenNthCalledWith(2, lower);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('reuses Windows authorization across case variants only when file identity matches', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    stat.mockReset();
+    const upper = 'C:\\WeChat\\Report.png';
+    const lower = 'C:\\WeChat\\report.png';
+    let authorized = false;
+    stat.mockImplementation(async () => ({ isFile: () => true, dev: 1n, ino: 42n }));
+    const selectFile = vi.fn(async (target: string) => {
+      authorized = true;
+      return target;
+    });
+    const readUpper = vi.fn(async () => {
+      if (!authorized) throw deniedFor(upper);
+      return 'upper-ok';
+    });
+    const readLower = vi.fn(async () => {
+      if (!authorized) throw deniedFor(lower);
+      return 'lower-ok';
+    });
+    try {
+      const results = await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} }, () => Promise.all([
+        readWithSourceFileAccessRecovery(upper, readUpper),
+        readWithSourceFileAccessRecovery(lower, readLower),
+      ]));
+      expect(results).toEqual(['upper-ok', 'lower-ok']);
+      expect(selectFile).toHaveBeenCalledTimes(1);
+      expect(selectFile).toHaveBeenCalledWith(upper);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
 });

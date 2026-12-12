@@ -122,8 +122,24 @@ async function isSelectedSource(source: string, selected: string): Promise<boole
 
 function normalizeSourceKey(source: string): string {
   return process.platform === 'win32'
-    ? path.win32.normalize(source).toLowerCase()
+    ? path.win32.normalize(source)
     : path.normalize(source);
+}
+
+async function hasAuthorizedEquivalent(
+  scope: SourceFileAccessRecoveryScope,
+  source: string,
+  sourceKey: string,
+): Promise<boolean> {
+  if (scope.authorized.has(sourceKey)) return true;
+  if (process.platform !== 'win32') return false;
+  for (const granted of scope.authorized) {
+    if (await isSelectedSource(source, granted)) {
+      scope.authorized.add(sourceKey);
+      return true;
+    }
+  }
+  return false;
 }
 
 async function confirmSourceAccessSerialized(
@@ -149,7 +165,17 @@ async function confirmSourceAccessSerialized(
     }
     if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
     if (scope.selectFailed) throw createSourceFileAccessError();
-    if (scope.authorized.has(sourceKey)) return;
+    if (await hasAuthorizedEquivalent(scope, source, sourceKey)) {
+      if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
+      return;
+    }
+    try {
+      scope.assertCurrent();
+    } catch (assertError) {
+      attachDiagnosticCause(originalError, assertError);
+      throw originalError;
+    }
+    if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
     if (scope.attempted.has(sourceKey)) throw originalError;
     scope.attempted.add(sourceKey);
     let selected: string | null;
@@ -166,6 +192,8 @@ async function confirmSourceAccessSerialized(
       throw createSourceFileAccessError();
     }
     scope.authorized.add(sourceKey);
+    const selectedKey = normalizeSourceKey(selected);
+    if (selectedKey !== sourceKey) scope.authorized.add(selectedKey);
   } finally {
     release();
   }
