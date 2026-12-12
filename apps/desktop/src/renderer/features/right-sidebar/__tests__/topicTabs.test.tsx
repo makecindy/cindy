@@ -27,8 +27,13 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 vi.mock('@/features/bots/ChatThreadPanel', async () => {
   const { useNavigate } = await import('react-router-dom');
   return {
-    ChatThreadPanel: ({ group, rootId }: { group: { id: string }; rootId: string }) => {
+    ChatThreadPanel: ({ group, rootId, sharedReplies }: {
+      group: { id: string };
+      rootId: string;
+      sharedReplies?: ReadonlyMap<string, { messageId: string; bySelf: boolean }>;
+    }) => {
       if (mocks.inSidebarWindow) useNavigate();
+      mocks.sharedReplies.set(rootId, sharedReplies);
       return <div data-testid="mock-chat-thread-panel">{`${group.id}:${rootId}`}</div>;
     },
   };
@@ -73,6 +78,7 @@ const mocks = vi.hoisted(() => ({
   visibilityRequests: [] as Array<{ visibility: string; sessionId?: string }>,
   inSidebarWindow: false,
   inSidebarTabWindow: false,
+  sharedReplies: new Map<string, ReadonlyMap<string, { messageId: string; bySelf: boolean }> | undefined>(),
 }));
 
 vi.mock('@/lib/sidebarWindow', () => ({
@@ -138,6 +144,7 @@ beforeEach(() => {
   mocks.visibilityRequests = [];
   mocks.inSidebarWindow = false;
   mocks.inSidebarTabWindow = false;
+  mocks.sharedReplies.clear();
   offVisibility = onRequestRightSidebarVisibility((visibility, opts) => {
     mocks.visibilityRequests.push({ visibility, sessionId: opts.sessionId });
   });
@@ -267,6 +274,44 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
     await act(async () => pending[1]!({ ok: false }));
     expect(getBotGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the reader\'s own share of a thread reply when another member shares the same reply', async () => {
+    const groupId = 'g-shared';
+    const share = (overrides: Record<string, unknown> = {}) => ({
+      messageId: 'reply-u1', threadRootId: 'u1', status: 'available', authorKind: 'user', authorBotId: null,
+      authorName: '我', sharedByAuthor: true, content: '原话', attachments: [], createdAt: 1, edited: false, ...overrides,
+    });
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: {
+        id: groupId, serverBacked: true, members: [], round: { status: 'idle', speakers: [] },
+        messages: [
+          { id: 's-own', isSelf: true, authorKind: 'user', threadShare: share() },
+          { id: 's-other', isSelf: false, authorKind: 'user', threadShare: share() },
+          { id: 's-loading', isSelf: true, authorKind: 'user', threadShare: share({ messageId: 'reply-u2', status: 'loading' }) },
+          { id: 's-bot', authorKind: 'bot', threadShare: share({ messageId: 'reply-u3', authorKind: 'bot' }) },
+          { id: 's-elsewhere', isSelf: true, authorKind: 'user', threadShare: share({ messageId: 'reply-u4', threadRootId: 'other' }) },
+        ],
+      },
+    }));
+    Object.assign(window.electronAPI, { maker: { getBotGroup, listBotGroups: vi.fn() } });
+    const ctx = {
+      sessionId: botGroupSidebarSessionId(groupId),
+      tabId: 'shared-tab',
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    render(<GroupThreadTabBody state={{ groupId, rootId: 'u1' }} ctx={ctx} />, { wrapper: ConfirmDialogProvider });
+    await waitFor(() => expect(screen.getByTestId('mock-chat-thread-panel')).toBeTruthy());
+    const shared = mocks.sharedReplies.get('u1');
+    expect(shared?.get('reply-u1')).toEqual({ messageId: 's-own', bySelf: true });
+    expect(shared?.has('reply-u2')).toBe(false);
+    expect(shared?.get('reply-u3')).toEqual({ messageId: 's-bot', bySelf: false });
+    expect(shared?.has('reply-u4')).toBe(false);
   });
   it('opens, deduplicates, updates focus, and focuses popped-out windows for group topic tabs', async () => {
     const sid = botGroupSidebarSessionId('g1');

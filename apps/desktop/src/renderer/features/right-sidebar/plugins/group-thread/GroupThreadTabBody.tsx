@@ -27,7 +27,7 @@ import {
 } from '@/features/bots/botGroupSidebarSession';
 import { cachedBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { botGroupApi } from '@/features/bots/botGroupStore';
-import { botGroupErrorKey } from '@/features/bots/botGroupPresentation';
+import { botGroupErrorKey, collectBotGroupSharedReplies } from '@/features/bots/botGroupPresentation';
 import { botGroupMemberDisplayName } from '@/features/bots/BotGroupTimelineModel';
 import type { BotGroupLiveSpeaker } from '@/features/bots/BotGroupLiveStatus';
 import { useBotGroupWorkTargets } from '@/features/bots/useBotGroupWorkTargets';
@@ -201,18 +201,10 @@ export function GroupThreadTabBody({
       });
   }, [group, memberById, remoteDevices, state.rootId, t, workTargets]);
 
-  const sharedReplies = useMemo<BotGroupSharedReplies>(() => {
-    const map = new Map<string, { messageId: string; bySelf: boolean }>();
-    for (const message of group?.messages ?? []) {
-      if (message.threadShare?.threadRootId === state.rootId && message.threadShare.messageId) {
-        map.set(message.threadShare.messageId, {
-          messageId: message.id,
-          bySelf: message.isSelf !== false,
-        });
-      }
-    }
-    return map;
-  }, [group?.messages, state.rootId]);
+  const sharedReplies = useMemo<BotGroupSharedReplies>(
+    () => collectBotGroupSharedReplies(group?.messages ?? [], state.rootId),
+    [group?.messages, state.rootId],
+  );
 
   const handleStop = useCallback(
     async (scope?: 'all') => {
