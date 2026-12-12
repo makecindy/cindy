@@ -77,7 +77,8 @@ import {
 import { getDefaultNewTaskWorkingDir } from '@/state/defaultNewTaskWorkingDir';
 import { themeService } from '@/themes/theme-service';
 import type { Theme as ColorTheme } from '@/themes/types';
-import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
+import { BRAND_ICON_SIZE, ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
+import { useDraftHeaderWrapMotion } from './useDraftHeaderWrapMotion';
 import { ChatInput } from '@/components/new-chat/ChatInput';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { stripDraftProjectMentions, stripLocalMentionChips } from './lib/draftProjectMentions';
@@ -873,6 +874,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     responsiveBreakpoints: DRAFT_INPUT_WIDTH_BREAKPOINTS,
   });
   const isDraftNarrow = inputWidthBand === 0;
+  const draftRowRef = useRef<HTMLDivElement>(null);
+  const draftChipsRef = useRef<HTMLDivElement>(null);
+  const draftContentRef = useRef<HTMLDivElement>(null);
+  useDraftHeaderWrapMotion(draftRowRef, draftChipsRef, draftContentRef, BRAND_ICON_SIZE);
   const isDraftToolbarNarrow = inputWidthBand <= 1;
   const { createSession: createSessionRow, hasSessions: hasLocalTasks, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessionsSummary();
   const createSessionErrorRef = useRef<unknown>(null);
@@ -9425,16 +9430,18 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             )}
           >
             <div
-              className="relative flex w-full flex-col items-start"
+              ref={draftRowRef}
+              className="relative flex w-full flex-wrap items-end gap-x-4"
               style={{ maxWidth: inputWidth }}
             >
+              <ThemeBrandLockup
+                theme={activeColorTheme}
+                testId="create-agent-brand-lockup"
+                className="mb-3.5 mr-auto shrink-0"
+              />
               <div
-                className={cn(
-                  'inline-flex items-center gap-2',
-                  isDraftNarrow
-                    ? 'static order-2 mb-3 w-full flex-wrap justify-start'
-                    : 'absolute right-0 top-[22px] z-raised',
-                )}
+                ref={draftChipsRef}
+                className="mb-3 flex min-w-0 flex-wrap items-center gap-2"
               >
                 <DeviceSwitcherPill
                   devices={selectableDevices}
@@ -9556,15 +9563,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onOrganizeWorkspace={handleOrganizeWorkspace}
                 />
               </div>
-              <ThemeBrandLockup
-                theme={activeColorTheme}
-                testId="create-agent-brand-lockup"
-                className={cn('mb-3.5', isDraftNarrow && 'order-1')}
-              />
 
-              <div
-                className={cn('flex w-full flex-col items-start gap-0', isDraftNarrow && 'order-3')}
-              >
+              <div ref={draftContentRef} className="flex w-full flex-col items-start gap-0">
                 <div className="w-full">
                   {!effectiveRemoteHostId && (
                     <div className="mb-3 empty:hidden">
