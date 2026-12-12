@@ -1122,6 +1122,9 @@ export const schedules = sqliteTable(
       .notNull()
       .default('agent'),
     scriptConfig: text('script_config'),
+    lifecycle: text('lifecycle', { enum: ['oneshot', 'resident'] }).notNull().default('oneshot'),
+    residentConfig: text('resident_config'),
+    residentLease: text('resident_lease'),
     webhookTrigger: text('webhook_trigger'),
     source: text('source').default('user'),
     projectConfigId: text('project_config_id'),
@@ -1628,12 +1631,64 @@ export const rightSidebarTabs = sqliteTable(
 
 export const agentInputQueueSnapshots = sqliteTable('agent_input_queue_snapshots', {
   sessionId: text('session_id')
-    .primaryKey()
     .references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
   payload: text('payload').notNull(),
   updatedAt: integer('updated_at').notNull(),
-});
+  source: text('source'),
+  messageId: text('message_id'),
+  authority: text('authority'),
+  phase: text('phase', { enum: ['pending', 'claimed', 'settled'] }),
+  targetSessionId: text('target_session_id'),
+  targetClientId: text('target_client_id'),
+}, t => ({
+  session: uniqueIndex('agent_input_queue_snapshots_session_idx').on(t.sessionId),
+  ingress: uniqueIndex('task_inbox_ingress_key_idx').on(t.source, t.messageId),
+  pending: index('task_inbox_ingress_pending_idx').on(t.source, t.phase, t.updatedAt),
+  receipt: uniqueIndex('task_inbox_receipt_idx').on(t.targetSessionId, t.targetClientId),
+  owner: check('task_inbox_owner_check', sql`(
+    ${t.sessionId} IS NOT NULL AND ${t.source} IS NULL AND ${t.messageId} IS NULL AND ${t.authority} IS NULL AND ${t.phase} IS NULL AND ${t.targetSessionId} IS NULL AND ${t.targetClientId} IS NULL
+  ) OR (
+    ${t.sessionId} IS NULL AND ${t.source} IS NOT NULL AND ${t.messageId} IS NOT NULL AND ${t.authority} IS NOT NULL AND ${t.phase} IS NOT NULL
+    AND ${t.phase} IN ('pending', 'claimed', 'settled')
+    AND ((${t.targetSessionId} IS NULL AND ${t.targetClientId} IS NULL) OR (${t.phase} <> 'pending' AND ${t.targetSessionId} IS NOT NULL AND ${t.targetClientId} IS NOT NULL))
+  )`),
+}));
 
+export const taskInboxExecutionTerminals = sqliteTable('task_inbox_execution_terminals', {
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  executorId: text('executor_id').notNull(),
+  eventId: text('event_id').notNull(),
+  clearedAt: integer('cleared_at'),
+  result: text('result').notNull(),
+  receivedAt: integer('received_at').notNull(),
+}, t => ({ pk: primaryKey({ columns: [t.sessionId, t.executorId, t.eventId] }) }));
+
+export const taskInboxWaits = sqliteTable('task_inbox_waits', {
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  waitId: text('wait_id').notNull(),
+  clearedAt: integer('cleared_at'),
+  executorId: text('executor_id').notNull(),
+  eventType: text('event_type').notNull(),
+  state: text('state', { enum: ['waiting', 'matched', 'cancelled'] }).notNull(),
+  matchedEventId: text('matched_event_id'),
+  createdAt: integer('created_at').notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.sessionId, t.waitId] }),
+  stateCheck: check('task_inbox_wait_state_check', sql`(${t.state} = 'waiting' AND ${t.matchedEventId} IS NULL) OR (${t.state} = 'matched' AND ${t.matchedEventId} IS NOT NULL) OR ${t.state} = 'cancelled'`),
+}));
+
+export const taskInboxObservations = sqliteTable('task_inbox_observations', {
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  waitId: text('wait_id').notNull(),
+  eventId: text('event_id').notNull(),
+  clearedAt: integer('cleared_at'),
+  executorId: text('executor_id').notNull(),
+  eventType: text('event_type').notNull(),
+  result: text('result').notNull(),
+  receivedAt: integer('received_at').notNull(),
+}, t => ({
+  pk: primaryKey({ columns: [t.sessionId, t.waitId, t.eventId] }),
+}));
 export const deviceLinkOwnership = sqliteTable('device_link_ownership', {
   id: integer('id').primaryKey(),
   ownerId: text('owner_id').notNull(),

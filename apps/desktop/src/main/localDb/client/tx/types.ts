@@ -329,6 +329,7 @@ export interface SessionsRenameTitleResult {
 }
 
 export interface SessionsSetStatusArgs {
+  residentFence?: { scheduleId: string; generation: number };
   projectGuard?: ProjectArchiveGuard;
   sessionIds: string[];
   status: 'active' | 'archived';
@@ -395,6 +396,7 @@ export interface MessageInsertArgs {
   guarded: boolean;
   expectedClearBoundaryMs?: number | null;
   requireNoUserMessage?: boolean;
+  acceptInboxInput?: boolean;
   publication?: 'stage' | 'publish' | 'discard' | 'rollback';
   publicationGuard?: MessagePublicationGuard;
 }

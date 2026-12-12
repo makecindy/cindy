@@ -47,12 +47,55 @@ export interface HookRequestLedger {
   listPending(connectionId: string): HookTerminalRecord[];
   set(record: HookTerminalRecord): boolean;
   markSent(connectionId: string, requestId: string): boolean;
+  cancellationStatus?(connectionId: string, requestId: string): 'cancelled' | 'clear' | 'unavailable';
+  recordCancellation?(connectionId: string, requestId: string): boolean;
+  listCancellations?(connectionId: string): string[] | null;
+  removeCancellation?(connectionId: string, requestId: string): boolean;
   prune?(): void;
 }
 
+interface CancellationIntent {
+  connectionId: string;
+  requestId: string;
+}
+
 interface LedgerFile {
-  version: typeof FILE_VERSION;
+  version: 1 | 2;
   entries: HookTerminalRecord[];
+  cancellations?: CancellationIntent[];
+}
+
+const CANCELLATION_PREFIX = '\u0000hook-cancellation:';
+const CANCELLATION_ID = 'hook-cancellation';
+
+function cancellationRecord(intents: CancellationIntent[]): HookTerminalRecord {
+  return {
+    connectionId: CANCELLATION_PREFIX + JSON.stringify(intents.map(item => [item.connectionId, item.requestId])),
+    requestId: CANCELLATION_ID,
+    ack: { requestId: CANCELLATION_ID, result: 'accepted', reason: null, sessionId: CANCELLATION_ID, queuePosition: null },
+    turnEnd: { requestId: CANCELLATION_ID, externalKey: CANCELLATION_ID, sessionId: CANCELLATION_ID,
+      status: 'cancelled', finalText: '', errorMessage: null, usage: { durationMs: null } },
+    delivery: 'pending', completedAt: Number.MAX_VALUE,
+  };
+}
+
+function parseCancellation(record: HookTerminalRecord): CancellationIntent[] | null {
+  if (!record.connectionId.startsWith(CANCELLATION_PREFIX)) return null;
+  try {
+    const encoded: unknown = JSON.parse(record.connectionId.slice(CANCELLATION_PREFIX.length));
+    const pairs = Array.isArray(encoded) && typeof encoded[0] === 'string' ? [encoded] : encoded;
+    if (!Array.isArray(pairs) || !pairs.length || !pairs.every(pair => Array.isArray(pair) && pair.length === 2
+      && pair.every(value => typeof value === 'string' && value.length > 0))) throw new Error('Invalid intent');
+    const intents = pairs.map(pair => ({ connectionId: pair[0] as string, requestId: pair[1] as string }));
+    const expected = cancellationRecord(intents);
+    if (Array.isArray(encoded) && typeof encoded[0] === 'string') expected.connectionId = record.connectionId;
+    if (JSON.stringify(record) === JSON.stringify(expected)) return intents;
+  } catch { }
+  throw new Error('Invalid cancellation record');
+}
+
+function serializeLedger(entries: HookTerminalRecord[], cancellations: CancellationIntent[]): string {
+  return JSON.stringify({ version: FILE_VERSION, entries: [...entries, ...(cancellations.length ? [cancellationRecord(cancellations)] : [])] });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -146,6 +189,7 @@ export function createHookRequestLedger(deps: {
   const pendingTtlMs = Math.max(0, Math.floor(deps.pendingTtlMs ?? HOOK_TERMINAL_DELIVERY_TTL_MS));
   const now = deps.now ?? Date.now;
   let cachedEntries: HookTerminalRecord[] | undefined;
+  let cancellations: CancellationIntent[] = [];
 
   function pendingExpired(entry: HookTerminalRecord, nowMs: number): boolean {
     return (
@@ -173,24 +217,36 @@ export function createHookRequestLedger(deps: {
     }
     if (utf8ByteLength(raw) > maxFileBytes) {
       deps.log.warn('read hook request ledger failed (file-too-large)');
-      cachedEntries = [];
-      return cachedEntries;
+      return null;
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
       deps.log.warn('read hook request ledger failed (invalid-json)');
-      cachedEntries = [];
-      return cachedEntries;
+      return null;
     }
-    if (!isRecord(parsed) || parsed.version !== FILE_VERSION || !Array.isArray(parsed.entries)) {
+    if (!isRecord(parsed) || (parsed.version !== FILE_VERSION && parsed.version !== 2) || !Array.isArray(parsed.entries)
+      || !parsed.entries.every(isTerminalRecord) || (parsed.version === 2 && (!Array.isArray(parsed.cancellations)
+        || !parsed.cancellations.every((item: unknown) => isRecord(item) && typeof item.connectionId === 'string'
+          && item.connectionId.length > 0 && typeof item.requestId === 'string' && item.requestId.length > 0)))) {
       deps.log.warn('read hook request ledger failed (invalid-shape)');
-      cachedEntries = [];
-      return cachedEntries;
+      return null;
     }
-    cachedEntries = parsed.entries.filter(isTerminalRecord);
-    return cachedEntries;
+    try {
+      cancellations = parsed.version === 2 ? parsed.cancellations as CancellationIntent[] : [];
+      const entries: HookTerminalRecord[] = [];
+      for (const entry of parsed.entries) {
+        const intent = parseCancellation(entry);
+        if (intent) cancellations.push(...intent);
+        else entries.push(entry);
+      }
+      cachedEntries = entries;
+      return cachedEntries;
+    } catch {
+      deps.log.warn('read hook request ledger failed (invalid-cancellation)');
+      return null;
+    }
   }
 
   function release(media: HookMediaReference[] | undefined): void {
@@ -238,11 +294,10 @@ export function createHookRequestLedger(deps: {
       (entry) => !sameRequest(entry, record.connectionId, record.requestId),
     );
     next.push(record);
-    let data: LedgerFile = { version: FILE_VERSION, entries: next };
-    let serialized = JSON.stringify(data);
+    let serialized = serializeLedger(next, cancellations);
     const mediaBudget = () => next.reduce((sum, entry) => sum +
       (entry.media ?? []).reduce((bytes, ref) => bytes + Math.ceil(ref.bytes / 3) * 4, 0), 0);
-    while (next.length > maxEntries || utf8ByteLength(serialized) + mediaBudget() > maxFileBytes) {
+    while (next.length + Number(cancellations.length > 0) > maxEntries || utf8ByteLength(serialized) + 1 + mediaBudget() > maxFileBytes) {
       let removable = -1;
       let oldest = Number.POSITIVE_INFINITY;
       for (let index = 0; index < next.length; index += 1) {
@@ -258,12 +313,11 @@ export function createHookRequestLedger(deps: {
         return false;
       }
       next.splice(removable, 1);
-      data = { version: FILE_VERSION, entries: next };
-      serialized = JSON.stringify(data);
+      serialized = serializeLedger(next, cancellations);
     }
 
     try {
-      atomicWriteFileSync(deps.filePath, `${serialized}\n`);
+      atomicWriteFileSync(deps.filePath, `${serialized}\n`, { durable: true });
       cachedEntries = next;
       const retained = new Set(next.flatMap((entry) => entry.media?.map((ref) => ref.refId) ?? []));
       release(entries.flatMap((entry) => entry.media ?? []).filter((ref) => !retained.has(ref.refId)));
@@ -303,6 +357,64 @@ export function createHookRequestLedger(deps: {
     },
 
     set: writeRecord,
+
+    cancellationStatus(connectionId, requestId) {
+      if (readEntries() === null) return 'unavailable';
+      return cancellations.some(item => sameRequest(item, connectionId, requestId)) ? 'cancelled' : 'clear';
+    },
+
+    listCancellations(connectionId) {
+      if (readEntries() === null) return null;
+      return cancellations.filter(item => item.connectionId === connectionId).map(item => item.requestId);
+    },
+
+    removeCancellation(connectionId, requestId) {
+      const entries = readEntries();
+      if (entries === null) return false;
+      const next = cancellations.filter(item => !sameRequest(item, connectionId, requestId));
+      if (next.length === cancellations.length) return true;
+      try {
+        atomicWriteFileSync(deps.filePath, `${serializeLedger(entries, next)}\n`, { durable: true });
+        cancellations = next;
+        return true;
+      } catch (error) {
+        deps.log.warn(`remove hook cancellation failed (${safeErrorCode(error)})`);
+        return false;
+      }
+    },
+
+    recordCancellation(connectionId, requestId) {
+      if (!connectionId || !requestId) return false;
+      const entries = readEntries();
+      if (entries === null) return false;
+      if (cancellations.some(item => sameRequest(item, connectionId, requestId))) return true;
+      const next = [...cancellations, { connectionId, requestId }];
+      const retained = [...entries];
+      let serialized = serializeLedger(retained, next);
+      const mediaBytes = () => retained.reduce((sum, entry) => sum + (entry.media ?? [])
+        .reduce((bytes, ref) => bytes + Math.ceil(ref.bytes / 3) * 4, 0), 0);
+      while (retained.length + 1 > maxEntries || utf8ByteLength(serialized) + 1 + mediaBytes() > maxFileBytes) {
+        const removable = retained.reduce((best, entry, index) => reclaimable(entry, now())
+          && (best < 0 || entry.completedAt < retained[best].completedAt) ? index : best, -1);
+        if (removable < 0) {
+          deps.log.warn('write hook cancellation skipped (ledger-limit)');
+          return false;
+        }
+        retained.splice(removable, 1);
+        serialized = serializeLedger(retained, next);
+      }
+      try {
+        atomicWriteFileSync(deps.filePath, `${serialized}\n`, { durable: true });
+        cachedEntries = retained;
+        cancellations = next;
+        const retainedRefs = new Set(retained.flatMap(entry => entry.media?.map(ref => ref.refId) ?? []));
+        release(entries.flatMap(entry => entry.media ?? []).filter(ref => !retainedRefs.has(ref.refId)));
+        return true;
+      } catch (error) {
+        deps.log.warn(`write hook cancellation failed (${safeErrorCode(error)})`);
+        return false;
+      }
+    },
 
     markSent(connectionId, requestId) {
       const entries = readEntries();

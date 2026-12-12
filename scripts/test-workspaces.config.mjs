@@ -120,6 +120,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'src/main/__tests__/residentOwnerPackaging.guard.test.ts',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
@@ -309,8 +310,19 @@ export default {
   workspaces: [
     requiredUnitWorkspace('cindy-headless', 'apps/cindy-headless'),
     requiredUnitWorkspace('@cindy/remote-daemon', 'apps/remote-daemon'),
-    noCollectableWorkspace('@cindy/host', 'apps/host',
-      'Uses node:test and runs in the dedicated Host regressions CI job on macOS, Windows and Linux (pnpm --dir apps/host test).'),
+    {
+      name: '@cindy/host',
+      cwd: 'apps/host',
+      status: 'required',
+      tiers: {
+        guard: {
+          status: 'required',
+          coverage: 'allowlist',
+          command: { type: 'packageBin', bin: 'node', args: ['--test'] },
+          include: ['src/hostResidentOwnerWiring.guard.test.mjs'],
+        },
+      },
+    },
     {
       name: 'desktop',
       cwd: 'apps/desktop',

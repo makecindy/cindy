@@ -1,7 +1,16 @@
 import { z } from 'zod';
 
-import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
+import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCHEDULE_LIFECYCLE, SCRIPT_CAPABILITY } from './_enums.js';
+import {
+  assertCronAndTimezoneValid,
+  buildJsonResult,
+  residentConfigInputSchema,
+  RESIDENT_CONFIG_DEFAULTS_TEXT,
+  RESIDENT_CONFIG_KEYS_TEXT,
+  resolveGroupDeliveryInput,
+  resolveResidentAdmission,
+  withScheduler,
+} from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -41,7 +50,14 @@ export function registerScheduleCreateTool(
       '(9) 既有工作流程中的自动跟进，沿用该流程明确的频率、执行引擎、静默与通知默认值；用户在线也不需要为这些默认值另行确认。用户主动新建独立任务时，若关键实体或会实质改变目标的参数缺失，先询问，不盲猜；用户已明确说明或已有流程定义的参数不重复问。' +
       '(10) **仅运行脚本模式（零 token）**：executionMode="script" 时不启动 agent，宿主直接执行 scriptConfig.command（cwd=workingDir，必填本地项目目录）；脚本经 stdout/stdin 的 cindy-script/1 JSONL 协议回调宿主受限能力，能力按 scriptConfig.capabilities 白名单授予（默认全拒）。script 模式不需要 prompt（可省），不支持 useWorktree / persistentSession。单任务跟进应传 bindToCurrentSession=true 或 targetSessionId：它是脚本的生命周期绑定及唯一投递目标，普通目标归档后会像用户发消息一样恢复原任务，完成后保持激活；目标删除或不存在时自动暂停，恢复任务不会自动恢复已暂停的调度。未绑定脚本保留独立任务语义。与 preRunHook 的分工：preRunHook 只是"要不要跑"的闸门，script 模式是"任务本体就是脚本"。' +
       '(11) 在另一台电脑上创建：传 device=那台电脑的 deviceId（同账号、在线、已开启远程控制）。workingDir 必须是那台电脑上已存在的目录，或省略。model / providerId 用 schedule_list_models 的 agentDeviceId=同一台电脑 得到的目录，不要用本机来源 id。不能 bindToCurrentSession。创建回执若是 REMOTE_RESULT_UNKNOWN 或 REMOTE_TIMEOUT，先 schedule_list / schedule_get 确认没有重复再建，不要盲重试。若要迁移已有任务，先 schedule_get 读取源定义，在目标电脑创建并 schedule_get 回读确认后再暂停源任务；创建或暂停回执不明时先查询状态，不要盲目重试。' +
-      '(12) **原生独立专属任务绑定（dedicatedSession）**：需要把新自动化解耦到一条全新独立任务（如多 PR 并行跟进、/goal 中独立跟进）时，传 dedicatedSession={title,useWorktree:"auto"}（插件等无当前会话上下文的调用方须同时传 sourceSessionId）。宿主原子新建空任务并按需建托管 worktree（零 LLM token、沿用来源任务权限档不提权），直接将调度绑定到该任务；调度创建失败时自动回滚新任务与 worktree。',
+      '(12) **原生独立专属任务绑定（dedicatedSession）**：需要把新自动化解耦到一条全新独立任务（如多 PR 并行跟进、/goal 中独立跟进）时，传 dedicatedSession={title,useWorktree:"auto"}（插件等无当前会话上下文的调用方须同时传 sourceSessionId）。宿主原子新建空任务并按需建托管 worktree（零 LLM token、沿用来源任务权限档不提权），直接将调度绑定到该任务；调度创建失败时自动回滚新任务与 worktree。' +
+      '(13) **运行方式（lifecycle）**：默认 oneshot（跑完即止，既有行为）。需要常驻进程（如长连接监听、持续盯梢）时传 lifecycle="resident"，宿主保持一个执行体常驻并定时心跳，异常自动重启、超限熔断；可用 residentConfig 调 ' +
+      RESIDENT_CONFIG_KEYS_TEXT +
+      '（均可省，默认 ' +
+      RESIDENT_CONFIG_DEFAULTS_TEXT +
+      '）。约束：必须 executionMode="script" 且传 scriptConfig.command、workingDir 为本地项目目录，不能配 preRunHook，不能 remote（device），cronExpr 只决定何时拉起不决定频次。' +
+      '适用：持续盯目录/队列、保持长连接、需要跨事件保留内存状态。不适用：必须在本机 Cindy 不在时也继续跑的负载（执行体随宿主退出）——改用系统级常驻，那时本工具管不了。' +
+      '脚本写法要点：事件循环读 stdin 逐条处理 event 帧、处理后回 event_result；心跳由宿主客户端负责，脚本不必自己发；状态与通知走协议能力帧。遇到常驻需求优先用它，不要先让用户去配系统级常驻。',
     inputShape: {
       name: z.string().min(1).describe('展示名（GUI / 通知里出现）'),
       prompt: z
@@ -52,6 +68,23 @@ export function registerScheduleCreateTool(
         .enum(EXECUTION_MODE)
         .optional()
         .describe('执行方式：agent（默认，起 agent 会话跑 prompt）/ script（仅运行脚本，零 token，任务本体是 scriptConfig.command）'),
+      lifecycle: z
+        .enum(SCHEDULE_LIFECYCLE)
+        .optional()
+        .describe(
+          '运行方式：oneshot（默认，每次触发跑一轮即结束）/ resident（持续运行：脚本常驻不退出，宿主按心跳判定存活，事件逐条投递）。' +
+            'resident 强制 executionMode="script"、必须给 workingDir（项目工作区）与 script、不允许 preRunHook；webhookTrigger 的批次触发省略 cronExpr。' +
+            '脚本须实现常驻协议的 ready / heartbeat / event / event_result / stop 帧；stop 之后放掉执行体。',
+        ),
+      residentConfig: z
+        .object(residentConfigInputSchema)
+        .optional()
+        .describe(
+          '持续运行阈值，仅 lifecycle="resident" 生效；省略即全部用默认值（' +
+            RESIDENT_CONFIG_DEFAULTS_TEXT +
+            '）。' +
+            '约束：heartbeatTimeoutMs ≥ heartbeatIntervalMs；startTimeoutMs ≤ eventHardCapMs。',
+        ),
       scriptConfig: z
         .object({
           command: z
@@ -305,6 +338,21 @@ export function registerScheduleCreateTool(
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }
+        {
+          const admission = resolveResidentAdmission({
+            lifecycle: input.lifecycle,
+            residentConfig: input.residentConfig,
+            executionMode: input.executionMode,
+            workingDir: input.workingDir,
+            preRunHook: input.preRunHook?.command,
+            script: input.scriptConfig?.command,
+          });
+          input = {
+            ...input,
+            lifecycle: admission.lifecycle,
+            residentConfig: admission.residentConfig,
+          };
+        }
         if (input.intervalMs !== undefined) assertCronAndTimezoneValid(input.cronExpr, input.timezone);
         return runOnDevice(deps, device, async () => {
           throw new Error('invalid device: remote create must not use the local scheduler');
@@ -369,6 +417,21 @@ export function registerScheduleCreateTool(
           input = { ...input, workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
+        }
+        {
+          const admission = resolveResidentAdmission({
+            lifecycle: input.lifecycle,
+            residentConfig: input.residentConfig,
+            executionMode: input.executionMode,
+            workingDir: input.workingDir,
+            preRunHook: input.preRunHook?.command,
+            script: input.scriptConfig?.command,
+          });
+          input = {
+            ...input,
+            lifecycle: admission.lifecycle,
+            residentConfig: admission.residentConfig,
+          };
         }
         if (input.intervalMs !== undefined || dedicatedSession) {
           assertCronAndTimezoneValid(input.cronExpr, input.timezone);

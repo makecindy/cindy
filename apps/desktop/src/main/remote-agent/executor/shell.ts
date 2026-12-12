@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
+import { observeChildProcess } from '../../utils/process-observation';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
@@ -139,6 +140,8 @@ export interface RunResult {
   exitCode: number | null;
   timedOut: boolean;
   aborted: boolean;
+  signal?: NodeJS.Signals;
+  observationUnconfirmed?: boolean;
 }
 
 class OutputBuffer {
@@ -237,28 +240,62 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       };
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
+      let settled = false;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        child.stdout?.removeListener('data', onChunk);
+        child.stderr?.removeListener('data', onChunk);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        void file.cleanup();
+      };
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const observation = observeChildProcess(child, {
+        onExit: () => observation.boundCompletion(KILL_GRACE_MS + 500, () => {}),
+        onError: (error, spawnFailed) => {
+          if (!settled && !spawnFailed && !observation.exit) terminate(child);
+          fail(error);
+        },
+      });
+      let terminationRequested = false;
+      const requestTermination = () => {
+        if (terminationRequested || observation.close || observation.spawnFailed) return;
+        terminationRequested = true;
+        observation.boundCompletion(KILL_GRACE_MS + 500, () => {});
+        terminate(child);
+      };
       const timer = opts.timeoutMs && opts.timeoutMs > 0
         ? setTimeout(() => {
+            if (observation.close || observation.spawnFailed) return;
             timedOut = true;
-            terminate(child);
+            requestTermination();
           }, opts.timeoutMs)
         : undefined;
       const onAbort = () => {
+        if (observation.close || observation.spawnFailed) return;
         aborted = true;
-        terminate(child);
+        requestTermination();
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
-      child.once('error', (error) => {
-        if (timer) clearTimeout(timer);
-        opts.signal?.removeEventListener('abort', onAbort);
-        void file.cleanup();
-        reject(error);
-      });
-      child.once('close', (code) => {
-        if (timer) clearTimeout(timer);
-        opts.signal?.removeEventListener('abort', onAbort);
-        void file.cleanup();
-        resolve({ output: buffer.toBuffer(), exitCode: code, timedOut, aborted });
+      if (opts.signal?.aborted) onAbort();
+      void observation.completion.then(result => {
+        if (settled) return;
+        if (result.kind === 'error') return fail(new Error(result.spawnError));
+        settled = true;
+        const exit = result.kind === 'close' ? result : observation.exit;
+        const output = buffer.toBuffer();
+        cleanup();
+        resolve({
+          output, exitCode: exit?.code ?? null, timedOut, aborted,
+          ...(exit?.signal ? { signal: exit.signal } : {}),
+          ...(result.kind === 'kill-timeout' ? { observationUnconfirmed: true } : {}),
+        });
       });
     })();
   });
@@ -397,7 +434,8 @@ export class ShellSession {
     } finally {
       await fsp.rm(cwdFile, { force: true });
     }
-    const output = truncateOutput(result.output.toString('utf8').replace(/\s+$/, ''));
+    const output = truncateOutput(result.output.toString('utf8').replace(/\s+$/, '')) +
+      (result.observationUnconfirmed ? '\n[Process exit or output closure was not confirmed]' : '');
     if (result.aborted) {
       return { text: `${output}\n[Command was interrupted]`.trim(), isError: true };
     }
@@ -405,7 +443,7 @@ export class ShellSession {
       return { text: `${output}\nCommand timed out after ${formatDuration(Date.now() - started)}`.trim(), isError: true };
     }
     if (result.exitCode !== 0) {
-      return { text: `${output}${resetNote}\nExit code ${String(result.exitCode)}`.trim(), isError: true };
+      return { text: `${output}${resetNote}\n${result.signal ? `Terminated by signal ${result.signal}` : result.exitCode === null ? 'Exit result unknown' : `Exit code ${result.exitCode}`}`.trim(), isError: true };
     }
     return { text: `${output}${resetNote}`.trim() || '(No output)', isError: false };
   }
@@ -439,7 +477,13 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'a');
+    let out: number;
+    try {
+      out = fs.openSync(outputPath, 'wx');
+    } catch (error) {
+      void file.cleanup();
+      return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
+    }
     let child: ChildProcess;
     try {
       child = spawn(shell.file, shell.args, {
@@ -523,15 +567,17 @@ export class ShellSession {
       }
       emitExit(exitCode, errored);
     };
-    child.once('exit', (code) => {
-      job.exited = true;
-      void file.cleanup();
-      finalize(code, false);
-    });
-    child.once('error', () => {
-      job.exited = true;
-      void file.cleanup();
-      finalize(null, true);
+    observeChildProcess(child, {
+      onExit: ({ code }) => {
+        job.exited = true;
+        void file.cleanup();
+        finalize(code, false);
+      },
+      onError: (_error, spawnFailed) => {
+        if (spawnFailed) job.exited = true;
+        void file.cleanup();
+        finalize(null, true);
+      },
     });
     if (workTimeoutMs !== undefined) {
       job.timeoutTimer = setTimeout(() => {
@@ -630,6 +676,10 @@ export class ShellSession {
       if (!job.completedObserved) {
         job.completedObserved = true;
         this.opts.onBackgroundJobObserved?.(id);
+      }
+      if (!job.exited) {
+        terminate(job.child);
+        return { text: `Termination requested for background command ${id} (${job.command})`, isError: false };
       }
       return { text: `Background command ${id} has already finished.`, isError: false };
     }

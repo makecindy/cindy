@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { InputDeliveryReceipt } from '@cindy/device-link';
 
@@ -298,15 +298,108 @@ function stripInlineBase64(items: AgentInputQueueSnapshotItem[]): AgentInputQueu
   });
 }
 
+export interface ResidentQueueSnapshotBaseline {
+  payload: string | null;
+}
+
+export async function readResidentQueueSnapshotBaseline(sessionId: string): Promise<ResidentQueueSnapshotBaseline> {
+  const owner = queueOwner();
+  await chainWrite(sessionId, 'cancellation', async () => undefined);
+  assertQueueOwner(owner);
+  const rows = await owner.client.query<{ payload: string }>(
+    'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?', [sessionId],
+  );
+  assertQueueOwner(owner);
+  return { payload: rows[0]?.payload ?? null };
+}
+
+export async function commitResidentQueueSnapshot(
+  sessionId: string,
+  baseline: ResidentQueueSnapshotBaseline,
+  payload: string,
+  fence: { scheduleId: string; generation: number },
+): Promise<boolean> {
+  if (!fence.scheduleId || !Number.isSafeInteger(fence.generation) || fence.generation <= 0) {
+    throw new Error('Invalid resident fence');
+  }
+  if (typeof payload !== 'string' || payload.length > MAX_PAYLOAD_BYTES || !Array.isArray(JSON.parse(payload))) {
+    throw new Error('Invalid resident queue snapshot');
+  }
+  let committed = false;
+  await chainWrite(sessionId, 'snapshot', async owner => {
+    committed = await commitResidentQueueSnapshotOwned(owner, sessionId, baseline, payload, fence);
+  });
+  return committed;
+}
+
+async function commitResidentQueueSnapshotOwned(
+  owner: CurrentDbClientSnapshot,
+  sessionId: string,
+  baseline: ResidentQueueSnapshotBaseline,
+  payload: string,
+  fence: { scheduleId: string; generation: number },
+): Promise<boolean> {
+    const rows = await owner.client.query<{ sessionId: string }>(
+      `INSERT INTO agent_input_queue_snapshots (session_id, payload, updated_at)
+       SELECT ?, ?, ? WHERE EXISTS (
+         SELECT 1 FROM schedules WHERE id = ? AND status = 'active' AND (expire_at IS NULL OR expire_at > unixepoch('subsec') * 1000) AND json_valid(resident_lease)
+           AND json_extract(resident_lease, '$.generation') = ?
+           AND json_extract(resident_lease, '$.state') = 'ready'
+       ) AND ((? IS NULL AND NOT EXISTS (
+         SELECT 1 FROM agent_input_queue_snapshots WHERE session_id = ?
+       )) OR EXISTS (
+         SELECT 1 FROM agent_input_queue_snapshots WHERE session_id = ? AND payload = ?
+       ))
+       ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
+       RETURNING session_id AS sessionId`,
+      [sessionId, payload, Date.now(), fence.scheduleId, fence.generation,
+        baseline.payload, sessionId, sessionId, baseline.payload],
+    );
+    return rows.length === 1;
+}
+
+export async function updateResidentQueueSnapshot(
+  sessionId: string,
+  fence: { scheduleId: string; generation: number },
+  buildPayload: (baseline: ResidentQueueSnapshotBaseline) => string | Promise<string>,
+): Promise<boolean> {
+  if (!fence.scheduleId || !Number.isSafeInteger(fence.generation) || fence.generation <= 0) {
+    throw new Error('Invalid resident fence');
+  }
+  let committed = false;
+  await chainWrite(sessionId, 'snapshot', async owner => {
+    const rows = await owner.client.query<{ payload: string }>(
+      'SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?', [sessionId],
+    );
+    assertQueueOwner(owner);
+    const baseline = { payload: rows[0]?.payload ?? null };
+    const payload = await buildPayload(baseline);
+    assertQueueOwner(owner);
+    if (typeof payload !== 'string' || payload.length > MAX_PAYLOAD_BYTES || !Array.isArray(JSON.parse(payload))) {
+      throw new Error('Invalid resident queue snapshot');
+    }
+    committed = await commitResidentQueueSnapshotOwned(owner, sessionId, baseline, payload, fence);
+  });
+  return committed;
+}
+
 export function saveAgentInputQueueSnapshot(
   sessionId: string,
   items: AgentInputQueueSnapshotItem[],
   orcaReportsStopped = false,
   queuePausedByUser = false,
+  _verifyEditCommit?: () => Promise<boolean>,
+  residentFence?: { scheduleId: string; generation: number },
 ): Promise<void> {
   return chainWrite(sessionId, 'snapshot', async (owner) => {
     try {
       const db = owner.client.drizzle;
+      if (residentFence && (!residentFence.scheduleId || !Number.isSafeInteger(residentFence.generation) || residentFence.generation <= 0)) {
+        throw new Error('Invalid resident fence');
+      }
+      if (residentFence && (items.length === 0 || items.some(item => item.mergedDeliveryClientIds?.length))) {
+        throw new Error('Unsupported resident queue snapshot');
+      }
       if (items.length === 0 && !orcaReportsStopped) {
         await db
           .delete(agentInputQueueSnapshots)
@@ -360,13 +453,27 @@ export function saveAgentInputQueueSnapshot(
         });
       }
       const now = Date.now();
-      await db
-        .insert(agentInputQueueSnapshots)
-        .values({ sessionId, payload, updatedAt: now })
-        .onConflictDoUpdate({
-          target: agentInputQueueSnapshots.sessionId,
-          set: { payload, updatedAt: now },
-        });
+      if (residentFence) {
+        const rows = await owner.client.query<{ sessionId: string }>(
+          `INSERT INTO agent_input_queue_snapshots (session_id, payload, updated_at)
+           SELECT ?, ?, ? WHERE EXISTS (
+             SELECT 1 FROM schedules WHERE id = ? AND status = 'active' AND (expire_at IS NULL OR expire_at > unixepoch('subsec') * 1000) AND json_valid(resident_lease)
+               AND json_extract(resident_lease, '$.generation') = ?
+               AND json_extract(resident_lease, '$.state') = 'ready'
+           ) ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
+           RETURNING session_id AS sessionId`,
+          [sessionId, payload, now, residentFence.scheduleId, residentFence.generation],
+        );
+        if (rows.length !== 1) throw Object.assign(new Error('Resident lease is not current'), { code: 'PRECONDITION_FAILED' });
+      } else {
+        await db
+          .insert(agentInputQueueSnapshots)
+          .values({ sessionId, payload, updatedAt: now })
+          .onConflictDoUpdate({
+            target: agentInputQueueSnapshots.sessionId,
+            set: { payload, updatedAt: now },
+          });
+      }
       const mergedIds = new Set(persistableItems.flatMap(item =>
         Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string' && id !== item.clientId) : []));
       for (const clientId of mergedIds) {
@@ -384,11 +491,12 @@ export function saveAgentInputQueueSnapshot(
   });
 }
 
-export async function loadAllQueueSnapshotPayloads(): Promise<string[]> {
+export async function loadAllQueueSnapshotPayloads(onlyIngress = false): Promise<string[]> {
   const db = getDbClient().drizzle;
   const rows = await db
     .select({ payload: agentInputQueueSnapshots.payload })
-    .from(agentInputQueueSnapshots);
+    .from(agentInputQueueSnapshots).where(and(ne(agentInputQueueSnapshots.payload, '[]'),
+      onlyIngress ? isNotNull(agentInputQueueSnapshots.source) : undefined));
   return rows.map((r) => r.payload);
 }
 
@@ -396,7 +504,7 @@ export async function listQueuedOrcaReportSessionIds(): Promise<string[]> {
   const owner = queueOwner();
   const rows = await owner.client.query<{ sessionId: string }>(
     `SELECT session_id AS sessionId FROM agent_input_queue_snapshots
-     WHERE EXISTS (
+     WHERE session_id IS NOT NULL AND EXISTS (
        SELECT 1 FROM json_each(CASE WHEN json_valid(payload) THEN payload ELSE '[]' END) AS item
        WHERE CASE WHEN item.type = 'object' THEN
          json_type(item.value, '$.orcaReportDelivery.workerId') = 'text'
@@ -466,7 +574,12 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            AND json_type(item.value, '$.createOpts') = 'object'
            AND json_extract(item.value, '$.createOpts.agentKind')
                IN ('claude-code', 'codex', 'pi')
-           AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
+           AND (COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler' OR EXISTS (
+             SELECT 1 FROM agent_input_queue_snapshots AS receipt
+             WHERE receipt.source = 'resident-input' AND receipt.phase = 'settled'
+               AND receipt.target_session_id = snapshot.session_id
+               AND receipt.target_client_id = json_extract(item.value, '$.clientId')
+           ))
          ELSE 0 END
        )
        AND NOT EXISTS (

@@ -149,6 +149,14 @@ describe('MCP App message input and dispatch', () => {
     expect(f.deps.sendToAgentAccepted).not.toHaveBeenCalled();
   });
 
+  it('rejects an idle direct send when the agent does not accept it', async () => {
+    const f = fixture(false);
+    f.deps.sendToAgentAccepted.mockResolvedValueOnce({ accepted: false });
+    await expect(f.send()).rejects.toThrow('MCP_APP_MESSAGE_NOT_ACCEPTED');
+    expect(f.deps.enqueue).not.toHaveBeenCalled();
+    expect(f.deps.sendToAgentAccepted).toHaveBeenCalledOnce();
+  });
+
   it('passes a live guard through direct-send preparation instead of accepting a stale View', async () => {
     const f = fixture(false);
     const held = f.hold('send');

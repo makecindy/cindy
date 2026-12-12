@@ -14,6 +14,7 @@ import { buildGroupContextPrefix } from '../../desktop/src/main/hook-control/gro
 import { resolveHookInteraction } from '../../desktop/src/main/hook-control/interactions.js';
 import { listRecentHookSessions } from '../../desktop/src/main/hook-control/recentSessions.js';
 import { createHookRequestLedger } from '../../desktop/src/main/hook-control/requestLedger.js';
+import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../../desktop/src/main/localDb/taskInboxIngress.js';
 import {
   createMakerHookSessionRunner, type HookSessionRunnerPorts,
 } from '../../desktop/src/main/hook-control/session-runner.js';
@@ -86,6 +87,10 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       return ports.getAuthToken();
     },
     listAgentModels: listHookAgentModels,
+    durableInbox: getTaskInboxIngress,
+    readInboxDeliveryReceipt,
+    cancelQueuedInput: (id, clientId, check) => ports.input.cancelHookQueuedInput(id, clientId, check),
+    hasQueuedInput: (id, clientId) => ports.input.hasHookQueuedInput(id, clientId),
     assemble: store => {
       const currentStore = () => {
         try {

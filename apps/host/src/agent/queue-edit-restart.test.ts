@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,8 @@ import Database from 'better-sqlite3';
 function seed(dir: string) {
   const db = new Database(path.join(dir, 'queue.sqlite'));
   try {
-    db.exec(`CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);
+    db.exec(`CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER,
+        source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER,
         active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
       CREATE TABLE messages(client_id TEXT, session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT);`);
@@ -19,8 +21,10 @@ function seed(dir: string) {
       const item = { clientId: 'head', text: 'A', persistedContent: '{"text":"A"}', model: 'test', effort: '',
         permissionMode: 'ask', workingDir: dir, hostAcceptedAtMs: Date.now(), createOpts: { id, agentKind: 'codex', workingDir: dir },
         chatMessage: { clientId: 'head', role: 'user', content: 'A' } };
-      db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run(id, JSON.stringify([item]), Date.now());
+      db.prepare('INSERT INTO agent_input_queue_snapshots(session_id, payload, updated_at) VALUES (?, ?, ?)').run(id, JSON.stringify([item]), Date.now());
     }
+    db.exec(readFileSync(new URL('../../../desktop/drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('../../../desktop/drizzle/0180_task_inbox_wait.sql', import.meta.url), 'utf8'));
   } finally { db.close(); }
 }
 

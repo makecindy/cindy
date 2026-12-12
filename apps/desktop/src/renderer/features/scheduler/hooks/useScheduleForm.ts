@@ -1,6 +1,12 @@
 import { useCallback, useRef, useState } from 'react';
 import { formatScheduleDeadline, parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
-import type { CreateScheduleInput, Schedule, ScheduleTemplate, ScheduleWorkspaceKind } from '@cindy/maker-scheduler';
+import { resolveResidentConfig } from '@cindy/maker-scheduler/types';
+import type {
+  CreateScheduleInput,
+  Schedule,
+  ScheduleTemplate,
+  ScheduleWorkspaceKind,
+} from '@cindy/maker-scheduler';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { getDraft, getPersistedVendorModel } from '@/state/newMakerDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -14,6 +20,7 @@ import {
   applyRunMode,
   buildScheduleInput,
   captureBinding,
+  parseScriptTimeoutMs,
   scheduleEngineFormFields,
   sessionAgentKindToScheduleAgentKind,
   PENDING_SESSION_ID,
@@ -45,6 +52,9 @@ const DEFAULT_FORM: ScheduleFormState = {
   name: '',
   prompt: '',
   executionMode: 'agent',
+  lifecycle: 'oneshot',
+  residentHeartbeatSec: '',
+  residentHeartbeatTimeoutSec: '',
   scriptCommand: '',
   scriptTimeoutSec: '',
   scriptCapabilities: [],
@@ -257,6 +267,14 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     name: s.name,
     prompt: s.prompt,
     executionMode: s.executionMode ?? 'agent',
+    lifecycle: s.lifecycle === 'resident' ? 'resident' : 'oneshot',
+    residentHeartbeatSec: s.residentConfig?.heartbeatIntervalMs
+      ? String(Math.round(s.residentConfig.heartbeatIntervalMs / 1000))
+      : '',
+    residentHeartbeatTimeoutSec: s.residentConfig?.heartbeatTimeoutMs
+      ? String(Math.round(s.residentConfig.heartbeatTimeoutMs / 1000))
+      : '',
+    residentConfigBase: s.residentConfig ?? undefined,
     scriptCommand: s.scriptConfig?.command ?? '',
     scriptTimeoutSec: s.scriptConfig?.timeoutMs
       ? String(Math.round(s.scriptConfig.timeoutMs / 1000))
@@ -468,6 +486,23 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
     }
     if (current.executionMode === 'script' && !current.scriptCommand?.trim()) {
       return { key: 'scheduler.editor.validation.scriptCommandRequired' };
+    }
+    if (current.lifecycle === 'resident') {
+      if (current.executionMode !== 'script') return { key: 'scheduler.editor.lifecycle.scriptOnly' };
+      if (current.workspaceKind !== 'project' || !current.workingDir.trim()) {
+        return { key: 'scheduler.editor.lifecycle.projectWorkspaceRequired' };
+      }
+      const heartbeatIntervalMs = parseScriptTimeoutMs(current.residentHeartbeatSec ?? '');
+      const heartbeatTimeoutMs = parseScriptTimeoutMs(current.residentHeartbeatTimeoutSec ?? '');
+      if (heartbeatIntervalMs !== undefined || heartbeatTimeoutMs !== undefined) {
+        const resolved = resolveResidentConfig({
+          ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
+          ...(heartbeatTimeoutMs !== undefined ? { heartbeatTimeoutMs } : {}),
+        });
+        if (resolved.heartbeatTimeoutMs < resolved.heartbeatIntervalMs) {
+          return { key: 'scheduler.editor.lifecycle.heartbeatTimeoutTooSmall' };
+        }
+      }
     }
     if (!current.cronExpr.trim()) return { key: 'scheduler.editor.validation.scheduleRequired' };
     if (!current.timezone.trim()) return { key: 'scheduler.editor.validation.timezoneRequired' };

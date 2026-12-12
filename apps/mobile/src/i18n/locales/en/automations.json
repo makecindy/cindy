@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} hr"
   },
   "presentation": {
+    "executor": {
+      "title": "Executor",
+      "unsupported": "This computer cannot show the executor status",
+      "restarts": "Restarted {{count}}×",
+      "states": {
+        "starting": "Starting",
+        "running": "Running",
+        "restarting": "Restarting",
+        "unresponsive": "Not responding",
+        "circuit_open": "Stopped after failures",
+        "ended": "Ended",
+        "stopping": "Stopping",
+        "stopped": "Stopped",
+        "unknown": "Unknown"
+      }
+    },
     "delete": {
       "noSessions": "No sessions were created by this automation.",
       "sessions": "This automation created {{count}} session(s). Existing sessions will be kept.",

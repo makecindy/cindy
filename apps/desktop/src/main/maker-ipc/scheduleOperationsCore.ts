@@ -1,6 +1,6 @@
 import { prepareTemplate, withTemplateWrite, type TemplateAuthority, type TemplateResources } from './scheduleTemplateCreateCore.js';
 import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
-import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
+import { ScheduleMutationConflictError, stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
@@ -137,6 +137,9 @@ export function createScheduleGroupDeliveryWindowOperations(options: {
   };
 }
 
+import type { ResidentSupervisor } from '../scheduler-host/resident-supervisor.js';
+import { residentExecutorForRemote, residentLogSnapshot, residentStatusSnapshot, restartResidentExecutor } from '../scheduler-host/resident-control.js';
+
 interface ScheduleCreateContext {
   withScheduler: WithScheduler;
   isRemoteInvoke(): boolean;
@@ -184,18 +187,87 @@ export async function createFromScheduleTemplate(raw: unknown, authority: Templa
   });
 }
 
-export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
-  const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
+export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext & { getResidentSupervisor?: () => ResidentSupervisor | null }) {
+  const { withScheduler, isRemoteInvoke, hookPathDeps, getResidentSupervisor = () => null, ...events } = options;
+  const attachResident = (schedule: Schedule | null) => {
+    if (schedule?.lifecycle !== 'resident' || !isRemoteInvoke()) return schedule;
+    const residentExecutor = residentExecutorForRemote(schedule.id, getResidentSupervisor());
+    return residentExecutor ? { ...schedule, residentExecutor } : schedule;
+  };
+  const runNowLegacy = async (id: unknown, optionsRaw?: unknown) => {
+    const scheduleId = requireString(id, 'id');
+    const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
+      ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
+    try {
+      return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
+        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+    } catch (error) {
+      if (error instanceof ScheduleMutationConflictError) {
+        throwIpcError('PRECONDITION_FAILED', 'SCHEDULE_CHANGED: refresh before executing the approved action');
+      }
+      throw error;
+    }
+  };
+  const runNowV2 = async (id: unknown, optionsRaw?: unknown) => {
+    const scheduleId = requireString(id, 'id');
+    const options = optionsRaw == null ? undefined : requireObject(optionsRaw, 'options');
+    if (options && Object.keys(options).some(key => key !== 'expectedSchedule' && key !== 'note')) {
+      throwIpcError('INVALID_PARAMS', 'options has a field that is not part of the contract');
+    }
+    const note = options?.note;
+    if (note !== undefined && (typeof note !== 'string' || note.length > 2000)) {
+      throwIpcError('INVALID_PARAMS', 'note must be a string of at most 2000 characters');
+    }
+    let expected: Schedule | undefined;
+    if (options && Object.prototype.hasOwnProperty.call(options, 'expectedSchedule')) {
+      const snapshot = requireObject(options.expectedSchedule, 'expectedSchedule');
+      const stringFields = ['id', 'name', 'prompt', 'kind', 'cronExpr', 'timezone', 'agentKind', 'workspaceKind', 'status'];
+      const booleanFields = ['recurring', 'manual', 'useWorktree'];
+      const notify = snapshot.notify;
+      if (snapshot.id !== scheduleId || stringFields.some(key => typeof snapshot[key] !== 'string')
+        || booleanFields.some(key => typeof snapshot[key] !== 'boolean')
+        || !Number.isFinite(snapshot.createdAt) || !Number.isFinite(snapshot.updatedAt)
+        || !notify || typeof notify !== 'object' || Array.isArray(notify)
+        || typeof (notify as Record<string, unknown>).desktop !== 'boolean'
+        || typeof (notify as Record<string, unknown>).feishu !== 'boolean'
+        || (snapshot.effectiveWorkingDir !== undefined && typeof snapshot.effectiveWorkingDir !== 'string')) {
+        throwIpcError('INVALID_PARAMS', 'expectedSchedule must be a valid schedule snapshot');
+      }
+      expected = snapshot as unknown as Schedule;
+    }
+    try {
+      return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId, options ? {
+        ...(expected !== undefined ? { expectedSchedule: expected } : {}),
+        ...(typeof note === 'string' ? { note } : {}),
+      } : undefined));
+    } catch (error) {
+      if (error instanceof ScheduleMutationConflictError) {
+        throwIpcError('PRECONDITION_FAILED', 'SCHEDULE_CHANGED: refresh before executing the approved action');
+      }
+      throw error;
+    }
+  };
   return {
     [MAKER_INVOKE.SCHEDULE_LIST]: async (filter: unknown) =>
-      withScheduler(({ scheduler }) =>
-        scheduler.list((filter ?? undefined) as ListFilter | undefined),
+      withScheduler(async ({ scheduler }) =>
+        (await scheduler.list((filter ?? undefined) as ListFilter | undefined)).map(row => attachResident(row)!),
       ),
 
     [MAKER_INVOKE.SCHEDULE_GET]: async (id: unknown) => {
       const scheduleId = requireString(id, 'id');
-      return withScheduler(({ scheduler }) => scheduler.get(scheduleId));
+      return withScheduler(async ({ scheduler }) => attachResident(await scheduler.get(scheduleId)));
     },
+
+    [MAKER_INVOKE.SCHEDULE_RESIDENT_STATUS]: async (id: unknown) =>
+      withScheduler(async () => residentStatusSnapshot(requireString(id, 'id'), getResidentSupervisor())),
+    [MAKER_INVOKE.SCHEDULE_RESIDENT_LOG]: async (id: unknown) =>
+      withScheduler(async () => residentLogSnapshot(requireString(id, 'id'), getResidentSupervisor())),
+    [MAKER_INVOKE.SCHEDULE_RESIDENT_RESTART]: async (id: unknown) =>
+      withScheduler(async ({ scheduler }) => {
+        const scheduleId = requireString(id, 'id');
+        await restartResidentExecutor(scheduler, scheduleId, getResidentSupervisor);
+        return residentStatusSnapshot(scheduleId, getResidentSupervisor());
+      }),
 
     [MAKER_INVOKE.SCHEDULE_CREATE]: (input: unknown) => createSchedule(options, input),
 
@@ -253,13 +325,8 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       return withScheduler(({ scheduler }) => scheduler.resume(scheduleId, expected));
     },
 
-    [MAKER_INVOKE.SCHEDULE_RUN_NOW]: async (id: unknown, optionsRaw?: unknown) => {
-      const scheduleId = requireString(id, 'id');
-      const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
-        ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
-    },
+    [MAKER_INVOKE.SCHEDULE_RUN_NOW]: runNowLegacy,
+    'maker:schedule:run-now:v2': runNowV2,
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {
       const id = requireString(scheduleId, 'scheduleId');

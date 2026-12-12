@@ -19,6 +19,7 @@ import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/gith
 import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
 import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
 import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
+import { registerBackgroundCommandTool, type BackgroundCommandToolDeps } from './xdt-helper/backgroundCommand.js';
 import { GROUP_MESSAGE_GUIDE } from './xdt-helper/group-message-guidance.js';
 import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
 
@@ -530,6 +531,8 @@ export interface XdtHelperMcpDeps {
   createTaskWorktree?: CreateTaskWorktreeCallback;
   hibernateTaskWorktree?: HibernateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
+  backgroundCommands?: BackgroundCommandToolDeps['start'];
+  waitForExecution?: BackgroundCommandToolDeps['wait'];
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
   botProfiles?: CreateTeammateCallbacks;
@@ -651,6 +654,13 @@ function createXdtHelperCore(
     getSessionProject: deps.getSessionProject,
   });
 
+  if (deps.backgroundCommands) {
+    registerBackgroundCommandTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      start: deps.backgroundCommands,
+      wait: deps.waitForExecution,
+    });
+  }
   if (deps.sessionTags)
     registerSessionTagTools(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),

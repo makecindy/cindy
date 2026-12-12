@@ -596,6 +596,118 @@ describe('AutomationsScreen', () => {
     });
   });
 
+  it('shows resident executor state and keeps run now, pause, and resume working', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    const schedules: RemoteSchedule[] = [
+      {
+        id: 'resident-running',
+        name: 'Resident watcher',
+        prompt: 'Watch the queue',
+        kind: 'cron',
+        cronExpr: '* * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        status: 'active',
+        lifecycle: 'resident',
+        residentExecutor: { state: 'running', startedAt: Date.now() - 60 * 60_000, restartCount: 2 },
+      },
+      {
+        id: 'resident-paused',
+        name: 'Paused resident',
+        prompt: 'Watch the queue',
+        kind: 'cron',
+        cronExpr: '* * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        status: 'paused',
+        lifecycle: 'resident',
+        residentExecutor: { state: 'stopped', restartCount: 0 },
+      },
+    ];
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return schedules;
+      if (channel === 'maker:schedule:get-inflight-count') return 0;
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:schedule:pause') return { ok: true };
+      if (channel === 'maker:schedule:resume') return { ok: true };
+      if (channel === 'maker:schedule:run-now') return { id: 'run-resident' };
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const activeSwitch = container.querySelector(
+      '[data-testid="automations.switch.resident-running"]',
+    ) as HTMLInputElement;
+    await act(async () => activeSwitch.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:pause', ['resident-running']);
+
+    const pausedSwitch = container.querySelector(
+      '[data-testid="automations.switch.resident-paused"]',
+    ) as HTMLInputElement;
+    await act(async () => pausedSwitch.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:resume', ['resident-paused']);
+
+    const row = container.querySelector(
+      '[data-testid="automations.row.resident-running"]',
+    ) as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    const executor = container.querySelector('[data-testid="automations.detail.executor"]');
+    expect(executor?.textContent).toContain('automations.presentation.executor.states.running');
+    expect(executor?.textContent).toContain('automations.presentation.executor.restarts:{"count":2}');
+
+    const runNowBtn = container.querySelector(
+      '[data-testid="automations.detail.runNow"]',
+    ) as HTMLButtonElement;
+    await act(async () => runNowBtn.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:run-now', ['resident-running']);
+  });
+
+  it('tells the user when the computer cannot report an executor instead of guessing', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return [
+          {
+            id: 'resident-old-host',
+            name: 'Resident on old host',
+            prompt: 'Watch the queue',
+            kind: 'cron',
+            cronExpr: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            recurring: true,
+            status: 'active',
+            lifecycle: 'resident',
+          },
+        ] satisfies RemoteSchedule[];
+      }
+      if (channel === 'maker:schedule:list-runs') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const row = container.querySelector(
+      '[data-testid="automations.row.resident-old-host"]',
+    ) as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    expect(
+      container.querySelector('[data-testid="automations.detail.executor"]')?.textContent,
+    ).toBe('automations.presentation.executor.unsupported');
+  });
+
   it('creates a new automation via device dropdown and option-based time selectors', async () => {
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },

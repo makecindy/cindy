@@ -68,6 +68,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       binaryPath: binaryPath!, cwd: root,
       env: {
         PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, CODEX_HOME: root,
+        NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       },
       extraArgs: [
@@ -123,6 +124,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   } finally {
     await host.retire('native MCP recovery test complete');
     await new Promise<void>((resolve) => { modelServer.close(() => resolve()); modelServer.closeAllConnections(); });
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }, 30_000);

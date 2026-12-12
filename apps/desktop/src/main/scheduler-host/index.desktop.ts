@@ -1,7 +1,13 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
+import * as path from 'node:path';
+import { ResidentStateStore } from './resident-state-store.js';
+import { DrizzleResidentLeaseStore } from './resident-lease-store.js';
+import { ResidentSupervisor } from './resident-supervisor.js';
+import { setResidentSupervisorForIpc } from './resident-control.js';
+import { ResidentScriptExecutor } from './resident-script-runner.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
-import { app } from 'electron';
+import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
@@ -11,7 +17,9 @@ import type { FeishuIM } from '@cindy/im';
 
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
-import { getDbClient } from '../localDb/client/current';
+import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
@@ -65,7 +73,7 @@ import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desk
 import { DesktopNotifier } from './notifier.desktop';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { wecomGroupNotificationService } from '../wecomGroupNotification';
-import { withTeammateHomeGuard } from './teammateHomeGuard.js';
+import { isTeammateProjectElsewhere, withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
@@ -84,6 +92,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
+import { QUIT_RESWEEP_BUDGET_MS } from './resident-supervisor.js';
 import { createSleepSchedulerGate } from '../sleepAware.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
@@ -100,6 +109,7 @@ function runDesktopSchedulerInBackground<T>(work: () => T): T {
       runOutsideDeviceLinkInvokeContext(work)));
 }
 
+let residentSupervisor: ResidentSupervisor | null = null;
 function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
   const triggers = schedulePrTriggers(schedule).filter((rule) => isGithubPrTriggerUrl(rule.url));
   if (triggers.length === 0) return false;
@@ -204,11 +214,82 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         cancelAutoResume: cancelSchedulerAutoResume,
       },
     });
+    const ownerId = getCurrentDbClientUserId();
+    if (!ownerId) throw new Error('Scheduler resident state requires an active database owner');
+    const assertResidentOwner = captureScheduledOwnerGuard();
+    const residentStateDir = ownerScopedPath(getUserDataDir(), ownerId, 'automation-state');
+    const residentReceiptDir = path.join(residentStateDir, 'resident-release');
+    const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
+    const showAutomationNotification = (title: string, body: string): void => {
+      if (!Notification.isSupported() || !getDesktopNotificationsEnabled()) return;
+      new Notification({ title, body }).show();
+    };
+    const broker = new SchedulerScriptCapabilityBroker({
+      residentLeaseStore: leaseStore,
+      notifyUser: ({ schedule, title, body }) => showAutomationNotification(`${schedule.name} · ${title}`, body),
+      projectForNewTask,
+      resolveDefaultModelRoute: resolveDefaultScheduleRoute,
+      residentStateStoreFactory: () => new ResidentStateStore(residentStateDir),
+    });
+    const supervisor = new ResidentSupervisor({
+      async admitGeneration(schedule, signal) {
+        const assertOwner = () => {
+          signal.throwIfAborted();
+          assertResidentOwner();
+          if (getCurrentDbClientUserId() !== ownerId) throw new Error('Scheduled session owner changed');
+        };
+        assertOwner();
+        const skip = (resultText: string) => ({ sessionId: '', skipped: true, resultText });
+        if (isTeammateProjectElsewhere(schedule.workingDir, companionHomes.snapshot().demotedBotIds)) {
+          return skip('Skipped: this buddy runs on another computer now');
+        }
+        const state = await ownTeammateProjectState(schedule.workingDir);
+        assertOwner();
+        if (state === 'stopped' || state === 'deleted') return skip('Skipped: this buddy is not active');
+        if (schedule.primaryHostKey) {
+          if ((schedule.modelAgentDeviceId ?? schedule.agentDeviceId) || (schedule.targetSessionId && !schedule.persistentSession)) {
+            return skip('This automation needs its selected execution computer.');
+          }
+          const choice = await pluginAutomationAccount(schedule.primaryHostKey).read(signal);
+          assertOwner();
+          if (!choice.selected || !choice.isPrimary) return skip('This automation needs its selected execution computer.');
+        }
+        const blocked = await scriptRunner.admitResidentExecutor(schedule, { signal });
+        assertOwner();
+        return blocked;
+      },
+      createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: app.isPackaged
+        ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
+        : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),
+        posixResidentOwner: app.isPackaged
+          ? path.join(process.resourcesPath, 'tools', 'posix-resident-owner', 'cindy-resident-owner')
+          : path.join(app.getAppPath(), 'native', 'posix-resident-owner', 'dist', `${process.platform}-${process.arch}`, 'cindy-resident-owner') }),
+      leaseStore,
+      ...(process.platform === 'win32' ? { nativeScope: {
+        executable: app.isPackaged
+          ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-resident-owner.exe')
+          : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-resident-owner.exe'),
+        receiptDirectory: residentReceiptDir,
+      } } : {}),
+      isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
+      logger: deps.logger,
+      callCapability: ({ schedule, generation, runId, signal, method, params }) => broker.call(
+        { method, params },
+        new Set(schedule.scriptConfig?.capabilities ?? []),
+        { schedule, runId, generation, signal },
+      ),
+      finalizeCapabilityCalls: runId => broker.finalizeActiveCalls(runId),
+      expireSchedule: (schedule) => {
+        const scheduler = getSchedulerIfInitialized();
+        return scheduler ? scheduler.update(schedule.id, { expireAt: Date.now() }).then(() => undefined) : undefined;
+      },
+      notify: ({ schedule, reason }) => showAutomationNotification(schedule.name, reason),
+    });
+    residentSupervisor = supervisor;
+    setResidentSupervisorForIpc(supervisor);
     const scriptRunner = new ScriptScheduleRunner({
-      broker: new SchedulerScriptCapabilityBroker({
-        projectForNewTask,
-        resolveDefaultModelRoute: resolveDefaultScheduleRoute,
-      }),
+      residentSupervisor: supervisor,
+      broker,
       logger: deps.logger,
       notifier,
       getDb: deps.getDb,
@@ -240,14 +321,23 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
+  ensureResidentExecutor: input => residentSupervisor!.ensure(input),
+  releaseResidentExecutor: input => residentSupervisor!.release(input),
+  refreshResidentSchedule: schedule => residentSupervisor?.refreshSchedule(schedule),
+  fenceResidentScheduleUpdate: schedule => residentSupervisor!.fenceScheduleUpdate(schedule),
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
+    if (!passive) {
+      void residentSupervisor?.sweepOrphans().catch(error => deps.logger.warn?.('[scheduler-host] resident orphan sweep failed (non-fatal)', { error: String(error) }));
+    }
     if (!passive) void runDesktopSchedulerInBackground(() => startScheduleWebhooks(scheduler, deps.logger)).catch(error =>
       deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
   },
   async beforeReset() {
+    await residentSupervisor?.shutdown(QUIT_RESWEEP_BUDGET_MS);
+    setResidentSupervisorForIpc(null);
     stopRewoundSchedulerPromptCleanup();
     await stopScheduleWebhooks();
   },
@@ -261,6 +351,14 @@ export const getScheduleStorage = desktop.getScheduleStorage;
 export const getScheduleStorageIfInitialized = desktop.getScheduleStorageIfInitialized;
 export const getProjectAutomationLoader = desktop.getProjectAutomationLoader;
 export const resetScheduler = desktop.resetScheduler;
+
+export async function shutdownResidentExecutors(budgetMs = QUIT_RESWEEP_BUDGET_MS): Promise<void> {
+  await residentSupervisor?.shutdown(budgetMs);
+}
+
+export function noteResidentScriptTerminated(pid: number): void {
+  residentSupervisor?.noteExternalTermination(pid);
+}
 
 setInflightScheduledRunProbe(
   (sessionId, excludeRunId) => getSchedulerIfInitialized()?.hasInflightRunForSession(sessionId, excludeRunId) ?? false,

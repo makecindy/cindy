@@ -1795,6 +1795,10 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
         .run(id, clientId, sessionId, role, content, toolUseId, agentMeta, agentKind, createdAt)
         .changes;
     }
+    if (changes > 0 && payload.acceptInboxInput === true && role === 'user' && !payload.publication) {
+      db.prepare(`UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+        WHERE target_session_id = ? AND target_client_id = ? AND phase = 'claimed'`).run(sessionId, clientId);
+    }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
       if (role === 'user' || role === 'assistant') {
         db.prepare(
@@ -2272,6 +2276,14 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
     'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
   );
   const transaction = db.transaction(() => {
+    if (payload.residentFence !== undefined) {
+      const fence = asRecord(payload.residentFence, 'residentFence');
+      const scheduleId = expectString(fence.scheduleId, 'residentFence.scheduleId');
+      const generation = fence.generation;
+      if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation <= 0 || !db.prepare(
+        "SELECT 1 FROM schedules WHERE id = ? AND status = 'active' AND (expire_at IS NULL OR expire_at > unixepoch('subsec') * 1000) AND json_valid(resident_lease) AND json_extract(resident_lease, '$.generation') = ? AND json_extract(resident_lease, '$.state') = 'ready'",
+      ).get(scheduleId, generation)) throw Object.assign(new Error('Resident lease is not current'), { code: 'PRECONDITION_FAILED' });
+    }
     const applied: Array<{
       sessionId: string;
       title: string | null;

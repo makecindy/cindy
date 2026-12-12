@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} 時辰"
   },
   "presentation": {
+    "executor": {
+      "title": "執行體",
+      "unsupported": "此機暫不能察執行體之狀",
+      "restarts": "已重啟 {{count}} 次",
+      "states": {
+        "starting": "啟動中",
+        "running": "運行中",
+        "restarting": "重啟中",
+        "unresponsive": "無回應",
+        "circuit_open": "已熔斷",
+        "ended": "已終",
+        "stopping": "停止中",
+        "stopped": "已止",
+        "unknown": "未知"
+      }
+    },
     "delete": {
       "noSessions": "未見由其所生之差事。",
       "sessions": "關聯其所生差事 {{count}} 樁，刪去自運不損諸差事。",

@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} h"
   },
   "presentation": {
+    "executor": {
+      "title": "Ejecutor",
+      "unsupported": "Este ordenador no puede mostrar el estado del ejecutor",
+      "restarts": "{{count}} reinicios",
+      "states": {
+        "starting": "Iniciando",
+        "running": "En ejecución",
+        "restarting": "Reiniciando",
+        "unresponsive": "Sin respuesta",
+        "circuit_open": "Detenido tras fallos",
+        "ended": "Finalizado",
+        "stopping": "Deteniendo",
+        "stopped": "Detenido",
+        "unknown": "Desconocido"
+      }
+    },
     "delete": {
       "noSessions": "Esta automatización no creó ninguna tarea.",
       "sessions": "Esta automatización creó {{count}} tarea(s). Las tareas existentes se conservarán.",

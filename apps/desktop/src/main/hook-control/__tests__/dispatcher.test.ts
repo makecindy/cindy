@@ -1,9 +1,16 @@
+import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../localDb/sessionRouteLock';
 
 import path from 'node:path';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { getTaskInboxIngress } from '../../localDb/taskInboxIngress.js';
+import { hookInboxTicket, readHookInput, serializeHookInput } from '../inbox.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -29,6 +36,7 @@ import { imText } from '../../im/shared/imText';
 import { setMainLocale } from '../../i18n.desktop';
 
 import {
+  makeTaskDispatch,
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_IM_QUESTIONS,
   HOOK_FEATURE_SESSION_RESULT,
@@ -275,6 +283,134 @@ function makeDispatcher(overrides?: {
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => { setMainLocale('en'); setSessionRouteLockImplementation(null); });
+
+describe('persistent cancellation admission', () => {
+  it('retries a failed cancellation write before reporting the stopped turn', async () => {
+    vi.useFakeTimers();
+    const ledger = memoryTerminalLedger();
+    let recorded = false;
+    ledger.recordCancellation = vi.fn(() => { if (!recorded) { recorded = true; return false; } return true; });
+    ledger.cancellationStatus = () => recorded ? 'cancelled' : 'clear';
+    const { d, fr } = makeDispatcher({ terminalLedger: ledger, abortSession: vi.fn(async () => {}) });
+    const sent = collector();
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'retry-cancel' }), sent.send);
+      await tick(40);
+      d.cancel('conn-1', 'retry-cancel');
+      fr.finish();
+      await tick(40);
+      expect(sent.ofType('turn.end')).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(ledger.recordCancellation).toHaveBeenCalledTimes(2);
+      expect(sent.last('turn.end')?.payload.status).toBe('cancelled');
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
+  it('stops a running task even if cancellation persistence fails', async () => {
+    const ledger = memoryTerminalLedger();
+    ledger.recordCancellation = () => false;
+    ledger.cancellationStatus = () => 'clear';
+    const abort = vi.fn(async () => {});
+    const { d, fr } = makeDispatcher({ terminalLedger: ledger, abortSession: abort });
+    const sent = collector();
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'failed-cancel' }), sent.send);
+      await tick(40);
+      expect(fr.calls).toHaveLength(1);
+      d.cancel('conn-1', 'failed-cancel');
+      expect(abort).toHaveBeenCalledOnce();
+      expect(d.cancellationStatus!('conn-1', 'failed-cancel')).toBe('unavailable');
+      fr.finish();
+      await tick(40);
+    } finally { d.dispose(); }
+  });
+
+  it.each(['queued', 'running'] as const)('persists the %s cancellation terminal before settling', async state => {
+    const ledger = memoryTerminalLedger();
+    const { d, fr } = makeDispatcher({ terminalLedger: ledger });
+    const sent = collector();
+    const settle = vi.fn(async () => {
+      expect(ledger.get('conn-1', 'ordered')?.turnEnd?.status).toBe('cancelled');
+      return true;
+    });
+    const ticket = { phase: 'pending' as const, bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => true), settle };
+    try {
+      if (state === 'queued') { d.handleDispatch('conn-1', dispatch({ requestId: 'first' }), sent.send); await tick(40); }
+      d.handleDispatch('conn-1', dispatch({ requestId: 'ordered' }), sent.send, undefined, undefined, ticket);
+      await tick(40);
+      d.cancel('conn-1', 'ordered');
+      if (state === 'running') fr.finish();
+      await tick(60);
+      expect(settle).toHaveBeenCalledOnce();
+      if (state === 'queued') fr.finish();
+    } finally { d.dispose(); }
+  });
+
+  it('does not settle a cancellation when its terminal cannot be persisted', async () => {
+    const ledger = memoryTerminalLedger();
+    ledger.set = () => false;
+    const { d, fr } = makeDispatcher({ terminalLedger: ledger });
+    const sent = collector();
+    const settle = vi.fn(async () => true);
+    const ticket = { phase: 'pending' as const, bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => true), settle };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'no-terminal' }), sent.send, undefined, undefined, ticket);
+      await tick(40);
+      d.cancel('conn-1', 'no-terminal');
+      fr.finish();
+      await tick(60);
+      expect(settle).not.toHaveBeenCalled();
+      expect(sent.ofType('turn.end')).toHaveLength(0);
+    } finally { d.dispose(); }
+  });
+
+  it('does not record a late cancellation over a completed terminal', async () => {
+    const ledger = memoryTerminalLedger();
+    const recordCancellation = vi.fn(() => true);
+    ledger.recordCancellation = recordCancellation;
+    const { d, fr } = makeDispatcher({ terminalLedger: ledger });
+    const sent = collector();
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'completed' }), sent.send);
+      await tick(40);
+      fr.finish();
+      await tick(40);
+      expect(ledger.get('conn-1', 'completed')?.turnEnd?.status).toBe('ok');
+      d.cancel('conn-1', 'completed');
+      expect(recordCancellation).not.toHaveBeenCalled();
+    } finally { d.dispose(); }
+  });
+
+  it('ignores unknown cancellation requests without a retained identity', () => {
+    const ledger = memoryTerminalLedger();
+    const recordCancellation = vi.fn(() => true);
+    ledger.recordCancellation = recordCancellation;
+    const { d } = makeDispatcher({ terminalLedger: ledger });
+    try {
+      d.cancel('conn-1', 'unknown');
+      expect(recordCancellation).not.toHaveBeenCalled();
+    } finally { d.dispose(); }
+  });
+
+  it('blocks retained cancelled requests after reopening the ledger without affecting another connection', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'hook-cancel-ledger-'));
+    const open = () => createHookRequestLedger({ filePath: path.join(directory, 'ledger.json'), log: noopLog });
+    try {
+      const first = makeDispatcher({ terminalLedger: open() });
+      first.d.cancel('conn-1', 'req-cancel', true);
+      first.d.dispose();
+      const restarted = makeDispatcher({ terminalLedger: open() });
+      const sent = collector();
+      restarted.d.handleDispatch('conn-1', dispatch({ requestId: 'req-cancel' }), sent.send);
+      await tick();
+      expect(restarted.fr.calls).toHaveLength(0);
+      expect(restarted.d.cancellationStatus!('conn-2', 'req-cancel')).toBe('clear');
+      restarted.d.dispose();
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+});
 
 describe('任务失败原因进主日志(issue #5912)', () => {
   it('runner 抛出路由不可用: 主日志记 requestId / 渠道 / 原因, turn.end 带同一 errorMessage', async () => {
@@ -2629,6 +2765,80 @@ describe('dispatcher 核心语义', () => {
       ['b', 'B'],
       ['c', 'C'],
     ]);
+  });
+
+  it.each(['timer', 'signal'] as const)('drains externally busy sessions in FIFO order via %s, then continues on completion', async (wake) => {
+    vi.useFakeTimers();
+    const fr = fakeRunner({ sessions: { existing: { workingDir: WS_DIR, usable: true } } });
+    const { d, bindings } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'existing');
+    fr.busy.add('existing');
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'a' }), c.send);
+      await tick();
+      d.handleDispatch('conn-1', dispatch({ requestId: 'b' }), c.send);
+      await tick();
+      expect(c.ofType('task.ack').map(m => m.payload)).toMatchObject([
+        { requestId: 'a', sessionId: 'existing', result: 'queued', queuePosition: 0 },
+        { requestId: 'b', sessionId: 'existing', result: 'queued', queuePosition: 1 },
+      ]);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fr.calls).toHaveLength(0);
+      fr.busy.delete('existing');
+      if (wake === 'signal') {
+        notifyTaskInboxAvailability('existing');
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      expect(fr.calls).toHaveLength(1);
+      fr.finish({ finalText: 'A' });
+      await tick();
+      expect(fr.calls).toHaveLength(2);
+      fr.finish({ finalText: 'B' });
+      await tick();
+      expect(c.ofType('turn.end').map(m => [m.payload.requestId, m.payload.finalText])).toEqual([
+        ['a', 'A'], ['b', 'B'],
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces a replayed queued request and removes only the cancelled message before waking', async () => {
+    vi.useFakeTimers();
+    const fr = fakeRunner({ sessions: { existing: { workingDir: WS_DIR, usable: true } } });
+    const { d, bindings } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'existing');
+    fr.busy.add('existing');
+    try {
+      for (const requestId of ['a', 'b', 'a', 'c']) {
+        d.handleDispatch('conn-1', dispatch({ requestId }), c.send);
+        await tick();
+      }
+      expect(c.ofType('task.ack').map(m => [m.payload.requestId, m.payload.queuePosition])).toEqual([
+        ['a', 0], ['b', 1], ['a', 0], ['c', 2],
+      ]);
+      d.cancel('conn-1', 'b');
+      fr.busy.delete('existing');
+      notifyTaskInboxAvailability('existing');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fr.calls).toHaveLength(1);
+      fr.finish({ finalText: 'A' });
+      await tick();
+      expect(fr.calls).toHaveLength(2);
+      fr.finish({ finalText: 'C' });
+      await tick();
+      expect(c.ofType('turn.end').map(m => [m.payload.requestId, m.payload.status])).toEqual([
+        ['b', 'cancelled'], ['a', 'ok'], ['c', 'ok'],
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it.each(['absent', 'empty', 'failed'] as const)(
@@ -6991,6 +7201,282 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+
+describe('durable Hook input', () => {
+  it('retains an accepted input across transient claim failures and deduplicates retries', async () => {
+    vi.useFakeTimers();
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const payload = dispatch({ requestId: 'claim-retry' });
+    const ticket = {
+      phase: 'pending' as const,
+      bindTarget: vi.fn(async () => true),
+      claim: vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('claim unavailable')).mockResolvedValue(true),
+      settle: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      expect(fr.calls).toHaveLength(0);
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(ticket.bindTarget).toHaveBeenCalledOnce();
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ticket.claim).toHaveBeenCalledTimes(2);
+      expect(fr.calls).toHaveLength(1);
+      fr.finish();
+      await tick(40);
+      expect(ticket.settle).toHaveBeenCalledOnce();
+      expect(c.ofType('turn.end')).toHaveLength(1);
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
+  it('keeps a claimed input ahead of later inputs when a busy session defers dispatch', async () => {
+    vi.useFakeTimers();
+    const bindings = memoryBindings();
+    bindings.set('conn-1', dispatch().externalKey, 'sess-live');
+    const fr = fakeRunner({ sessions: { 'sess-live': { workingDir: WS_DIR, usable: true } } });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
+    const c = collector();
+    const ticket = {
+      phase: 'pending' as const,
+      inputClientId: 'durable-input',
+      bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => true),
+      settle: vi.fn(async () => true),
+    };
+    try {
+      const payload = dispatch({ requestId: 'first' });
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+      expect(fr.calls).toHaveLength(1);
+      fr.busy.add('sess-live');
+      fr.finish(sessionBusyBeforeDispatchOutcome(0));
+      await tick(40);
+      d.handleDispatch('conn-1', dispatch({ requestId: 'second' }), c.send);
+      await tick(40);
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(ticket.bindTarget).toHaveBeenCalledOnce();
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      expect(ticket.settle).not.toHaveBeenCalled();
+      expect(c.ofType('turn.end')).toHaveLength(0);
+      fr.busy.delete('sess-live');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(fr.calls).toHaveLength(2);
+      expect(fr.calls[1]).toMatchObject({ sessionId: 'sess-live', inputClientId: 'durable-input' });
+      expect(ticket.claim).toHaveBeenCalledTimes(2);
+      fr.finish();
+      await tick(40);
+      expect(ticket.settle).toHaveBeenCalledOnce();
+      expect(fr.calls).toHaveLength(3);
+      fr.finish();
+      await tick(40);
+      expect(c.ofType('turn.end').map(m => m.payload.requestId)).toEqual(['first', 'second']);
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
+  it('stops retrying a claim when the accepted input is cancelled', async () => {
+    vi.useFakeTimers();
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const ticket = {
+      phase: 'pending' as const, bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => { throw new Error('claim unavailable'); }),
+      settle: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'cancel-retry' }), c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      d.cancel('conn-1', 'cancel-retry');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      expect(ticket.settle).toHaveBeenCalledOnce();
+      expect(fr.calls).toHaveLength(0);
+      expect(c.last('turn.end')?.payload.status).toBe('cancelled');
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
+  it('does not report cancellation until a lost claim response is durably settled', async () => {
+    vi.useFakeTimers();
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-dispatch-settle-'));
+    const file = path.join(folder, 'inbox.sqlite');
+    const sqlite = new Database(file);
+    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT "active"); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    sqlite.exec(readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    const db = {
+      drizzle: drizzle(sqlite),
+      query: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(...params),
+      queryOne: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).get(...params),
+      exec: async (sql: string, params: unknown[] = [], check?: () => void) => {
+        check?.();
+        return sqlite.prepare(sql).run(...params);
+      },
+    } as unknown as DbClient;
+    setCurrentDbClient(db, 'test-account');
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    try {
+      const inbox = getTaskInboxIngress();
+      const payload = dispatch({ requestId: 'persistent-cancel' });
+      const frame = makeTaskDispatch(payload);
+      const row = await inbox.retain('hook:channel', payload.requestId, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'host');
+      const claim = inbox.claim.bind(inbox);
+      vi.spyOn(inbox, 'claim').mockImplementationOnce(async (...args) => {
+        expect(await claim(...args)).toBe(true);
+        throw new Error('claim response lost');
+      });
+      const settle = inbox.settleRecord.bind(inbox);
+      let available = false;
+      vi.spyOn(inbox, 'settleRecord').mockImplementation(async (...args) => {
+        if (!available) throw new Error('database unavailable');
+        return settle(...args);
+      });
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(100);
+      expect((await inbox.read(row.source, row.messageId))?.phase).toBe('claimed');
+      d.cancel('conn-1', payload.requestId);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(c.ofType('turn.end')).toHaveLength(0);
+      expect(fr.calls).toHaveLength(0);
+      available = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(c.last('turn.end')?.payload.status).toBe('cancelled');
+      expect((await inbox.read(row.source, row.messageId))?.phase).toBe('settled');
+      clearCurrentDbClient(db);
+      sqlite.close();
+      const reopened = new Database(file);
+      try {
+        expect(reopened.prepare('SELECT phase, payload FROM agent_input_queue_snapshots WHERE source = ? AND message_id = ?').get(row.source, row.messageId))
+          .toEqual({ phase: 'settled', payload: '[]' });
+      } finally { reopened.close(); }
+    } finally {
+      d.dispose();
+      clearCurrentDbClient(db);
+      if (sqlite.open) sqlite.close();
+      rmSync(folder, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries cancellation settlement after an uncertain write', async () => {
+    vi.useFakeTimers();
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const ticket = {
+      phase: 'pending' as const, bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => { throw new Error('claim unavailable'); }),
+      settle: vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('settle unavailable')).mockResolvedValue(true),
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'cancel-settle-retry' }), c.send, undefined, undefined, ticket);
+      await tick(40);
+      d.cancel('conn-1', 'cancel-settle-retry');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ticket.settle).toHaveBeenCalledTimes(2);
+      expect(fr.calls).toHaveLength(0);
+      expect(c.last('turn.end')?.payload.status).toBe('cancelled');
+    } finally { d.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(['queued', 'running'] as const)('waits for durable settlement before reporting a %s cancellation', async (state) => {
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    let release!: (settled: boolean) => void;
+    const ticket = {
+      phase: 'pending' as const, bindTarget: vi.fn(async () => true),
+      claim: vi.fn(async () => true),
+      settle: vi.fn(() => new Promise<boolean>(resolve => { release = resolve; })),
+    };
+    try {
+      if (state === 'queued') {
+        d.handleDispatch('conn-1', dispatch({ requestId: 'first' }), c.send);
+        await tick(40);
+      }
+      d.handleDispatch('conn-1', dispatch({ requestId: 'cancel-wait' }), c.send, undefined, undefined, ticket);
+      await tick(40);
+      d.cancel('conn-1', 'cancel-wait');
+      if (state === 'running') fr.finish();
+      await tick(40);
+      expect(ticket.settle).toHaveBeenCalledOnce();
+      expect(c.ofType('turn.end').filter(message => message.payload.requestId === 'cancel-wait')).toHaveLength(0);
+      release(true);
+      await tick(40);
+      expect(c.last('turn.end')?.payload).toMatchObject({ requestId: 'cancel-wait', status: 'cancelled' });
+      if (state === 'queued') fr.finish();
+    } finally { d.dispose(); }
+  });
+
+  it('does not acknowledge or invoke the runner before durable binding and claim', async () => {
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    let finishBind!: (value: boolean) => void;
+    let finishClaim!: (value: boolean) => void;
+    const ticket = {
+      phase: 'pending' as const,
+      bindTarget: vi.fn(() => new Promise<boolean>(resolve => { finishBind = resolve; })),
+      claim: vi.fn(() => new Promise<boolean>(resolve => { finishClaim = resolve; })),
+      settle: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'durable-input' }), c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(ticket.bindTarget).toHaveBeenCalledOnce();
+      expect(c.last('task.ack')).toBeNull();
+      expect(fr.calls).toHaveLength(0);
+      finishBind(true);
+      await tick(40);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+      expect(ticket.claim).toHaveBeenCalledOnce();
+      expect(fr.calls).toHaveLength(0);
+      finishClaim(true);
+      await tick(40);
+      expect(fr.calls).toHaveLength(1);
+      fr.finish();
+      await tick(40);
+      expect(ticket.settle).toHaveBeenCalledOnce();
+    } finally { d.dispose(); }
+  });
+
+  it('does not redirect a recovered message when its task binding changed', async () => {
+    const { d, fr, bindings } = makeDispatcher();
+    const payload = dispatch({ requestId: 'old-target', sessionId: 'old-task' });
+    bindings.set('conn-1', payload.externalKey, 'replacement-task');
+    const c = collector();
+    const ticket = {
+      phase: 'pending' as const, expectedTarget: { sessionId: 'old-task', isNew: false },
+      bindTarget: vi.fn(async () => true), claim: vi.fn(async () => true), settle: vi.fn(async () => true),
+    };
+    try {
+      d.handleDispatch('conn-1', payload, c.send, undefined, undefined, ticket);
+      await tick(40);
+      expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'session_not_found' });
+      expect(bindings.get('conn-1', payload.externalKey)).toBe('replacement-task');
+      expect(fr.calls).toHaveLength(0);
+      expect(ticket.claim).not.toHaveBeenCalled();
+    } finally { d.dispose(); }
+  });
+
+  it('never executes a previously claimed input after restart without terminal proof', async () => {
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    const ticket = { phase: 'claimed' as const, bindTarget: vi.fn(async () => true), claim: vi.fn(async () => true), settle: vi.fn(async () => true) };
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'uncertain-input' }), c.send, undefined, undefined, ticket);
+      await tick(30);
+      expect(fr.calls).toHaveLength(0);
+      expect(ticket.claim).not.toHaveBeenCalled();
+      expect(c.last('task.ack')?.payload.result).toBe('rejected');
+    } finally { d.dispose(); }
+  });
 });
 
 describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {

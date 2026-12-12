@@ -55,6 +55,7 @@ import {
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
   automationStatusTone,
+  deriveAutomationExecutor,
   type AutomationHostTarget,
   type AutomationsStatusFilter,
   type HostedAutomationItem,
@@ -110,7 +111,14 @@ export interface AutomationsDirectoryViewProps {
 function statusDotColor(
   tone: ReturnType<typeof automationStatusTone>,
   colors: ThemeColors,
+  executor?: ReturnType<typeof deriveAutomationExecutor>,
 ): string {
+  if (executor?.supported) {
+    if (executor.state === 'circuit_open' || executor.state === 'unresponsive') return colors.statusError;
+    if (executor.state === 'running' || executor.state === 'starting' || executor.state === 'restarting') {
+      return colors.statusAccent;
+    }
+  }
   if (tone === 'running') return colors.statusAccent;
   if (tone === 'active') return colors.statusReady;
   return colors.borderStrong;
@@ -204,6 +212,7 @@ const AutomationRow = memo(function AutomationRow({
     [schedule, nowMs],
   );
   const tone = automationStatusTone(schedule.status, isRunning);
+  const executor = deriveAutomationExecutor(schedule);
   const isPaused = schedule.status === 'paused';
   const subtitleLine = [
     summary.subtitle,
@@ -286,7 +295,7 @@ const AutomationRow = memo(function AutomationRow({
             testID={`automations.row.${schedule.id}`}
           >
             <View style={styles.dotSlot}>
-              <View style={[styles.statusDot, { backgroundColor: statusDotColor(tone, colors) }]} />
+              <View style={[styles.statusDot, { backgroundColor: statusDotColor(tone, colors, executor) }]} />
             </View>
             <View style={styles.rowTextCol}>
               <Text

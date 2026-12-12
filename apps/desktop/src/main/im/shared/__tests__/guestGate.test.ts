@@ -65,6 +65,28 @@ describe('personal guest gate', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('does not count the same durable input again and preserves the tenth admission across restart', async () => {
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true }, null);
+    const gate = createPersonalGuestGate('feishu', () => 'paused');
+    const guest = event(false), notify = vi.fn(async () => {});
+    const grant = gate.authority!(guest);
+    for (let i = 1; i <= 10; i++) {
+      expect(await gate.admit(guest, notify, 'input-' + i)).toBe(true);
+      expect(await gate.admit(guest, notify, 'input-' + i)).toBe(true);
+    }
+    expect(notify).toHaveBeenCalledTimes(1);
+    __testing.reset();
+    storeTesting.resetCache();
+    const restored = createPersonalGuestGate('feishu', () => 'paused');
+    expect(restored.authority!(guest)).toBe(grant);
+    expect(await restored.admit(guest, notify, 'input-10')).toBe(true);
+    expect(await restored.admit(guest, notify, 'input-11')).toBe(false);
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: false }, null);
+    expect(restored.authority!(guest)).toBeUndefined();
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true }, null);
+    expect(restored.authority!(guest)).not.toBe(grant);
+  });
+
   it('用户中途说话会清零连续计数', async () => {
     writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true }, null);
     const gate = createPersonalGuestGate('feishu', () => 'paused');

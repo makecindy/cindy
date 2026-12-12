@@ -1069,6 +1069,97 @@ it('does not offer buddy inheritance for a lookalike project outside the active 
   expect(readFile).not.toHaveBeenCalled();
 });
 
+it('offers resident only for script automations and saves its thresholds', async () => {
+  const h = mount(schedule({ workingDir: '/tmp/proj', preRunHook: { command: 'node pre.mjs' } }));
+  const resident = () =>
+    screen.getByRole('radio', { name: 'scheduler.editor.lifecycle.resident' }) as HTMLButtonElement;
+  expect(resident().disabled).toBe(true);
+  expect(screen.queryByText('scheduler.editor.script.residentProtocolSummary')).toBeNull();
+  expect(screen.getByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder')).toBeTruthy();
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
+  expect(resident().disabled).toBe(false);
+  fireEvent.click(resident());
+  expect(screen.queryByRole('radiogroup', { name: 'scheduler.editor.trigger.label' })).toBeNull();
+  expect(screen.getByText('scheduler.editor.lifecycle.triggerCollapsed')).toBeTruthy();
+  expect(screen.getByText('scheduler.editor.script.residentProtocolSummary')).toBeTruthy();
+  expect(screen.getByText(/event_result/)).toBeTruthy();
+  expect(screen.getByText(/type": "heartbeat"/)).toBeTruthy();
+  expect(screen.getByText(/threading.Thread\(target=heartbeat/)).toBeTruthy();
+  expect(screen.queryByPlaceholderText('scheduler.editor.preRunHook.commandPlaceholder')).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
+    target: { value: 'node app.mjs' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatInterval'), {
+    target: { value: '5' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '30' },
+  });
+  h.save();
+  await waitFor(() =>
+    expect(h.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lifecycle: 'resident',
+        residentConfig: { heartbeatIntervalMs: 5000, heartbeatTimeoutMs: 30000 },
+        workspaceKind: 'project',
+      }),
+      true,
+    ),
+  );
+  expect((h.onSubmit.mock.calls[0][0] as { preRunHook?: unknown }).preRunHook).toBeUndefined();
+});
+
+it('refuses a heartbeat timeout shorter than its interval', async () => {
+  const h = mount(schedule({ workingDir: '/tmp/proj' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.lifecycle.resident' }));
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
+    target: { value: 'node app.mjs' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatInterval'), {
+    target: { value: '30' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '20' },
+  });
+  h.save();
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.lifecycle.heartbeatTimeoutTooSmall');
+  expect(h.onSubmit).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '45' },
+  });
+  h.save();
+  await waitFor(() =>
+    expect(h.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ residentConfig: { heartbeatIntervalMs: 30000, heartbeatTimeoutMs: 45000 } }),
+      true,
+    ),
+  );
+});
+
+it('compares a single heartbeat input against the default for the other one', async () => {
+  const h = mount(schedule({ workingDir: '/tmp/proj' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.executionMode.script' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.lifecycle.resident' }));
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.script.commandPlaceholder'), {
+    target: { value: 'node app.mjs' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '5' },
+  });
+  h.save();
+  expect(state.warning).toHaveBeenCalledWith('scheduler.editor.lifecycle.heartbeatTimeoutTooSmall');
+  expect(h.onSubmit).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatTimeout'), {
+    target: { value: '' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.lifecycle.heartbeatInterval'), {
+    target: { value: '30' },
+  });
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalled());
+});
+
 it('loads remote host plugin engine catalogue so remote ACP automations can be saved', async () => {
   const remoteEngine = {
     key: 'ghost:remote-acp',

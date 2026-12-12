@@ -8,6 +8,7 @@ const RUN_PHASE: HostIpcSchema = {
   enum: ['loading', 'claiming', 'persisting', 'running', 'queued', 'cancelling', 'finalizing'],
 };
 const EXECUTION_MODE: HostIpcSchema = { type: 'string', enum: ['agent', 'script'] };
+const LIFECYCLE: HostIpcSchema = { type: 'string', enum: ['oneshot', 'resident'], optional: true };
 const WORKSPACE_KIND: HostIpcSchema = { type: 'string', enum: ['project', 'dialogue'] };
 const SOURCE: HostIpcSchema = { type: 'string', enum: ['user', 'project', 'bot'] };
 const COST_ATTRIBUTION: HostIpcSchema = {
@@ -28,6 +29,25 @@ const NOTIFY: HostIpcSchema = {
 };
 const OPAQUE_OBJECT: HostIpcSchema = { type: 'json' };
 const OPTIONAL_OPAQUE: HostIpcSchema = { type: 'json', optional: true, nullable: true };
+const RESIDENT_EXECUTOR: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    state: {
+      type: 'string',
+      enum: ['starting', 'running', 'restarting', 'unresponsive', 'circuit_open', 'ended', 'stopping', 'stopped', 'unknown'],
+    },
+    startedAt: { type: 'number', optional: true },
+    restartCount: { type: 'number', optional: true },
+  },
+};
+const RESIDENT_STATUS: HostIpcSchema = {
+  type: 'object', properties: {
+    state: { type: 'string', enum: ['starting', 'running', 'restarting', 'unresponsive', 'circuit_open', 'ended', 'stopping', 'stopped', 'unknown'] },
+    startedAt: { type: 'number', nullable: true }, restartCount: { type: 'number' },
+    memoryMb: { type: 'number', nullable: true }, lastError: { type: 'string', nullable: true }, pid: { type: 'number', nullable: true },
+  },
+};
 const FAST_MODE: HostIpcSchema = {
   type: 'oneOf',
   optional: true,
@@ -75,6 +95,8 @@ const SCHEDULE = {
     persistentSession: { type: 'boolean', optional: true },
     silentWhenIdle: { type: 'boolean', optional: true },
     executionMode: { ...EXECUTION_MODE, optional: true },
+    lifecycle: LIFECYCLE,
+    residentConfig: OPTIONAL_OPAQUE,
     scriptConfig: OPTIONAL_OPAQUE,
     prTrigger: OPTIONAL_OPAQUE,
     preRunHook: OPTIONAL_OPAQUE,
@@ -85,6 +107,7 @@ const SCHEDULE = {
     lastFinishedAt: { type: 'number', optional: true },
     nextFireAt: { type: 'number', optional: true },
     expireAt: { type: 'number', optional: true, nullable: true },
+    residentExecutor: RESIDENT_EXECUTOR,
     scheduleRevision: { type: 'number', optional: true },
   },
 } as const satisfies HostIpcSchema;
@@ -265,6 +288,8 @@ const CREATE_PROPERTIES = {
   persistentSession: { type: 'boolean', optional: true },
   silentWhenIdle: { type: 'boolean', optional: true },
   executionMode: { ...EXECUTION_MODE, optional: true },
+  lifecycle: LIFECYCLE,
+  residentConfig: OPTIONAL_OPAQUE,
   scriptConfig: OPTIONAL_OPAQUE,
   prTrigger: OPTIONAL_OPAQUE,
   preRunHook: OPTIONAL_OPAQUE,
@@ -313,6 +338,13 @@ const RUN_NOW_OPTIONS: HostIpcSchema = {
   optional: true,
   nullable: true,
   properties: { expectedSchedule: { type: 'json', optional: true } },
+};
+
+const RUN_NOW_V2_OPTIONS: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  nullable: true,
+  properties: { expectedSchedule: { type: 'json', optional: true }, note: { type: 'string', optional: true, maxLength: 2000 } },
 };
 
 const TEMPLATE: HostIpcSchema = {
@@ -601,6 +633,25 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: SCHEDULE,
   },
   {
+    channel: 'maker:schedule:resident-log', contractVersion: 1, audience: ['local'],
+    access: 'read', sender: 'trusted-app-renderer', params: [ID],
+    result: { type: 'object', properties: {
+      lines: { type: 'array', items: { type: 'string' } },
+      restartMarkers: { type: 'array', items: { type: 'object', properties: {
+        afterLine: { type: 'number' }, count: { type: 'number' },
+      } } },
+    } },
+  },
+  {
+    channel: 'maker:schedule:resident-restart', contractVersion: 1, audience: ['local'],
+    access: 'write', sender: 'trusted-app-renderer', params: [ID], result: RESIDENT_STATUS,
+    timeoutMs: 270_000, awaitsAcceptedWork: true,
+  },
+  {
+    channel: 'maker:schedule:resident-status', contractVersion: 1, audience: ['local'],
+    access: 'read', sender: 'trusted-app-renderer', params: [ID], result: RESIDENT_STATUS,
+  },
+  {
     channel: 'maker:schedule:resume',
     contractVersion: 1,
     audience: ['local'],
@@ -616,6 +667,17 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     access: 'write',
     sender: 'trusted-app-renderer',
     params: [ID, RUN_NOW_OPTIONS],
+    result: RUN_NOW_RESULT,
+    timeoutMs: 270_000,
+    awaitsAcceptedWork: true,
+  },
+  {
+    channel: 'maker:schedule:run-now:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [ID, RUN_NOW_V2_OPTIONS],
     result: RUN_NOW_RESULT,
     timeoutMs: 270_000,
     awaitsAcceptedWork: true,

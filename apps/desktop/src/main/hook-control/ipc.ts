@@ -1,3 +1,4 @@
+import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../localDb/taskInboxIngress.js';
 import { configureCloudHookManagement } from '../host-settings/managementBots.js';
 import { registerCloudDomainCall } from '../host-settings/managementCalls.js';
 import { CLOUD_HOOK_PROVIDER_ACTION_URL } from '../../shared/cloudImSettings.js';
@@ -28,7 +29,7 @@ import { SlackUploadAuthorizer } from './slackUploadConsent.js';
 import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
 import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
-import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
+import { cancelHookQueuedInput, hasHookQueuedInput, stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
 import { getMaker, getMakerIfReady } from '../maker-host/index.js';
 import { invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.desktop.js';
@@ -765,6 +766,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
     }
     const uploadConsent = new SlackUploadAuthorizer();
     manager = createHookControlManager({
+      durableInbox: getTaskInboxIngress,
+      readInboxDeliveryReceipt,
+      cancelQueuedInput: cancelHookQueuedInput,
+      hasQueuedInput: hasHookQueuedInput,
       onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       onSlackToolProviderEnabledChanged: () => {
         invalidatePiEnvironment();

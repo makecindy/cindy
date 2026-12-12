@@ -1301,6 +1301,48 @@ describe('local-db:sessions:update handler wiring', () => {
     }));
   });
 
+  it('revokes restore retention admission when stopped while the observer waits', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
+    Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
+    let resume!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const persisted = vi.fn();
+    setSessionRestoreObserver(async (_ids, _db, assertWritable) => {
+      entered();
+      await gate;
+      assertWritable?.();
+      persisted();
+    });
+    const controller = new AbortController();
+    const restoring = restoreArchivedSessionForSend('codex-local', {
+      signal: controller.signal, residentFence: { scheduleId: 'schedule', generation: 1 },
+    });
+    const rejected = expect(restoring).rejects.toThrow('Session send aborted');
+    await waiting;
+    controller.abort();
+    resume();
+    await rejected;
+    expect(persisted).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: 'archived' });
+  });
+
+  it('does not restore or clear snooze when the resident generation changes before commit', async () => {
+    h.sqlite!.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER)');
+    h.sqlite!.prepare("INSERT INTO schedules (id, resident_lease) VALUES (?, ?)").run('schedule', JSON.stringify({ generation: 1, state: 'ready' }));
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', snoozed_until = 123, snoozed_at = 456 WHERE id = ?").run('codex-local');
+    Object.assign(h.client!, { tx: async (name: string, args: unknown) => {
+      h.sqlite!.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?').run(JSON.stringify({ generation: 2, state: 'ready' }), 'schedule');
+      return runDbTransaction(h.sqlite!, { name, args });
+    } });
+    await expect(restoreArchivedSessionForSend('codex-local', { residentFence: { scheduleId: 'schedule', generation: 1 } }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.sqlite!.prepare('SELECT status, snoozed_until, snoozed_at FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'archived', snoozed_until: 123, snoozed_at: 456 });
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
   it.each(['initial-read', 'lifecycle-read', 'issued-write'] as const)(
     'honors the restore commit boundary when cancelled at %s', async stage => {
       h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');

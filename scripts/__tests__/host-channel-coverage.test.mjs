@@ -889,6 +889,23 @@ test('remote coverage requires the Host registry and both delegated registrars',
   ]) assert.deepEqual(result, [channel + ': missing Host device-link registration']);
 });
 
+test('Windows source paths retain injected registrar ownership in TypeScript references', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main('virtual-windows-registrar.ts'));
+  const { service, program, sources } = virtualService(ts, root, { [file]: [
+    "import { ipcMain } from 'electron';",
+    "function install(port: { handle(name: string, listener: () => void): void }) {",
+    "  port.handle('review:windows', () => {});",
+    "}",
+    "install(ipcMain);",
+  ].join('\n') });
+  const windowsPaths = sources.map(name => name.replaceAll('/', '\\'));
+  const { registrations, unresolved } = scanIpcRegistrations(program, service, windowsPaths);
+  assert.deepEqual(unresolved, []);
+  assert.deepEqual(registrations.map(item => item.channel), ['review:windows']);
+});
+
 test('five global registrations incur debt across method forms and injected receiver names', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');

@@ -9,7 +9,7 @@ export interface ArchivedTaskRestorePorts<OwnerScope> {
   patchSessionMetaInDb(
     sessionId: string,
     patch: { status: 'active' },
-    options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },
+    options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; residentFence?: { scheduleId: string; generation: number } },
   ): Promise<unknown>;
   captureOwnerScope(): OwnerScope;
   isOwnerScopeCurrent(scope: OwnerScope): boolean;
@@ -17,7 +17,7 @@ export interface ArchivedTaskRestorePorts<OwnerScope> {
 
 export async function restoreArchivedTaskForSend<OwnerScope>(
   sessionId: string,
-  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; residentFence?: { scheduleId: string; generation: number } },
   { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent }: ArchivedTaskRestorePorts<OwnerScope>,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();

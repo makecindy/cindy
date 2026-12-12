@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:schedule:resident-restart",
+  "row": "| `maker:schedule:resident-restart` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

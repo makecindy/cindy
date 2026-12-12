@@ -507,7 +507,10 @@ const IPC_PROXY_INPUTS = new Map([
 ]);
 
 export function scanIpcRegistrations(program, service, sourcePaths) {
-  const sources = sourcePaths.map(file => program.getSourceFile(file)?.fileName ?? file);
+  const sources = sourcePaths.map(file => {
+    const normalized = file.replaceAll('\\', '/');
+    return program.getSourceFile(normalized)?.fileName ?? normalized;
+  });
   const checker = program.getTypeChecker();
   const unresolved = [];
   const registrations = [];

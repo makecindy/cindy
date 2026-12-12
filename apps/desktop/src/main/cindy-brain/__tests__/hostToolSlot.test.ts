@@ -91,7 +91,7 @@ function fixture() {
 
 const serviceGroups = ['scheduler', 'browser', 'computer', 'ssh', 'docs'] as const;
 const noEffect = async () => {};
-const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent' } as const;
+const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent', lifecycle: 'resident' } as const;
 const sshHost: SshHostSnapshotLike = {
   config: { id: 'x', hostname: 'fixture.test', user: 'fixture', port: 22, authMethod: 'agent', source: 'manual' },
   status: 'ready', statusChangedAt: 0,
@@ -103,6 +103,7 @@ function createServiceFixture(group: (typeof serviceGroups)[number], root: strin
   const factories = {
     scheduler: caller => createSchedulerMcpServer({
       authorizeCall: authorizePluginHostToolCall,
+      residentExecutor: { statusFor: () => ({ state: 'running', restartCount: 0 }), restart: async () => {} },
       getScheduler: () => ({
         get: async () => schedule, list: async () => [schedule], create: async () => schedule,
         updateFromCurrent: async () => schedule, pause: async () => schedule, resume: async () => schedule,
@@ -688,6 +689,7 @@ describe('plugin scheduler command boundary', () => {
     const update = vi.fn(async (_id: string, patch: (current: typeof schedule) => Promise<unknown>) =>
       ({ ...schedule, ...await patch(structuredClone(schedule)) as object }));
     const runNow = vi.fn(async () => 'run'), resume = vi.fn(async () => schedule);
+    const restart = vi.fn(async () => undefined);
     const get = vi.fn(async () => structuredClone(schedule));
     const installed = vi.fn();
     let actualScheduler: Scheduler | undefined;
@@ -709,6 +711,7 @@ describe('plugin scheduler command boundary', () => {
           getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
           getPluginPendingCallSessionIds,
           remote,
+          residentExecutor: { restart, statusFor: () => null },
           hookScript: { install } },
         { agentKind: 'codex', workingDir: '', hostCaller: caller }).hostTools,
       getDeepLinkMainWindow: () => ({ isDestroyed: () => false }), isTrustedAppRendererWindow: () => true,
@@ -717,14 +720,39 @@ describe('plugin scheduler command boundary', () => {
     });
     const call = (tool: string, args: Record<string, unknown>, callId?: string) => entry.requestPluginHostToolCall('dashboard',
       { type: 'host-tool-request', server: 'cindy_scheduler', tool, args, ...(callId !== undefined ? { callId } : {}) }, () => true);
-    return { ...f, call, dialog, create, update, runNow, resume, get, installed,
+    return { ...f, call, dialog, create, update, runNow, resume, restart, get, installed,
       useScheduler: (scheduler: Scheduler) => { actualScheduler = scheduler; },
       useRemote: (value: NonNullable<SchedulerMcpDeps['remote']>) => { remote = value; },
       usePendingCallSessionIds: (fn: NonNullable<SchedulerMcpDeps['getPluginPendingCallSessionIds']>) => {
         getPluginPendingCallSessionIds = fn;
       },
-      setHook: () => { Object.assign(schedule, { preRunHook: { command } }); } };
+      setHook: () => { Object.assign(schedule, { preRunHook: { command } }); },
+      setResident: () => { Object.assign(schedule, { lifecycle: 'resident' }); } };
   }
+
+  it.each([undefined, 'local', 'computer'])('denies resident script restart without node permission for device %s before reading or executing', async device => {
+    const f = schedulerFixture();
+    f.setResident();
+    expect(code(await f.call('schedule_restart', { id: 'automation', ...(device ? { device } : {}) }) as never)).toBe('UNSUPPORTED_CAPABILITY');
+    expect(f.get).not.toHaveBeenCalled();
+    expect(f.restart).not.toHaveBeenCalled();
+    expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it('denies restart without a schedule snapshot even if the definition could change concurrently', async () => {
+    const f = schedulerFixture(false, true, false);
+    expect(code(await f.call('schedule_restart', { id: 'automation' }) as never)).toBe('UNSUPPORTED_CAPABILITY');
+    expect(f.get).not.toHaveBeenCalled();
+    expect(f.restart).not.toHaveBeenCalled();
+  });
+
+  it('keeps node plugin restart on the original handler', async () => {
+    const f = schedulerFixture(true);
+    f.setResident();
+    await f.call('schedule_restart', { id: 'automation' });
+    expect(f.get).toHaveBeenCalledOnce();
+    expect(f.restart).toHaveBeenCalledOnce();
+  });
 
   it('rechecks revocation between separate calls', async () => {
     const f = schedulerFixture(false, true, false);
@@ -808,7 +836,8 @@ describe('plugin scheduler command boundary', () => {
     const f = schedulerFixture(false, true, false);
     const definition = { id: 'automation', name: 'Automation', executionMode: 'agent', targetSessionId: 'task', sessionId: 'bound' };
     const invoke = vi.fn(async (_device: string, op: string, _args: unknown[]) => ({ ok: true as const,
-      data: op === 'get' ? { ...definition, webhookStatus: { configured: true } } : { id: 'automation' } }));
+      data: op === 'get' ? { ...definition, webhookStatus: { configured: true }, deferral: { count: 1 },
+        residentExecutor: { state: 'running' }, resident: { state: 'running' } } : { id: 'automation' } }));
     f.useRemote({ listDevices: async () => [{ deviceId: 'computer', deviceName: 'Computer', local: false, available: true }], invoke });
     const result = await f.call(tool, { id: 'automation', device: 'computer', ...(tool === 'schedule_update' ? { recurring: true } : {}) }) as { isError?: boolean };
     expect(result.isError).not.toBe(true);

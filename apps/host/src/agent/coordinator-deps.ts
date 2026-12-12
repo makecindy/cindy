@@ -5,17 +5,20 @@ import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
-import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
-import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
+import type { SchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import {
   notifyRecordedTaskActionDispatchRejected,
   settleTaskActionInput,
   TaskActionAuthorizationError,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
-import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { hasInputDeliveryCancellation, snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { createHookRequestLedger } from '../../../desktop/src/main/hook-control/requestLedger.ts';
+import { reconcileHookQueueCancellations } from '../../../desktop/src/main/hook-control/queueCancellation.ts';
+import { createLogger } from '../../../desktop/src/main/logger.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
@@ -81,7 +84,7 @@ export interface HostCoordinatorExecutor {
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
   beforeDispatchUserTurn(
     ...args: [...Parameters<NonNullable<Deps['beforeDispatchUserTurn']>>,
-      (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
+      (snapshots: Parameters<SchedulerQueueBridge['prepareSnapshot']>[0]) => Promise<void>]
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
   persistTerminalSendError(sessionId: string, message: string, inputClientId?: string):
@@ -94,7 +97,7 @@ export interface HostCoordinatorContext {
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
-  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
+  scheduleBridge(): SchedulerQueueBridge;
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
@@ -110,8 +113,6 @@ export interface HostCoordinatorContext {
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
   acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
-  schedulePreparations: Parameters<typeof runSchedulerQueuedPreparation>[1];
-  scheduleDiscardWatchers: Map<string, SchedulerQueuedPromptObserver>;
   autoResume: HostAutoResume;
   rollover(): { cancelRecovery(sessionId: string): void } | null | undefined;
   markModelGroupInput?(createOpts: object, mode: 'enabled' | 'disabled' | null): void;
@@ -121,6 +122,7 @@ export interface HostCoordinatorContext {
 }
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
+const hookLedgerLog = createLogger('host:hook-queue-recovery');
 
 export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoordinatorDeps {
   const { deps, executor } = ctx;
@@ -139,8 +141,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     sendToAgent: async (id, message, createOpts, sendOpts) => {
       const clientId = sendOpts.persistUserMessage?.clientId;
       try {
-        await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
-          () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
+        await ctx.scheduleBridge().runSchedulerQueuedPreparation(id, clientId);
         ctx.assertCurrent();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
         let scheduledRemoteDeviceId: string | null = null;
@@ -211,6 +212,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
     loadQueueSnapshot: ctx.loadQueueSnapshot,
+    discardTransientInbox: undefined,
     getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
     restoreQueueAttachments: ctx.restoreQueueAttachments,
     restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
@@ -226,7 +228,19 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         },
       }),
     loadClearBoundary: deps.loadClearBoundary,
-    getPersistedClientIds: deps.getPersistedClientIds,
+    isInputDeliveryCancelled: hasInputDeliveryCancellation,
+    getPersistedClientIds: async (id, clientIds, batchRecoveryIds) => {
+      const scope = activeOwnerScopeKey();
+      const check = () => {
+        ctx.assertCurrent();
+        if (!scope || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Account changed during queue recovery');
+      };
+      check();
+      const ledger = createHookRequestLedger({ filePath: ownerScopedUserDataPath('hook-request-ledger.json'), log: hookLedgerLog });
+      await reconcileHookQueueCancellations(id, clientIds, ledger, check);
+      check();
+      return deps.getPersistedClientIds ? deps.getPersistedClientIds(id, clientIds, batchRecoveryIds) : new Set();
+    },
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
     onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
     onUserMessagePersistenceFailed: (id, item, options) => {
@@ -235,7 +249,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     beforeDispatchUserTurn: (id, item, signal) => {
       ctx.autoResume.autoResumeBookkeeping.markReplacementDispatching(id, item.clientId);
       return executor.beforeDispatchUserTurn(id, item, signal,
-        snapshots => prepareQueuedPromptSnapshot(snapshots, ctx.scheduleDiscardWatchers, id, item, signal));
+        snapshots => ctx.scheduleBridge().prepareSnapshot(snapshots, id, item, signal));
     },
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
@@ -273,8 +287,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     },
     getSchedulerRunSignal: undefined,
     onAcceptedQueuedMessage: async (id, item, restoredFromSnapshot) => {
-      ctx.schedulePreparations.delete(item.clientId);
-      ctx.scheduleDiscardWatchers.delete(item.clientId);
+      ctx.scheduleBridge().onQueueAccepted(id, item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
       ctx.turnNotificationRegistry?.beginTurn(id, {
@@ -300,14 +313,12 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));
       ctx.acceptedCallbacks.discard(item.clientId);
       deps.getOrca?.()?.discardQueued(id, item);
-      ctx.schedulePreparations.delete(item.clientId);
-      const discarded = ctx.scheduleDiscardWatchers.get(item.clientId);
-      ctx.scheduleDiscardWatchers.delete(item.clientId);
+      const discarded = ctx.scheduleBridge().takeQueueDiscarded(id, item.clientId);
       const autoResume = item.autoResume === true;
       if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
       finalizeUndispatchedClaimedRetry(id, item, 'cancelled');
       if (!autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
-      discarded?.onDiscarded();
+      discarded?.();
     },
 
     isResumableTurnErrorCandidate: ctx.autoResume.canRecoverTurn,

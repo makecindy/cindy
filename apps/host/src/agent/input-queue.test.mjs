@@ -31,7 +31,13 @@ import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cin
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
 import { createHostAttachments } from '../attachments.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds, readInputDeliveryReceipts } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { createHookRequestLedger } from '../../../desktop/src/main/hook-control/requestLedger.ts';
+import { createHookControlManager } from '../../../desktop/src/main/hook-control/manager.ts';
+import { createHookDispatcher } from '../../../desktop/src/main/hook-control/dispatcher.ts';
+import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../../../desktop/src/main/localDb/taskInboxIngress.ts';
+import { makeTaskCancel, makeTaskDispatch } from '@cindy/slack-hook-protocol';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, markSessionTurnEndedDurable, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
@@ -867,6 +873,21 @@ test('removing a scheduled queue row notifies the runner once and never starts t
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
 });
 
+test('scheduler admission does not duplicate the scheduler run in the ordinary queue snapshot', async t => {
+  t = lifoCleanup(t);
+  const snapshots = [];
+  const h = createHarness({ persistQueueSnapshot: async (_id, items) => { snapshots.push(items); } });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
+  const accepted = t.mock.fn();
+  const receipt = await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({ onAccepted: accepted }));
+  assert.ok(receipt.clientId);
+  assert.equal(h.queue.projection('scheduled-task').pendingQueue.some(item => item.clientId === receipt.clientId), true);
+  assert.ok(snapshots.length);
+  assert.equal(snapshots.flat().some(item => item.clientId === receipt.clientId), false);
+  assert.equal(accepted.mock.callCount(), 0);
+});
+
 test('scheduler preparation failure reaches the runner before any model or user-row write', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
@@ -1236,7 +1257,7 @@ test('production startup marker failure prevents dispatch and leaves input recov
     INSERT INTO sessions(id) VALUES ('marker-failure');
     CREATE TRIGGER reject_start BEFORE UPDATE OF active_turn_started_at ON sessions
     BEGIN SELECT RAISE(ABORT, 'startup marker storage unavailable'); END;`);
-  setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-marker-test');
+  setCurrentDbClient(createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) }), 'isolated-marker-test');
   const h = createHarness({ markStarted: markSessionTurnStartedDurable });
   t.after(async () => { await h.queue.dispose(); clearCurrentDbClient(); sqlite.close(); });
   await h.queue.enqueue('marker-failure', { clientId: 'one', text: 'must not run' });
@@ -2583,6 +2604,164 @@ test('restores persisted execution settings when the composer omits them', async
   await h.queue.dispose();
 });
 
+for (const phase of ['before-recovery', 'during-recovery', 'after-recovery']) {
+  test(`Host preserves Hook cancellation ${phase}`, { timeout: 10_000 }, async t => {
+    ensureUnitOwner();
+    const id = `hook-${phase}`;
+    const clientId = `input-${phase}`;
+    const source = 'telegram:host:telegram';
+    const requestId = `request-${phase}`;
+    await new OwnerSessionStorage({ db: () => unitDatabase }).create({ id, title: 'Hook fixture',
+      agentKind: 'claude-code', model: 'stored-model', workDir: os.tmpdir() });
+    const item = { clientId, text: 'queued', persistedContent: 'queued',
+      chatMessage: { clientId, role: 'user', content: 'queued' },
+      createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: os.tmpdir() } };
+    await saveAgentInputQueueSnapshot(id, [item]);
+    await unitDatabase.exec(`INSERT INTO agent_input_queue_snapshots
+      (payload,updated_at,source,message_id,authority,phase,target_session_id,target_client_id)
+      VALUES ('[]',1,?,?,'binding','settled',?,?)`, [source, requestId, id, clientId]);
+    const ledger = createHookRequestLedger({ filePath: ownerScopedUserDataPath('hook-request-ledger.json'),
+      log: { info() {}, warn() {} } });
+    t.after(() => ledger.removeCancellation(source, requestId));
+    if (phase === 'before-recovery') assert.equal(ledger.recordCancellation(source, requestId), true);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const h = createHarness({ loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+      persistQueueSnapshot: saveAgentInputQueueSnapshot,
+      getPersistedClientIds: async (...args) => {
+        entered.resolve();
+        if (phase === 'during-recovery') await release.promise;
+        return getPersistedInputClientIds(...args);
+      } });
+    t.after(async () => { release.resolve(); await h.queue.dispose(); });
+    const restoring = h.queue.getProjection(id);
+    await entered.promise;
+    if (phase === 'after-recovery') assert.deepEqual((await restoring).pendingQueue.map(entry => entry.clientId), [clientId]);
+    if (phase !== 'before-recovery') {
+      assert.equal(ledger.recordCancellation(source, requestId), true);
+      await h.queue.cancelHookQueuedInput(id, clientId, () => {});
+    }
+    release.resolve();
+    await restoring;
+    assert.deepEqual((await h.queue.getProjection(id)).pendingQueue, []);
+    assert.equal((await readInputDeliveryReceipts(id, [clientId]))[0].state, 'removed');
+    assert.equal(h.queue.hasHookQueuedInput(id, clientId), false);
+    assert.equal(h.maker.sessions.size, 0);
+  });
+}
+
+for (const phase of ['inactive-retry', 'active-target-retry', 'reactivate', 'recreate', 'active-reactivate', 'active-recreate']) {
+ test(`Host resolves ${phase} cancellation without releasing an unconfirmed fence`, { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const active = phase.startsWith('active-');
+  const restart = phase.endsWith('reactivate') || phase.endsWith('recreate');
+  const recreate = phase.endsWith('recreate');
+  const id = `hook-fence-${phase}`;
+  const clientId = `fenced-input-${phase}`;
+  const source = 'slack:no-account:slack';
+  const requestId = `fenced-request-${phase}`;
+  await new OwnerSessionStorage({ db: () => unitDatabase }).create({ id, title: 'Hook fence fixture',
+    agentKind: 'claude-code', model: 'stored-model', workDir: os.tmpdir() });
+  await saveAgentInputQueueSnapshot(id, [{ clientId, text: 'queued', persistedContent: 'queued',
+    chatMessage: { clientId, role: 'user', content: 'queued' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: os.tmpdir() } }]);
+  await unitDatabase.exec(`INSERT INTO agent_input_queue_snapshots
+    (payload,updated_at,source,message_id,authority,phase,target_session_id,target_client_id)
+    VALUES ('[]',1,?,?,'binding','settled',?,?)`, [source, requestId, id, clientId]);
+  const log = { info() {}, warn() {} };
+  const ledger = createHookRequestLedger({ filePath: ownerScopedUserDataPath('hook-request-ledger.json'), log });
+  t.after(() => ledger.removeCancellation(source, requestId));
+  const h = createHarness({ loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, getPersistedClientIds: getPersistedInputClientIds });
+  const inbox = getTaskInboxIngress();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let reads = 0;
+  const delayedInbox = new Proxy(inbox, { get(target, key) {
+    if (key === (active ? 'deliveryTarget' : 'read')) return async (...args) => {
+      if (++reads === 1) { entered.resolve(); throw new Error('temporary lookup failure'); }
+      await release.promise;
+      return target[key](...args);
+    };
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  let transport;
+  let dispatcher;
+  let manager;
+  const state = { enabled: true, telegramEnabled: false, xEnabled: false, feishuEnabled: false, discordEnabled: false,
+    urlOverride: 'wss://unused.example', workspaces: {}, bindingsCache: [], telegramBindingCache: null,
+    xBindingCache: null, feishuBindingCache: null, discordBindingCache: null,
+    telegramDefaultWorkspace: null, xDefaultWorkspace: null, feishuDefaultWorkspace: null, discordDefaultWorkspace: null,
+    lifecycleAnnouncementOverride: null };
+  const makeManager = () => {
+    dispatcher = createHookDispatcher({ getConnection: () => ({ id: source, name: 'hooks', url: state.urlOverride,
+      enabled: true, workspaces: { chat: os.tmpdir() }, createdAt: 0 }),
+      bindings: { get: () => null, set() {}, remove() {} }, terminalLedger: ledger,
+      runner: { isBusy: () => false, inspect: async () => null, run: async () => { throw new Error('unexpected run'); } }, log });
+    return createHookControlManager({ store: { get: () => state, effectiveUrl: () => state.urlOverride },
+    dispatcher, durableInbox: () => delayedInbox, readInboxDeliveryReceipt,
+    hasQueuedInput: (sid, cid) => h.queue.hasHookQueuedInput(sid, cid),
+    cancelQueuedInput: (sid, cid, check) => h.queue.cancelHookQueuedInput(sid, cid, check),
+    createTransport: opts => { transport = opts; return { send: () => true, dispose() {} }; },
+    getTelegramUrl: () => '', getXUrl: () => '', getFeishuUrl: () => '', getDiscordUrl: () => '',
+    getAuthToken: async () => 'token', refreshAuthToken: async () => false,
+    deviceInfo: () => ({ deviceId: 'device', deviceName: 'test' }), agents: ['claude-code'], notifyStatus() {}, log });
+  };
+  manager = makeManager();
+  t.after(async () => { release.resolve(); await manager.deactivateAccount(); manager.dispose(); dispatcher.dispose(); await h.queue.dispose(); });
+  manager.sync();
+  transport.onWelcome?.({ serverName: 'slack', features: [] });
+  transport.onStatus('connected', null);
+  if (active) {
+    dispatcher.handleDispatch(source, makeTaskDispatch({ requestId, externalKey: 'slack:T1:C1:1.2', workspace: 'chat', prompt: 'private' }).payload, () => true);
+    assert.equal(dispatcher.hasActiveRequest(source, requestId), true);
+  }
+  transport.onMessage(makeTaskCancel({ requestId }), () => true);
+  await entered.promise;
+  if (restart) {
+    await manager.deactivateAccount();
+    if (recreate) { manager.dispose(); dispatcher.dispose(); }
+  }
+  if (phase === 'active-target-retry') await waitFor(() => reads >= 2);
+  let restored = false;
+  const restoring = h.queue.getProjection(id).then(value => { restored = true; return value; });
+  await new Promise(resolve => setTimeout(resolve, phase === 'inactive-retry' ? 350 : 100));
+  if (phase === 'inactive-retry' || phase === 'active-target-retry') assert.ok(reads >= 2);
+  assert.equal(restored, false);
+  assert.equal(h.maker.sessions.size, 0);
+  release.resolve();
+  if (restart && !recreate) manager.activateAccount();
+  if (recreate) manager = makeManager();
+  assert.deepEqual((await restoring).pendingQueue, []);
+  assert.equal((await readInputDeliveryReceipts(id, [clientId]))[0].state, 'removed');
+ });
+}
+
+test('Host queue recovery fails closed when the Hook cancellation ledger is corrupt', { timeout: 10_000 }, async t => {
+  ensureUnitOwner();
+  const id = 'hook-corrupt-ledger';
+  await new OwnerSessionStorage({ db: () => unitDatabase }).create({ id, title: 'Hook fixture',
+    agentKind: 'claude-code', model: 'stored-model', workDir: os.tmpdir() });
+  await saveAgentInputQueueSnapshot(id, [{ clientId: 'corrupt-input', text: 'queued', persistedContent: 'queued',
+    chatMessage: { clientId: 'corrupt-input', role: 'user', content: 'queued' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: os.tmpdir() } }]);
+  await unitDatabase.exec(`INSERT INTO agent_input_queue_snapshots
+    (payload,updated_at,source,message_id,authority,phase,target_session_id,target_client_id)
+    VALUES ('[]',1,'telegram:host:telegram','corrupt-request','binding','settled',?,'corrupt-input')`, [id]);
+  const file = ownerScopedUserDataPath('hook-request-ledger.json');
+  const ledger = createHookRequestLedger({ filePath: file, log: { info() {}, warn() {} } });
+  assert.equal(ledger.recordCancellation('telegram:host:telegram', 'corrupt-request'), true);
+  const original = readFileSync(file);
+  t.after(() => { writeFileSync(file, original); ledger.removeCancellation('telegram:host:telegram', 'corrupt-request'); });
+  writeFileSync(file, 'invalid');
+  const h = createHarness({ loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, getPersistedClientIds: getPersistedInputClientIds });
+  t.after(() => h.queue.dispose());
+  await assert.rejects(h.queue.getProjection(id), /Hook cancellation ledger unavailable/);
+  assert.equal(h.maker.sessions.size, 0);
+});
+
 test('restart restores a paused durable queue and deduplicates accepted input', async (t) => {
   t = lifoCleanup(t);
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-queue-'));
@@ -2592,11 +2771,12 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('durable')`);
-    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+    setCurrentDbClient(createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) }), 'isolated-test');
   };
   t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
   reopen();
@@ -2667,11 +2847,12 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped'), ('old-input')`);
-    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+    setCurrentDbClient(createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) }), 'isolated-test');
   };
   t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
   reopen();
@@ -2740,7 +2921,8 @@ test('host restores local task-action queued input across restart, revokes clear
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, source TEXT DEFAULT 'desktop',
       status TEXT DEFAULT 'active', cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT, permission_mode TEXT DEFAULT 'bypassPermissions', plan_mode_enabled INTEGER DEFAULT 0);
@@ -2757,7 +2939,7 @@ test('host restores local task-action queued input across restart, revokes clear
         ('target-custom', 'desktop', 'active');
       INSERT OR IGNORE INTO bot_session_links(session_id, bot_id, role, archived_at) VALUES
         ('target-group', 'bot-1', 'group', NULL)`);
-    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+    setCurrentDbClient(createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) }), 'isolated-test');
   };
   t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
   reopen();
@@ -9340,10 +9522,12 @@ function durableHold(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-hold-'));
   const sqlite = new Database(path.join(root, 'queue.sqlite'));
   sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT, PRIMARY KEY(session_id, client_id));
-    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
     CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
     INSERT OR IGNORE INTO sessions(id) VALUES ('held')`);
-  setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+  setCurrentDbClient(createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) }), 'isolated-test');
   t.after(() => { clearCurrentDbClient(); sqlite.close(); rmSync(root, { recursive: true, force: true }); });
   const record = (id, clientId) => sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(id, clientId);
   const h = createHarness({
@@ -11434,7 +11618,7 @@ test('maintenance holds the next claim until the admitted snapshot is durable an
   await h.queue.dispose();
   const reader = new Database(database.db.name);
   const previous = getCurrentDbClientSnapshot();
-  setCurrentDbClient({ drizzle: drizzle(reader) }, 'owner-recovery');
+  setCurrentDbClient(createDbClientForHandle({ db: reader, drizzle: drizzle(reader) }), 'owner-recovery');
   const restarted = createHarness({ persistQueueSnapshot: saveAgentInputQueueSnapshot,
     loadQueueSnapshot: loadAgentInputQueueSnapshotState });
   try {
@@ -11473,6 +11657,37 @@ test('maintenance refuses an input prepared before the fence even if admission r
   await assert.rejects(late, /MAINTENANCE_RETRY/);
   assert.equal(h.persisted.length, 0);
   assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
+});
+
+test('Orca durable admission keeps its maintenance epoch across queue restoration', { timeout: 10000 }, async t => {
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate, persistQueueSnapshot: async () => {} });
+  t.after(async () => { resume.resolve(); await h.queue.dispose(); });
+  const coordinator = h.queue.orcaCoordinator();
+  const restore = coordinator.ensureQueueRestored.bind(coordinator);
+  let restores = 0;
+  coordinator.ensureQueueRestored = async id => {
+    await restore(id);
+    if (++restores === 2) { reading.resolve(); await resume.promise; }
+  };
+  const id = 'maintenance-orca-report';
+  const item = { clientId: 'report', text: 'report', persistedContent: 'report',
+    chatMessage: { clientId: 'report', role: 'user', content: 'report' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp' } };
+  let owned = false;
+  const late = h.queue.enqueueOrca(id, item, () => { owned = true; }, () => {});
+  await reading.promise;
+  const scope = new AbortController();
+  const fence = gate.prepare(scope.signal);
+  assert.equal(await fence.result, 'drained');
+  scope.abort();
+  resume.resolve();
+  await assert.rejects(late, /MAINTENANCE_RETRY/);
+  assert.equal(owned, false);
+  assert.equal(h.queue.hasQueuedItems(id), false);
+  assert.equal(h.persisted.length, 0);
 });
 
 test('handoff with delivery="steer" steers an active Host turn and falls back to queue when unsupported', { timeout: 10000 }, async t => {

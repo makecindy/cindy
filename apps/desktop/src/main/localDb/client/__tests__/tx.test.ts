@@ -942,6 +942,40 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('commits inbox receipt and accepted user message atomically (inline=%s)', async useInlineWorker => {
+    await withClient(async (client, reopen) => {
+      await seedSession(client, 's1');
+      await seedSession(client, 's2');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+      const migration = fs.readFileSync(path.resolve('drizzle/0178_task_inbox_ingress.sql'), 'utf8');
+      for (const statement of migration.split('--> statement-breakpoint')) {
+        if (statement.trim()) await client.exec(statement);
+      }
+      const payload = JSON.stringify([{ type: 'task-inbox-ingress', value: 'original body' }]);
+      await client.exec(`INSERT INTO agent_input_queue_snapshots(source,message_id,authority,payload,updated_at,phase,target_session_id,target_client_id)
+        VALUES ('hook','request','binding',?,1,'claimed','s1','input')`, [payload]);
+      const args = { id: 'accepted', clientId: 'input', sessionId: 's1', role: 'user', content: 'accepted body',
+        toolUseId: null, agentMeta: null, agentKind: null, createdAt: 100, guarded: false, acceptInboxInput: true };
+      await client.tx('message.insert', { ...args, id: 'unrelated', sessionId: 's2' });
+      await expect(client.queryOne("SELECT phase,payload FROM agent_input_queue_snapshots WHERE source='hook'"))
+        .resolves.toEqual({ phase: 'claimed', payload });
+      await client.exec("CREATE TRIGGER fail_handoff BEFORE UPDATE ON agent_input_queue_snapshots BEGIN SELECT RAISE(ABORT, 'handoff failed'); END");
+      await expect(client.tx('message.insert', args)).rejects.toThrow('handoff failed');
+      await expect(client.queryOne("SELECT count(*) AS count FROM messages WHERE session_id='s1'")).resolves.toEqual({ count: 0 });
+      await expect(client.queryOne("SELECT phase,payload FROM agent_input_queue_snapshots WHERE source='hook'"))
+        .resolves.toEqual({ phase: 'claimed', payload });
+      await client.exec('DROP TRIGGER fail_handoff');
+      await expect(client.tx('message.insert', args)).resolves.toEqual({ changes: 1 });
+      await expect(client.queryOne("SELECT phase,payload FROM agent_input_queue_snapshots WHERE source='hook'"))
+        .resolves.toEqual({ phase: 'settled', payload: '[]' });
+      const restarted = await reopen();
+      await expect(restarted.queryOne("SELECT content FROM messages WHERE session_id='s1' AND client_id='input'"))
+        .resolves.toEqual({ content: 'accepted body' });
+      await expect(restarted.queryOne("SELECT phase,payload FROM agent_input_queue_snapshots WHERE source='hook'"))
+        .resolves.toEqual({ phase: 'settled', payload: '[]' });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('stages message publication without exposing live history or list changes (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 's1');
@@ -1878,6 +1912,31 @@ describe('db worker tx handlers', () => {
         title: 'New title',
       });
     });
+  });
+
+  it.each([false, true])('sessions.setStatus fences a superseded resident generation (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT 'active', expire_at INTEGER)");
+      await seedSession(client, 'target');
+      await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['target']);
+      await client.exec('INSERT INTO schedules (id, resident_lease) VALUES (?, ?)', ['schedule', JSON.stringify({ generation: 1, state: 'ready' })]);
+      const fence = { scheduleId: 'schedule', generation: 1 };
+      await client.exec('UPDATE schedules SET resident_lease = ? WHERE id = ?', [JSON.stringify({ generation: 2, state: 'ready' }), 'schedule']);
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: fence }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(client.queryOne('SELECT status FROM sessions WHERE id = ?', ['target'])).resolves.toEqual({ status: 'archived' });
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: { ...fence, generation: 2 } }))
+        .resolves.toEqual([expect.objectContaining({ status: 'active' })]);
+      await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['target']);
+      await client.exec("UPDATE schedules SET expire_at = 1 WHERE id = 'schedule'");
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: { ...fence, generation: 2 } }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(client.queryOne('SELECT status FROM sessions WHERE id = ?', ['target'])).resolves.toEqual({ status: 'archived' });
+      await client.exec('UPDATE schedules SET expire_at = NULL, resident_lease = ? WHERE id = ?', [JSON.stringify({ generation: 2, state: 'stopping' }), 'schedule']);
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: { ...fence, generation: 2 } }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(client.queryOne('SELECT status FROM sessions WHERE id = ?', ['target'])).resolves.toEqual({ status: 'archived' });
+    }, { useInlineWorker });
   });
 
   it.each([false, true])(

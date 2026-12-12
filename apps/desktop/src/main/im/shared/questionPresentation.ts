@@ -1,8 +1,11 @@
+import { decodeTelegramMessageId } from '@cindy/im';
 import { randomBytes } from 'node:crypto';
 import type { IMMessageEvent, ImOutputDriver, TextChannelIM } from '@cindy/im';
 import type { QuestionControls } from '../../maker-ipc/interactionRouter';
 import { createQuestionCard, type QuestionRequest } from './questionCard';
 import { imText } from './imText';
+import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import { getTaskInboxIngress } from '../../localDb/taskInboxIngress.js';
 
 export const IM_QUESTION_TIMEOUT_MS = 30 * 60_000;
 
@@ -13,11 +16,32 @@ export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>)
 type Pending = { code: string; lane: string; respondent: string; scope?: string;
   messages: Set<string>; current(): boolean; answer(text: string): Promise<boolean> };
 const pending = new WeakMap<TextChannelIM, Set<Pending>>();
+const codedQuestionReply = /^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i;
+export function isExplicitImQuestionReply(text: string): boolean { return codedQuestionReply.test(text.trim()); }
+
+function questionAnchorId(im: TextChannelIM, messageId: string): string {
+  if (im.name === 'telegram') {
+    try { return decodeTelegramMessageId(messageId).messageId; } catch { }
+  }
+  return messageId;
+}
+
+function questionIdentity(im: TextChannelIM, context: string, lane: string, messageId: string) {
+  return { source: `im-question:${im.name}`, id: JSON.stringify([context, lane, questionAnchorId(im, messageId)]) };
+}
+
+export async function isKnownImQuestionQuote(im: TextChannelIM, event: Pick<IMMessageEvent, 'contextId' | 'senderId' | 'replyContext'>): Promise<boolean> {
+  const quoted = event.replyContext?.messageId;
+  if (!quoted || !getCurrentDbClientSnapshot()) return false;
+  const { source, id } = questionIdentity(im, event.contextId, event.senderId, quoted);
+  return Boolean(await getTaskInboxIngress().read(source, id));
+}
+
 export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Promise<boolean>) | undefined {
   if (/^\s*[!/]/.test(event.text)) return;
   for (const entry of pending.get(im) ?? []) {
-    const coded = event.text.trim().match(/^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i);
-    const quoted = event.replyContext?.messageId && entry.messages.has(event.replyContext.messageId);
+    const coded = event.text.trim().match(codedQuestionReply);
+    const quoted = event.replyContext?.messageId && entry.messages.has(questionAnchorId(im, event.replyContext.messageId));
     if (!quoted && coded?.[1].toLowerCase() !== entry.code.toLowerCase()) continue;
     if (event.senderId !== entry.lane || imQuestionRespondent(event) !== entry.respondent
       || (entry.scope !== undefined && event.scopeKey !== entry.scope) || !entry.current()) {
@@ -44,6 +68,13 @@ export async function presentImQuestion(args: {
   let messageId: string | undefined;
   let attempted = false;
   const messages = new Set<string>();
+  const remember = async (id: string) => {
+    messages.add(questionAnchorId(im, id));
+    if (initialStatus?.kind === 'connected' && current() && getCurrentDbClientSnapshot()) {
+      const identity = questionIdentity(im, (im as TextChannelIM & { botContextId?: string }).botContextId ?? initialStatus.appId, args.lane, id);
+      await getTaskInboxIngress().rememberIdentity(identity.source, identity.id);
+    }
+  };
   const card = createQuestionCard(request, controls, async (spec, closed) => {
     if (!current()) throw new Error('stale question session');
     if (output.kind === 'rich-card') {
@@ -56,11 +87,11 @@ export async function presentImQuestion(args: {
         messageId = (await output.im.sendInteractiveCard(args.lane, spec, {
           threadTs: args.scope, questionRespondentId: args.respondent,
         })).messageId;
-        messages.add(messageId);
+        await remember(messageId);
       }
     } else {
       const sent = await im.sendText(args.lane, spec.body, { threadTs: args.scope });
-      messages.add(sent.messageId);
+      await remember(sent.messageId);
     }
   }, imText(output.kind === 'rich-card' ? 'imBot.text.questions.replyHint' : 'imBot.text.questions.textHint', { code }));
   const entry: Pending = { code, lane: args.lane, respondent: args.respondent, scope: args.scope,

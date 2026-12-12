@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { classifyAgentCommandLine } from '../agent-process-priority.js';
+import { classifyAgentCommandLine } from '../agent-process-classification.js';
 import { WINDOWS_PROCESS_SCAN_SCRIPT } from './windowsProcessScanProtocol.js';
 import { runWindowsProcessScanWorker } from './windowsProcessScanWorkerClient.js';
 
@@ -215,7 +215,14 @@ export function createWindowsProcessScanner(
   };
 }
 
-const scanWindows = createWindowsProcessScanner({ runWorker: runWindowsProcessScanWorker });
+const scanWindows = createWindowsProcessScanner({
+  runWorker: process.versions.electron ? runWindowsProcessScanWorker : async () => {
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCAN_SCRIPT], {
+      encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+    });
+    return stdout;
+  },
+});
 
 export function scanOsProcesses(): Promise<OsProcessSnapshot> {
   return process.platform === 'win32' ? scanWindows() : scanPosix();

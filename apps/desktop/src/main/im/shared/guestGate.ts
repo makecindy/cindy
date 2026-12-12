@@ -10,6 +10,7 @@ import { imChatIdOfLane } from './chatLanes.js';
 import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
 import {
   imChatMembersAllowed,
+  imChatMemberGrant,
   isImChatMembersSeeded,
   readImChatSettings,
   seedImChatMembers,
@@ -53,27 +54,36 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
 }
 
 export interface PersonalGuestGate {
-  admit(event: IMMessageEvent, notify: (text: string) => Promise<void>): Promise<boolean>;
+  admit(event: IMMessageEvent, notify: (text: string) => Promise<void>, inputId?: string): Promise<boolean>;
+  authority?(event: IMMessageEvent): string | undefined;
   ownerSpoke(event: IMMessageEvent): void;
 }
 
 export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNotice: () => string): PersonalGuestGate {
+  const lastApplied = new Map<string, string>();
   return {
-    async admit(event, notify) {
+    authority(event) {
+      const chatId = imChatIdOfLane(channel, event.senderId);
+      return chatId ? imChatMemberGrant(channel, event.contextId, chatId) : undefined;
+    },
+    async admit(event, notify, inputId) {
       const botId = event.contextId;
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return false;
       void ensureImChatMembersSeeded(channel, botId);
       if (!imChatMembersAllowed(channel, botId, chatId)) return false;
-      if (readImChatSettings(channel, botId, chatId)?.membersPaused) return false;
       const key = streakKey(channel, botId, chatId);
+      const settings = readImChatSettings(channel, botId, chatId);
+      if (inputId && (lastApplied.get(key) === inputId || settings?.membersPauseInputId === inputId)) return true;
+      if (settings?.membersPaused) return false;
       const prior = streaks.get(key) ?? 0;
       if (prior >= IM_CHAT_MEMBER_BREAKER_LIMIT) return false;
       const count = prior + 1;
       streaks.set(key, count);
+      if (inputId) lastApplied.set(key, inputId);
       if (count >= IM_CHAT_MEMBER_BREAKER_LIMIT) {
         try {
-          writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
+          writeImChatSettings(channel, botId, chatId, { membersPaused: true, ...(inputId ? { membersPauseInputId: inputId } : {}) }, null);
           streaks.delete(key);
         } catch (err) {
           log.warn(`${channel} member pause not saved: ${err instanceof Error ? err.message : String(err)}`);

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Scheduler } from "@cindy/maker-scheduler";
+import type { SchedulerMcpDeps } from "../types.js";
 
 import {
   SchedulerToolRegistry,
@@ -62,6 +63,7 @@ function setup(
     remote?: boolean;
     listDevices?: () => Promise<SchedulerDevice[]>;
     getLocalDeviceId?: () => string | null;
+    residentExecutor?: SchedulerMcpDeps["residentExecutor"];
   } = {},
 ) {
   const scheduler = {
@@ -113,6 +115,7 @@ function setup(
   const deps = {
     getScheduler: () => scheduler as unknown as Scheduler,
     getLocalDeviceId: opts.getLocalDeviceId,
+    residentExecutor: opts.residentExecutor,
     ...(opts.remote === false ? {} : { remote }),
   };
   registerScheduleListTool(registry, deps);
@@ -280,6 +283,22 @@ describe("cindy_scheduler cross-device routing", () => {
       }
     },
   );
+
+  it("projects remote resident status without looking up the local executor", async () => {
+    const statusFor = vi.fn(() => null);
+    const s = setup({ residentExecutor: { statusFor, restart: vi.fn() } });
+    const row = { id: "l1", lifecycle: "resident", residentExecutor: { state: "ready", startedAt: 111, restartCount: 3 } };
+    s.invoke.mockResolvedValueOnce({ ok: true, data: row });
+    const get = async () => parse(await s.registry.call("schedule_get", { id: "l1", device: "mbp" })).groups[0].data;
+    expect(await get()).toMatchObject({ ...row, resident: { state: "running", startedAt: 111, restartCount: 3 } });
+    s.invoke.mockResolvedValueOnce({ ok: true, data: { id: "l1", lifecycle: "resident" } });
+    expect(await get()).toMatchObject({ resident: { state: "unknown" } });
+    s.invoke.mockResolvedValueOnce({ ok: true, data: { id: "l1", lifecycle: "oneshot" } });
+    expect(await get()).not.toHaveProperty("resident");
+    s.invoke.mockResolvedValueOnce({ ok: true, data: null });
+    expect(await get()).toBeNull();
+    expect(statusFor).not.toHaveBeenCalled();
+  });
 
   it("reads one named computer and reports an unknown one", async () => {
     const s = setup();

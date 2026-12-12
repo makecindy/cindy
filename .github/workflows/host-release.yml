@@ -30,6 +30,7 @@ on:
       - 'apps/host/src/ipc-route.mjs'
       - 'apps/host/src/server.mjs'
       - 'apps/host/src/web-client-build.mjs'
+      - 'apps/desktop/native/windows-process-job/**'
       - 'apps/desktop/vite.renderer.config.ts'
       - 'apps/web/shim.js'
       - 'config/endpoint.json'

@@ -1,4 +1,6 @@
 import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { captureSessionInputBoundary, onSessionInputBoundaryReady } from '../maker-ipc/sessionInputBoundary.js';
+import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../localDb/taskInboxIngress.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -152,6 +154,7 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } fr
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
+import { residentSupervisorForIpc, restartResidentExecutor } from '../scheduler-host/resident-control.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import { stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
 import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
@@ -173,7 +176,14 @@ import {
   confirmTaskAction,
   requestMcpSetupForSession,
   requestPhoneDiagnosticLogs,
+  enqueueSchedulerPrompt,
+  awaitSchedulerQueueSnapshotPersistence,
 } from '../maker-ipc/register.js';
+import { onQuit } from '../lifecycle.js';
+import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
+import { createBackgroundCommandInbox } from '../maker-ipc/backgroundCommandInbox.js';
+import { createTaskInboxWaitDispatcher } from '../maker-ipc/taskInboxWaitDispatcher.js';
+import { createBackgroundCommandRetirement } from '../maker-host/background-command-retirement.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
 import { readDesktopHistoryAttachment } from './historyAttachment.desktop.js';
@@ -219,6 +229,7 @@ import {
 import {
   getSessionRowSnapshot,
   getSessionRowSnapshotStrict,
+  restoreArchivedSessionForSend,
   autoRenameSessionTitleInDb,
   patchSessionMetaInDb,
   renameSessionTitlesInDb,
@@ -322,7 +333,81 @@ const feishuTransportFor = createFeishuTransportResolver({
 
 const loadGitContextIpc = () => import('../git-context/ipc.js');
 
+let backgroundCommandService: BackgroundCommandService | undefined;
+let taskInboxWaitDispatcher: ReturnType<typeof createTaskInboxWaitDispatcher> | undefined;
+let backgroundCommandServiceDb: ReturnType<typeof getCurrentDbClientSnapshot>;
+let backgroundCommandServiceOwner: string | undefined;
+let backgroundCommandQuitHookRegistered = false;
+let backgroundCommandQuitting = false;
+const backgroundCommandRetirement = createBackgroundCommandRetirement(createLogger('mcp/background-commands'));
+
+function getBackgroundCommandService(): BackgroundCommandService {
+  const db = getCurrentDbClientSnapshot();
+  const owner = activeOwnerScopeKey();
+  if (backgroundCommandServiceDb !== db || backgroundCommandServiceOwner !== owner) resetBackgroundCommandService();
+  if (!backgroundCommandService) {
+    const logDir = ownerScopedUserDataPath('background-commands');
+    backgroundCommandServiceDb = db;
+    backgroundCommandServiceOwner = owner;
+    const assertCurrent = () => {
+      if (isAppSessionBoundaryPending() || !db || db !== getCurrentDbClientSnapshot() || owner !== activeOwnerScopeKey()) {
+        throw new Error('Account changed');
+      }
+    };
+    const reportInbox = createBackgroundCommandInbox({
+      authority: getActiveDataOwnerPushStamp().dataOwnerId ?? owner,
+      assertCurrent,
+      captureBoundary: captureSessionInputBoundary,
+      subscribeBoundaryReady: onSessionInputBoundaryReady,
+      enqueue: enqueueSchedulerPrompt,
+      persist: awaitSchedulerQueueSnapshotPersistence,
+      restoreArchived: (sessionId, beforeWrite) => restoreArchivedSessionForSend(sessionId, { beforeWrite }),
+      log: createLogger('mcp/background-commands'),
+    });
+    taskInboxWaitDispatcher = createTaskInboxWaitDispatcher({
+      assertCurrent,
+      captureBoundary: captureSessionInputBoundary,
+      subscribeBoundaryReady: onSessionInputBoundaryReady,
+      enqueue: enqueueSchedulerPrompt,
+      persist: awaitSchedulerQueueSnapshotPersistence,
+      restoreArchived: (sessionId, beforeWrite) => restoreArchivedSessionForSend(sessionId, { beforeWrite }),
+      log: createLogger('mcp/task-inbox-waits'),
+    });
+    backgroundCommandService = createBackgroundCommandService({
+      resolveLogDir: () => logDir,
+      windowsProcessJobAddon: process.platform === 'win32' ? (app.isPackaged
+        ? pathJoin(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
+        : pathJoin(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node')) : undefined,
+      logger: createLogger('mcp/background-commands'),
+      enqueueReport: reportInbox.retain,
+      closeReportInbox: reportInbox.close,
+      pendingReportStatus: reportInbox.status,
+    });
+  }
+  if (!backgroundCommandQuitHookRegistered) {
+    backgroundCommandQuitHookRegistered = true;
+    onQuit('background-commands', async () => {
+      backgroundCommandQuitting = true;
+      taskInboxWaitDispatcher?.close();
+      taskInboxWaitDispatcher = undefined;
+      await backgroundCommandRetirement.shutdown(backgroundCommandService);
+    }, 'async');
+  }
+  return backgroundCommandService;
+}
+
+export function resetBackgroundCommandService(): void {
+  const service = backgroundCommandService;
+  taskInboxWaitDispatcher?.close();
+  taskInboxWaitDispatcher = undefined;
+  backgroundCommandService = undefined;
+  backgroundCommandServiceDb = null;
+  backgroundCommandServiceOwner = undefined;
+  if (service) backgroundCommandRetirement.retire(service);
+}
+
 export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMcpProvider[] {
+  if (!backgroundCommandQuitting && !isAppSessionBoundaryPending() && tryGetDbClient()) getBackgroundCommandService();
   setSessionPathAuthorizer((request) =>
     authorizeDesktopSessionPath(request, deps.getLiveSessionGrantState),
   );
@@ -994,6 +1079,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
+      residentExecutor: {
+        statusFor: id => residentSupervisorForIpc()?.statusFor(id) ?? null,
+        restart: schedule => restartResidentExecutor(getScheduler(), schedule.id),
+      },
       getLocalDeviceId: deps.getLocalDeviceId,
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       getPluginPendingCallSessionIds: (pluginId) =>
@@ -1379,6 +1468,76 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             throw new Error('Stale Grok login caller');
           return cancelGrokDeviceLogin();
         },
+      },
+      backgroundCommands: async (request) => {
+        const db = tryGetDbClient();
+        if (backgroundCommandQuitting || isAppSessionBoundaryPending() || !db ||
+          !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        let snapshot: { status: string; clearedAt: number | null } | undefined;
+        try {
+          const boundary = captureSessionInputBoundary(request.sessionId);
+          snapshot = await db.queryOne<{ status: string; clearedAt: number | null }>(
+            'SELECT status, cleared_at AS clearedAt FROM sessions WHERE id = ?', [request.sessionId]);
+          boundary();
+        } catch {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        if (!snapshot || snapshot.status !== 'active' || backgroundCommandQuitting || isAppSessionBoundaryPending() ||
+          db !== tryGetDbClient() || !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
+          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
+        }
+        return getBackgroundCommandService().start({ ...request, sessionClearedAt: snapshot.clearedAt ?? null });
+      },
+      waitForExecution: async (request) => {
+        const stale = () => ({ ok: false as const, errorCode: 'STALE_CALLER', message: '任务已清除或不再属于当前会话。' });
+        const db = tryGetDbClient();
+        if (!db || backgroundCommandQuitting || isAppSessionBoundaryPending() ||
+          !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) return stale();
+        try {
+          const boundary = captureSessionInputBoundary(request.sessionId);
+          const assertCurrent = () => {
+            boundary();
+            if (db !== tryGetDbClient() || backgroundCommandQuitting || isAppSessionBoundaryPending() ||
+              !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) throw new Error('Stale caller');
+          };
+          const snapshot = await db.queryOne<{ status: string; clearedAt: number | null }>(
+            'SELECT status, cleared_at AS clearedAt FROM sessions WHERE id = ?', [request.sessionId]);
+          assertCurrent();
+          if (!snapshot || snapshot.status !== 'active') return stale();
+          const inbox = getTaskInboxIngress();
+          const waitId = request.waitId ?? `execution:${request.executorId}`;
+          const scope = { sessionId: request.sessionId, waitId, clearedAt: snapshot.clearedAt ?? null };
+          const ownsExecution = await getBackgroundCommandService().ownsExecution(request.sessionId, request.executorId, scope.clearedAt);
+          const terminalExists = await inbox.hasExecutionTerminal(request.sessionId, request.executorId, scope.clearedAt);
+          const report = terminalExists ? await inbox.read('background-command', `bgcmd:${request.executorId}`) : undefined;
+          assertCurrent();
+          if (!(terminalExists && report) && !ownsExecution)
+            return { ok: false as const, errorCode: 'EXECUTION_NOT_FOUND', message: '未找到属于当前任务的后台命令。' };
+          const wait = await inbox.declareExecutionWait({ ...scope, executorId: request.executorId }, assertCurrent);
+          assertCurrent();
+          if (!wait) return stale();
+          if (wait.state === 'cancelled') return { ok: true as const, waitId, state: 'removed' as const };
+          if (wait.state === 'matched' && wait.matchedEventId) {
+            const terminal = await inbox.readExecutionTerminal(scope, wait.matchedEventId);
+            let receipt = await readInboxDeliveryReceipt(request.sessionId, `bgcmd:${request.executorId}`);
+            if (receipt === 'unknown') {
+              const target = await inbox.backgroundReportTarget(request.sessionId, `bgcmd:${request.executorId}`);
+              if (target?.clientId) receipt = await readInboxDeliveryReceipt(request.sessionId, target.clientId);
+              if (receipt === 'unknown' && (await inbox.read('background-command', `bgcmd:${request.executorId}`))?.phase === 'settled') receipt = 'removed';
+            }
+            assertCurrent();
+            if (receipt === 'accepted' || receipt === 'removed') return { ok: true as const, waitId,
+              state: receipt === 'removed' ? 'removed' as const : 'completed' as const,
+              ...(receipt === 'accepted' && terminal ? { outcome: terminal.outcome, result: terminal.result } : {}) };
+          }
+          return { ok: true as const, waitId, state: 'waiting' as const };
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('already bound'))
+            return { ok: false as const, errorCode: 'WAIT_ID_CONFLICT', message: '该等待标识已用于其他条件。' };
+          return { ok: false as const, errorCode: 'WAIT_UNAVAILABLE', message: '暂时无法登记等待，请重试。' };
+        }
       },
       sessionTags: async (callerSessionId, request) => {
         const plugin = getPluginHostToolCaller();

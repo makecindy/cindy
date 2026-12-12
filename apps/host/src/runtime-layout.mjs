@@ -62,6 +62,15 @@ export function hostRuntimeLayout() {
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    windowsProcessJobAddon: process.platform !== 'win32' ? null : release
+      ? resource('windows-process-job', 'cindy-windows-process-job.node')
+      : path.join(desktop, 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),
+    windowsResidentOwner: process.platform !== 'win32' ? null : release
+      ? resource('windows-process-job', 'cindy-resident-owner.exe')
+      : path.join(desktop, 'native', 'windows-process-job', 'dist', process.arch, 'cindy-resident-owner.exe'),
+    posixResidentOwner: process.platform === 'win32' ? null : release
+      ? resource('tools', 'posix-resident-owner', 'cindy-resident-owner')
+      : path.join(desktop, 'native', 'posix-resident-owner', 'dist', `${process.platform}-${process.arch}`, 'cindy-resident-owner'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
       : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
