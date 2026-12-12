@@ -11,7 +11,10 @@ export function createDesktopGhostPackageInstaller(ports: {
   bindUsage(ghost: InstalledGhost): Promise<void>;
   warn(message: string): void;
 }) {
-  return (manager: GhostManager, file: string, options: GhostPackageInstallOptions & { deferUsageBinding?: boolean }) => {
+  return (manager: GhostManager, file: string, options: GhostPackageInstallOptions & {
+    deferUsageBinding?: boolean;
+    beforeStart?(ghost: InstalledGhost): void;
+  }) => {
     const notifyCommitted = ports.captureCommitNotification?.();
     return installApprovedGhostPackage(manager, file, options, {
       reject: rejection => ports.reject(rejection),
@@ -21,6 +24,7 @@ export function createDesktopGhostPackageInstaller(ports: {
           try { ports.rememberAddition(installedGhostStoragePart(ghost)); }
           catch { ports.warn('ghost addition history unavailable'); }
         }
+        options.beforeStart?.(ghost);
         ports.startIfResident(ghost);
         if (!options.deferUsageBinding) await ports.bindUsage(ghost);
       },
