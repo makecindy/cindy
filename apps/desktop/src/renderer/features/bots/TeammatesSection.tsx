@@ -67,7 +67,7 @@ import {
   preventMiddleClickAutoscroll,
 } from '@/lib/sidebarNewWindowActivation';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
-import { useRemoteBots } from './useRemoteBots';
+import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -124,7 +124,7 @@ import {
   writeTeammatesViewMode,
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
-import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, labelBuddySetCandidates, renameBuddySet, toBuddySetRosterItem } from './BuddySetGroups';
+import { BuddySetGroups, BuddySetNameDialog, buddySetCopy, createBuddySet, createBuddySetRosterMapper, labelBuddySetCandidates, renameBuddySet } from './BuddySetGroups';
 import { partitionBuddyRoster, BUDDY_SET_LIMIT, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 import { useBuddySets, type BuddySetsChange } from './useBuddySets';
 import {
@@ -310,6 +310,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   };
   const cloud = useCompanionCloud();
   const rosterRemoteBots = useRemoteBots();
+  const cindyIds = useRemoteCindyIds();
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [rosterRemoteBots, cloud]);
   const devices = useDeviceLinkDeviceList();
   const self = devices?.find((device) => device.isSelf);
@@ -677,16 +678,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     (keepSelectedChat && entry === selectedChat) || needsAttention(entry));
   const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
   const buddySetsActive = buddySetsAvailable && !collapsed && buddySets.sets.length > 0;
-  const buddyRoster = useMemo(() => displayedChats.map(toBuddySetRosterItem), [displayedChats]);
+  const toBuddySetRosterItem = createBuddySetRosterMapper(cindyIds);
+  const buddyPartition = buddySetsActive ? partitionBuddyRoster(displayedChats.map(toBuddySetRosterItem), buddySets) : null;
   const getBuddyCandidates = () => labelBuddySetCandidates(
     visibleChats.map(toBuddySetRosterItem),
     bots,
     (device) => botDeviceLabel(device, rosterDevices),
   );
-  const buddyPartition = useMemo(() => partitionBuddyRoster(buddySetsActive ? buddyRoster : [], buddySets), [buddyRoster, buddySets, buddySetsActive]);
-  const buddySetMemberIds = useMemo(() => new Set(
-    buddySetsActive ? buddyPartition.groups.flatMap((group) => group.rows.map((item) => item.id)) : [],
-  ), [buddyPartition, buddySetsActive]);
   const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;
   const iconChats = collapsed && !collapsedAvatars ? attentionChats : visibleChats;
@@ -2035,7 +2033,7 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
       <div className="flex flex-col pt-1 pr-0 pl-3">
 
       <div>
-        {buddySetsActive && buddyPartition.groups.length > 0 ? <div className="flex flex-col gap-0.5">
+        {buddyPartition && buddyPartition.groups.length > 0 ? <div className="flex flex-col gap-0.5">
           <BuddySetGroups
             groups={buddyPartition.groups}
             getCandidates={getBuddyCandidates}
@@ -2054,10 +2052,7 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
           ) : null
         ) : (<>
           <div className="flex flex-col gap-0.5">
-            {displayedChats.map(entry => {
-              if (buddySetMemberIds.has(toBuddySetRosterItem(entry).id)) return null;
-              return renderChatEntry(entry);
-            })}
+            {buddyPartition ? buddyPartition.flat.map(({ entry }) => renderChatEntry(entry)) : displayedChats.map(renderChatEntry)}
             {!collapsed && visibleChats.length > CHAT_PREVIEW_LIMIT ? (
               <button
                 type="button"

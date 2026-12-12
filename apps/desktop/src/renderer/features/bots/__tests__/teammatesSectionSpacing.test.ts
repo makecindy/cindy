@@ -82,7 +82,7 @@ describe('伙伴行的间距基线', () => {
       'mb-1 flex items-center gap-2 px-2.5 text-10 font-medium text-[var(--sidebar-list-muted)]',
     );
     expect(source).toContain('<div className="flex flex-col pt-1 pr-0 pl-3">');
-    expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {displayedChats.map');
+    expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {buddyPartition ? buddyPartition.flat.map');
     expect(code).not.toContain('overflow-y-auto');
   });
 

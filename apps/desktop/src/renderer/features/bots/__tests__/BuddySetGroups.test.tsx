@@ -46,10 +46,11 @@ vi.mock('@/components/ui/dropdown-menu', async () => {
   };
 });
 
-import { BuddySetGroups, BuddySetNameDialog, labelBuddySetCandidates, toBuddySetRosterItem, type BuddySetChatEntry } from '../BuddySetGroups';
+import { BuddySetGroups, BuddySetNameDialog, createBuddySetRosterMapper, labelBuddySetCandidates, type BuddySetChatEntry } from '../BuddySetGroups';
 import { parseRemoteBots } from '../remoteBotRoster';
 
 const toggleMemberMenu = () => fireEvent.click(screen.getByRole('button', { name: 'bots.buddySets.addBuddy' }));
+const toBuddySetRosterItem = createBuddySetRosterMapper(new Set());
 
 it('does not label members while the submenu is closed and reads current names when open', () => {
   const state = createBuddySet(emptyBuddySets(), 'set-1', 'Trio');

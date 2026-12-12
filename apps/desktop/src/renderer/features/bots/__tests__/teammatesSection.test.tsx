@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
   remoteBots: [] as import('../remoteBotRoster').RemoteBot[],
+  remoteCindyIds: new Set<string>(),
   devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean }>,
   health: new Map<string, string>(),
   unread: {} as Record<string, number>,
@@ -76,7 +77,7 @@ vi.mock('@/lib/toast', async importOriginal => {
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
 });
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => new Set<string>() }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => mocks.remoteCindyIds }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));
@@ -209,6 +210,7 @@ beforeEach(() => {
   mocks.profiles = [];
   mocks.running = new Map();
   mocks.remoteBots = [];
+  mocks.remoteCindyIds = new Set();
   mocks.devices = [];
   mocks.islandActivity = new Map();
   mocks.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
@@ -1447,6 +1449,30 @@ describe('cloud companions in the roster', () => {
     expect(screen.queryByText('Local preview')).toBeNull();
     expect(screen.queryByTestId('cindy-device-row')).toBeNull();
     expect(screen.getByText('Laptop preview')).toBeTruthy();
+  });
+
+  it.each(['laptop', 'desk'])('keeps cloud-only Cindy on %s outside Buddy Sets and their member picker', async (homeDeviceId) => {
+    const cloudCindyId = 'cloud-cindy';
+    mocks.profiles = [bot({ id: 'custom-cindy', name: 'Cindy' })];
+    mocks.remoteCindyIds = new Set([cloudCindyId]);
+    mocks.cloud = {
+      enabled: true, selfDeviceId: 'desk', humanActorId: 'human',
+      demotedBotIds: homeDeviceId === 'desk' ? [cloudCindyId] : [],
+      actors: [{ id: 'actor-cindy', externalId: cloudCindyId, name: 'Cloud Cindy', avatar: null, homeDeviceId }],
+    };
+    mocks.buddySets = { version: 1, sets: [{
+      buddySetId: 'set-1', name: 'Writers', collapsed: true, buddyIds: [`${homeDeviceId}:${cloudCindyId}`],
+    }] };
+    await renderSidebar();
+
+    const cloudRow = screen.getByText('Cloud Cindy').closest('button');
+    expect(cloudRow).not.toBeNull();
+    expect(cloudRow!.closest('[data-buddy-set-id]')).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' }), { key: 'Enter' });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.buddySets.addBuddy' }), { key: 'ArrowRight' });
+    const members = await screen.findAllByRole('menuitemcheckbox');
+    expect(members.map((member) => member.getAttribute('aria-label'))).toEqual(['Cindy']);
   });
 });
 

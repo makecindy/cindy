@@ -51,19 +51,21 @@ export interface BuddySetRosterItem<T> extends BuddyRosterRow {
   device?: string;
 }
 
-export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): BuddySetRosterItem<T> {
-  if (entry.kind === 'group') {
-    return { entry, id: `group:${entry.group!.id}`, kind: 'group', name: entry.group!.name };
-  }
-  if (entry.kind === 'cindy') {
-    return { entry, id: 'cindy-devices', kind: 'device', name: '' };
-  }
-  const bot = entry.bot!;
-  return {
-    entry,
-    id: 'deviceId' in bot ? remoteBotKey({ id: bot.id, deviceId: bot.deviceId! }) : bot.id,
-    kind: isCindyDeviceBot(bot) ? 'device' : 'buddy',
-    name: bot.name,
+export function createBuddySetRosterMapper(cindyIds: ReadonlySet<string>) {
+  return function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): BuddySetRosterItem<T> {
+    if (entry.kind === 'group') {
+      return { entry, id: `group:${entry.group!.id}`, kind: 'group', name: entry.group!.name };
+    }
+    if (entry.kind === 'cindy') {
+      return { entry, id: 'cindy-devices', kind: 'device', name: '' };
+    }
+    const bot = entry.bot!;
+    return {
+      entry,
+      id: 'deviceId' in bot ? remoteBotKey({ id: bot.id, deviceId: bot.deviceId! }) : bot.id,
+      kind: cindyIds.has(bot.id) || isCindyDeviceBot(bot) ? 'device' : 'buddy',
+      name: bot.name,
+    };
   };
 }
 
