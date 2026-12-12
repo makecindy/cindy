@@ -2862,7 +2862,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       assertMobilePrReadAllowed(deviceId, channel);
       const execute = () => runMobilePrReadWithSupportCache(deviceId, channel, send);
-      const result = isLowPriorityRead(channel, args)
+      const result = isLowPriorityRead(channel, args, opts?.background)
         ? await lowPriorityReadGateFor(client).run(
           opts?.preSend || opts?.onRequestWritten || opts?.onNotSent ? null : JSON.stringify([deviceId, channel, args, opts?.background ?? null]), execute,
         )

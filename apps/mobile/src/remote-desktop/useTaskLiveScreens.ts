@@ -125,7 +125,6 @@ export function useTaskLiveScreens(
       inFlight = true;
       let known: { epoch: number } | undefined;
       let nextDelayMs: number | null = null;
-      let retryImmediately = false;
       try {
         known = liveScreenSupport.get(deviceId);
         if (known?.epoch !== connectionEpoch) {
@@ -148,18 +147,18 @@ export function useTaskLiveScreens(
           }
           known = { epoch: connectionEpoch };
           liveScreenSupport.set(deviceId, known);
-          if (!appActive) return;
         }
+        if (!appActive || !isAppActive()) return;
+        pendingResumeRefresh = false;
         const result = await invoke<unknown>(
           deviceId,
           REMOTE_DESKTOP_CHANNEL,
           [{ op: "screens" }],
           { preSend },
         );
-        if (cancelled) return;
+        if (cancelled || !appActive || !isAppActive() || pendingResumeRefresh) return;
         const screens = taskLiveScreens(result, sessionId);
         consecutiveFailures = 0;
-        pendingResumeRefresh = false;
         publish(screens);
         nextDelayMs =
           screens.length > 0
@@ -173,20 +172,17 @@ export function useTaskLiveScreens(
               liveScreenSupport.delete(deviceId);
             }
           }
-          publish([]);
-          if (pendingResumeRefresh && appActive) {
-            pendingResumeRefresh = false;
-            consecutiveFailures = 0;
-            retryImmediately = true;
-          } else {
+          if (!pendingResumeRefresh) {
+            publish([]);
             consecutiveFailures += 1;
             nextDelayMs = nextLiveScreenFailureDelayMs(consecutiveFailures);
           }
         }
       } finally {
         inFlight = false;
-        if (!cancelled && !unsupported && appActive) {
-          if (retryImmediately) {
+        if (!cancelled && !unsupported && appActive && isAppActive()) {
+          if (pendingResumeRefresh) {
+            pendingResumeRefresh = false;
             void refresh();
           } else if (nextDelayMs !== null) {
             schedule(nextDelayMs);

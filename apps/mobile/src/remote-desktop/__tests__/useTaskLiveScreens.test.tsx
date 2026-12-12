@@ -486,6 +486,35 @@ describe("useTaskLiveScreens", () => {
     act(() => root.unmount());
   });
 
+  it("refreshes immediately after a pre-background screen request succeeds late", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const oldSnapshot = Promise.withResolvers<{ screens: unknown[] }>();
+    link.invoke
+      .mockResolvedValueOnce({ version: 1, enabled: true, liveScreens: true })
+      .mockReturnValueOnce(oldSnapshot.promise)
+      .mockResolvedValue({ screens: [screen] });
+    const ops = () => link.invoke.mock.calls.map((call) => call[2][0].op);
+    const element = document.createElement("div");
+    const root = createRoot(element);
+    const Probe = () => useTaskLiveScreens("computer", "task-1", true).map((entry) => entry.id).join(",");
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      expect(ops()).toEqual(["capabilities", "screens"]);
+      await act(async () => appState.emit("background"));
+      await act(async () => appState.emit("active"));
+      expect(ops()).toEqual(["capabilities", "screens"]);
+      await act(async () => oldSnapshot.resolve({ screens: [] }));
+      expect(ops()).toEqual(["capabilities", "screens", "screens"]);
+      expect(element.textContent).toBe(screen.id);
+      await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SCREEN_ACTIVE_REFRESH_MS - 1); });
+      expect(link.invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("relaxes steady-state polling to 30s when empty, tightens to 15s when active, and stops timers when unsupported", async () => {
     vi.useFakeTimers();
     (

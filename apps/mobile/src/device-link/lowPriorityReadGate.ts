@@ -16,12 +16,12 @@ export const LOW_PRIORITY_READ_MAX_ACTIVE = 4;
 const MAX_QUEUED = 256;
 export const LOW_PRIORITY_READ_MAX_WAIT_MS = 15_000;
 
-export function isLowPriorityRead(channel: string, args?: readonly unknown[]): boolean {
+export function isLowPriorityRead(channel: string, args?: readonly unknown[], backgroundHint?: boolean): boolean {
   if (LOW_PRIORITY_READ_CHANNELS.has(channel)) return true;
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
-    return (request as { op?: unknown }).op === 'screens';
+    return backgroundHint !== false && (request as { op?: unknown }).op === 'screens';
   }
   return false;
 }
