@@ -472,14 +472,17 @@ export function useAgentCapabilities(
   deviceId?: string,
 ): UseAgentCapabilitiesResult {
   const selectedKey = agentKind ? cacheKey(agentKind, deviceId) : null;
-  const initialCapabilities = agentKind ? getRetainedCapabilities(agentKind, deviceId) ?? undefined : undefined;
+  const initialFresh = agentKind ? getCachedCapabilities(agentKind, deviceId) : null;
+  const initialCapabilities = initialFresh ?? (
+    agentKind ? getRetainedCapabilities(agentKind, deviceId) : null
+  );
   const [ownerKey, setOwnerKey] = useState<CacheKey | null>(
     initialCapabilities ? selectedKey : null,
   );
   const [capabilities, setCapabilities] = useState<AgentCapabilities | null>(
-    initialCapabilities ?? null,
+    initialCapabilities,
   );
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => selectedKey !== null && !initialFresh);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -601,9 +604,14 @@ export function useAgentCapabilities(
   }, [agentKind, deviceId]);
 
   const ownsSelection = ownerKey === selectedKey;
+  const syncCached = !ownsSelection && agentKind ? getCachedCapabilities(agentKind, deviceId) : null;
+  const syncRetained =
+    !ownsSelection && agentKind && !syncCached
+      ? getRetainedCapabilities(agentKind, deviceId)
+      : null;
   return {
-    capabilities: ownsSelection ? capabilities : null,
-    loading: selectedKey !== null && (!ownsSelection || loading),
+    capabilities: ownsSelection ? capabilities : (syncCached ?? syncRetained),
+    loading: selectedKey !== null && (ownsSelection ? loading : !syncCached),
     error: ownsSelection ? error : null,
   };
 }

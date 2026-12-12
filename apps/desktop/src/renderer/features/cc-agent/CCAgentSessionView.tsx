@@ -55,7 +55,7 @@ import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
-import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   findPluginEngine,
@@ -2221,9 +2221,9 @@ function CCAgentSessionContent({
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
-      && !remoteSessionUnavailable && !awaitingCreation ? pluginEngineDeviceId : undefined,
-    viewVisible ? (pluginEngineTask ? true : 'once') : false,
-    viewVisible,
+      && !remoteSessionUnavailable ? pluginEngineDeviceId : undefined,
+    !awaitingCreation && viewVisible ? 'once' : false,
+    !awaitingCreation && viewVisible,
   );
   const refreshPluginEngineCatalogue = pluginEngineDeviceId ? remotePluginCatalogue.refresh : undefined;
   const pluginEngines = remotePluginCatalogue.engines ?? localPluginEngines;
@@ -2298,10 +2298,10 @@ function CCAgentSessionContent({
   const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer ||
     (!!selfDeviceId && pendingAgentDeviceId === selfDeviceId && !!remoteDeviceId));
   const agentPluginCatalogue = useRemotePluginEngines(
-    pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable && !awaitingCreation
+    pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable
       ? activePluginEngineCatalogueKey : undefined,
-    pluginEngineTask && viewVisible,
-    viewVisible,
+    !awaitingCreation && pluginEngineTask && viewVisible ? 'once' : false,
+    !awaitingCreation && viewVisible,
   );
   const refreshAgentPluginCatalogue = activePluginEngineCatalogueHost ? agentPluginCatalogue.read : agentPluginCatalogue.refresh;
   const agentDevicePluginEngines = pluginEngineAgentDeviceId
@@ -2550,7 +2550,12 @@ function CCAgentSessionContent({
       getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
       chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
   const allowGatewaySilentSwitch = !!silentSwitchTarget;
-  const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
+  const needTaskAccountProviderCatalog =
+    !!taskAccountDeviceId &&
+    !(pluginEngineTask && !agentSwitchIntent && !pluginEngineHostProviderIdFromProviderId(usageChipProviderId));
+  const taskAccountCatalog = useDeviceProviders(
+    needTaskAccountProviderCatalog ? taskAccountDeviceId : undefined,
+  );
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
         session?.remoteHostId, providers.find(provider => provider.id === usageChipProviderId),

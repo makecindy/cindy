@@ -292,14 +292,15 @@ export interface UseDeviceProvidersResult {
 }
 
 export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult {
-  const initialPayload = deviceId
-    ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? undefined
-    : undefined;
+  const initialFresh = deviceId ? getCachedDeviceProviders(deviceId) : null;
+  const initialPayload = initialFresh ?? (
+    deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) : null
+  );
   const [ownerDeviceId, setOwnerDeviceId] = useState<string | null>(
     initialPayload ? (deviceId ?? null) : null,
   );
   const [payload, setPayload] = useState<DeviceProvidersPayload>(initialPayload ?? EMPTY_PAYLOAD);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => !!deviceId && !initialFresh);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState(false);
 
@@ -411,17 +412,25 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
   }, [deviceId]);
 
   const ownsSelectedDevice = ownerDeviceId === (deviceId ?? null);
+  const syncCached = !ownsSelectedDevice && deviceId ? getCachedDeviceProviders(deviceId) : null;
+  const syncRetained =
+    !ownsSelectedDevice && deviceId && !syncCached
+      ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })
+      : null;
   const selectedError = ownsSelectedDevice ? error : null;
   const selectedUnsupported = ownsSelectedDevice ? unsupported : false;
-  const selectedPayload =
-    ownsSelectedDevice && !(selectedError && selectedUnsupported) ? payload : EMPTY_PAYLOAD;
+  const selectedPayload = ownsSelectedDevice
+    ? !(selectedError && selectedUnsupported)
+      ? payload
+      : EMPTY_PAYLOAD
+    : syncCached ?? syncRetained ?? EMPTY_PAYLOAD;
 
   return {
     providers: selectedPayload.providers,
     ...(selectedPayload.modelVisibilityOverrides !== undefined
       ? { modelVisibilityOverrides: selectedPayload.modelVisibilityOverrides }
       : {}),
-    loading: !!deviceId && (!ownsSelectedDevice || loading),
+    loading: !!deviceId && (ownsSelectedDevice ? loading : !syncCached),
     error: selectedError,
     unsupported: selectedUnsupported,
   };

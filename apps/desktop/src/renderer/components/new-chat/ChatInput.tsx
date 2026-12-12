@@ -423,6 +423,7 @@ import {
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
 import {
+  getCachedCapabilities,
   useAgentCapabilities,
   type AgentKind,
   type PermissionModeDescriptor,
@@ -1514,13 +1515,38 @@ export function ChatInput({
   }, [initialModel, initialEffort, initialProviderId, fastMode, pendingRemoteSwitch]);
 
   const agentKind = vendorKeyToAgentKind(vendorKey);
-  const ccCaps = useAgentCapabilities('claude-code', catalogDeviceId);
-  const codexCaps = useAgentCapabilities('codex', catalogDeviceId);
-  const piCaps = useAgentCapabilities('pi', catalogDeviceId);
+  const knownCatalogAgentKind: AgentKind | null =
+    pluginEngineActive && !agentSwitchIntent
+      ? null
+      : (runtimeEffective || composerSelection.pending)
+        ? composerSelection.display.agentKind
+        : agentKind;
+  const needRemoteCatalogCaps = !catalogDeviceId || !(pluginEngineActive && !agentSwitchIntent);
+  const ccCaps = useAgentCapabilities(
+    !catalogDeviceId || (needRemoteCatalogCaps && (!knownCatalogAgentKind || knownCatalogAgentKind === 'claude-code'))
+      ? 'claude-code'
+      : null,
+    catalogDeviceId,
+  );
+  const codexCaps = useAgentCapabilities(
+    !catalogDeviceId || (needRemoteCatalogCaps && (!knownCatalogAgentKind || knownCatalogAgentKind === 'codex'))
+      ? 'codex'
+      : null,
+    catalogDeviceId,
+  );
+  const piCaps = useAgentCapabilities(
+    !catalogDeviceId ||
+      (needRemoteCatalogCaps &&
+        (!knownCatalogAgentKind || knownCatalogAgentKind === 'pi' || runtimeAgentKind === 'pi'))
+      ? 'pi'
+      : null,
+    catalogDeviceId,
+  );
+  const effectiveActiveAgentKind = knownCatalogAgentKind ?? agentKind;
   const activeAgentCapabilities =
-    agentKind === 'codex'
+    effectiveActiveAgentKind === 'codex'
       ? codexCaps.capabilities
-      : agentKind === 'pi'
+      : effectiveActiveAgentKind === 'pi'
         ? piCaps.capabilities
         : ccCaps.capabilities;
 
@@ -6057,11 +6083,12 @@ export function ChatInput({
         deviceProviders: remoteProviders.providers,
         localProviders: providers,
         capabilities:
-          currentModelAgentKind === 'codex'
+          (currentModelAgentKind === 'codex'
             ? codexCaps.capabilities
             : currentModelAgentKind === 'pi'
               ? piCaps.capabilities
-              : ccCaps.capabilities,
+              : ccCaps.capabilities) ??
+          (currentModelAgentKind ? getCachedCapabilities?.(currentModelAgentKind, catalogDeviceId) ?? null : null),
         providerId,
         modelId: targetModelId,
         agentKind: currentModelAgentKind,
@@ -6606,11 +6633,13 @@ export function ChatInput({
           deviceProviders: remoteProviders.providers,
           localProviders: providers,
           capabilities:
-            targetAgentKind === 'codex'
+            (targetAgentKind === 'codex'
               ? codexCaps.capabilities
               : targetAgentKind === 'pi'
                 ? piCaps.capabilities
-                : ccCaps.capabilities,
+                : ccCaps.capabilities) ??
+            getCachedCapabilities?.(targetAgentKind, catalogDeviceId) ??
+            null,
           providerId,
           modelId: newModelId,
           agentKind: targetAgentKind,

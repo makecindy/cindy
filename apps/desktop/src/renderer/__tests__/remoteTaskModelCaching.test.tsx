@@ -1,0 +1,766 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
+import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../shared/pluginEngines';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog';
+
+const fixtures = vi.hoisted(() => ({
+  localProviders: [] as ProviderView[],
+}));
+
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({
+    i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
+    t: (key: string, options?: Record<string, string>) => {
+      const translations: Record<string, string> = {
+        'newChat.modelSelector.remoteLoading': '正在从远程设备读取模型…',
+        'newChat.modelSelector.remoteLoadFailedShort': '模型读取失败',
+        'newChat.modelSelector.trigger.loading': '正在读取模型…',
+        'newChat.modelSelector.trigger.unresolved': '不可用的模型',
+        'newChat.modelSelector.trigger.aria': `当前模型：${options?.model ?? ''}`,
+        'newChat.modelSelector.trigger.ariaWithEffort': `当前模型：${options?.model ?? ''}，${options?.effort ?? ''}`,
+        'newChat.modelSelector.unified.remoteLoading': '正在读取那台电脑的模型…',
+        'newChat.modelSelector.modelListAria': '模型列表',
+        'newChat.modelSelector.search.placeholderAll': '搜索模型…',
+        'newChat.modelSelector.search.noResults': '无匹配模型',
+        'newChat.pluginEngines.defaultModel': '默认模型',
+        'effortLevels.high': '高',
+        'effortLevels.medium': '中',
+        'effortLevels.low': '低',
+        'effortLevels.xhigh': '极高',
+      };
+      return translations[key] ?? options?.defaultValue ?? key;
+    },
+  }),
+}));
+
+vi.mock('@/hooks/useProviders', () => ({
+  useProviders: () => ({ providers: fixtures.localProviders, providerOrder: [], loading: false }),
+}));
+vi.mock('@/hooks/useApiKey', () => ({ useApiKey: () => ({ hasSavedKey: true }) }));
+vi.mock('@/hooks/useConnectedSource', () => ({
+  useConnectedSource: () => ({ hasConnectedSource: true, loading: false }),
+}));
+vi.mock('@/hooks/useModelAccessStatus', () => ({
+  useModelAccessStatus: () => ({ accountTier: null }),
+}));
+vi.mock('@/hooks/useModelPricing', () => ({
+  useGatewayModelPricing: () => null,
+  useReferenceModelPricing: () => null,
+}));
+vi.mock('@/hooks/useDevicesProviders', () => ({
+  useDevicesProviders: () => new Map(),
+}));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
+  useLocalProviderGroups: () => ({}),
+}));
+vi.mock('@/hooks/useRemoteDeviceUsage', () => ({
+  useRemoteCodexAccountUsage: () => null,
+  useRemoteXaiSubscriptionUsage: () => null,
+}));
+vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
+  useRemoteClaudeSubscriptionUsage: () => null,
+}));
+vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
+
+import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import {
+  evictAllRemoteCapabilities,
+  evictDeviceCapabilities,
+  prefetchDeviceCapabilities,
+  useAgentCapabilities,
+} from '@/hooks/useAgentCapabilities';
+import {
+  __resetAvailableAgentsCacheForTest,
+  useAvailableAgents,
+} from '@/hooks/useAvailableAgents';
+import {
+  evictAllDeviceProviders,
+  evictDeviceProviders,
+  prefetchDeviceProviders,
+  useDeviceProviders,
+} from '@/hooks/useDeviceProviders';
+import {
+  resetPluginEnginesStoreForTests,
+  useRemotePluginEngines,
+} from '@/hooks/usePluginEngines';
+import {
+  getDataOwnerGeneration,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import {
+  getModelDisplayNameCacheGeneration,
+  readCachedModelDisplayName,
+  recordModelDisplayName,
+  setModelDisplayNameCacheOwner,
+} from '@/state/modelDisplayNameCache';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  commitRemoteSessionHandoff,
+  previewRemoteCreation,
+} from '@/features/cc-agent/remoteSessionHandoff';
+import { buildDeviceLinkCreateArgs } from '@/features/cc-agent/deviceLinkCreateArgs';
+
+function makeProvider(id: string, name: string, modelId: string, modelName: string): ProviderView {
+  return {
+    id,
+    name,
+    source: 'builtin',
+    agents: ['claude-code'],
+    auth: { method: 'oauth' },
+    routing: {
+      'claude-code': { upstream: 'https://example.invalid', authStrategy: 'none' },
+    },
+    connected: true,
+    models: {
+      'claude-code': [
+        {
+          id: modelId,
+          name: modelName,
+          group: 'anthropic',
+          sortOrder: 1,
+          contextWindow: 200_000,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+        },
+      ],
+    },
+  };
+}
+
+function makeCapabilities(modelId: string, displayName: string) {
+  return {
+    availableModels: [
+      {
+        id: modelId,
+        displayName,
+        contextWindow: 200_000,
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+      },
+    ],
+    hasFastMode: false,
+    effortLevels: [
+      { id: 'low', displayName: 'Low' },
+      { id: 'medium', displayName: 'Medium' },
+      { id: 'high', displayName: 'High' },
+    ],
+    permissionModes: [],
+  };
+}
+
+function makePluginEngine(key: string, name: string, modelId: string, displayName: string): PluginEngineView {
+  const [ghostId, harnessId] = key.split(':');
+  return {
+    key,
+    providerId: `acp-plugin:${key}`,
+    ghostId: ghostId!,
+    harnessId: harnessId!,
+    name,
+    availability: { state: 'available' },
+    models: [
+      {
+        id: modelId,
+        displayName,
+        efforts: ['medium', 'high', 'xhigh'],
+        defaultEffort: 'high',
+      },
+    ],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+}
+
+function installElectronApi(deviceLink: Record<string, unknown>, maker?: Record<string, unknown>): void {
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    writable: true,
+    value: {
+      deviceLink: {
+        onRemotePush: () => () => {},
+        onPresenceChanged: () => () => {},
+        onStatusChanged: () => () => {},
+        ...deviceLink,
+      },
+      ...(maker ? { maker } : {}),
+    },
+  });
+}
+
+let ownerCounter = 0;
+
+beforeEach(() => {
+  ownerCounter += 1;
+  fixtures.localProviders = [];
+  evictAllDeviceProviders();
+  evictAllRemoteCapabilities();
+  __resetAvailableAgentsCacheForTest();
+  resetPluginEnginesStoreForTests();
+  setModelDisplayNameCacheOwner(`remote-task-caching-owner-${ownerCounter}`);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  evictAllDeviceProviders();
+  evictAllRemoteCapabilities();
+  __resetAvailableAgentsCacheForTest();
+  resetPluginEnginesStoreForTests();
+  remoteProjectsStore.clearCreationPreview('remote-sess-binding');
+  remoteProjectsStore.removeDevice('dev-studio');
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('remote task model caching and loading avoidance', () => {
+  it('returns cached providers and capabilities synchronously when switching deviceId without a loading flash', async () => {
+    const studioProvider = makeProvider('xd', 'XD', 'claude-opus-4-7', 'Claude Opus 4.7');
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:provider:list') return { providers: [studioProvider] };
+      if (channel === 'maker:get-capabilities') return makeCapabilities('claude-opus-4-7', 'Claude Opus 4.7');
+      return [];
+    });
+    installElectronApi({ invoke });
+
+    await prefetchDeviceProviders('dev-studio');
+    await prefetchDeviceCapabilities('dev-studio');
+    const callsAfterPrefetch = invoke.mock.calls.length;
+
+    const frames: Array<{
+      deviceId: string | undefined;
+      providerIds: string[];
+      providersLoading: boolean;
+      capModel: string | null;
+      capsLoading: boolean;
+    }> = [];
+
+    function Probe({ deviceId }: { deviceId?: string }) {
+      const providers = useDeviceProviders(deviceId);
+      const caps = useAgentCapabilities('claude-code', deviceId);
+      frames.push({
+        deviceId,
+        providerIds: providers.providers.map((item) => item.id),
+        providersLoading: providers.loading,
+        capModel: caps.capabilities?.availableModels[0]?.displayName ?? null,
+        capsLoading: caps.loading,
+      });
+      return null;
+    }
+
+    const view = render(<Probe deviceId={undefined} />);
+    frames.length = 0;
+
+    view.rerender(<Probe deviceId="dev-studio" />);
+    expect(frames[0]).toEqual({
+      deviceId: 'dev-studio',
+      providerIds: ['xd'],
+      providersLoading: false,
+      capModel: 'Claude Opus 4.7',
+      capsLoading: false,
+    });
+    expect(invoke).toHaveBeenCalledTimes(callsAfterPrefetch);
+
+    act(() => {
+      evictDeviceProviders('dev-studio', { retainDisplaySnapshot: true });
+      evictDeviceCapabilities('dev-studio', { retainDisplaySnapshot: true });
+    });
+    invoke.mockImplementation(() => new Promise(() => {}));
+
+    view.rerender(<Probe deviceId={undefined} />);
+    frames.length = 0;
+    view.rerender(<Probe deviceId="dev-studio" />);
+    expect(frames[0]).toEqual({
+      deviceId: 'dev-studio',
+      providerIds: ['xd'],
+      providersLoading: true,
+      capModel: 'Claude Opus 4.7',
+      capsLoading: true,
+    });
+  });
+
+  it('reuses cached remote available agents across remounts, switches deviceId synchronously, clears on owner change, and retains capabilities display snapshot on roster push', async () => {
+    const pushListeners = new Set<(payload: { deviceId: string; channel: string; payload: unknown }) => void>();
+    const studioCaps = makeCapabilities('claude-opus-4-7', 'Claude Opus 4.7');
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:list-available-agents') return ['claude-code', 'codex'];
+      if (channel === 'maker:get-capabilities') return studioCaps;
+      return [];
+    });
+    installElectronApi(
+      {
+        invoke,
+        onRemotePush: (cb: (payload: { deviceId: string; channel: string; payload: unknown }) => void) => {
+          pushListeners.add(cb);
+          return () => pushListeners.delete(cb);
+        },
+        onPresenceChanged: () => () => {},
+        onStatusChanged: () => () => {},
+      },
+      {
+        listAvailableAgents: vi.fn(async () => ['pi']),
+        onAgentsChanged: () => () => {},
+      },
+    );
+
+    const draftHook = renderHook(() => useAvailableAgents('dev-studio'));
+    await waitFor(() => expect(draftHook.result.current.loaded).toBe(true));
+    expect(draftHook.result.current.availableVendors).toEqual(new Set(['cc', 'codex']));
+    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:list-available-agents')).toHaveLength(1);
+    draftHook.unmount();
+
+    const agentFrames: Array<{
+      deviceId: string | undefined;
+      vendors: string[];
+      loaded: boolean;
+      loading: boolean;
+    }> = [];
+    function AgentProbe({ deviceId }: { deviceId?: string }) {
+      const state = useAvailableAgents(deviceId);
+      agentFrames.push({
+        deviceId,
+        vendors: [...state.availableVendors].sort(),
+        loaded: state.loaded,
+        loading: state.loading,
+      });
+      return null;
+    }
+
+    const probeView = render(<AgentProbe deviceId={undefined} />);
+    await waitFor(() => expect(agentFrames.at(-1)).toEqual({
+      deviceId: undefined,
+      vendors: ['pi'],
+      loaded: true,
+      loading: false,
+    }));
+
+    agentFrames.length = 0;
+    probeView.rerender(<AgentProbe deviceId="dev-studio" />);
+    expect(agentFrames[0]).toEqual({
+      deviceId: 'dev-studio',
+      vendors: ['cc', 'codex'],
+      loaded: true,
+      loading: false,
+    });
+    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:list-available-agents')).toHaveLength(1);
+
+    await prefetchDeviceCapabilities('dev-studio');
+    const capsHook = renderHook(() => useAgentCapabilities('claude-code', 'dev-studio'));
+    expect(capsHook.result.current.capabilities?.availableModels[0]?.displayName).toBe('Claude Opus 4.7');
+
+    let resolveRefreshedCaps!: (value: ReturnType<typeof makeCapabilities>) => void;
+    invoke.mockImplementation((_deviceId: string, channel: string) => {
+      if (channel === 'maker:list-available-agents') return Promise.resolve(['claude-code', 'codex', 'pi']);
+      if (channel === 'maker:get-capabilities') {
+        return new Promise((resolve) => {
+          resolveRefreshedCaps = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    act(() => {
+      for (const listener of pushListeners) {
+        listener({ deviceId: 'dev-studio', channel: 'maker:agents:changed', payload: {} });
+      }
+    });
+    expect(capsHook.result.current.capabilities?.availableModels[0]?.displayName).toBe('Claude Opus 4.7');
+
+    await act(async () => {
+      resolveRefreshedCaps(makeCapabilities('claude-opus-4-7', 'Claude Opus 4.7'));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(agentFrames.at(-1)?.vendors).toEqual(['cc', 'codex', 'pi']));
+
+    const previousOwner = getDataOwnerGeneration();
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:list-available-agents') return ['codex'];
+      return [];
+    });
+    act(() => {
+      setDataOwnerGeneration(`switched-owner-${ownerCounter}`);
+    });
+    await waitFor(() => expect(agentFrames.at(-1)?.vendors).toEqual(['codex']));
+    act(() => {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation + 10);
+    });
+    probeView.unmount();
+    capsHook.unmount();
+  });
+
+  it('keeps cached remote plugin engines visible during awaitingCreation and avoids refetching on activation', async () => {
+    const dsh = makePluginEngine('dsh-plugin:dsh', 'DeepSeek Harness', 'deepseek-v4', 'DeepSeek V4');
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === PLUGIN_ENGINES_INVOKE.LIST) return [dsh];
+      return undefined;
+    });
+    installElectronApi({ invoke });
+
+    const draft = renderHook(() => useRemotePluginEngines('dev-studio', 'once', true));
+    await waitFor(() => expect(draft.result.current.engines).toEqual([dsh]));
+    expect(invoke.mock.calls.filter(([, ch]) => ch === PLUGIN_ENGINES_INVOKE.LIST)).toHaveLength(1);
+    draft.unmount();
+
+    const task = renderHook(
+      ({ awaitingCreation }: { awaitingCreation: boolean }) =>
+        useRemotePluginEngines('dev-studio', !awaitingCreation ? 'once' : false, !awaitingCreation),
+      { initialProps: { awaitingCreation: true } },
+    );
+    expect(task.result.current.engines).toEqual([dsh]);
+    expect(invoke.mock.calls.filter(([, ch]) => ch === PLUGIN_ENGINES_INVOKE.LIST)).toHaveLength(1);
+
+    task.rerender({ awaitingCreation: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(task.result.current.engines).toEqual([dsh]);
+    expect(invoke.mock.calls.filter(([, ch]) => ch === PLUGIN_ENGINES_INVOKE.LIST)).toHaveLength(1);
+  });
+
+  it('never shows remote loading text or spinner on an actual task trigger pill while keeping dropdown loading intact', async () => {
+    const invoke = vi.fn(() => new Promise(() => {}));
+    installElectronApi({ invoke });
+
+    recordModelDisplayName(
+      {
+        deviceId: 'dev-studio',
+        providerId: 'xd',
+        agentKind: 'claude-code',
+        modelId: 'claude-opus-4-7',
+      },
+      'Claude Opus 4.7',
+      getModelDisplayNameCacheGeneration(),
+    );
+
+    const view = render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        actualRoute
+        deviceId="dev-studio"
+        vendorKey="cc"
+        currentProviderId="xd"
+        modelId="claude-opus-4-7"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole('button');
+    expect(trigger.textContent).toContain('Claude Opus 4.7');
+    expect(trigger.textContent).not.toContain('正在从远程设备读取模型…');
+    expect(trigger.getAttribute('aria-label')).not.toContain('正在从远程设备读取模型…');
+    expect(trigger.querySelector('.animate-spinner')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    expect(screen.getByText('正在从远程设备读取模型…')).toBeTruthy();
+    view.unmount();
+
+    fixtures.localProviders = [makeProvider('local-anthropic', 'Anthropic', 'claude-sonnet-4-6', 'Claude Sonnet 4.6')];
+    const coldView = render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        actualRoute
+        deviceId="dev-cold"
+        vendorKey="cc"
+        currentProviderId="xd"
+        modelId="claude-sonnet-4-6"
+        effort="medium"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+      />,
+    );
+    const coldTrigger = screen.getByRole('button');
+    expect(coldTrigger.textContent).toContain('Claude Sonnet 4.6');
+    expect(coldTrigger.textContent).not.toContain('正在从远程设备读取模型…');
+    expect(coldTrigger.textContent).not.toContain('不可用的模型');
+    expect(coldTrigger.querySelector('.animate-spinner')).toBeNull();
+    coldView.unmount();
+  });
+
+  it('scopes closed remote ModelSelector capability reads, skips mount-time peer warming on tasks, and avoids built-in RPCs for standalone plugin tasks', async () => {
+    const studioProvider = makeProvider('xd', 'XD', 'claude-opus-4-7', 'Claude Opus 4.7');
+    const invoke = vi.fn(async (_deviceId: string, channel: string, _args?: unknown[]) => {
+      if (channel === 'maker:provider:list') return { providers: [studioProvider] };
+      if (channel === 'maker:get-capabilities') return makeCapabilities('claude-opus-4-7', 'Claude Opus 4.7');
+      if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) return { providers: [studioProvider] };
+      return [];
+    });
+    installElectronApi({ invoke });
+
+    const taskView = render(
+      <ModelSelector
+        purpose="chat"
+        actualRoute
+        deviceId="dev-studio"
+        vendorKey="cc"
+        currentProviderId="xd"
+        modelId="claude-opus-4-7"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        remoteAgent={{
+          devices: [
+            { deviceId: 'peer-2', name: 'Peer 2' },
+            { deviceId: 'share:s1', name: 'Share 1' },
+          ],
+          selectedDeviceId: null,
+          homeDeviceId: 'dev-studio',
+          catalogHostDeviceId: 'dev-studio',
+          onRelocate: vi.fn(async () => true),
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button').textContent).toContain('Claude Opus 4.7'));
+    const capabilityKinds = invoke.mock.calls
+      .filter(([, ch]) => ch === 'maker:get-capabilities')
+      .map(([, , args]) => (args as unknown[])[0]);
+    expect(capabilityKinds).toEqual(['claude-code']);
+    expect(invoke.mock.calls.some(([, ch]) => ch === CONTROLLED_MODEL_CATALOG_CHANNEL)).toBe(false);
+
+    await act(async () => {
+      fireEvent.pointerEnter(screen.getByRole('button'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(invoke.mock.calls.some(([, ch]) => ch === CONTROLLED_MODEL_CATALOG_CHANNEL)).toBe(true);
+    taskView.unmount();
+
+    invoke.mockClear();
+    evictAllDeviceProviders();
+    evictAllRemoteCapabilities();
+
+    const antigravity = makePluginEngine('antigravity:ag', 'Antigravity', 'gemini-4-neon', 'Gemini 4 Neon');
+    const pluginView = render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        actualRoute
+        deviceId="dev-studio"
+        vendorKey="cc"
+        currentProviderId={antigravity.providerId}
+        modelId="gemini-4-neon"
+        effort="high"
+        configurationEnabled
+        showEffortShortcut
+        useMorphPopover
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        pluginEngineSession={{
+          engine: antigravity,
+          engineName: antigravity.name,
+          providerId: antigravity.providerId,
+          modelId: 'gemini-4-neon',
+          effort: 'xhigh',
+          onSelectModel: vi.fn(async () => true),
+        }}
+        pluginEngines={{
+          engines: [antigravity],
+          active: null,
+          onSelect: vi.fn(),
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const pluginButtons = screen.getAllByRole('button');
+    expect(pluginButtons).toHaveLength(2);
+    expect(pluginButtons[0]?.textContent).toContain('Gemini 4 Neon');
+    expect(pluginButtons[0]?.getAttribute('aria-label')).toContain('Antigravity');
+    expect(pluginButtons[1]?.textContent).toContain('极高');
+    expect(invoke).not.toHaveBeenCalled();
+    pluginView.unmount();
+
+    invoke.mockClear();
+    evictAllDeviceProviders();
+    evictAllRemoteCapabilities();
+
+    const byokHostProvider = makeProvider('byok-custom', 'Custom BYOK', 'custom-model', 'Custom Model');
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:provider:list') return { providers: [byokHostProvider] };
+      if (channel === 'maker:get-capabilities') return makeCapabilities('custom-model', 'Custom Model');
+      return [];
+    });
+    const byokEngine = makePluginEngine('grok:grok', 'Grok Harness', 'custom-model', 'Custom Model');
+    const byokProviderId = `${byokEngine.providerId}@byok-custom`;
+    const byokView = render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        actualRoute
+        deviceId="dev-studio"
+        vendorKey="cc"
+        currentProviderId={byokProviderId}
+        modelId="custom-model"
+        effort="high"
+        configurationEnabled
+        showEffortShortcut
+        useMorphPopover
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        pluginEngineSession={{
+          engine: byokEngine,
+          engineName: byokEngine.name,
+          providerId: byokProviderId,
+          modelId: 'custom-model',
+          effort: 'xhigh',
+          onSelectModel: vi.fn(async () => true),
+        }}
+        pluginEngines={{
+          engines: [byokEngine],
+          active: null,
+          onSelect: vi.fn(),
+        }}
+      />,
+    );
+    await waitFor(() => expect(invoke.mock.calls.some(([, ch]) => ch === 'maker:provider:list')).toBe(true));
+    expect(invoke.mock.calls.some(([, ch]) => ch === 'maker:get-capabilities')).toBe(false);
+    expect(screen.getAllByRole('button')).toHaveLength(2);
+    byokView.unmount();
+  });
+
+  it('records resolved provider display names from a default-provider draft for task handoff and preserves provisional modelGroupBinding', async () => {
+    const studioProvider = makeProvider('xd', 'XD', 'claude-opus-4-7', 'Claude Opus 4.7');
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:provider:list') return { providers: [studioProvider] };
+      if (channel === 'maker:get-capabilities') return makeCapabilities('claude-opus-4-7', 'Claude Opus 4.7');
+      return [];
+    });
+    installElectronApi({ invoke });
+
+    const draftView = render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        deviceId="dev-studio"
+        vendorKey="cc"
+        currentProviderId={null}
+        modelId="claude-opus-4-7"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button').textContent).toContain('Claude Opus 4.7'));
+    expect(
+      readCachedModelDisplayName({
+        deviceId: 'dev-studio',
+        providerId: 'xd',
+        agentKind: 'claude-code',
+        modelId: 'claude-opus-4-7',
+      }),
+    ).toBe('Claude Opus 4.7');
+    draftView.unmount();
+
+    const createArgs = buildDeviceLinkCreateArgs({
+      agentKind: 'cc',
+      id: 'remote-sess-binding',
+      workingDir: '/Users/dash/Code/Cindy',
+      model: 'claude-opus-4-7',
+      effort: 'high',
+      permissionMode: 'ask',
+      fastMode: false,
+      providerId: 'xd',
+    });
+    const nowIso = '2026-12-12T00:00:00.000Z';
+
+    previewRemoteCreation(
+      {
+        deviceId: 'dev-studio',
+        deviceName: 'Mac Studio',
+        remoteSessionId: 'remote-sess-binding',
+        workDir: '/Users/dash/Code/Cindy',
+        createArgs,
+        nowIso,
+        logTag: 'test',
+        modelDisplayName: 'Claude Opus 4.7',
+        catalogDeviceId: 'model-catalog:["dev-studio","peer-b"]',
+        modelGroupPreview: {
+          selection: { type: 'route', id: 'work-main', deviceId: 'dev-studio' },
+          config: {
+            routes: [
+              {
+                id: 'work-main',
+                name: '工作主力',
+                strategy: 'order',
+                candidates: [
+                  { agentKind: 'cc', providerId: 'xd', model: 'claude-opus-4-7' },
+                ],
+              },
+            ],
+          },
+          routeResult: {
+            outcome: 'routed',
+            groupName: '工作主力',
+            route: { agentKind: 'cc', providerId: 'xd', model: 'claude-opus-4-7', accountId: 'acct-1' },
+            modelName: 'Claude Opus 4.7',
+            sourceName: 'XD',
+            why: 'order',
+            quota: null,
+            trace: [],
+          },
+          taskEffortLevel: 'high',
+        },
+      },
+      'New task',
+      { clientId: 'c1', role: 'user', content: 'hi', createdAt: nowIso },
+    );
+    const expectedBinding = {
+      selection: { type: 'route', id: 'work-main' },
+      routeName: '工作主力',
+      autoSwitch: true,
+      currentAccountId: 'acct-1',
+      taskEffort: true,
+      taskEffortLevel: 'high',
+    };
+    expect(remoteProjectsStore.getCreationPreview('remote-sess-binding')?.row.modelGroupBinding).toEqual(
+      expectedBinding,
+    );
+    expect(
+      readCachedModelDisplayName({
+        deviceId: 'model-catalog:["dev-studio","peer-b"]',
+        providerId: 'xd',
+        agentKind: 'claude-code',
+        modelId: 'claude-opus-4-7',
+      }),
+    ).toBe('Claude Opus 4.7');
+    expect(
+      readCachedModelDisplayName({
+        deviceId: 'model-catalog:["dev-studio","peer-b"]',
+        providerId: 'other-provider',
+        agentKind: 'claude-code',
+        modelId: 'claude-opus-4-7',
+      }),
+    ).toBeUndefined();
+
+    commitRemoteSessionHandoff({
+      deviceId: 'dev-studio',
+      deviceName: 'Mac Studio',
+      remoteSessionId: 'remote-sess-binding',
+      workDir: '/Users/dash/Code/Cindy',
+      createArgs,
+      nowIso,
+      logTag: 'test',
+    });
+    expect(
+      remoteProjectsStore.getDeviceSessions('dev-studio').find((row) => row.id === 'remote-sess-binding')
+        ?.modelGroupBinding,
+    ).toEqual(expectedBinding);
+  });
+});
