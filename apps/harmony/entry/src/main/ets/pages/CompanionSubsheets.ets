@@ -693,7 +693,8 @@ export struct CompanionImportSheet {
       const p = await this.workspace.companionDetails.previewImport(this.hostId, source.id);
       this.preview = p;
       this.name = p.name;
-      this.selectedIds = p.entries.filter((e: CompanionImportEntry) => e.enabled).map((e: CompanionImportEntry) => e.id);
+      this.takeover = p.sourceKind !== 'grok-bot';
+      this.selectedIds = p.entries.filter((e: CompanionImportEntry) => e.selected).map((e: CompanionImportEntry) => e.id);
     } catch (e) {
       this.failure = (e as Error).message || '';
     } finally {
@@ -702,11 +703,14 @@ export struct CompanionImportSheet {
   }
 
   private toggleEntry(id: string): void {
-    if (this.selectedIds.includes(id)) {
-      this.selectedIds = this.selectedIds.filter((x: string) => x !== id);
-    } else {
-      this.selectedIds = this.selectedIds.concat(id);
-    }
+    if (!this.workspace || !this.preview) return;
+    const checked = !this.selectedIds.includes(id);
+    this.selectedIds = this.workspace.companionDetails.toggleImportEntries(
+      this.preview.entries,
+      this.selectedIds,
+      [id],
+      checked,
+    );
   }
 
   private async runImport(): Promise<void> {
@@ -734,11 +738,17 @@ export struct CompanionImportSheet {
           Text(this.failure).fontSize(13 * this.uiScale).fontColor($r('app.color.danger')).width('100%')
         }
         if (this.receipt) {
-          Text($r('app.string.companion_import_done'))
+          Text(this.receipt.summary || $r('app.string.companion_import_done'))
             .fontSize(16 * this.uiScale)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ink'))
+            .fontColor(this.receipt.saved ? $r('app.color.ink') : $r('app.color.danger'))
             .width('100%')
+          ForEach(this.receipt.issues, (issue: string, idx: number) => {
+            Text(issue)
+              .fontSize(13 * this.uiScale)
+              .fontColor($r('app.color.muted'))
+              .width('100%')
+          }, (issue: string, idx: number) => idx + ':' + issue)
           if (this.receipt.companionKey) {
             PillAction({
               label: $r('app.string.companion_import_open'),

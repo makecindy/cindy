@@ -94,7 +94,9 @@ export interface CompanionImportEntry {
   category: string;
   description: string;
   platform: string;
+  selected: boolean;
   enabled: boolean;
+  exclusiveWith: string[];
 }
 
 export interface CompanionImportPreview {
@@ -112,13 +114,18 @@ export interface CompanionImportRequest {
   avatar?: string;
   entryIds: string[];
   takeover?: boolean;
+  pollIntervalMs?: number;
+  maxPolls?: number;
 }
 
 export interface CompanionImportReceipt {
   status: string;
+  saved: boolean;
   botId: string;
   companionKey: string;
   checksCount: number;
+  summary: string;
+  issues: string[];
 }
 
 export interface VoiceOptionItem {
@@ -193,6 +200,7 @@ export declare class CompanionDetailsService {
   memoryDetail(hostId: string, entryResourceId: string): Promise<CompanionMemoryDetail>;
   listImports(hostId: string): Promise<CompanionImportSource[]>;
   previewImport(hostId: string, sourceId: string): Promise<CompanionImportPreview>;
+  toggleImportEntries(entries: CompanionImportEntry[], currentIds: string[], toggleIds: string[], checked: boolean): string[];
   executeImport(hostId: string, sourceId: string, options: CompanionImportRequest): Promise<CompanionImportReceipt>;
   voiceCallSettings(hostId: string, botId: string): Promise<VoiceCallSettingsSnapshot>;
   saveVoiceCallSettings(hostId: string, botId: string, patch: VoiceCallSettingsPatch): Promise<VoiceCallSettingsSnapshot>;

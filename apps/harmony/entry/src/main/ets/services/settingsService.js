@@ -276,9 +276,11 @@ export class SettingsService {
   }
 
   async updateProviderShareMember(deviceId, shareId, memberId, action) {
-    if (!['pause-member', 'resume-member', 'remove-member'].includes(action)) throw feedbackError('action_unavailable');
+    const statusMap = { 'pause-member': 'pause', 'resume-member': 'resume', 'remove-member': 'remove' };
+    const status = statusMap[action];
+    if (!status) throw feedbackError('action_unavailable');
     await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
-      { action: 'manage-share', command: { action, shareId, memberId } },
+      { action: 'manage-share', command: { action: 'set-member', memberId, status } },
     ]);
   }
 

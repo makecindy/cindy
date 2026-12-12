@@ -373,7 +373,9 @@ export class GuestTasks {
     const transfer = { cancelled: false, tickets: new Map() };
     for (const uri of uris.slice(0, remaining)) {
       if (this.active !== a) throw feedbackError('guest_closed');
-      const item = await this.app.native.uploadFile(this.app.context, uri, () => this.app.token(), transfer, files);
+      const item = await this.app.native.uploadFile(
+        this.app.context, uri, () => this.app.token(), transfer, files, undefined, undefined, a.guest ? a.id : undefined,
+      );
       if (this.active !== a) throw feedbackError('guest_closed');
       if (item && !files.some((f) => f.id === item.id)) {
         files.push(item);

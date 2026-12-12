@@ -1,6 +1,19 @@
 import util from '@ohos.util';
 import { openControllerLink } from './controllerLink';
-import { REMOTE_RESOURCE_PROTOCOL_VERSION, REMOTE_RESOURCE_INVOKE_CHANNEL, resolveRemoteText } from './protocol.generated';
+import { managementText } from './homeManagement';
+import {
+  COMPANION_IMPORT_BOTS_PRIMITIVE,
+  COMPANION_IMPORT_CHUNK_PRIMITIVE,
+  COMPANION_IMPORT_GROK_BOT_PRIMITIVE,
+  REMOTE_RESOURCE_PROTOCOL_VERSION,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
+  compactCompanionImportSelection,
+  companionImportIssueKey,
+  companionImportReasonKey,
+  remoteCompanionImportApi,
+  resolveRemoteText,
+  toggleCompanionImportEntries,
+} from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
 const TEAMMATES_COLLECTION = 'teammates';
@@ -9,9 +22,9 @@ const VOICE_CALL_CHANNEL = 'device-link:voice:call';
 const PROFILE_PRIMITIVES = ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search'];
 const IMPORT_PRIMITIVES = [
   'companion-import',
-  'companion-import-chunks-v1',
-  'companion-import-bots-v1',
-  'companion-import-grok-bot-v1',
+  COMPANION_IMPORT_CHUNK_PRIMITIVE,
+  COMPANION_IMPORT_BOTS_PRIMITIVE,
+  COMPANION_IMPORT_GROK_BOT_PRIMITIVE,
 ];
 
 const textOf = (value, locale) => {
@@ -188,6 +201,8 @@ function normalizeVoiceSettings(raw) {
 export class CompanionDetailsService {
   constructor(ws) {
     this.ws = ws;
+    this.importApis = new Map();
+    this.importPreviews = new Map();
   }
 
   async invoke(hostId, channel, args) {
@@ -350,50 +365,64 @@ export class CompanionDetailsService {
     };
   }
 
+  importApi(hostId) {
+    const key = `${this.ws.session?.id || ''}:${this.ws.authEpoch || 0}:${hostId}`;
+    let api = this.importApis.get(key);
+    if (!api) {
+      api = remoteCompanionImportApi(
+        (id) => this.invoke(hostId, 'maker:remote-resources:get', [
+          {
+            ref: { collectionId: IMPORT_COLLECTION, kind: 'import', id },
+            client: this.clientDescriptor(IMPORT_PRIMITIVES),
+          },
+        ]),
+        (sourceId, selection) => this.invoke(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
+          {
+            collectionId: IMPORT_COLLECTION,
+            resourceRef: { collectionId: IMPORT_COLLECTION, kind: 'import', id: 'preview:' + sourceId },
+            actionId: 'import',
+            input: { ...selection },
+            client: this.clientDescriptor(IMPORT_PRIMITIVES),
+          },
+        ]),
+      );
+      this.importApis.set(key, api);
+    }
+    return api;
+  }
+
+  toggleImportEntries(entries, currentIds, toggleIds, checked) {
+    return toggleCompanionImportEntries(
+      Array.isArray(entries) ? entries : [],
+      Array.isArray(currentIds) ? currentIds : [],
+      Array.isArray(toggleIds) ? toggleIds : [],
+      checked === true,
+    );
+  }
+
   async listImports(hostId) {
-    const raw = await this.invoke(hostId, 'maker:remote-resources:get', [
-      {
-        ref: { collectionId: IMPORT_COLLECTION, kind: 'import', id: 'sources' },
-        client: this.clientDescriptor(IMPORT_PRIMITIVES),
-      },
-    ]);
-    const block = Array.isArray(raw?.blocks)
-      ? raw.blocks.find((b) => b && b.primitive === 'companion-import')
-      : null;
-    const sources = Array.isArray(block?.data?.sources) ? block.data.sources : [];
-    return sources
-      .filter((s) => s && typeof s === 'object' && safeString(s.id))
-      .map((s) => ({
-        id: String(s.id),
-        name: safeString(s.name) || String(s.id),
-        kind: safeString(s.kind) || 'agent',
-      }));
+    const sources = await this.importApi(hostId).sources();
+    return sources.map((s) => ({
+      id: String(s.id),
+      name: safeString(s.name) || String(s.id),
+      kind: safeString(s.kind) || 'agent',
+    }));
   }
 
   async previewImport(hostId, sourceId) {
-    const raw = await this.invoke(hostId, 'maker:remote-resources:get', [
-      {
-        ref: { collectionId: IMPORT_COLLECTION, kind: 'import', id: 'preview:' + sourceId },
-        client: this.clientDescriptor(IMPORT_PRIMITIVES),
-      },
-    ]);
-    const block = Array.isArray(raw?.blocks)
-      ? raw.blocks.find((b) => b && b.primitive === 'companion-import')
-      : null;
-    const preview = block?.data?.preview;
-    if (!preview || typeof preview !== 'object') throw feedbackError('action_unavailable');
-    const entries = Array.isArray(preview.entries)
-      ? preview.entries
-          .filter((e) => e && typeof e === 'object' && safeString(e.id))
-          .map((e) => ({
-            id: String(e.id),
-            name: safeString(e.name) || String(e.id),
-            category: safeString(e.category) || 'general',
-            description: safeString(e.description),
-            platform: safeString(e.platform),
-            enabled: e.enabled !== false,
-          }))
-      : [];
+    const preview = await this.importApi(hostId).preview(sourceId);
+    const cacheKey = `${this.ws.session?.id || ''}:${this.ws.authEpoch || 0}:${hostId}:${preview.id}`;
+    this.importPreviews.set(cacheKey, preview);
+    const entries = preview.entries.map((e) => ({
+      id: String(e.id),
+      name: safeString(e.name) || String(e.id),
+      category: safeString(e.category) || 'general',
+      description: safeString(e.description),
+      platform: safeString(e.platform),
+      selected: e.selected === true,
+      enabled: e.enabled !== false,
+      exclusiveWith: Array.isArray(e.exclusiveWith) ? e.exclusiveWith.map((x) => String(x)).filter(Boolean) : [],
+    }));
     return {
       id: safeString(preview.id) || sourceId,
       sourceId: safeString(preview.source?.id) || sourceId,
@@ -407,33 +436,55 @@ export class CompanionDetailsService {
     const previewId = safeString(options?.previewId);
     if (!previewId) throw feedbackError('action_unavailable');
     const requestId = safeString(options?.requestId) || util.generateRandomUUID(true);
-    const raw = await this.invoke(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
-      {
-        collectionId: IMPORT_COLLECTION,
-        resourceRef: { collectionId: IMPORT_COLLECTION, kind: 'import', id: 'preview:' + sourceId },
-        actionId: 'import',
-        input: {
-          requestId,
-          previewId,
-          name: safeString(options?.name).trim(),
-          avatar: safeString(options?.avatar),
-          entryIds: Array.isArray(options?.entryIds) ? options.entryIds : [],
-          takeover: options?.takeover !== false,
-        },
-        client: this.clientDescriptor(IMPORT_PRIMITIVES),
-      },
-    ]);
-    const block = Array.isArray(raw?.blocks)
-      ? raw.blocks.find((b) => b && b.primitive === 'companion-import')
-      : null;
-    const result = block?.data?.result || raw?.result || {};
-    const createdRef = result?.companionRef || raw?.createdRef || raw?.ref;
-    const botId = safeString(createdRef?.id || result?.botId);
+    const api = this.importApi(hostId);
+    const cacheKey = `${this.ws.session?.id || ''}:${this.ws.authEpoch || 0}:${hostId}:${previewId}`;
+    const cachedPreview = this.importPreviews.get(cacheKey);
+    const entryIds = Array.isArray(options?.entryIds) ? options.entryIds : [];
+    const compact = cachedPreview ? compactCompanionImportSelection(cachedPreview, entryIds) : { entryIds };
+    const selection = {
+      requestId,
+      previewId,
+      name: safeString(options?.name).trim(),
+      ...(safeString(options?.avatar) ? { avatarImageBase64: safeString(options.avatar) } : {}),
+      ...compact,
+      takeover: options?.takeover !== false,
+    };
+    let result = await api.start(selection);
+    const pollIntervalMs = Number.isFinite(options?.pollIntervalMs) ? Math.max(0, Number(options.pollIntervalMs)) : 1000;
+    const maxPolls = Number.isFinite(options?.maxPolls) ? Math.max(0, Number(options.maxPolls)) : 60;
+    for (let attempt = 0; attempt < maxPolls && result?.status === 'running'; attempt++) {
+      if (pollIntervalMs > 0) await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      const next = await api.status(requestId);
+      if (!next) throw feedbackError('action_unavailable');
+      result = next;
+    }
+    const locale = this.ws.locale || 'zh-CN';
+    const status = safeString(result?.status);
+    const saved = result?.saved === true || status === 'complete';
+    const checks = Array.isArray(result?.checks) ? result.checks : [];
+    const issues = [...new Set(checks
+      .filter((c) => c && c.status === 'needs-attention')
+      .map((c) => {
+        const code = safeString(c.message);
+        const reasonKey = companionImportReasonKey(code);
+        const key = reasonKey !== 'itemFailed' ? reasonKey : companionImportIssueKey(code);
+        return managementText(locale, 'companionImport.' + key) || code;
+      })
+      .filter(Boolean))];
+    const botId = safeString(result?.botId);
+    const summaryKey = status === 'running'
+      ? 'running'
+      : status === 'needs-attention'
+        ? (saved ? 'attention' : 'partial')
+        : 'complete';
     return {
-      status: safeString(result?.status) || (raw?.ok === false ? 'failed' : 'completed'),
+      status,
+      saved,
       botId,
       companionKey: botId ? JSON.stringify([hostId, botId]) : '',
-      checksCount: Array.isArray(result?.checks) ? result.checks.length : 0,
+      checksCount: checks.length,
+      summary: managementText(locale, 'companionImport.' + summaryKey),
+      issues,
     };
   }
 

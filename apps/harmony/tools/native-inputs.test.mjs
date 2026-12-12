@@ -446,3 +446,73 @@ test('share message screenshot stays readable within retention window and is cle
     delete globalThis.shareTest;
   }
 });
+
+test('uploadFile forwards sharedTaskId to presign-put and isolates presign tickets by scope', async () => {
+  const presignBodies = [];
+  let putCount = 0;
+  const routes = {
+    '@ohos.file.fs': 'export default globalThis.uploadTest.fs;',
+    '@ohos.file.fileuri': 'export default { FileUri: class { constructor(u) { this.name = u.split("/").pop(); } } };',
+    '@ohos.util': 'export default { generateRandomUUID: () => "u-" + (++globalThis.uploadTest.seq) };',
+    '@ohos.file.hash': 'export default { hash: async () => "deadbeef" };',
+    '@ohos.file.picker': 'export default {};',
+    '@ohos.multimedia.cameraPicker': 'export default {};',
+    '@ohos.multimedia.camera': 'export default {};',
+    '@ohos.file.photoAccessHelper': 'export default {};',
+    '@ohos.data.uniformTypeDescriptor': 'export default { getUniformDataTypeByFilenameExtension: () => "general.plain-text", getTypeDescriptor: () => ({ mimeTypes: ["text/plain"] }) };',
+    '@hms.collaboration.rcp': 'export default globalThis.uploadTest.rcp;',
+    './protocol.generated': 'export const deviceLinkApiBaseUrl = "https://dl.test.invalid";',
+    './platform': 'export const request = (url, body) => globalThis.uploadTest.request(url, body);',
+    './media': 'export const uploadedFile = (meta, key) => ({ ...meta, id: key, path: key });',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/nativeMedia.js', import.meta.url))],
+    format: 'esm', bundle: true, write: false,
+    plugins: [{
+      name: 'upload-test',
+      setup(b) {
+        b.onResolve({ filter: /.*/ }, a => a.path in routes ? { namespace: 'upload-stub', path: a.path } : null);
+        b.onLoad({ filter: /.*/, namespace: 'upload-stub' }, a => ({ contents: routes[a.path] }));
+      },
+    }],
+  });
+  const staged = new Set();
+  globalThis.uploadTest = {
+    seq: 0,
+    fs: {
+      OpenMode: { READ_ONLY: 0 },
+      open: async () => ({ fd: 1 }),
+      stat: async () => ({ isFile: () => true, size: 12 }),
+      copyFile: async (_fd, dest) => { staged.add(dest); },
+      close: async () => {},
+      accessSync: p => staged.has(p),
+      unlink: async p => { staged.delete(p); },
+    },
+    rcp: {
+      Request: class { constructor(url, method, headers, content) { this.url = url; this.method = method; this.headers = headers; this.content = content; } },
+      UploadFromFile: class { constructor(path) { this.path = path; } },
+      createSession: () => ({ fetch: async () => { putCount++; return { statusCode: 200 }; }, cancel: () => {}, close: () => {} }),
+    },
+    request: async (url, body) => {
+      assert.equal(url, 'https://dl.test.invalid/api/device-link/media/presign-put');
+      presignBodies.push(body);
+      const key = body.sharedTaskId ? `shared-tasks/${body.sharedTaskId}/file.txt` : 'accounts/me/file.txt';
+      return { key, putUrl: 'https://oss.test.invalid/' + key, expiresAt: new Date(Date.now() + 300_000).toISOString() };
+    },
+  };
+  try {
+    const { uploadFile } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+    const ctx = { cacheDir: '/cache' };
+    const transfer = { cancelled: false, tickets: new Map() };
+    const normal = await uploadFile(ctx, 'file://docs/spec.txt', async () => 'tok', transfer, []);
+    const shared = await uploadFile(ctx, 'file://docs/spec.txt', async () => 'tok', transfer, [], undefined, undefined, 'st-42');
+    assert.equal(presignBodies.length, 2);
+    assert.equal(presignBodies[0].sharedTaskId, undefined);
+    assert.equal(presignBodies[1].sharedTaskId, 'st-42');
+    assert.equal(normal.path, 'accounts/me/file.txt');
+    assert.equal(shared.path, 'shared-tasks/st-42/file.txt');
+    assert.equal(putCount, 2);
+  } finally {
+    delete globalThis.uploadTest;
+  }
+});

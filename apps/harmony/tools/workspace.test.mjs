@@ -3973,16 +3973,19 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
     size: 80, sha256: 'def', category: 'text',
   };
   let guestTransfer;
+  const uploadSharedTaskIds = [];
   app.native = {
     pickFile: async () => ['file://spec.png', 'file://notes.txt'],
-    uploadFile: async (_ctx, uri, _tok, transfer) => {
+    uploadFile: async (_ctx, uri, _tok, transfer, _existing, _chatApi, _displayName, sharedTaskId) => {
       guestTransfer = transfer;
+      uploadSharedTaskIds.push(sharedTaskId);
       return uri.endsWith('spec.png') ? imgAtt : docAtt;
     },
   };
   const pickedAtts = await app.guestTasks.pickAttachments('image');
   assert.equal(pickedAtts.length, 2);
   assert.ok(guestTransfer?.tickets instanceof Map);
+  assert.deepEqual(uploadSharedTaskIds, ['st-1', 'st-1']);
   await app.guestTasks.send('Look at this', undefined, pickedAtts);
   const enq = peerCalls.find(([, ch]) => ch === 'maker:input:enqueue');
   assert.equal(enq[2][1].attachments, undefined);
@@ -4126,6 +4129,16 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.equal(link.link, 'https://cindy.cn/s/abc');
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
   await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'pause-member');
+  await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'resume-member');
+  await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'remove-member');
+  const setMemberCmds = peerCalls
+    .filter(([, ch, a]) => ch === 'provider-group:remote' && a[0]?.command?.action === 'set-member')
+    .map(([, , a]) => a[0].command);
+  assert.deepEqual(setMemberCmds, [
+    { action: 'set-member', memberId: 'mem-1', status: 'pause' },
+    { action: 'set-member', memberId: 'mem-1', status: 'resume' },
+    { action: 'set-member', memberId: 'mem-1', status: 'remove' },
+  ]);
 
   const preview = await app.settings.previewGiftCard('C123-4567-89AB-CDEF');
   assert.equal(preview.code, 'C123456789ABCDEF');
@@ -4389,6 +4402,7 @@ test('companion details handles profile, memories, import flow and voice call se
   app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
   app.available = (id) => id === host;
   let savedOverride = null;
+  let importStatusReads = 0;
   const actionsSent = [];
   app.client = {
     isLinkReady: () => true,
@@ -4445,22 +4459,56 @@ test('companion details handles profile, memories, import flow and voice call se
         if (ref?.collectionId === 'companion-import' && ref.id === 'sources') {
           return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { sources: [{ id: 'src-1', name: 'Hermes Ada', kind: 'hermes' }] } }] } };
         }
-        if (ref?.collectionId === 'companion-import' && ref.id === 'preview:src-1') {
+        if (ref?.collectionId === 'companion-import' && (ref.id === 'preview:src-1' || ref.id.startsWith('chunk:chk-1:'))) {
+          const chunkSize = 256 * 1024;
+          const payload = JSON.stringify({
+            preview: {
+              id: 'p-1',
+              source: { id: 'src-1', kind: 'hermes', name: 'Hermes Ada' },
+              name: 'Ada Imported',
+              entries: [
+                { id: 'e1', name: 'Telegram Main', category: 'bots', platform: 'telegram', selected: true, exclusiveWith: ['e2'], description: 'x'.repeat(chunkSize) },
+                { id: 'e2', name: 'Telegram Alt', category: 'bots', platform: 'telegram', selected: false, exclusiveWith: ['e1'] },
+                { id: 'e3', name: 'Old Memory', category: 'memory', selected: false },
+              ],
+            },
+          });
+          const offset = ref.id === 'preview:src-1' ? 0 : Number(ref.id.split(':')[2]);
           return {
             ok: true,
             result: {
               blocks: [{
                 primitive: 'companion-import',
-                data: { preview: { id: 'p-1', source: { id: 'src-1', kind: 'hermes', name: 'Hermes Ada' }, name: 'Ada Imported', entries: [{ id: 'e1', name: 'Slack Bot', category: 'bots', platform: 'slack', enabled: true }] } },
+                data: { chunk: { id: 'chk-1', offset, total: payload.length, text: payload.slice(offset, offset + chunkSize) } },
               }],
             },
           };
+        }
+        if (ref?.collectionId === 'companion-import' && ref.id.startsWith('result:')) {
+          const requestId = ref.id.slice('result:'.length);
+          importStatusReads++;
+          const result = importStatusReads === 1
+            ? { requestId, botId: 'bot-imported', status: 'running', checks: [] }
+            : {
+                requestId,
+                botId: 'bot-imported',
+                status: 'needs-attention',
+                saved: true,
+                checks: [{ entryId: 'e2', status: 'needs-attention', message: 'IMPORT_IM_BOT_IN_USE' }],
+              };
+          return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { result } }] } };
         }
       }
       if (channel === 'maker:remote-resources:invoke') {
         actionsSent.push(args[0]);
         if (args[0]?.collectionId === 'companion-import') {
-          return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { result: { status: 'completed', companionRef: { id: 'bot-imported' }, checks: [] } } }] } };
+          const reqId = args[0]?.input?.requestId;
+          return {
+            ok: true,
+            result: {
+              effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'companion-import', kind: 'import', id: 'result:' + reqId } } }],
+            },
+          };
         }
         return { ok: true, result: { ok: true, effects: [{ kind: 'toast', message: 'Updated' }] } };
       }
@@ -4507,11 +4555,29 @@ test('companion details handles profile, memories, import flow and voice call se
   const preview = await app.companionDetails.previewImport(host, 'src-1');
   assert.equal(preview.name, 'Ada Imported');
   assert.equal(preview.id, 'p-1');
-  const receipt = await app.companionDetails.executeImport(host, 'src-1', { previewId: preview.id, name: 'Ada Imported', entryIds: ['e1'], takeover: true });
-  assert.equal(receipt.status, 'completed');
+  assert.deepEqual(preview.entries.map((e) => [e.id, e.selected, e.exclusiveWith]), [
+    ['e1', true, ['e2']],
+    ['e2', false, ['e1']],
+    ['e3', false, []],
+  ]);
+  const initialSelected = preview.entries.filter((e) => e.selected).map((e) => e.id);
+  assert.deepEqual(initialSelected, ['e1']);
+  const toggled = app.companionDetails.toggleImportEntries(preview.entries, initialSelected, ['e2'], true);
+  assert.deepEqual(toggled, ['e2']);
+  const receipt = await app.companionDetails.executeImport(host, 'src-1', {
+    previewId: preview.id, name: 'Ada Imported', entryIds: toggled, takeover: true, pollIntervalMs: 0,
+  });
+  assert.equal(importStatusReads, 2);
+  assert.equal(receipt.status, 'needs-attention');
+  assert.equal(receipt.saved, true);
   assert.equal(receipt.botId, 'bot-imported');
+  assert.equal(receipt.companionKey, JSON.stringify([host, 'bot-imported']));
+  assert.equal(receipt.checksCount, 1);
+  assert.equal(receipt.issues.length, 1);
+  assert.ok(receipt.summary.length > 0);
   const importAction = actionsSent.find((a) => a.collectionId === 'companion-import');
   assert.equal(importAction?.input?.previewId, 'p-1');
+  assert.deepEqual(importAction?.input?.entryIds, ['e2']);
 
   const vc0 = await app.companionDetails.voiceCallSettings(host, 'bot-1');
   assert.equal(vc0.isV2, true);

@@ -84,6 +84,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
       pendingDescription: giftCard.pendingDescription,
       pendingDescriptionPurchased: giftCard.pendingDescriptionPurchased,
     },
+    companionImport: devices.companionImport,
     today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
 }
 const bundle = await build({
@@ -259,6 +260,7 @@ const bundle = await build({
       export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';
       export { DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { REMOTE_RESOURCE_PROTOCOL_VERSION, REMOTE_RESOURCE_INVOKE_CHANNEL, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
+      export { COMPANION_IMPORT_BOTS_PRIMITIVE, COMPANION_IMPORT_CHUNK_PRIMITIVE, COMPANION_IMPORT_GROK_BOT_PRIMITIVE, compactCompanionImportSelection, companionImportIssueKey, companionImportReasonKey, remoteCompanionImportApi, toggleCompanionImportEntries } from './packages/maker-shared/src/companionImport.ts';
       export { projectGiftCardPreview, projectGiftCardRedemption, giftCardCodeFromInput, giftCardCodeRegion, giftCardFaceName } from './packages/maker-shared/src/giftCard.ts';
       export { giftCardAmountLabel } from './packages/maker-shared/src/giftCardAmount.ts';
       export { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from './packages/maker-shared/src/htmlPreviewCsp.ts';
