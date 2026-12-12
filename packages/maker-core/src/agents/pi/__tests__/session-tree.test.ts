@@ -204,6 +204,42 @@ describe('pi session tree adapter', () => {
     }
   });
 
+  it('pairs reused tool call ids with their own results', () => {
+    type Node = {
+      entry: { type: string; id: string; parentId: string | null; timestamp: string; message: unknown };
+      children: Node[];
+    };
+    const node = (id: string, parentId: string | null, message: unknown): Node => ({
+      entry: { type: 'message', id, parentId, timestamp: '2026-12-07T00:00:00.000Z', message },
+      children: [],
+    });
+    const call = (text: string) => ({
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'dup', name: 'TodoWrite', arguments: { todos: [{ content: text, status: 'pending' }] } }],
+    });
+    const result = (text: string) => ({
+      role: 'toolResult', toolCallId: 'dup', toolName: 'TodoWrite', isError: false,
+      details: { cindyTodos: [{ content: text, status: 'completed' }] },
+      content: [{ type: 'text', text: 'ok' }],
+    });
+    const user = node('u', null, { role: 'user', content: 'go' });
+    const first = node('a1', 'u', call('First'));
+    const firstResult = node('r1', 'a1', result('First'));
+    const second = node('a2', 'r1', call('Second'));
+    const secondResult = node('r2', 'a2', result('Second'));
+    user.children.push(first);
+    first.children.push(firstResult);
+    firstResult.children.push(second);
+    second.children.push(secondResult);
+    const data = { leafId: 'r2', tree: [user] };
+    const rows = activePiHistoryFromTree(data, normalizePiSessionTree(data))
+      .filter(message => message.role === 'tool_use');
+    expect(rows.map(row => row.content)).toEqual([
+      { toolUseId: 'dup', toolName: 'TodoWrite', input: { todos: [{ content: 'First', status: 'completed' }] } },
+      { toolUseId: 'dup', toolName: 'TodoWrite', input: { todos: [{ content: 'Second', status: 'completed' }] } },
+    ]);
+  });
+
   it('normalizes branches and derives the active root-to-leaf path', () => {
     const snapshot = normalizePiSessionTree(treeData);
     expect(snapshot.leafId).toBe('tool-result');

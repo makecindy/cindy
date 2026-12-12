@@ -288,20 +288,26 @@ export function activePiHistoryFromTree(
 ): SessionTreeHistoryMessage[] {
   const nativeCalls = new Map<string, Set<string>>();
   const entries = rawNodeMap(data, nativeCalls);
-  const rejectedCalls = new Set<string>();
-  const executedCalls = new Map<string, Record<string, unknown>>();
+  const callOutcomes = new Map<string, { isError: boolean; details?: UnknownRecord }>();
+  const openCalls = new Map<string, string[]>();
   for (const entryId of snapshot.activePathIds) {
     const entry = entries.get(entryId);
     if (!entry || entry.type !== 'message') continue;
     const message = recordOf(entry.message);
-    if (message?.role !== 'toolResult' || typeof message.toolCallId !== 'string') continue;
-    if (message.isError === true) {
-      rejectedCalls.add(message.toolCallId);
+    if (message?.role === 'assistant' && Array.isArray(message.content)) {
+      for (let index = 0; index < message.content.length; index += 1) {
+        const block = recordOf(message.content[index]);
+        if (block?.type !== 'toolCall' || typeof block.id !== 'string') continue;
+        const queue = openCalls.get(block.id) ?? [];
+        queue.push(`${entryId}:${index}`);
+        openCalls.set(block.id, queue);
+      }
       continue;
     }
-    const details = recordOf(message.details);
-    if (Array.isArray(details?.cindyTodos)) executedCalls.set(message.toolCallId, { todos: details.cindyTodos });
-    if (Array.isArray(details?.cindyPlan)) executedCalls.set(message.toolCallId, { plan: details.cindyPlan });
+    if (message?.role !== 'toolResult' || typeof message.toolCallId !== 'string') continue;
+    const callKey = openCalls.get(message.toolCallId)?.shift();
+    if (!callKey) continue;
+    callOutcomes.set(callKey, { isError: message.isError === true, details: recordOf(message.details) ?? undefined });
   }
   const out: SessionTreeHistoryMessage[] = [];
   let lastCreatedAt = 0;
@@ -361,12 +367,16 @@ export function activePiHistoryFromTree(
           const rawName = block.name === PI_SUBAGENT_TOOL_NAME && nativeCalls.get(entryId)?.has(block.id)
             ? PI_NATIVE_SUBAGENT_DISPLAY_NAME
             : typeof block.name === 'string' ? block.name : 'tool';
+          const outcome = callOutcomes.get(`${entryId}:${index}`);
           let toolName = rawName;
-          if (rejectedCalls.has(block.id) && rawName === 'TodoWrite') toolName = 'pi:todo_write';
-          if (rejectedCalls.has(block.id) && rawName === 'update_plan') toolName = 'pi:update_plan';
-          const input = rejectedCalls.has(block.id) || (rawName !== 'TodoWrite' && rawName !== 'update_plan')
-            ? undefined
-            : executedCalls.get(block.id);
+          if (outcome?.isError && rawName === 'TodoWrite') toolName = 'pi:todo_write';
+          if (outcome?.isError && rawName === 'update_plan') toolName = 'pi:update_plan';
+          const details = outcome?.isError ? undefined : outcome?.details;
+          const input = rawName === 'TodoWrite' && Array.isArray(details?.cindyTodos)
+            ? { todos: details.cindyTodos }
+            : rawName === 'update_plan' && Array.isArray(details?.cindyPlan)
+              ? { plan: details.cindyPlan }
+              : undefined;
           push({
             clientId: `pi-tree-${entryId}-tool-${index}`,
             role: 'tool_use',
