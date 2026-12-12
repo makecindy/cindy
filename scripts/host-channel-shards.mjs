@@ -99,7 +99,7 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
   const cutover = !previous.has(formatPath);
   const repair = previous.size === 3 && !cutover
     && hash(previous.get(formatPath)) === '51259b8ea9fc56944e572f63dabef8c184abca3e148f7e38ed98aaa3dbb76d0d'
-    && hash(files.get(formatPath)) === 'd7de4b2424f9720737a8ebcdfabc1a903717b48951fc06cdf8acd6bd160468b7'
+    && hash(files.get(formatPath)) === 'c4cc993ea173e050990d9a3eea09eac8d57fdeed8c047dae242ee39e60646d04'
     && [DOC_REL_PATH, DEBT_BASELINE_REL_PATH].every(name =>
       fs.readFileSync(path.join(root, name)).equals(Buffer.from(previous.get(name))));
   if (start < 0 || metadata.version !== 2 || hash(seedDoc) !== metadata.document || hash(seedJson) !== metadata.debt ||
