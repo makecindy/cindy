@@ -1234,6 +1234,7 @@ export function createTurnExecutor(deps) {
       }) : undefined,
     readTaskSource: async id => (await readExecutionSession(id)).source ?? null,
     restoreArchivedSessionForSend: deps.restoreArchivedSessionForSend,
+    promoteProjectQuery: deps.promoteProjectQuery,
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
     readHostDeviceIdentity: deps.readHostDeviceIdentity,

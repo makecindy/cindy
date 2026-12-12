@@ -453,7 +453,7 @@ describe('archive preserves the current task until preflight and confirmation fi
     const entryCallback = callbacksFromSessionModule(entry.file);
     const preflight = deferred<'clean' | 'dirty' | 'unknown' | 'timed-out'>();
     const decision = deferred<boolean>();
-    const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null };
+    const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null, imInboxBound: false };
     let selectedTask: string | null = 'task';
     let rowVisible = true;
     const leaveTask = () => { selectedTask = null; rowVisible = false; };
@@ -480,6 +480,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       loadActiveBoundScheduleNames: async () => new Map(scheduleNames.length > 0 ? [['task', scheduleNames]] : []),
       shouldKeepCompletedTaskActive,
       markSessionsRead: vi.fn(async () => true),
+      markCompletedTaskHandled: vi.fn(async () => true),
       loadActiveBoundSchedules: schedules,
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
@@ -506,7 +507,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
       attachment, schedules,
       selected: () => selectedTask, visible: () => rowVisible,
-      session, markSessionsRead: bindings.markSessionsRead,
+      session, markSessionsRead: bindings.markSessionsRead, markCompletedTaskHandled: bindings.markCompletedTaskHandled,
       archive: () => entry.name === 'header'
         ? entryCallback(entry.handler, inboxArchiveBindings(bindings))()
         : entryCallback(entry.handler, inboxArchiveBindings(bindings))('task', 'archive'),
@@ -534,10 +535,12 @@ describe('archive preserves the current task until preflight and confirmation fi
     };
   }
 
-  it.each(['pinned', 'automation'])('keeps a %s task active when completing through the window header', async (kind) => {
+  it.each(['pinned', 'automation', 'bound IM'])('keeps a %s task active when completing through the window header', async (kind) => {
     const h = archiveHarness(entrypoints[1]!, kind === 'automation' ? ['Nightly check'] : []);
     if (kind === 'pinned') h.session.pinnedAt = '2026-12-01';
+    if (kind === 'bound IM') h.session.imInboxBound = true;
     await h.completeInHeader();
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], 'device-1', { announce: false });
     expect(h.resolvePreflight).not.toHaveBeenCalled();
     expect(h.runSessionAction).not.toHaveBeenCalled();

@@ -15,6 +15,8 @@ interface BindingRow {
 
 type BindingFile = Record<string, Record<string, BindingRow>>;
 
+let bindingWriteRevision = 0;
+
 export function createHookBindingStore(deps: {
   filePath: string;
   log: { warn(msg: string): void };
@@ -38,6 +40,7 @@ export function createHookBindingStore(deps: {
     const tmp = `${filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tmp, filePath);
+    bindingWriteRevision++;
     batchIndex = undefined;
   }
 
@@ -55,12 +58,14 @@ export function createHookBindingStore(deps: {
 
   type TargetRow = { connectionId: string; externalKey: string; generation: number };
   let batchIndex: Map<string, TargetRow[]> | undefined;
+  let batchRevision = 0;
   let reverseIndex: { identity: string; targets: Map<string, TargetRow[]> } | undefined;
   return {
     findBySession(sessionId, withGeneration, batch) {
-      if (batch && batchIndex) return (batchIndex.get(sessionId) ?? []).map(({ connectionId, externalKey, generation }) =>
+      if (batch && batchIndex && batchRevision === bindingWriteRevision) return (batchIndex.get(sessionId) ?? []).map(({ connectionId, externalKey, generation }) =>
         ({ connectionId, externalKey, ...(withGeneration ? { generation } : {}) }));
       if (batch) {
+        batchRevision = bindingWriteRevision;
         batchIndex = new Map();
         queueMicrotask(() => { batchIndex = undefined; });
       }

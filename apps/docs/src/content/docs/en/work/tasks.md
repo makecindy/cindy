@@ -64,6 +64,8 @@ Select **Done** in the inbox to move a task linked to a chat to **Processed**. A
 
 When an official bot connects to a Git project, local Claude Code, Codex and Pi can start with read-only queries. To edit the project, Cindy prepares a separate worktree and continues in the same task. If preparation fails, Cindy leaves the project unchanged. Resend your request to retry. With ACP or a remote engine, Cindy prepares the worktree up front.
 
+If you switch from chat to the same session on desktop or mobile while the Git project is still read-only, Cindy prepares a separate worktree when you send a message there. Opening the session alone does not create a worktree.
+
 If you enable automatic worktree cleanup, processed tasks may hibernate after your chosen idle period. Cindy only frees a worktree that is unshared, has no uncommitted changes and can be restored. Your next chat message triggers restoration. If that fails, Cindy stops and keeps the recovery data.
 
 ## Restore an archived task’s worktree

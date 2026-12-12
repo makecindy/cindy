@@ -495,7 +495,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);
 
-  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'full', 'receipt', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
+  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'full', 'receipt', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
     const f = await createWorktreeFixture('lfs');
     const data = Buffer.alloc(256 * 1024 + 7, 0x81);
     const sha = createHash('sha256').update(data).digest('hex');
@@ -538,7 +538,18 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
       return;
     }
-    expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: true, dirtyArchived: false });
+    const unrelated = path.join(f.repoDir, '.git', 'refs', 'broken');
+    if (scenario === 'isolated') await fs.writeFile(unrelated, 'invalid\n');
+    const backup = vi.spyOn(lfsRecovery, 'pinLfsRecovery');
+    try {
+      const hibernated = await runHibernate(f.meta, { requireClean: true });
+      const rejected = backup.mock.settledResults.find(result => result.type === 'rejected');
+      if (rejected) throw rejected.value;
+      expect(hibernated, JSON.stringify(hibernated)).toMatchObject({ ok: true, dirtyArchived: false });
+    } finally {
+      backup.mockRestore();
+      if (scenario === 'isolated') await fs.unlink(unrelated);
+    }
     const record = await readRecycleRecord(f.worktreePath, f.sessionId);
     const objects = lfsRecoveryDirectory(record!.snapshot!);
     const raw = createHash('sha1').update('blob ' + data.length + '\0').update(data).digest('hex');

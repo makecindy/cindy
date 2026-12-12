@@ -33,6 +33,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
   settingsFile?: string;
+  onOfficialSettingsFile?: (root: string, file: string) => void;
   admission?: ImWriterAdmission;
   getFeishuUrl?(): string;
   getDiscordUrl?(): string;
@@ -77,6 +78,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   };
   const settingsFile = ports.settingsFile ?? path.join(ports.ownerRoot,
     sharedSettings ? OFFICIAL_SETTINGS_FILE : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE);
+  if (!unadmittedExplicitFile) ports.onOfficialSettingsFile?.(ports.ownerRoot, settingsFile);
   let store!: SlackHookStore;
   let manager!: ReturnType<typeof createHookControlManager>;
   let listening = false;

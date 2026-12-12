@@ -100,8 +100,7 @@ import {
 import { createTelegramNoticePublisher } from './telegramNoticeOps';
 import type { QuestionControls } from '../maker-ipc/interactionRouter';
 import type { QuestionRequest } from '../im/shared/questionCard';
-import type { HookInboxLocation } from './inboxBinding.js';
-import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { inboxLocationAllowed, type HookInboxLocation } from './inboxBinding.js';
 import type { HookConnectionConfig } from './store.js';
 import type { HookBindingStore } from './bindings.js';
 import { terminalDeliveryExpired } from './requestLedger.js';
@@ -3031,7 +3030,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   return {
     hasBoundFeishuTask(connectionId, sessionId, location) {
       if (!location) return !!bindings.findBySession?.(sessionId).some(row => row.connectionId === connectionId);
-      const { workingDir, projectDir } = location;
+      const { workingDir } = location;
       if (!accountActive || !workingDir || !path.isAbsolute(workingDir) ||
         !bindings.findBySession?.(sessionId, false, true).some(row => row.connectionId === connectionId)) return false;
       if (!inboxConnections.has(connectionId)) {
@@ -3042,14 +3041,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!config?.enabled || config.companionBotId) return false;
       const roots = Object.entries(config.workspaces)
         .filter(([name]) => !config.retiredWorkspaceNames?.includes(name)).map(([, root]) => root);
-      const inDialogue = (dir: string) => dialogue !== undefined &&
-        (dialogue.rootDirs?.() ?? [dialogue.rootDir()]).some(root => isPathWithin(root, dir));
-      if (inDialogue(workingDir)) {
-        if (!projectDir || inDialogue(projectDir)) return true;
-        return roots.some(root => isPathWithin(root, projectDir) && isPathWithin(projectDir, root));
-      }
-      const base = getManagedWorktreeBasePath(workingDir.replaceAll('\\', '/'));
-      return roots.some(root => isPathWithin(root, workingDir) && (!base || isPathWithin(base, root)));
+      return inboxLocationAllowed(location, roots,
+        dialogue ? (dialogue.rootDirs?.() ?? [dialogue.rootDir()]) : []);
     },
     boundFeishuConversation(connectionId, sessionId, dir, link) {
       if (!accountActive) return;
