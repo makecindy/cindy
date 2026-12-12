@@ -4076,18 +4076,37 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
   it('uses adaptive idle poll scheduling instead of a 500ms interval and clears it when RPC startup fails', async () => {
     useFakePollClock();
-    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const fakeSetInterval = globalThis.setInterval;
+    const fakeSetTimeout = globalThis.setTimeout;
+    const fakeClearTimeout = globalThis.clearTimeout;
+    const intervalDelays: unknown[] = [];
+    const timeoutCalls: Array<{ delay: unknown; handle: unknown }> = [];
+    const clearedTimeouts: unknown[] = [];
+    globalThis.setInterval = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      intervalDelays.push(delay);
+      return fakeSetInterval(fn, delay, ...args);
+    }) as typeof setInterval;
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      const handle = fakeSetTimeout(fn, delay, ...args);
+      timeoutCalls.push({ delay, handle });
+      return handle;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+      clearedTimeouts.push(id);
+      return fakeClearTimeout(id);
+    }) as typeof clearTimeout;
+    const collectRefreshHandles = () => timeoutCalls
+      .filter(({ delay }) => (
+        delay === piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS || delay === piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS
+      ))
+      .map(({ handle }) => handle);
     try {
       const agent = new PiAgent(buildDeps());
       const handle = await settle(agent.startSession(opts()));
       await pollUntil(() => {
-        expect(setTimeoutSpy.mock.calls.some(([, delay]) => delay === piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS)).toBe(true);
+        expect(timeoutCalls.some(({ delay }) => delay === piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS)).toBe(true);
       });
-      expect(
-        setIntervalSpy.mock.calls.some(([, delay]) => delay === piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS),
-      ).toBe(false);
+      expect(intervalDelays.includes(piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS)).toBe(false);
 
       const emptyA = handle.listBackgroundTasks?.();
       const emptyB = handle.listBackgroundTasks?.();
@@ -4096,26 +4115,65 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
       await closeWithoutPolls(handle.close());
 
+      let releaseGetState!: () => void;
+      knobs.getStateGate = new Promise<void>((resolve) => { releaseGetState = resolve; });
       knobs.getStateRejects = true;
-      setTimeoutSpy.mockClear();
-      clearTimeoutSpy.mockClear();
-      await expect(settle(agent.startSession({ ...opts(), sessionId: 's-rpc-fail' }))).rejects.toThrow('get_state rejected (mock)');
-
-      const scheduledRefreshHandles = setTimeoutSpy.mock.calls
-        .map(([, delay], idx) => (
-          delay === piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS || delay === piSubagentRuns.PI_SUBAGENT_ACTIVE_POLL_MS
-            ? setTimeoutSpy.mock.results[idx]?.value
-            : undefined
-        ))
-        .filter((value) => value !== undefined);
-      for (const timerHandle of scheduledRefreshHandles) {
-        expect(clearTimeoutSpy).toHaveBeenCalledWith(timerHandle);
+      timeoutCalls.length = 0;
+      clearedTimeouts.length = 0;
+      const failedAfterScan = agent.startSession({ ...opts(), sessionId: 's-rpc-fail-after-scan' });
+      void failedAfterScan.catch(() => undefined);
+      await pollUntil(() => {
+        expect(collectRefreshHandles().length).toBeGreaterThan(0);
+      });
+      const scheduledAfterScan = collectRefreshHandles();
+      releaseGetState();
+      await expect(settle(failedAfterScan)).rejects.toThrow('get_state rejected (mock)');
+      for (const timerHandle of scheduledAfterScan) {
+        expect(clearedTimeouts).toContain(timerHandle);
       }
+
+      knobs.getStateGate = null;
+      knobs.getStateRejects = true;
+      let releaseInFlightScan!: () => void;
+      const scanGate = new Promise<void>((resolve) => { releaseInFlightScan = resolve; });
+      const inflightRoot = path.resolve(piSubagentRuns.piSubagentRunRoot(agentHome, 's-rpc-fail-inflight'));
+      let inflightScanStarted = false;
+      let inflightScanCalls = 0;
+      const realScan = piSubagentRuns.scanPiSubagentRuns;
+      const scanSpy = vi.spyOn(piSubagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* (root, options) {
+        if (path.resolve(root) === inflightRoot) {
+          inflightScanCalls += 1;
+          inflightScanStarted = true;
+          await scanGate;
+        }
+        yield* realScan(root, options);
+      });
+      try {
+        timeoutCalls.length = 0;
+        clearedTimeouts.length = 0;
+        await expect(settle(agent.startSession({ ...opts(), sessionId: 's-rpc-fail-inflight' }))).rejects.toThrow('get_state rejected (mock)');
+        expect(inflightScanStarted).toBe(true);
+        const scansBeforeRelease = inflightScanCalls;
+        releaseInFlightScan();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(collectRefreshHandles()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(piSubagentRuns.PI_SUBAGENT_IDLE_POLL_MS * 3);
+        expect(inflightScanCalls).toBe(scansBeforeRelease);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        releaseInFlightScan();
+        scanSpy.mockRestore();
+      }
+
       await agent.dispose();
+      await settle(waitForRunTmpSweeps(agentHome));
     } finally {
-      setIntervalSpy.mockRestore();
-      setTimeoutSpy.mockRestore();
-      clearTimeoutSpy.mockRestore();
+      knobs.getStateGate = null;
+      knobs.getStateRejects = false;
+      globalThis.setInterval = fakeSetInterval;
+      globalThis.setTimeout = fakeSetTimeout;
+      globalThis.clearTimeout = fakeClearTimeout;
     }
   });
 });

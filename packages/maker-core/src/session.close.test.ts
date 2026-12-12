@@ -1323,6 +1323,40 @@ describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown
 
       await session2.close();
       expect(vi.getTimerCount()).toBe(0);
+
+      const queue3 = createAsyncQueue<AgentEvent>();
+      let running3 = false;
+      const compactSession = vi.fn(async () => ({ compacted: true }));
+      const handle3 = {
+        id: 'compact-abort-timer-handle',
+        agentKind: 'codex' as const,
+        model: 'gpt-5.4',
+        send: vi.fn(async () => { running3 = true; }),
+        isTurnRunning: () => running3,
+        events: () => queue3,
+        abort: vi.fn(async () => { running3 = false; }),
+        compactSession,
+        close: vi.fn(async () => { running3 = false; queue3.end(); }),
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle;
+
+      const session3 = new Session({
+        id: 'compact-abort-timer-session',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: handle3,
+        capabilities: { manualCompact: { supported: true } } as never,
+        logger: createLogger() as never,
+        turnStallMs: 0,
+      });
+
+      await session3.abort();
+      expect(vi.getTimerCount()).toBe(1);
+
+      await session3.compactSession();
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await session3.close();
     } finally {
       vi.useRealTimers();
     }

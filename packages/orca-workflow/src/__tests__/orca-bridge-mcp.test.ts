@@ -2180,6 +2180,35 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(afterRollback.status).toBe('done');
     expect(afterRollback.result).toHaveLength(64 * 1024);
     expect(afterRollback.result.endsWith('DONE_TAIL')).toBe(true);
+
+    const emojiAtBoundary = `a${'😀'.repeat(40_000)}END`;
+    liveLead.emit({
+      type: 'text',
+      data: { text: emojiAtBoundary, isFinal: true },
+      source: 'claude-code',
+    } as AgentEvent);
+    const finalEmojiRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(finalEmojiRead.result.length).toBeLessThanOrEqual(64 * 1024);
+    expect(finalEmojiRead.result.isWellFormed()).toBe(true);
+    expect(finalEmojiRead.result.endsWith('END')).toBe(true);
+
+    liveLead.emit({ type: 'status', data: { isRunning: true }, source: 'claude-code' } as AgentEvent);
+    liveLead.emit({ type: 'text', data: { text: 'a', isFinal: false }, source: 'claude-code' } as AgentEvent);
+    const emojiChunk = '😀'.repeat(500);
+    for (let i = 0; i < 80; i += 1) {
+      liveLead.emit({ type: 'text', data: { text: emojiChunk, isFinal: false }, source: 'claude-code' } as AgentEvent);
+    }
+    liveLead.emit({ type: 'text', data: { text: 'END', isFinal: false }, source: 'claude-code' } as AgentEvent);
+    const deltaEmojiRead = parseToolJson(await provider.invokeTool(ctx, 'read_lead', { worker_id: 'worker-1' })) as { result: string };
+    expect(deltaEmojiRead.result.length).toBeLessThanOrEqual(64 * 1024);
+    expect(deltaEmojiRead.result.isWellFormed()).toBe(true);
+    expect(deltaEmojiRead.result.endsWith('END')).toBe(true);
+
+    const alreadyClosed = makeTrackableLead('lead-already-closed');
+    await alreadyClosed.close();
+    sessions.set(alreadyClosed.id, alreadyClosed as unknown as Session);
+    expect(provider.prepareLeadReportAcceptance(alreadyClosed.id)).toBeUndefined();
+    expect(alreadyClosed.listenerCount()).toBe(0);
   });
 });
 

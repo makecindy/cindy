@@ -242,6 +242,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   let managedRipgrepPath = '';
   let savedNoProxy: string | undefined;
   let savedNoProxyLower: string | undefined;
+  const startedHandles = new Set<PiTestSessionHandle>();
 
   beforeEach(() => {
     captured.args = [];
@@ -298,7 +299,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(source.slice(rootStart)).toContain('constrainPiDestructivePathResolution');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const handle of [...startedHandles]) {
+      startedHandles.delete(handle);
+      await handle.close().catch(() => undefined);
+    }
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
     if (savedNoProxy === undefined) delete process.env.NO_PROXY; else process.env.NO_PROXY = savedNoProxy;
@@ -451,13 +456,20 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     },
   ): Promise<PiTestSessionHandle> {
     const agent = new PiAgent(buildDeps(reviewAutoPermissionAction, includeNextModel, mcp));
-    return agent.startSession({
+    const handle = await agent.startSession({
       sessionId: 's1',
       workingDir: cwd,
       model: 'm',
       ...(permissionMode ? { permissionMode: permissionMode as never } : {}),
       ...directories,
-    }) as Promise<PiTestSessionHandle>;
+    }) as PiTestSessionHandle;
+    startedHandles.add(handle);
+    const close = handle.close.bind(handle);
+    handle.close = async (closeOpts) => {
+      startedHandles.delete(handle);
+      return close(closeOpts);
+    };
+    return handle;
   }
 
   it.each(['settled', 'replaced', 'aborted'] as const)('does not enqueue an async answer after its Pi execution is %s', async (action) => {
@@ -647,7 +659,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       process.env.no_proxy = 'corp.internal';
       delete process.env.NO_PROXY;
     }
-    await start();
+    const handle = await start();
+    try {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
     expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
@@ -687,6 +700,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(['local', 'remote'] as const)('passes route context to behavior flags on %s spawn', async (mode) => {
@@ -764,8 +780,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const previousLegacy = process.env.CINDY_PI_SUBAGENT_NODE;
     process.env.ELECTRON_RUN_AS_NODE = '1';
     process.env.CINDY_PI_SUBAGENT_NODE = '/Applications/Cindy.app/Contents/MacOS/Cindy';
+    let handle: PiTestSessionHandle | undefined;
     try {
-    await start();
+    handle = await start();
     expect(captured.env.CINDY_PI_SUBAGENT_NODE).toBeUndefined();
     expect(captured.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     const runRoot = captured.env.CINDY_PI_SUBAGENT_RUN_ROOT;
@@ -814,6 +831,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const stop = await waitForResponse('runner-stop');
     expect(JSON.parse(String(stop.value))).toEqual({ ok: true, confirmed: true });
     } finally {
+      await handle?.close();
       if (previousNode === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
       else process.env.ELECTRON_RUN_AS_NODE = previousNode;
       if (previousLegacy === undefined) delete process.env.CINDY_PI_SUBAGENT_NODE;

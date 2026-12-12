@@ -5036,9 +5036,9 @@ describe('CodexAgent reference directories', () => {
       )).toHaveLength(2);
     });
     const bindingLeases = (
-      agent as unknown as { hostSessionBindingLeases: Map<string, number> }
+      agent as unknown as { hostSessionBindingLeases: Map<string, Set<symbol>> }
     ).hostSessionBindingLeases;
-    expect(bindingLeases.get('local')).toBe(1);
+    expect(bindingLeases.get('local')?.size).toBe(1);
 
     await handle.setFastMode?.(true);
     replacementGate.resolve({
@@ -12651,7 +12651,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         }, { localCompactionProviderId: 'cindy_summary' });
         await expect(agent.startSession({ sessionId: 'failed-account-switch', providerId: 'openai', model: 'gpt-5.6-luna', workingDir: dir, resumeSessionId: threadId })).rejects.toThrow();
         expect(host.request.mock.calls.some(([m]) => m === Method.ThreadStart || m === Method.ThreadFork)).toBe(false);
-        expect((agent as unknown as { hostSessionBindingLeases: Map<string, number> }).hostSessionBindingLeases.size).toBe(0);
+        expect((agent as unknown as { hostSessionBindingLeases: Map<string, Set<symbol>> }).hostSessionBindingLeases.size).toBe(0);
         if (failure !== 'missing-file') expect(await fs.readFile(source, 'utf8')).toBe(history);
       } finally { await fs.rm(dir, { recursive: true, force: true }); }
     });
@@ -26294,7 +26294,7 @@ describe('CodexAgent resume preparation', () => {
     expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadStart)).toHaveLength(0);
     expect(prepareCodexResumeSession).toHaveBeenCalledOnce();
     expect((
-      agent as unknown as { hostSessionBindingLeases: Map<string, number> }
+      agent as unknown as { hostSessionBindingLeases: Map<string, Set<symbol>> }
     ).hostSessionBindingLeases.size).toBe(0);
   });
 
@@ -38813,6 +38813,69 @@ describe('CodexAgent idle local app-server reclamation', () => {
       expect(agentAny.idleHostTimers.size).toBe(0);
       expect(agentAny.deliveredTeammateInstructions.size).toBe(0);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents a stale binding lease release from decrementing or retiring a replacement host', async () => {
+    vi.useFakeTimers();
+    const deps = createDeps();
+    const agent = new CodexAgent(deps, {
+      idleControlPlaneHostTtlMs: 1_000,
+      idleSessionHostTtlMs: 5_000,
+    });
+    const key = 'local-control:oauth-bearer';
+    const agentAny = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      idleHostTimers: Map<string, ReturnType<typeof setTimeout>>;
+      acquireHostSessionBindingLease(hostKey: string): () => void;
+      hostSessionBindingLeaseCount(hostKey: string): number;
+      retireHostKey(
+        hostKey: string,
+        reason: string,
+        opts: { failIfActive: boolean; logPrefix: string },
+      ): Promise<void>;
+    };
+    try {
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(1);
+      const transport1 = createdTransports[0]!;
+      const releaseLease1 = agentAny.acquireHostSessionBindingLease(key);
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+
+      await agentAny.retireHostKey(key, 'test forced host replacement', {
+        failIfActive: false,
+        logPrefix: 'test replacement',
+      });
+      expect(transport1.closed).toBe(true);
+
+      await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
+      expect(createdTransports).toHaveLength(2);
+      const transport2 = createdTransports[1]!;
+      const host2 = agentAny.hosts.get(key);
+      expect(host2).toBeDefined();
+
+      const releaseLease2 = agentAny.acquireHostSessionBindingLease(key);
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+      expect(agentAny.idleHostTimers.has(key)).toBe(false);
+
+      releaseLease1();
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(1);
+      expect(agentAny.idleHostTimers.has(key)).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(transport2.closed).toBe(false);
+      expect(agentAny.hosts.get(key)).toBe(host2);
+
+      releaseLease2();
+      expect(agentAny.hostSessionBindingLeaseCount(key)).toBe(0);
+      expect(agentAny.idleHostTimers.has(key)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(transport2.closed).toBe(true);
+      expect(agentAny.hosts.has(key)).toBe(false);
+    } finally {
+      await agent.dispose();
       vi.useRealTimers();
     }
   });

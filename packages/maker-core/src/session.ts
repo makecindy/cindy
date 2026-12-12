@@ -2181,6 +2181,7 @@ export class Session {
       }
       this.abortRecoveryEpoch += 1;
       this.abortRecoveryScheduledFor = null;
+      this.clearAbortRecoveryTimer();
     }
     return this.handle.compactSession(instructions, beforeDispatch);
   }

@@ -81,6 +81,16 @@ export interface OrcaLeadHistoryPage {
   hasMore: boolean;
 }
 
+function sliceTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
 class CapturedTextBuffer {
   private chunks: string[] = [];
   private head = 0;
@@ -102,7 +112,7 @@ class CapturedTextBuffer {
   }
 
   set(text: string): void {
-    const capped = text.length > MAX_CAPTURED_TEXT ? text.slice(-MAX_CAPTURED_TEXT) : text;
+    const capped = sliceTail(text, MAX_CAPTURED_TEXT);
     this.chunks = capped.length > 0 ? [capped] : [];
     this.head = 0;
     this.totalChars = capped.length;
@@ -124,7 +134,7 @@ class CapturedTextBuffer {
     }
     this.trimExcess();
     const joined = this.head === 0 ? this.chunks.join('') : this.chunks.slice(this.head).join('');
-    const capped = joined.length > MAX_CAPTURED_TEXT ? joined.slice(-MAX_CAPTURED_TEXT) : joined;
+    const capped = sliceTail(joined, MAX_CAPTURED_TEXT);
     this.chunks = capped.length > 0 ? [capped] : [];
     this.head = 0;
     this.totalChars = capped.length;
@@ -937,6 +947,12 @@ async function resolveWorkerLink(
 
 function captureLiveSession(registry: CapturedSessionRegistry, session: Session): CapturedSessionEntry {
   const existing = registry.get(session.id);
+  if (session.getStatus() === 'closed') {
+    if (existing) registry.delete(session.id, existing);
+    const closedEntry = createCapturedSessionEntry(session);
+    closedEntry.session = null;
+    return closedEntry;
+  }
   if (existing?.session === session && existing.captureDispose) return existing;
   if (existing) detachSessionCapture(existing);
   const entry: CapturedSessionEntry = existing ?? createCapturedSessionEntry(session);
@@ -1508,7 +1524,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
     name: 'orca_worker_bridge',
     prepareLeadReportAcceptance(sessionId: string) {
       const session = deps.getMaker().getSession(sessionId);
-      if (!session) return undefined;
+      if (!session || session.getStatus() === 'closed') return undefined;
       const accepted = prepareLeadAcceptance(captureLiveSession(leadCaptures, session));
       return { accepted, rollback: accepted.rollback };
     },
