@@ -1,13 +1,20 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { acquireLocalWorkBudget } from '../../../../../../scripts/shared/local-work-budget.mjs';
+import { runWithLowPriorityGit } from '../gitPriority.js';
+
+vi.mock('../../../../../../scripts/shared/local-work-budget.mjs', () => ({
+  acquireLocalWorkBudget: vi.fn(async () => ({ workers: 1, release: async () => {} })),
+}));
 
 import {
   isMultiboxHeavyOpQueueBusy,
   isRepoWorktreeQueueBusy,
   isWorktreeCreationQueueBusy,
   resetWorktreeConcurrencyForTest,
+  withCheckoutQueue,
   withMultiboxHeavyOpQueue,
   withRepoWorktreeQueue,
 } from '../worktreeConcurrency.js';
@@ -25,6 +32,7 @@ function deferred<T = void>() {
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.clearAllMocks();
   resetWorktreeConcurrencyForTest();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -33,6 +41,33 @@ afterEach(async () => {
 });
 
 describe('worktreeConcurrency', () => {
+  it('uses foreground capacity for checkout and releases background claims on failure', async () => {
+    const release = vi.fn(async () => {});
+    vi.mocked(acquireLocalWorkBudget).mockResolvedValueOnce({ workers: 1, release })
+      .mockResolvedValueOnce({ workers: 1, release });
+    await withCheckoutQueue(async () => undefined);
+    expect(acquireLocalWorkBudget).toHaveBeenCalledWith(expect.objectContaining({ label: 'git', interactive: true }));
+    await expect(runWithLowPriorityGit(() =>
+      withMultiboxHeavyOpQueue(async () => { throw new Error('failed checkout'); }),
+    )).rejects.toThrow('failed checkout');
+    expect(acquireLocalWorkBudget).toHaveBeenLastCalledWith(expect.objectContaining({ interactive: false }));
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases both queue and budget when cancelled during admission', async () => {
+    const abort = new AbortController();
+    const work = vi.fn(async () => {});
+    const release = vi.fn(async () => {});
+    vi.mocked(acquireLocalWorkBudget).mockImplementationOnce(async () => {
+      abort.abort(new Error('stop'));
+      return { workers: 1, release };
+    });
+    await expect(withCheckoutQueue(work, abort.signal)).rejects.toThrow('stop');
+    expect(work).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+    await withCheckoutQueue(work);
+    expect(work).toHaveBeenCalledOnce();
+  });
   it('serializes symlink aliases to the same repository in FIFO order and supports early release', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wt-concurrency-'));
     tempDirs.push(root);

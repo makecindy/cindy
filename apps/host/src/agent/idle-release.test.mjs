@@ -202,7 +202,7 @@ test('idle release: hidden, remote, other-computer, Orca and goal tasks keep the
   for (const id of kept) assert.ok(f.live.has(id), `${id} keeps its runtime`);
 });
 
-test('idle release: ACP tasks wait 90 idle minutes, reclaim archived and plugin lanes, and stay warm while bound to an active PR-follow schedule', async t => {
+test('idle release: ACP release after 30 idle minutes reclaims archived and plugin lanes while preserving active PR-follow schedules', async t => {
   const f = await fixture(t);
   await f.task('acp-idle', 'acp');
   await f.task('acp-archived', 'acp');
@@ -223,33 +223,21 @@ test('idle release: ACP tasks wait 90 idle minutes, reclaim archived and plugin 
     VALUES ('sched-pr', 'PR #1', 'check PR', 'cron', '*/5 * * * *', 'UTC', 1, 0, 300000, 'acp', 'acp-pr-follow', '{"repo":"o/r","pr":1}', 'active', 0, 0)
   `).run();
   await f.release.scanNow();
-  f.pass(89 * MINUTE);
+  f.pass(29 * MINUTE);
   await f.release.scanNow();
-  assert.deepEqual(f.released(), [], 'ACP task is kept below 90 idle minutes');
+  assert.deepEqual(f.released(), [], 'ACP task is kept below 30 idle minutes');
   f.pass(2 * MINUTE);
   await f.release.scanNow();
   assert.deepEqual(
     f.released(),
-    ['acp-archived', 'acp-idle', 'acp-plugin', 'acp-plugin-archived'],
-    'unscheduled active, archived and plugin ACP tasks release after 90 idle minutes',
+    ['acp-archived', 'acp-idle', 'acp-plugin', 'acp-plugin-archived', 'acp-pr-follow'],
   );
   for (const close of f.closes) {
     assert.equal(close.reason, 'runtime-refresh');
     assert.deepEqual(close.options, { onlyIfIdle: true });
   }
-  assert.ok(f.live.has('acp-pr-follow'), 'ACP task with an active PR-follow schedule stays warm');
+  assert.equal(f.db.prepare("SELECT status FROM schedules WHERE id = 'sched-pr'").get().status, 'active');
   assert.ok(f.live.has('acp-hidden-desktop'), 'hidden desktop ACP task stays excluded');
   assert.ok(f.live.has('acp-scheduler'), 'scheduler-source ACP task stays excluded');
   assert.ok(f.live.has('acp-deleted'), 'deleted ACP task stays excluded');
-  f.db.prepare(`UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr'`).run();
-  f.pass(91 * MINUTE);
-  await f.release.scanNow();
-  assert.deepEqual(
-    f.released(),
-    ['acp-archived', 'acp-idle', 'acp-plugin', 'acp-plugin-archived', 'acp-pr-follow'],
-    'ACP task releases once its schedule pauses',
-  );
-  assert.ok(f.live.has('acp-hidden-desktop'));
-  assert.ok(f.live.has('acp-scheduler'));
-  assert.ok(f.live.has('acp-deleted'));
 });
