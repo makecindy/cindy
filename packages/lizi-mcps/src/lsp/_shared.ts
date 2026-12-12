@@ -185,28 +185,34 @@ export function isDocumentSymbol(symbol: DocumentSymbol | SymbolInformation): sy
   return 'selectionRange' in symbol;
 }
 
+const MAX_IGNORE_BYTES = 4 * 1024 * 1024;
+
 export async function filterGitIgnoredUris(workdir: string, uris: string[]): Promise<Set<string>> {
-  if (uris.length === 0) return new Set();
   const uriToAbs = new Map<string, string>();
   for (const uri of uris) {
     if (!uri || uriToAbs.has(uri)) continue;
     const abs = uriToPath(uri);
-    if (abs) uriToAbs.set(uri, abs);
-  }
-  if (uriToAbs.size === 0) return new Set();
-
-  const files = Array.from(uriToAbs.values());
-  const batchSize = 50;
-  const batches: string[][] = [];
-  for (let i = 0; i < files.length; i += batchSize) {
-    batches.push(files.slice(i, i + batchSize));
+    if (!abs || abs.includes('\0')) continue;
+    const relative = path.relative(workdir, abs);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+    uriToAbs.set(uri, abs);
   }
 
   const ignoredAbs = new Set<string>();
-  const results = await Promise.all(batches.map((batch) => runGitCheckIgnore(workdir, batch)));
-  for (const lines of results) {
-    for (const line of lines) ignoredAbs.add(line);
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const file of new Set(uriToAbs.values())) {
+    const size = Buffer.byteLength(file) + 1;
+    if (size > MAX_IGNORE_BYTES) continue;
+    if (bytes + size > MAX_IGNORE_BYTES) {
+      await runGitCheckIgnore(workdir, batch, ignoredAbs);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(file);
+    bytes += size;
   }
+  if (batch.length) await runGitCheckIgnore(workdir, batch, ignoredAbs);
 
   const ignoredUris = new Set<string>();
   for (const [uri, abs] of uriToAbs) {
@@ -215,22 +221,31 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
   return ignoredUris;
 }
 
-function runGitCheckIgnore(workdir: string, batch: string[]): Promise<string[]> {
-  return new Promise((resolve) => {
-    execFile(
+function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string>): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let failed = false;
+    const child = execFile(
       'git',
-      ['check-ignore', ...batch],
-      { cwd: workdir, timeout: 5_000, windowsHide: true },
-      (_err, stdout) => {
-        const out: string[] = [];
-        for (const line of stdout.split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (trimmed) out.push(trimmed);
+      ['check-ignore', '--stdin', '-z'],
+      { cwd: workdir, timeout: 5_000, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_IGNORE_BYTES },
+      (error, stdout) => {
+        if (!error && !failed) {
+          for (const file of stdout.toString('utf8').split('\0')) {
+            if (file) ignored.add(file);
+          }
         }
-        resolve(out);
+        resolve();
       },
     );
-  });
+    const abort = () => {
+      failed = true;
+      child.kill();
+    };
+    child.stdout?.on('error', abort);
+    child.stderr?.on('error', abort);
+    child.stdin?.on('error', abort);
+    child.stdin?.end(batch.join('\0') + '\0');
+  }).catch(() => undefined);
 }
 
 export function fileToUri(workdir: string, file: string): string {
