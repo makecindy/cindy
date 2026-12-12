@@ -187,7 +187,7 @@ vi.mock('../agentNetRuntime.js', () => ({
 import {
   buildRelayJoinLink, computeRelayPairProof, createRelayPairSecret, parseRelayAccountOffers, parseRelayJoinLink, relayAccountTag, relayPublicKeyOf,
 } from '@cindy/device-link';
-import { createTenantJoinRequest, generateIdentity } from '@cindy/agent-net-relay';
+import { createJoinRequest, createTenantJoinRequest, generateIdentity } from '@cindy/agent-net-relay';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import { agentNetSwitchRemoteHandler, getState, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc } from '../selfHostedRelayRuntime';
@@ -1035,4 +1035,89 @@ it('exposes agentNetLocalCredentialsUnreadable and backs up unreadable credentia
   expect(approvalResult.state.agentNetIdentityRefusedReason).toBe('reenrollment-approval');
   expect(h.noteReenrollmentApprovalRequired).toHaveBeenCalledTimes(1);
   expect(h.noteIdentityRefused).toHaveBeenCalledWith('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+});
+
+it('completes legacy pairing decision when pending poll removes the completed Agent-Net request mid-flight, while rejecting replacement', async () => {
+  const relayId = '55555555-5555-4555-8555-555555555555';
+  const ownerPublicKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.get('account-a')!.active = {
+    relayId, name: 'Home relay', baseUrl: 'https://203.0.113.10', role: 'owner', origin: 'server', deviceId: 'test-device', ownerPublicKey,
+  };
+  h.secrets.set(relayId, { credential: 'fake-credential', seed: 'A'.repeat(43), agentNet: {} });
+  const joinCode = 'V'.repeat(32);
+  let joinRequests: ReturnType<typeof createJoinRequest>[] = [];
+  let pairRequests: Array<Record<string, string>> = [];
+  const legacyCalls: string[] = [];
+  let onV2Decision: ((method: string, path: string) => Promise<void>) | null = null;
+  h.agentNet.mockImplementation(async (method: string, path: string) => {
+    if (path === '/join-codes') return { joinCode, expiresAt: Date.now() + 300_000 };
+    if (path === '/join-requests') return { requests: joinRequests };
+    if (path === '/tenant-requests') return { requests: [] };
+    if (method === 'POST' && path.startsWith('/join-requests/')) {
+      await onV2Decision?.(method, path);
+      return { ok: true };
+    }
+    return {};
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/agent-net/info') return new Response(JSON.stringify({ features: [] }));
+    if (path.endsWith('/relay/admin/join-codes')) return new Response(JSON.stringify({ code: 'J'.repeat(43) }));
+    if (path.endsWith('/relay/admin/pair-requests')) return new Response(JSON.stringify({ requests: pairRequests }));
+    const match = /pair-requests\/([^/]+)\/(approve|reject)$/.exec(path);
+    if (match) {
+      legacyCalls.push(`${match[2]}:${match[1]}`);
+      pairRequests = pairRequests.filter((request) => request.requestId !== match[1]);
+      return new Response('{}');
+    }
+    return new Response('{}', { status: 404 });
+  }));
+
+  const created = await command({ type: 'create-join-link', fresh: true });
+  const link = parseRelayJoinLink(created.state.joinLink!.link)!;
+  const makePair = (requestId: string, deviceId: string, identity = generateIdentity(deviceId)) => {
+    const v2 = createJoinRequest(identity, 'private:' + relayId, joinCode, deviceId, link.pairSecret);
+    const legacy = {
+      requestId, deviceId, deviceName: deviceId, verifyCode: '1111', publicKey: identity.signingKey,
+      proof: computeRelayPairProof(nodeRelayAuthCrypto, link.pairSecret, { relayId, deviceId, publicKey: identity.signingKey }),
+    };
+    return { identity, v2, legacy };
+  };
+
+  const approved = makePair('11111111-1111-4111-8111-111111111111', 'phone-a');
+  const rejected = makePair('22222222-2222-4222-8222-222222222222', 'phone-b');
+  const replaced = makePair('33333333-3333-4333-8333-333333333333', 'phone-c');
+  pairRequests = [approved.legacy, rejected.legacy, replaced.legacy];
+  joinRequests = [approved.v2, rejected.v2, replaced.v2];
+  await vi.advanceTimersByTimeAsync(2_100);
+
+  for (const [entry, approve, expectedCall] of [
+    [approved, true, `approve:${approved.legacy.requestId}`],
+    [rejected, false, `reject:${rejected.legacy.requestId}`],
+  ] as const) {
+    const v2Gate = deferred<void>();
+    onV2Decision = async () => {
+      joinRequests = joinRequests.filter((r) => r.requestId !== entry.v2.requestId);
+      await v2Gate.promise;
+    };
+    const deciding = command({ type: 'decide', requestId: entry.legacy.requestId, approve });
+    await vi.advanceTimersByTimeAsync(2_100);
+    v2Gate.resolve();
+    const res = await deciding;
+    expect(res.error).toBeUndefined();
+    expect(legacyCalls).toContain(expectedCall);
+  }
+
+  const replacementV2 = createJoinRequest(replaced.identity, 'private:' + relayId, joinCode, 'phone-c-new', link.pairSecret);
+  const replaceGate = deferred<void>();
+  onV2Decision = async () => {
+    joinRequests = [replacementV2];
+    await replaceGate.promise;
+  };
+  const decidingReplaced = command({ type: 'decide', requestId: replaced.legacy.requestId, approve: true });
+  await vi.advanceTimersByTimeAsync(2_100);
+  replaceGate.resolve();
+  expect((await decidingReplaced).error).toBe('FAILED');
+  expect(legacyCalls).not.toContain(`approve:${replaced.legacy.requestId}`);
+  await command({ type: 'use-official' });
 });

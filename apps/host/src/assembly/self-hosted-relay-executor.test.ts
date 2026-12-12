@@ -44,6 +44,7 @@ async function fixture(t: TestContext) {
     if (fs.readdirSync(path.dirname(file)).some(name => name.includes('.tmp-'))) beforeCommit();
   } };
   let atTransport = () => {};
+  let afterDispatch = () => {};
   const host = {
     config: {id: sshHostId}, getStatus: () => 'ready',
     captureReadyHostKey: async () => ({ assertCurrent() {} }),
@@ -51,7 +52,9 @@ async function fixture(t: TestContext) {
       atTransport();
       options.beforeDispatch();
       if (options.input) options.beforeInput();
-      events.push('SSH'); return {stdout: '', stderr: '', exitCode: 0}; },
+      events.push('SSH');
+      afterDispatch();
+      return {stdout: '', stderr: '', exitCode: 0}; },
   };
   const pool = {
     get: (id: string) => id === sshHostId ? host : null, assertReplyIdentity() {},
@@ -85,7 +88,7 @@ async function fixture(t: TestContext) {
     },
   };
   return { run: createSelfHostedRelayExecutor(ports), ports, writer, store, file, legacy, calls, events, target, ops,
-    atTransport: (f: () => void) => { atTransport = f; }, work: () => work(), effects: () => effects, setDoc: (next: Scope | null) => { doc = next; },
+    atTransport: (f: () => void) => { atTransport = f; }, afterDispatch: (f: () => void) => { afterDispatch = f; }, work: () => work(), effects: () => effects, setDoc: (next: Scope | null) => { doc = next; },
     doc: () => ({ ...doc! }), beforeCommit: (f: () => void) => { beforeCommit = f; } };
 }
 
@@ -277,4 +280,31 @@ test('reconciles interrupted deployment, suppresses duplicate changes and retire
   await f.run(cmd);
   await assert.rejects(f.work(), /verify remote/);
   assert.equal(f.events.filter(x => x === 'SSH').length, 1);
+});
+
+test('keeps a completed SSH result when the pool changes in flight and still blocks any subsequent send', async t => {
+  const f = await fixture(t);
+  let live = f.ports.pool();
+  f.ports.pool = () => live;
+  f.afterDispatch(() => { live = null; });
+  const cmd = {type: 'deploy', sshHostId, name: 'Relay', address: '203.0.113.10', replaceExisting: false} as const;
+  await f.run(cmd);
+  await f.work();
+  assert.deepEqual(f.events, ['changed', 'SSH', 'progress']);
+  let sent = 0;
+  const f2 = await fixture(t);
+  let live2 = f2.ports.pool();
+  f2.ports.pool = () => live2;
+  f2.afterDispatch(() => { live2 = null; });
+  f2.ports.deployments!.apply = async (_c, e) => {
+    const first = await e.ssh('step-1');
+    assert.equal(first.exitCode, 0);
+    sent += 1;
+    await e.ssh('step-2');
+    sent += 1;
+  };
+  await f2.run(cmd);
+  await assert.rejects(f2.work(), /SSH host or pool changed/);
+  assert.equal(sent, 1);
+  assert.equal(f2.events.filter(x => x === 'SSH').length, 1);
 });

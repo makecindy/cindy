@@ -696,14 +696,18 @@ async function decide(requestId: string, approve: boolean): Promise<CommandResul
   const view = pendingViews.get(requestId);
   const raw = pendingRaw.get(requestId);
   const tenantRequest = pendingTenants.get(requestId);
-  const proof = () => JSON.stringify([pendingRaw.get(requestId), pendingTenants.get(requestId),
-    pendingAgentNet.get(requestId), pendingViews.get(requestId)?.verified]);
-  const originalProof = proof();
-  const checkDecision = () => {
+  const baseProof = () => JSON.stringify([pendingRaw.get(requestId), pendingTenants.get(requestId), pendingViews.get(requestId)?.verified]);
+  const originalBase = baseProof();
+  const originalV2 = JSON.stringify(pendingAgentNet.get(requestId));
+  const checkDecision = (allowCompletedV2 = false) => {
     assertOwner();
     const live = ownerBase();
+    const liveV2 = pendingAgentNet.get(requestId);
+    const v2Changed = JSON.stringify(liveV2) !== originalV2 && !(allowCompletedV2 && liveV2 === undefined);
     if (live?.relayId !== owner.relayId || live.ownerPublicKey !== owner.ownerPublicKey ||
-        live.baseUrl !== owner.baseUrl || originalProof !== proof()) throwIpcError('PRECONDITION_FAILED', 'Relay invitation changed');
+        live.baseUrl !== owner.baseUrl || originalBase !== baseProof() || v2Changed) {
+      throwIpcError('PRECONDITION_FAILED', 'Relay invitation changed');
+    }
   };
   let error: SelfHostedRelayErrorCode | undefined;
   try {
@@ -734,13 +738,14 @@ async function decide(requestId: string, approve: boolean): Promise<CommandResul
         error = 'PAIR_PROOF_INVALID';
       } else {
         const v2Request = pendingAgentNet.get(requestId), v2 = ownerAgentNetApi();
+        const completedV2 = Boolean(v2Request && v2);
         if (v2Request && v2) {
           const secret = pairSecrets.find((s) => s.relayId === owner.relayId && s.agentNetCode === v2Request.joinCode)?.secret;
           if (!secret) throw new Error('PAIRING_PROOF_INVALID');
           const certificate = approveAgentNetMember(owner.relayId, v2Request, secret);
           await v2.request('POST', '/join-requests/' + v2Request.requestId + '/approve', { certificate }); assertOwner();
         }
-        checkDecision();
+        checkDecision(completedV2);
         const cert = issueRelayDeviceCert(crypto, owner.seed, {
           relayId: owner.relayId,
           deviceId: raw.deviceId,
@@ -753,8 +758,9 @@ async function decide(requestId: string, approve: boolean): Promise<CommandResul
       }
     } else {
       const v2Request = pendingAgentNet.get(requestId), v2 = ownerAgentNetApi();
+      const completedV2 = Boolean(v2Request && v2);
       if (v2Request && v2) { await v2.request('POST', '/join-requests/' + v2Request.requestId + '/reject'); assertOwner(); }
-      checkDecision();
+      checkDecision(completedV2);
       await ownerFetch(`/relay/admin/pair-requests/${requestId}/reject`, { method: 'POST' });
     }
   } catch (caught) {

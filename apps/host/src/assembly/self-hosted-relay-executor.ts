@@ -164,13 +164,11 @@ async function captureSsh(ports: RelayExecutorPorts, id: string, check: RelayChe
   beforeSend();
   return async (command, options) => {
     beforeSend();
-    const result = await host.exec(command, {
+    return host.exec(command, {
       ...options,
       beforeDispatch() { options?.beforeDispatch?.(); beforeSend(); },
       beforeInput() { options?.beforeInput?.(); beforeSend(); },
     });
-    beforeSend();
-    return result;
   };
 }
 
