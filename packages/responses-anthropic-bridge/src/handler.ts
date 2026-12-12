@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import type { ServerResponse } from 'node:http';
 
 import { normalizeAnthropicImages, requestHasInlineImage } from './anthropic-images.js';
@@ -14,14 +15,37 @@ import {
 
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
-const UTF8_ENCODER = new TextEncoder();
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function utf8ByteLength(value: string): number {
-  return UTF8_ENCODER.encode(value).byteLength;
+function exceedsUtf8ByteLimit(value: string, limitBytes: number): boolean {
+  if (value.length * 3 <= limitBytes) return false;
+  return Buffer.byteLength(value, 'utf8') > limitBytes;
+}
+
+function findSseBoundary(
+  buffer: string,
+  start: number,
+  searchFrom: number,
+): { end: number; next: number } | null {
+  let pos = Math.max(start, searchFrom);
+  while (pos < buffer.length) {
+    const nl = buffer.indexOf('\n', pos);
+    if (nl < 0) return null;
+    const nextChar = buffer.charCodeAt(nl + 1);
+    if (nextChar === 0x0a) {
+      const end = nl > start && buffer.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+      return { end, next: nl + 2 };
+    }
+    if (nextChar === 0x0d && buffer.charCodeAt(nl + 2) === 0x0a) {
+      const end = nl > start && buffer.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+      return { end, next: nl + 3 };
+    }
+    pos = nl + 1;
+  }
+  return null;
 }
 
 function trimTrailingSlashes(value: string): string {
@@ -144,14 +168,29 @@ async function readBodyWithLimit(
 }
 
 function parseSseBlock(block: string): unknown | null {
-  const data: string[] = [];
+  let firstData: string | null = null;
+  let extraData: string[] | null = null;
   let eventName = '';
-  for (const line of block.split(/\r?\n/)) {
-    if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-    else if (line.startsWith('event:')) eventName = line.slice(6).trim();
+  let start = 0;
+  while (start <= block.length) {
+    const nl = block.indexOf('\n', start);
+    const rawEnd = nl < 0 ? block.length : nl;
+    const end = rawEnd > start && block.charCodeAt(rawEnd - 1) === 0x0d ? rawEnd - 1 : rawEnd;
+    if (end > start) {
+      if (block.startsWith('data:', start)) {
+        const value = block.slice(start + 5, end).trimStart();
+        if (firstData === null) firstData = value;
+        else if (extraData === null) extraData = [firstData, value];
+        else extraData.push(value);
+      } else if (block.startsWith('event:', start)) {
+        eventName = block.slice(start + 6, end).trim();
+      }
+    }
+    if (nl < 0) break;
+    start = nl + 1;
   }
-  if (data.length === 0) return null;
-  const payload = data.join('\n').trim();
+  if (firstData === null) return null;
+  const payload = (extraData ? extraData.join('\n') : firstData).trim();
   if (!payload || payload === '[DONE]') return null;
   const parsed = JSON.parse(payload) as unknown;
   if (eventName && isObject(parsed) && typeof parsed.type !== 'string') {
@@ -241,6 +280,7 @@ export function createResponsesAnthropicHandler(
       const abort = new AbortController();
       const abortUpstream = (): void => abort.abort();
       res.once('close', abortUpstream);
+      try {
       let providerHeaders: Record<string, string> = {};
       let upstream: Response | null = null;
       let imageTierBias = 0;
@@ -269,7 +309,6 @@ export function createResponsesAnthropicHandler(
         try {
           providerHeaders = retryHeaders ?? await provider.buildHeaders();
         } catch (error) {
-          res.off('close', abortUpstream);
           log.error?.('responses-anthropic bridge auth unavailable', {
             model: incoming.model,
             error: error instanceof Error ? error.message : String(error),
@@ -285,7 +324,6 @@ export function createResponsesAnthropicHandler(
             signal: abort.signal,
           });
         } catch (error) {
-          res.off('close', abortUpstream);
           if (abort.signal.aborted) return;
           log.warn?.('responses-anthropic bridge upstream unreachable', {
             model: incoming.model,
@@ -338,7 +376,6 @@ export function createResponsesAnthropicHandler(
         break;
       }
       if (!upstream) {
-        res.off('close', abortUpstream);
         writeJson(res, 502, responsesError(502, 'upstream_unreachable', 'provider request did not return a response'));
         return;
       }
@@ -382,7 +419,6 @@ export function createResponsesAnthropicHandler(
       if (!upstream.ok || !upstream.body) {
         const body = await readBody(upstream);
         await reportUpstreamError(upstream.status, body);
-        res.off('close', abortUpstream);
         const status = upstream.ok ? 502 : upstream.status;
         writeJson(
           res,
@@ -402,10 +438,22 @@ export function createResponsesAnthropicHandler(
 
       const translator = new AnthropicSseTranslator(incoming.model, translated.toolContext);
       let sequence = 0;
-      const collected: unknown[] = [];
+      let terminalEvent: Record<string, unknown> | undefined;
       const emit = (event: unknown): void => {
-        if (incoming.stream === false) collected.push(event);
-        else writeSse(res, event, sequence++);
+        if (incoming.stream === false) {
+          if (
+            isObject(event)
+            && (
+              event.type === 'response.completed'
+              || event.type === 'response.incomplete'
+              || event.type === 'response.failed'
+            )
+          ) {
+            terminalEvent = event;
+          }
+          return;
+        }
+        writeSse(res, event, sequence++);
       };
       if (incoming.stream !== false) {
         res.writeHead(200, {
@@ -436,7 +484,6 @@ export function createResponsesAnthropicHandler(
             const json = JSON.parse(body) as unknown;
             for (const event of translator.pushJson(json)) emit(event);
           } else {
-            let buffer = body;
             let terminal = false;
             const consume = (block: string): void => {
               let event: unknown;
@@ -449,26 +496,29 @@ export function createResponsesAnthropicHandler(
               if (isObject(event) && event.type === 'message_stop') terminal = true;
               for (const output of translator.push(event)) emit(output);
             };
-            let boundary: number;
-            while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
-              const block = buffer.slice(0, boundary);
-              if (utf8ByteLength(block) > MAX_STREAM_BUFFER_BYTES) {
+            let offset = 0;
+            let boundary: { end: number; next: number } | null;
+            while ((boundary = findSseBoundary(body, offset, offset)) !== null) {
+              const block = body.slice(offset, boundary.end);
+              if (exceedsUtf8ByteLimit(block, MAX_STREAM_BUFFER_BYTES)) {
                 throw new Error('upstream SSE frame exceeds 1 MiB');
               }
-              const separator = buffer.slice(boundary).startsWith('\r\n\r\n') ? 4 : 2;
-              buffer = buffer.slice(boundary + separator);
+              offset = boundary.next;
               consume(block);
             }
-            if (utf8ByteLength(buffer) > MAX_STREAM_BUFFER_BYTES) {
+            const remainder = offset > 0 ? body.slice(offset) : body;
+            if (exceedsUtf8ByteLimit(remainder, MAX_STREAM_BUFFER_BYTES)) {
               throw new Error('upstream SSE frame exceeds 1 MiB');
             }
-            if (buffer.trim()) consume(buffer);
+            if (remainder.trim()) consume(remainder);
             if (!terminal) for (const output of translator.finish()) emit(output);
           }
         } else {
           const reader = upstream.body.getReader();
           const decoder = new TextDecoder();
-          let buffer = '';
+          const pendingChunks: string[] = [];
+          let tail3 = '';
+          let bufferUtf8Bytes = 0;
           let receivedBytes = 0;
           let terminal = false;
           let bodyKind: 'unknown' | 'json' | 'sse' = 'unknown';
@@ -483,44 +533,89 @@ export function createResponsesAnthropicHandler(
             if (isObject(event) && event.type === 'message_stop') terminal = true;
             for (const output of translator.push(event)) emit(output);
           };
+          let buffer = '';
           try {
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
               receivedBytes += value.byteLength;
-              buffer += decoder.decode(value, { stream: true });
-              if (bodyKind === 'unknown') {
-                const trimmed = buffer.trimStart();
-                if (trimmed.startsWith('{') || trimmed.startsWith('[')) bodyKind = 'json';
-                else if (trimmed.length > 0) bodyKind = 'sse';
-              }
-              if (bodyKind === 'json') {
-                if (receivedBytes > MAX_STREAM_BUFFER_BYTES) {
-                  throw new Error('upstream JSON response exceeds 1 MiB');
+              const chunkText = decoder.decode(value, { stream: true });
+              if (chunkText.length > 0) {
+                if (bodyKind === 'unknown') {
+                  const trimmed = chunkText.trimStart();
+                  if (trimmed.startsWith('{') || trimmed.startsWith('[')) bodyKind = 'json';
+                  else if (trimmed.length > 0) bodyKind = 'sse';
                 }
-                continue;
-              }
-              let boundary: number;
-              while ((boundary = buffer.search(/\r?\n\r?\n/)) >= 0) {
-                const block = buffer.slice(0, boundary);
-                if (utf8ByteLength(block) > MAX_STREAM_BUFFER_BYTES) {
+                if (bodyKind === 'json') {
+                  if (receivedBytes > MAX_STREAM_BUFFER_BYTES) {
+                    throw new Error('upstream JSON response exceeds 1 MiB');
+                  }
+                  pendingChunks.push(chunkText);
+                  continue;
+                }
+                bufferUtf8Bytes += Buffer.byteLength(chunkText, 'utf8');
+                const probe = tail3.length > 0 ? tail3 + chunkText : chunkText;
+                if (findSseBoundary(probe, 0, 0) === null) {
+                  pendingChunks.push(chunkText);
+                  tail3 = chunkText.length >= 3 ? chunkText.slice(-3) : probe.slice(-3);
+                  if (bufferUtf8Bytes > MAX_STREAM_BUFFER_BYTES) {
+                    throw new Error('upstream SSE frame exceeds 1 MiB');
+                  }
+                  continue;
+                }
+                pendingChunks.push(chunkText);
+                const joined = pendingChunks.length === 1 ? pendingChunks[0] : pendingChunks.join('');
+                pendingChunks.length = 0;
+                let offset = 0;
+                let searchFrom = Math.max(0, joined.length - chunkText.length - 3);
+                let boundary: { end: number; next: number } | null;
+                while ((boundary = findSseBoundary(joined, offset, searchFrom)) !== null) {
+                  const block = joined.slice(offset, boundary.end);
+                  if (exceedsUtf8ByteLimit(block, MAX_STREAM_BUFFER_BYTES)) {
+                    throw new Error('upstream SSE frame exceeds 1 MiB');
+                  }
+                  offset = boundary.next;
+                  searchFrom = offset;
+                  consume(block);
+                }
+                if (offset < joined.length) {
+                  const remainder = joined.slice(offset);
+                  pendingChunks.push(remainder);
+                  tail3 = remainder.slice(-3);
+                  bufferUtf8Bytes = Buffer.byteLength(remainder, 'utf8');
+                } else {
+                  tail3 = '';
+                  bufferUtf8Bytes = 0;
+                }
+                if (bufferUtf8Bytes > MAX_STREAM_BUFFER_BYTES) {
                   throw new Error('upstream SSE frame exceeds 1 MiB');
                 }
-                const separator = buffer.slice(boundary).startsWith('\r\n\r\n') ? 4 : 2;
-                buffer = buffer.slice(boundary + separator);
-                consume(block);
-              }
-              if (utf8ByteLength(buffer) > MAX_STREAM_BUFFER_BYTES) {
-                throw new Error('upstream SSE frame exceeds 1 MiB');
+              } else if (bodyKind === 'json' && receivedBytes > MAX_STREAM_BUFFER_BYTES) {
+                throw new Error('upstream JSON response exceeds 1 MiB');
               }
             }
-            buffer += decoder.decode();
+            const tail = decoder.decode();
+            if (tail.length > 0) {
+              pendingChunks.push(tail);
+              bufferUtf8Bytes += Buffer.byteLength(tail, 'utf8');
+            }
+            buffer = pendingChunks.length === 0
+              ? ''
+              : pendingChunks.length === 1
+                ? pendingChunks[0]
+                : pendingChunks.join('');
+            pendingChunks.length = 0;
           } catch (error) {
             try {
               await reader.cancel();
             } catch {
             }
             throw error;
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {
+            }
           }
           if (bodyKind === 'unknown') {
             const trimmed = buffer.trimStart();
@@ -534,7 +629,7 @@ export function createResponsesAnthropicHandler(
             const json = JSON.parse(buffer) as unknown;
             for (const output of translator.pushJson(json)) emit(output);
           } else {
-            if (utf8ByteLength(buffer) > MAX_STREAM_BUFFER_BYTES) {
+            if (bufferUtf8Bytes > MAX_STREAM_BUFFER_BYTES) {
               throw new Error('upstream SSE frame exceeds 1 MiB');
             }
             if (buffer.trim()) consume(buffer);
@@ -555,23 +650,17 @@ export function createResponsesAnthropicHandler(
           for (const output of translator.fail(message)) emit(output);
         }
       } finally {
-        res.off('close', abortUpstream);
         if (incoming.stream === false && !res.headersSent) {
-          const terminal = [...collected].reverse().find((event) => (
-            isObject(event)
-            && (
-              event.type === 'response.completed'
-              || event.type === 'response.incomplete'
-              || event.type === 'response.failed'
-            )
-          ));
-          if (isObject(terminal) && terminal.response) {
-            writeJson(res, 200, terminal.response);
+          if (terminalEvent && terminalEvent.response) {
+            writeJson(res, 200, terminalEvent.response);
           } else {
             writeJson(res, 502, responsesError(502, 'upstream_empty_response', 'provider returned no Responses result'));
           }
         }
         if (incoming.stream !== false || !res.headersSent) res.end();
+      }
+      } finally {
+        res.off('close', abortUpstream);
       }
     },
   };
