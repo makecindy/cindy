@@ -5,11 +5,27 @@ import { expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
-import { resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
+import { normalizeSessionAgentSwitchIntent, resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
+import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import {
+  isAgentSwitchSuperseded,
+  isModelSetSuperseded,
+  reconcileFailedAgentSwitch,
+  reconcileImmediateAgentSwitch,
+  SESSION_MODEL_SELECTION_FIELDS,
+} from '@/session/sessionModelSwitchControl';
+import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import type { RemoteSession } from '@/session/types';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = new Map<string, string>();
-const callbackNames = ['loadComposerAgentCapabilities', 'canStageModelWindowSelection', 'selectUnifiedComposerModel'];
+const callbackNames = [
+  'loadComposerAgentCapabilities',
+  'canStageModelWindowSelection',
+  'selectUnifiedComposerModel',
+  'writeSessionAgentSwitchIntent',
+  'selectComposerPluginEngine',
+];
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && callbackNames.includes(node.name.getText(source))) {
     callbacks.set(node.name.getText(source), (node.initializer as ts.CallExpression).arguments[0].getText(source));
@@ -17,8 +33,18 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(source);
-const js = ts.transpileModule(callbackNames.map(name => `const ${name} = ${callbacks.get(name)};`).join('\n'),
-  {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+const js = ts.transpileModule(
+  ['loadComposerAgentCapabilities', 'canStageModelWindowSelection', 'selectUnifiedComposerModel']
+    .map(name => `const ${name} = ${callbacks.get(name)};`)
+    .join('\n'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
+const compileSingleCallback = (name: string) => ts.transpileModule(
+  `const ${name} = ${callbacks.get(name)}; return ${name};`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
+const writeSwitchJs = compileSingleCallback('writeSessionAgentSwitchIntent');
+const pluginEngineJs = compileSingleCallback('selectComposerPluginEngine');
 const studioProviders = [{ id: 'studio-account' }];
 function harness(
   saved = true,
@@ -186,4 +212,218 @@ it('clears stale modelGroupBinding on concrete model selection and falls back to
   patches.length = 0;
   expect(await h.render()({ ...config, agent: 'codex' }, { deviceId: null, preserveModelGroupBinding: true })).toBe(true);
   expect(patches[0]).not.toHaveProperty('modelGroupBinding');
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeRemoteSession(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
+  return {
+    id,
+    userId: 'u1',
+    title: 'Task',
+    workingDir: '/repo',
+    workspaceKind: 'project',
+    model: 'model-a',
+    providerId: 'anthropic',
+    effort: 'medium',
+    permissionMode: 'auto',
+    fastMode: false,
+    status: 'active',
+    agentKind: 'cc',
+    userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...patch,
+  };
+}
+
+it('requests post-settle reseed when a newer model push is masked during immediate built-in agent switch reconciliation', async () => {
+  const deviceId = 'dev-immediate-builtin';
+  const sessionId = 's-immediate-builtin';
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId)]);
+
+  const pendingFieldsAtReseed: string[][] = [];
+  const staleFieldsAtReseed: string[][] = [];
+  const unregister = remoteSessionStore.registerReseedHandler(deviceId, () => {
+    pendingFieldsAtReseed.push(sessionPendingWrites.pendingFields(sessionId));
+    const snap = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+    staleFieldsAtReseed.push(snap.staleFields());
+    remoteSessionStore.upsertDeviceSession(deviceId, 'Mac', makeRemoteSession(sessionId, {
+      agentKind: 'codex',
+      model: 'model-c',
+      providerId: 'openai',
+      effort: 'high',
+    }));
+  });
+
+  const getSessionDeferred = createDeferred<RemoteSession>();
+  const getIntentDeferred = createDeferred<unknown>();
+  const env = {
+    deviceId,
+    sessionId,
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    isSharedTaskPeer: () => false,
+    agentSwitchWriteSeqRef: { current: 0 },
+    remoteSessionStore,
+    normalizeSessionAgentSwitchIntent,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    sessionMetaWriteGuard,
+    SESSION_MODEL_SELECTION_FIELDS,
+    sessionPendingWrites,
+    maker: {
+      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+      getSession: vi.fn(() => getSessionDeferred.promise),
+      getSessionAgentSwitchIntent: vi.fn(() => getIntentDeferred.promise),
+    },
+    isAgentSwitchSuperseded,
+    reconcileFailedAgentSwitch,
+    reconcileImmediateAgentSwitch,
+    showTransientNotice: vi.fn(),
+    t: (key: string) => key,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+
+  try {
+    const writeSwitch = new Function(...Object.keys(env), writeSwitchJs)(...Object.values(env));
+    const pendingCall = writeSwitch({
+      targetAgentKind: 'codex',
+      model: 'model-b',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    });
+
+    await Promise.resolve();
+    getSessionDeferred.resolve(makeRemoteSession(sessionId, {
+      agentKind: 'codex',
+      model: 'model-b',
+      providerId: 'openai',
+      effort: 'high',
+      modelGroupBinding: null,
+    }));
+    await Promise.resolve();
+
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { model: 'model-c', providerId: 'openai' },
+    });
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)?.model).toBe('model-a');
+    expect(pendingFieldsAtReseed).toHaveLength(0);
+
+    getIntentDeferred.resolve(null);
+    expect(await pendingCall).toBe(true);
+
+    expect(pendingFieldsAtReseed).toEqual([[]]);
+    expect(staleFieldsAtReseed).toEqual([[]]);
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)?.model).toBe('model-c');
+  } finally {
+    unregister();
+    remoteSessionStore.clear();
+  }
+});
+
+it('requests post-settle reseed when a newer model push is masked during immediate plugin-engine switch reconciliation', async () => {
+  const deviceId = 'dev-immediate-acp';
+  const sessionId = 's-immediate-acp';
+  remoteSessionStore.clear();
+  const initialSession = makeRemoteSession(sessionId);
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [initialSession]);
+
+  const pendingFieldsAtReseed: string[][] = [];
+  const unregister = remoteSessionStore.registerReseedHandler(deviceId, () => {
+    pendingFieldsAtReseed.push(sessionPendingWrites.pendingFields(sessionId));
+    remoteSessionStore.upsertDeviceSession(deviceId, 'Mac', makeRemoteSession(sessionId, {
+      agentKind: 'acp',
+      model: 'model-c',
+      providerId: 'acp-plugin:demo',
+      effort: 'high',
+    }));
+  });
+
+  const getSessionDeferred = createDeferred<RemoteSession>();
+  const getIntentDeferred = createDeferred<unknown>();
+  const env = {
+    deviceId,
+    sessionId,
+    currentSession: initialSession,
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    safetySwitchInFlightCountRef: { current: 0 },
+    setSafetySwitchSettledSeq: vi.fn(),
+    currentPluginEngineIsRemote: false,
+    pluginEngineTask: false,
+    isSamePluginEngineChoice,
+    runControlAction: vi.fn(),
+    pluginEngineSwitchEligible: true,
+    sessionAgentSwitchSupported: true,
+    agentSwitchWriteSeqRef: { current: 0 },
+    setControlBusy: vi.fn(),
+    sessionMetaWriteGuard,
+    SESSION_MODEL_SELECTION_FIELDS,
+    remoteSessionStore,
+    sessionPendingWrites,
+    maker: {
+      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+      getSession: vi.fn(() => getSessionDeferred.promise),
+      getSessionAgentSwitchIntent: vi.fn(() => getIntentDeferred.promise),
+      setModel: vi.fn(),
+    },
+    isAgentSwitchSuperseded,
+    isModelSetSuperseded,
+    reconcileFailedAgentSwitch,
+    reconcileImmediateAgentSwitch,
+    noteSafetyRefusalModelSwitched: vi.fn(),
+    showTransientNotice: vi.fn(),
+    t: (key: string) => key,
+    setError: vi.fn(),
+    formatRemoteError: (err: unknown) => String(err),
+  };
+
+  try {
+    const selectPluginEngine = new Function(...Object.keys(env), pluginEngineJs)(...Object.values(env));
+    const pendingCall = selectPluginEngine({
+      providerId: 'acp-plugin:demo',
+      modelId: 'model-b',
+      effort: 'high',
+      deviceId: null,
+    });
+
+    await Promise.resolve();
+    getSessionDeferred.resolve(makeRemoteSession(sessionId, {
+      agentKind: 'acp',
+      model: 'model-b',
+      providerId: 'acp-plugin:demo',
+      effort: 'high',
+      modelGroupBinding: null,
+    }));
+    await Promise.resolve();
+
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { model: 'model-c', providerId: 'acp-plugin:demo' },
+    });
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)?.model).toBe('model-a');
+    expect(pendingFieldsAtReseed).toHaveLength(0);
+
+    getIntentDeferred.resolve(null);
+    expect(await pendingCall).toBe(true);
+
+    expect(pendingFieldsAtReseed).toEqual([[]]);
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)?.model).toBe('model-c');
+  } finally {
+    unregister();
+    remoteSessionStore.clear();
+  }
 });

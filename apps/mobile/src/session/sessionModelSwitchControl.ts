@@ -52,6 +52,10 @@ const AUTHORITATIVE_MODEL_SNAPSHOT_KEYS = [
 function pickAuthoritativeModelSnapshotPatch(session: RemoteSession): Partial<RemoteSession> {
   const out: Record<string, unknown> = {};
   for (const key of AUTHORITATIVE_MODEL_SNAPSHOT_KEYS) {
+    if (key === 'modelGroupBinding') {
+      out[key] = session.modelGroupBinding ?? null;
+      continue;
+    }
     if (Object.prototype.hasOwnProperty.call(session, key)) {
       out[key] = session[key];
     }
@@ -88,6 +92,10 @@ export async function recoverOptimisticControlPatch(args: {
           Object.assign(reconcile, sessionAgentSwitchIntentPatch(freshAgentSwitchIntent));
           continue;
         }
+        if (key === 'modelGroupBinding') {
+          reconcile[key] = fresh.modelGroupBinding ?? null;
+          continue;
+        }
         reconcile[key] = fresh[key as keyof RemoteSession];
       }
       store.applySessionPatch(deviceId, sessionId, reconcile as Partial<RemoteSession>);
@@ -114,16 +122,17 @@ export async function reconcileImmediateAgentSwitch(args: {
   sessionId: string;
   target: ImmediateAgentSwitchTarget;
   preserveModelGroupBinding?: boolean;
+  deferReseed?: boolean;
   maker: SessionModelSwitchMakerPort;
   store: SessionModelSwitchStorePort;
   isCurrent: () => boolean;
-}): Promise<void> {
-  const { deviceId, sessionId, target, preserveModelGroupBinding, maker, store, isCurrent } = args;
+}): Promise<{ needsReseed: boolean }> {
+  const { deviceId, sessionId, target, preserveModelGroupBinding, deferReseed, maker, store, isCurrent } = args;
   const [freshSessionResult, freshIntentResult] = await Promise.allSettled([
     maker.getSession(sessionId),
     maker.getSessionAgentSwitchIntent(sessionId),
   ]);
-  if (!isCurrent()) return;
+  if (!isCurrent()) return { needsReseed: false };
 
   let needsReseed = false;
   let intentPatch: ReturnType<typeof sessionAgentSwitchIntentPatch> = {
@@ -152,13 +161,14 @@ export async function reconcileImmediateAgentSwitch(args: {
     };
   }
 
-  if (needsReseed) {
+  if (needsReseed && !deferReseed) {
     store.requestReseed(deviceId);
   }
   store.applySessionPatch(deviceId, sessionId, {
     ...runtimePatch,
     ...intentPatch,
   });
+  return { needsReseed };
 }
 
 export async function reconcileFailedAgentSwitch(args: {

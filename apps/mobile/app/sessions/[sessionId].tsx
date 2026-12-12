@@ -9141,6 +9141,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let rollbackPatch: Partial<RemoteSession> | null = null;
     let releaseModelWrite: (() => void) | undefined;
     let writeGuard: { isLatest(): boolean; markSettled(): void } | undefined;
+    let needsPostSettleReseed = false;
     if (optimisticPatch && deviceId && currentSession) {
       if (opts?.protectModelSelection) {
         releaseModelWrite = sessionPendingWrites.track(sessionId, Object.keys(optimisticPatch));
@@ -9166,15 +9167,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           maker,
           store: remoteSessionStore,
         });
-      } else if (
-        applied !== false
-        && opts?.protectModelSelection
+      }
+      if (
+        opts?.protectModelSelection
         && optimisticPatch
         && deviceId
         && writeGuard?.isLatest()
         && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
       ) {
-        remoteSessionStore.requestReseed(deviceId);
+        needsPostSettleReseed = true;
       }
       return applied !== false;
     } catch (err) {
@@ -9189,6 +9190,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           store: remoteSessionStore,
         });
       }
+      if (
+        opts?.protectModelSelection
+        && optimisticPatch
+        && deviceId
+        && writeGuard?.isLatest()
+        && sessionPendingWrites.consumeMaskedPush(sessionId, Object.keys(optimisticPatch))
+      ) {
+        needsPostSettleReseed = true;
+      }
       setError(formatRemoteError(err));
       return false;
     } finally {
@@ -9196,6 +9206,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (writeGuard && deviceId) {
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
+      }
+      if (needsPostSettleReseed && deviceId) {
+        remoteSessionStore.requestReseed(deviceId);
       }
       setControlBusy(false);
     }
@@ -9231,6 +9244,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const writeGuard = sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS);
     remoteSessionStore.noteLocalSessionMutation(deviceId);
     const releasePending = sessionPendingWrites.track(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+    let needsPostSettleReseed = false;
     remoteSessionStore.applySessionPatch(deviceId, sessionId, {
       agentSwitchIntent: nextIntent,
       pluginEngineSwitchIntent: null,
@@ -9262,20 +9276,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return false;
       }
       if (result.deferred !== true) {
-        await reconcileImmediateAgentSwitch({
+        const reconciled = await reconcileImmediateAgentSwitch({
           deviceId,
           sessionId,
           target: nextIntent,
           preserveModelGroupBinding: options?.preserveModelGroupBinding,
+          deferReseed: true,
           maker,
           store: remoteSessionStore,
           isCurrent: () => agentSwitchWriteSeqRef.current === seq,
         });
-      } else if (
-        writeGuard.isLatest()
-        && sessionPendingWrites.consumeMaskedPush(sessionId, SESSION_MODEL_SELECTION_FIELDS)
-      ) {
-        remoteSessionStore.requestReseed(deviceId);
+        if (reconciled.needsReseed) needsPostSettleReseed = true;
       }
       return true;
     } catch (err) {
@@ -9294,9 +9305,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return false;
     } finally {
+      if (
+        writeGuard.isLatest()
+        && sessionPendingWrites.consumeMaskedPush(sessionId, SESSION_MODEL_SELECTION_FIELDS)
+      ) {
+        needsPostSettleReseed = true;
+      }
       writeGuard.markSettled();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
       releasePending();
+      if (needsPostSettleReseed) {
+        remoteSessionStore.requestReseed(deviceId);
+      }
       if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
     }
   }, [
@@ -9861,6 +9881,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const writeGuard = sessionMetaWriteGuard.begin(sessionId, SESSION_MODEL_SELECTION_FIELDS);
       remoteSessionStore.noteLocalSessionMutation(deviceId);
       const releasePending = sessionPendingWrites.track(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+      let needsPostSettleReseed = false;
       remoteSessionStore.applySessionPatch(deviceId, sessionId, {
         agentSwitchIntent: null,
         pluginEngineSwitchIntent: {
@@ -9889,7 +9910,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           return false;
         }
         if (result && result.deferred !== true) {
-          await reconcileImmediateAgentSwitch({
+          const reconciled = await reconcileImmediateAgentSwitch({
             deviceId,
             sessionId,
             target: {
@@ -9901,15 +9922,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               ...(sendAgentDeviceId ? { agentDeviceId: targetDeviceId } : {}),
             },
             preserveModelGroupBinding,
+            deferReseed: true,
             maker,
             store: remoteSessionStore,
             isCurrent: () => agentSwitchWriteSeqRef.current === seq,
           });
-        } else if (
-          writeGuard.isLatest()
-          && sessionPendingWrites.consumeMaskedPush(sessionId, SESSION_MODEL_SELECTION_FIELDS)
-        ) {
-          remoteSessionStore.requestReseed(deviceId);
+          if (reconciled.needsReseed) needsPostSettleReseed = true;
         }
         noteSafetyRefusalModelSwitched(selection.modelId);
         return true;
@@ -9929,9 +9947,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         return false;
       } finally {
+        if (
+          writeGuard.isLatest()
+          && sessionPendingWrites.consumeMaskedPush(sessionId, SESSION_MODEL_SELECTION_FIELDS)
+        ) {
+          needsPostSettleReseed = true;
+        }
         writeGuard.markSettled();
         remoteSessionStore.noteLocalSessionMutation(deviceId);
         releasePending();
+        if (needsPostSettleReseed) {
+          remoteSessionStore.requestReseed(deviceId);
+        }
         if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
       }
     } finally {
@@ -10101,22 +10128,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const writeGuard = sessionMetaWriteGuard.begin(sessionId, ['modelGroupBinding']);
     remoteSessionStore.noteLocalSessionMutation(deviceId);
     const releasePending = sessionPendingWrites.track(sessionId, ['modelGroupBinding']);
+    let needsPostSettleReseed = false;
     try {
       const res = await maker.unbindModelGroupSession(sessionId);
       if (res.unbound) {
         remoteSessionStore.applySessionPatch(deviceId, sessionId, { modelGroupBinding: null });
-        if (writeGuard.isLatest() && sessionPendingWrites.consumeMaskedPush(sessionId, ['modelGroupBinding'])) {
-          remoteSessionStore.requestReseed(deviceId);
-        }
         clearStagedSafetyRefusalModelSwitch();
         showTransientNotice(t('models.modelGroups.picker.detached'));
         return true;
       }
       return false;
     } finally {
+      if (writeGuard.isLatest() && sessionPendingWrites.consumeMaskedPush(sessionId, ['modelGroupBinding'])) {
+        needsPostSettleReseed = true;
+      }
       writeGuard.markSettled();
       remoteSessionStore.noteLocalSessionMutation(deviceId);
       releasePending();
+      if (needsPostSettleReseed) {
+        remoteSessionStore.requestReseed(deviceId);
+      }
     }
   }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, clearStagedSafetyRefusalModelSwitch, showTransientNotice, t]);
   const updatePendingRouteDeferredEffort = useCallback((next: string) => {

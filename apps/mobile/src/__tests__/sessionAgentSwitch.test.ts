@@ -492,12 +492,77 @@ describe('session model switch reconciliation and superseded guards', () => {
     ]);
   });
 
+  it('clears omitted modelGroupBinding when recovery getSession returns an unbound host session', async () => {
+    const hostBinding: NonNullable<RemoteSession['modelGroupBinding']> = {
+      selection: { type: 'route', id: 'grp-1' },
+      routeName: 'Smart Route',
+      autoSwitch: true,
+    };
+    const unboundSession = baseSession({ model: 'gpt-5.4', providerId: 'openai' });
+    delete (unboundSession as Partial<RemoteSession>).modelGroupBinding;
+    expect(Object.prototype.hasOwnProperty.call(unboundSession, 'modelGroupBinding')).toBe(false);
+
+    const failedSwitchApplied: Array<Partial<RemoteSession>> = [];
+    await reconcileFailedAgentSwitch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      fallbackPatch: {
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+        modelGroupBinding: hostBinding,
+      },
+      maker: {
+        getSession: async () => unboundSession,
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { failedSwitchApplied.push(patch); },
+      },
+      isCurrent: () => true,
+    });
+    expect(failedSwitchApplied).toEqual([
+      expect.objectContaining({
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        modelGroupBinding: null,
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+      }),
+    ]);
+
+    const refetchApplied: Array<Partial<RemoteSession>> = [];
+    await recoverOptimisticControlPatch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      optimisticPatch: { model: 'claude-opus-4-6', modelGroupBinding: null },
+      rollbackPatch: { model: 'old-model', modelGroupBinding: hostBinding },
+      recover: 'refetch',
+      maker: {
+        getSession: async () => unboundSession,
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { refetchApplied.push(patch); },
+      },
+    });
+    expect(refetchApplied).toEqual([{ model: 'gpt-5.4', modelGroupBinding: null }]);
+  });
+
   it('reconciles failed switch with authoritative session fields and falls back when RPC fails', async () => {
+    const hostBinding: NonNullable<RemoteSession['modelGroupBinding']> = {
+      selection: { type: 'route', id: 'grp-1' },
+      routeName: 'Smart Route',
+      autoSwitch: true,
+    };
     const applied: Array<Partial<RemoteSession>> = [];
     await reconcileFailedAgentSwitch({
       deviceId: 'dev-1',
       sessionId: 's1',
-      fallbackPatch: { agentSwitchIntent: null, pluginEngineSwitchIntent: null },
+      fallbackPatch: {
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+        modelGroupBinding: hostBinding,
+      },
       maker: {
         getSession: async () => { throw new Error('offline'); },
         getSessionAgentSwitchIntent: async () => { throw new Error('offline'); },
@@ -507,6 +572,10 @@ describe('session model switch reconciliation and superseded guards', () => {
       },
       isCurrent: () => true,
     });
-    expect(applied).toEqual([{ agentSwitchIntent: null, pluginEngineSwitchIntent: null }]);
+    expect(applied).toEqual([{
+      agentSwitchIntent: null,
+      pluginEngineSwitchIntent: null,
+      modelGroupBinding: hostBinding,
+    }]);
   });
 });
