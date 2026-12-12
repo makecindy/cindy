@@ -104,7 +104,7 @@ it.each([
   </I18nextProvider>;
   const { rerender } = render(banner());
   const picker = () => screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel });
-  expect(screen.getByText(zhCN.ccAgent.draft.savedModel.model)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner.acpModelNotOffered)).toBeTruthy();
   expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
   fireEvent.click(picker()!);
   expect(choose).toHaveBeenCalledOnce();
