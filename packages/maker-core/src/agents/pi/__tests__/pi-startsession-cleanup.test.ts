@@ -340,6 +340,49 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     };
   }
 
+  const copyAuthModes = process.platform === 'win32' ? [true] : [false, true];
+  it.each(copyAuthModes)('loads run-scoped built-in auth and rebuilds on route changes (copied: %s)', async (copyAuth) => {
+    const authFile = path.join(agentHome, 'profile-auth.json');
+    const originalAuth = '{"native-fixture":{"type":"oauth"}}';
+    writeFileSync(authFile, originalAuth, { mode: 0o600 });
+    const persistSessionAuth = vi.fn((sessionFile: string) => {
+      writeFileSync(authFile, readFileSync(sessionFile));
+    });
+    const agent = new PiAgent(buildDeps({
+      resolvePiNativeProviders: async input => ({
+        env: {},
+        providers: input.providerId === 'native-fixture' ? [{
+          id: 'native-fixture', name: 'Native fixture', baseUrl: 'https://fixture.test',
+          nativeAuth: {
+            file: authFile, assertCurrent: () => undefined,
+            persistSessionAuth: copyAuth ? persistSessionAuth : undefined,
+          }, inheritModels: true,
+          models: [{ id: 'm', contextWindow: 200_000 }],
+        }] : [],
+      }),
+    }));
+    const handle = await agent.startSession({ ...opts(), providerId: 'native-fixture' });
+    const runtime = knobs.spawnedEnvs.at(-1)!.PI_CODING_AGENT_DIR!;
+    const sessionFile = path.join(runtime, 'auth.json');
+    expect(readFileSync(sessionFile, 'utf8')).toBe(originalAuth);
+    if (copyAuth) {
+      expect(realpathSync(sessionFile)).not.toBe(realpathSync(authFile));
+      const updatedAuth = '{"native-fixture":{"type":"oauth","expires":10}}';
+      writeFileSync(sessionFile, updatedAuth);
+      knobs.onEvent!({ type: 'agent_settled', messages: [] });
+      expect(persistSessionAuth).toHaveBeenCalledWith(sessionFile);
+      expect(readFileSync(authFile, 'utf8')).toBe(updatedAuth);
+    } else {
+      expect(realpathSync(sessionFile)).toBe(realpathSync(authFile));
+    }
+    expect(JSON.parse(readFileSync(path.join(runtime, 'models.json'), 'utf8')).providers).not.toHaveProperty('native-fixture');
+    expect(await handle.previewModelSwitch?.('m', { providerId: 'xd' })).toMatchObject({ action: 'rebuild' });
+    const refreshedBeforeClose = '{"native-fixture":{"type":"oauth","expires":20}}';
+    if (copyAuth) writeFileSync(sessionFile, refreshedBeforeClose);
+    await handle.close();
+    expect(readFileSync(authFile, 'utf8')).toBe(copyAuth ? refreshedBeforeClose : originalAuth);
+  });
+
   it('writes model-scoped compaction without replacing the inherited policy of other models or providers', async () => {
     const agent = new PiAgent(buildDeps({
       runtimeConfig: { endpoint: 'http://127.0.0.1:9', piAutoCompactThresholdPct: 85 },

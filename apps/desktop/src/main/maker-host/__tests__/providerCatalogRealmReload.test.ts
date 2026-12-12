@@ -11,6 +11,7 @@ import * as activeCatalogForHostParity from '../active-catalog.js';
 import { calibrateDraftModel } from '../../../shared/draftModelCalibration.js';
 import { resolveAutomaticImSettings } from '../../../shared/imAutomaticModel.js';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import { apiKeyMemberForConnection, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from '../../subscription-accounts/apiKeyMembers.js';
 import { mergeOpenAiPoolConnections } from '../../subscription-accounts/openAiPoolMerge.js';
 import { accountProviderId, readCreatedSubscriptionProviders } from '../../subscription-accounts/placement.js';
@@ -987,7 +988,12 @@ describe('provider catalog realm reload', () => {
       expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
       expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
       expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
-      expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
+      const hostCatalog = host.getSelectableCatalog();
+      expect(hostCatalog.providers.some(provider => provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER)).toBe(false);
+      expect(getDesktopSelectableCatalog()).toEqual({
+        ...hostCatalog,
+        providers: [...hostCatalog.providers, expect.objectContaining({ id: PI_GOOGLE_AI_ULTRA_PROVIDER })],
+      });
     } finally {
       read.mockRestore(); h.pool = null; h.placement = {}; h.created = {};
       h.boundAccountIdsByProvider = {}; h.legacyLoggedIn.clear();

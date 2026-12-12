@@ -7432,7 +7432,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ): Promise<{ ok: boolean; reason?: string }> =>
       ipcRenderer.invoke('maker:provider:oauth:login', providerId, options),
     providerOAuthLogout: (

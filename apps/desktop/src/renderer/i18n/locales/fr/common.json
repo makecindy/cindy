@@ -5493,6 +5493,8 @@
         "codexResetCredits": "{{count}} crédit(s) de réinitialisation de limite"
       },
       "localAccount": {
+        "usePi": "Utiliser la connexion locale de Pi",
+        "piUnavailable": "La connexion locale de Pi est indisponible. Connectez-vous avec Google.",
         "useClaude": "Se connecter avec Claude Code",
         "unavailable": "Le Claude Code intégré n'est pas encore prêt. Réessayez dans un instant."
       },

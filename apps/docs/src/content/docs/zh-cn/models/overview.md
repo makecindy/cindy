@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -16,8 +17,8 @@ sources:
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
-verified: 2026-12-05
-verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
+verified: 2026-12-10
+verifiedRevision: 46b36fb97c88ba54429bb0e3878bd33a87965070
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -28,6 +29,12 @@ verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+## 在 Pi 中使用 Google AI Ultra
+
+在 **设置 → 模型供应商** 中点 **添加供应商**，选择 **Google AI Ultra (Pi)**。如果 Cindy 检测到本机 Pi 已有 Ultra 登录，点 **使用本机 Pi 登录**。否则点 **登录**，在浏览器完成 Google 授权。新建 Pi 任务后即可选择 Ultra 订阅模型。
+
+Cindy 从 `PI_CODING_AGENT_DIR` 指定的 Pi 目录读取 Ultra 登录，默认目录为 `~/.pi/agent`。导入后，Cindy 会为当前用户保存一份独立副本，供 Cindy 的 Pi 运行时自行刷新。授权失效或在命令行切换账号后，可以重新打开连接页并导入目标账号。
 
 ## 复用已有的 Codex 登录
 

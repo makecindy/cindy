@@ -1,3 +1,4 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
@@ -387,7 +388,7 @@ function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
     provider.source === 'builtin' &&
     provider.id !== 'xd' &&
     !provider.subscriptionPool &&
-    (['openai', 'anthropic', 'xai'].includes(provider.id) ||
+    (['openai', 'anthropic', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(provider.id) ||
       (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
       (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
   );
@@ -1556,7 +1557,7 @@ function GenericOAuthHeader({
   const xaiDeviceFlow = provider.auth.native === 'xai';
   const { deviceCode, browserUrl, clearDeviceCode, beginOwnedLogin, cancelOwnedLogin } =
     pageHooks.useProviderOAuthDeviceCode(provider.id, {
-      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex',
+      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex' || provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
     });
 
   const handleLogin = useCallback(async (method: 'browser' | 'device' = 'browser') => {

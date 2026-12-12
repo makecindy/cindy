@@ -1,8 +1,9 @@
-export type LocalCliId = 'claude-cli' | 'codex-cli';
+export type LocalCliId = 'claude-cli' | 'codex-cli' | 'pi-cli';
 
 const LOCAL_CLI_DISPLAY_NAME: Record<LocalCliId, string> = {
   'claude-cli': 'Claude Code CLI',
   'codex-cli': 'Codex CLI',
+  'pi-cli': 'Pi CLI',
 };
 
 export function localCliDisplayName(cli: LocalCliId): string {
@@ -22,7 +23,7 @@ export interface LocalCliDetection {
 export type LocalCliHomeBase = 'home' | 'codex-home';
 
 export const LOCAL_CLI_DETECT_MAP: ReadonlyArray<{
-  cli: LocalCliId;
+  cli: Exclude<LocalCliId, 'pi-cli'>;
   providerId: string;
   homeBase: LocalCliHomeBase;
   configDirSegments: readonly string[];

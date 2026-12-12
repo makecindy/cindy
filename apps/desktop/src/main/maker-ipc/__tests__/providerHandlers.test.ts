@@ -21,6 +21,7 @@ import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, P
 import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
 import { BUILTIN_REFRESHABLE_PROVIDER_IDS } from '../../../shared/providerModelRefresh.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -4927,6 +4928,7 @@ describe('provider:oauth mutation ordering', () => {
     });
     const broadcastToAllWindows = vi.fn();
     const bindings = { cloudManagementExecution: () => null, subscriptionAccountKind: () => null, isCodexAccountProvider: () => false,
+      PI_GOOGLE_AI_ULTRA_PROVIDER,
       getActiveCatalog: () => catalog, storedCustomProviderId, runGenericOAuthLogin,
       broadcastToAllWindows, MAKER_PUSH, deriveModelsDiscoveryUrl, discoverGenericOAuthModels,
       getCustomProvider, mergeDiscoveredModelsIntoConfig, updateCustomProviderIfUnchanged,
@@ -5195,6 +5197,23 @@ describe('provider:oauth mutation ordering', () => {
     finishLogin({ ok: false });
     await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
   });
+  it('only permits local Pi sign-in for Ultra from its initiating window', async () => {
+    const harness = new IpcHarness();
+    const oauthLogin = vi.fn(async () => ({ ok: true }));
+    registerProviderHandlers(harness, makeDeps({ oauthLogin }));
+    const options = { method: 'local', ownerId: 'pi-import-owner' };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openai', options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    expect(oauthLogin).not.toHaveBeenCalled();
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .resolves.toEqual({ ok: true });
+    expect(oauthLogin).toHaveBeenCalledExactlyOnceWith(
+      PI_GOOGLE_AI_ULTRA_PROVIDER, expect.any(Function), expect.any(Function), 'local', expect.any(Function),
+    );
+  });
+
   it('sends browser recovery only to the owning renderer and rejects stale progress', async () => {
     const harness = new IpcHarness();
     const send = vi.fn();

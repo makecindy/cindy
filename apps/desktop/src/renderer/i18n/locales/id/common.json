@@ -5402,6 +5402,8 @@
         "codexResetCredits": "{{count}} kredit reset batas"
       },
       "localAccount": {
+        "usePi": "Gunakan login Pi lokal",
+        "piUnavailable": "Login Pi lokal tidak lagi tersedia. Masuk dengan Google untuk menyambungkan akun.",
         "useClaude": "Masuk dengan Claude Code",
         "unavailable": "Claude Code bawaan belum siap. Coba lagi sebentar lagi."
       },

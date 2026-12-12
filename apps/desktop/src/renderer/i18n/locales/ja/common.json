@@ -5354,6 +5354,8 @@
         "codexResetCredits": "上限リセット券 {{count}} 枚"
       },
       "localAccount": {
+        "usePi": "ローカルの Pi ログインを使用",
+        "piUnavailable": "ローカルの Pi ログインを利用できなくなりました。Google でログインしてください。",
         "useClaude": "Claude Code でログイン",
         "unavailable": "内蔵の Claude Code の準備ができていません。しばらくしてから再試行してください。"
       },

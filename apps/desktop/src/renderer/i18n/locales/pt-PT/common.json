@@ -5493,6 +5493,8 @@
         "codexResetCredits": "{{count}} créditos de reposição de limite"
       },
       "localAccount": {
+        "usePi": "Usar a sessão local do Pi",
+        "piUnavailable": "A sessão local do Pi já não está disponível. Inicie sessão com a Google.",
         "useClaude": "Iniciar sessão com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente dentro de momentos."
       },
