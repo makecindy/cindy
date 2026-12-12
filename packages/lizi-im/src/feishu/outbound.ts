@@ -511,7 +511,7 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
-  | { kind: 'reply'; messageId: string; replyInThread?: boolean; requireThread?: boolean; expectedThread?: { chatId: string; threadId: string } };
+  | { kind: 'reply'; messageId: string; replyInThread?: boolean; requireThread?: boolean; receiptContent?: string; expectedThread?: { chatId: string; threadId: string } };
 
 function replyTarget(messageId: string, wantInThread: boolean, requireThread = false): SendTarget {
   const inThread = wantInThread === true && (requireThread || threadReplyAllowed(messageId));
@@ -631,6 +631,46 @@ class UnverifiedMessageReceipt extends Error {
   }
 }
 
+function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, msgType: string, content: string, uuid?: string) {
+  const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
+  const digest = createHash('sha256').update(JSON.stringify([msgType, target.receiptContent ?? content, uuid])).digest('hex');
+  const legacyDigest = createHash('sha256').update(JSON.stringify([msgType, content])).digest('hex');
+  const legacyKey = topicKey ? createHash('sha256').update(JSON.stringify([replyFileIdentity(), topicKey])).digest('hex') : undefined;
+  const receiptKey = legacyKey ? createHash('sha256').update(JSON.stringify([legacyKey, digest])).digest('hex') : undefined;
+  return { topicKey, digest, legacyDigest, legacyKey, receiptKey };
+}
+
+function reconcileTopicReceipt(
+  target: Extract<SendTarget, { kind: 'reply' }>,
+  keys: ReturnType<typeof topicReceiptKeys>,
+  assertCurrent?: () => void | Promise<void>,
+): Promise<{ messageId: string } | undefined> | undefined {
+  if (!target.expectedThread || !keys.receiptKey || !keys.legacyKey) return;
+  const receipts = unknownTopicReceipts();
+  const legacy = receipts.get(keys.legacyKey);
+  const previous = receipts.get(keys.receiptKey) ?? (legacy?.digest === keys.legacyDigest ? legacy : undefined);
+  if (!previous) return;
+  const expectedThread = target.expectedThread;
+  return (async () => {
+    if (!previous.messageId) throw new UnverifiedMessageReceipt('');
+    try {
+      const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
+      ensureClient();
+      const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
+      if ((read.code && read.code !== 0) || message?.chat_id !== expectedThread.chatId ||
+          message.thread_id !== expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
+      const validation = assertCurrent?.();
+      if (validation) await validation;
+      ensureClient();
+      receipts.remove(previous.key);
+      if (previous.digest === keys.digest || previous.digest === keys.legacyDigest) return { messageId: previous.messageId };
+    } catch {
+      ensureClient();
+      throw new UnverifiedMessageReceipt(previous.messageId);
+    }
+  })();
+}
+
 async function createMessage(
   target: SendTarget,
   msgType: string,
@@ -659,30 +699,15 @@ async function createMessage(
         },
       }),
     );
-    const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
+    const keys = topicReceiptKeys(target, msgType, content, uuid);
+    const { topicKey, digest, receiptKey } = keys;
     const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
-    const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
-    const legacyDigest = createHash("sha256").update(JSON.stringify([msgType, content])).digest("hex");
-    const legacyKey = topicKey ? createHash("sha256").update(JSON.stringify([replyFileIdentity(), topicKey])).digest("hex") : undefined;
-    const receiptKey = legacyKey ? createHash("sha256").update(JSON.stringify([legacyKey, digest])).digest("hex") : undefined;
     if (topicReceipts && receiptKey && target.expectedThread) {
       try {
-        const legacy = topicReceipts.get(legacyKey!);
-        const previous = topicReceipts.get(receiptKey) ?? (legacy?.digest === legacyDigest ? legacy : undefined);
-        if (previous) {
-          if (!previous.messageId) throw new UnverifiedMessageReceipt('');
-          try {
-            const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
-            ensureClient();
-            const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
-            if ((read.code && read.code !== 0) || message?.chat_id !== target.expectedThread.chatId ||
-                message.thread_id !== target.expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
-            topicReceipts.remove(previous.key);
-            if (previous.digest === digest || previous.digest === legacyDigest) return { messageId: previous.messageId };
-          } catch {
-            ensureClient();
-            throw new UnverifiedMessageReceipt(previous.messageId);
-          }
+        const reconciliation = reconcileTopicReceipt(target, keys, assertCurrent);
+        if (reconciliation) {
+          const previous = await reconciliation;
+          if (previous) return previous;
         }
         topicReceipts.put({ key: receiptKey, digest });
       } catch (err) {
@@ -2100,13 +2125,36 @@ async function sendFileToTarget(
     const realPath = await attestedRealPath(handle.fd, identity);
     assertCurrent?.();
     ensureClient();
+    let bytes: Buffer | undefined;
+    if (target.kind === 'reply' && target.expectedThread) {
+      if (!stat.size) return { ok: false, reason: 'EMPTY' };
+      if (!stat.isFile() || stat.size > FEISHU_FILE_SIZE_LIMIT) return { ok: false, reason: 'TOO_LARGE' };
+      bytes = Buffer.alloc(Number(stat.size));
+      let read = 0;
+      while (read < bytes.length) {
+        const part = await handle.read(bytes, read, bytes.length - read, read);
+        if (!part.bytesRead) return { ok: false, reason: 'UPLOAD_FAIL' };
+        read += part.bytesRead;
+      }
+      assertCurrent?.();
+      ensureClient();
+      const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES ? 'image' : 'file';
+      target = { ...target, receiptContent: JSON.stringify([
+        'attachment', displayName || path.basename(absPath), inferFeishuFileType(absPath),
+        createHash('sha256').update(bytes).digest('hex'),
+      ]) };
+      const previous = await reconcileTopicReceipt(target, topicReceiptKeys(target, msgType, '', undefined), assertCurrent);
+      assertCurrent?.();
+      ensureClient();
+      if (previous) return { ok: true, messageId: previous.messageId };
+    }
     const result = await sendFileSourceToTarget(
       c,
       target,
       {
         absPath,
         size: Number(stat.size),
-        createReadStream: () => handle.createReadStream({ autoClose: false }),
+        createReadStream: () => bytes ?? handle.createReadStream({ autoClose: false }),
         ...(assertCurrent ? { assertCurrent } : {}),
       },
       displayName,

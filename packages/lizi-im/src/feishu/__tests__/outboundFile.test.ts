@@ -59,7 +59,8 @@ import type { IMHost } from '../../types.js';
 
 const tempDirs: string[] = [];
 
-async function readStream(stream: NodeJS.ReadableStream): Promise<string> {
+async function readStream(stream: NodeJS.ReadableStream | Buffer): Promise<string> {
+  if (Buffer.isBuffer(stream)) return stream.toString('utf8');
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -218,6 +219,65 @@ describe('Feishu parent-chat file reuse', () => {
         path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
       });
       expect(mocks.createMessage).not.toHaveBeenCalled();
+      outbound.unbindClient();
+    });
+  });
+
+  it.each(['report.txt', 'image.png'].flatMap(filename =>
+    ['found', 'wrong-topic', 'unreadable', 'unknown', 'revoked', 'rebound'].map(outcome => ({ filename, outcome })),
+  ))('reconciles explicit topic attachments before uploading a retry with a new key (%j)', async ({ filename, outcome }) => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    const credentials = { appId: 'cli_explicit_retry', appSecret: 'test', service: 'feishu' as const };
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    const file = await fileFixture(filename, 'same attachment');
+    const retryFile = await fileFixture(filename, 'same attachment');
+    let active = true;
+    mocks.getMessage.mockImplementation(async ({ path: target }) => {
+      if (target.message_id === 'om_anchor') return { data: { items: [{ ...location, message_id: 'om_anchor' }] } };
+      throw new Error('receipt lookup unavailable');
+    });
+    const upload = filename.endsWith('.png') ? mocks.createImage : mocks.createFile;
+    upload.mockResolvedValueOnce({ file_key: 'file-first', image_key: 'image-first' })
+      .mockResolvedValue({ file_key: 'file-fresh', image_key: 'image-fresh' });
+    mocks.replyMessage.mockResolvedValue({ data: { message_id: 'om_accepted' } });
+    if (outcome === 'unknown') mocks.replyMessage.mockRejectedValueOnce(new Error('connection lost after POST'));
+    const send = (source: string) => outbound.sendFile('g/oc_original/omt_topic', source, filename, {
+      replyToMessageId: 'om_anchor',
+      assertCurrent: () => { if (!active) throw new Error('Task stopped during reconciliation'); },
+    });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(file));
+      expect(await send(file)).toMatchObject({ ok: false, ...(outcome === 'unknown' ? {} : { messageId: 'om_accepted' }) });
+      outbound.unbindClient();
+    });
+    mocks.getMessage.mockImplementation(async ({ path: target }) => {
+      if (target.message_id !== 'om_anchor' && outcome === 'unreadable') throw new Error('receipt still unavailable');
+      if (target.message_id !== 'om_anchor' && outcome === 'revoked') active = false;
+      if (target.message_id !== 'om_anchor' && outcome === 'rebound') outbound.bindClient({ ...credentials, appId: 'cli_replaced' });
+      return { data: { items: [{ ...location, message_id: target.message_id,
+        ...(target.message_id !== 'om_anchor' && outcome === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) }] } };
+    });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(credentials);
+      stubWindowsPathHelper(fsSync.realpathSync.native(retryFile));
+      expect(await send(retryFile)).toMatchObject(outcome === 'found'
+        ? { ok: true, messageId: 'om_accepted' } : { ok: false });
+      expect(mocks.replyMessage).toHaveBeenCalledTimes(1);
+      expect(upload).toHaveBeenCalledTimes(1);
+      if (outcome === 'revoked') {
+        expect(JSON.parse([...stored.values()][0]!).entries).toHaveLength(1);
+      }
+      if (outcome === 'found') {
+        stubWindowsPathHelper(fsSync.realpathSync.native(retryFile));
+        expect(await send(retryFile)).toMatchObject({ ok: true, messageId: 'om_accepted' });
+        expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
+        expect(upload).toHaveBeenCalledTimes(2);
+      }
       outbound.unbindClient();
     });
   });
