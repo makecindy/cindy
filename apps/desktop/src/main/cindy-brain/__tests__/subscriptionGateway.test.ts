@@ -1679,6 +1679,212 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toHaveLength(1);
   });
 
+  it('终态 error 后随 done:挂起合并,单条 turnEnd(error)且 requests 保住(Codex 失败回合形态)', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    nowRef.t = 2_610;
+    tr.handleEvent({
+      type: 'done',
+      data: {
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          segments: [{ id: 'seg1', model: 'm', inputTokens: 3, outputTokens: 2 }],
+        },
+      },
+    });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          requests: [{ model: 'm', inputTokens: 3, outputTokens: 2 }],
+        },
+      },
+    ]);
+    vi.advanceTimersByTime(1_000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it('Pi 结算双快照：error 与 done 带同一份 usage 时只计一次，不重复求和不重复行（Codex P2）', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    const settleSnapshot = {
+      input_tokens: 100,
+      output_tokens: 50,
+      segments: [
+        { id: 'seg1', model: 'm', inputTokens: 60, outputTokens: 30 },
+        { id: 'seg2', model: 'm', inputTokens: 40, outputTokens: 20 },
+      ],
+    };
+    tr.handleEvent({ type: 'error', data: { isTerminal: true, usage: settleSnapshot } });
+    nowRef.t = 2_610;
+    tr.handleEvent({ type: 'done', data: { usage: settleSnapshot } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          requests: [
+            { model: 'm', inputTokens: 60, outputTokens: 30 },
+            { model: 'm', inputTokens: 40, outputTokens: 20 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('挂起 error 后随无用量的 done：保留 error 自带用量，不丢快照', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({
+      type: 'error',
+      data: {
+        isTerminal: true,
+        usage: { inputTokens: 7, outputTokens: 3, segments: [{ id: 'seg9', model: 'm', inputTokens: 7, outputTokens: 3 }] },
+      },
+    });
+    nowRef.t = 2_610;
+    tr.handleEvent({ type: 'done', data: { status: 'failed' } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          requests: [{ model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    ]);
+  });
+
+  it('mergeTurnUsage 行拼接：跨续发边界两侧分段原样拼接，聚合按增量求和', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    tr.handleEvent({
+      type: 'done',
+      turnContinuationId: 0,
+      data: {
+        usage: {
+          inputTokens: 100,
+          outputTokens: 40,
+          segments: [{ id: 'req-a', model: 'm1', inputTokens: 100, outputTokens: 40 }],
+        },
+      },
+    });
+    tr.handleEvent({
+      type: 'done',
+      data: {
+        usage: {
+          inputTokens: 150,
+          outputTokens: 90,
+          segments: [{ id: 'req-b', model: 'm2', inputTokens: 150, outputTokens: 90 }],
+        },
+      },
+    });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 0,
+        endReason: 'completed',
+        usage: {
+          inputTokens: 250,
+          outputTokens: 130,
+          requests: [
+            { model: 'm1', inputTokens: 100, outputTokens: 40 },
+            { model: 'm2', inputTokens: 150, outputTokens: 90 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('终态 error 后无 done:grace 超时按 error 无用量收尾,迟到 done 不再开尾', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    vi.advanceTimersByTime(500);
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+      },
+    ]);
+    tr.handleEvent({ type: 'done', data: { usage: { inputTokens: 9, outputTokens: 1 } } });
+    expect(ends).toHaveLength(1);
+  });
+
+  it('挂起 error 期间新回合启动:先以 error 带回挂起用量收尾再开新回合,新回合正常完成', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({
+      type: 'error',
+      data: {
+        isTerminal: true,
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          segments: [{ id: 'seg-acp', model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    });
+    expect(ends).toHaveLength(0);
+    nowRef.t = 2_650;
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          requests: [{ model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    ]);
+    expect(starts).toHaveLength(2);
+    nowRef.t = 3_000;
+    tr.handleEvent({ type: 'done', data: { usage: { inputTokens: 4, outputTokens: 2 } } });
+    expect(ends).toHaveLength(2);
+    expect(ends[1]).toMatchObject({ endReason: 'completed' });
+  });
+
   it('claimed SDK boundaries keep one plugin turn open and accumulate usage', () => {
     const nowRef = { t: 0 };
     const { tr, starts, ends } = makeTranslator(nowRef);
@@ -1759,6 +1965,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     const usage = { inputTokens: 10, outputTokens: 16_000, cacheReadTokens: 4, cacheCreationTokens: 6 };
     tr.handleEvent({ type: 'error', source: 'pi',
       data: { reason: 'output-limit', isTerminal: true, usage } });
+    vi.advanceTimersByTime(500);
     expect(ends).toEqual([expect.objectContaining({
       endReason: 'error', agent: 'pi',
       usage: { ...usage, inputTokens: continuation ? 12 : 10, outputTokens: continuation ? 16_003 : 16_000 },
@@ -1779,6 +1986,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'error', data: { isTerminal: false, usage: { inputTokens: 99 } } });
     expect(ends).toHaveLength(0);
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    vi.advanceTimersByTime(500);
     expect(ends).toEqual([expect.objectContaining({ endReason: 'error' })]);
     expect(ends[0]).not.toHaveProperty('usage');
   });
@@ -1795,6 +2003,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    vi.advanceTimersByTime(500);
     expect(ends).toMatchObject([{ endReason: 'interrupted' }, { endReason: 'error' }]);
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(2);
@@ -1854,6 +2063,30 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toHaveLength(1);
   });
 
+  it('终态error挂起后dispose:冲刷error终因与收据,不再丢失', () => {
+    const nowRef = { t: 0 };
+    const { tr, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 100;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true, usage: { inputTokens: 120, outputTokens: 40, segments: [{ inputTokens: 120, outputTokens: 40 }] } } });
+    nowRef.t = 200;
+    tr.dispose();
+    expect(ends).toMatchObject([{ endReason: 'error', usage: { inputTokens: 120, outputTokens: 40, requests: [{ inputTokens: 120, outputTokens: 40 }] } }]);
+    vi.advanceTimersByTime(1_000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it('状态门宽限超时:续发窗口已入账的用量随 interrupted 收尾保留', () => {
+    const nowRef = { t: 0 };
+    const { tr, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    tr.handleEvent({ type: 'done', source: 'pi', turnContinuationId: 7, data: { usage: { inputTokens: 90, outputTokens: 10, segments: [{ inputTokens: 90, outputTokens: 10 }] } } });
+    nowRef.t = 100;
+    tr.handleEvent({ type: 'status', data: { isRunning: false } });
+    vi.advanceTimersByTime(600);
+    expect(ends).toMatchObject([{ endReason: 'interrupted', usage: { inputTokens: 90, outputTokens: 10, requests: [{ inputTokens: 90, outputTokens: 10 }] } }]);
+  });
+
   it('拆线:idle 态 dispose 不发事件(实例替换只在会话空闲时落实,这是常态路径)', () => {
     const nowRef = { t: 0 };
     const { tr, starts, ends } = makeTranslator(nowRef);
@@ -1901,6 +2134,97 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     ).toEqual({ inputTokens: 100, outputTokens: 40, cacheReadTokens: 60 });
     expect(normalizeTurnUsage({})).toBeUndefined();
     expect(normalizeTurnUsage('x')).toBeUndefined();
+  });
+
+  it('normalizeTurnUsage:usage.requests 三种引擎分段都投影为白名单扁平行', () => {
+    const piRow = {
+      id: 'req-1',
+      model: 'glm-5.3',
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 80,
+      priceVariant: 't1',
+      complete: true,
+    };
+    expect(normalizeTurnUsage({ inputTokens: 150, outputTokens: 30, segments: [piRow] })).toEqual({
+      inputTokens: 150,
+      outputTokens: 30,
+      requests: [{
+        model: 'glm-5.3',
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 80,
+        complete: true,
+      }],
+    });
+    expect(
+      normalizeTurnUsage({ usage: { inputTokens: 150, outputTokens: 30, segments: [piRow] } }),
+    ).toEqual({
+      inputTokens: 150,
+      outputTokens: 30,
+      requests: [{
+        model: 'glm-5.3',
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 80,
+        complete: true,
+      }],
+    });
+    expect(
+      normalizeTurnUsage({
+        usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 8 },
+        usageSegments: [{
+          inputTokens: 5,
+          model: 'step-5',
+          modelConfirmed: true,
+          cacheCreateTokens: 2,
+          cacheCreate1hTokens: 1,
+        }],
+      }),
+    ).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 8,
+      requests: [{
+        inputTokens: 5,
+        model: 'step-5',
+        modelConfirmed: true,
+        cacheCreationTokens: 2,
+        cacheCreate1hTokens: 1,
+      }],
+    });
+    const acpRow = {
+      usage: { inputTokens: 9, outputTokens: 2, cacheCreationTokens: 1 },
+      usageModel: 'glm',
+      requestBoundaryUnknown: true,
+    };
+    expect(normalizeTurnUsage({ usageParts: [acpRow] })?.requests).toEqual([
+      { inputTokens: 9, outputTokens: 2, cacheCreationTokens: 1, model: 'glm', requestBoundaryUnknown: true },
+    ]);
+  });
+
+  it('normalizeTurnUsage:usage.requests 行级清洗——脏行丢弃,全脏则整体缺省', () => {
+    const mixed = normalizeTurnUsage({
+      segments: ['garbage', null, { outputTokens: 3 }, { inputTokens: Number.NaN }, { inputTokens: 7 }],
+    });
+    expect(mixed?.requests).toEqual([{ inputTokens: 7 }]);
+    expect(normalizeTurnUsage({ segments: ['x', { outputTokens: 1 }] })).toBeUndefined();
+    expect(
+      normalizeTurnUsage({
+        usageParts: [
+          { usageModel: 'glm', usage: { inputTokens: 3, outputTokens: 1 } },
+          { usageModel: 'glm', usage: { cacheReadTokens: 5 } },
+          { usage: 'garbage' },
+        ],
+      })?.requests,
+    ).toEqual([{ inputTokens: 3, outputTokens: 1, model: 'glm' }]);
+    expect(
+      normalizeTurnUsage({ segments: [{ inputTokens: 1 }], usageSegments: [{ inputTokens: 2 }] })
+        ?.requests,
+    ).toHaveLength(1);
+    expect(normalizeTurnUsage({ usageSegments: [{ inputTokens: 4 }] })).toEqual({
+      requests: [{ inputTokens: 4 }],
+    });
   });
 });
 
