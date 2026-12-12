@@ -312,6 +312,7 @@ export interface SessionClickModifiers {
   ctrlKey: boolean;
   altKey?: boolean;
   button?: number;
+  session?: Session;
 }
 
 export type SessionClickHandler = (id: string, modifiers?: SessionClickModifiers) => void;
@@ -675,6 +676,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     });
 
@@ -688,6 +690,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     });
 
@@ -1042,6 +1045,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             metaKey: e.metaKey,
             ctrlKey: e.ctrlKey,
             altKey: e.altKey,
+            session,
           });
         }
       }}

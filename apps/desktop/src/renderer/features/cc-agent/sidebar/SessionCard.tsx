@@ -550,9 +550,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     },
-    [isEditing, onClick, session.id, trackPointerNavigation],
+    [isEditing, onClick, session, trackPointerNavigation],
   );
 
   const handleAuxClick = useCallback(
@@ -566,9 +567,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         button: e.button,
+        session,
       });
     },
-    [isEditing, onClick, session.id],
+    [isEditing, onClick, session],
   );
 
   const handleDoubleClick = useCallback(
@@ -879,6 +881,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             metaKey: e.metaKey,
             ctrlKey: e.ctrlKey,
             altKey: e.altKey,
+            session,
           });
         }
       }}

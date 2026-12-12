@@ -769,8 +769,8 @@ export function CCAgentSidebarUpper() {
       ? undefined
       : rawRouteDeviceId ??
         (viewedSessionId && !allSessionsForAttention.some((session) => session.id === viewedSessionId)
-          ? remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId ??
-            getSessionDeviceId(viewedSessionId)
+          ? getSessionDeviceId(viewedSessionId) ??
+            remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId
           : undefined)
     : undefined;
   useEffect(() => {
@@ -2355,6 +2355,8 @@ function ExpandedView({
   const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const viewedSessionDeviceIdRef = useRef(viewedSessionDeviceId);
+  viewedSessionDeviceIdRef.current = viewedSessionDeviceId;
   const urgentSetRef = useRef(urgentSet);
   urgentSetRef.current = urgentSet;
   const attentionKindsRef = useRef(attentionKinds);
@@ -2672,13 +2674,14 @@ function ExpandedView({
         setSelectionAnchorSessionId(action.anchorId);
         return;
       }
-      const target = sessionsByIdRef.current.get(id);
+      const target = modifiers?.session ?? sessionsByIdRef.current.get(id);
+      const targetDeviceId = target?.deviceLinkDeviceId ?? undefined;
       if (action.kind === 'open-new-window') {
         if (target && isRemoteSessionWriteBlocked(target)) {
           toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
           return;
         }
-        void openTargetInNewWindow(id, target?.deviceLinkDeviceId);
+        void openTargetInNewWindow(id, targetDeviceId);
         return;
       }
       if (action.clearSelection) {
@@ -2703,11 +2706,11 @@ function ExpandedView({
         ),
       );
       if (target && target.source !== 'plugin-page') {
-        releaseManualUnreadHold(id, target.deviceLinkDeviceId);
-        clearNotification(id, target.deviceLinkDeviceId);
+        releaseManualUnreadHold(id, targetDeviceId);
+        clearNotification(id, targetDeviceId);
         markAutomationSessionRunsRead(id);
-        if (target.deviceLinkDeviceId) {
-          clearSystemSessionAttention(id, 'passive', target.deviceLinkDeviceId);
+        if (targetDeviceId) {
+          clearSystemSessionAttention(id, 'passive', targetDeviceId);
         } else {
           clearSystemSessionAttention(id);
         }
@@ -2716,7 +2719,7 @@ function ExpandedView({
         const worker = pendingOrcaWorkerQuestion(id);
         if (worker) {
           makerChatStore.setAskUserViewerState(worker.chatSessionId, 'expanded');
-          const search = target.deviceLinkDeviceId ? new URLSearchParams({ device: target.deviceLinkDeviceId }).toString() : '';
+          const search = targetDeviceId ? new URLSearchParams({ device: targetDeviceId }).toString() : '';
           navigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
           return;
         }
@@ -2724,9 +2727,23 @@ function ExpandedView({
           makerChatStore.setAskUserViewerState(id, 'expanded');
         }
       }
-      if (id === activeSessionIdRef.current) return;
+      if (id === activeSessionIdRef.current && targetDeviceId === viewedSessionDeviceIdRef.current) {
+        return;
+      }
       if (import.meta.env.DEV) perfLog.debug(`sidebar:click sid=${id}`);
-      navigate(await resolveSessionRoute(id, target));
+      if (targetDeviceId) {
+        remoteProjectsStore.pinSessionOrigin(targetDeviceId, id);
+      }
+      const route = await resolveSessionRoute(
+        id,
+        target,
+        targetDeviceId ? { remote: true } : undefined,
+      );
+      const nextRoute =
+        targetDeviceId && route.startsWith('/cc-agent/') && !/[?&]device=/.test(route)
+          ? `${route}${route.includes('?') ? '&' : '?'}device=${encodeURIComponent(targetDeviceId)}`
+          : route;
+      navigate(nextRoute);
     },
   );
 
@@ -4509,7 +4526,18 @@ function RailPanels({
 
   const handlePanelSessionClick = useStableCallback(
     (id: string, modifiers?: SessionClickModifiers) => {
-      onSessionClick(id, resolveRailPanelClickModifiers(modifiers));
+      const resolved = resolveRailPanelClickModifiers(modifiers);
+      const nextModifiers = modifiers?.session
+        ? resolved
+          ? { ...resolved, session: modifiers.session }
+          : {
+              shiftKey: false,
+              metaKey: false,
+              ctrlKey: false,
+              session: modifiers.session,
+            }
+        : resolved;
+      onSessionClick(id, nextModifiers);
     },
   );
 
