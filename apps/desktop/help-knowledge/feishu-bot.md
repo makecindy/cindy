@@ -1,32 +1,35 @@
 ---
 id: feishu-bot
 title: Setting up the Feishu / Lark bot
-summary: Connect your own Feishu or Lark bot (App ID / App Secret) under Settings > IM bots > Feishu / Lark to chat with Cindy or a buddy, get session DMs, and use it in group chats.
+summary: Connect your own Feishu or Lark bot under Settings > IM bots > Feishu / Lark to chat with Cindy or a buddy, get session DMs, and use it in group chats.
 tab: im-bot
 ---
-Cindy can take requests and send you DMs through a Feishu or Lark bot that you create yourself. (This is unrelated to signing into Cindy — Feishu is not a sign-in method.)
+Cindy can take requests and send you DMs through a Feishu or Lark bot that you authorize. (This is unrelated to signing into Cindy — Feishu is not a sign-in method.)
 
 **Setting up the bot:**
 
 - Open **Settings > IM bots** and click **Feishu / Lark**. Each chat app has its own page; **Back** returns to the list.
 - If the page offers both the Cindy official bot and your own bot, find **Your own bot** and click **Set up**.
 - Under **Service**, choose **Feishu** or **Lark**.
-- Don't have a bot yet? Click **Create on Feishu Open Platform ↗** (or **Lark Open Platform**) to create one, then come back with its credentials.
-- Paste the bot's **App ID** and **App Secret**, then click **Bind**.
+- Click **Authorize bot**. Cindy shows a QR code and a user code: scan it with Feishu or Lark, or click **Open authorization link** to continue on another device. The code expires after a few minutes — **Authorize again** starts a new one.
+- Confirm on the Feishu / Lark side. The platform creates the app for you, Cindy saves it on this computer and connects it — there is nothing to paste.
+- A bot created by scanning only subscribes to message events; add the card action event in the open platform to use card buttons.
+- On a cloud account the page asks for the bot's **App ID** and **App Secret** instead, because the cloud form has no access to this computer and cannot run the authorization flow.
 - The status badge shows **Needs configuration** → **Connecting…** → **Connected**. Other states: **Reconnecting…**, **Used by another device**, **Connection failed**.
 
 **Binding the bot to you:**
 
-- After it connects, send the bot any private message once. The first person to DM the bot becomes its **Owner**; until then the card shows "Waiting for first private-message bind".
-- DMs from anyone other than the owner are silently ignored.
-- The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer.
+- The bot has one **Owner**, and only the Owner can trigger it — DMs from anyone else are silently ignored.
+- If you bound it by **scanning the authorization code**, the account that completed the authorization becomes the Owner right away, before any message is sent (if the platform does not report that account, the card keeps waiting as below).
+- If you entered the **App ID / App Secret** yourself (cloud accounts), send the bot any private message once — the first person to DM the bot becomes the **Owner**; until then the card shows "Waiting for first private-message bind".
+- The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer. Binding the same bot again as a different account hands the Owner over to that account.
 
 **Who replies, project and model:**
 
-- **Who replies** picks **Cindy** or one of your buddies. When a buddy replies, its own model, permissions and memory apply, and the **Project** and **Model** rows are hidden; open **{buddy}’s settings** to change them. Switch once the bot has no queued messages or running task.
-- **Project** puts new tasks into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Group settings**.
+- **Who replies** picks **Cindy** or one of your buddies. When a buddy replies, its own model, permissions and memory apply, and the **Project** and **Model** rows are hidden; open **{buddy}’s settings** to change them. Switch once the bot has no queued messages or running session.
+- **Project** puts new sessions into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Group settings**.
 - **Model** (shown when no project is chosen) picks the Agent and model for new Feishu conversations (or **Automatic**, which uses an available recommended model). Existing chats switch on their next message unless their model was changed manually.
-- **Permission mode for new group tasks** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
+- **Permission mode for new group sessions** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
 
 **Notifications (shown after the bot is bound):**
 
@@ -54,7 +57,7 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you c
 
 **Per-group settings:**
 
-- On the Feishu / Lark page, **Group chats** lists the groups the bot is in. Open one to set its own project, model and permissions, or tick **Members can ask too** so other members who @mention the bot get answers (at Auto review at most; paused after 10 questions in a row while you're away, until you @mention the bot or click **Resume**). Without it, other members get a short polite reply and no task.
+- On the Feishu / Lark page, **Group chats** lists the groups the bot is in. Open one to set its own project, model and permissions, or tick **Members can ask too** so other members who @mention the bot get answers (at Auto review at most; paused after 10 questions in a row while you're away, until you @mention the bot or click **Resume**). Without it, other members get a short polite reply and no session.
 
 **Permissions for group features:**
 

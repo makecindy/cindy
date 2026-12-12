@@ -1,11 +1,3 @@
-/**
- * FileChangeGroup —— 文件级 diff 列表的单文件折叠块(点击展开行级红绿 diff)。
- *
- * 从 SkillhubDiffPanel 抽出的共享组件,SkillhubDiffPanel(发布快照 diff)与
- * LearnReviewPanel(/learn 提案 diff)共用。i18n 沿用 skillhub.diffPanel.* 的
- * 通用标签(added/removed/modified/binary),两处消费语义一致。
- */
-
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Plus, Minus, Pencil } from 'lucide-react';
@@ -15,8 +7,6 @@ import { DiffView } from '@/components/chat/DiffView';
 import { Tip } from '@/components/ui/tooltip';
 import { computeDiffStats } from '@/lib/agent-actions/diffStats';
 
-/** 与 main 侧 skillhub/snapshot.ts 的 FileChange / shared learnTypes 的
- *  LearnFileChange 逐字段对齐(IPC 契约形状)。 */
 export interface FileChange {
   path: string;
   kind: 'added' | 'removed' | 'modified';
@@ -33,12 +23,10 @@ export function FileChangeGroup({
   summaryOnly = false,
 }: {
   change: FileChange;
-  /** 默认展开(learn 提案审查这类"内容即主体"的场景传 true;快照 diff 保持折叠)。 */
   defaultExpanded?: boolean;
   summaryOnly?: boolean;
 }) {
   const { t } = useTranslation();
-  // 默认折叠 — 用户先扫一眼哪些文件变了,再展开关心的那个
   const [expanded, setExpanded] = useState(defaultExpanded);
   const fileName = useMemo(() => basename(change.path), [change.path]);
   const stats = useMemo(() => {
@@ -112,8 +100,6 @@ export function FileChangeGroup({
           {change.isBinary ? (
             <BinaryChangedView change={change} summaryOnly={summaryOnly} />
           ) : (
-            // contextLines=3:整文件对比时只显示变化前后 3 行,中间折叠,
-            // 避免一改一行铺出整屏。
             <DiffView
               oldString={change.oldContent}
               newString={change.newContent}

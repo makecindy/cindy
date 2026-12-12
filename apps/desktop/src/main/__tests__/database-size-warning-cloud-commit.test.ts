@@ -3,9 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Unit: the database warning store with the cloud settings commit added. Ordinary writes keep
-// their ordinary semantics while the app session moves on (an account switch mid-write); the cloud
-// commit stops when its caller reports another owner and leaves the file as it was.
 const state = vi.hoisted(() => ({ dir: '', generation: 0 }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));

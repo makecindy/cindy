@@ -77,14 +77,16 @@ describe("medium-first defaults", () => {
       rawRegistry as unknown as ModelRegistry,
     )) {
       if (!model.efforts?.length) continue;
-      // Preserve the configured Kimi K2.8/K3.1 max defaults and official high defaults
-      // (Grok 4.7, Qwen 4 Max, Gemini 4 Neon / Hydrogen); other entries use medium-first.
       expect(model.defaultEffort, model.id).toBe(
         ["moonshotai/kimi-k2.8-preview", "moonshotai/kimi-k3.1-pro",
           "moonshot-kimi-code/k3.1-pro", "moonshotai/kimi-k3.1-pro-highspeed",
-          "moonshot-kimi-code/k3.1-pro-highspeed"].includes(model.id)
+          "moonshot-kimi-code/k3.1-pro-highspeed", "minimax/minimax-m4",
+          "aliyun-model-studio-global/kimi-k3.1-pro",
+          "ollama-cloud/kimi-k3.1-pro"].includes(model.id)
           ? "max"
           : [
+              "anthropic/claude-mythos-5-2",
+              "anthropic/claude-mythos-5-1",
               "xai/grok-4.7",
               "xai/grok-4.7-build-fast",
               "google-gemini-api/gemini-4-neon",

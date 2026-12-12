@@ -73,6 +73,8 @@
       "saveFailed": "배경화면 설정을 저장하지 못했습니다.",
       "static": "정적",
       "dynamic": "동적",
+      "visibilityLabel": "배경화면 표시 강도",
+      "blurLabel": "배경화면 흐림",
       "motionLabel": "표시 방식",
       "options": {
         "none": "없음",
@@ -189,7 +191,7 @@
     "checking": "확인 중",
     "checkingAccessibility": "업데이트를 확인하는 중",
     "testFlightCheckingAccessibility": "콘텐츠 업데이트를 확인하는 중",
-    "testFlightUpdateManaged": "새 테스트 빌드는 TestFlight에서 설치하세요.",
+    "testFlightUpdateManaged": "새 테스트 빌드는 TestFlight에서 설치하세요. TestFlight에서 자동 업데이트를 켜면 백그라운드에서 조용히 업데이트됩니다.",
     "testFlightNoContentUpdate": "사용 가능한 콘텐츠 업데이트가 없습니다.",
     "testFlightContentUpdateUnavailable": "이 빌드에서는 콘텐츠 업데이트를 확인할 수 없습니다.",
     "googlePlayUpdateManaged": "새 버전은 Google Play에서 업데이트하세요.",
@@ -204,7 +206,10 @@
     "checkFailedDetail": "업데이트 확인에 실패했습니다: {{detail}}",
     "checkFailed": "업데이트 확인에 실패했습니다. 잠시 후 다시 시도해 주세요.",
     "currentLabel": "현재 버전",
-    "pairedDesktopLabel": "연결된 데스크톱 버전"
+    "pairedDesktopLabel": "연결된 데스크톱 버전",
+    "tryBetaHint": "미리보기 버전을 사용해 보려면 공식 웹사이트로 이동 ›",
+    "tryBetaHintAccessibility": "브라우저에서 공식 다운로드 페이지를 열어 미리보기 버전 확인",
+    "releaseNotesAction": "업데이트 내역"
   },
   "betaChannel": {
     "title": "베타 채널",
@@ -233,7 +238,15 @@
     "actionReplyPlaceholder": "답장 입력",
     "actionNotDelivered": "컴퓨터에 전달되지 않았습니다. Cindy를 열어 처리해 주세요.",
     "actionReplyNotDelivered": "답장이 전송되지 않았습니다. Cindy를 열어 다시 보내 주세요: {{text}}",
-    "actionRequestEnded": "이 요청은 이미 처리되었거나 만료되었습니다."
+    "actionRequestEnded": "이 요청은 이미 처리되었거나 만료되었습니다.",
+    "liveActivity": "실시간 현황",
+    "liveActivityHint": "진행 중인 작업을 잠금 화면과 Dynamic Island에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
+    "liveActivitySystemOff": "iOS 설정에서 {{appName}}의 실시간 현황이 꺼져 있습니다. 표시하려면 설정에서 켜 주세요.",
+    "liveActivityOpenSystem": "설정 열기",
+    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다.",
+    "liveUpdates": "실시간 업데이트",
+    "liveUpdatesHint": "진행 중인 작업을 잠금 화면과 상태 표시줄에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
+    "liveUpdatesSystemOff": "Android 설정에서 {{appName}}의 실시간 업데이트가 꺼져 있습니다. 표시하려면 설정에서 켜 주세요."
   },
   "about": {
     "sectionTitle": "이 휴대폰 정보",
@@ -247,8 +260,8 @@
     "connecting": "Relay 연결 중",
     "stopped": "Relay 연결 안 됨",
     "lastSynced": "마지막 동기화 {{time}}",
-    "canSync": "원격 세션을 동기화할 수 있습니다.",
-    "reconnectHint": "네트워크가 복구되면 원격 세션이 자동으로 다시 구독됩니다.",
+    "canSync": "원격 작업을 동기화할 수 있습니다.",
+    "reconnectHint": "네트워크가 복구되면 원격 작업이 자동으로 다시 구독됩니다.",
     "resumeHint": "앱으로 돌아오거나 다시 로그인하면 연결이 복구됩니다."
   },
   "header": {
@@ -312,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "로그아웃할까요?",
-    "logoutConfirmRunning": "실행 중인 세션이 있습니다. 세션은 컴퓨터에서 계속 실행되지만 이 휴대폰에서는 더 이상 받거나 제어할 수 없으며, 저장된 계정과 로컬 원격 미러도 삭제됩니다.",
-    "logoutHint": "이 휴대폰의 모든 계정과 원격 미러를 삭제합니다. 컴퓨터의 세션에는 영향이 없습니다.",
+    "logoutConfirmRunning": "실행 중인 작업이 있습니다. 작업은 컴퓨터에서 계속 실행되지만 이 휴대폰에서는 더 이상 받거나 제어할 수 없으며, 저장된 계정과 로컬 원격 미러도 삭제됩니다.",
+    "logoutHint": "이 휴대폰의 모든 계정과 원격 미러를 삭제합니다. 컴퓨터의 작업에는 영향이 없습니다.",
     "logout": "로그아웃",
     "loggingOut": "로그아웃 중",
     "loggingOutAccessibility": "로그아웃하는 중"
@@ -326,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "음성 사전",
     "label": "사전 보기",
-    "hint": "사전은 컴퓨터에서 편집하며 자동으로 동기화됩니다. 휴대폰에서는 보기만 가능합니다.",
+    "hint": "온라인에서 바로 추가·수정할 수 있으며 컴퓨터와 자동 동기화됩니다. 오프라인에서도 캐시된 사전을 볼 수 있습니다.",
     "openAccessibility": "음성 사전 보기",
     "screenTitle": "음성 사전",
     "entryCount": "{{count}}개 단어",
@@ -366,7 +379,7 @@
     "title": "내 목소리 인식",
     "sectionTitle": "성문 필터",
     "label": "내 목소리 인식",
-    "entryHint": "음성 입력 중 주변 사람의 목소리를 음소거합니다. 성문은 이 휴대폰에만 저장됩니다.",
+    "entryHint": "음성 대화 및 음성 입력 시 다른 사람의 목소리를 음소거합니다. 성문은 이 휴대전화에만 저장됩니다.",
     "openAccessibility": "내 목소리 인식 설정 열기",
     "on": "켜짐",
     "off": "꺼짐",
@@ -508,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + 방향키 위/아래",
       "triggerScroll": "표시된 내용 스크롤",
       "sendText": "입력한 글 보내기",
-      "taskHint": "이 단축키는 세션 화면에서 사용할 수 있습니다. 음성 키로 지정한 버튼은 음성 입력이 우선되며, 놓으면 글이 입력란에 남습니다."
+      "taskHint": "이 단축키는 작업 화면에서 사용할 수 있습니다. 음성 키로 지정한 버튼은 음성 입력이 우선되며, 놓으면 글이 입력란에 남습니다."
     }
   },
   "projectInfo": {
@@ -551,7 +564,32 @@
     "keepEditing": "계속 편집",
     "discard": "변경 취소",
     "colors": {
-      "default": "기본 색상 (테마에 맞춤)"
+      "default": "기본 색상 (테마에 맞춤)",
+      "soft": "부드러운 색",
+      "vivid": "선명한 색",
+      "gradient": "그라데이션",
+      "peach": "복숭아",
+      "apricot": "살구",
+      "butter": "버터",
+      "lime": "라임",
+      "mint": "민트",
+      "aqua": "아쿠아",
+      "sky": "하늘",
+      "periwinkle": "페리윙클",
+      "lilac": "라일락",
+      "orchid": "난초",
+      "sakura": "벚꽃",
+      "rosy": "장미",
+      "gradient-sunset": "일몰",
+      "gradient-glow": "노을",
+      "gradient-grape": "포도",
+      "gradient-ocean": "바다",
+      "gradient-forest": "숲",
+      "gradient-lime": "라임",
+      "gradient-rainbow": "무지개",
+      "gradient-holo": "홀로그램",
+      "gradient-polar": "극지",
+      "gradient-tropic": "열대"
     },
     "directories": "프로젝트 디렉터리",
     "directoriesHint": "다음 턴부터 이 프로젝트의 모든 작업에 적용됩니다. 기존 작업별 디렉터리는 유지됩니다.",
@@ -582,12 +620,22 @@
     "sourceShort_blank": "새 프로젝트",
     "sourceShort_existing": "폴더",
     "sourceShort_repository": "저장소",
-    "automaticMain": "기본 · 자동 생성",
+    "folderExists": "같은 이름의 폴더가 있습니다",
+    "pathOccupied": "이미 사용 중인 이름입니다",
+    "useExistingFolder": "기존 폴더 사용",
+    "createNamedFolder": "{{name}} 만들기",
+    "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",
     "chooseExistingFolder": "기존 폴더 선택",
-    "changeMainDirectory": "변경"
+    "changeMainDirectory": "변경",
+    "muteNotifications": "알림 끄기",
+    "unmuteNotifications": "알림 켜기",
+    "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
+    "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
+    "mutedBadge": "알림 꺼짐"
   },
   "navigation": {
     "unavailable": "대상 컴퓨터의 설정을 열 수 없습니다. 온라인 상태이고 원격 제어가 허용되어 있는지 확인하세요. 이전 버전이라면 Cindy를 업데이트하세요."
@@ -600,5 +648,90 @@
     "grantCamera": "카메라 허용",
     "openSettings": "설정 열기",
     "wrongCode": "Cindy 로그인 코드가 아닙니다"
+  },
+  "voice": {
+    "sectionTitle": "음성",
+    "label": "음성 대화 및 인식",
+    "screenTitle": "음성",
+    "entryHint": "전역 음성 대화 방식, 모델, 음색과 개인 음성 사전, 내 목소리 인식을 관리합니다.",
+    "openAccessibility": "음성 설정 열기",
+    "hostSection": "동기화 컴퓨터",
+    "hostHint": "음성 대화 설정은 선택한 컴퓨터에 저장되며 함께 동기화됩니다.",
+    "hostOnline": "온라인",
+    "hostOffline": "오프라인",
+    "noOnlineHost": "온라인 컴퓨터가 없습니다. 다시 연결되면 모델과 음색을 설정할 수 있습니다.",
+    "conversationModeTitle": "기본 대화 방식",
+    "conversationModeHint": "실시간 음성은 지연이 가장 적고, 음성 합성은 작업 채팅 모델과 TTS를 사용합니다.",
+    "realtimeModelTitle": "실시간 음성 모델",
+    "speechModelTitle": "음성 합성 모델",
+    "speechModelHint": "음성 합성 통화와 메시지 읽어주기에 사용됩니다.",
+    "speedTitle": "재생 속도",
+    "sentencePlayback": "문장 단위 재생",
+    "sentencePlaybackHint": "완성된 문장부터 바로 읽어 대기 시간을 줄입니다.",
+    "callPromptsTitle": "통화 안내",
+    "callPromptsHint": "녹음이 시작될 때 짧은 입장 알림음을 재생하고, 이어서 AI가 짧은 인사로 말할 수 있음을 알립니다. 휴대폰에서 VoiceOver 또는 TalkBack이 켜져 있으면 음성 인사는 자동으로 일시 중지됩니다.",
+    "interactionSound": "알림음",
+    "openingGreeting": "시작 인사",
+    "secondaryModeHint": "필요 시 다른 대화 방식의 보조 모델과 음색을 설정합니다.",
+    "configureSpeechFallback": "보조 음성 합성 설정",
+    "configureRealtimeFallback": "보조 실시간 음성 설정",
+    "restoreDefaults": "기본 음성 설정 복원",
+    "sharedSectionTitle": "공유 인식 기능",
+    "sharedSectionHint": "개인 음성 사전과 성문 필터는 음성 대화와 음성 입력 모두에 적용됩니다.",
+    "realtimeTierStandard": "기본값(표준)",
+    "realtimeTierPro": "고품질(Pro)",
+    "realtimeTierCustom": "사용자 지정",
+    "realtimeTierCustomHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택",
+    "realtimeTierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
+    "realtimeCustomModelTitle": "사용자 지정 실시간 음성 모델"
+  },
+  "connection": {
+    "title": "연결"
+  },
+  "aboutCindy": {
+    "title": "{{appName}} 정보"
+  },
+  "sharing": {
+    "title": "공유 및 기프트 카드"
+  },
+  "community": {
+    "sectionTitle": "커뮤니티",
+    "officialGroupLabel": "Cindy 공식 커뮤니티",
+    "officialGroupHint": "Cindy 공식 그룹 채팅에 참여해 팀 및 다른 사용자와 피드백과 활용 팁을 나눠보세요."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "진단 및 문제 신고",
+    "toggle": "충돌 및 오류 진단 자동 전송",
+    "footer": "정식 버전은 기본적으로 꺼져 있고, TestFlight·Beta·Canary 등 테스트 버전은 기본적으로 켜져 있습니다. 언제든지 끌 수 있습니다. 비식별화한 오류 유형, 오류 코드, 횟수만 전송하며 채팅 내용, 첨부 파일, 휴대폰의 상세 디버그 로그는 전송하지 않습니다.",
+    "unconfigured": "이 빌드에서는 진단 업로드가 설정되지 않았습니다.",
+    "status": {
+      "idle": "대기 중인 진단 없음",
+      "uploading": "전송 중…",
+      "pending": "{{n}}건 대기 중",
+      "lastUpload": "최근 전송 {{time}}",
+      "lastUploadCode": "최근 전송 {{time}} · #{{code}}",
+      "waitingNetwork": "온라인이 되면 자동으로 다시 전송"
+    },
+    "snapshot": "현재 상태 스냅샷 보내기",
+    "upload": "진단 기록 업로드",
+    "sending": "전송 중…",
+    "enabledFeedback": "켜졌습니다. 충돌이나 오류가 발생하면 진단을 자동으로 보냅니다.",
+    "disabledFeedback": "꺼졌습니다. 휴대폰에 대기 중이던 진단을 지웠습니다.",
+    "saveFailed": "설정을 저장하지 못했습니다. 다시 시작하면 이전 값으로 돌아갈 수 있습니다.",
+    "result": {
+      "uploaded": "전송했습니다. 참조 번호 #{{code}}",
+      "uploadedCopied": "전송했습니다. 참조 번호 #{{code}}를 복사했습니다",
+      "uploadedNoCode": "전송했습니다",
+      "queuedOffline": "네트워크에 연결할 수 없습니다. 온라인이 되면 자동으로 전송합니다.",
+      "queuedRetry": "아직 전송하지 못했습니다. 자동으로 다시 시도합니다.",
+      "offline": "네트워크에 연결할 수 없습니다. 온라인 상태에서 다시 시도하세요.",
+      "unconfigured": "이 빌드에서는 진단 업로드가 설정되지 않았습니다.",
+      "consentRequired": "진단을 업로드하려면 먼저 개인정보 처리방침에 동의하세요.",
+      "consentUnknown": "개인정보 동의 상태를 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+      "authPending": "로그인 상태를 확인하는 중입니다. 잠시 후 다시 시도하세요.",
+      "busy": "전송 중입니다. 잠시 기다려 주세요.",
+      "disabled": "먼저 충돌 및 오류 진단 자동 전송을 켜세요.",
+      "failed": "전송하지 못했습니다. 잠시 후 다시 시도하세요."
+    }
   }
 }

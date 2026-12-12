@@ -229,7 +229,6 @@ describe('单请求后台上报器', () => {
     expect(h.fetcher).toHaveBeenCalledTimes(2);
     h.publisher.stop();
   });
-  // The service's wait is not shortened by a local cap, and a settings change in between waits too.
   it.each([60, 900])('429 Retry-After %s 秒到期前不再上报', async seconds => {
     const h = setup();
     h.fetcher.mockResolvedValueOnce(new Response('', { status: 429, headers: { 'Retry-After': String(seconds) } }));

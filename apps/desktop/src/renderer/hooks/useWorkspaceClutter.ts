@@ -27,14 +27,9 @@ export function snoozeWorkspaceClutterRedDot(repoKey: string, now = Date.now()):
   try {
     window.localStorage.setItem(snoozeStorageKey(repoKey), String(now + CLUTTER_RED_DOT_SNOOZE_MS));
   } catch {
-    // Ignore storage quota or sandbox errors.
   }
 }
 
-/**
- * Lightweight zero-token workspace clutter probe for the branch/worktree single capsule.
- * Never throws or blocks task creation; gracefully returns null on remote/unsupported hosts.
- */
 export function useWorkspaceClutter(
   baseRepo: string | undefined,
   deviceId?: string | null,

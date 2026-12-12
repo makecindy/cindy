@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   reader: null as null | ((id: string, agent: string) => string | null),
   endpointReader: null as null | ((id: string) => string | null),
   managedProviderReader: null as null | ((id: string) => boolean),
+  readyOrganizationReader: null as null | ((id: string) => string | null),
   publish: vi.fn(),
   fetch: vi.fn(),
   gate: vi.fn(),
@@ -13,7 +14,11 @@ vi.mock('../../maker-host/active-catalog.js', () => ({ setManagedProviders: stat
 vi.mock('../../maker-host/provider-route.js', () => ({
   beginProviderRouteMutation: state.gate,
 }));
-vi.mock('../byokCredentials.js', () => ({
+vi.mock('../byokCredentials.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../byokCredentials.js')>(),
+  setReadyByokOrganizationReader: (reader: NonNullable<typeof state.readyOrganizationReader>) => {
+    state.readyOrganizationReader = reader;
+  },
   setByokCredentialReader: (reader: NonNullable<typeof state.reader>) => {
     state.reader = reader;
   },
@@ -74,8 +79,18 @@ beforeEach(() => {
   state.gate.mockImplementation(() => Object.assign(vi.fn(), { commit: vi.fn() }));
 });
 describe('BYOK Main runtime', () => {
-  // Unit: a display-only update for an existing enterprise connection is visible
-  // to the provider registry without forcing a route generation change.
+  it('exposes ready organization authority only with a matching installed credential', async () => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const readyOrganization = () => state.readyOrganizationReader?.('byok-a');
+    expect(readyOrganization()).toBeNull();
+    state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce(credentials);
+    await runtime.sync();
+    expect(readyOrganization()).toBe('org-a');
+    runtime.setOwner({ scope: 'b:cn:1', organizationId: 'org-b' });
+    expect(readyOrganization()).toBeNull();
+  });
+
   it('publishes artwork while pending and ready, then clears it on removal', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
@@ -411,7 +426,6 @@ describe('BYOK Main runtime', () => {
       if (change === 'add-claude') expect(published.models['claude-code']).toHaveLength(1);
       if (change === 'add-image') expect(published.imageModels).toHaveLength(1);
 
-      // The same unchanged Codex snapshot must still expire when the shared key rotates.
       state.gate.mockClear();
       const rotated = structuredClone(credentials);
       rotated.credentials[0].apiKey = 'invalid-rotated-test-key';

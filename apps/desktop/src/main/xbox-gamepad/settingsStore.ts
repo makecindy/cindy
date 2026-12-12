@@ -38,7 +38,6 @@ function validateInspectionRaw(raw: Record<string, unknown>): void {
   }
 }
 
-/** Preferences, not driver/device availability. Does not initialize hardware. */
 export function inspectXboxGamepadSettings(ownerRoot: string, family: GamepadFamily) {
   return inspectSettingsJson(path.join(ownerRoot, settingsFileName(family)), raw => { validateInspectionRaw(raw); return normalizeSettings(raw); }, 64 * 1024);
 }

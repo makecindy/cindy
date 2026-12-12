@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("react-native", () => ({
+  AppState: {
+    currentState: "active",
+    addEventListener: () => ({ remove: () => {} }),
+  },
+}));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
   useDeviceLink: () => ({}),
 }));

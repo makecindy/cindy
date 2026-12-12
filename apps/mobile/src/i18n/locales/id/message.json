@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Bacakan",
+    "stopReadAloud": "Hentikan pembacaan",
+    "readAloudFailed": "Gagal membacakan balasan ini",
     "title": "Panggilan Suara",
     "saved": "Rekaman tersimpan",
     "you": "Kamu",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "Bicara kapan saja",
-      "muted": "Dibisukan — ketuk mikrofon untuk berbicara"
+      "muted": "Dibisukan — ketuk mikrofon untuk berbicara",
+      "tapForMore": "Bicara kapan saja · Ketuk untuk transkrip & pengaturan"
     },
     "actions": {
       "mute": "Bisukan",
       "unmute": "Nyalakan mikrofon",
       "interrupt": "Sela",
+      "stopTask": "Hentikan tugas saat ini",
       "end": "Akhiri panggilan",
       "reconnect": "Hubungkan ulang",
       "dismiss": "Tutup",
       "showTranscript": "Tampilkan transkrip panggilan",
       "hideTranscript": "Sembunyikan transkrip panggilan",
-      "openConversation": "Buka percakapan"
+      "openConversation": "Buka percakapan",
+      "collapse": "Ciutkan bilah panggilan",
+      "expand": "Perluas bilah panggilan",
+      "sendUtterance": "Kirim ucapan sekarang",
+      "more": "Lainnya"
     },
     "notice": {
       "reconnecting": "Koneksi suara terputus — menghubungkan ulang ({{attempt}}/{{max}})…",
@@ -69,7 +78,8 @@
       "modelUnavailable": "Tidak ada model suara real-time yang tersedia di komputermu. Periksa pengaturan suara Companion di Desktop.",
       "hostOffline": "Komputermu offline atau terputus. Hubungkan ulang lalu coba lagi.",
       "invalidCompanion": "Panggilan suara tidak tersedia di percakapan ini.",
-      "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi."
+      "connection": "Koneksi suara terputus. Ketuk Hubungkan ulang untuk mencoba lagi.",
+      "invalidSession": "Tugas ini tidak tersedia atau tidak mendukung panggilan suara."
     },
     "settings": {
       "title": "Pengaturan Panggilan Suara",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Suara Real-time · Cindy AI",
       "cindyPro": "Suara Real-time Pro · Cindy AI",
-      "cindyStandardHint": "Tingkat Standar · respons cepat dan biaya lebih rendah",
-      "cindyProHint": "Tingkat Pro · pemahaman lebih kuat dengan tarif penggunaan lebih tinggi yang ditagihkan ke akunmu",
+      "cindyStandardHint": "Tingkat Standar · sekitar {{price}}/menit (respons cepat, sesuai pemakaian)",
+      "cindyProHint": "Tingkat Pro · sekitar {{price}}/menit (pemahaman lebih kuat, tarif lebih tinggi sesuai pemakaian)",
       "byokBadge": "Bawa API key sendiri (BYOK)",
       "modelSection": "Model Suara Real-time",
       "protocolSection": "Protokol API Real-time",
@@ -101,7 +111,20 @@
       "hostUpgrade": "Cindy di “{{device}}” belum mendukung pengaturan suara jarak jauh. Perbarui aplikasi desktop lalu coba lagi.",
       "loadFailed": "Tidak dapat memuat pengaturan suara. Coba lagi.",
       "saveFailed": "Tidak dapat menyimpan pengaturan suara. Coba lagi.",
-      "retry": "Coba lagi"
+      "retry": "Coba lagi",
+      "globalCurrentSection": "Pengaturan suara global saat ini",
+      "editGlobalVoice": "Edit pengaturan suara global",
+      "voiceFallbackNotice": "Suara rekan yang tersimpan tidak sesuai dengan model global saat ini. Suara global digunakan.",
+      "companionModeSection": "Mode percakapan rekan",
+      "companionVoiceSection": "Suara rekan",
+      "followGlobal": "Ikuti pengaturan global",
+      "modeRealtime": "Suara waktu nyata",
+      "modeRealtimeShort": "Audio dua arah berlatensi rendah",
+      "modeSpeech": "Sintesis suara",
+      "modeSpeechShort": "Menggunakan model percakapan tugas dan sintesis suara",
+      "restoreFollowGlobal": "Kembali ikuti pengaturan global",
+      "companionOverrideFootnote": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di pengaturan Suara global.",
+      "estimatedPerMinute": "Sekitar {{price}} / mnt sesuai pemakaian"
     }
   },
   "piSubagentControl": {
@@ -126,7 +149,7 @@
     "followUp": "Antrekan tindak lanjut",
     "steer": "Belokkan setelah alat saat ini",
     "stop": "Hentikan tugas ini",
-    "upgrade": "Versi aplikasi di perangkat jarak jauh terlalu lama untuk mendukung perintah ini di sesi jarak jauh. Perbarui {{appName}} di perangkat itu.",
+    "upgrade": "Versi aplikasi di perangkat jarak jauh terlalu lama untuk mendukung perintah ini di tugas jarak jauh. Perbarui {{appName}} di perangkat itu.",
     "controlFailed": "Instruksi tidak dapat dikirim. Pastikan Subagent masih tersedia lalu coba lagi.",
     "childEndedControlHint": "Subagent ini sudah berakhir. Pilih Ringkasan atau Subagent yang sedang berjalan untuk mengirim instruksi lain.",
     "remoteStopUnsupported": "Versi {{appName}} di komputer jarak jauh terlalu lama untuk menghentikan tugas latar belakang dari sini. Perbarui lalu coba lagi",
@@ -159,16 +182,16 @@
     "expand": "Bentangkan",
     "automationOriginNamed": "Dikirim oleh otomasi “{{name}}”",
     "automationOrigin": "Dikirim oleh otomasi",
-    "sessionOriginNamed": "Dikirim oleh sesi “{{name}}”",
+    "sessionOriginNamed": "Dikirim oleh tugas “{{name}}”",
     "botOriginNamed": "Dikirim oleh rekan “{{name}}”",
-    "sessionOrigin": "Dikirim oleh sesi lain",
-    "openSessionOrigin": "Buka sesi sumber",
+    "sessionOrigin": "Dikirim oleh tugas lain",
+    "openSessionOrigin": "Buka tugas sumber",
     "sourceDeviceMobileNamed": "Dikirim dari ponsel “{{name}}”",
     "sourceDeviceMobile": "Dikirim dari ponsel",
     "sourceDeviceDesktopNamed": "Dikirim dari komputer “{{name}}”",
     "sourceDeviceDesktop": "Dikirim dari komputer",
     "sourceDeviceId": "ID Perangkat: {{id}}",
-    "sourceSessionId": "ID Sesi: {{id}}",
+    "sourceSessionId": "ID Tugas: {{id}}",
     "sourceTeammateId": "ID Rekan: {{id}}",
     "sourceAutomationId": "ID Otomasi: {{id}}",
     "sourcePluginId": "ID Plugin: {{id}}",
@@ -236,11 +259,11 @@
     "handoffCoverageComplete": "Riwayat percakapan dibawa lengkap",
     "handoffCoverageCondensed": "Percakapan lama telah dikompres; catatan asli tetap ada",
     "handoffContentTitle": "Isi serah terima",
-    "sessionResumedPill": "Sesi asal dilanjutkan",
+    "sessionResumedPill": "Tugas asal dilanjutkan",
     "handoffContentDesc": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "handoffContentDescEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "openDiagramDetail": "Buka detail diagram",
-    "sessionChipFallback": "Sebuah sesi",
+    "sessionChipFallback": "Sebuah tugas",
     "messageChipFallback": "Pesan yang dikutip",
     "imageFallbackTitle": "Gambar",
     "mermaidExportFailedTitle": "Ekspor gagal",
@@ -293,6 +316,7 @@
     "mediaDeviceLinkHint": "Sebelum dibuka, ponsel akan meminta perangkat jarak jauh mengunggah media ini.",
     "controlDelete": "Hapus pesan",
     "controlEdit": "Ubah",
+    "editQueuedBatchFollower": "Pesan ini dikirim pada giliran yang sama dengan pesan sebelumnya. Mundurkan giliran itu sebelum mengirim ulang.",
     "controlRewind": "Kembali ke sini",
     "controlFork": "Jalankan tugas baru dari sini",
     "markdownDocAriaLabel": "isi pesan",
@@ -307,9 +331,30 @@
     "groupSentNamed": "Dikirim dari grup “{{name}}”",
     "groupSent": "Dikirim dari grup",
     "sourceGroupId": "ID Grup: {{id}}",
+    "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+    "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
+    "groupViewChat": "Lihat obrolan grup",
     "selectText": "Pilih teks",
     "you": "Kamu",
     "recentActivity": "Aktivitas terbaru"
+  },
+  "svg": {
+    "viewSource": "Lihat kode sumber",
+    "viewImage": "Lihat gambar",
+    "copy": "Salin",
+    "copied": "Disalin",
+    "copyFailed": "Gagal menyalin",
+    "viewOriginal": "Lihat gambar asli",
+    "lossyHint": "Beberapa efek tidak ditampilkan. Lihat gambar asli.",
+    "unsupported": "Tidak dapat ditampilkan sebagai gambar",
+    "background": "Latar",
+    "backgroundLight": "Terang",
+    "backgroundDark": "Gelap",
+    "backgroundChecker": "Papan catur",
+    "fit": "Sesuaikan jendela",
+    "actualSize": "1:1",
+    "download": "Unduh",
+    "downloadFailed": "Gagal mengunduh"
   },
   "actions": {
     "attachmentsPrefix": "Lampiran: {{names}}",
@@ -357,8 +402,12 @@
     "clearError": "Hapus error",
     "usageLimitAutoContinueAt": "Dilanjutkan otomatis pada {{time}}",
     "usageLimitAutoContinueCancel": "Batalkan lanjut otomatis",
+    "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
+    "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
+    "piRestoreTimeoutQueued": "Waktu tunggu untuk melanjutkan tugas di Pi habis. Pesan Anda belum terkirim dan masih dalam antrean.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
+    "modelImageInputUnsupported": "Input gambar tidak aktif untuk model saat ini. Beralih ke model yang mendukung gambar, atau aktifkan “Mendukung input gambar” di pengaturan model lalu coba lagi.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
     "aborting": "Menghentikan; pesan dalam antrean akan tetap di sini",
@@ -405,11 +454,11 @@
   },
   "systemCard": {
     "pluginModelRoute": {
-      "routed": "{{plugin}} memilih {{model}} untuk sesi ini",
+      "routed": "{{plugin}} memilih {{model}} untuk tugas ini",
       "kept": {
-        "no-opinion": "{{plugin}} tidak mengganti model kali ini; sesi ini memakai {{model}}",
-        "failed": "{{plugin}} tidak merespons tepat waktu, jadi sesi ini memakai {{model}}",
-        "unavailable-route": "Model pilihan {{plugin}} tidak bisa dipakai sekarang, jadi sesi ini memakai {{model}}"
+        "no-opinion": "{{plugin}} tidak mengganti model kali ini; tugas ini memakai {{model}}",
+        "failed": "{{plugin}} tidak merespons tepat waktu, jadi tugas ini memakai {{model}}",
+        "unavailable-route": "Model pilihan {{plugin}} tidak bisa dipakai sekarang, jadi tugas ini memakai {{model}}"
       }
     },
     "contextRebuild": {
@@ -420,7 +469,7 @@
       "handoffTitleEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke lanjutan percakapan ini setelah penataan, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)"
     },
     "compact": {
-      "savedTokens": "Hemat {{tokens}} token",
+      "tokensBeforeAfter": "{{before}} → {{after}} token",
       "manual": "Pemadatan manual",
       "auto": "Pemadatan otomatis",
       "aria": "Obrolan dipadatkan"
@@ -434,15 +483,16 @@
       "failed": "Gagal menyambung kembali",
       "neutral": "Sambungkan lagi",
       "usageReset": "Penggunaan pulih, dilanjutkan otomatis",
+      "networkRecovered": "Jaringan pulih — dilanjutkan otomatis",
       "pending": "Menghubungkan ulang…",
       "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Menyambung ulang {{attempt}}/{{total}}…",
       "groupSwitchPending": "Beralih ke komputer lain…",
-      "details": "Percobaan {{attempt}}/{{total}} · {{count}} kali sambung ulang di sesi ini",
+      "details": "Percobaan {{attempt}}/{{total}} · {{count}} kali sambung ulang di tugas ini",
       "detail": {
         "reason": "Alasan terputus",
         "attempt": "Percobaan {{attempt}}/{{total}}",
-        "sessionTotal": "{{count}} kali sambung ulang di sesi ini"
+        "sessionTotal": "{{count}} kali sambung ulang di tugas ini"
       },
       "agentSwitch": {
         "usage-limit": "{{from}} mencapai batas penggunaan; dilanjutkan di {{to}}",
@@ -458,7 +508,7 @@
       "groupSwitch": "Otomatis dilanjutkan di komputer lain"
     },
     "modelLabel": "Model",
-    "sessionLabel": "Sesi",
+    "sessionLabel": "Tugas",
     "sessionResumed": "Dilanjutkan",
     "agentSwitch": "Beralih dari {{from}} ke {{to}}",
     "agentSwitchLocation": "Agent dipindahkan ke {{device}}",
@@ -470,7 +520,13 @@
     "learnFailed": "Pembelajaran Skill gagal dimulai",
     "learnBusyBody": "Sudah ada satu tugas pembelajaran yang sedang berjalan. Coba lagi setelah selesai.",
     "learnFailedBody": "Gagal memulai: {{detail}}",
-    "unknownError": "Error tidak dikenal"
+    "unknownError": "Error tidak dikenal",
+    "goalNetworkResumed": "Jaringan pulih — melanjutkan target",
+    "taskMove": {
+      "moved": "Dipindahkan dari {{from}} ke {{to}}",
+      "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
+      "anotherComputer": "komputer lain"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -564,7 +620,19 @@
   "learning": {
     "memory": "Diingat: {{title}}",
     "skillCreated": "Skill dibuat: {{title}}",
-    "skillUpdated": "Skill diperbarui: {{title}}"
+    "skillUpdated": "Skill diperbarui: {{title}}",
+    "memoryReads_other": "Membaca {{count}} memori",
+    "memoryScopeUser": "Tentangmu",
+    "memoryScopeProject": "Proyek",
+    "memoryReads_one": "Membaca {{count}} memori",
+    "memoryHostUnsupported": "Cindy di komputer ini belum mendukung melihat memori tersimpan dari jarak jauh. Perbarui Cindy di komputer itu untuk melihat dan mengedit memori di sini.",
+    "memoryDeleteTitle": "Hapus memori ini?",
+    "memoryDeleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
+    "memoryTitleLabel": "Judul",
+    "memoryBodyLabel": "Konten",
+    "memoryTypeFeedback": "Preferensi kamu",
+    "memoryTypeProject": "Proyek",
+    "memoryTypeReference": "Referensi"
   },
   "richAnswer": {
     "send": "Kirim pesan",
@@ -688,8 +756,8 @@
       "summaryWithProvider": "Cindy mengirim permintaanmu apa adanya, dan kebijakan keamanan atau konten bawaan {{provider}} memblokir responsnya. Ini bukan moderasi Cindy atau blokir plugin lokal.",
       "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
       "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
-      "action1": "Mencoba ulang prompt yang sama biasanya kena blokir yang sama; ubah atau hapus bagian pemicunya sebelum mengirim lagi.",
-      "action2": "Jika konteks sebelumnya penyebabnya, mulai tugas baru atau beralih ke model lain."
+      "action1": "Gunakan Ganti model & coba lagi untuk melanjutkan dengan model lain (model yang sama biasanya tetap memblokir), atau ubah kalimatmu sebelum mengirim lagi.",
+      "action2": "Jika peralihan otomatis Grup model aktif, pemblokiran keamanan otomatis beralih ke model lain sambil mempertahankan riwayat percakapan sebelumnya."
     },
     "overload": {
       "title": "Mengapa penyedia sibuk",
@@ -770,6 +838,13 @@
     "untitled": "Tugas tanpa judul",
     "startedOne": "Dimulai",
     "handedToOne": "Diserahkan kepada",
+    "orcaHandedTo": "Diserahkan kepada",
+    "orcaSeparator": ", ",
+    "orcaAnd": " dan ",
+    "orcaUnnamed_one": "{{count}} Worker tanpa nama",
+    "orcaUnnamed_other": "{{count}} Worker tanpa nama",
+    "orcaMore": "total {{count}} Worker",
+    "orcaCollapse": "Ciutkan",
     "status": {
       "running": "Berjalan",
       "needsAction": "Menunggu kamu",

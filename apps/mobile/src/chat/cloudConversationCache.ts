@@ -1,9 +1,34 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDiskStore';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
 import type { ChatMessage } from './chatServerClient';
 
 export interface CachedCloudConversation { roomId: string; messages: ChatMessage[]; before: string | null; historyRevision?: string }
 const namespace = 'cloud-companion';
+const SHRINK_CLOUD_MESSAGE_COUNTS = [100, 50, 20, 10, 5, 1] as const;
+
+function shrinkCloudConversationForDisk(page: CachedCloudConversation): CachedCloudConversation {
+  const lean: CachedCloudConversation = {
+    roomId: page.roomId,
+    messages: page.messages,
+    before: page.before,
+    ...(page.historyRevision !== undefined ? { historyRevision: page.historyRevision } : {}),
+  };
+  if (historyValueBytes(lean, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return lean;
+  for (const keep of SHRINK_CLOUD_MESSAGE_COUNTS) {
+    if (lean.messages.length <= keep) continue;
+    const messages = lean.messages.slice(0, keep);
+    const oldest = messages.at(-1);
+    const candidate: CachedCloudConversation = {
+      ...lean,
+      messages,
+      before: oldest ? oldest.seq : lean.before,
+    };
+    if (historyValueBytes(candidate, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return candidate;
+  }
+  return lean;
+}
+
 let owner = getMobileAuthOwner();
 const pages = new Map<string, CachedCloudConversation>();
 const invalidated = new Set<(actorId: string) => void>();
@@ -32,7 +57,7 @@ export async function cacheCloudConversation(actorId: string, page: CachedCloudC
   const authority = historyDiskAuthority(namespace, actorId);
   if (!authority.current()) return;
   pages.set(actorId, page);
-  await writeConversationDisk(authority, page);
+  await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
 }
 export function forgetCloudConversation(actorId: string) {
   own(); pages.delete(actorId);

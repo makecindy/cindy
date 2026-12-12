@@ -4,16 +4,11 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createRuntimePluginInputHooks } from '../maker-ipc/runtimePluginTaskBindings.js';
 
-// The auto-resume runtime (guards, bookkeeping, undispatched settlement) is assembled in
-// autoResumeRuntime.ts; register.ts binds its ports. Appended after register.ts so register's own order holds.
 const registerSource = ['register', 'autoResumeRuntime']
   .map((name) => readFileSync(resolve(__dirname, '..', 'maker-ipc', name + '.ts'), 'utf8'))
   .join('\n')
   .replace(/\r\n?/g, '\n');
-// Retain local characterization guards at the production stages they describe.
-// Cross-stage delivery and recovery timing run in sessionEventPipeline.test.ts.
 const eventSource = [
-  // The pipeline's auto-resume steps are in sessionEventAutoResumeSteps.ts; the pipeline calls them in place.
   'sessionEventAutoResumeSteps',
   'sessionEventPreparation',
   'sessionEventStream',
@@ -65,12 +60,9 @@ describe('interrupted continuation enqueue contract', () => {
     expect(matchIndexes(acceptedHook, /ackSessionTurnEndedDurable\s*\(/)).toHaveLength(0);
   });
 
-  // Ack timing runs through the shared production send transaction in
-  // makerSendTransaction.test.ts; retain the cross-stage coordinator guard.
   it('runs dispatched-user side effects only after vendor dispatch is irreversible', () => {
-    // coordinator must invoke the hook only after isSendDispatched(result) is true.
     const dispatchedCall = coordinatorSource.indexOf(
-      'await this.deps.onDispatchedUserTurn?.(sessionId, head, preVendorDispatchAt)',
+      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt)',
     );
     expect(dispatchedCall).toBeGreaterThan(-1);
     const sendCall = coordinatorSource.lastIndexOf('const result = await this.deps.sendToAgent(', dispatchedCall);
@@ -81,11 +73,14 @@ describe('interrupted continuation enqueue contract', () => {
     expect(dispatchedMark).toBeGreaterThan(dispatchedCheck);
     expect(dispatchedCall).toBeGreaterThan(dispatchedMark);
     expect(coordinatorSource.slice(dispatchedCheck, dispatchedMark)).toMatch(/return;/);
+    const itemLoop = coordinatorSource.lastIndexOf('for (const item of items) {', dispatchedCall);
+    expect(itemLoop).toBeGreaterThan(dispatchedMark);
+    expect(coordinatorSource.slice(itemLoop, dispatchedCall)).toMatch(
+      /^for \(const item of items\) \{\s*try \{\s*$/,
+    );
   });
 
   it('keeps a scheduler auto-resume owned until dispatch and fails it when discarded', () => {
-    // The auto-resume hooks are in interruptedTurnAutoResumeHooks.ts; register.ts hands them to the coordinator.
-    // The hooks' own schedule and discard steps are guarded in hostDesktopSourceContracts.guard.test.ts.
     expect(registerSource).toContain('onResumableTurnError: interruptedTurnAutoResumeHooks.onResumableTurnError,');
 
     expect(eventSource).toMatch(/getAutoResumeDeferredOwner\(session\.id\)/);
@@ -186,16 +181,13 @@ describe('interrupted continuation enqueue contract', () => {
     );
 
     const errorStart = eventSource.indexOf('const failedAttemptToken = event.turnAttemptToken;');
-    const errorEnd = eventSource.indexOf('// 终止型 error 可能没有后续 status/done', errorStart);
+    const errorEnd = eventSource.indexOf('export function noteAutoResumeProgress(', errorStart);
     expect(errorStart).toBeGreaterThan(-1);
     expect(errorEnd).toBeGreaterThan(errorStart);
     expect(eventSource.slice(errorStart, errorEnd)).toMatch(
       /autoResumeBookkeeping\.settleOutcome\(session\.id, failedAttemptToken, 'failed'\);\s*interruptedTurnAutoResumeGuard\.noteAttemptSettled\(session\.id, failedAttemptToken\);/,
     );
   });
-
-  // Foreground/background progress ordering runs through the production pipeline
-  // in sessionEventPipeline.test.ts.
 
   it('advertises interval null-clear support for mobile wire compatibility', () => {
     expect(registerSource).toMatch(/supportsScheduleIntervalNullClear:\s*true/);
@@ -204,7 +196,6 @@ describe('interrupted continuation enqueue contract', () => {
   it('previews user enqueues to Agent Island before drain/sendToAgent', () => {
     expect(registerSource).toContain('previewQueuedUserTurn: (sessionId, item) => {');
     expect(registerSource).toContain("source: 'enqueue'");
-    // 预览给人看的落库可见正文,不是可能带来源 / 回执前缀的 agent text。
     expect(registerSource).toContain('item.persistedContent || item.text');
     expect(registerSource).toContain('item.origin.displayText ?? item.text');
     expect(registerSource).toContain('extractAgentIslandPromptText(content)');
@@ -220,7 +211,11 @@ describe('interrupted continuation enqueue contract', () => {
     expect(drainableHead).toBeGreaterThan(-1);
     expect(enqueuePreview).toBeGreaterThan(drainableHead);
     expect(drainImmediate).toBeGreaterThan(enqueuePreview);
-    expect(coordinatorSource).toContain('!automaticOrigin && !isUiContinuationItem(item)');
+    expect(coordinatorSource).toContain('const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;');
+    expect(coordinatorSource).toContain('const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;');
+    expect(coordinatorSource.slice(drainableHead, drainImmediate)).toMatch(
+      /if \(!automaticOrigin && !uiContinuation && item\.silent !== true\) \{\s*this\.deps\.previewQueuedUserTurn\?\.\(sessionId, item\);\s*\}/,
+    );
   });
 
   it('rolls back Agent Island enqueue preview when the queued item is discarded, rejected, or blocked', () => {
@@ -282,14 +277,12 @@ describe('interrupted continuation enqueue contract', () => {
     expect(sessionViewSource).toMatch(
       /if \(syntheticContinuationPending && sessionInterruptAcked\) \{\s*setSessionInterruptAcked\(false\);\s*\}/,
     );
-    // 五处消费点：原有 error-tail / interrupted / unread-failed-schedule banner
-    // 的互斥渲染条件、分享任务恢复弹窗的 active 门，以及已关闭尾部错误卡的
-    // 重试入口。弹窗和错误卡同样必须让排队／
-    // 在飞的自动继续优先，不能在后台恢复期间要求用户换电脑。
-    // 注:PR #879 加的「挂起状态落回 false 的边沿 → 重算告警红点」effect 走的是
-    // 早退写法(`if (!was || syntheticContinuationPending) return;`),不消费这个
-    // 否定形式,故计数不变。
-    expect(matchIndexes(sessionViewSource, /!syntheticContinuationPending/)).toHaveLength(5);
+    expect(sessionViewSource).toMatch(/recoveryPending\s*=\s*syntheticContinuationPending\s*\|\|\s*!!activeReconnect\?\.recoveryAction/);
+    expect(sessionViewSource).toMatch(/const showErrorTailBanner = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/const retryErrorClientId = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/interruptedFromSession\s*&&\s*!recoveryPending/);
+    expect(sessionViewSource).toContain('continuationPending: recoveryPending');
+    expect(sessionViewSource).toContain('!syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect');
   });
 
   it('defers Orca worker terminal while auto-resume owns the failure, and finalizes on surface', () => {
@@ -315,9 +308,7 @@ describe('interrupted continuation enqueue contract', () => {
     );
     expect(stashBlock).toMatch(/capture:\s*workerTerminalCapture/);
 
-    const terminalStart = eventSource.indexOf(
-      '// Worker turn 结束后交给 OrcaTeamService 处理 DB status、广播与 auto-bridge。',
-    );
+    const terminalStart = eventSource.indexOf('const isFailedTurnCompletionTail =');
     const terminalEnd = eventSource.indexOf('return { turnAssistantPersistId }', terminalStart);
     expect(terminalStart).toBeGreaterThan(-1);
     expect(terminalEnd).toBeGreaterThan(terminalStart);

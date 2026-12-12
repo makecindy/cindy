@@ -12,7 +12,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn() }),
+  createLogger: () => ({ info: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock('../maker-host/override-settings-file.js', () => ({
@@ -29,6 +29,8 @@ vi.mock('../authBoundaryQuarantine.js', () => ({
 import {
   beginAppSessionBoundary,
   onAppSessionInvalidated,
+  onAppSessionCommitted,
+  getDataOwnerLifetime,
   commitActiveAppSession,
   commitVolatileAppSession,
   getActiveAppSession,
@@ -44,8 +46,6 @@ import {
 } from '../maker-ipc/sessionRuntimeControl.js';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, setDataOwnerGeneration } from '../../renderer/contexts/dataOwnerGeneration';
 
-// Execute the actual private auth commit with real session state and an IPC
-// queue double, without importing credentials or the full Electron runtime.
 const authSource = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8').replace(/\r\n/g, '\n');
 const commitStart = authSource.indexOf('function commitCloudAppSession(');
 const commitSource = authSource.slice(commitStart, authSource.indexOf('\n}\n', commitStart) + 2);
@@ -75,6 +75,29 @@ describe('application session boundary isolation', () => {
     const nextRelease = beginAppSessionBoundary();
     nextRelease();
     expect(observed).toEqual([initial.generation, initial.generation, initial.generation + 1]);
+  });
+
+  it.each([commitActiveAppSession, commitVolatileAppSession])('notifies after publishing a new owner and supports unsubscribe', (commit) => {
+    const original = getActiveAppSession();
+    const observed: string[] = [];
+    const observedLifetimes: number[] = [];
+    const unsubscribe = onAppSessionCommitted(() => {
+      observed.push(activeOwnerScopeKey());
+      observedLifetimes.push(getDataOwnerLifetime());
+    });
+    try {
+      const next = commit('cloud', 'shortcut-owner', true);
+      expect(observed).toEqual([`cloud:shortcut-owner:${next.generation}`]);
+      expect(observedLifetimes).toEqual([getDataOwnerLifetime()]);
+      commit('cloud', 'shortcut-owner');
+      expect(observed).toHaveLength(1);
+      unsubscribe();
+      commit('local');
+      expect(observed).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      commit(original.mode, original.dataOwnerId);
+    }
   });
 
   it('does not treat a different durable Ghost projection owner as an App transition', () => {
@@ -136,7 +159,6 @@ describe('application session boundary isolation', () => {
       const hook = vi.fn();
       setAppSessionCommitBoundaryHook(hook);
       try {
-        // Auth commits force this bump only when the issuing realm changes.
         commit('cloud', 'shared-membership-id', true);
         expect(activeOwnerScopeKey()).not.toBe(oldScope);
         expect(getActiveDataOwnerPushStamp()).toEqual({
@@ -194,8 +216,6 @@ describe('cloud session realm publication', () => {
       commit('shared-membership-id', true);
       await migration;
     })();
-    // No process-local boundary is needed on the stable same-owner fast path.
-    // The auth frame must already precede any response to a new-realm read.
     expect(isAppSessionBoundaryPending()).toBe(false);
     expect(frames).toEqual([{ ...previous, generation: previous.generation + 1 }]);
     for (const frame of frames) setDataOwnerGeneration(frame.dataOwnerId, frame.generation);

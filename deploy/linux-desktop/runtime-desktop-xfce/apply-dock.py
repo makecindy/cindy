@@ -24,7 +24,6 @@ schema='net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/'
 for key,value in {'theme':'Matte','auto-pinning':'false','show-dock-item':'false','hide-mode':'none','icon-size':'48','zoom-enabled':'true','zoom-percent':'120','lock-items':'true','alignment':'center','position':'bottom','pinned-only':'false'}.items():
  subprocess.run(['gsettings','set',schema,key,value],check=True,timeout=10)
 launchers=config/'plank/dock1/launchers';launchers.mkdir(parents=True,exist_ok=True)
-# No pinned app launchers. Plank owns dock-items; never overwrite that array.
 clock=launchers/'clock-1.dockitem'
 if not clock.exists():clock.write_text('[PlankDockItemPreferences]\nLauncher=docklet://clock\n\n[DockyClockPreferences]\nShowMilitary=false\nShowDigital=false\nShowDate=false\n');clock.chmod(0o600)
 marker.parent.mkdir(parents=True,exist_ok=True);marker.write_text('Plank Matte, Arc, Papirus; packaged resources\n');marker.chmod(0o600)

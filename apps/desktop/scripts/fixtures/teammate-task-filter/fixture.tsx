@@ -21,7 +21,6 @@ const tasks = [
   { id: 'local', title: 'Dash · Local task' },
   { id: 'remote', title: 'Lizi · Remote task', status: 'archived', deviceLinkDeviceId: 'laptop' },
 ].map(row => ({ status: 'active', source: 'desktop', ...row }) as Session);
-// A harness a plugin provides; its name comes from the plugin list of this computer.
 const PLUGIN_HARNESSES = [{ key: 'acp-plugin:demo-plugin:orbit', providerId: 'acp-plugin:demo-plugin:orbit' }];
 function TaskRow({ task }: { task: Session }) {
   const { fields } = useTaskInfoFields();

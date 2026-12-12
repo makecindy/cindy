@@ -5,9 +5,6 @@ vi.mock('../logger', () => ({ createLogger: () => ({ warn }) }));
 
 import { reconcileStrandedOrcaLeads } from '../localDb/orcaStrandedLeadReconcile';
 
-// Unit tier: startup reports a completed repair, leaves an idle scan quiet,
-// and reports a storage failure without blocking startup. The migration replay
-// suite exercises the actual SQL and atomic rollback against SQLite.
 function makeDb({ changes = 0, error }: { changes?: number; error?: Error } = {}) {
   return {
     transaction: (fn: () => unknown) => () => fn(),

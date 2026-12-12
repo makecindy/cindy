@@ -1,13 +1,3 @@
-/**
- * makerChatStoreAutoName.test.ts
- * ---------------------------------------------------------------------------
- * renderer 侧自动起名的职责边界(权威逻辑在 main 的 maker:auto-title):
- *   - 本机会话:把素材与 isUserText 透传给 main,**不写 DB**;标题仍是哨兵时额外在
- *     store 里做一次乐观预览(不等 IPC 往返 + 广播),与远程分支对称;
- *   - 远程会话:不发 IPC,只在投影层登记即时标题预览;
- *   - main 返回 done=true 才缓存「无需再起名」,瞬时失败必须可重试。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/messageService', () => ({
@@ -86,7 +76,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
       agentKind: 'claude-code',
       isUserText: true,
     });
-    // 标题落库与广播都归 main —— renderer 不再直接写 DB。
     expect(sessionService.update).not.toHaveBeenCalled();
     expect(sessionService.get).not.toHaveBeenCalled();
   });
@@ -95,17 +84,12 @@ describe('makerChatStore auto-name — 本机会话', () => {
     makerChatStore.autoNameSession(SESSION_ID, '  帮我\n排查  登录失败 ', 'claude-code');
     await flushPromises();
 
-    // 共用 normalizeAutoTitle → 权威标题回流时不跳变。
     expect(emitAutoTitlePreview).toHaveBeenCalledWith(SESSION_ID, '帮我 排查 登录失败');
-    // 权威标题仍归 main:renderer 不写 DB。
     expect(sessionService.update).not.toHaveBeenCalled();
-    // 「标题是否仍是哨兵」由 sessionsStore 在订阅处裁决,不在这里读会话行。
     expect(sessionService.get).not.toHaveBeenCalled();
   });
 
   it('预览抛错既不打断起名 IPC,也不冒泡出去打断发送主流程', async () => {
-    // 预览纯属锦上添花:bus / 订阅方出任何问题都不能让 sendMessageCore 的入队被
-    // 异常打断(与本函数其余副作用同一条契约)。
     emitAutoTitlePreview.mockImplementationOnce(() => {
       throw new Error('bus down');
     });
@@ -200,7 +184,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('起名失败 → 撤回预览,不让会话永久顶着库里不存在的标题', async () => {
-    // 预览是「马上会有权威标题回流」的赌注;赌输了必须还原,否则叠加层永不失效。
     autoTitle.mockRejectedValueOnce(new Error('ipc failed'));
 
     makerChatStore.autoNameSession(SESSION_ID, '帮我排查登录失败', 'claude-code');
@@ -218,7 +201,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('正常 resolve 但 applied=false(资格读失败 / 两段都没写进去)同样撤回', async () => {
-    // runSessionAutoTitle 在这类瞬时失败下是**正常 resolve** 的,只挂 .catch 会整类漏掉。
     autoTitle.mockResolvedValue({ applied: false, done: false });
 
     makerChatStore.autoNameSession(SESSION_ID, '帮我排查登录失败', 'claude-code');
@@ -264,9 +246,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('较早那次尝试失败时不撤回预览 —— 更晚的尝试仍在飞', async () => {
-    // 用户在首次 auto-title 返回前连发两条:两次都通过 autoNameSettled 检查各起一次尝试。
-    // 早的那次失败若按 sessionId 直接撤回,会把仍在飞的那次的预览一起revoke,标题白闪
-    // 一次「未命名任务」。
     let failFirst: (v: { applied: boolean; done: boolean }) => void = () => {};
     autoTitle.mockImplementationOnce(
       () =>
@@ -277,7 +256,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
     autoTitle.mockImplementationOnce(
       () =>
         new Promise(() => {
-          /* 第二次一直在飞 */
         }),
     );
 
@@ -285,7 +263,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
     makerChatStore.autoNameSession(SESSION_ID, '第二句', 'claude-code');
     await flushPromises();
 
-    // 早的那次失败(正常 resolve 但什么都没写)。
     failFirst({ applied: false, done: false });
     await flushPromises();
 
@@ -293,7 +270,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('最后一次尝试失败时照常撤回', async () => {
-    // 与上一条互为对照:轮次号相等 → 预览没有别的主人,该撤回。
     autoTitle.mockResolvedValue({ applied: false, done: false });
 
     makerChatStore.autoNameSession(SESSION_ID, '第一句', 'claude-code');
@@ -305,7 +281,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('后续消息不是用户文字(纯附件 / 纯 @mention)时不补起名', async () => {
-    // 合成描述不该把已有占位换成另一个文件名,更不该被送进标题模型。
     makerChatStore.__autoNameUnnamedSessionForTest(SESSION_ID, null, 'claude-code');
     makerChatStore.__autoNameUnnamedSessionForTest(
       SESSION_ID,
@@ -318,8 +293,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('用「插话」写下第一句话时同样补起名', async () => {
-    // 首条是纯附件的会话标题此时是合成占位;用户完全可能趁这一轮还在跑就用
-    // 插话写下第一句话。只认普通入队的话,标题会一直停在附件名上(review P1)。
     const steer = vi.fn(async () => true);
     const w = globalThis as unknown as { window: Record<string, unknown> };
     w.window = { electronAPI: { maker: { autoTitle, input: { steer } } } };
@@ -374,7 +347,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('插话被拒(在飞 steer / Stop 边界 / 输入锁)时不改名', async () => {
-    // 被拒的文本从未被受理,拿它改掉默认名 / 合成占位 / fork 占位就是凭空改名。
     const steer = vi.fn(async () => false);
     const getProjection = vi.fn(async () => ({ pendingQueue: [] }));
     const w = globalThis as unknown as { window: Record<string, unknown> };
@@ -395,9 +367,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('插话投递结果不确定但已物化进队列时,照常补起名', async () => {
-    // steer 返回 false 但文本被 coordinator 物化进暂停队列 —— 这条输入已被主端接管、
-    // 日后会派发,与受理同等。不起名的话,纯附件/fork 之后的第一句话恰好在这条
-    // 不确定路径上不改名(review P1)。
     const steer = vi.fn(async () => false);
     const getProjection = vi.fn(async () => ({
       pendingQueue: [{ clientId: capturedClientId }],
@@ -438,8 +407,6 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('起名对发送主流程零副作用:桥接缺失或同步抛错都不得向上冒泡', () => {
-    // 老版本 preload 没有 autoTitle 时,同步调用会 TypeError —— 起名是
-    // fire-and-forget,异常若冒回 sendMessageCore 会打断消息入队。
     const w = globalThis as unknown as { window: Record<string, unknown> };
     w.window = { electronAPI: { maker: {} } };
     expect(() =>
@@ -467,7 +434,6 @@ describe('makerChatStore auto-name — device-link 远程会话', () => {
     await flushPromises();
 
     expect(autoTitle).not.toHaveBeenCalled();
-    // 远程会话的行不在本机 DB 里,读它只会抛错 —— 必须短路掉。
     expect(sessionService.get).not.toHaveBeenCalled();
   });
 

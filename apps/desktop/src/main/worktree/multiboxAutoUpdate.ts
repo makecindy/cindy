@@ -1,17 +1,3 @@
-/**
- * Automatic background updater for `git-multibox` (Electron-free, shared by Desktop & Node Host).
- *
- * Design principles:
- * - Only upgrades an already-installed `git-multibox` binary; never installs Multibox uninvited.
- * - Delegates version comparison, SHA-256 verification, cross-process locking (`.multibox-update.lock`),
- *   and atomic binary replacement to `git multibox update` itself (supported since v0.1.12+).
- * - Runs at low OS priority, delayed after startup (45s), at most once every 6 hours, and only
- *   when no heavy Multibox clone is currently active in this process.
- * - Exponential backoff on failures (1h -> 2h -> 4h -> 8h -> 16h -> 24h) with quiet `info` logging
- *   so offline or rate-limited environments never produce alert noise.
- * - Opt-out via `CINDY_MULTIBOX_AUTO_UPDATE=0|false` or `MULTIBOX_NO_AUTO_UPDATE=1`.
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,15 +40,10 @@ export type MultiboxAutoUpdateOutcome =
   | { status: 'failed'; error: string; backoffUntil: number };
 
 export interface RunMultiboxAutoUpdateOptions {
-  /** Directory where `multibox-auto-update.json` is persisted. Omit to skip persistence. */
   stateDir?: string | null;
-  /** Minimum interval between checks (ms). Default: 6h. */
   checkIntervalMs?: number;
-  /** Ignore cooldown (still respects busy & disabled unless allowInTest is set). */
   force?: boolean;
-  /** Allow running inside Vitest / NODE_ENV=test (for unit tests). */
   allowInTest?: boolean;
-  /** Injectable dependencies for deterministic unit tests. */
   now?: () => number;
   isBusy?: () => boolean;
   probeVersion?: () => Promise<{ available: boolean; version: string | null }>;
@@ -75,9 +56,7 @@ export interface StartMultiboxAutoUpdateOptions {
   isReady?: () => boolean;
   startupDelayMs?: number;
   checkIntervalMs?: number;
-  /** Optional overrides passed to each scheduled check (mainly for deterministic tests). */
   checkOptions?: Omit<RunMultiboxAutoUpdateOptions, 'stateDir' | 'checkIntervalMs'>;
-  /** Optional observer invoked after each scheduled pass settles (mainly for deterministic tests). */
   onPassComplete?: (info: { outcome?: MultiboxAutoUpdateOutcome; nextDelayMs: number | null }) => void;
 }
 
@@ -155,7 +134,6 @@ function parseUpdatedVersions(output: string): { updated: boolean; toVersion: st
         return { updated: false, toVersion: current };
       }
     } catch {
-      // ignore non-JSON output
     }
   }
   return { updated: false, toVersion: parseMultiboxVersionOutput(output) };
@@ -168,9 +146,6 @@ function computeFailureBackoffMs(failures: number): number {
 
 let inFlightCheck: Promise<MultiboxAutoUpdateOutcome> | null = null;
 
-/**
- * Execute one single-flight auto-update pass for `git-multibox`.
- */
 export function runMultiboxAutoUpdateCheck(
   options: RunMultiboxAutoUpdateOptions = {},
 ): Promise<MultiboxAutoUpdateOutcome> {
@@ -286,8 +261,6 @@ async function runMultiboxAutoUpdateCheckInner(
   }
 }
 
-// ── Background scheduler (shared lifecycle for Desktop & Node Host) ────────
-
 const MIN_SCHEDULED_INTERVAL_MS = 60_000;
 const MIN_COOLDOWN_RESUME_DELAY_MS = 1_000;
 
@@ -364,10 +337,6 @@ async function runScheduledPass(handle: SchedulerHandle): Promise<void> {
   handle.options.onPassComplete?.({ outcome, nextDelayMs: nextDelay });
 }
 
-/**
- * Start periodic background auto-update checks for `git-multibox`.
- * Idempotent: calling again updates the readiness/stateDir callbacks without duplicating timers.
- */
 export function startMultiboxAutoUpdate(options: StartMultiboxAutoUpdateOptions): void {
   if (activeScheduler) {
     activeScheduler.options = options;
@@ -382,17 +351,12 @@ export function startMultiboxAutoUpdate(options: StartMultiboxAutoUpdateOptions)
   scheduleNext(handle, Math.max(0, startupDelayMs));
 }
 
-/** Stop background Multibox auto-update timers (call on app quit / host shutdown). */
 export function stopMultiboxAutoUpdate(): void {
   if (!activeScheduler) return;
   if (activeScheduler.timer !== null) clearTimeout(activeScheduler.timer);
   activeScheduler = null;
 }
 
-/**
- * Non-blocking opportunistic trigger (e.g. after a Multibox worktree operation finishes).
- * Respects cooldown, failure backoff, busy guard, and opt-out flags.
- */
 export function maybeTriggerMultiboxAutoUpdate(): void {
   if (!activeScheduler) return;
   const handle = activeScheduler;

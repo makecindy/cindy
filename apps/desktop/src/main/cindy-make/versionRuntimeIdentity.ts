@@ -1,7 +1,5 @@
-/** Set only by the verified early startup handoff, before database/updater bootstrap. */
 let personal = false;
 let lockScope: 'profile' | 'dev' | null = null;
-/** Public service configuration only; no account tokens or provider credentials. */
 export interface CindyVersionEndpointSnapshot {
   manifestText: string;
   local: boolean;

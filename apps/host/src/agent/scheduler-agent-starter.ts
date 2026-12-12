@@ -41,7 +41,6 @@ export function createHostScheduleAgentStarter(deps: {
     getUserDataDir,
     media: { ...hostBlobStore, ...hostMediaIngest, ...hostMediaJournal },
   });
-  // One poll and connection pool per authorized destination, shared by its scheduled sessions.
   const peers = new Map<string, ReturnType<typeof connect>>();
   function connect(deviceId: string, link: Link) {
     const assertAccess = link.captureRemoteAgentAccess(deviceId);
@@ -50,7 +49,7 @@ export function createHostScheduleAgentStarter(deps: {
         assertAccess();
         options?.beforeDispatch?.();
       };
-      return link.invokeRemoteAgent(peer, channel, args, { beforeDispatch });
+      return link.invokeRemoteAgent(peer, channel, args, { beforeDispatch, cancelBeforeWrite: options?.cancelBeforeWrite });
     });
     const poller = new RemoteAgentPoller(invoke, log);
     const pool = new RemoteConnectionPool({ log, readCaps: () => RemoteAgentRunClient.caps(invoke) });

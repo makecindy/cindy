@@ -64,17 +64,10 @@ export function useDocumentVisible(enabled = true): boolean {
   return visible;
 }
 
-/** Shown to the user: the document is visible and Main has not reported the window hidden. */
 export function isWindowShown(): boolean {
   return isDocumentVisible() && !isWindowHidden();
 }
 
-/**
- * Like useDocumentVisible, but also honours Main's `window-hidden-change` broadcast. While a turn
- * or a voice call keeps background throttling off, a hidden or minimized window still reports
- * `visibilityState === 'visible'` (see hiddenAnimationGate), so the document signal alone is not
- * enough for work that must only happen while the user can see the window.
- */
 export function useWindowShown(): boolean {
   const [shown, setShown] = useState(() => typeof document === 'undefined' || isWindowShown());
 

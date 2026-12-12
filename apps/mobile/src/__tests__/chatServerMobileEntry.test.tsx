@@ -15,6 +15,12 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
+  bgWorkBudgetMs: 25_000,
+  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.bgWorkBudgetMs), end: h.bgWorkEnd })),
+  bgWorkEnd: vi.fn(),
+}));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginBackgroundWork: (maxMs: number) => h.bgWorkBegin(maxMs),
 }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.history.get(key) ?? null,
@@ -29,19 +35,31 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-file-system', () => ({ Directory: class {} }));
+vi.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///fixtures/',
+  deleteAsync: vi.fn(async () => {}),
+  makeDirectoryAsync: vi.fn(async () => {}),
+  copyAsync: vi.fn(async () => {}),
+  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: 42 }),
+}));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
-vi.mock('react-native', () => ({ AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppRegistry: {}, AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useIsFocused: () => h.focused, useFocusEffect: (fn: any) => useEffect(() => h.focused ? fn() : undefined, [fn, h.focused]) }; });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/config/env', () => ({ BUILD_AUTH_REGION: 'global', getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: () => 'https://chat.example.invalid', loadMobileEndpointsForRealm: vi.fn() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set() }));
+vi.mock('@/device-link/revokedDevicesStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/device-link/revokedDevicesStore')>(),
+  useRevokedDevices: () => new Set(),
+}));
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.legacy }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
-import { apiFetchRaw } from '@/api/client';
+import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
@@ -54,8 +72,12 @@ import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
-import { isRemoteResourceUnread, clearRemoteResourceCache, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
+import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
+import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
+import { incomingShareSlotOrder, type MobileAttachmentHandoffReleaseOptions } from '@/session/mobileLocalAttachmentUpload';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
 const room = { id, name: 'Discussion', kind: 'group', state: 'joined', revision: 1, archived: false,
@@ -100,9 +122,6 @@ beforeEach(async () => {
     throw new Error('Unexpected request');
   });
 });
-// Regression: entering a saved group must not depend on Chat Server latency.
-// Unit: exercise the direct Chat Server path too; the remote-computer hook alone
-// cannot protect against identical load + thread-hydration snapshots rebuilding rows.
 it('keeps an unchanged direct group timeline stable across refresh and thread hydration', async () => {
   showChat = true; await render();
   const first = chat.state;
@@ -163,13 +182,9 @@ it('retains an old mention across a complete group refresh without writing the r
   expect(peekChatMessages(id)?.page.cachedMessages?.map(message => message.id) ?? []).not.toContain(mention.id);
 });
 
-// Integration tier, group-open latency (2026-11-17): opening a group ran the whole read two or
-// three times (focus, realtime handshake, the echo of the reader's own read position), each a
-// serial chain of requests, from a client that shared nothing with the list behind it.
 describe('opening a group the account already knows', () => {
   const requests = () => h.auth.apiFetch.mock.calls.map(([path]) => String(path).replace(`/v1/conversations/${id}`, '').replace(/\?.*/, ''));
   const roomReads = ['/executions', '/execution-failures', '/plans', '/messages', '/v1/actors'];
-  // The shared fixture has no actor list; here its successful read is part of what is counted.
   beforeEach(() => {
     const original = h.auth.apiFetch.getMockImplementation()!;
     h.auth.apiFetch.mockImplementation(async (path, options) => path === '/v1/actors' ? [] : original(path, options));
@@ -183,6 +198,40 @@ describe('opening a group the account already knows', () => {
     });
     return { opened, frame: async (value: unknown) => { await act(async () => { opened.at(-1)!.onmessage!({ data: JSON.stringify(value) }); }); } };
   }
+  it.each(['actor', 'conversation'])('keeps group roster idle on failed executions while syncing main read through the %s subscription', async scope => {
+    const socket = sockets();
+    const failureAt = '2026-10-10T00:00:00Z';
+    let readSeq = '1';
+    let actorHead = '1';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) return [];
+      if (path.startsWith('/v1/changes?')) return { head: actorHead, cursor: actorHead, changes: [], hasMore: false };
+      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self, status: 'failed', updated_at: failureAt }];
+      const result = await original(path, options);
+      return path.endsWith('/snapshot') ? { ...result, reads: [{ thread_key: 'main', read_seq: readSeq }] } : result;
+    });
+    await render();
+    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
+    expect(activity()).toBe('idle');
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(peekChatMessages(id)?.page.snapshot.reads?.find(read => read.thread_key === 'main')?.read_seq).toBe('1');
+    const receive = (cursor: string, data: unknown) => socket.frame({ type: 'changes',
+      scope: scope === 'actor' ? `actor:${self}` : `conversation:${id}`, cursor,
+      changes: [{ type: 'read.changed', entityId: id, data }] });
+    await receive('2', { readSeq: '1', threadRootId: null, muted: true, following: false });
+    await receive('3', { readSeq: '2', threadRootId: self, muted: false, following: true });
+    readSeq = '2'; actorHead = '4';
+    await receive('4', { readSeq, threadRootId: null, muted: true, following: false });
+    expect(peekChatMessages(id)?.page.snapshot.reads?.find(read => read.thread_key === 'main')?.read_seq).toBe('2');
+    showChat = false;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(activity()).toBe('idle');
+  });
   it('keeps participation and refreshes links after editing a reply found only by backfill', async () => {
     const socket = sockets();
     const rootId = '00000000-0000-4000-8000-000000000017';
@@ -214,7 +263,6 @@ describe('opening a group the account already knows', () => {
     expect(requests()).toEqual([]);
     expect(peekChatMessages(id)?.page.cachedMessages?.map(message => message.id) ?? []).not.toContain(reply.id);
 
-    // Leaving and re-entering the group restores the cached 话题 index with zero extra backfill requests.
     showChat = false;
     await render();
     showChat = true;
@@ -224,7 +272,6 @@ describe('opening a group the account already knows', () => {
     await openIndex();
     expect(requests()).toEqual([]);
   });
-  // Review regression (P1): re-entering after >1 window of offline messages must fill the cursor gap.
   it('fills the cursor gap on mobile re-entry when offline messages push a new thread past the latest window', async () => {
     const socket = sockets();
     const oldRootId = '00000000-0000-4000-8000-000000000031';
@@ -268,7 +315,6 @@ describe('opening a group the account already knows', () => {
     await act(async () => { chat.backfillThreads!(); });
     expect(chat.state.kind === 'ready' && chat.state.group.threads?.map(t => t.rootId)).toContain(oldRootId);
 
-    // Leave, advance >100 messages with a thread in the gap (seq 200), and re-enter.
     showChat = false;
     await render();
     phase = 2;
@@ -279,7 +325,6 @@ describe('opening a group the account already knows', () => {
     const ids = chat.state.kind === 'ready' ? chat.state.group.threads?.map(t => t.rootId) : [];
     expect(ids).toEqual(expect.arrayContaining([oldRootId, gapRootId]));
   });
-  // Review regression (P2): mobile threadIndexMemory stays bounded by LRU while evicted rooms still restore from disk.
   it('bounds mobile in-memory thread index cache by LRU and restores evicted rooms from disk', async () => {
     for (let i = 0; i < 10; i++) {
       const roomId = `00000000-0000-4000-8000-00000009${String(i).padStart(4, '0')}`;
@@ -296,13 +341,119 @@ describe('opening a group the account already knows', () => {
     expect(peekChatThreadIndex(newest)?.cursor).toBe('109');
     expect((await readChatThreadIndex(oldest))?.cursor).toBe('100');
   });
+  it('prioritizes followed and newest read_seq threads when snapshot.reads exceeds the mobile hydrate cap', async () => {
+    const socket = sockets();
+    const other = '00000000-0000-4000-8000-000000000002';
+    const filler = Array.from({ length: 100 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-0000007${String(i).padStart(5, '0')}`,
+      seq: String(300 + i), authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+      createdAt: '2026-10-01T00:00:00.000Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text', text: `Main ${i}` }],
+    })).reverse();
+    const staleReads = Array.from({ length: 42 }, (_, i) => ({
+      thread_key: `00000000-0000-4000-8000-0000008${String(i).padStart(5, '0')}`,
+      read_seq: String(10 + i),
+      following: false,
+    }));
+    const newestFollowedId = '00000000-0000-4000-8000-000000899999';
+    const newestReadRoot = {
+      id: newestFollowedId, seq: '250', authorId: self, author: { id: self, kind: 'human', name: 'Me' },
+      createdAt: '2026-10-01T00:00:00.000Z', deleted: false, threadRootId: null, replyCount: 1,
+      content: [{ type: 'text', text: 'Newest followed topic' }],
+    };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/snapshot')) {
+        const result = await original(path, options);
+        return {
+          ...result, cursor: '400', messages: filler,
+          reads: [{ thread_key: 'main', read_seq: '400' }, ...staleReads, { thread_key: newestFollowedId, read_seq: '251', following: true }],
+        };
+      }
+      if (path.includes(`/messages/${newestFollowedId}`)) return newestReadRoot;
+      if (path.includes(`threadRootId=${newestFollowedId}`)) return [];
+      if (path.includes('/messages/')) return { ...newestReadRoot, id: path.split('/').pop()!, seq: '10', authorId: other, content: [{ type: 'text', text: 'Old topic' }] };
+      if (path.includes('before=')) return [];
+      if (path.includes('/messages?')) return filler;
+      return original(path, options);
+    });
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    await act(async () => { chat.backfillThreads!(); });
+    const ids = chat.state.kind === 'ready' ? chat.state.group.threads?.map(t => t.rootId) : [];
+    expect(ids).toContain(newestFollowedId);
+  });
+
+  it('uses server /threads pagination and skips client backfill when capabilities.groupThreadIndex is 1', async () => {
+    const socket = sockets();
+    const other = '00000000-0000-4000-8000-000000000002';
+    const rootId = '00000000-0000-4000-8000-000000900001';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') {
+        return { actor: { id: self, kind: 'human', name: 'Me' }, capabilities: { groupThreadIndex: 1 } };
+      }
+      if (path.includes('/threads?')) {
+        return {
+          threads: [{
+            replyCount: 3, lastReplySeq: '90', lastReplyAt: '2026-10-02T00:00:00.000Z',
+            following: true, participated: false, mentionedMe: true,
+            unread: { count: 2, mentioned: true, latestSeq: '90' },
+            root: {
+              id: rootId, seq: '10', authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+              createdAt: '2026-10-01T00:00:00.000Z', deleted: false, threadRootId: null, replyCount: 3,
+              content: [{ type: 'text', text: '服务端分页话题' }],
+            },
+            latestReply: {
+              id: '00000000-0000-4000-8000-000000900002', seq: '90', authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+              createdAt: '2026-10-02T00:00:00.000Z', deleted: false, threadRootId: rootId,
+              content: [{ type: 'text', text: '最新回复' }],
+            },
+            lastMention: {
+              id: '00000000-0000-4000-8000-000000900002', seq: '90', authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+              createdAt: '2026-10-02T00:00:00.000Z', deleted: false, threadRootId: rootId,
+              content: [{ type: 'text', text: '@Me 看看' }],
+            },
+            recentResponders: [{ id: '00000000-0000-4000-8000-000000900002', authorId: other, authorName: 'Bob' }],
+            codeRefUrls: [],
+          }],
+          hasMore: true,
+          nextBefore: '90',
+        };
+      }
+      return original(path, options);
+    });
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { supportsGroupThreadIndex: true } });
+
+    h.auth.apiFetch.mockClear();
+    await act(async () => { chat.backfillThreads!(); });
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+
+    const page = await chat.listThreads!({ scope: 'mine', limit: 20 });
+    expect(page).toMatchObject({
+      hasMore: true,
+      nextBefore: '90',
+      threads: [expect.objectContaining({
+        rootId,
+        rootText: '服务端分页话题',
+        replyCount: 3,
+        following: true,
+        mentionedMe: true,
+        unread: { count: 2, mentioned: true, latest: 90 },
+      })],
+    });
+    expect(requests().some(path => path.includes('/threads'))).toBe(true);
+  });
   it('reuses the identity and the room the list just verified', async () => {
     await render();
     expect(roster.items).toHaveLength(1);
     h.auth.apiFetch.mockClear();
     showChat = true; await render();
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
-    // No second identification, no second snapshot or delta: only what the list never read.
     expect(requests().sort()).toEqual(['/execution-failures', '/executions', '/messages', '/plans', '/v1/actors']);
   });
   it('lets the realtime handshake refresh personal metadata without re-reading an unchanged room', async () => {
@@ -315,8 +466,6 @@ describe('opening a group the account already knows', () => {
     expect(requests().filter(path => roomReads.includes(path))).toEqual([]);
     expect(chat.state.kind).toBe('ready');
   });
-  // Review finding on the first version: a failed actor read became an empty list that the
-  // handshake then reused, so the owner's running companions stayed without their computer.
   it('asks for the actor list again at the handshake when the first read of it failed', async () => {
     const socket = sockets();
     const original = h.auth.apiFetch.getMockImplementation()!;
@@ -330,7 +479,6 @@ describe('opening a group the account already knows', () => {
     fail = false; h.auth.apiFetch.mockClear();
     await socket.frame({ type: 'ready', actorId: self });
     expect(requests().filter(path => path === '/v1/actors')).toHaveLength(1);
-    // Once read, the next handshake-only refresh leaves it alone.
     h.auth.apiFetch.mockClear();
     await socket.frame({ type: 'changes', scope: `actor:${self}`, cursor: '2', changes: [{ type: 'read.changed', entityId: id,
       data: { readSeq: '0', threadRootId: null, following: false, muted: false } }] });
@@ -369,19 +517,15 @@ describe('opening a group the account already knows', () => {
     h.auth.apiFetch.mockClear();
     await act(async () => { await chat.markRead!(messages.map(message => message.id)); });
     const event = (cursor: string, data: unknown) => socket.frame({ type: 'changes', scope: `actor:${self}`, cursor, changes: [{ type: 'read.changed', entityId: id, data }] });
-    // The echo of this phone's own read.
     await event('3', { readSeq: '7', threadRootId: null, following: false, muted: false, markedUnread: false, notificationScope: null });
     expect(requests()).toEqual(['/read']);
     expect(mainRead()?.read_seq).toBe('7');
-    // Another device of the account mutes the group: shown here without a request.
     await event('4', { readSeq: '7', threadRootId: null, following: false, muted: true, markedUnread: false, notificationScope: null });
     expect(requests()).toEqual(['/read']);
     expect(shown()?.notificationMode).toBe('none');
     expect(mainRead()).toMatchObject({ read_seq: '7', muted: true });
-    // A position this phone cannot merge (an older server's bare event) still refreshes it.
     await event('5', { readSeq: '7' });
     expect(requests()).toEqual(expect.arrayContaining(['/snapshot']));
-    // A membership preference changes independently of the group's message cursor.
     notificationScope = 'all';
     h.auth.apiFetch.mockClear();
     await socket.frame({ type: 'changes', scope: `actor:${self}`, cursor: '8',
@@ -391,8 +535,6 @@ describe('opening a group the account already knows', () => {
   });
 });
 
-// Unit, group-open latency: each refresh serialized the whole page to disk before the screen
-// could draw it, and again a moment later when the thread summaries arrived.
 it('saves a refreshed page once after it is drawn, and at once when the outbox depends on it', async () => {
   const saved = (text: string) => [...h.history.values()].some(value => value.includes(text));
   const page = (text: string) => ({ version: 1 as const, self, actors: [], page: { snapshot: { room, members: [], messages: [], cursor: '1' } as never, before: null,
@@ -400,10 +542,9 @@ it('saves a refreshed page once after it is drawn, and at once when the outbox d
   vi.useFakeTimers();
   try {
     const first = cacheChatMessages(id, page('first-draft'), true), second = cacheChatMessages(id, page('second-draft'), true);
-    // Memory answers immediately; the disk waits for the burst to end.
     expect(peekChatMessages(id)?.page.messages[0].content[0].text).toBe('second-draft');
     await vi.advanceTimersByTimeAsync(399);
-    expect(h.history.size).toBe(0);
+    expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(saved('second-draft')).toBe(true);
@@ -419,10 +560,6 @@ it('saves a refreshed page once after it is drawn, and at once when the outbox d
   } finally { vi.useRealTimers(); }
 });
 
-// Review on #13593 (unit, direct entry): settings that cannot be read fall back to the chat page's group.
-// That fallback first carried no 「群里的 Cindy」 value at all, then an older one: the chat page read the room
-// at revision 1 (on), the settings at revision 2 (off), and offline the switch went back to on. The account
-// keeps the newest value it has read by revision, in memory; writing still needs this opening's settings read.
 it('shows the newest group Cindy value read online when direct settings reopen offline', async () => {
   const admin = { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'admin', avatar: null };
   const original = h.auth.apiFetch.getMockImplementation()!;
@@ -441,7 +578,6 @@ it('shows the newest group Cindy value read online when direct settings reopen o
   function Screen() { chat = useBotGroupChat(host, id); return chat.state.kind === 'ready' ? createElement(Sheet, { group: chat.state.group }) : null; }
   await render(Screen);
   await vi.waitFor(() => expect(chat.state).toMatchObject({ kind: 'ready', group: { revision: 1, assistantEnabled: true } }));
-  // Someone turns it off; only the settings read sees it, the chat page has had no reason to read again.
   server = { ...server, revision: 2, assistant: false };
   open = true; await render(Screen);
   await vi.waitFor(() => expect(settings?.ready).toBe(true));
@@ -455,10 +591,6 @@ it('shows the newest group Cindy value read online when direct settings reopen o
   expect(h.auth.apiFetch.mock.calls.some(([, options]) => options.method === 'PATCH')).toBe(false);
 });
 
-// Review on #13593 (unit, direct entry): a group opened from the phone's saved copy has no server capabilities
-// until the chat page's own refresh lands. Settings read online (revision 2, off) and reopened offline then hid
-// the row, because the fallback asked the chat page's copy whether the server has the switch. The known value
-// is looked up by account, own actor and group alone.
 it('shows the group Cindy value read by settings when the chat page is still a saved copy without capabilities', async () => {
   const admin = { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'admin', avatar: null };
   const original = h.auth.apiFetch.getMockImplementation()!;
@@ -471,7 +603,6 @@ it('shows the group Cindy value read by settings when the chat page is still a s
     if (offline) throw new Error('NETWORK_ERROR');
     if (path === '/v1/me') return identity ?? me;
     if (path.endsWith('/snapshot')) return { room: server, members: [admin], messages: [], cursor: '1' };
-    // The chat page's own refresh does not finish yet; only the settings read (snapshot and /me) gets through.
     if (stall) return new Promise(() => {});
     if (path.endsWith('/members')) return [admin];
     return original(path, options);
@@ -480,7 +611,6 @@ it('shows the group Cindy value read by settings when the chat page is still a s
   let settings!: ReturnType<typeof useBotGroupSettingsManagement>;
   function Sheet({ group }: { group: Parameters<typeof useBotGroupSettingsManagement>[0] }) { settings = useBotGroupSettingsManagement(group, open); return null; }
   function Screen() { chat = useBotGroupChat(host, id); return chat.state.kind === 'ready' ? createElement(Sheet, { group: chat.state.group }) : null; }
-  // A first visit saves the group to disk; signing in again starts a new account session with nothing in memory.
   await render(Screen);
   await vi.waitFor(() => expect(chat.state).toMatchObject({ kind: 'ready', group: { revision: 1, assistantEnabled: true } }));
   await act(async () => { root!.unmount(); root = undefined; });
@@ -505,7 +635,6 @@ it('shows the group Cindy value read by settings when the chat page is still a s
   expect(h.auth.apiFetch.mock.calls.some(([, options]) => options.method === 'PATCH')).toBe(false);
 });
 
-// Integration tier: real hook, real disk store, controlled native IO / HTTP.
 it('reopens saved history offline from memory and disk, and purges it after membership loss', async () => {
   setMobileAuthOwner('owner'); showChat = true; await render();
   expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
@@ -515,13 +644,10 @@ it('reopens saved history offline from memory and disk, and purges it after memb
   await render();
   expect(chat.state.kind).toBe('ready');
   await act(async () => { root!.unmount(); root = undefined; });
-  // A new account generation drops the JS cache; the same account can still read its disk.
   setMobileAuthOwner(null); peekChatMessages(id); setMobileAuthOwner('owner');
   await render();
   expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
   h.auth.apiFetch.mockRejectedValue({ status: 403 });
-  // Screens of one account share its reads in flight; the stalled ones end as request timeouts
-  // and leave the saved conversation on screen. Reopening then asks the server again.
   await act(async () => { stalled.splice(0).forEach(reject => reject(new Error('REQUEST_TIMEOUT'))); });
   expect(chat.state.kind).toBe('ready');
   await act(async () => { root!.unmount(); root = undefined; });
@@ -543,8 +669,6 @@ it('does not show one account\'s saved group to another account', async () => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-// Unit / PR #10861: exercise the real hook/client with a bot and its authenticated owner.
-// The old fixture used a human as the target; cover both an owned future skip and a refused foreign one.
 it.each([true, false])('sends a future skip only for an owned companion (owned=%s)', async owned => {
   const planId = '00000000-0000-4000-8000-000000000040';
   const companion = { id: '00000000-0000-4000-8000-000000000003', kind: 'bot', state: 'joined', name: 'Bot',
@@ -575,9 +699,6 @@ it.each([true, false])('sends a future skip only for an owned companion (owned=%
   expect(writes[0]).not.toHaveProperty('executionId');
 });
 
-// #5759, unit: exercise the actual direct hook/client, not the remote-resource
-// mock. A human-signed proposal previously rendered as text and rejected plan-start.
-// The blur cases retain the original group in the navigation stack while its snapshot is pending.
 it.each(['receipt', 'leave', 'unmount', 'blur', 'refocus', 'blur-before-submit'])('handles a direct plan action across %s without a duplicate or stale write', async transition => {
   const planId = '00000000-0000-4000-8000-000000000040';
   let plan = { id: planId, revision: 2, creator_id: self, organizer_id: self, source_message_id: self,
@@ -626,7 +747,6 @@ it.each(['receipt', 'leave', 'unmount', 'blur', 'refocus', 'blur-before-submit']
     if (transition !== 'blur-before-submit') {
       expect(h.auth.apiFetch.mock.calls.some(([path, options]) => path.includes('/plans/') && options.method === 'POST')).toBe(false);
     } else {
-      // Auth can still be awaiting a token after preflight; the real transport must not send.
       expect(fetch).not.toHaveBeenCalled();
     }
     if (transition === 'refocus') {
@@ -642,7 +762,6 @@ it.each(['receipt', 'leave', 'unmount', 'blur', 'refocus', 'blur-before-submit']
   expect(h.link.invoke).not.toHaveBeenCalled();
 });
 
-// #8456, unit: refresh while a positional edit is open; the old callback must not borrow a newer revision.
 it('rejects a stale step edit after refresh and sends the displayed revision on a new edit', async () => {
   const planId = '00000000-0000-4000-8000-000000000040';
   let plan = { id: planId, revision: 2, creator_id: self, organizer_id: self,
@@ -666,8 +785,6 @@ it('rejects a stale step edit after refresh and sends the displayed revision on 
   expect(writes).toEqual([expect.objectContaining({ expectedRevision: 3, action: 'start' })]);
 });
 
-// #7847 review: real hook/client pagination must survive a concurrent summary read.
-// Existing root-loss tests never completed hydration between starting and finishing an older page (unit).
 it('keeps an older page when thread summary hydration finishes while it is loading', async () => {
   const initial = Array.from({ length: 100 }, (_, index) => ({
     id: `00000000-0000-4000-8000-${String(300 - index).padStart(12, '0')}`, seq: String(300 - index),
@@ -703,8 +820,6 @@ it('keeps an older page when thread summary hydration finishes while it is loadi
   expect(chat.loadingOlder).toBe(false);
 });
 
-// #7847: the real hook must retain an older thread page when following changes during the request.
-// Unit: the hydration regression above does not exercise the follow acknowledgement and reload.
 it.each([false, true])('settles following without losing a concurrent older page (pagination fails=%s)', async paginationFails => {
   const initial = Array.from({ length: 100 }, (_, index) => ({
     id: `00000000-0000-4000-8000-${String(300 - index).padStart(12, '0')}`, seq: String(300 - index),
@@ -779,7 +894,6 @@ it('lists and opens an existing joined server group with all computers and the r
   await act(async () => { await send({ text: 'hello', clientId: 'fixture-operation', mentions: { all: false, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'fixture-operation', content: [{ type: 'text', text: 'hello' }], mentions: [] } }));
 });
-// #6907: the hook must pass direct-room scope to the real client's quote projection (unit tier).
 it('keeps the account owner label when quoting from a direct phone entry', async () => {
   const botId = '00000000-0000-4000-8000-000000000003';
   const owner = { id: self, kind: 'human', state: 'joined', name: 'Nickname A', ownerActorId: self, ownerName: '', role: 'member', avatar: null };
@@ -800,33 +914,82 @@ it('keeps the account owner label when quoting from a direct phone entry', async
     mentions: [botId], content: [expect.objectContaining({ data: expect.objectContaining({ authorName: 'Companion X (Account B)' }) }), { type: 'text', text: 'Agreed' }],
   }) }));
 });
-// Direct mobile thread replies use the real outbox and HTTP serializer. A named
-// companion must be the sole recipient even when public Cindy wrote the root.
-it.each([false, true])('addresses a bot-authored thread with an explicit target=%s', async explicit => {
+it.each([
+  ['standard', 'all'], ['standard', 'mentioned'], ['topic', 'all'], ['topic', 'mentioned'],
+])('addresses replies in a %s group with %s response mode', async (chatMode, responseMode) => {
   const author = '00000000-0000-4000-8000-000000000003';
   const personal = '00000000-0000-4000-8000-000000000004';
   const member = { id: author, kind: 'bot', state: 'joined', name: 'Cindy', role: 'member', ownerActorId: null };
   const root = { id: self, seq: '1', authorId: author, author: { kind: 'bot', name: 'Cindy' },
     content: [{ type: 'text', text: 'Topic' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+  const replyId = '00000000-0000-4000-8000-000000000005';
+  const quoted = { ...root, id: replyId, seq: '2', authorId: personal, threadRootId: self };
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
     const members = [member, { ...member, id: personal, ownerActorId: self }];
-    if (path.endsWith('/snapshot')) return { room, members, messages: [root], cursor: '1' };
+    if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: chatMode, response_mode: responseMode }, members, messages: [root], cursor: '2' };
+    if (path.endsWith('/messages/' + replyId)) return quoted;
     if (path.endsWith('/members')) return members;
     if (path.includes('/messages?')) return [];
     if (path.endsWith('/messages/' + self)) return root;
     return original(path, options);
   });
   showChat = true; threadRootId = self; await render();
-  await act(async () => { await send({ clientId: 'thread-recipient', text: 'Please reply', mentions: { all: false, botIds: explicit ? [personal] : [] } }); });
-  expect(h.auth.apiFetch).toHaveBeenCalledWith('/v1/conversations/' + id + '/messages', expect.objectContaining({
-    method: 'POST', body: expect.objectContaining({ threadRootId: self, mentions: [explicit ? personal : author] }),
-  }));
+  const submit = (clientId: string, botIds: string[], quoteId?: string) => act(async () => {
+    await send({ clientId, text: 'Please reply', mentions: { all: false, botIds }, ...(quoteId ? { quote: { messageId: quoteId } } : {}) });
+  });
+  await submit('plain-reply', []);
+  await submit('directed-reply', [personal]);
+  if (chatMode === 'topic') {
+    await submit('quoted-reply', [], replyId);
+    await submit('quoted-reply-and-mentioned', [author], replyId);
+    await submit('quoted-root-and-mentioned', [personal], self);
+  }
+  const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
+  expect(posts.map(([, { body }]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
+    ['plain-reply', self, chatMode === 'topic' ? [] : [author]],
+    ['directed-reply', self, [personal]],
+    ...(chatMode === 'topic' ? [['quoted-reply', self, [personal]], ['quoted-reply-and-mentioned', self, [author]],
+      ['quoted-root-and-mentioned', self, [personal]]] : []),
+  ]);
 });
 
-// Integration: useBotGroupChat -> upload -> durable outbox -> real HTTP serializer.
-// Topic attachment parity: existing media cases only covered the main timeline;
-// an attachment-only topic reply must retain its root in the eventual POST.
+it.each(['all', 'mentioned'])('confirms two topics in reverse order without switching their recipients in %s mode', async responseMode => {
+  const firstRoot = '00000000-0000-4000-8000-000000000011';
+  const secondRoot = '00000000-0000-4000-8000-000000000012';
+  const firstReply = '00000000-0000-4000-8000-000000000013';
+  const secondReply = '00000000-0000-4000-8000-000000000014';
+  const members = ['00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000004'].map(id =>
+    ({ id, kind: 'bot', state: 'joined', role: 'member', name: 'Companion' }));
+  const roots = [firstRoot, secondRoot].map((id, index) => ({ id, seq: String(index + 1), threadRootId: null,
+    authorId: members[index].id, author: { kind: 'bot', name: 'Companion' }, deleted: false, content: [], createdAt: '2026-10-09' }));
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: 'topic', response_mode: responseMode }, members, messages: roots, cursor: '2' };
+    if (path.endsWith('/members')) return members;
+    if (path.includes('/messages?')) return [];
+    const root = roots.find(message => path.endsWith('/messages/' + message.id));
+    if (root) return root;
+    if (path.endsWith('/messages') && options.method === 'POST') return { id: options.body.threadRootId === firstRoot ? firstReply : secondReply };
+    return original(path, options);
+  });
+  showChat = true;
+  for (const [rootId, recipient] of [[firstRoot, members[1].id], [secondRoot, members[0].id]]) {
+    threadRootId = rootId;
+    await render();
+    await act(async () => { await send({ clientId: 'reply-' + rootId, text: 'Please check', mentions: { all: false, botIds: [recipient] } }); });
+  }
+  const pending = () => mobileDurableOutbox.getSnapshot().map(row => [row.chat?.messageId, row.chat?.body?.threadRootId, row.chat?.body?.mentions]);
+  expect(pending()).toEqual([[firstReply, firstRoot, [members[1].id]], [secondReply, secondRoot, [members[0].id]]]);
+  const { settleChatOutbox } = await import('@/chat/chatOutbox');
+  await act(async () => { await settleChatOutbox(mobileDurableOutbox, id, new Set([secondReply])); });
+  expect(pending()).toEqual([[firstReply, firstRoot, [members[1].id]]]);
+  await act(async () => { await settleChatOutbox(mobileDurableOutbox, id, new Set([firstReply])); });
+  expect(pending()).toEqual([]);
+  const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
+  expect(posts.map(([, { body }]) => [body.threadRootId, body.mentions])).toEqual([[firstRoot, [members[1].id]], [secondRoot, [members[0].id]]]);
+});
+
 it.each([
   { text: '', topic: false }, { text: 'look at this', topic: false },
   { text: '', topic: true }, { text: 'look at this', topic: true },
@@ -850,8 +1013,106 @@ it.each([
     ...(topic ? { threadRootId: self } : {}),
     content: [...(text ? [{ type: 'text', text }] : []), { type: 'media', mediaId, caption: 'photo.jpg' }] });
   expect(h.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///photo', 'image/jpeg', {},
-    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' } });
+    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' }, assertCurrent: expect.any(Function) });
   expect(h.link.invoke).not.toHaveBeenCalled(); expect(h.link.openLink).not.toHaveBeenCalled();
+});
+
+it.each(['adopted', 'unclaimed', 'signed out'] as const)('handles an in-flight PUT after the group page unmounts (%s)', async disposition => {
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    options.assertCurrent();
+    if (path.endsWith('/media')) return { id: self, uploadUrl: 'https://upload.example.invalid/signed' };
+    if (path.endsWith('/complete')) return {};
+    return original(path, options);
+  });
+  let releasePut!: () => void;
+  h.put.mockImplementation(() => new Promise<void>(resolve => { releasePut = resolve; }));
+  showChat = true; await render();
+  let adopted = false;
+  const upload = chat.uploadAttachment!({ name: 'a.pdf', size: 42 }, 'file:///picked', {
+    token: 'fixture', isAdopted: () => adopted,
+  });
+  await vi.waitFor(() => expect(h.put).toHaveBeenCalledTimes(1));
+  adopted = disposition !== 'unclaimed';
+  await act(async () => { root!.unmount(); root = undefined; });
+  if (disposition === 'signed out') setMobileAuthOwner(null);
+  releasePut();
+  if (disposition === 'adopted') await expect(upload).resolves.toMatchObject({ id: self });
+  else await expect(upload).rejects.toThrow('OWNER_CHANGED');
+  expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/complete')))
+    .toHaveLength(disposition === 'adopted' ? 1 : 0);
+});
+
+it.each(['before mount', 'after mount', 'near lease expiry'] as const)('delivers a restored native receipt while already backgrounded (%s)', async loadTime => {
+  const account = getMobileAuthOwner().accountKey;
+  const attachment = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
+  const transfer = { transferId: 'uploaded-in-background', kind: 'chat' as const, mediaId: id, roomId: id, mimeType: attachment.mimeType };
+  const startUpload = vi.fn();
+  const acknowledgeUpload = vi.fn(async () => {});
+  const completesLate = loadTime === 'near lease expiry';
+  let uploadComplete: ((outcome: NativeBackgroundUploadOutcome) => void) | undefined;
+  let settleUpload!: (outcome: NativeBackgroundUploadOutcome) => void;
+  const attachUpload = vi.fn(() => new Promise<NativeBackgroundUploadOutcome>(resolve => { settleUpload = resolve; }));
+  let finishSeal!: () => void;
+  const seal = vi.fn(() => new Promise<void>(resolve => { finishSeal = resolve; }));
+  configureNativeBackgroundUploadRuntime({ platform: 'ios', native: {
+    startUpload, acknowledgeUpload, attachUpload,
+    getUploadResult: async transferId => ({ state: completesLate ? 'active' : 'completed', transferId, status: 200 }),
+    addListener: vi.fn((event, listener) => {
+      if (event === 'onUploadComplete') uploadComplete = listener;
+      return { remove() {} };
+    }),
+  } });
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const post = vi.fn(async content => ({ id: self, seq: '2', authorId: self, content,
+    author: { kind: 'human', name: 'Me' }, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null }));
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/complete')) return completesLate ? seal() : {};
+    if (path.endsWith('/messages') && options.method === 'POST') return post(options.body.content);
+    return original(path, options);
+  });
+  const clientId = 'restored-background-send';
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId, text: '', mentions: { all: false, botIds: [] },
+  }, 0, undefined, undefined, {
+    item: buildOutboxItem({ clientId, sessionId: id, text: '', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [{ localId: 'picked', failed: false, kind: 'image', name: attachment.name }] }),
+    uploads: [{ ...attachment, slot: 0, fileName: 'slot-0.jpg', kind: 'image', pendingTransfer: transfer }],
+  });
+  await mobileDurableOutbox.activate('');
+  const restore = () => mobileDurableOutbox.activate(account);
+  function Delivery() { useChatOutboxDelivery(account); return null; }
+  h.appState = 'background';
+  try {
+    if (completesLate) vi.useFakeTimers();
+    if (loadTime !== 'after mount') await restore();
+    await render(Delivery);
+    if (loadTime === 'after mount') await act(restore);
+    if (completesLate) {
+      expect(attachUpload).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_900);
+        const outcome = { transferId: transfer.transferId, status: 200 };
+        uploadComplete!(outcome);
+        settleUpload(outcome);
+      });
+      expect(seal).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+        finishSeal();
+      });
+    }
+    await vi.waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith([
+      { type: 'media', mediaId: id, caption: 'photo.jpg' },
+    ]));
+    expect(acknowledgeUpload).toHaveBeenCalledExactlyOnceWith(transfer.transferId);
+    expect(startUpload).not.toHaveBeenCalled();
+    expect(h.put).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    h.appState = 'active';
+    configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+  }
 });
 
 it('clears a group when the upload prepare rejects its membership', async () => {
@@ -866,6 +1127,81 @@ it('clears a group when the upload prepare rejects its membership', async () => 
   });
   expect(chat.state.kind).toBe('missing');
   expect(h.put).not.toHaveBeenCalled();
+});
+
+it.each(['deliver', 'cancel'] as const)('publishes an already adopted attachment in share order (%s)', async disposition => {
+  const firstId = '00000000-0000-4000-8000-000000000031';
+  const secondId = '00000000-0000-4000-8000-000000000032';
+  const image = { name: 'shared.jpg', mimeType: 'image/jpeg', size: 42, path: '', ext: '.jpg', category: 'image' as const };
+  const first = { ...image, id: firstId, name: 'first.jpg' };
+  const second = { ...image, id: secondId, name: 'second.jpg' };
+  const sent = vi.fn();
+  const abort = vi.fn();
+  const discard = vi.fn();
+  let completeLate!: (attachment: typeof first) => void;
+  const upload = disposition === 'cancel'
+    ? new Promise<typeof first>(resolve => { completeLate = resolve; })
+    : Promise.resolve(first);
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      sent(options.body.content);
+      return { id: self, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' },
+        content: options.body.content, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id);
+    return null;
+  }
+  const onUploadsCommitted = vi.fn((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
+    const target = adopt?.('first');
+    expect(target).toBeDefined();
+    registerAdoptedInFlightUpload(target!.key, target!.prefix, {
+      promise: upload, abort, discard,
+    });
+  });
+  const seen = vi.fn();
+  const unsubscribe = mobileDurableOutbox.subscribe(() => {
+    const row = mobileDurableOutbox.getSnapshot().find(candidate => candidate.item.clientId === 'share-order');
+    if (row && !seen.mock.calls.length) seen(onUploadsCommitted.mock.calls.length);
+  });
+  try {
+    await render(Mounted);
+    const firstOrder = { batchId: 'share', index: 0 };
+    await act(async () => {
+      await chat.act('send', {
+        clientId: 'share-order', text: '', mentions: { all: false, botIds: [] },
+        attachments: [second],
+        attachmentOrder: incomingShareSlotOrder([{ ...firstOrder, index: 1 }, firstOrder]),
+        pendingUploads: [{ localId: 'first', source: { ...first, kind: 'image', uri: 'file:///picked.jpg', incomingShareOrder: firstOrder } }],
+        onUploadsCommitted,
+      });
+    });
+    expect(seen).toHaveBeenCalledExactlyOnceWith(1);
+    if (disposition === 'cancel') {
+      await act(async () => {
+        await chat.act('send', { clientId: 'after-cancel', text: 'next', mentions: { all: false, botIds: [] } });
+        await chat.pendingAction!('share-order', 'cancel');
+      });
+      expect(abort).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'next' }]);
+      completeLate(first);
+      await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith(first));
+    } else {
+      expect(sent).toHaveBeenCalledExactlyOnceWith([
+        { type: 'media', mediaId: firstId, caption: 'first.jpg' },
+        { type: 'media', mediaId: secondId, caption: 'second.jpg' },
+      ]);
+    }
+    expect(h.put).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    clearAdoptedInFlightUploadsForTests();
+  }
 });
 
 it('refuses a late PUT result after account changes before media completion', async () => {
@@ -896,7 +1232,7 @@ it.each(['group', 'direct'])('preserves explicit self only in groups and exclude
   await act(async () => { await send({ text: 'hello', clientId: 'broadcast-only', mentions: { all: true, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'broadcast-only', content: [{ type: 'text', text: 'hello' }], mentions: [other] } }));
 });
-it('imports read_seq and acknowledges only displayed incoming messages with their exact sequences', async () => {
+it.each([false, true])('acknowledges only displayed incoming messages with exact sequences (offline: %s)', async offline => {
   await clearRemoteResourceCache();
   const first = '9007199254740992', second = '9007199254740993';
   const messages = [first, second].map((seq, index) => ({ id: `00000000-0000-4000-8000-${String(index + 20).padStart(12, '0')}`, seq, authorId: id,
@@ -904,7 +1240,10 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
     createdAt: '2026-10-09T10:00:00.123Z', deleted: false, threadRootId: null }));
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
-    if (path.endsWith('/read')) return { readSeq: options.body.readSeq };
+    if (path.endsWith('/read')) {
+      if (offline) throw Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
+      return { readSeq: options.body.readSeq };
+    }
     if (path.includes('/messages?')) return messages;
     const value = await original(path, options);
     return path.endsWith('/snapshot') ? { ...value, messages, cursor: second, reads: [{ thread_key: 'main', read_seq: first }] } : value;
@@ -919,13 +1258,61 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(unread()).toBe(false);
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/read`, expect.objectContaining({
-    method: 'POST', body: { operationId: `read-main:${second}`, readSeq: second },
+    method: 'POST', body: { operationId: `read-main:${id}:${second}`, readSeq: second },
   }));
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'))).toHaveLength(1);
 });
-// Unit: conversation head is unchanged by another device's personal read position.
-// The actual roster refresh must replace snapshot.reads even when message delta is empty.
+it.each(['periodic', 'reset', 'reconnect'] as const)('honors a rate-limited group read receipt during %s recovery', async trigger => {
+  vi.useFakeTimers();
+  const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; close(): void; send: ReturnType<typeof vi.fn> }> = [];
+  vi.stubGlobal('WebSocket', class {
+    readyState = 1; onmessage = null; onopen = null; onclose: (() => void) | null = null; onerror = null;
+    send = vi.fn();
+    constructor() { sockets.push(this); }
+    close() { this.onclose?.(); }
+  });
+  const frame = async (value: unknown) => {
+    await act(async () => sockets.at(-1)!.onmessage!({ data: JSON.stringify(value) }));
+  };
+  const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
+  const readRequests = () => h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'));
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const retryAt = Date.now() + 65_000;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/read')) {
+      if (Date.now() < retryAt) throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt });
+      return { readSeq: options.body.readSeq };
+    }
+    const value = await original(path, options);
+    if (path.endsWith('/snapshot')) return { ...value, reads: [{ thread_key: 'main', read_seq: '0' }] };
+    return value;
+  });
+
+  showChat = true;
+  await render();
+  await frame({ type: 'ready', actorId: self });
+  expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
+  await act(async () => { await chat.markRead!([self]); });
+  expect(readRequests()).toHaveLength(1);
+
+  if (trigger === 'reset') {
+    await frame({ type: 'scope_error', scope: `conversation:${id}`, error: { code: 'RESET_REQUIRED', details: { head: '2' } } });
+    expect(sockets[0].send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '2' }));
+  } else if (trigger === 'reconnect') {
+    await act(async () => sockets[0].close());
+    await tick(1_000);
+    expect(sockets).toHaveLength(2);
+    await frame({ type: 'ready', actorId: self });
+  }
+  expect(readRequests()).toHaveLength(1);
+  await tick(trigger === 'reconnect' ? 59_000 : 60_000);
+  expect(readRequests()).toHaveLength(1);
+  await tick(30_000);
+  expect(readRequests()).toHaveLength(2);
+  expect(readRequests()[1][1].body).toEqual(readRequests()[0][1].body);
+});
+
 it.each(['refresh', 'read-event', 'reconnect'] as const)('refreshes personal read metadata with an unchanged room head on %s', async trigger => {
   const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
   vi.stubGlobal('WebSocket', class {
@@ -1117,18 +1504,20 @@ it('deduplicates computer copies before the server roster discovers a new group'
 });
 
 it('deduplicates server copies from multiple computers while retaining a local legacy group', async () => {
-  h.legacy.items = ['mac', 'pc'].map(deviceId => ({ key: deviceId, host: { deviceId, deviceName: deviceId }, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id }, revision: '1', display: { title: 'Discussion' }, links: [] } }));
+  h.legacy.items = ['mac', 'pc'].map(deviceId => ({ key: deviceId, host: { deviceId, deviceName: deviceId }, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id }, revision: '1', display: { title: 'Discussion' }, links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'assistant' } }] } }));
   h.legacy.isOnline.mockReturnValue(true);
   h.targets = ['mac', 'pc'].map(deviceId => ({ deviceId, deviceName: deviceId }));
   h.legacy.items.push({ ...h.legacy.items[0], key: 'local', item: { ...h.legacy.items[0].item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'old-local-group' } } });
   await render(); expect(roster.items.map(row => row.item.ref.id)).toEqual([id, 'old-local-group']);
   expect(roster.items[0].host.deviceId).toBe('');
+  expect(roster.items[0].item.links.filter(link => link.rel === 'assistant-session').map(link => link.target)).toEqual([
+    { kind: 'session', sessionId: 'mac::assistant' },
+    { kind: 'session', sessionId: 'pc::assistant' },
+  ]);
   h.auth.apiFetch.mockImplementation(async path => path === '/v1/me' ? { actor: { id: self, kind: 'human' } } : []);
   await act(async () => { await roster.refresh(); });
   expect(roster.items.map(row => row.item.ref.id)).toEqual(['old-local-group']);
 });
-// Regression: desktop archive was honored by neither mobile list path. Keep the
-// server ID for deduplication even when the room must not become a visible row.
 it.each(['list', 'snapshot'] as const)('keeps an archived %s out on cold load, refresh and foreground, including old computer copies', async source => {
   const allowed = h.auth.apiFetch.getMockImplementation()!;
   const legacyHost = { deviceId: 'old-computer', deviceName: 'Old' };
@@ -1320,8 +1709,6 @@ it('merges a computer-confirmed personal removal without requiring direct server
   h.link.status = 'offline'; h.link.getPresenceAvailability = () => false;
 });
 
-// Regression: cold startup previously discarded every server group until the complete
-// list + snapshot fanout returned. Exercise the actual hook across a disk restore (unit).
 it('restores group summaries and member avatars before HTTP, retains them offline, and replaces them authoritatively', async () => {
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
@@ -1341,7 +1728,6 @@ it('restores group summaries and member avatars before HTTP, retains them offlin
   expect(roster.items).toMatchObject([{ key: `chat:${id}`, item: { display: { preview: 'Last discussion' } }, groupMembers: [{ avatarUrl: 'https://avatars.example.invalid/member.png' }], lastReplySequence: '8' }]);
   await act(async () => reject(new Error('offline')));
   expect(roster.items[0].item.display.preview).toBe('Last discussion');
-  // A single snapshot timeout must not erase its known preview or group mark.
   h.auth.apiFetch.mockImplementation(async (path, options) => {
     if (path.endsWith('/snapshot')) throw new Error('timeout');
     return original(path, options);
@@ -1380,8 +1766,6 @@ it('removes a saved roster row when opening the group confirms revoked membershi
   expect(roster.items).toEqual([]);
 });
 
-// Review regression (unit): an absent cache must not settle the first empty screen
-// while HTTP is pending; an authoritative saved empty list may render immediately.
 it.each(['missing', 'empty', 'read-error'] as const)('keeps initial loading correct with %s cache', async mode => {
   if (mode === 'empty') h.disk.set('cindy.remoteResources.v1.owner', JSON.stringify({ chatRosters: { global: { items: [], ids: [] } } }));
   if (mode === 'read-error') {
@@ -1399,8 +1783,6 @@ it.each(['missing', 'empty', 'read-error'] as const)('keeps initial loading corr
   expect(roster.loading).toBe(false);
 });
 
-// Integration: the actual ledger and HTTP adapter survive a process restart after
-// a committed POST loses its response. Existing direct-send tests cannot cover it.
 it.each([
   { withMedia: false, topic: false }, { withMedia: true, topic: false }, { withMedia: true, topic: true },
 ])('persists the exact uncertain send across restart and never rebuilds its recipients (media=$withMedia topic=$topic)', async ({ withMedia, topic }) => {
@@ -1433,8 +1815,6 @@ it.each([
   await store.activate('other-account'); expect(store.getSnapshot()).toEqual([]);
 });
 
-// Integration: drive the mounted bridge, real account client and durable store. Manual runner
-// tests miss shared reads across foregrounds and enqueues during an outstanding pass.
 it.each(['identity', 'list', 'post', 'enqueue', 'history'])('drains the mounted outbox with a held %s request', async stage => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   h.auth.accountGeneration = 20 + ['identity', 'list', 'post', 'enqueue', 'history'].indexOf(stage);
@@ -1505,8 +1885,6 @@ it.each(['identity', 'list', 'post', 'enqueue', 'history'])('drains the mounted 
   }
 });
 
-// Integration: the existing restart tests do not race receipt settlement against
-// a rate-limited POST. Settling room B must not trigger another POST in room A.
 it('does not retry a rate-limited POST when a later room settles during delivery', async () => {
   const store = mobileDurableOutbox;
   const account = store.getAccountId();
@@ -1534,8 +1912,6 @@ it('does not retry a rate-limited POST when a later room settles during delivery
   expect(attempts).toBe(2);
 });
 
-// Review regression (integration): a definitive first-POST rejection is safe to cancel,
-// but a rejection after an unknown earlier outcome cannot revoke its dedup identity.
 it.each([400, 403])('can cancel a definitely refused %s send after reload and unblock the next message', async status => {
   showChat = true; await render();
   const original = h.auth.apiFetch.getMockImplementation()!;
@@ -1545,7 +1921,6 @@ it.each([400, 403])('can cancel a definitely refused %s send after reload and un
   });
   await act(async () => { await send({ text: 'rejected', clientId: 'rejected-first', mentions: { all: false, botIds: [] } }); });
   expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
-  // Reauthorize/reopen the same group; do not silently send the suspended draft.
   h.auth.apiFetch.mockImplementation(original);
   await act(async () => { chat.reload(); });
   const account = getMobileAuthOwner().accountKey;
@@ -1574,7 +1949,6 @@ it('keeps an uncertain send frozen and uncancellable when a later attempt is rej
   await act(async () => { await send({ text: 'uncertain', clientId: 'uncertain-first', mentions: { all: false, botIds: [] } }); });
   await act(async () => {
     await expect(chat.pendingAction!('uncertain-first', 'cancel')).rejects.toThrow('MESSAGE_ALREADY_SENDING');
-    // The background runner retries the already frozen POST using its original ID.
     const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
     await createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).run();
   });
@@ -1584,10 +1958,6 @@ it('keeps an uncertain send frozen and uncancellable when a later attempt is rej
 });
 
 
-// D2 root-404 regression: real mobile entry -> HTTP client -> memory/disk cache.
-// Existing membership tests only reject the whole room, not an authorized reply
-// page followed by a missing root. This integration-tier fixture distinguishes
-// the exact thread lookup exception from room-wide access loss.
 it('keeps main history in memory and on disk when only the thread root is missing', async () => {
   showChat = true; await render();
   expect(peekChatMessages(id)?.page.messages[0]?.id).toBe(self);
@@ -1607,7 +1977,6 @@ it('keeps main history in memory and on disk when only the thread root is missin
   expect(peekChatMessages(id)?.page.messages[0]?.id).toBe(self);
   expect(peekChatMessages(id, self)?.page.messages.map(message => message.id)).toEqual([replyId]);
   await act(async () => { root!.unmount(); root = undefined; });
-  // Discard JS memory without deleting this account's persisted conversations.
   setMobileAuthOwner(null); peekChatMessages(id); setMobileAuthOwner('owner');
   expect((await readChatMessages(id))?.page.messages[0]?.id).toBe(self);
 });
@@ -1628,8 +1997,6 @@ it.each([
     return original(path, options);
   });
   threadRootId = thread ? self : undefined; await render();
-  // Reopening within moments shows what the account just verified; the next verification
-  // (the realtime handshake, or here a return to the foreground) reads the room again.
   if (!thread) await act(async () => h.foreground.forEach(fn => fn('active')));
   expect(chat.state.kind).toBe('missing');
   expect(peekChatMessages(id)).toBeNull();
@@ -1639,9 +2006,6 @@ it.each([
   expect(await readChatMessages(id)).toBeNull();
 });
 
-// PC parity delivery, integration: the real durable ledger and account runner.
-// A confirmed reply plus a failed second POST must survive page settlement and
-// restart without ever re-sending the reply; prior media tests lack this second stage.
 it('restores a failed share after restart, keeps its body, and does not block later replies', async () => {
   const { settleChatOutbox } = await import('@/chat/chatOutbox');
   const storage = { getAllKeys: async () => [...h.disk.keys()], getItem: async (key: string) => h.disk.get(key) ?? null,
@@ -1685,10 +2049,6 @@ it('restores a failed share after restart, keeps its body, and does not block la
     .toMatchObject({ state: 'sent', messageId: shareId });
 });
 
-// #7847 review, integration: a saved share receipt survives restart beyond the
-// snapshot window. Retire it only after its canonical message reaches disk.
-// r4420823552: unlike the known-ID case, a cross-device duplicate acknowledges the
-// share with no ID. Keep its posted marker without repeatedly polling or sending.
 it.each([false, true])('recovers an off-window share after restart without resending (already shared=%s)', async alreadyShared => {
   const storage = { getAllKeys: async () => [...h.disk.keys()], getItem: async (key: string) => h.disk.get(key) ?? null,
     setItem: async (key: string, value: string) => { h.disk.set(key, value); }, removeItem: async (key: string) => { h.disk.delete(key); } };
@@ -1740,8 +2100,6 @@ it.each([false, true])('recovers an off-window share after restart without resen
   expect(alreadyShared ? saved.messages : saved.snapshot.messages).toContainEqual(alreadyShared ? reply : shared);
 });
 
-// The existing runner is the authority across account switches and crash windows.
-// These are ordering/persistence regressions, not a parallel UI failure queue.
 describe('two-stage topic delivery boundaries', () => {
   const reply = '00000000-0000-4000-8000-000000000031';
   const shared = '00000000-0000-4000-8000-000000000032';
@@ -1788,6 +2146,29 @@ describe('two-stage topic delivery boundaries', () => {
     await settleChatOutbox(restored, id, new Set([reply])); expect(restored.getSnapshot()).toHaveLength(1);
     await settleChatOutbox(restored, id, new Set([reply]), new Set([reply])); expect(restored.getSnapshot()).toHaveLength(0);
   });
+  it.each([
+    ['TOPIC_POST_FORBIDDEN', false], ['THREAD_SHARE_FORBIDDEN', false], ['CONVERSATION_NOT_FOUND', true],
+  ] as const)('treats a 403 %s as losing the room only when membership is gone (%s)', async (code, lost) => {
+    const { store, client, runner, accessLost } = await setup();
+    client.send.mockRejectedValueOnce(new ApiError(code, 403, 'refused'));
+    await runner.run();
+    expect(accessLost).toHaveBeenCalledTimes(lost ? 1 : 0);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
+    expect(Boolean(store.getSnapshot()[0].suspended)).toBe(lost);
+  });
+
+  it('marks a refused share to the main chat unavailable and keeps sending later messages', async () => {
+    const { store, client, runner, accessLost, account } = await setup();
+    client.shareToMain.mockRejectedValueOnce(new ApiError('THREAD_SHARE_FORBIDDEN', 403, 'refused'));
+    await runner.run(); await runner.run();
+    expect(client.shareToMain).toHaveBeenCalledOnce();
+    expect(accessLost).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'unavailable', error: 'SHARE_UNAVAILABLE' });
+    await enqueueChatMessage(store, account, id, { clientId: 'next', text: 'next', mentions: { all: false, botIds: [] } }, 0);
+    await runner.run();
+    expect(client.send.mock.calls.map((call: unknown[]) => (call[1] as { clientId: string }).clientId)).toEqual(['both', 'next']);
+  });
+
   it('does not adopt a late share receipt into another account', async () => {
     const { store, client, runner } = await setup(); await runner.run();
     client.shareToMain.mockImplementationOnce(async (_room: string, _reply: string, _root: string, durable: any) => {
@@ -1797,8 +2178,6 @@ describe('two-stage topic delivery boundaries', () => {
     await runner.run(); expect(store.getSnapshot()).toEqual([]);
     await runner.run(); expect(client.shareToMain).toHaveBeenCalledTimes(1);
   });
-  // #7847 review, integration: a deleted off-window share must not revoke the room
-  // or stop the next draft; an actual room rejection must still suspend both.
   it.each(['MESSAGE_NOT_FOUND', 'CONVERSATION_NOT_FOUND'])('scopes a share receipt lookup rejection: %s', async code => {
     const { store, client, runner, accessLost } = await setup();
     await runner.run();
@@ -1838,8 +2217,6 @@ describe('two-stage topic delivery boundaries', () => {
   });
 });
 
-// Regression: mobile group chat must show fresh messages immediately on open and live WS push
-// without discarding messages on secondary 429 metadata failures or double-sweeping the roster.
 describe('incremental mobile group sync and 429 resilience', () => {
   function fakeSockets() {
     const opened: Array<{
@@ -1916,19 +2293,15 @@ describe('incremental mobile group sync and 429 resilience', () => {
       if (path.endsWith('/executions') && executionsError) throw executionsError;
       return original(path, options);
     });
-    // Home roster verifies the room first (leaving the newer message in shared ChatHistory).
     await render();
     expect(roster.items).toHaveLength(1);
-    // Opening the group renders the fresh message immediately even while /executions returns 429.
     showChat = true; await render();
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Old msg' }, { content: 'Fresh from list' }] } });
     expect(chat.online).toBe(true);
     expect(chat.verified).toBe(true);
-    // WS still subscribes at cursor '2' instead of failing and disconnecting.
     const ws = opened.at(-1)!;
     await deliver(ws, { type: 'ready', actorId: self });
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '2' }));
-    // Incoming WS message during the 429 metadata cooldown renders immediately with zero HTTP calls.
     const msg3Id = '00000000-0000-4000-8000-000000000204';
     const msg3 = { id: msg3Id, seq: '3', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'During cooldown' }], createdAt: '2026-11-26T01:03:00Z', deleted: false, threadRootId: null };
     cursor = '3';
@@ -1943,12 +2316,10 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Old msg' }, { content: 'Fresh from list' }, { content: 'During cooldown' }] } });
     expect(h.auth.apiFetch).not.toHaveBeenCalled();
     expect(chat.verified).toBe(true);
-    // Once 429 clears, short-backoff recovery completes metadata well before the old 30s interval.
     executionsError = null;
     h.auth.apiFetch.mockClear();
     await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
     expect(h.auth.apiFetch.mock.calls.some(([path]) => String(path).endsWith('/executions'))).toBe(true);
-    // Access loss (403) on secondary metadata must still revoke immediately, never degrade.
     executionsError = Object.assign(new Error('NOT_MEMBER'), { status: 403, code: 'NOT_MEMBER' });
     await act(async () => { chat.reload(); await vi.advanceTimersByTimeAsync(50); });
     expect(chat.state.kind).toBe('missing');
@@ -2013,19 +2384,16 @@ describe('incremental mobile group sync and 429 resilience', () => {
     const snapshotCallsAfterFocus = h.auth.apiFetch.mock.calls.filter(([p]) => String(p).endsWith('/snapshot')).length;
     expect(snapshotCallsAfterFocus).toBe(10);
 
-    // WS ready immediately after focus must reuse the fresh room heads with zero extra room reads.
     h.auth.apiFetch.mockClear();
     const ws = opened.at(-1)!;
     await deliver(ws, { type: 'ready', actorId: self });
     expect(h.auth.apiFetch.mock.calls.filter(([p]) => String(p).endsWith('/snapshot'))).toHaveLength(0);
     expect(h.auth.apiFetch.mock.calls.filter(([p]) => String(p).endsWith('/executions'))).toHaveLength(0);
 
-    // When 429 hits during an automatic refresh with moved heads, stop hammering the rest of the rooms.
     rooms.forEach(r => { r.head = '2'; });
     rateLimited = true;
     h.auth.apiFetch.mockClear();
     await deliver(ws, { type: 'changes', scope: `actor:${self}`, cursor: '2', changes: [{ type: 'conversation.updated', entityId: rooms[0]!.id, data: {} }] });
-    // First batch of 4 runs in parallel, hits 429, and remaining 6 rooms short-circuit onto cached rows.
     const roomReads = () => h.auth.apiFetch.mock.calls.filter(([path]) =>
       String(path).startsWith('/v1/changes?scope=conversation:') || String(path).endsWith('/snapshot'));
     expect(roomReads()).toHaveLength(4);
@@ -2067,7 +2435,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     await deliver(ws, { type: 'ready', actorId: self });
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'First' }] } });
 
-    // Start a full reload whose /executions read stays in flight while a WS message arrives and is ACKed.
     holdExecutions = true;
     await act(async () => { chat.reload(); for (let tick = 0; tick < 8; tick++) await Promise.resolve(); });
     expect(releaseExecutions).not.toBeNull();
@@ -2079,7 +2446,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     });
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'First' }, { content: 'Arrived mid-load' }] } });
 
-    // Completing the older /executions read must NOT overwrite msg2 with the earlier [msg1] snapshot.
     await act(async () => { releaseExecutions?.(); for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'First' }, { content: 'Arrived mid-load' }] } });
   });
@@ -2159,7 +2525,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     const ws = opened.at(-1)!;
     await deliver(ws, { type: 'ready', actorId: self });
 
-    // Trigger 429 on /executions so previous runningExec stays cached in degraded state.
     const timer = vi.spyOn(globalThis, 'setTimeout');
     execPhase = 'rate-limit';
     await act(async () => { chat.reload(); for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
@@ -2169,7 +2534,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(waits).toContain(waitMs);
     expect(Math.max(...waits)).toBeLessThanOrEqual(600_000);
 
-    // Incoming WS message during cooldown renders immediately and does NOT bypass cooldown via hasLiveRoomWork().
     h.auth.apiFetch.mockClear();
     await deliver(ws, {
       type: 'changes',
@@ -2180,7 +2544,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Working' }, { content: 'Second while cooling down' }] } });
     expect(h.auth.apiFetch).not.toHaveBeenCalled();
 
-    // Once cooldown expires, scheduled recovery reads /executions and settles cleanly.
     execPhase = 'idle';
     await act(async () => { await vi.advanceTimersByTimeAsync(waitMs - 1); });
     expect(h.auth.apiFetch.mock.calls.some(([path]) => String(path).endsWith('/executions'))).toBe(false);
@@ -2216,7 +2579,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     const ws = opened.at(-1)!;
     await deliver(ws, { type: 'ready', actorId: self });
 
-    // A thread reply triggers aggregate repair during cooldown; recovery must NOT be cancelled.
     await deliver(ws, {
       type: 'changes',
       scope: `conversation:${id}`,
@@ -2228,16 +2590,12 @@ describe('incremental mobile group sync and 429 resilience', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
     expect(h.auth.apiFetch.mock.calls.some(([path]) => String(path).endsWith('/executions'))).toBe(true);
 
-    // 403 NOT_MEMBER on /executions must clear the screen immediately even if /plans never resolves.
     execMode = '403';
     hangPlans = true;
     await act(async () => { chat.reload(); for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
     expect(chat.state.kind).toBe('missing');
   });
 
-  // Regression: opening or revisiting a group from a push notification must bypass the 30s local history
-  // snapshot reuse and keep verified=false until the post-notification server read commits.
-  // Production entry: useBotGroupChat -> useChatServerGroup -> chatServerClient -> createChatHistory; tier: integration/unit.
   it('invalidates the 30s local snapshot cache and holds verified=false until a push notification refresh completes', async () => {
     const msg1 = { id: '00000000-0000-4000-8000-000000000301', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Earlier' }], createdAt: '2026-12-02T01:00:00Z', deleted: false, threadRootId: null };
     const msg2 = { id: '00000000-0000-4000-8000-000000000302', seq: '2', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Pushed while away' }], createdAt: '2026-12-02T01:01:00Z', deleted: false, threadRootId: null };
@@ -2273,11 +2631,9 @@ describe('incremental mobile group sync and 429 resilience', () => {
       return original(path, options);
     });
 
-    // Step 1: Home roster checks the room at cursor '1' (populating ChatHistory's 30s checked window).
     await render();
     expect(roster.items).toHaveLength(1);
 
-    // Step 2: A new message arrives on the server within 30s, and user taps its push notification.
     cursor = '2';
     serverMessages = [msg2, msg1];
     gate = defer();
@@ -2288,25 +2644,21 @@ describe('incremental mobile group sync and 429 resilience', () => {
     }
     await render(NotifProbe);
 
-    // Before the network refresh finishes, cached msg1 is shown with verified=false (never falsely verified).
     expect(chat.state.kind).toBe('ready');
     expect(chat.verified).toBe(false);
 
-    // Release the network refresh: ChatHistory must bypass the 30s window and fetch msg2.
     gate.resolve();
     gate = null;
     await act(async () => { for (let tick = 0; tick < 12; tick++) await Promise.resolve(); });
     expect(chat.verified).toBe(true);
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: msg1.id }, { id: msg2.id }] } });
 
-    // Step 3: While already on this group screen, a second push notification arrives for msg3.
     cursor = '3';
     serverMessages = [msg3, msg2, msg1];
     gate = defer();
     notifKey = 'id:push-2';
     await render(NotifProbe);
 
-    // Immediately drops verified to false for the new notificationResponse until its refresh completes.
     expect(chat.verified).toBe(false);
 
     gate.resolve();
@@ -2316,10 +2668,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: msg1.id }, { id: msg2.id }, { id: msg3.id }] } });
   });
 
-  // Regression (PR #14844 Greptile P1 PRRT_kwDOTgdRUs6-o57W): out-of-window edits, deletions,
-  // reactions, and updates arriving while loadReadingPage is in flight must reach the reading window
-  // without polluting the latest page tail.
-  // Production entry: useBotGroupChat -> useChatServerGroup -> chatServerClient -> createChatHistory; tier: integration/unit.
   it('syncs live edits, deletions, reactions, and in-flight updates for unread reading window messages', async () => {
     const sockets: any[] = [];
     vi.stubGlobal('WebSocket', class {
@@ -2347,7 +2695,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
       reactions: [],
       ...extra,
     });
-    // Latest page is 100 messages (1101..1200) so `before` is '1101'; reading page is 50 messages (201..250).
     const tailMessages = Array.from({ length: 100 }, (_, i) => makeMsg(1200 - i, `Tail ${1200 - i}`));
     const readingMessages = Array.from({ length: 50 }, (_, i) => makeMsg(201 + i, `Unread ${201 + i}`));
     const msg201Id = readingMessages[0]!.id;
@@ -2395,7 +2742,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     await receive(roomSocket, { type: 'ready', actorId: self });
     expect(chat.loadReadingPage).toBeDefined();
 
-    // 1. Start loadReadingPage('200', 'after'), and edit msg201 over WS while readingPage is in flight.
     let readingPromise!: ReturnType<NonNullable<typeof chat.loadReadingPage>>;
     await act(async () => {
       readingPromise = chat.loadReadingPage!('200', 'after');
@@ -2414,7 +2760,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
     const readingResult = await readingPromise;
     expect(readingResult.messages.find(m => m.id === msg201Id)?.content).toBe('Edited in flight');
 
-    // 2. Delete msg202 over WS: emitted in latestGroup.messageUpdates without pulling latestGroup.messages below 1101.
     cursor = '1202';
     const deleted202 = makeMsg(202, '', { revision: 2, deleted: true });
     await receive(roomSocket, {
@@ -2429,7 +2774,6 @@ describe('incremental mobile group sync and 429 resilience', () => {
       expect(chat.state.group.messageUpdates?.find(m => m.id === msg202Id)?.deleted).toBe(true);
     }
 
-    // 3. Reaction on msg201 over WS: triggers aggregate refresh via projection and emits updated reactions in messageUpdates.
     cursor = '1203';
     msg201Reactions = [{ emoji: '🔥', count: 1, me: true }];
     await receive(roomSocket, {
@@ -2442,5 +2786,422 @@ describe('incremental mobile group sync and 429 resilience', () => {
     if (chat.state.kind === 'ready') {
       expect(chat.state.group.messageUpdates?.find(m => m.id === msg201Id)?.reactions).toEqual(msg201Reactions);
     }
+  });
+});
+
+describe('foreground group send fast path, concurrency, and backoff', () => {
+  it.each(['compact', 'full'] as const)('projects a %s POST receipt immediately and settles with zero post-send read storm or sensitive log fields', async receiptMode => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { serializeMobileDebugRecord } = await import('@/debug/mobileDebugRecord');
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    const msg1 = { id: self, seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Existing' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    const sentId = '00000000-0000-4000-8000-000000000401';
+    const secretText = 'foreground-secret-message-text';
+    const postedMsg = { id: sentId, seq: '2', revision: 1, authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: secretText }], createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room, members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }], messages: [msg1], cursor: '1' };
+      if (path.includes('/messages?')) return [msg1];
+      if (path.endsWith('/messages') && options?.method === 'POST') {
+        return receiptMode === 'compact' ? { id: sentId, seq: '2', revision: 1 } : postedMsg;
+      }
+      return original(path, options);
+    });
+    const account = getMobileAuthOwner().accountKey;
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: self }] } });
+      h.auth.apiFetch.mockClear();
+      logs.length = 0;
+
+      await act(async () => {
+        await chat.act('send', { clientId: 'fg-direct-1', text: secretText, mentions: { all: false, botIds: [] } });
+        for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+      });
+
+      expect(chat.state).toMatchObject({
+        kind: 'ready',
+        group: { messages: [{ id: self }, { id: sentId, content: secretText }] },
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+
+      const calls = h.auth.apiFetch.mock.calls.map(([path, opts]) => `${opts?.method ?? 'GET'} ${path}`);
+      expect(calls).toEqual([`POST /v1/conversations/${id}/messages`]);
+
+      const sendLog = logs.find(line => line.includes('chat-outbox-send'));
+      expect(sendLog).toBeDefined();
+      expect(sendLog).toContain('"directConfirm":true');
+      expect(sendLog).not.toContain(secretText);
+      expect(sendLog).not.toContain(id);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it('does not lose a confirmed POST to a late refresh at the same change cursor', async () => {
+    const account = getMobileAuthOwner().accountKey;
+    const sentId = '00000000-0000-4000-8000-000000000410';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let readPage = false;
+    let holdActors = false;
+    let releaseActors = () => {};
+    const actorWait = new Promise<void>(resolve => { releaseActors = resolve; });
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') {
+        if (holdActors) await actorWait;
+        return [];
+      }
+      if (path.endsWith('/snapshot') && holdActors) readPage = true;
+      if (path.endsWith('/messages') && options?.method === 'POST') return { id: sentId, seq: '9007199254740994', revision: 1 };
+      return original(path, options);
+    });
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      holdActors = true;
+      await act(async () => { chat.reload(); });
+      expect(readPage).toBe(true);
+      await act(async () => {
+        await chat.act('send', { clientId: 'post-during-refresh', text: 'Keep this message', mentions: { all: false, botIds: [] } });
+      });
+      const expected = { kind: 'ready', group: { messages: [{ id: self }, { id: sentId }] } };
+      expect(chat.state).toMatchObject(expected);
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+      holdActors = false;
+      await act(async () => { releaseActors(); });
+      expect(chat.state).toMatchObject(expected);
+      expect(peekChatMessages(id)?.page.snapshot.cursor).toBe('1');
+      expect(peekChatMessages(id)?.page.messages.map(message => message.id)).toContain(sentId);
+      await act(async () => { flushChatMessageCache(); });
+      const historyPages = [...h.history.entries()].filter(([name]) => name.startsWith('view-'))
+        .map(([, value]) => JSON.parse(value)).filter(value => value.page?.snapshot.room.id === id);
+      expect(historyPages).toHaveLength(1);
+      expect(historyPages[0].page.messages.map((message: { id: string }) => message.id)).toContain(sentId);
+    } finally { releaseActors(); }
+  });
+
+  it('fetches /members only once for a combined mention+quote send and aborts pre-POST reads on background', async () => {
+    const botId = '00000000-0000-4000-8000-000000000402';
+    const quotedId = '00000000-0000-4000-8000-000000000403';
+    const sentId = '00000000-0000-4000-8000-000000000404';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: botId, kind: 'bot', state: 'joined', name: 'Helper', ownerActorId: self, ownerName: 'Me', role: 'member', avatar: null },
+    ];
+    const quotedMsg = { id: quotedId, seq: '1', authorId: botId, author: { kind: 'bot', name: 'Helper' }, content: [{ type: 'text', text: 'Original' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    let memberReads = 0;
+    let holdNextMembers = false;
+    let heldSignal: AbortSignal | undefined;
+    let releaseMembers: (() => void) | undefined;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) return { room, members, messages: [quotedMsg], cursor: '1' };
+      if (path.includes('/messages?')) return [quotedMsg];
+      if (path.endsWith('/members')) {
+        memberReads++;
+        if (holdNextMembers) {
+          holdNextMembers = false;
+          heldSignal = options?.signal;
+          await new Promise<void>(resolve => { releaseMembers = resolve; });
+        }
+        return members;
+      }
+      if (path.endsWith(`/messages/${quotedId}`)) return quotedMsg;
+      if (path.endsWith('/messages') && options?.method === 'POST') {
+        return { id: sentId, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' }, content: options.body.content, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+      }
+      return original(path, options);
+    });
+    const account = getMobileAuthOwner().accountKey;
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      memberReads = 0;
+      await act(async () => {
+        await chat.act('send', {
+          clientId: 'mention-and-quote',
+          text: '@Helper check this',
+          mentions: { all: false, botIds: [botId] },
+          quote: { messageId: quotedId, authorKind: 'bot', authorName: 'Helper', text: 'Original' },
+        });
+        for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+      });
+      expect(memberReads).toBe(1);
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+
+      holdNextMembers = true;
+      await act(async () => {
+        await enqueueChatMessage(mobileDurableOutbox, account, id, {
+          clientId: 'abort-on-bg',
+          text: '@Helper ping',
+          mentions: { all: false, botIds: [botId] },
+        }, 0);
+        for (let tick = 0; tick < 6; tick++) await Promise.resolve();
+      });
+      expect(heldSignal).toBeDefined();
+      expect(heldSignal?.aborted).toBe(false);
+
+      h.appState = 'background';
+      await act(async () => { h.foreground.forEach(fn => fn('background')); });
+      expect(heldSignal?.aborted).toBe(false);
+      expect(h.bgWorkBegin).toHaveBeenCalled();
+
+      await act(async () => {
+        releaseMembers?.();
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+      expect(h.bgWorkEnd).toHaveBeenCalled();
+
+      h.appState = 'active';
+      await act(async () => {
+        h.foreground.forEach(fn => fn('active'));
+        for (let tick = 0; tick < 12; tick++) await Promise.resolve();
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+    } finally {
+      h.appState = 'active';
+      releaseMembers?.();
+    }
+  });
+
+  it.each([429, 503])('preserves FIFO and honors Retry-After on %s without delaying an unrelated transient retry', async statusWithRetryAfter => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T04:00:00Z'));
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { serializeMobileDebugRecord } = await import('@/debug/mobileDebugRecord');
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const roomA = '00000000-0000-4000-8000-000000000501';
+    const roomB = '00000000-0000-4000-8000-000000000502';
+    const roomC = '00000000-0000-4000-8000-000000000503';
+    const roomD = '00000000-0000-4000-8000-000000000504';
+    let releaseA!: () => void;
+    const roomBOrder: string[] = [];
+    let roomCAttempts = 0;
+    let roomDAttempts = 0;
+    let scheduledTimer: ReturnType<typeof setTimeout> | undefined;
+    let scheduledDue = 0;
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: vi.fn(async () => {}),
+      members: vi.fn(async () => []),
+      me: vi.fn(async () => self),
+      actors: vi.fn(async () => []),
+      load: vi.fn(async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null })),
+      send: vi.fn(async (targetRoom: string, input: { clientId: string }) => {
+        if (targetRoom === roomA) {
+          await new Promise<void>(resolve => { releaseA = resolve; });
+          return { id: '00000000-0000-4000-8000-000000000601' };
+        }
+        if (targetRoom === roomB) {
+          roomBOrder.push(`start:${input.clientId}`);
+          await Promise.resolve();
+          roomBOrder.push(`end:${input.clientId}`);
+          return { id: input.clientId === 'b1' ? '00000000-0000-4000-8000-000000000602' : '00000000-0000-4000-8000-000000000603' };
+        }
+        if (targetRoom === roomC) {
+          if (++roomCAttempts === 1) throw Object.assign(new Error('UPSTREAM_BUSY'), { status: 503 });
+          return { id: '00000000-0000-4000-8000-000000000604' };
+        }
+        if (targetRoom === roomD) {
+          if (++roomDAttempts === 1) throw Object.assign(new Error(statusWithRetryAfter === 429 ? 'RATE_LIMITED' : 'UPSTREAM_BUSY'), {
+            status: statusWithRetryAfter, retryAt: Date.now() + 4_000,
+          });
+          return { id: '00000000-0000-4000-8000-000000000605' };
+        }
+        throw new Error('unexpected room');
+      }),
+    } as any;
+    const runner = createChatOutboxDelivery({
+      store,
+      client,
+      current: () => true,
+      canRun: () => true,
+      respectBackoff: true,
+      onRetryScheduled: waitMs => {
+        const due = Date.now() + Math.max(0, waitMs);
+        if (scheduledTimer && scheduledDue <= due) return;
+        if (scheduledTimer) clearTimeout(scheduledTimer);
+        scheduledDue = due;
+        scheduledTimer = setTimeout(() => {
+          scheduledTimer = undefined;
+          scheduledDue = 0;
+          void runner.send(false);
+        }, Math.max(0, waitMs));
+      },
+      accessLost: async () => {},
+    });
+    try {
+      await enqueueChatMessage(store, account, roomA, { clientId: 'a1', text: 'slow room', mentions: { all: false, botIds: [] } }, 0);
+      await enqueueChatMessage(store, account, roomB, { clientId: 'b1', text: 'fast 1', mentions: { all: false, botIds: [] } }, 0);
+      await enqueueChatMessage(store, account, roomB, { clientId: 'b2', text: 'fast 2', mentions: { all: false, botIds: [] } }, 1);
+      await enqueueChatMessage(store, account, roomC, { clientId: 'c1', text: 'secret-503-body', mentions: { all: false, botIds: [] } }, 0);
+      await enqueueChatMessage(store, account, roomD, { clientId: 'd1', text: 'secret-429-body', mentions: { all: false, botIds: [] } }, 0);
+
+      const batch = runner.send(false);
+      for (let tick = 0; tick < 40; tick++) await Promise.resolve();
+
+      expect(roomBOrder).toEqual(['start:b1', 'end:b1', 'start:b2', 'end:b2']);
+      expect(roomCAttempts).toBe(1);
+      expect(roomDAttempts).toBe(1);
+
+      const failLogs = logs.filter(line => line.includes('chat-outbox-send-failed')).join('\n');
+      expect(failLogs).toContain('"status":503');
+      expect(failLogs).toContain('"status":' + statusWithRetryAfter);
+      expect(failLogs).not.toContain('secret-503-body');
+      expect(failLogs).not.toContain('secret-429-body');
+      expect(failLogs).not.toContain(roomC);
+      expect(failLogs).not.toContain(roomD);
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(roomCAttempts).toBe(1);
+      expect(roomDAttempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(roomCAttempts).toBe(2);
+      expect(roomDAttempts).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(3_499);
+      expect(roomDAttempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(roomDAttempts).toBe(2);
+      releaseA();
+      await batch;
+    } finally {
+      releaseA?.();
+      if (scheduledTimer) clearTimeout(scheduledTimer);
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it.each([false, true])('parks a cooling room without spinning (account cooldown: %s)', async accountCooling => {
+    vi.useFakeTimers();
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const second = '00000000-0000-4000-8000-000000000507';
+    let retryAt = 0;
+    let probes = 0;
+    let release = () => {};
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const client = createChatServerClient(async <T,>(path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+      if (method === 'GET') return [] as T;
+      if (path.includes(second)) {
+        await slow;
+        return { id: self } as T;
+      }
+      if (!retryAt) {
+        retryAt = Date.now() + 4_000;
+        throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt });
+      }
+      return { id: self } as T;
+    });
+    const post = vi.spyOn(client, 'send');
+    const runner = createChatOutboxDelivery({ store, client, current: () => true,
+      canRun: () => ++probes < 100, respectBackoff: true,
+      rateLimitRemainingMs: () => accountCooling ? Math.max(0, retryAt - Date.now()) : 0, accessLost: async () => {} });
+    const input = { clientId: 'first', text: 'message', mentions: { all: false, botIds: [] } };
+    try {
+      await enqueueChatMessage(store, account, id, input, 0);
+      await runner.send(false);
+      await enqueueChatMessage(store, account, second, { ...input, clientId: 'second' }, 0);
+      const next = runner.send(true);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(probes).toBeLessThan(100);
+      expect(post.mock.calls.map(([roomId]) => roomId)).toEqual(accountCooling ? [id] : [id, second]);
+      await vi.advanceTimersByTimeAsync(1);
+      const resumed = runner.send(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(post.mock.calls.map(([roomId]) => roomId)).toEqual(accountCooling ? [id, id, second] : [id, second, id]);
+      release();
+      await Promise.all([next, resumed]);
+    } finally { release(); }
+  });
+
+  it.each(['newer page', 'revocation'] as const)('does not overwrite %s when receipt persistence finishes late', async duringWrite => {
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const first = { id: self, seq: '1', revision: 1, authorId: self, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'First' }], createdAt: '2026-11-26T01:00:00Z', deleted: false, threadRootId: null };
+    const sentId = '00000000-0000-4000-8000-000000000508';
+    const pushed = { ...first, id: '00000000-0000-4000-8000-000000000509', seq: '3' };
+    const cache = { version: 1 as const, self, actors: [], page: {
+      snapshot: { room: { ...room, response_mode: 'all' as const, speaking_mode: 'auto' as const }, members: [], messages: [first], cursor: '1' }, messages: [first], before: null,
+    } };
+    await cacheChatMessages(id, cache);
+    let release = () => {};
+    let entered = () => {};
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    const update = store.update.bind(store);
+    const spy = vi.spyOn(store, 'update').mockImplementation(async (row, patch) => {
+      const saved = await update(row, patch);
+      if (patch.state === 'confirming') { entered(); await waiting; }
+      return saved;
+    });
+    const client = createChatServerClient(async <T,>(path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+      if (method === 'POST') return { id: sentId, seq: '2', revision: 1 } as T;
+      throw new Error('Unexpected history request');
+    });
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+    await enqueueChatMessage(store, account, id, { clientId: 'held-receipt', text: 'Sent', mentions: { all: false, botIds: [] } }, 0);
+    const sending = runner.send(false);
+    try {
+      await writing;
+      if (duringWrite === 'revocation') await forgetChatMessages(id);
+      else await cacheChatMessages(id, { ...cache, page: {
+        ...cache.page, snapshot: { ...cache.page.snapshot, cursor: '3' }, messages: [pushed, first],
+      } });
+      release();
+      await sending;
+      const value = await readChatMessages(id);
+      if (duringWrite === 'revocation') {
+        expect(value).toBeNull();
+        expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
+      } else {
+        expect(value?.page.messages.map(message => message.id)).toEqual([pushed.id, sentId, self]);
+        expect(value?.page.snapshot.cursor).toBe('3');
+        expect(store.getSnapshot()).toEqual([]);
+      }
+    } finally { release(); spy.mockRestore(); }
+  });
+
+  it('recovers cleanly after an empty send pass without wedging subsequent sends', async () => {
+    const store = mobileDurableOutbox;
+    const account = store.getAccountId();
+    const client = {
+      personalList: { hidden: () => false },
+      syncListState: vi.fn(async () => {}),
+      members: vi.fn(async () => []),
+      me: vi.fn(async () => self),
+      actors: vi.fn(async () => []),
+      load: vi.fn(async () => ({ snapshot: { room, members: [], messages: [], cursor: '1' }, messages: [], before: null })),
+      send: vi.fn(async () => ({ id: '00000000-0000-4000-8000-000000000606' })),
+    } as any;
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: async () => {} });
+
+    await runner.send(false);
+    await enqueueChatMessage(store, account, id, { clientId: 'after-empty', text: 'hello', mentions: { all: false, botIds: [] } }, 0);
+    await runner.send(false);
+    expect(client.send).toHaveBeenCalledTimes(1);
   });
 });

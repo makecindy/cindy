@@ -6,7 +6,6 @@ import type { AgentKind } from '@cindy/maker-core';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { describe, expect, it, vi } from 'vitest';
 
-// The lifecycle unit owns no credential/runtime I/O.
 vi.mock('../../maker-host/codex-credential-switch.js', () => ({isCredentialModeSwitchBusyError: () => false}));
 
 import {
@@ -55,6 +54,7 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
       return { id: 'team-1', leadSessionId };
     }),
     isOrphanedTeamInit: vi.fn(async () => false),
+    setTeamWorkerPermissionMode: vi.fn(async () => undefined),
     getWorkerPermissionMode: vi.fn(() => 'auto' as const),
     setWorkerPermissionMode: vi.fn((workerPermissionMode) => {
       calls.push(`setWorkerPermissionMode:${workerPermissionMode}`);
@@ -126,9 +126,172 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
   };
 }
 
+it.each(['create', 'enable'])('forwards the original creation lease for %s', async action => {
+  const check = vi.fn();
+  const { deps, service } = createDeps({ getActiveTeamByLead: async () => action === 'create' ? activeTeam() : null });
+  const result = action === 'create'
+    ? await service.createWorker({ leadSessionId: 'lead-1', label: 'tail', role: 'reviewer', agent: 'codex' }, check)
+    : await service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check);
+  expect(result.ok).toBe(true);
+  expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining({ assertLease: check }), expect.any(Function), expect.any(Function));
+});
+
 describe('OrcaLifecycleService', () => {
-  // Unit: an admitted dormant built-in Lead has no live handle. A promotion
-  // must commit without consulting ACP's briefing or runtime hydration state.
+  function leaseScenario(options: { revokeAfterCreate?: boolean } = {}) {
+    const lease = { revoked: false };
+    const error = new Error('lease revoked');
+    const check = () => { if (lease.revoked) throw error; };
+    const releaseCreatedSession = vi.fn(async () => undefined);
+    const { service, deps } = createDeps();
+    vi.mocked(deps.createWorkerInTeam).mockImplementationOnce(async (params, _assertCurrent, onCreated) => {
+      onCreated?.(async () => { check(); }, releaseCreatedSession);
+      if (options.revokeAfterCreate) lease.revoked = true;
+      return createdWorker({ teamId: params.teamId });
+    });
+    return { lease, error, check, releaseCreatedSession, service, deps };
+  }
+
+  it.each(['created', 'placeholder'])('only releases its own session handle when the Worker lease is lost at %s', async stage => {
+    const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario({ revokeAfterCreate: stage === 'created' });
+    deps.getActiveTeamByLead = async () => activeTeam();
+    if (stage === 'placeholder') {
+      vi.mocked(deps.sendWorkerReadyPlaceholder).mockImplementationOnce(async (_params, assertCurrent) => {
+        lease.revoked = true;
+        await assertCurrent?.();
+      });
+    }
+    await expect(service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'codex' }, check)).rejects.toBe(error);
+    expect(releaseCreatedSession).toHaveBeenCalledTimes(1);
+    expect(deps.rollbackCreatedWorker).not.toHaveBeenCalled();
+    expect(deps.markTeamEnded).not.toHaveBeenCalled();
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+    expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
+  });
+
+  it('leaves the shared team and Lead state untouched when the team lease is lost before the ready turn', async () => {
+    const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario();
+    vi.mocked(deps.sendWorkerReadyPlaceholder).mockImplementationOnce(async (_params, assertCurrent) => {
+      lease.revoked = true;
+      await assertCurrent?.();
+    });
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check)).rejects.toBe(error);
+    expect(releaseCreatedSession).toHaveBeenCalledTimes(1);
+    expect(deps.rollbackCreatedWorker).not.toHaveBeenCalled();
+    expect(deps.markTeamEnded).not.toHaveBeenCalled();
+    expect(deps.setSessionOrcaRole).not.toHaveBeenCalledWith('lead-1', null);
+    expect(deps.clearLeadVendorOptions).not.toHaveBeenCalled();
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  });
+
+  it('stops team compensation as soon as the lease is lost during the Worker rollback', async () => {
+    const { lease, error, check, releaseCreatedSession, service, deps } = leaseScenario();
+    vi.mocked(deps.sendWorkerReadyPlaceholder).mockRejectedValueOnce(new Error('ready turn rejected'));
+    vi.mocked(deps.rollbackCreatedWorker).mockImplementationOnce(async () => { lease.revoked = true; });
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check)).rejects.toBe(error);
+    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(
+      { workerId: 'worker-1', workerSessionId: 'worker-session-1', releaseCreatedSession }, check);
+    expect(deps.markTeamEnded).not.toHaveBeenCalled();
+    expect(deps.setSessionOrcaRole).not.toHaveBeenCalledWith('lead-1', null);
+    expect(deps.clearLeadVendorOptions).not.toHaveBeenCalled();
+  });
+
+  it('compensates the team under the held lease with the created session handle', async () => {
+    const { check, releaseCreatedSession, service, deps } = leaseScenario();
+    vi.mocked(deps.sendWorkerReadyPlaceholder).mockRejectedValueOnce(new Error('ready turn rejected'));
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check))
+      .resolves.toMatchObject({ ok: false, errorCode: 'INTERNAL', message: 'ready turn rejected' });
+    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(
+      { workerId: 'worker-1', workerSessionId: 'worker-session-1', releaseCreatedSession }, check);
+    expect(releaseCreatedSession).not.toHaveBeenCalled();
+    expect(deps.markTeamEnded).toHaveBeenCalledWith('team-1', 'failed');
+    expect(deps.setSessionOrcaRole).toHaveBeenLastCalledWith('lead-1', null);
+    expect(deps.clearLeadVendorOptions).toHaveBeenCalledWith('lead-1');
+  });
+
+  it.each(['create', 'enable'].flatMap(action => ['promotion', 'notice'].map(stage => ({ action, stage }))))(
+    'returns the committed $action without publication or rollback when the lease is lost during $stage',
+    async ({ action, stage }) => {
+      const { lease, check, releaseCreatedSession, service, deps } = leaseScenario();
+      if (action === 'create') deps.getActiveTeamByLead = async () => activeTeam();
+      deps.promoteSideChatLead = vi.fn(async (_lead, _team, _worker, assertCurrent, assertCommit) => {
+        await Promise.resolve();
+        await assertCurrent?.();
+        if (stage === 'promotion') lease.revoked = true;
+        assertCommit?.();
+      });
+      deps.notifyBotJoinedCollab = vi.fn(async (_info, assertCurrent) => {
+        await Promise.resolve();
+        lease.revoked = true;
+        assertCurrent?.();
+      });
+      const result = action === 'create'
+        ? service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'codex', botId: 'buddy' }, check)
+        : service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', botId: 'buddy' }, check);
+
+      await expect(result).resolves.toMatchObject({ ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1' });
+      expect(deps.promoteSideChatLead).toHaveBeenCalledWith(
+        'lead-1', action === 'create' ? 'team-existing' : 'team-1', 'worker-1', expect.any(Function), check);
+      expect(deps.notifyBotJoinedCollab).toHaveBeenCalledTimes(stage === 'notice' ? 1 : 0);
+      expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+      expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
+      expect(deps.rollbackCreatedWorker).not.toHaveBeenCalled();
+      expect(deps.markTeamEnded).not.toHaveBeenCalled();
+      expect(releaseCreatedSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['archive', 'remove', 'worktree'])('fences local rollback writes after the %s wait', async stage => {
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const lifecycle = source.indexOf('  const orcaLifecycleService = createOrcaLifecycleService(');
+    const start = source.indexOf('    rollbackCreatedWorker:', lifecycle);
+    const adapter = source.slice(start, source.indexOf('    broadcastSessionCreated,', start));
+    const { lease, error, check } = leaseScenario();
+    const write = vi.fn();
+    const afterWait = async (target: string, beforeWrite?: () => unknown) => {
+      await Promise.resolve();
+      if (target === stage) lease.revoked = true;
+      await beforeWrite?.();
+      write(target);
+    };
+    const bindings = {
+      orcaRemoteWorkers: { rollbackCreatedWorker: async () => false },
+      maker: { getSession: () => undefined },
+      forgetKnownOrcaWorkerSession: vi.fn(),
+      archiveSingleWorkerSession: (_id: string, beforeMutation?: () => Promise<void>) => afterWait('archive', beforeMutation),
+      removeWorker: vi.fn(async (_id: string, assertCurrent?: () => void) => {
+        await Promise.resolve();
+        if (stage === 'remove') lease.revoked = true;
+        assertCurrent?.();
+      }),
+      worktreeManager: { getForSession: () => ({}) },
+      discardWorkerWorktree: (_id: string, assertCurrent?: () => void) => afterWait('worktree', assertCurrent),
+    };
+    const js = ts.transpileModule(
+      `return ({${adapter}}).rollbackCreatedWorker;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    const rollback: OrcaLifecycleDeps['rollbackCreatedWorker'] = new Function(...Object.keys(bindings), js)(...Object.values(bindings));
+
+    await expect(rollback({ workerId: 'worker-1', workerSessionId: 'worker-session-1' }, check)).rejects.toBe(error);
+    expect(write.mock.calls).toEqual(stage === 'archive' ? [] : [['archive']]);
+    expect(bindings.removeWorker).toHaveBeenCalledTimes(stage === 'archive' ? 0 : 1);
+    expect(bindings.forgetKnownOrcaWorkerSession).toHaveBeenCalledTimes(stage === 'worktree' ? 1 : 0);
+  });
+
+  it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {
+    const notifyBotJoinedCollab = vi.fn(async () => {});
+    const { service, deps } = createDeps({ notifyBotJoinedCollab });
+    if (failure) vi.mocked(deps.setLeadVendorOptions).mockRejectedValueOnce(new Error('lead setup failed'));
+    const result = await service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', botId: 'buddy',
+      role: 'reviewer', label: 'reviewer', delegateTask: 'Review',
+    });
+    expect(result.ok).toBe(!failure);
+    if (failure) expect(notifyBotJoinedCollab).not.toHaveBeenCalled();
+    else expect(notifyBotJoinedCollab).toHaveBeenCalledWith({
+      botId: 'buddy', leadSessionId: 'lead-1', workerSessionId: 'worker-session-1',
+    });
+  });
+
   it('starts a dormant built-in Lead without a second engine or role lookup', async () => {
     const readUnavailable = vi.fn(async () => { throw new Error('session metadata unavailable'); });
     const handoff = createAcpLeadBriefingHandoff({
@@ -191,7 +354,6 @@ describe('OrcaLifecycleService', () => {
         : await service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', ...(action === 'enable-task' || action === 'enable-deferred' ? { delegateTask: 'Evaluate' } : {}), deferDelegateTask: action === 'enable-deferred' });
       expect(result.ok).toBe(!revoked);
       expect(nativeCalls).toBe(revoked ? 0 : 1);
-      // Both UI and agent-triggered worker creation promote only after acceptance.
       expect(promoteSideChatLead).toHaveBeenCalledTimes(revoked ? 0 : 1);
       expect(deps.rollbackCreatedWorker).toHaveBeenCalledTimes(revoked ? 1 : 0);
       expect(deps.markTeamEnded).toHaveBeenCalledTimes(revoked && action.startsWith('enable') ? 1 : 0);
@@ -208,8 +370,6 @@ describe('OrcaLifecycleService', () => {
           assertCurrent: async () => { if (scope === 'source' && !allowed) throw new Error('Revoked'); },
         }),
         dispatchWorkerTask: vi.fn(async (_params, assertCurrent): Promise<DispatchWorkerTaskResult> => {
-          // A coordinator drain can reject independently before the queued
-          // result reaches lifecycle; it still owns this queued input only.
           allowed = false;
           await expect(assertCurrent!()).rejects.toThrow('Revoked');
           return {
@@ -458,6 +618,93 @@ describe('OrcaLifecycleService', () => {
       undefined, expect.any(Function));
   });
 
+  it('finishes twelve slow creations after MCP timeout and retries only a confirmed first-task rejection', async () => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+    const { createOrcaMcpServer, createWorkerBatchStore } = await import('../../../../../../packages/lizi-mcps/src/orca/index.js');
+    const { deps, service } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
+    const labels = Array.from({ length: 12 }, (_, index) => `worker-${index}`);
+    vi.useFakeTimers();
+    const admission: string[] = [];
+    deps.createWorkerInTeam = async params => {
+      admission.push(params.label);
+      await new Promise(resolve => setTimeout(resolve, 20_000));
+      return createdWorker({ workerId: params.label, workerSessionId: params.label });
+    };
+    const deliver = deps.dispatchWorkerTask;
+    const attempts = new Map<string, number>();
+    deps.dispatchWorkerTask = async (params, guard) => {
+      const id = params.targetSessionId;
+      const count = (attempts.get(id) ?? 0) + 1;
+      attempts.set(id, count);
+      expect(params.message).toBe(`task for ${id}`);
+      if (id === labels[3]) throw new Error('response channel closed');
+      if ((id === labels[0] && count === 1) || id === labels[2]) {
+        return { dispatched: false, dispatchOutcome: { ...params.dispatchMeta,
+          kind: 'host-send', accepted: false, code: id === labels[2] ? 'DELIVERY_UNKNOWN' : 'HOST_NOT_READY', message: 'fixture' } };
+      }
+      if (id === labels[1]) {
+        return { dispatched: false, queued: true, queuedMessageId: 'queued-first', agentKind: 'codex',
+          wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null,
+          dispatchOutcome: { source: params.dispatchMeta.source, kind: 'session-dispatch', dispatched: true, wakeKind: 'queued' } };
+      }
+      return deliver(params, guard);
+    };
+    const owner = {};
+    let currentOwner = owner;
+    const getWorkerBatchStore = createWorkerBatchStore(() => currentOwner);
+    async function connect(lead: string, agentKind: 'codex' | 'claude-code' | 'pi', loseToolReply = false) {
+      const host = { getWorkerBatchStore, createWorker: service.createWorker.bind(service), listWorkers: async () => ({ ok: true, workers: [] }) };
+      const server = createOrcaMcpServer(host as unknown as Parameters<typeof createOrcaMcpServer>[0],
+        { sessionId: lead, agentKind, workingDir: '/fixture' });
+      const client = new Client({ name: 'fixture', version: '1' });
+      const [left, right] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(left), client.connect(right)]);
+      if (loseToolReply) {
+        const send = left.send.bind(left);
+        left.send = async (...args) => {
+          const [message] = args;
+          if ('result' in message && 'content' in message.result) return;
+          await send(...args);
+        };
+      }
+      return client;
+    }
+    const client = await connect('lead-1', 'codex', true);
+    const inspector = await connect('lead-1', 'claude-code');
+    const finalReader = await connect('lead-1', 'pi');
+    const other = await connect('other-lead', 'claude-code');
+    const list = async (connection: typeof client) => {
+      const reply = await connection.callTool({ name: 'list_workers', arguments: {} });
+      return JSON.parse((reply.content as { text: string }[])[0]!.text).creation_batches;
+    };
+    try {
+      const call = client.callTool({ name: 'create_workers', arguments: {
+        workers: labels.map(label => ({ role: 'developer', agent: 'codex', label, initial_task: `task for ${label}` })),
+      } }, undefined, { timeout: 180_000 });
+      const lost = expect(call).rejects.toThrow(/timed out/i);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await lost;
+      await client.close();
+      expect(await list(other)).toBeUndefined();
+      currentOwner = {};
+      expect(await list(inspector)).toBeUndefined();
+      currentOwner = owner;
+      expect((await list(inspector))[0].results.slice(9)).toMatchObject([
+        { status: 'creating' }, { status: 'pending' }, { status: 'pending' },
+      ]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await list(finalReader))[0]).toMatchObject({ status: 'completed', success_count: 12,
+        results: labels.map((label, i) => ({ label, status: 'created', worker_id: label,
+          initial_task_state: i === 1 ? 'queued' : (i === 2 || i === 3) ? 'unknown' : 'delivered' })) });
+      expect(admission).toEqual(labels);
+      expect(labels.map(id => attempts.get(id))).toEqual([2, ...Array(11).fill(1)]);
+    } finally {
+      vi.useRealTimers();
+      await Promise.all([client.close(), inspector.close(), finalReader.close(), other.close()]);
+    }
+  });
+
   it('keeps a created worker when initial task dispatch throws before vendor dispatch', async () => {
     const { calls, service } = createDeps({
       getActiveTeamByLead: vi.fn(async () => activeTeam()),
@@ -674,6 +921,13 @@ describe('OrcaLifecycleService', () => {
     ]);
   });
 
+  it('forwards the first Worker project and worktree to the same creation boundary', async () => {
+    const { deps, service } = createDeps();
+    const fields = { workingDir: '/project', worktree: { sourceBranch: 'feature' } };
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', ...fields })).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining(fields), undefined, expect.any(Function));
+  });
+
   it('uses and saves the explicitly selected preference for the first UI-created Worker', async () => {
     const { deps, service } = createDeps();
 
@@ -725,6 +979,15 @@ describe('OrcaLifecycleService', () => {
     ]);
   });
 
+  it('passes the explicit independent dialogue intent through the first Worker lifecycle', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', role: 'reader', workerDialogue: true,
+    })).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining({ workerDialogue: true }), undefined, expect.any(Function));
+    expect(vi.mocked(deps.createWorkerInTeam).mock.calls[0]![0]).not.toHaveProperty('workingDir');
+  });
+
   it('places the first worker on another computer and sends its task as plain text', async () => {
     const { deps, service } = createDeps();
     const create = vi.mocked(deps.createWorkerInTeam);
@@ -750,7 +1013,6 @@ describe('OrcaLifecycleService', () => {
       undefined,
       expect.any(Function),
     );
-    // 运行设备上没有读取 Lead 历史的 Worker 桥：不包 UI Assignment。
     expect(vi.mocked(deps.dispatchWorkerTask).mock.calls[0]?.[0].message).toBe('读取 notes.txt 第二行');
   });
 
@@ -1100,15 +1362,11 @@ describe('enableTeam — 孤儿空团队自动回收 (#3555)', () => {
   });
 
   it('并发 enableTeam:in-flight 初始化中的 team 不会被误判孤儿收口(review P1)', async () => {
-    // 竞态:A 已 createActiveTeam、worker/reservation 尚未落地时,B 进来看到
-    // 零 worker 团队。若无 in-flight 守卫,B 会把 A 的 team 判孤儿标 failed,
-    // A 随后把 worker 写进 failed team 并返回成功——结果与持久化状态不一致。
     let releaseCreate!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseCreate = resolve;
     });
     const { deps, service } = createDeps({
-      // 若守卫失效,B 会调用它并走收口——断言它根本不被咨询。
       isOrphanedTeamInit: vi.fn(async () => true),
     });
     let activeTeam: OrcaTeamSnapshot | null = null;
@@ -1224,5 +1482,161 @@ describe('Orca task authority is independent of task creator', () => {
     const authority = await capture(() => current)('lead-1');
     current = { client: {} };
     await expect(authority.assertCurrent()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+});
+
+describe('Full access Lead defaults collaborative Workers to Full access', () => {
+  it('defaults startTeam, createWorker and enableTeam to Full access without overwriting global Auto', async () => {
+    const { deps, service } = createDeps({
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+    });
+
+    await expect(service.startTeam({ leadSessionId: 'lead-1' })).resolves.toMatchObject({
+      ok: true,
+      workerPermissionMode: 'bypassPermissions',
+    });
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+
+    deps.getActiveTeamByLead = vi.fn(async () => activeTeam());
+    await expect(
+      service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w1', agent: 'codex' }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    deps.getActiveTeamByLead = vi.fn(async () => null);
+    await expect(
+      service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', role: 'developer', label: 'dev' }),
+    ).resolves.toMatchObject({ ok: true, workerPermissionMode: 'bypassPermissions' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('honors an explicit Auto start_team override for that team and lets Full access restore it without writing global prefs', async () => {
+    let team: { id: string; leadSessionId: string; workerPermissionMode: 'auto' | 'bypassPermissions' | null } | null = null;
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => team),
+      createActiveTeam: vi.fn(async (leadSessionId: string) => {
+        team = { id: 'team-full', leadSessionId, workerPermissionMode: null };
+        return team;
+      }),
+      setTeamWorkerPermissionMode: vi.fn(async (_teamId: string, mode) => {
+        if (team) team = { ...team, workerPermissionMode: mode };
+      }),
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+    });
+
+    await expect(
+      service.startTeam({ leadSessionId: 'lead-1', workerPermissionMode: 'auto' }),
+    ).resolves.toMatchObject({ ok: true, teamId: 'team-full', workerPermissionMode: 'auto' });
+    expect(deps.setTeamWorkerPermissionMode).toHaveBeenCalledWith('team-full', 'auto');
+
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-auto', agent: 'codex' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    const restarted = createDeps({
+      getActiveTeamByLead: vi.fn(async () => team),
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+    });
+    await restarted.service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-after-restart', agent: 'codex' });
+    expect(restarted.deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-follow-default', agent: 'codex', followsWorkerPermissionDefault: true });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+
+    (deps.setWorkerPermissionMode as ReturnType<typeof vi.fn>).mockClear();
+    await expect(
+      service.startTeam({
+        leadSessionId: 'lead-1',
+        workerPermissionMode: 'bypassPermissions',
+        persistWorkerPermissionMode: false,
+      }),
+    ).resolves.toMatchObject({ ok: true, teamId: 'team-full', workerPermissionMode: 'bypassPermissions', reused: true });
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+
+    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-full', agent: 'codex' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+      undefined,
+      expect.any(Function),
+    );
+  });
+
+  it('keeps plugin host override Auto even when Lead permission mode reports Full access', async () => {
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => activeTeam()),
+      getWorkerPermissionMode: vi.fn(() => 'auto' as const),
+      getLeadPermissionMode: vi.fn(async () => 'bypassPermissions'),
+      getWorkerPermissionModeOverride: vi.fn(async () => ({ permissionMode: 'auto' as const, assertCurrent: async () => undefined })),
+    });
+
+    await expect(service.startTeam({ leadSessionId: 'lead-1' })).resolves.toMatchObject({
+      ok: true,
+      workerPermissionMode: 'auto',
+    });
+    await service.createWorker({
+      leadSessionId: 'lead-1', role: 'worker', label: 'plugin-w', agent: 'codex',
+      followsWorkerPermissionDefault: true, workerPermissionMode: 'bypassPermissions',
+    });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      expect.any(Function),
+      expect.any(Function),
+    );
+    deps.getActiveTeamByLead = vi.fn(async () => null);
+    await expect(service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', role: 'developer', label: 'dev', workerPermissionMode: 'bypassPermissions',
+    })).resolves.toMatchObject({ ok: true, workerPermissionMode: 'auto' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('skips broadcastSessionCreated when the created Worker inherits hidden state', async () => {
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => activeTeam()),
+    });
+    const create = vi.mocked(deps.createWorkerInTeam);
+    const base = create.getMockImplementation()!;
+    create.mockImplementation(async (params, ...rest) => {
+      const created = await base(params, ...rest);
+      return created.ok ? { ...created, hidden: true } : created;
+    });
+
+    const created = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      agent: 'codex' as AgentKind,
+      label: 'hidden-worker',
+    });
+
+    expect(created).toMatchObject({ ok: true, hidden: true });
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+    expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
   });
 });

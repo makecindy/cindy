@@ -58,7 +58,6 @@ const RUNTIME_ACTIVE_SECRET_KEY = 'discord-bot-runtime-active';
 const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = 'discord-bot-lifecycle-announcement';
 const MAX_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
 const DISCORD_CREATE_MESSAGE_MAX_BYTES = 25 * 1024 * 1024;
-// Leave room for multipart framing/content; Discord also caps bot message uploads by file count.
 const DISCORD_UPLOAD_BATCH_BYTES = DISCORD_CREATE_MESSAGE_MAX_BYTES - 1024 * 1024;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const DISCORD_ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -94,38 +93,23 @@ interface DiscordFilePayload {
   name: string;
 }
 
-/** 调用方必须丢弃原轮次的出站内容，不能改用新身份重发。 */
 class DiscordOutputInvalidatedError extends Error {
   readonly code = 'IM_OUTPUT_INVALIDATED';
 }
 
 export interface DiscordIMOptions {
-  /** Owner-scoped atomic storage supplied by the host. Text only; never contains credentials. */
   finalTextStorage?: () => DiscordFinalTextStorage;
-  /** 凭证键名前缀(伙伴自有连接各一个, 缺省空 = 设置页那份)。 */
   secretKeyPrefix?: string;
-  /** 是否注册 `discordBot:*` 设置卡 IPC 并广播状态(缺省 true; 伙伴连接关掉)。 */
   ipc?: boolean;
   resolveImageUrl?: (url: string) => string;
   gatewayFactory?: (ev: DiscordGatewayEvents) => DiscordGateway;
   gatewayOptions?: DiscordGatewayOptions;
   requestAttachment?(url: string, signal: AbortSignal): Promise<{ response: Response; release(): Promise<void> }>;
-  /** Expired-card notice; a function is read at send time so it follows the current UI language. */
   expiredCardNotice?: string | (() => string);
   ownerNoticeText?: Partial<Record<OwnerNoticePhase, string>> | ((phase: OwnerNoticePhase) => string);
-  /** Host runtimes default to silent lifecycle transitions to avoid restart spam. */
   lifecycleAnnouncement?: boolean;
-  /**
-   * 服务器频道白名单的存取（宿主持久化）。缺省 = 不开放任何服务器频道，只有主人私聊。
-   * 读是实时的：白名单一改，下一条消息 / 下一次出站 / 下一次点击就按新配置判定。
-   */
   channelAccess?: DiscordChannelAccessStore;
-  /** 非主人点审批 / 提问卡片时的私密提示。 */
   ownerOnlyCardNotice?: string | (() => string);
-  /**
-   * 个人 bot 的「群成员也能提问」（宿主按频道现读）：白名单里的频道再经它放行成员。白名单自己的
-   * allowMembers（伙伴连接）照旧生效；缺省 = 只认白名单。
-   */
   admitMember?: (lane: DiscordLane) => boolean;
 }
 
@@ -161,7 +145,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   private dmResolverClient: unknown = null;
   private dmResolver: ((userId: string) => Promise<DMChannelLike>) | null = null;
   private readonly dmMessageQueues = new Map<string, Promise<void>>();
-  /** 缓存近期发送的 Message，避免编辑依赖读取历史权限；按插入顺序淘汰，换连接时清空。 */
   private readonly messageCache = new Map<string, { message: FetchedMessage; assertCurrent: () => void }>();
   private suppressNextOnlineNotice = false;
   private pendingOfflineNotice = false;
@@ -209,8 +192,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
     this.lifecycleAnnouncementEnabled = this.opts.lifecycleAnnouncement ?? this.readLifecycleAnnouncement();
-    const token = this.host.secrets.read(this.key(TOKEN_SECRET_KEY))?.trim() ?? '';
-    this.ownerUserId = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY))?.trim() ?? '';
+    const binding = this.readSavedBinding();
+    const token = binding.token?.trim() ?? '';
+    this.ownerUserId = binding.ownerUserId?.trim() ?? '';
     void this.finalTextOutbox.drain();
     if (!this.lifecycleAnnouncementEnabled) {
       this.clearRuntimeActiveMarker();
@@ -240,15 +224,20 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: 'idle' });
   }
 
-  /** 断开网关并丢弃绑在旧连接上的 Message 对象（换号 / 换 bot 后不得继续使用）。 */
   private async destroyGateway(): Promise<void> {
     this.messageCache.clear();
     await this.gateway.destroy();
   }
 
-  /** 本实例的 secret 键名(见 DiscordIMOptions.secretKeyPrefix)。 */
   private key(base: string): string {
     return `${this.opts.secretKeyPrefix ?? ''}${base}`;
+  }
+
+  private readSavedBinding() {
+    return this.host.secrets.readDiscordBinding?.(this.opts.secretKeyPrefix ?? '') ?? {
+      token: this.host.secrets.read(this.key(TOKEN_SECRET_KEY)),
+      ownerUserId: this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY)),
+    };
   }
 
   getConfigState(saveErrorStatus?: IMStatus): DiscordConfigState {
@@ -259,14 +248,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /** 设置里填的主人用户 id; 未填为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
   getFinalTextDeliveryStatus(laneId?: string) { return this.finalTextOutbox.summary(laneId); }
 
-  /** Final text is durable before any terminal send; media is not pinned by this ledger. */
   async commitFinalText(requestId: string, laneId: string, markdown: string, progressMessageId?: string) {
     while (this.configUpdate) await this.configUpdate;
     const anchor = this.finalTextAnchors.get(`${laneId}:${requestId}`);
@@ -280,7 +267,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return { state, assertCurrent: anchor.assertCurrent, imageAbsPaths: this.resolveImageFiles(imageUrls).map(file => file.attachment) };
   }
 
-  /** A bounded bridge over this exact connection, with no token or arbitrary REST access. */
   captureTools(boundLane?: string, assertAccess: () => void = () => undefined, requesterIsOwner = true) {
     const appId = this.botContextId || this.deliveryBotId;
     const generation = this.deliveryBindingGeneration;
@@ -302,7 +288,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     });
   }
 
-  /** Historical bytes use the same staging/media path as the trigger, never a legacy cache. */
   async downloadHistoryAttachments(laneId: string, message: DiscordHistoryMessage): Promise<Pick<IMMessageEvent, 'attachments' | 'unsupported'>> {
     const tools = this.captureTools(laneId);
     tools.assertCurrent();
@@ -326,18 +311,19 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  /**
-   * 保存 token / 主人 id 并重连(设置卡与伙伴连接共用)。失败时回滚到之前的凭证并在
-   * 返回值里带 saveErrorStatus。
-   */
-  async setConfig(payload: unknown): Promise<DiscordConfigState> {
+  async setConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+    const scope = this.host.secrets.prepareDiscordBinding && this.host.accountScope;
+    const account = scope?.capture();
+    const check = scope ? () => {
+      assertCommit?.();
+      if (account == null || !scope.isCurrent(account)) throw new Error('[IM_NOT_READY] IM account changed');
+    } : assertCommit;
     while (this.configUpdate) await this.configUpdate;
     const update = Promise.withResolvers<void>();
     this.configUpdate = update.promise;
     try {
-      // Settle any already-started POST under the old binding before trying another one.
       await this.finalTextOutbox.drain();
-      return await this.applyConfig(payload);
+      return await this.applyConfig(payload, check);
     } finally {
       this.configUpdate = null;
       update.resolve();
@@ -345,10 +331,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async applyConfig(payload: unknown): Promise<DiscordConfigState> {
+  private async applyConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+    assertCommit?.();
     const configResult = (saveErrorStatus?: IMStatus) => this.getConfigState(saveErrorStatus);
-    // IPC handlers are registered before init(). Sync the persisted preference
-    // before any gateway status can queue a lifecycle notice or write its marker.
     this.applyLifecycleAnnouncement(this.readLifecycleAnnouncement());
     const config = isRecord(payload) ? payload : {};
     const token = typeof config.token === 'string' ? config.token.trim() : '';
@@ -358,8 +343,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.setStatus({ kind: 'error', reason: secretWriteFailedReason() });
       return configResult();
     }
-    const previousToken = this.host.secrets.read(this.key(TOKEN_SECRET_KEY));
-    const previousOwnerUserId = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY));
+    const { token: previousToken, ownerUserId: previousOwnerUserId } = this.readSavedBinding();
     const previousRuntimeOwnerUserId = this.ownerUserId;
     const previousDeliveryBotId = this.deliveryBotId;
     const store = this.opts.finalTextStorage?.();
@@ -378,17 +362,29 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       }
     };
 
-    const tokenSaved = token && token !== previousToken ? this.host.secrets.write(this.key(TOKEN_SECRET_KEY), token) : true;
-    const ownerUserIdSaved = ownerUserId && ownerUserId !== previousOwnerUserId
-      ? this.host.secrets.write(this.key(OWNER_USER_ID_SECRET_KEY), ownerUserId)
-      : true;
-    if (!tokenSaved || !ownerUserIdSaved) {
+    const nextOwnerUserId = ownerUserId || previousOwnerUserId?.trim() || this.ownerUserId;
+    const persistConfig = () => {
+      assertCommit?.();
+      const nextToken = token || previousToken;
+      if (nextToken && this.host.secrets.prepareDiscordBinding) {
+        if (nextToken === previousToken && nextOwnerUserId === (previousOwnerUserId ?? '')) return true;
+        const commit = this.host.secrets.prepareDiscordBinding(this.opts.secretKeyPrefix ?? '', nextToken, nextOwnerUserId);
+        return commit?.(assertCommit) ?? false;
+      }
+      const tokenSaved = token && token !== previousToken ? this.host.secrets.write(this.key(TOKEN_SECRET_KEY), token) : true;
+      const ownerUserIdSaved = ownerUserId && ownerUserId !== previousOwnerUserId
+        ? this.host.secrets.write(this.key(OWNER_USER_ID_SECRET_KEY), ownerUserId)
+        : true;
+      if (tokenSaved && ownerUserIdSaved) return true;
       rollback();
+      return false;
+    };
+    const deferred = Boolean(token && (assertCommit || this.host.secrets.prepareDiscordBinding));
+    if (!deferred && !persistConfig()) {
       this.setStatus({ kind: 'error', reason: secretWriteFailedReason() });
       return configResult();
     }
 
-    const nextOwnerUserId = ownerUserId || this.ownerUserId;
     let wasConnectedBeforeReconnect = false;
     if (token) {
       this.connectionRetry.reset();
@@ -396,26 +392,44 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.questionRespondents.clear();
       wasConnectedBeforeReconnect = this.status.kind === 'connected';
       await this.destroyGateway();
-      store?.assertCurrent();
-      this.ownerUserId = nextOwnerUserId;
-      this.suppressNextOnlineNotice = true;
       try {
-        await this.gateway.connect(token);
         store?.assertCurrent();
+        assertCommit?.();
+        if (!deferred) this.ownerUserId = nextOwnerUserId;
+        this.suppressNextOnlineNotice = true;
+        if (deferred) {
+          await this.gateway.connect(token, () => {
+            if (!persistConfig()) throw new Error(secretWriteFailedReason());
+            this.ownerUserId = nextOwnerUserId;
+          });
+        } else {
+          await this.gateway.connect(token);
+          store?.assertCurrent();
+        }
       } catch (err) {
         this.suppressNextOnlineNotice = false;
+        try { assertCommit?.(); }
+        catch (refusal) {
+          await this.reconnectPreviousGateway(previousToken);
+          throw refusal;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
         const failedStatus = mapDiscordLoginErrorToStatus(err);
         this.setStatus(failedStatus);
-        rollback();
+        if (!deferred) rollback();
         await this.reconnectPreviousGateway(previousToken);
+        assertCommit?.();
         return configResult(failedStatus);
       }
     } else if (nextOwnerUserId !== this.ownerUserId) {
       this.configVersion += 1;
       this.questionRespondents.clear();
       this.ownerUserId = nextOwnerUserId;
+    }
+    if (deferred) {
+      try { assertCommit?.(); }
+      catch { return configResult(); }
     }
     try { this.finalTextOutbox.invalidate(); } catch { this.log.warn('DISCORD_OUTBOX_INVALIDATION_FAILED'); }
     this.deliveryBindingGeneration++;
@@ -431,19 +445,18 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return configResult();
   }
 
-  /** Reconnect using stored credentials without changing the binding. */
   async reconnect(): Promise<DiscordConfigState> {
     this.connectionRetry.reset();
     const version = ++this.configVersion;
     await this.destroyGateway();
     if (this.disposing || version !== this.configVersion) return this.getConfigState();
-    const token = this.host.secrets.read(this.key(TOKEN_SECRET_KEY));
-    if (token) await this.reconnectPreviousGateway(token);
+    const binding = this.readSavedBinding();
+    this.ownerUserId = binding.ownerUserId?.trim() ?? '';
+    if (binding.token) await this.reconnectPreviousGateway(binding.token);
     else this.setStatus({ kind: 'idle' });
     return this.getConfigState();
   }
 
-  /** 通知主人、断开并清掉本实例的全部凭证。 */
   async disconnect(): Promise<{ status: IMStatus }> {
     try { this.finalTextOutbox.invalidate(); } catch { this.log.warn('DISCORD_OUTBOX_INVALIDATION_FAILED'); }
     this.deliveryBindingGeneration++;
@@ -472,14 +485,11 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   }
 
   registerIpc(): void {
-    // 伙伴自有连接不注册设置卡 IPC(通道名固定, 第二份实例会重复注册)。
     if (this.opts.ipc === false) return;
 
     this.host.ipc.handle('discordBot:set-config', (payload) => this.setConfig(payload));
     this.host.ipc.handle('discordBot:reconnect', () => this.reconnect());
 
-    // Renderer IPC can run after handler registration but before init(). Read the
-    // persisted preference here instead of exposing the constructor default.
     this.host.ipc.handle('discordBot:get-status', () => ({
       status: this.status,
       ownerUserId: this.ownerUserId || null,
@@ -494,8 +504,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       if (!this.writeLifecycleAnnouncement(enabled)) {
         return {
           ok: false,
-          // Roll back to the persisted source of truth, which may differ from
-          // the runtime cache before init or after an external account change.
           lifecycleAnnouncement: this.readLifecycleAnnouncement(),
         };
       }
@@ -505,7 +513,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
     this.host.ipc.handle('discordBot:disconnect', () => this.disconnect());
 
-    // 服务器频道白名单（设置卡「频道」区）。清单只读连接缓存；保存只收规整后的配置。
     this.host.ipc.handle('discordBot:list-channels', () => ({
       status: this.status,
       guilds: this.listGuilds(),
@@ -514,7 +521,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.host.ipc.handle('discordBot:set-channel-access', payload => this.setChannelAccess(payload));
   }
 
-  /** 机器人当前连接缓存里的服务器与文字频道（含机器人在各频道的权限）；没连上返回空。 */
   listGuilds(): DiscordGuildInfo[] {
     return listBotGuilds(this.gateway.client as unknown as DirectoryClientLike | null);
   }
@@ -529,7 +535,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return write.call(this.opts.channelAccess, normalizeDiscordChannelAccess(payload));
   }
 
-  /** 这条 lane 现在是否允许该身份使用：白名单判定，非主人再看宿主的「群成员也能提问」。 */
   private laneAdmits(lane: DiscordLane, isOwner: boolean): boolean {
     const access = this.readChannelAccess();
     if (isDiscordLaneAdmitted(access, lane, isOwner)) return true;
@@ -541,7 +546,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  /** 当前服务器频道白名单；未配置 / 读失败按「全部不开放」处理（fail-closed）。 */
   private readChannelAccess(): DiscordChannelAccessConfig {
     try {
       return normalizeDiscordChannelAccess(this.opts.channelAccess?.read() ?? EMPTY_DISCORD_CHANNEL_ACCESS);
@@ -664,7 +668,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     initial?: string,
   ): Promise<StreamingTextHandle> {
     const channel = await this.requireTargetChannel(userId);
-    // 服务器频道的流式回复：编辑 / 补传图片同样受发起时的连接代次与白名单约束。
     const assertCurrent = channel.assertCurrent ?? (() => undefined);
     return startStreaming(
       {
@@ -742,7 +745,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return this.status;
   }
 
-  /** Routing identity used by inbound contextId; status.appId is a display tag. */
   get botContextId(): string {
     return this.gateway.appId;
   }
@@ -843,7 +845,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       try {
         h(s);
       } catch {
-        /* swallow */
       }
     }
     if (
@@ -1150,11 +1151,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     );
   }
 
-  /**
-   * 服务器频道 / thread 里的消息。召唤条件全部满足才进业务层：
-   * 在白名单内 → 直接 @ 了机器人 → 发言人是主人，或该频道显式允许成员。
-   * 任何一步不满足都静默丢弃：不回提示（频道里不可被探测）、不落库、不入窗口。
-   */
   private async handleGuildMessage(m: GuildMessageLike): Promise<void> {
     if (this.disposing) return;
     const ownerUserId = this.ownerUserId;
@@ -1186,7 +1182,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     catch { this.log.warn('DISCORD_OUTBOX_DEDUP_UNAVAILABLE'); return true; }
   }
 
-  /** 同一队列键（私聊：发言人+私聊频道；服务器：整条 lane）串行处理，下载慢的附件不乱序。 */
   private enqueueInbound(
     acceptedContext: AcceptedContext,
     key: string,
@@ -1239,7 +1234,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       try {
         h(event);
       } catch {
-        /* swallow */
       }
     }
   }
@@ -1259,7 +1253,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       });
       if (!event) return;
       if (!this.isAcceptedContextCurrent(acceptedContext)) {
-        // 下载期间换代(登出/换号/换 bot): 回滚本次暂存, 不把旧账号的附件留给新账号。
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
@@ -1313,7 +1306,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       if (!event) return;
       assertIngressCurrent();
       event.assertCurrent = assertIngressCurrent;
-      // 附件下载可达数秒：配置换代、白名单被撤销或成员准入被收回，都丢弃这条并回滚暂存。
       if (
         !this.isAcceptedContextCurrent(acceptedContext) ||
         !this.laneAdmits(lane, isOwner)
@@ -1336,7 +1328,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       await this.notifyExpiredInteraction(i);
       return;
     }
-    // 点击人必须是主人：频道里谁都看得到卡片，但审批 / 控制只认主人身份（不是频道管理员）。
     const question = this.questionRespondents.get(event.messageId);
     const isQuestion = event.buttonId.startsWith('aq:') || (event.buttonId === DISCORD_CARD_PAGE_BUTTON_ID && !!question);
     if (isQuestion ? !question || question.closed || question.respondent !== i.user.id : i.user.id !== this.ownerUserId) {
@@ -1344,7 +1335,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       return;
     }
     if (i.guildId) {
-      // 频道已被移出白名单：旧卡不再生效，不能借历史卡片继续驱动该频道的任务。
       const lane = decodeDiscordLaneUserId(event.senderId);
       if (!lane || !isDiscordLaneEnabled(this.readChannelAccess(), lane)
         || (isQuestion && !this.laneAdmits(lane, i.user.id === this.ownerUserId))) {
@@ -1362,7 +1352,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       try {
         h(event);
       } catch {
-        /* swallow */
       }
     }
   }
@@ -1383,7 +1372,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         ephemeral: true,
       });
     } catch {
-      /* best-effort: 不能在频道里公开回复 */
     }
   }
 
@@ -1417,11 +1405,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return this.dmResolver(userId);
   }
 
-  /**
-   * 出站目标：lane id 解到对应服务器频道 / thread，其余按私聊 user id。
-   * lane 每次发送都复核白名单（被撤销后进行中的轮次也发不出去），并确认取回的 channel
-   * 确实属于 lane 里的服务器，绝不凭一个 id 就往别处发。
-   */
   private async requireTargetChannel(userId: string): Promise<DMChannelLike & { assertCurrent?: () => void }> {
     const lane = decodeDiscordLaneUserId(userId);
     if (!lane) return this.requireDmChannel(userId);
@@ -1431,8 +1414,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return {
       id: first.id,
       assertCurrent,
-      // 每次真正发送都重新复核「连接代次 + 白名单」并用当前连接取频道：
-      // 持有这个对象的流式回复 / 分段发送，在白名单被撤销或换了 bot 后不会继续发出内容。
       send: async (payload) => {
         assertCurrent();
         const channel = await this.fetchLaneChannel(lane);
@@ -1444,10 +1425,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /**
-   * 记下发起时的 bot 身份（gateway appId）与 lane，返回复核函数：连接已释放 / 换了 bot / 该频道已不在
-   * 白名单就抛错。同一个 bot 重连不算换代（出站每次都用当前连接取频道，不依赖旧对象）。
-   */
   private captureLaneGuard(lane: DiscordLane): () => void {
     const identity = this.captureIdentityGuard();
     return () => {
@@ -1458,10 +1435,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /**
-   * 记下此刻的 bot 身份（gateway appId）与主人，返回复核函数：实例已释放、换了 bot 或换了主人就抛错。
-   * 同一个 bot、同一个主人的普通重连不算换代。所有会产生副作用的 I/O（发送 / 编辑 / 上传）之前都要过它。
-   */
   private captureIdentityGuard(): () => void {
     const appId = this.gateway.appId;
     const owner = this.ownerUserId;
@@ -1473,7 +1446,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /** 用当前连接取 lane 对应的频道 / thread，并确认它确实属于 lane 里的服务器。 */
   private async fetchLaneChannel(
     lane: DiscordLane,
   ): Promise<{ id: string; send(payload: unknown): Promise<SentMessageLike & FetchedMessage> }> {
@@ -1494,10 +1466,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return { id: channel.id, send: (payload) => send.call(channel, payload) };
   }
 
-  /**
-   * 按 id 取到的服务器频道（缓存没命中时）也要过白名单：lane 由频道自身的 guild / 类型 / 父频道推出。
-   * 私聊频道没有 guildId，不受影响。
-   */
   private assertFetchedChannelAdmitted(channel: unknown): void {
     if (!isRecord(channel) || !channel.guildId) return;
     const lane = discordLaneOfChannel(
@@ -1510,10 +1478,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  /**
-   * lane 的可读名（`服务器 #频道 › thread`），只读连接缓存；缓存里没有就返回 null，
-   * 由调用方保留默认标题（不为取名发请求）。
-   */
   describeLane(userId: string): string | null {
     const lane = decodeDiscordLaneUserId(userId);
     if (!lane) return null;
@@ -1552,11 +1516,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return channel as { messages: { fetch(messageId: string): Promise<FetchedMessage> } };
   }
 
-  /**
-   * 先用手里的 Message 对象（不需要读历史权限），没有再按 id 去频道里取。服务器频道里的编辑 / 更新每次
-   * 都复核白名单与连接代次（缓存命中走发消息时记下的复核函数，未命中按取到的频道自身判定，await 之后再复核）。
-   * `cleanup` 只用于撤掉机器人自己发出的占位 / 过期卡片：撤销白名单后也允许删除，但不允许改内容。
-   */
   private async fetchMessage(messageId: string, opts: { cleanup?: boolean } = {}): Promise<Pick<FetchedMessage, 'edit' | 'delete'>> {
     const cached = this.messageCache.get(messageId);
     let message: FetchedMessage;
@@ -1578,7 +1537,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     if (opts.cleanup) return message;
     assertCurrent();
     return {
-      // 调用方 await 返回后仍可能撤权或换身份，复核必须紧邻真正的编辑 I/O。
       edit: (payload) => { assertCurrent(); return message.edit(payload); },
       delete: () => message.delete(),
     };
@@ -1586,7 +1544,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
   private async uploadImages(messageId: string, absPaths: string[], assertCurrent?: () => void): Promise<void> {
     const { channelId } = decodeMessageId(messageId);
-    // 流式回复带着发起时的复核函数；单独调用时以本次调用开始时的身份为准。
     const guard = assertCurrent ?? this.captureIdentityGuard();
     const client = this.gateway.client as unknown as {
       channels?: { fetch(channelId: string): Promise<unknown> };
@@ -1602,7 +1559,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       name: path.basename(absPath),
     }));
     for (const batch of batchDiscordUploadFiles(files)) {
-      // 每一批上传前都复核身份与白名单：长图集中途撤销白名单或换了 bot，后面的批次不再发。
       guard();
       this.assertFetchedChannelAdmitted(channel);
       await send.call(channel, { files: batch });
@@ -1620,7 +1576,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         await interaction.followUp({ content: notice, ephemeral: true });
         return;
       } catch {
-        /* fall back to DM below */
       }
     }
 
@@ -1628,7 +1583,6 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       const channel = await this.requireDmChannel(i.user.id);
       await channel.send(notice);
     } catch {
-      /* best-effort */
     }
   }
 

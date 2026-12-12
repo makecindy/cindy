@@ -57,8 +57,6 @@ describe('readBackgroundTaskOutputTail', () => {
 
   it('rejects a link whose real target is not an output file', async () => {
     const target = path.join(dir, 'secret.txt');
-    // Junctions need no file-symlink privilege on Windows. Canonical extension
-    // validation must reject either target before inspecting or opening it.
     if (process.platform === 'win32') await fs.mkdir(target);
     else await fs.writeFile(target, 'secret');
     const link = path.join(dir, 'b6.output');
@@ -74,7 +72,6 @@ describe('readBackgroundTaskOutputTail', () => {
   });
 
   it('reads through a symlinked parent directory by checking the canonical path', async () => {
-    // macOS 的 /tmp → /private/tmp 就是这种形态:上级目录是链接,真实目标仍是 .output 文件。
     const realDir = path.join(dir, 'real');
     await fs.mkdir(realDir);
     await fs.writeFile(path.join(realDir, 'b7.output'), 'via link\n');
@@ -130,7 +127,6 @@ describe('readSessionBackgroundTaskOutputTail', () => {
       ok: true,
       text: 'mine\n',
     });
-    // 传路径而不是任务 id 得不到任何文件。
     expect(await readSessionBackgroundTaskOutputTail(source, other)).toEqual({
       ok: false,
       reason: 'unavailable',
@@ -154,6 +150,30 @@ describe('readSessionBackgroundTaskOutputTail', () => {
     expect(await readSessionBackgroundTaskOutputTail(source, 42)).toEqual({
       ok: false,
       reason: 'forbidden',
+    });
+  });
+
+  it('reads an ended task through the session lookup, still under the same path checks', async () => {
+    const ended = path.join(dir, 'ended.output');
+    await fs.writeFile(ended, 'FAIL e2e\n');
+    const outside = path.join(dir, 'secret.txt');
+    await fs.writeFile(outside, 'not an output file\n');
+    const source = {
+      listBackgroundTasks: () => [],
+      findBackgroundTaskOutputFile: (taskId: string) =>
+        taskId === 'ended' ? ended : taskId === 'odd' ? outside : undefined,
+    };
+    expect(await readSessionBackgroundTaskOutputTail(source, 'ended')).toMatchObject({
+      ok: true,
+      text: 'FAIL e2e\n',
+    });
+    expect(await readSessionBackgroundTaskOutputTail(source, 'odd')).toEqual({
+      ok: false,
+      reason: 'forbidden',
+    });
+    expect(await readSessionBackgroundTaskOutputTail(source, 'gone')).toEqual({
+      ok: false,
+      reason: 'unavailable',
     });
   });
 });

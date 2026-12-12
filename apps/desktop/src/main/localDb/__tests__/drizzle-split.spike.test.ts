@@ -188,8 +188,6 @@ function applyMigrationScriptSync(db: Sqlite, fileName: string): void {
     ensureColumnSync(db, 'sessions', 'summary', 'text');
     return;
   }
-  // 占位 SQL + 配套脚本型迁移(加列真身在 drizzle/scripts/*.ts),此处按
-  // 文件名等价模拟;漏登记 = 查询 schema 全列时 no such column。
   if (fileName === '0060_orange_penance.sql') {
     ensureColumnSync(db, 'sessions', 'plan_mode_enabled', 'integer DEFAULT false NOT NULL');
     return;

@@ -6,7 +6,6 @@ import { Alert } from "react-native";
 import * as WebBrowser from "expo-web-browser";
 import { PluginOriginalSettings } from "../plugins/PluginOriginalSettings";
 
-// Card callbacks exercise the original settings boundary without a native WebView or credentials.
 const state = vi.hoisted(() => ({ card: {} as any, notice: undefined as any, owner: true, authorize: vi.fn() }));
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -133,9 +132,6 @@ it("identifies the computer that needs the settings authorization update even af
   expect(state.notice.detail).toBe("plugins.settingsHostUpdateRequired");
 });
 
-// User-reported blank interval: the real wrapper must keep a visible progress
-// indicator and disable the unpainted form until the card reports document readiness.
-// Existing callback tests did not inspect this presentation. Tier: unit, fake WebView only.
 it("shows progress in the configuration area until the page is ready, and on reload", () => {
   const { element } = mount();
   expect(element.querySelector('[role="progressbar"]')).not.toBeNull();

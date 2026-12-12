@@ -13,8 +13,6 @@ describe('RolePillDropdown worker count summary', () => {
         orca?: { rolePill?: Record<string, unknown> };
       };
       const rp = json.orca?.rolePill ?? {};
-      // 传 count 后 i18next 对所有语言都按 _other 解析 (zh/ja/ko 仅 other 复数类别);
-      // en 额外需要 _one, 否则 totalCount===1 时显示 "1 workers" 语法错误。
       const other = rp.workerCountSummary_other;
       expect(other).toEqual(expect.any(String));
       expect(other).toContain('{{totalCount}}');

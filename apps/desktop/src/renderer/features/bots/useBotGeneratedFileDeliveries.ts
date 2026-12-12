@@ -3,10 +3,6 @@ import type { ChatSessionFileContextValue } from '@/components/chat/ChatSessionF
 import { generatedFilesCheckKey } from '@/components/chat/GeneratedFilesCard';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
 
-/** Feed the real file card's visibility back into the teammate projection.
- * Keep confirmations across viewport unmounts, but never across file-context or
- * candidate/time-window changes. No duplicate stat and no persisted chat edits.
- */
 export function useBotGeneratedFileDeliveries(
   items: readonly RenderItem[],
   scope: ChatSessionFileContextValue,
@@ -19,7 +15,6 @@ export function useBotGeneratedFileDeliveries(
   current.current = { scope, candidates };
   const [checked, setChecked] = useState({ scope, visible: new Set<string>() });
   const onGeneratedFilesVisibilityChange = useCallback((checkKey: string, visible: boolean) => {
-    // Ignore completion from a previous session/origin or replaced candidate.
     if (current.current.scope !== scope) return;
     const valid = new Set(current.current.candidates.values());
     if (!valid.has(checkKey)) return;

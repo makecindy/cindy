@@ -89,8 +89,6 @@ it('cancels the shared executor only after the last consumer releases it', async
   secondController.abort();
   await expect(second).rejects.toThrow('FILE_PEER_CANCELLED');
   expect(transferSignal.aborted).toBe(true);
-  // Consumers settle before the abandoned executor cleans its staging file.
-  // A new reader must now start a fresh transfer, not join this cancelled one.
   release();
   expect(executor).toHaveBeenCalledOnce();
   await vi.waitFor(async () => {

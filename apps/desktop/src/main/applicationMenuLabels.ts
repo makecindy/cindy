@@ -1,21 +1,3 @@
-/**
- * macOS 原生应用菜单的四语标签。
- *
- * 单独成模块是为了**能被术语门禁扫到**。它和 i18next 的 locale JSON 一样是用户可见
- * 文案,但不走 i18next,check-i18n-glossary.mjs 只读 locale JSON 扫不到它——引入术语表
- * 时这里就漏掉了「议题」(Issue 的禁用译法)和三处 ASCII 省略号,而这是 macOS 上一直
- * 挂在屏幕顶端的菜单栏。
- *
- * 覆盖它的是 __tests__/applicationMenuLabels.test.ts,与 mobile 影子 catalog 同一套路子:
- * vitest 直接 import 运行时对象,复用 scripts/shared/glossary-rules.mjs 的判定。
- * 之所以要抽出来,是因为原先它嵌在 bootstrap-electron.ts 里,测试一 import 就会拉起
- * 整个 Electron 主进程模块。
- *
- * `installCli*` 一组里的 `{{cmd}}` 是**命令名占位符**,由调用侧按本构建 edition 品牌
- * 替换(global/cn → `cindy`,dev → `cindydev`,见 installCliCommand.ts 的
- * CLI_COMMAND_NAME);`{{path}}` 替换为 symlink 安装路径。文案里的 “Cindy” 指产品/应用
- * 本身,不随命令名变化,故保留。
- */
 import type { SupportedLocale } from '../shared/locale.js';
 
 export type ApplicationMenuLocale = SupportedLocale;
@@ -173,7 +155,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "settings": "Pengaturan…",
     "checkForUpdates": "Periksa pembaruan…",
     "fileMenu": "Berkas",
-    "newMaker": "Sesi baru",
+    "newMaker": "Tugas baru",
     "viewMenu": "Tampilan",
     "toggleSidebar": "Alihkan sidebar",
     "windowMenu": "Jendela",
@@ -206,7 +188,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     settings: '設定…',
     checkForUpdates: 'アップデートを確認…',
     fileMenu: 'ファイル',
-    newMaker: '新規セッション',
+    newMaker: '新規タスク',
     viewMenu: '表示',
     toggleSidebar: 'サイドバーを切り替え',
     windowMenu: 'ウインドウ',
@@ -243,7 +225,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     settings: '설정…',
     checkForUpdates: '업데이트 확인…',
     fileMenu: '파일',
-    newMaker: '새 세션',
+    newMaker: '새 작업',
     viewMenu: '보기',
     toggleSidebar: '사이드바 토글',
     windowMenu: '윈도우',
@@ -281,7 +263,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "settings": "Configuración…",
     "checkForUpdates": "Buscar actualizaciones…",
     "fileMenu": "Archivo",
-    "newMaker": "Nueva sesión",
+    "newMaker": "Nueva tarea",
     "viewMenu": "Ver",
     "toggleSidebar": "Alternar barra lateral",
     "windowMenu": "Ventana",
@@ -314,7 +296,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "settings": "Paramètres…",
     "checkForUpdates": "Rechercher des mises à jour…",
     "fileMenu": "Fichier",
-    "newMaker": "Nouvelle session",
+    "newMaker": "Nouvelle tâche",
     "viewMenu": "Présentation",
     "toggleSidebar": "Afficher/masquer la barre latérale",
     "windowMenu": "Fenêtre",
@@ -347,7 +329,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "settings": "Einstellungen…",
     "checkForUpdates": "Nach Updates suchen…",
     "fileMenu": "Datei",
-    "newMaker": "Neue Sitzung",
+    "newMaker": "Neue Aufgabe",
     "viewMenu": "Ansicht",
     "toggleSidebar": "Seitenleiste umschalten",
     "windowMenu": "Fenster",
@@ -380,7 +362,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "settings": "Definições…",
     "checkForUpdates": "Procurar atualizações…",
     "fileMenu": "Ficheiro",
-    "newMaker": "Nova sessão",
+    "newMaker": "Nova tarefa",
     "viewMenu": "Ver",
     "toggleSidebar": "Mostrar/ocultar barra lateral",
     "windowMenu": "Janela",
@@ -413,7 +395,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
     "settings": "Configurações…",
     "checkForUpdates": "Verificar atualizações…",
     "fileMenu": "Arquivo",
-    "newMaker": "Nova sessão",
+    "newMaker": "Nova tarefa",
     "viewMenu": "Ver",
     "toggleSidebar": "Mostrar/ocultar barra lateral",
     "windowMenu": "Janela",

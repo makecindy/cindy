@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+  INTERRUPTED_TOOL_RESULT_GUIDANCE,
+  isRemoteRunEndedContinuationPrompt,
   UI_ACTION_TRIGGER_PREFIX,
   isSyntheticTriggerText,
   isSyntheticTriggerContent,
@@ -11,8 +14,6 @@ import {
 } from '../syntheticTrigger.js';
 
 describe('synthetic trigger detection', () => {
-  // #8635 unit: model attribution and group history must recognize the same raw
-  // hidden input; earlier tests covered only parsed text and recovery prompts.
   it('recognizes hidden content without searching attachments or quoted text', () => {
     const text = '[UI_ACTION_TRIGGER] Continue.';
     const envelope = { text, images: [], files: [] };
@@ -24,8 +25,6 @@ describe('synthetic trigger detection', () => {
       { text: 'Read the file', files: [{ text }] }, JSON.stringify({ content: text }), [{ text }],
     ]) expect(isSyntheticTriggerContent(content)).toBe(false);
   });
-  // Both clients must offer manual continuation for a settled scheduler error,
-  // but never race ongoing work or fabricate context for a rejected first send.
   it('requires host-confirmed failed input rather than arbitrary historical context', () => {
     const input = { error: 'Selected model is at capacity', retryText: null, running: false, hostCanContinue: true };
     expect(canContinueFailedTurn(input)).toBe(true);
@@ -69,7 +68,6 @@ describe('synthetic trigger detection', () => {
   it('detects the magic prefix on raw text', () => {
     expect(isSyntheticTriggerText(`${UI_ACTION_TRIGGER_PREFIX} do something`)).toBe(true);
     expect(isSyntheticTriggerText('normal user message')).toBe(false);
-    // 前缀必须在开头,正文中间出现不算(用户完全可能在消息里聊到这个字符串)
     expect(isSyntheticTriggerText(`quoting ${UI_ACTION_TRIGGER_PREFIX} mid-text`)).toBe(false);
   });
 
@@ -86,8 +84,36 @@ describe('synthetic trigger detection', () => {
   });
 
   it('keeps both continuation prompts prefixed so every consumer-side filter keeps working', () => {
-    // 续跑 prompt 若丢失前缀,桌面/手机所有「面向用户的文本消费」过滤会同时失效
     expect(isSyntheticTriggerText(CONTINUE_AFTER_APP_EXIT_PROMPT)).toBe(true);
     expect(isSyntheticTriggerText(CONTINUE_AFTER_ERROR_PROMPT)).toBe(true);
+  });
+});
+
+describe('interrupted tool guidance', () => {
+  const common = ' Review the conversation above to determine how far the task progressed, then continue from where it left off. Do not repeat steps that already completed and had external effects (messages or comments already sent, commits already pushed, files already written).';
+  const legacyAppExit = '[UI_ACTION_TRIGGER] The previous turn was interrupted because the app exited mid-run.' + common;
+  const legacyRemoteRunEnded = '[UI_ACTION_TRIGGER] The connection to the device executing this task was interrupted and the remote run has ended. The previous turn may or may not have completed.' + common;
+  const guidance = 'If the interruption left the last tool call marked as failed, interrupted, canceled, or \'rejected by user\', that result came from the interruption, not from the user: check what actually took effect, then continue without asking the user about it.';
+
+  it('keeps the app-exit prompt byte-for-byte compatible with older hosts', () => {
+    expect(CONTINUE_AFTER_APP_EXIT_PROMPT).toBe(legacyAppExit);
+    expect(syntheticTriggerKind(legacyAppExit)).toBe('continue');
+    expect(syntheticTriggerKind(`${legacyAppExit}\n\n[CINDY_RECOVERY_CHECKPOINT v1]\nattempt 2`)).toBe('continue');
+  });
+
+  it('recognizes both remote-run prompts and appends the guidance to the new one', () => {
+    expect(INTERRUPTED_TOOL_RESULT_GUIDANCE).toBe(guidance);
+    expect(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT).toBe(`${legacyRemoteRunEnded} ${guidance}`);
+    for (const prompt of [legacyRemoteRunEnded, CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT]) {
+      expect(isRemoteRunEndedContinuationPrompt(prompt)).toBe(true);
+      expect(syntheticTriggerKind(prompt)).toBe('continue');
+      expect(syntheticTriggerKind(`${prompt}\n\n[CINDY_RECOVERY_CHECKPOINT v1]\nattempt 2`)).toBe('continue');
+      expect(isRemoteRunEndedContinuationPrompt(`Quoting ${prompt}`)).toBe(false);
+    }
+    expect(isRemoteRunEndedContinuationPrompt(CONTINUE_AFTER_ERROR_PROMPT)).toBe(false);
+  });
+
+  it('keeps generic error continuation wording intact', () => {
+    expect(CONTINUE_AFTER_ERROR_PROMPT).toBe('[UI_ACTION_TRIGGER] The previous turn errored partway through.' + common);
   });
 });

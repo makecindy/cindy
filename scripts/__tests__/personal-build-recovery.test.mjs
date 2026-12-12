@@ -11,9 +11,6 @@ import { main } from '../personal-build.mjs';
 import { RecoveryJournal, compatibility, durableWrite } from '../personal-build/recovery.mjs';
 import { blockedAutomaticCandidate, launchSelected, trial, startTrial, readHeartbeat, acquire, validateBootstrap, validateManualUpgrade, restartWithSupervisorLock, waitForOwnedShutdown, fixedAppProcesses } from '../personal-build/automatic.mjs';
 
-// Script integration: the old launcher forgot its fallback at first ready and had no durable trial
-// recovery. Real on-disk journal, separate terminating writer process, injected time (no sleeps).
-// Smallest regression: a candidate reports ready once and exits before its probation completes.
 const fixture = t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-recovery-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -26,8 +23,6 @@ const fixture = t => {
 };
 const evidence = { compatible: true, prepared: true, idle: true, stopped: true };
 
-// Retention planner must preserve journal/candidate pointers even when old, and fail closed on
-// incomplete evidence. Existing recovery tests do not cover cleanup recommendations. Temp FS tier.
 test('retention inventory protects recovery versions and never deletes data', async t => {
   const {retentionPlan}=await import('../personal-build/retention.mjs');
   const f=fixture(t), state=path.join(f.dir,'state');
@@ -46,9 +41,232 @@ test('retention inventory protects recovery versions and never deletes data', as
   assert.equal(retentionPlan(c).entries.every(e=>e.keep),true);
 });
 
-// Handoff integration: previously independent smoke and journal tests missed failures between quit,
-// install and spawn. Exercise the production transaction + installer + trial with temporary bundles
-// and injected process observations/time (no shared profile/port). This is not a real GUI acceptance.
+test('guarded prune supports standalone configs and removes only clean detached obsolete builds', async t => {
+  const { retentionConfig, prunePersonalBuilds } = await import('../personal-build/retention.mjs');
+  const f = fixture(t);
+  const repo = path.join(f.dir, 'source');
+  const state = path.join(f.dir, 'state');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(state, { recursive: true });
+  const git = (args, cwd = repo) => spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(git(['init', '-b', 'main']).status, 0);
+  assert.equal(git(['config', 'user.email', 'test@example.invalid']).status, 0);
+  assert.equal(git(['config', 'user.name', 'Test']).status, 0);
+  fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+  assert.equal(git(['add', 'README.md']).status, 0);
+  assert.equal(git(['commit', '-m', 'init']).status, 0);
+
+  const cfgPath = path.join(state, 'config.json');
+  durableWrite(cfgPath, {
+    version: 1, name: 'personal', region: 'global',
+    app: { checkout: repo, repository: 'makecindy/cindy', exclude: [] },
+    localPlugins: {},
+  });
+
+  const makeBuild = (dirName, createdAt, opts = {}) => {
+    const dir = path.join(state, dirName);
+    const appDir = path.join(dir, 'app');
+    fs.mkdirSync(dir, { recursive: true });
+    if (opts.branch) {
+      assert.equal(git(['worktree', 'add', '-b', opts.branch, appDir, 'HEAD']).status, 0);
+    } else {
+      assert.equal(git(['worktree', 'add', '--detach', appDir, 'HEAD']).status, 0);
+    }
+    if (opts.trackedDirty) fs.writeFileSync(path.join(appDir, 'README.md'), 'edited\n');
+    if (opts.untrackedArtifact) fs.writeFileSync(path.join(appDir, 'personal-native.json'), '{}\n');
+    durableWrite(path.join(dir, 'report.json'), {
+      version: 1, name: 'personal', region: 'global', state: 'checked', createdAt, directory: appDir,
+    });
+    fs.writeFileSync(`${dir}.config.json`, '{}\n');
+    fs.writeFileSync(`${dir}.prepare.log`, 'ok\n');
+    return { dir, appDir };
+  };
+
+  const launcherTarget = makeBuild('v1', '2026-01-01T00:00:00Z');
+  const liveBuild = makeBuild('v2', '2026-01-02T00:00:00Z');
+  const cleanOld = makeBuild('v20', '2026-01-03T00:00:00Z', { untrackedArtifact: true });
+  const dirtyOld = makeBuild('v3', '2026-01-04T00:00:00Z', { trackedDirty: true });
+  const branchOld = makeBuild('v4', '2026-01-05T00:00:00Z', { branch: 'feat/keep-me' });
+  const latestA = makeBuild('v5', '2026-01-06T00:00:00Z');
+  const latestB = makeBuild('v6', '2026-01-07T00:00:00Z');
+  const unrecognized = path.join(state, 'manual-folder');
+  fs.mkdirSync(unrecognized, { recursive: true });
+  fs.writeFileSync(path.join(state, 'launch.command'), `#!/bin/zsh\ncd "${launcherTarget.appDir}"\n`);
+
+  const cfg = await retentionConfig(cfgPath);
+  assert.equal(cfg.standalone, true);
+  assert.equal(path.resolve(cfg.runtime.stateDir), path.resolve(state));
+
+  const liveList = () => [`/usr/bin/node ${liveBuild.appDir}/scripts/dev.mjs`];
+  const dry = prunePersonalBuilds(cfg, { apply: false, listProcesses: liveList });
+  assert.equal(dry.dryRun, true);
+  assert.deepEqual(dry.removed.map(r => path.basename(r.directory)), ['v20']);
+  assert.equal(fs.existsSync(cleanOld.dir), true);
+
+  const failedScan = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => { throw new Error('ps unavailable'); } });
+  assert.equal(failedScan.removed.length, 0);
+  assert.equal(fs.existsSync(cleanOld.dir), true);
+
+  const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: liveList });
+  assert.equal(applied.dryRun, false);
+  assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['v20']);
+  assert.equal(fs.existsSync(cleanOld.dir), false);
+  assert.equal(fs.existsSync(`${cleanOld.dir}.config.json`), false);
+  assert.equal(fs.existsSync(`${cleanOld.dir}.prepare.log`), false);
+  for (const preserved of [launcherTarget.dir, liveBuild.dir, dirtyOld.dir, branchOld.dir, latestA.dir, latestB.dir, unrecognized]) {
+    assert.equal(fs.existsSync(preserved), true, preserved);
+  }
+  const skippedReasons = new Map(applied.skipped.map(s => [path.basename(s.directory), s.reason]));
+  assert.equal(skippedReasons.get('v2'), 'referenced by live process');
+  assert.equal(skippedReasons.get('v3'), 'app worktree has tracked changes');
+  assert.equal(skippedReasons.get('v4'), 'app worktree is not detached');
+  const wtList = git(['worktree', 'list', '--porcelain']).stdout;
+  assert.equal(wtList.includes(path.basename(cleanOld.dir)), false);
+});
+
+test('guarded prune validates plugins worktrees and fails closed on symlinked or broken launcher scripts', async t => {
+  const { retentionConfig, prunePersonalBuilds } = await import('../personal-build/retention.mjs');
+  const f = fixture(t);
+  const appRepo = path.join(f.dir, 'app-source');
+  const pluginsRepo = path.join(f.dir, 'plugins-source');
+  const state = path.join(f.dir, 'state');
+  for (const dir of [appRepo, pluginsRepo, state]) fs.mkdirSync(dir, { recursive: true });
+
+  const initRepo = repo => {
+    const runGit = args => spawnSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.equal(runGit(['init', '-b', 'main']).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'test@example.invalid']).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Test']).status, 0);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+    assert.equal(runGit(['add', 'README.md']).status, 0);
+    assert.equal(runGit(['commit', '-m', 'init']).status, 0);
+    return runGit;
+  };
+  const gitApp = initRepo(appRepo);
+  const gitPlugins = initRepo(pluginsRepo);
+
+  const cfgPath = path.join(state, 'config.json');
+  durableWrite(cfgPath, {
+    version: 1, name: 'personal', region: 'global',
+    app: { checkout: appRepo, repository: 'makecindy/cindy', exclude: [] },
+    plugins: { checkout: pluginsRepo, repository: 'makecindy/cindy-plugins', exclude: [] },
+    localPlugins: {},
+  });
+
+  const makeBuild = (dirName, createdAt, opts = {}) => {
+    const dir = path.join(state, dirName);
+    const appDir = path.join(dir, 'app');
+    const pluginsDir = path.join(dir, 'plugins');
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(gitApp(['worktree', 'add', '--detach', appDir, 'HEAD']).status, 0);
+    if (opts.pluginsBranch) {
+      assert.equal(gitPlugins(['worktree', 'add', '-b', opts.pluginsBranch, pluginsDir, 'HEAD']).status, 0);
+    } else {
+      assert.equal(gitPlugins(['worktree', 'add', '--detach', pluginsDir, 'HEAD']).status, 0);
+    }
+    if (opts.pluginsDirty) fs.writeFileSync(path.join(pluginsDir, 'README.md'), 'edited plugin\n');
+    durableWrite(path.join(dir, 'report.json'), {
+      version: 1, name: 'personal', region: 'global', state: 'checked', createdAt, directory: appDir,
+    });
+    return { dir, appDir, pluginsDir };
+  };
+
+  const linkedLauncherTarget = makeBuild('p1', '2026-01-01T00:00:00Z');
+  const dirtyPluginsBuild = makeBuild('p2', '2026-01-02T00:00:00Z', { pluginsDirty: true });
+  const branchPluginsBuild = makeBuild('p3', '2026-01-03T00:00:00Z', { pluginsBranch: 'feat/plugin-wip' });
+  const cleanDualBuild = makeBuild('p4', '2026-01-04T00:00:00Z');
+  const latestA = makeBuild('p5', '2026-01-05T00:00:00Z');
+  const latestB = makeBuild('p6', '2026-01-06T00:00:00Z');
+
+  const externalLauncher = path.join(f.dir, 'external-launch.zsh');
+  fs.writeFileSync(externalLauncher, `#!/bin/zsh\ncd "${linkedLauncherTarget.appDir}"\n`);
+  fs.symlinkSync(externalLauncher, path.join(state, 'launch-link.command'));
+
+  const cfg = await retentionConfig(cfgPath);
+  const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['p4']);
+  assert.equal(fs.existsSync(cleanDualBuild.dir), false);
+  assert.equal(gitApp(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
+  assert.equal(gitPlugins(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
+
+  for (const preserved of [linkedLauncherTarget, dirtyPluginsBuild, branchPluginsBuild, latestA, latestB]) {
+    assert.equal(fs.existsSync(preserved.appDir), true, preserved.appDir);
+    assert.equal(fs.existsSync(preserved.pluginsDir), true, preserved.pluginsDir);
+  }
+  const skipped = new Map(applied.skipped.map(s => [path.basename(s.directory), s.reason]));
+  assert.equal(skipped.get('p2'), 'plugins worktree has tracked changes');
+  assert.equal(skipped.get('p3'), 'plugins worktree is not detached');
+
+  const cleanExtra = makeBuild('p0', '2025-12-31T00:00:00Z');
+  const pluginsSourceConfig = { ...cfg, plugins: { ...cfg.plugins, checkout: cleanExtra.pluginsDir } };
+  const protectedPluginsSource = prunePersonalBuilds(pluginsSourceConfig, { apply: true, listProcesses: () => [] });
+  assert.equal(protectedPluginsSource.removed.length, 0);
+  assert.equal(protectedPluginsSource.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'plugins source');
+  assert.equal(fs.existsSync(cleanExtra.pluginsDir), true);
+
+  const nestedDataDir = path.join(cleanExtra.dir, 'user-data');
+  fs.mkdirSync(nestedDataDir, { recursive: true });
+  fs.writeFileSync(path.join(nestedDataDir, 'cindy.db'), 'sqlite-data\n');
+  const protectedDataDirConfig = { ...cfg, runtime: { ...cfg.runtime, dataDir: nestedDataDir } };
+  const protectedDataDir = prunePersonalBuilds(protectedDataDirConfig, { apply: true, listProcesses: () => [] });
+  assert.equal(protectedDataDir.removed.length, 0);
+  assert.equal(protectedDataDir.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'configured dataDir');
+  assert.equal(fs.existsSync(path.join(nestedDataDir, 'cindy.db')), true);
+  fs.rmSync(nestedDataDir, { recursive: true, force: true });
+
+  const relativeLauncherTarget = path.join(cleanExtra.dir, 'start-relative.command');
+  fs.writeFileSync(relativeLauncherTarget, '#!/bin/zsh\ncd "$(dirname "$0")"\nexec ./app/start.sh\n');
+  const relativeLauncherLink = path.join(state, 'relative-link.command');
+  fs.symlinkSync(relativeLauncherTarget, relativeLauncherLink);
+  const protectedSymlinkTarget = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(protectedSymlinkTarget.removed.length, 0);
+  assert.equal(protectedSymlinkTarget.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'launcher script (relative-link.command)');
+  assert.equal(fs.existsSync(relativeLauncherTarget), true);
+  fs.rmSync(relativeLauncherLink, { force: true });
+  fs.rmSync(relativeLauncherTarget, { force: true });
+
+  const deepNestedRepo = path.join(cleanExtra.dir, 'notes', 'nested-repo');
+  fs.mkdirSync(deepNestedRepo, { recursive: true });
+  initRepo(deepNestedRepo);
+  fs.writeFileSync(path.join(deepNestedRepo, 'README.md'), 'unsaved nested edit\n');
+  const nestedBlocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(nestedBlocked.removed.length, 0);
+  assert.equal(nestedBlocked.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('notes/nested-repo'), true);
+  assert.equal(fs.existsSync(deepNestedRepo), true);
+  fs.rmSync(path.join(cleanExtra.dir, 'notes'), { recursive: true, force: true });
+
+  const insideAppRepo = path.join(cleanExtra.appDir, 'scratch', 'inner-repo');
+  fs.writeFileSync(path.join(cleanExtra.appDir, '.gitignore'), 'scratch/\n');
+  fs.mkdirSync(insideAppRepo, { recursive: true });
+  initRepo(insideAppRepo);
+  fs.writeFileSync(path.join(insideAppRepo, 'README.md'), 'unsaved ignored edit\n');
+  const insideAppBlocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(insideAppBlocked.removed.length, 0);
+  assert.equal(insideAppBlocked.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('app/scratch/inner-repo'), true);
+  assert.equal(fs.existsSync(insideAppRepo), true);
+  fs.rmSync(path.join(cleanExtra.appDir, 'scratch'), { recursive: true, force: true });
+  fs.rmSync(path.join(cleanExtra.appDir, '.gitignore'), { force: true });
+
+  const swiftPmCheckout = path.join(cleanExtra.appDir, 'packages', 'native', '.build', 'personal', 'checkouts', 'dep');
+  fs.mkdirSync(swiftPmCheckout, { recursive: true });
+  const gitSwiftPm = initRepo(swiftPmCheckout);
+  assert.equal(gitSwiftPm(['checkout', '--detach', 'HEAD']).status, 0);
+  fs.writeFileSync(path.join(swiftPmCheckout, 'README.md'), 'dirty swiftpm checkout\n');
+  const dirtySwiftPm = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(dirtySwiftPm.removed.length, 0);
+  assert.equal(dirtySwiftPm.skipped.find(s => path.basename(s.directory) === 'p0')?.reason.includes('checkouts/dep'), true);
+  assert.equal(gitSwiftPm(['checkout', '--', 'README.md']).status, 0);
+  const cleanSwiftPmPreview = prunePersonalBuilds(cfg, { apply: false, listProcesses: () => [] });
+  assert.equal(cleanSwiftPmPreview.removed.some(r => path.basename(r.directory) === 'p0'), true);
+  fs.rmSync(path.join(cleanExtra.appDir, 'packages'), { recursive: true, force: true });
+
+  fs.symlinkSync(path.join(f.dir, 'does-not-exist.zsh'), path.join(state, 'broken.command'));
+  const blocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(blocked.removed.length, 0);
+  assert.equal(blocked.issues.some(issue => issue.includes('broken.command')), true);
+  assert.equal(fs.existsSync(cleanExtra.dir), true);
+});
+
 test('full handoff retains its lock through install and probation, and distinguishes recovery from promotion', async t => {
   const {prepareRuntime} = await import('../personal-build/runtime-store.mjs');
   const {installFixedRuntime,verifyInstalledRuntime} = await import('../personal-build/fixed-install.mjs');
@@ -246,9 +464,6 @@ test('first health bootstrap preserves the observed baseline and rejects data, r
   for (const key of ['migrations', 'runtime', 'plugins']) assert.throws(() => validateBootstrap({ ...report, candidate: { ...candidate, [key]: 'changed' } }, '/old', files), /cannot change/);
 });
 
-// Regression: an external handover quit the old app before discovering a live supervisor lock.
-// Existing journal tests start after shutdown and cannot catch this ordering/race. Script integration:
-// use real filesystem locks/receipts, injected process operations, no live Cindy profile or waits.
 test('shared upgrade rejects legacy or unsafe candidate launchers before stopping the old app', {
   skip: process.platform !== 'darwin',
 }, async t => {
@@ -353,8 +568,6 @@ test('interrupted handover leaves its phase and only a terminated owner can be r
   const unlock = acquire(lock); unlock();
 });
 
-// Actual CLI dispatch/output contract: even with a checked-report argument, occupied ownership
-// produces a durable no-stop receipt, and repeating that command cannot overwrite the first result.
 test('manual-restart CLI records lock refusal and refuses reuse of an attempt receipt', { skip: process.platform !== 'darwin' }, async t => {
   const f = fixture(t), configFile = path.join(f.dir, 'config.json'), out = path.join(f.dir, 'attempt.json');
   const stateDir = path.join(f.dir, 'state'), lock = path.join(stateDir, 'automatic/supervisor.lock');
@@ -377,8 +590,6 @@ test('manual-restart CLI records lock refusal and refuses reuse of an attempt re
   }
 });
 
-// Regression: will-quit removes identity metadata before the original main PID is gone.
-// Integration seam used by stopOwned; virtual clock makes the real timeout/order observable.
 test('shutdown waits for the original PID even after instance metadata disappears', async () => {
   let tick = 0;
   await waitForOwnedShutdown(42, { inspect: () => ({}), runnerActive: () => tick < 3,
@@ -388,18 +599,35 @@ test('shutdown waits for the original PID even after instance metadata disappear
   tick = 0;
   await assert.rejects(waitForOwnedShutdown(42, { inspect: () => ({}), runnerActive: () => false,
     isAlive: () => true, now: () => tick, wait: async () => { tick++; }, timeoutMs: 3 }), /PID 42 did not exit normally/);
-  await assert.rejects(waitForOwnedShutdown(42, { inspect: () => ({unknown:true}),
-    runnerActive: () => false, isAlive: () => false }), /Process state unknown/);
 });
 
-// The fixed signed app is a macOS bundle; its ownership check only runs on darwin with POSIX paths.
+test('shutdown requires a successful scan after a transient process lookup failure', async () => {
+  let tick = 0;
+  await waitForOwnedShutdown(42, {
+    inspect: () => ({unknown: tick < 2}),
+    isAlive: () => { assert.equal(tick, 2); return false; },
+    runnerActive: () => false,
+    now: () => tick, wait: async () => { tick++; }, timeoutMs: 3,
+  });
+  assert.equal(tick, 2);
+});
+
+test('persistent scan failures stop the handover at its deadline even when the PID is gone', async () => {
+  let tick = 0;
+  await assert.rejects(waitForOwnedShutdown(42, {
+    inspect: () => ({unknown:true, reason:'ETIMEDOUT'}),
+    isAlive: () => false, runnerActive: () => false,
+    now: () => tick, wait: async () => { tick++; }, timeoutMs: 3,
+  }), /Process state unknown during shutdown of PID 42: ETIMEDOUT/);
+  assert.equal(tick, 3);
+});
+
 test('fixed app ownership matches executable paths, not mentions or nested helper apps', { skip: process.platform !== 'darwin' && 'macOS-only fixed app runtime' }, () => {
   const app = '/Users/fixture/Applications/Cindy Personal.app', exe = app + '/Contents/MacOS/Electron';
   assert.deepEqual(fixedAppProcesses(` 42 ${exe}\n43 /bin/zsh\n44 /usr/bin/grep\n45 ${exe}-other\n46 ${app}/Contents/PlugIns/Widget.appex/Contents/MacOS/Widget\n`, app), [42]);
   assert.deepEqual(fixedAppProcesses(`43 /bin/zsh -c echo ${exe}\n44 /usr/bin/grep ${exe}\n`, app), []);
 });
 
-// A live pre-spawn failure proves no candidate code ran. Missing readiness does not.
 test('only a failure before attempting spawn permits manual recovery', t => {
   for (const attempted of [false, true]) {
     const f = fixture(t);
@@ -421,8 +649,6 @@ test('only a failure before attempting spawn permits manual recovery', t => {
   }
 });
 
-// Cooperative ownership: the old supervisor releases only its own lock; it never requests app quit.
-// A stale token/generation cannot release a newer owner. Actual on-disk lock, injected scheduling.
 test('supervisor handoff binds owner and app generation and releases without stopping the app', async t=>{
  const {publishSupervisorControl,shouldYieldSupervisor,requestSupervisorRelease}=await import('../personal-build/supervisor-handoff.mjs');
  const f=fixture(t),lock=path.join(f.dir,'supervisor.lock'),unlock=acquire(lock);
@@ -444,8 +670,6 @@ test('supervisor handoff binds owner and app generation and releases without sto
  }finally{nextUnlock();}
 });
 
-// Script integration: the in-process handoff test cannot catch mismatched process ownership.
-// Two real processes exchange the production on-disk request; no app, TTY or user state is touched.
 test('supervisor handoff releases a different process lock while its owner stays alive', {timeout:5000}, async t => {
   const { requestSupervisorRelease } = await import('../personal-build/supervisor-handoff.mjs');
   const f = fixture(t), lock = path.join(f.dir, 'supervisor.lock');
@@ -475,7 +699,7 @@ test('supervisor handoff releases a different process lock while its owner stays
   const result = await requestSupervisorRelease(lock, 42, { wait: exchange });
   assert.equal(result.supervisorPid, child.pid);
   assert.equal(result.released, true);
-  assert.equal(child.exitCode, null); // Yielding supervision must not end the terminal's owner.
+  assert.equal(child.exitCode, null);
   const nextUnlock = acquire(lock);
   try { assert.deepEqual(await exchange(), {yielded:false}); }
   finally { nextUnlock(); }
@@ -490,7 +714,7 @@ test('pre-spawn failure can be checked and retried, and recovered supervision fa
  assert.equal(f.j.read().rejected.length,0);
   assert.equal(blockedAutomaticCandidate(f.j.read(),f.candidate.id),true);
   assert.equal(blockedAutomaticCandidate(f.j.read(),'different-checked-candidate'),false);
- f.j.beginManual(f.candidate,proof); // same candidate bytes, fresh explicit acceptance
+ f.j.beginManual(f.candidate,proof);
  let receipt;
  await assert.rejects(restartWithSupervisorLock(path.join(f.dir,'lock'),42,{
    prepare:()=>{},observe:()=>({pid:receipt?.phase==='stopping'?undefined:42,ready:true}),stop:()=>{},
@@ -498,4 +722,58 @@ test('pre-spawn failure can be checked and retried, and recovered supervision fa
    record:r=>{receipt=r;},
  }),/supervisor I\/O failed/);
  assert.equal(receipt.phase,'supervision-failed');assert.equal(receipt.recovered,true);assert.equal(receipt.verified,false);
+});
+
+test('trial writes the startup resume marker, clears it on failure, and does not block launch if unwritable', async t => {
+  const f = fixture(t);
+  const proof = { prepared: true, stopped: true, manualRequested: true, smokeVerified: true, profileVerified: true };
+  const dataDir = path.join(f.dir, 'resume-data');
+  const markerFile = path.join(dataDir, 'resume-interrupted-tasks-on-startup.json');
+
+  f.j.beginManual(f.candidate, proof);
+  let tick = 1000;
+  await trial({ runtime: { dataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, f.j, f.candidate, {
+    start: (_c, _r, { beforeSpawn }) => {
+      assert.equal(fs.existsSync(markerFile), true);
+      beforeSpawn();
+      return { dir: f.dir, generation: 'ok' };
+    },
+    waitReady: async () => 51,
+    readHeartbeat: () => ({ healthy: true }),
+    snapshot: () => ({ pid: 51, ready: true }),
+    sleep: async ms => { tick += ms; f.clock(tick); },
+    stopLaunch: async () => {},
+  });
+  assert.equal(JSON.parse(fs.readFileSync(markerFile, 'utf8')).resume, true);
+
+  const fFail = fixture(t);
+  const failDataDir = path.join(fFail.dir, 'fail-data');
+  const failMarker = path.join(failDataDir, 'resume-interrupted-tasks-on-startup.json');
+  fFail.j.beginManual(fFail.candidate, proof);
+  await assert.rejects(
+    trial({ runtime: { dataDir: failDataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, fFail.j, fFail.candidate, {
+      start: () => {
+        assert.equal(fs.existsSync(failMarker), true);
+        throw Error('spawn failed');
+      },
+      stopLaunch: async () => {},
+    }),
+    /spawn failed/,
+  );
+  assert.equal(fs.existsSync(failMarker), false);
+
+  const fBlocked = fixture(t);
+  const blockedDataDir = path.join(fBlocked.dir, 'blocked-file');
+  fs.writeFileSync(blockedDataDir, 'not-a-directory');
+  fBlocked.j.beginManual(fBlocked.candidate, proof);
+  let blockedTick = 1000;
+  const result = await trial({ runtime: { dataDir: blockedDataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, fBlocked.j, fBlocked.candidate, {
+    start: (_c, _r, { beforeSpawn }) => { beforeSpawn(); return { dir: fBlocked.dir, generation: 'unwritable' }; },
+    waitReady: async () => 52,
+    readHeartbeat: () => ({ healthy: true }),
+    snapshot: () => ({ pid: 52, ready: true }),
+    sleep: async ms => { blockedTick += ms; fBlocked.clock(blockedTick); },
+    stopLaunch: async () => {},
+  });
+  assert.equal(result.pid, 52);
 });

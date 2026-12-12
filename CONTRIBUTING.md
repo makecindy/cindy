@@ -9,10 +9,8 @@ desktop、mobile 及共享 packages；服务端位于独立仓库，不在本仓
 
 ## 开始之前
 
-- 开发环境版本和安装步骤以
-  [`docs/dev-rules/environment-setup.md`](docs/dev-rules/environment-setup.md) 为准。
 - 先阅读 [README.zh-CN.md](README.zh-CN.md) 的安装说明，以及适用的
-  [工程规则](AGENTS.md)。`AGENTS.md` 是详细工程约束，不是本指南的替代品。
+  [工程规则](AGENTS.md)。`AGENTS.md` 是工程命令与基线约束入口，不是本指南的替代品。
 - 参与社区时请遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；普通使用问题见
   [`SUPPORT.md`](SUPPORT.md)。
 - 不要提交凭证、令牌、授权文件、个人数据或生成的本地数据库。
@@ -41,27 +39,12 @@ desktop、mobile 及共享 packages；服务端位于独立仓库，不在本仓
 
 ## 获取代码与安装
 
-按照[开发环境与依赖准备](docs/dev-rules/environment-setup.md)完成克隆、公开 submodule、
-Git LFS 和依赖安装。该文档是安装命令的唯一权威说明；本指南不重复维护命令副本。
+按照 [README.zh-CN.md](README.zh-CN.md) 与 `package.json` 中的脚本完成克隆、公开 submodule、
+Git LFS 和依赖安装。
 
 ## 开发与验证
 
-### 桌面端
-
-启动方式、区域选择、安全重启和验证命令见
-[Desktop 开发、启动与验证](docs/dev-rules/desktop-development.md)。
-
-### 手机端
-
-模拟器、原生重建和验证命令见
-[Mobile 开发、模拟器与验证](docs/dev-rules/mobile-development.md)。
-
-### 验证
-
-根据改动范围按 [AGENTS.md](AGENTS.md) 的风险分层原则选择检查；Desktop 和 Mobile 的
-命令分别以对应开发规则为准。涉及数据库、协议、端点、移动端 scope 或其他专项规则时，
-继续读取对应专题并运行其检查。PR 中必须写明实际执行的命令和结果；未执行的高相关
-验证必须说明原因。
+Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根 `package.json` 及各工作区 `package.json` 中，核心检查命令摘要见 [AGENTS.md](AGENTS.md)。PR 中必须写明实际执行的命令和结果；未执行的高相关验证必须说明原因。
 
 ## 提交 Pull Request
 
@@ -78,9 +61,7 @@ Git LFS 和依赖安装。该文档是安装命令的唯一权威说明；本指
    请仅在接受这一权限范围时开启。
 6. 等待 CI 和 review；不要直接向 `main` 推送。
 
-改动附带的排错结论、设计理由和操作流程，如果别人接手时也需要知道，请一并写进相关 `docs/`
-文档或测试，而不只留在 PR 讨论或个人笔记里；放哪见开发工作流文档的
-[「项目知识放在哪里」](docs/dev-rules/development-workflow.md#4-项目知识放在哪里)。
+改动附带的排错结论、不变量或回归边界，优先固化为自动化测试、类型约束或静态检查（例如 `scripts/check-engineering-guards.mjs`），而不只留在 PR 讨论或散落文档里。
 
 小型文档修正也欢迎直接提交 PR。较大的架构、协议、数据库 migration、权限或用户数据
 变更，建议先开 issue 讨论范围和兼容性。
@@ -146,6 +127,6 @@ PR 上必过，反之不然——用了 remediation、或范围里含 bot 提交
 
 ## 安全问题
 
-不要在公开 issue、PR 或讨论中披露漏洞、凭证或可利用细节。请按
-[SECURITY.md](SECURITY.md) 的流程私下报告。英文版见
-[SECURITY.en.md](SECURITY.en.md)。
+尚未公开且可被外部或跨用户利用的高风险漏洞、真实凭证或可直接利用的攻击细节，请按
+[SECURITY.md](SECURITY.md) 的流程私下报告（英文版见 [SECURITY.en.md](SECURITY.en.md)）。
+普通缺陷、本机单人竞态、常规安全加固或已在公开渠道讨论的问题可直接提交公开 issue 或 PR。

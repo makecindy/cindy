@@ -33,9 +33,6 @@ const flags = run('pkg-config', [
   'x11',
   'xtst',
 ]).split(/\s+/);
-// GNOME (Mutter) input uses GIO, which every Electron-capable desktop ships.
-// Builders without its headers keep the other backends; --gnome then reports
-// itself unavailable.
 const gio = spawnSync('pkg-config', ['--cflags', '--libs', 'gio-unix-2.0'], {
   encoding: 'utf8',
   timeout: 60000,

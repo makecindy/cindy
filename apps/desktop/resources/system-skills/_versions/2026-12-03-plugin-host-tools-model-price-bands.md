@@ -1,0 +1,1 @@
+Document `inputTokenPriceBands` and `priority` in the `model-prices` channel (context-length tiers and fast-tier prices, both part of quote identity), and the `pricing_directory_unavailable` error returned when the executing host has no public catalog wired.

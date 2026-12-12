@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ execFile: vi.fn(), spawn: vi.fn() }));
 vi.mock('node:child_process', () => mocks);
 vi.mock('../git-context/ghBinary', () => ({ resolveGhBinary: async () => 'gh' }));
-vi.mock('../managed-tools/installer', () => ({ installTool: vi.fn() }));
 import { createGithubSetup } from '../git-context/githubSetup';
 import { createGhCliTokenSource } from '../git-context/ghCliTokenSource';
 
@@ -47,7 +46,7 @@ it.each(['GH_TOKEN', 'GITHUB_TOKEN', 'gh_token'])(
       });
       return child;
     });
-    const setup = createGithubSetup('unused', vi.fn());
+    const setup = createGithubSetup(vi.fn());
     setup.start();
     await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
     expect(mocks.spawn).toHaveBeenCalledOnce();
@@ -74,7 +73,7 @@ it('connects with a valid active account even when a secondary account has expir
     throw new Error('unexpected login');
   });
   const connected = vi.fn();
-  const setup = createGithubSetup('unused', connected);
+  const setup = createGithubSetup(connected);
   setup.start();
   await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
   expect(connected).toHaveBeenCalledOnce();
@@ -96,7 +95,7 @@ it('leaves device authorization closed when GitHub cannot verify the active acco
   mocks.execFile.mockImplementation((_binary, args, _options, callback) => {
     callback(args[0] === 'api' ? new Error('timed out') : null, '', '');
   });
-  const setup = createGithubSetup('unused', vi.fn());
+  const setup = createGithubSetup(vi.fn());
   setup.start();
   await vi.waitFor(() => expect(setup.snapshot()).toMatchObject({ phase: 'error', error: 'network' }));
   expect(mocks.spawn).not.toHaveBeenCalled();

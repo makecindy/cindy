@@ -1,4 +1,3 @@
-// Official Discord card states rendered through the real settings section.
 import { HookConnectionsSection } from '../../../src/renderer/components/settings/HookConnectionsSection';
 import { SettingsSearchNavigationContext } from '../../../src/renderer/components/settings/SettingsSearchNavigation';
 import { mountPage, subscription } from '../../ui-page/harness';

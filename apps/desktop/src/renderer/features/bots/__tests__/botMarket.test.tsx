@@ -45,7 +45,6 @@ it('lists identity with the action in the header row and opens the designed deta
   expect(await screen.findByText(entry.description)).toBeTruthy();
   expect(screen.getByText('bots.market.heading')).toBeTruthy();
   expect(screen.queryByRole('textbox')).toBeNull();
-  // The invite action shares the name row, not a separate row under the description.
   const nameRow = screen.getByRole('button', { name: 'bots.market.invite' }).closest('div.flex.items-center.justify-between');
   expect(nameRow?.textContent).toContain(entry.name);
   expect(nameRow?.textContent).not.toContain(entry.description);
@@ -53,15 +52,12 @@ it('lists identity with the action in the header row and opens the designed deta
   const capabilities = await screen.findByRole('list', { name: 'bots.market.capabilities' });
   expect([...capabilities.querySelectorAll('li')].map(item => item.textContent)).toEqual(entry.capabilities.map(item => item.label));
   expect(screen.getByText('bots.market.workTogether')).toBeTruthy();
-  // Four vertical modules in a fixed order, each labelled with its count where it has one.
   expect([...document.querySelectorAll('h4')].map(heading => heading.textContent)).toEqual(
     ['bots.market.skills · 1', 'bots.market.knowledge · 1', 'bots.market.tools', 'bots.market.routines · 1']);
   expect(screen.getByText('GitLab')).toBeTruthy();
   expect(screen.getByText('PR/MR 状态跟进')).toBeTruthy();
-  // The authored bubble sits in the identity block as a clickable bubble; the welcome itself is not shown.
   expect(screen.getByRole('button', { name: '帮你跟进交付进展' })).toBeTruthy();
   expect(screen.queryByText(entry.welcome)).toBeNull();
-  // Detail header: no one-line subtitle (the list keeps it) and no mini avatar in front of the bubble.
   expect(screen.queryByText(entry.description)).toBeNull();
   const bubble = screen.getByRole('button', { name: '帮你跟进交付进展' });
   expect(bubble.querySelector('img')).toBeNull();
@@ -73,7 +69,6 @@ it('makes the whole list row open the detail without nesting buttons, while the 
   const testApi = api();
   vi.mocked(testApi.invite).mockImplementation(() => new Promise(() => {}));
   render(<MemoryRouter><BotMarketDialog api={testApi} onClose={() => {}} /></MemoryRouter>);
-  // One name button per row (no duplicate avatar button) whose overlay stretches over the row.
   const open = await screen.findByRole('button', { name: entry.name });
   expect(screen.getAllByRole('button', { name: entry.name })).toHaveLength(1);
   expect(open.className).toContain('after:absolute');
@@ -83,7 +78,6 @@ it('makes the whole list row open the detail without nesting buttons, while the 
   const invite = screen.getByRole('button', { name: 'bots.market.invite' });
   expect(invite.closest('div.relative.z-raised')).toBeTruthy();
   expect(open.contains(invite)).toBe(false);
-  // The invite action does not open the detail; it only invites.
   fireEvent.click(invite);
   expect(testApi.invite).toHaveBeenCalledTimes(1);
   expect(screen.queryByText('bots.market.workTogether')).toBeNull();
@@ -158,7 +152,6 @@ it('does not open a teammate whose removal is still in flight', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'bots.market.remove' }));
   fireEvent.click(await screen.findByRole('button', { name: 'bots.lifecycle.delete' }));
   await waitFor(() => expect(h.lifecycle).toHaveBeenCalledTimes(1));
-  // The modal hides the page behind it from users; a stale click (script, race) must still be inert.
   fireEvent.click(screen.getByRole('button', { name: '帮你跟进交付进展', hidden: true }));
   fireEvent.click(screen.getAllByRole('button', { name: 'bots.market.open', hidden: true })[0]!);
   await new Promise(resolve => setTimeout(resolve, 20));
@@ -197,37 +190,31 @@ const detail = async (value: BotMarketEntry = entry) => {
 };
 it('shows the authored fields in each module and hides modules the package has no data for', async () => {
   await detail();
-  // Skill: name and a description clamped to two lines; no step list, no expander.
   const skillCard = screen.getByText('交付检查').closest('li')!;
   expect(skillCard.querySelector('p')!.className).toContain('line-clamp-2');
   expect(document.querySelector('ol')).toBeNull();
   expect(screen.queryByRole('button', { name: /bots\.market\.(expand|collapse)/ })).toBeNull();
-  // Knowledge: title plus a three-line summary, then one labelled line of what the companion remembers about the user.
   expect(screen.getByText('交付证据应回答：改了什么、为什么。').className).toContain('line-clamp-3');
   const lead = screen.getByText('bots.market.remembersLead');
   expect(lead.parentElement!.textContent).toBe('bots.market.remembersLead测试环境地址走查时间');
   for (const field of entry.remembers) expect(screen.getByText(field)).toBeTruthy();
-  // Tool: name and the authored purpose share one row, no plugin icon or placeholder; the install state sits at its end.
   const toolRow = screen.getByText('GitLab').closest('li')!;
   expect(toolRow.textContent).toContain('查看 MR 的检查与评审');
   expect(screen.getByText('GitLab').parentElement).toBe(screen.getByText('查看 MR 的检查与评审').parentElement);
   expect(toolRow.querySelector('[data-plugin-status]')).toBeTruthy();
   expect(toolRow.querySelector('img, svg')).toBeNull();
-  // Routine: title and readable rhythm on one line, no row icon (never the package's example time zone), a one-line summary, off by default.
   const title = screen.getByRole('heading', { level: 5, name: /PR\/MR 状态跟进/ });
   expect(title.textContent).toBe('PR/MR 状态跟进·scheduler.builtinTemplates.schedule.weekdays');
   expect(title.parentElement!.querySelector('svg')).toBeNull();
   expect(screen.queryByText(/UTC|Etc/)).toBeNull();
   expect(screen.getByText('只跟进用户指定的PR/MR。').className).toContain('truncate');
   expect(screen.getByText('bots.market.routineOff')).toBeTruthy();
-  // Module titles carry the icon of the entry they correspond to (settings list / sidebar Plugins); tools are plugins, not the skills icon.
   const moduleIcon = (key: string) => screen.getByText(new RegExp(`^bots\\.market\\.${key}`)).querySelector('svg')!.getAttribute('class') ?? '';
   expect(moduleIcon('skills')).toContain('lucide-settings2');
   expect(moduleIcon('knowledge')).toContain('lucide-brain');
   expect(moduleIcon('tools')).toContain('lucide-plug');
   expect(moduleIcon('routines')).toContain('lucide-clock3');
   cleanup();
-  // No knowledge, preferences, tools or routines: those modules simply do not appear (no "built-in tools" placeholder).
   await detail({ ...entry, skills: [{ name: '交付检查', description: '说明' }], knowledge: [], remembers: [], routines: [], tools: [] });
   expect([...document.querySelectorAll('h4')].map(heading => heading.textContent)).toEqual(['bots.market.skills · 1']);
 });
@@ -250,7 +237,6 @@ it('moves identity and a compact action into the header once the large avatar sc
     const sticky = document.querySelector('[data-sticky-identity]')!;
     expect(sticky.getAttribute('aria-hidden')).toBe('true');
     expect(sticky.className).toContain('invisible');
-    // The observed element is the large avatar, and only one invite button is reachable while it is on screen.
     expect(observers.at(-1)!.target?.getAttribute('class')).toContain('h-[72px]');
     expect(screen.getAllByRole('button', { name: 'bots.market.invite' })).toHaveLength(1);
     act(() => observers.at(-1)!.callback([{ isIntersecting: false }]));
@@ -259,7 +245,6 @@ it('moves identity and a compact action into the header once the large avatar sc
     expect(sticky.textContent).toContain(entry.name);
     const [compact, main] = screen.getAllByRole('button', { name: 'bots.market.invite' });
     fireEvent.click(compact!);
-    // One request in flight locks both copies, so neither can start a second one.
     fireEvent.click(main!); fireEvent.click(compact!);
     expect(testApi.invite).toHaveBeenCalledTimes(1);
     expect((main as HTMLButtonElement).disabled && (compact as HTMLButtonElement).disabled).toBe(true);
@@ -279,7 +264,6 @@ it('shows placeholders only after 300ms of loading, then the content', async () 
     expect(document.querySelector('.animate-fade-in')).toBeNull();
     act(() => { vi.advanceTimersByTime(1); });
     expect(document.querySelector('.animate-fade-in')).toBeTruthy();
-    // Static: no shimmer or pulse classes.
     expect(document.querySelector('[class*="animate-pulse"], [class*="shimmer"]')).toBeNull();
     await act(async () => finish([entry]));
     expect(document.querySelector('.animate-fade-in')).toBeNull();
@@ -300,7 +284,6 @@ it('says a routine rhythm in the current language or leaves the line out, never 
     { name: '周末检查', summary: '周末看一眼。', cron: '0 9 * * 0,6' }] });
   expect(screen.getAllByText('routines.everyMinutes')).toHaveLength(1);
   expect(screen.getAllByText('routines.hourly')).toHaveLength(1);
-  // The two shapes the shared formatter would print in English are simply not shown.
   expect(screen.getByText('年度检查')).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/At minute|15 3 1 6|0 9 \* \* 0,6|\bevery\b/i);
 });
@@ -342,7 +325,6 @@ it('lists the localized name and one-line description, and names a failed item i
     checks: [{ entryId: 'routine-pr-follow', status: 'needs-attention' as const }] } as never }]);
   render(<MemoryRouter><BotMarketDialog initialPackageId="engineer-bot" api={testApi} onClose={() => {}} /></MemoryRouter>);
   await screen.findByText('bots.market.workTogether');
-  // Chinese name never reaches the English UI; the failure notice interpolates the English routine name.
   expect(document.body.textContent).not.toContain('工程交付伙伴');
   expect(screen.getByRole('status', { name: '' }).textContent).toContain('bots.market.itemFailed.routine');
 });
@@ -354,7 +336,6 @@ it('keeps the tool state labels in one grid cell so a longer language never chan
   expect(status.className).not.toContain('w-16');
   const labels = [...status.children];
   expect(labels.map(label => label.textContent)).toEqual(['bots.market.pluginInstalled', 'bots.market.pluginNotInstalled']);
-  // Without a projection neither label is shown (and neither is announced).
   expect(labels.every(label => label.getAttribute('aria-hidden') === 'true' && label.className.includes('opacity-0'))).toBe(true);
   expect(labels.every(label => label.className.includes('col-start-1') && label.className.includes('row-start-1'))).toBe(true);
 });

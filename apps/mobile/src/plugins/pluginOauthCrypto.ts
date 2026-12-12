@@ -2,7 +2,6 @@ import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { PLUGIN_OAUTH_SEALED_MAX_BYTES, isPluginOauthBox } from "@cindy/device-link";
-/** Bounded UTF-8 helpers work without TextEncoder/TextDecoder on Hermes. */
 export function oauthUtf8Bytes(value: string): Uint8Array {
   const encoded = encodeURIComponent(value),
     bytes: number[] = [];
@@ -15,7 +14,6 @@ export function oauthUtf8Bytes(value: string): Uint8Array {
   return Uint8Array.from(bytes);
 }
 function oauthUtf8Text(bytes: Uint8Array): string {
-  // Sealed offers can carry a screenshot; plain ASCII skips the escape round trip.
   if (bytes.every((byte) => byte < 0x80)) {
     const parts: string[] = [];
     for (let i = 0; i < bytes.length; i += 8192)
@@ -108,7 +106,6 @@ export function verifyOauthSignature(
     return false;
   }
 }
-/** Same wire format as the desktop OauthBox. Secure randomness and AES come from the platform. */
 export class MobileOauthBox {
   private privateKey: Uint8Array;
   readonly publicKey: string;

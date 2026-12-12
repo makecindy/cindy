@@ -1,11 +1,8 @@
 import { parsePluginAppearancePatch, type PluginAppearancePatch, type PluginAppearanceFont } from '@cindy/plugin-protocol/appearance';
 
-/** Data shared by theme defaults and the Host's fixed appearance capabilities. */
 export interface AppearanceDefinition extends Omit<PluginAppearancePatch, 'theme'> {
   terminalFont?: Omit<PluginAppearanceFont, 'weight' | 'style'>;
-  /** Multiplier for the existing spacing tokens. */
   density?: number;
-  /** Multiplier for motion durations; zero requests reduced motion. */
   motion?: number;
 }
 
@@ -47,8 +44,6 @@ export function parseAppearanceDefinition(raw: unknown): AppearanceDefinition | 
   if (motion !== undefined && (typeof motion !== 'number' || !Number.isFinite(motion) || motion < 0 || motion > 2)) return null;
   const result: AppearanceDefinition = { ...parsed, ...(terminal ? { terminalFont: terminal } : {}),
     ...(density !== undefined ? { density: density as number } : {}), ...(motion !== undefined ? { motion: motion as number } : {}) };
-  // Theme archives are portable data, never grants to a plugin Library or a
-  // particular computer's media/files. Only declared asset IDs may be used.
   for (const { reference } of appearanceResourceReferences(result)) {
     if (!/^asset:[a-zA-Z0-9_-]{1,64}$/.test(reference)) return null;
   }

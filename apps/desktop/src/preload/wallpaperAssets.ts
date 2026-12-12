@@ -5,7 +5,6 @@ import {
   type WallpaperId,
 } from '../shared/appearanceSettings';
 
-/** Only trusted app-content hosts expose this fixed official-media capability. */
 export function createWallpaperAssetsBridge() {
   return {
     ensureWallpaperImage: (id: WallpaperId): Promise<string | null> =>

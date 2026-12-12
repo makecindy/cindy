@@ -13,9 +13,6 @@ interface ServerEntry {
   lastUsed: number;
 }
 
-/**
- * Workdir-scoped language-server pool with lazy spawn and idle cleanup.
- */
 export class LspServerPool {
   private readonly servers = new Map<string, ServerEntry>();
   private readonly startPromises = new Map<string, Promise<LspServerProcess>>();
@@ -56,9 +53,6 @@ export class LspServerPool {
 
     const start = this.spawnAndInitialize(normalizedWorkdir, language, launcher)
       .then((proc) => {
-        // Race guard: if shutdown() ran between getOrSpawn() and this .then resolving,
-        // it already snapshotted startPromises and will collect this proc via settledStarts.
-        // Skip servers.set so we don't leak a live proc back into a "drained" pool.
         if (this.shuttingDown) return proc;
         this.servers.set(key, { proc, lastUsed: Date.now() });
         this.scheduleIdleCheck();

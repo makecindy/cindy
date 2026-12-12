@@ -32,8 +32,6 @@ export function TemplateCard({ template, selected = false, onSelect }: TemplateC
   const scheduleText = template.cronExpr
     ? cronToHuman(template.cronExpr, t, i18n.resolvedLanguage ?? i18n.language)
     : '';
-  // user/project 模板的 capabilities 不受包词表约束：Object.hasOwn（而不是 in）挡住
-  // 'toString' 这类原型链 key，Set 去重避免重复项撞 React key。
   const capabilities = [...new Set(template.capabilities ?? [])].filter(
     (capability): capability is TemplateCapability => Object.hasOwn(CAPABILITY_ICONS, capability),
   );

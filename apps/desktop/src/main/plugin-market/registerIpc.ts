@@ -1,15 +1,13 @@
 import { readConfirmedGhostUninstall } from '../cindy-brain/confirmedGhostUninstall.js';
-import os from 'node:os';
+import { marketInstallSelection, marketSourceSelection } from './marketLifecycleCore.js';
 
-import { ipcMain } from 'electron';
+import { ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { pluginMarketLedgerRevision } from './ledger.js';
+import { desktopMarketAdmission, marketOperation, runMarketOperation } from './stage5MarketCatalogCore.js';
+import { getClientEndpoint } from '../clientEndpointsService.js';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { ServerApiError } from '../serverApiClient.desktop.js';
-import { isPluginMarketPassthroughErrorCode } from './api.js';
-import {
-  isGhostInstallApprovalToken,
-  type GhostManifest,
-} from '../../shared/ghost.js';
+import { pluginMarketIpcError } from './ipcError.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import {
   isPluginMarketCustomIconKey,
@@ -22,12 +20,13 @@ import {
   setGhostUninstallLedgerPreparer,
 } from '../cindy-brain/index.js';
 import { createLogger } from '../logger.js';
-import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
+import { refresh, getActiveAuthRealm, isPassiveSharedUserDataInstance } from '../authManager.js';
 import { markGhostRecommendationInstalled } from '../cindy-brain/ghostRecommendationStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
-import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
+import { pluginMarketServerIconCache } from './serverIconCacheHost.js';
 import {
   getPluginMarketService as service,
   type PluginIdleUpgradeRuntimeConfig,
@@ -42,12 +41,12 @@ const log = createLogger('plugin-market-ipc');
 let registered = false;
 const REMOVAL_NOTICE_AVAILABLE_CHANNEL = 'plugin-market:removal-notice-available';
 const UPDATE_CONSENT_HOLDS_CHANGED_CHANNEL = 'plugin-market:update-consent-holds-changed';
-/** Local display push for the window running an install; not on the device-link allowlist. */
 const INSTALL_PROGRESS_CHANNEL = 'plugin-market:install-progress';
 const localIconRequestGate = new LocalIconRequestGate();
 const localShareWindows = new Set<number>();
 
 function signalRemovalNoticeAvailable(): void {
+  marketOperation()?.check();
   if (!service().hasPendingRemovalNotice()) return;
   sendToTrustedAppWindows(REMOVAL_NOTICE_AVAILABLE_CHANNEL, undefined);
 }
@@ -60,25 +59,16 @@ async function snapshotAndSignalRemovalNotice(options?: PluginMarketSnapshotOpti
   try {
     return await service().snapshot(options);
   } finally {
-    // 清理已成功但后续默认安装等步骤失败时，pending 仍必须通知 Renderer；
-    // snapshot 的原始异常继续向上抛，不把通知信号伪装成整轮成功。
     signalRemovalNoticeAvailable();
   }
 }
 
-/**
- * Reuse the market snapshot reconciliation outside the Plugins page so
- * default-install plugins are provisioned and stable-source updates are applied
- * as soon as an app owner is ready. Resume and periodic maintenance retry it.
- */
 export type DefaultMarketPluginSyncOutcome = 'completed' | 'deferred' | 'failed';
 
 export function defaultMarketPluginSyncOutcome(
   snapshot: PluginMarketSnapshot,
   reconciliationOutcome: 'completed' | 'failed' = 'completed',
 ): DefaultMarketPluginSyncOutcome {
-  // The organization catalog was not reconciled. Only an upgrade can fix a
-  // client-version rejection; every other reason may clear on retry.
   const organizationRetryable =
     Boolean(snapshot.organizationAccessError)
     && snapshot.organizationAccessError !== 'PLUGIN_NAMESPACE_CLIENT_REQUIRED';
@@ -107,6 +97,7 @@ export async function syncDefaultMarketPlugins(
   options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
+    const owner = getActiveAppSession();
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
     const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
@@ -119,6 +110,23 @@ export async function syncDefaultMarketPlugins(
         options?.onRateLimited?.(info);
       },
     });
+    const currentOwner = getActiveAppSession();
+    if (currentOwner.mode !== owner.mode || currentOwner.dataOwnerId !== owner.dataOwnerId ||
+        currentOwner.generation !== owner.generation ||
+        snapshot.unavailableReason === 'session-switching' ||
+        snapshot.unavailableReason === 'authentication-required') return 'deferred';
+    if (!isPassiveSharedUserDataInstance()) {
+      void service().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
+      void service().refreshCustomGitSourcesForBackground({
+        onDefaultReconciliationOutcome: (outcome) => {
+          if (outcome === 'failed') log.warn('custom marketplace background reconciliation incomplete');
+        },
+      }).finally(signalRemovalNoticeAvailable).catch(error => {
+        log.warn('custom marketplace background refresh deferred', {
+          code: isIpcError(error) ? error.code : 'INTERNAL',
+        });
+      });
+    }
     const outcome = defaultMarketPluginSyncOutcome(
       snapshot,
       reconciliationOutcome ?? 'completed',
@@ -145,12 +153,10 @@ export async function syncDefaultMarketPlugins(
   }
 }
 
-/** Signal foreground removals without requesting another snapshot or disk scan. */
 export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'failed'> {
   try {
     return await service().refreshCatalogForForeground();
   } finally {
-    // A removal can succeed before a later maintenance step fails.
     signalRemovalNoticeAvailable();
   }
 }
@@ -169,6 +175,14 @@ export function notifyPluginIdleSystemResume(): void {
   service().notifyIdleSystemResume();
 }
 
+export function notifyPluginIdleScreenLocked(): void {
+  service().notifyIdleScreenLocked();
+}
+
+export function notifyPluginEngineIdle(runtimeId: string): void {
+  service().notifyPluginEngineIdle(runtimeId);
+}
+
 export function notifyPluginIdleOwnerChanged(): void {
   service().notifyIdleOwnerChanged();
 }
@@ -177,19 +191,12 @@ export function disposePluginIdleUpgradeGate(): void {
   service().disposeIdleUpgradeGate();
 }
 
-/**
- * Preserve stable IPC errors and hide internal/network messages from the
- * renderer. Detailed failures stay in main logs; the renderer localizes by
- * code and uses a generic fallback for INTERNAL.
- */
 async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (error) {
-    if (isIpcError(error)) throw error;
-    if (error instanceof ServerApiError && isPluginMarketPassthroughErrorCode(error.code)) {
-      throwIpcError(error.code, 'Plugin market operation failed');
-    }
+    const converted = pluginMarketIpcError(error);
+    if (converted) throw converted;
     log.warn('plugin market IPC failed', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -197,27 +204,66 @@ async function invokePluginMarket<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-/** 注册 renderer 可用的只读市场与显式安装/卸载写路径。 */
-export function registerPluginMarketIpc(): void {
+function withMarketDocument<T>(event: IpcMainInvokeEvent, admission: ReturnType<typeof desktopMarketAdmission>, run: () => T) {
+  const sender = event.sender;
+  const frame = event.senderFrame;
+  if (!frame) throwIpcError('PERMISSION_DENIED', 'Market document is unavailable');
+  const document = frame.frameToken;
+  return runMarketOperation({
+    refresh: admission.refresh,
+    scope() {
+      const session = getActiveAppSession();
+      return { owner: JSON.stringify([session.mode, session.dataOwnerId, session.generation]),
+        holdGeneration: admission.generation(), realm: getActiveAuthRealm(), serverRoot: getClientEndpoint('pluginApiBaseUrl'),
+        revision: String(pluginMarketLedgerRevision()), document };
+    },
+    assertCurrent() {
+      if (sender.isDestroyed() || frame.isDestroyed() || frame.detached || sender.mainFrame.frameToken !== document ||
+          isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Market document changed');
+      assertTrustedAppRendererEvent(event);
+    },
+  }, run);
+}
+
+export interface PluginMarketIpcOptions {
+  readonly hostAttached?: boolean;
+}
+
+export const HOST_SERVED_REVIEW_CHANNELS = [
+  'plugin-market:review-target',
+  'plugin-market:reviews',
+  'plugin-market:my-review',
+] as const;
+
+function unsupportedOnAttachedHost(channel: string): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', channel + ' is served by the attached Host');
+}
+
+export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): void {
   if (registered) return;
   registered = true;
+  const hostAttached = options.hostAttached === true;
+  const admission = desktopMarketAdmission(onAppSessionInvalidated, () => refresh(), hostAttached);
+  const scoped = (listener: Parameters<typeof ipcMain.handle>[1]): typeof listener =>
+    (event, ...args) => {
+      assertTrustedAppRendererEvent(event);
+      return withMarketDocument(event, admission, () => listener(event, ...args));
+    };
   setGhostUninstallLedgerPreparer((ghostId) =>
     service().prepareLocalUninstallTracking(ghostId),
   );
-  ipcMain.handle('plugin-market:snapshot', (event) => {
-    assertTrustedAppRendererEvent(event);
+  ipcMain.handle('plugin-market:snapshot', scoped((event) => {
     return invokePluginMarket(() =>
       snapshotAndSignalRemovalNotice({
         discoveryOnly: true,
         onConsentHoldsChanged: signalUpdateConsentHoldsChanged,
       }),
     );
-  });
-  ipcMain.handle('plugin-market:query', (event, input: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('plugin-market:query', scoped((event, input: unknown) => {
     const query = requireObject(input, 'query');
     return invokePluginMarket(() => service().query(query));
-  });
+  }));
   const activeProviderPages = new WeakMap<Electron.WebContents, symbol>();
   ipcMain.handle('plugin-market:cancel-official-model-plugins', event => {
     assertTrustedAppRendererEvent(event);
@@ -231,48 +277,90 @@ export function registerPluginMarketIpc(): void {
     return invokePluginMarket(() => service().officialModelPlugins(cursor, () =>
       !sender.isDestroyed() && activeProviderPages.get(sender) === page));
   });
-  ipcMain.handle('plugin-market:recommendations', (event, pluginIds?: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  ipcMain.handle('plugin-market:recommendations', scoped((event, pluginIds?: unknown) => {
     return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
-  });
-  ipcMain.handle('plugin-market:lookup', (event, ghostIds: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('plugin-market:lookup', scoped((event, ghostIds: unknown) => {
     if (!Array.isArray(ghostIds)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin identities');
     return invokePluginMarket(() => service().lookup(ghostIds));
-  });
+  }));
   ipcMain.handle('plugin-market:consume-removal-notice', (event) => {
     assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(async () => service().consumeRemovalNotice());
+    return withMarketDocument(event, admission, () => {
+      return invokePluginMarket(async () => service().consumeRemovalNotice());
+    });
   });
-  ipcMain.handle('plugin-market:detail', (event, pluginId: unknown, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => {
-    assertTrustedAppRendererEvent(event);
+  ipcMain.handle('plugin-market:detail', scoped((event, pluginId: unknown, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => {
     return invokePluginMarket(() =>
       service().detail(requireString(pluginId, 'pluginId'), {
         includeReadme: options?.includeReadme !== false,
         includeUpdates: options?.includeUpdates === true,
       }),
     );
-  });
-  ipcMain.handle('plugin-market:prepare-share', (event, pluginId: unknown, options: unknown) => {
+  }));
+  ipcMain.handle('plugin-market:review-target', (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:review-target');
+    return withMarketDocument(event, admission, () => {
+      const raw = requireObject(request);
+      const target = raw.instanceId !== undefined
+        ? { instanceId: requireString(raw.instanceId, 'instanceId') }
+        : { pluginId: requireString(raw.pluginId, 'pluginId') };
+      return invokePluginMarket(() => service().reviewTarget(target));
+    });
+  });
+  const reviewTarget = (value: unknown): import('../../shared/pluginMarket.js').PluginReviewTarget => {
+    const raw = requireObject(value);
+    return { pluginId: requireString(raw.pluginId, 'pluginId'), serverRoot: requireString(raw.serverRoot, 'serverRoot'),
+      ownerKey: requireString(raw.ownerKey, 'ownerKey'), installedVersion: null };
+  };
+  ipcMain.handle('plugin-market:reviews', (event, target: unknown, cursor: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:reviews');
+    return withMarketDocument(event, admission, () => {
+      return invokePluginMarket(() => service().reviews(reviewTarget(target), cursor == null ? null : requireString(cursor, 'cursor')));
+    });
+  });
+  ipcMain.handle('plugin-market:my-review', (event, target: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:my-review');
+    return withMarketDocument(event, admission, () => {
+      return invokePluginMarket(() => service().myReview(reviewTarget(target)));
+    });
+  });
+  ipcMain.handle('plugin-market:put-my-review', scoped((event, target: unknown, input: unknown) => {
+    const raw = requireObject(input);
+    if (typeof raw.anonymous !== 'boolean' || !Number.isInteger(raw.stars) || (raw.stars as number) < 1 || (raw.stars as number) > 5 || typeof raw.text !== 'string' || raw.text.trim().length > 500) {
+      throwIpcError('INVALID_PARAMS', 'Invalid Plugin review');
+    }
+    return invokePluginMarket(() => service().putMyReview(reviewTarget(target), {
+      anonymous: raw.anonymous as boolean, stars: raw.stars as import('@cindy/plugin-protocol').PluginReviewStars, text: raw.text as string,
+    }));
+  }));
+  ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
+  });
+  ipcMain.handle('plugin-market:prepare-share', scoped((event, pluginId: unknown, options: unknown) => {
     return preparePluginShare(pluginId, options);
-  });
-  ipcMain.handle('plugin-market:local-share-detail', (event, snapshotId: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('plugin-market:local-share-detail', scoped((event, snapshotId: unknown) => {
     return invokePluginMarket(() => readLocalPluginShare(requireString(snapshotId, 'snapshotId')));
-  });
+  }));
   ipcMain.handle('plugin-market:install-local-share', (event, snapshotId: unknown, expected: unknown) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(async () => ({
       ghost: await installLocalPluginShare(requireString(snapshotId, 'snapshotId'), expected, createWindowGhostInstallConsentPrompt(event.sender)),
     }));
   });
-  ipcMain.handle('plugin-market:prepare-local-share', (event, instanceId: unknown, operationId: unknown, options: unknown, expected: unknown, uploadConfirmed: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  ipcMain.handle('plugin-market:prepare-local-share', scoped((event, instanceId: unknown, operationId: unknown, options: unknown, expected: unknown, uploadConfirmed: unknown) => {
     if (typeof uploadConfirmed !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid upload confirmation');
     const caller = event.sender.id;
     if (!localShareWindows.has(caller)) {
       localShareWindows.add(caller);
+      event.sender.on('did-start-navigation', (details, _url, inPlace, mainFrame) => {
+        if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) void releaseLocalPluginSharesForCaller(caller);
+      });
       event.sender.once('destroyed', () => {
         localShareWindows.delete(caller);
         void releaseLocalPluginSharesForCaller(caller);
@@ -281,15 +369,13 @@ export function registerPluginMarketIpc(): void {
     return prepareLocalPluginShare(caller, requireString(instanceId, 'instanceId'), requireString(operationId, 'operationId'),
       requireObject(options) as unknown as import('../../shared/share.js').ShareOptions,
       requireObject(expected) as unknown as import('../../shared/share.js').LocalPluginShareBinding, uploadConfirmed);
-  });
-  ipcMain.handle('plugin-market:release-local-share', (event, operationId: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('plugin-market:release-local-share', scoped((event, operationId: unknown) => {
     const id = requireString(operationId, 'operationId');
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(id)) throwIpcError('INVALID_PARAMS', 'Invalid local share operation');
     return releaseLocalPluginShare(event.sender.id, id);
-  });
-  ipcMain.handle('plugin-market:local-icons', (event, raw: unknown) => {
-    assertTrustedAppRendererEvent(event);
+  }));
+  ipcMain.handle('plugin-market:local-icons', scoped((event, raw: unknown) => {
     if (!Array.isArray(raw) || raw.length > 8) {
       throwIpcError('INVALID_PARAMS', 'local icon requests must contain at most 8 entries');
     }
@@ -309,42 +395,13 @@ export function registerPluginMarketIpc(): void {
       }
       return request;
     });
-  });
+  }));
   ipcMain.handle(
     'plugin-market:install',
     (event, pluginId: unknown, options: unknown) => {
       assertTrustedAppRendererEvent(event);
-      const obj =
-        typeof options === 'object' && options !== null
-          ? (options as {
-              expectedReleaseId?: unknown;
-              expectedInstalledApproval?: unknown;
-              expectedManifest?: unknown;
-              allowSourceReplacement?: unknown;
-            })
-          : null;
-      const expectedReleaseId = requireString(obj?.expectedReleaseId, 'expectedReleaseId');
-      const expectedInstalledApproval = obj?.expectedInstalledApproval;
-      const expectedManifest =
-        obj?.expectedManifest === undefined
-          ? undefined
-          : (requireObject(obj.expectedManifest) as unknown as GhostManifest);
-      if (
-        expectedInstalledApproval !== undefined &&
-        !isGhostInstallApprovalToken(expectedInstalledApproval)
-      ) {
-        throwIpcError(
-          'INVALID_PARAMS',
-          'expectedInstalledApproval must come from ghosts:list',
-        );
-      }
-      const allowSourceReplacement = obj?.allowSourceReplacement;
-      if (typeof allowSourceReplacement !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'allowSourceReplacement must be a boolean');
-      }
+      const selection = marketInstallSelection(options);
       const owner = getActiveAppSession();
-      // Every push carries the owner that started this install; after an account or mode switch
-      // the renderer drops it instead of drawing it on the new owner's plugin.
       const ownerStamp = getActiveDataOwnerPushStamp();
       const previouslyInstalled = new Set(
         getGhostManager()
@@ -354,13 +411,7 @@ export function registerPluginMarketIpc(): void {
       return invokePluginMarket(async () => {
         const result = await service().install(
           requireString(pluginId, 'pluginId'),
-          {
-            expectedReleaseId,
-            ...(expectedInstalledApproval !== undefined ? { expectedInstalledApproval } : {}),
-            ...(expectedManifest !== undefined ? { expectedManifest } : {}),
-            allowSourceReplacement,
-          },
-          // 首装与扩权更新的确认框投给发起安装的这个窗口。
+          selection,
           {
             consent: {
               prompt: createWindowGhostInstallConsentPrompt(event.sender),
@@ -392,52 +443,13 @@ export function registerPluginMarketIpc(): void {
     );
   });
 
-  /* ------------------------- 自定义市场源管理 ------------------------- */
-
-  ipcMain.handle('plugin-market:list-sources', (event) => {
-    assertTrustedAppRendererEvent(event);
+  ipcMain.handle('plugin-market:list-sources', scoped((event) => {
     return invokePluginMarket(() => service().listSources());
-  });
+  }));
   ipcMain.handle('plugin-market:add-source', (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const obj = requireObject(payload);
-    const source = requireString(obj.source, 'source');
-    if (source.length > 512) throwIpcError('INVALID_PARAMS', 'source is too long');
-    const ref =
-      obj.ref === undefined || obj.ref === null
-        ? undefined
-        : requireString(obj.ref, 'ref');
-    if (ref !== undefined && ref.length > 128) {
-      throwIpcError('INVALID_PARAMS', 'ref is too long');
-    }
-    let sparsePaths: string[] | undefined;
-    if (obj.sparsePaths !== undefined && obj.sparsePaths !== null) {
-      if (!Array.isArray(obj.sparsePaths) || obj.sparsePaths.length > 32) {
-        throwIpcError('INVALID_PARAMS', 'sparsePaths must be an array of at most 32 entries');
-      }
-      sparsePaths = obj.sparsePaths.map((entry) => {
-        const value = requireString(entry, 'sparsePaths entry');
-        if (value.length > 256) throwIpcError('INVALID_PARAMS', 'sparsePaths entry is too long');
-        return value;
-      });
-    }
-    // 本地目录不接受 Renderer 直传的绝对路径:XSS 控制下的 Renderer 自报路径
-    // 不构成用户授权(frame 校验只证明来源窗口,不证明用户选择了这个目录)。
-    // 本地来源一律走 pick-local-source(Main 原生目录选择器,选择即授权)。
-    const parsed = parseMarketSource(
-      { source, ...(ref !== undefined ? { ref } : {}), ...(sparsePaths !== undefined ? { sparsePaths } : {}) },
-      os.homedir(),
-    );
-    if (parsed.ok && parsed.source.type === 'local') {
-      throwIpcError('INVALID_PARAMS', 'Local folders must be added via the directory picker');
-    }
-    return invokePluginMarket(() =>
-      service().addSource({
-        source,
-        ...(ref !== undefined ? { ref } : {}),
-        ...(sparsePaths !== undefined ? { sparsePaths } : {}),
-      }),
-    );
+    const source = marketSourceSelection(payload);
+    return invokePluginMarket(() => service().addSource(source));
   });
   ipcMain.handle('plugin-market:pick-local-source', (event, defaultPath: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -448,7 +460,6 @@ export function registerPluginMarketIpc(): void {
     if (hint !== undefined && hint.length > 512) {
       throwIpcError('INVALID_PARAMS', 'defaultPath is too long');
     }
-    // 授权来自用户在 Main 原生选择器里的选择;hint 只影响初始定位。
     return invokePluginMarket(() => service().addLocalSourceFromPicker(hint));
   });
   ipcMain.handle('plugin-market:remove-source', (event, name: unknown) => {
@@ -466,5 +477,24 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:git-preflight', (event) => {
     assertTrustedAppRendererEvent(event);
     return invokePluginMarket(() => service().gitPreflight());
+  });
+  ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:cached-server-icon');
+    const body = requireObject(payload);
+    const sha256 = requireString(body.sha256, 'sha256');
+    const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;
+    const url = body.url === undefined || body.url === null
+      ? null
+      : requireString(body.url, 'url');
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !variant || (url !== null && url.length > 2048)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin market server icon request');
+    }
+    return pluginMarketServerIconCache.resolve({
+      sha256,
+      variant,
+      url,
+      fetch: body.fetch === true,
+    });
   });
 }

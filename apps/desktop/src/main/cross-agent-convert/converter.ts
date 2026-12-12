@@ -1,11 +1,3 @@
-/**
- * cross-agent-convert / converter (dispatcher)
- *
- * 按 kind 分派到对应 converter；逐项串行执行；通过 onStep 回调汇报进度。
- *
- * 单项失败不阻塞其他项 —— 每项独立。最终返回汇总 { successCount, skippedCount, failedCount }。
- */
-
 import { convertAgentsMd } from './converters/agents-md.js';
 import { convertMcp } from './converters/mcp.js';
 import { convertAgents } from './converters/agents.js';

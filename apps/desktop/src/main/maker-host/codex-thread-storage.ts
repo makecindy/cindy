@@ -3,26 +3,25 @@ import { codexAccountHome } from './codex-account-auth.desktop.js';
 import { getCodexHome } from './codex-home-path.js';
 import { locateChildRollout, readCodexThreadStorageForArchiveAsync, prepareCodexRolloutForResume, prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
 import { CodexThreadLocations } from './codex-thread-locations.js';
+import { desktopCodexLocalSessions } from './codexLocalSessions.desktop.js';
 import { createCodexThreadStorage } from './codexThreadStorageCore.js';
 
-// Keep imported functions live across module cycles and late export replacements.
 const storage = createCodexThreadStorage({
   activeOwnerScopeKey: (...args) => activeOwnerScopeKey(...args),
   getActiveAppSession: (...args) => getActiveAppSession(...args),
   codexAccountHome: (...args) => codexAccountHome(...args),
   getCodexHome: (...args) => getCodexHome(...args),
   CodexThreadLocations,
+  locateDamagedCodexIndex: desktopCodexLocalSessions.locateDamagedCodexIndex,
   readCodexThreadStorageForArchiveAsync: (...args) => readCodexThreadStorageForArchiveAsync(...args),
   prepareCodexRolloutForResume: (...args) => prepareCodexRolloutForResume(...args),
   prepareExternalCodexSessionForResume: (...args) => prepareExternalCodexSessionForResume(...args),
 });
 
-/** Thread locations of the active owner, with the existing account-home layout. */
 export function ownerCodexThreadLocations(): CodexThreadLocations {
   return storage.ownerCodexThreadLocations();
 }
 
-/** Read existing canonical history without adopting, copying or recording it. */
 export async function readCodexThreadStorageReadOnly(threadId: string): Promise<
   { historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined
 > {

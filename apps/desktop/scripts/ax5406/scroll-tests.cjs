@@ -1,4 +1,3 @@
-// Extended scrolling checks on real MessageStream; synthetic data, isolated HWND.
 const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async (win, output, config = {}) => {
@@ -18,8 +17,6 @@ module.exports = async (win, output, config = {}) => {
   await wait(500);
   if(config.anchoring === 'off') await js(`document.querySelector('[data-scroll-container]').style.overflowAnchor='none'`);
   if(config.mounting === 'full') {
-    // Existing keyboard traversal fallback mounts every logical row. No CSS or
-    // production source override; useful as a full-mount geometry control.
     await js(`document.querySelector('[data-scroll-container]').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true}))`);
     await wait(200);
   }
@@ -101,7 +98,6 @@ module.exports = async (win, output, config = {}) => {
     await phase(label+'-fast-down'); await wheel(-900,70);
     await phase(label+'-reverse');
     for(let i=0;i<60;i++)await wheel(i%2? -450:450,1);
-    // Explicit wheel leaves follow mode, then large range changes model scrollbar/page jumps.
     await wheel(300,2); await wait(100);
     await phase(label+'-jumps');
     const jumpPositions=await js(`(async()=>{const r=document.querySelector('[data-scroll-container]'),positions=[];
@@ -110,7 +106,6 @@ module.exports = async (win, output, config = {}) => {
         positions.push(r.scrollTop);}
       return positions;
     })()`);
-    // No blanks is insufficient if stale tail-follow simply undoes every jump.
     if(Math.max(...jumpPositions)-Math.min(...jumpPositions)<1000 || new Set(jumpPositions.map(Math.round)).size<20) {
       failures.push(`${label}-jumps: requested range changes were undone`);
     }
@@ -155,7 +150,6 @@ module.exports = async (win, output, config = {}) => {
     const before=await snap(label+'-reading');await wait(700);
     const after=await js('window.scrollAudit.measure()');
     if(before.anchor?.key!==after.anchor?.key||Math.abs(before.anchor?.top-after.anchor?.top)>2)failures.push(label+': idle reading drift');
-    // Exercise a genuine scrollbar-thumb drag, not just scrollTop assignment.
     const drag=await js(`(()=>{const r=document.querySelector('[data-scroll-container]'),b=r.getBoundingClientRect();
       return {x:Math.floor(b.right-3),top:Math.ceil(b.top)+18,track:r.clientHeight-36,
         fraction:r.scrollTop/(r.scrollHeight-r.clientHeight),thumb:Math.max(24,(r.clientHeight-36)*r.clientHeight/r.scrollHeight),start:r.scrollTop};})()`);
@@ -171,7 +165,6 @@ module.exports = async (win, output, config = {}) => {
     await wait(450);const end=await snap(label+'-after-drag');
     cases.push({label,before,after,dragStart:drag.start,dragEnd:end.scrollTop});
     if(Math.abs(end.scrollTop-drag.start)<1000)failures.push(label+': scrollbar drag not verified');
-    // Content changes while browsing, followed by another traversal.
     await phase(label+'-mutate-and-scroll');
     await js(`window.ax5406Visual.grow('synthetic-497');window.ax5406Visual.image('synthetic-496');window.ax5406Visual.append()`);
     await wheel(240,35);await wheel(-240,35);

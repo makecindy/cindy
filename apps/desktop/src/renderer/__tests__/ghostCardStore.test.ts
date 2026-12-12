@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * ghostCardStore.test.ts — 意识卡片 renderer store 单测。
- * 覆盖:推送入库(ready + 活卡登记/换海报刷新)、ensureCard 幂等与
- * ready/missing/失败路径、推送与取件竞态(ready 不被回退)、订阅通知。
- */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +7,7 @@ import {
   ensureCard,
   ensureSessionCards,
   getGhostCardEntry,
+  getGhostCardPending,
   getGhostCardSnapshot,
   ingestCardPush,
   retainLocalCardSession,
@@ -19,6 +15,8 @@ import {
 } from '@/cindy-brain/ghostCardStore';
 
 import { markGhostCardSuperseded } from '@cindy/maker-shared/ghost-card-form';
+import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { findSessionPrCard, projectPrCard } from '@/cindy-brain/useSessionPrCard';
 
 type GetCardResult = { card: { ghostId: string; html: string; height: number } | null };
@@ -39,6 +37,7 @@ function mockApi(
 
 afterEach(() => {
   __resetGhostCardStoreForTest();
+  ownerTesting.reset();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -52,8 +51,45 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
 });
 
 describe('ghostCardStore', () => {
-  // Unit: the 513th saved card crosses the budget. Finished animations and cards
-  // from callers without a session ID must be recoverable by call ID alone.
+  it.each(['slow', null] as const)('merges unaffected snapshot cards after a %s push', async (phase) => {
+    const snapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'pending' } as const;
+    const newer = phase ? { ...view, phase } : null;
+    let pushPending!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof pushPending) => { pushPending = listener; },
+      getCardPendingSnapshot: () => snapshot.promise,
+    } };
+    subscribeGhostCards(vi.fn());
+    pushPending({ callId: 'second', pending: newer });
+    snapshot.resolve({ first: view, second: view });
+    await snapshot.promise;
+    expect(getGhostCardPending('first')).toEqual(view);
+    expect(getGhostCardPending('second')).toEqual(newer);
+  });
+
+  it('clears pending views and reloads the snapshot when the renderer changes accounts', async () => {
+    const oldSnapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const nextSnapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'slow' } as const;
+    let pushPending!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof pushPending) => { pushPending = listener; },
+      getCardPendingSnapshot: vi.fn().mockReturnValueOnce(oldSnapshot.promise).mockReturnValueOnce(nextSnapshot.promise),
+    } };
+    setDataOwnerGeneration('first', 1);
+    subscribeGhostCards(vi.fn());
+    pushPending({ callId: 'old-pushed', pending: view });
+    expect(getGhostCardPending('old-pushed')).toEqual(view);
+    setDataOwnerGeneration('second', 2);
+    oldSnapshot.resolve({ 'old-snapshot': view });
+    nextSnapshot.resolve({ 'new-snapshot': view });
+    await nextSnapshot.promise;
+    expect(getGhostCardPending('old-pushed')).toBeNull();
+    expect(getGhostCardPending('old-snapshot')).toBeNull();
+    expect(getGhostCardPending('new-snapshot')).toEqual(view);
+  });
+
   it.each([
     { sessionId: 'old', animatedHtml: '<b>live</b>', state: 'done' as const },
     { sessionId: 'old', animatedHtml: '<b>live</b>', state: null },
@@ -68,8 +104,6 @@ describe('ghostCardStore', () => {
     },
   );
 
-  // Unit: at the first over-budget entry a fork can still reference the source card,
-  // including when its push races the fork's first history lookup.
   it.each([true, false])('protects a fork reference across a racing push (%s)', async racing => {
     const saved = { ghostId: 'g1', html: '<p>x</p>', height: 240 };
     mockApi(async () => ({ card: saved }));
@@ -86,7 +120,6 @@ describe('ghostCardStore', () => {
     await vi.waitFor(() => expect(getGhostCardEntry('shared')).toBeUndefined());
   });
 
-  // Unit: an idle window must retry an unsaved card after persistence recovers.
   it('retries the history check without another push or view change', async () => {
     vi.useFakeTimers();
     try {
@@ -105,8 +138,6 @@ describe('ghostCardStore', () => {
     }
   });
 
-  // Unit: two consumers can share an active task. Crossing the 512-card limit by
-  // one must preserve both their history and a push whose database write failed.
   it('keeps the last visible view and restores evicted history after it closes', async () => {
     const rows = Array.from({ length: 512 }, (_, i) => ({
       callId: 'history-' + i, ghostId: 'g1', html: '<p>saved</p>', height: 80,
@@ -170,7 +201,7 @@ describe('ghostCardStore', () => {
     mockApi(getCard);
 
     ensureCard('hit');
-    ensureCard('hit'); // 幂等:loading 中不再发
+    ensureCard('hit');
     ensureCard('miss');
     await vi.waitFor(() => {
       expect(getGhostCardSnapshot().byCallId.get('hit')).toMatchObject({
@@ -180,7 +211,7 @@ describe('ghostCardStore', () => {
       expect(getGhostCardSnapshot().byCallId.get('miss')).toEqual({ status: 'missing' });
     });
     expect(getCard).toHaveBeenCalledTimes(2);
-    ensureCard('miss'); // missing 已缓存,不重打
+    ensureCard('miss');
     expect(getCard).toHaveBeenCalledTimes(2);
   });
 
@@ -218,9 +249,9 @@ describe('ghostCardStore', () => {
     noteCardMeasuredHeight('c1', 613);
     expect(getGhostCardSnapshot().byCallId.get('c1')).toMatchObject({ height: 613 });
     expect(cb).toHaveBeenCalledTimes(1);
-    noteCardMeasuredHeight('c1', 613); // 等值不广播
+    noteCardMeasuredHeight('c1', 613);
     expect(cb).toHaveBeenCalledTimes(1);
-    noteCardMeasuredHeight('nope', 300); // 未知条目静默
+    noteCardMeasuredHeight('nope', 300);
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
@@ -228,9 +259,7 @@ describe('ghostCardStore', () => {
     ingestCardPush(push('msg-clientid', { turnCard: true }));
     const snap = getGhostCardSnapshot();
     expect(snap.byCallId.get('msg-clientid')).toMatchObject({ status: 'ready' });
-    // 不进锚定池:同意识进行中的 ghost_call 启发式锚定不会抢走它。
     expect(snap.liveCards).toHaveLength(0);
-    // 普通工具卡照常登记,互不影响。
     ingestCardPush(push('tool-call-id'));
     expect(getGhostCardSnapshot().liveCards).toHaveLength(1);
   });
@@ -243,17 +272,13 @@ describe('ghostCardStore', () => {
       ],
     }));
     mockApi(undefined, list);
-    // 推送先到的卡不被批量覆盖。
     ingestCardPush(push('msg-clientid', { ghostId: 'gX', html: '<p>live</p>' }));
 
     ensureSessionCards('s1');
-    ensureSessionCards('s1'); // 幂等:同会话不重打
+    ensureSessionCards('s1');
     await vi.waitFor(() => {
-      // tool 卡按 callId 落入。
       expect(getGhostCardEntry('tool-uuid')).toMatchObject({ status: 'ready', html: '<p>tool</p>' });
     });
-    // 自绘卡 = 消息 clientId 为键(AssistantMessage 据 getGhostCardEntry(clientId) 判自绘)。
-    // 推送先到,批量不回退。
     expect(getGhostCardEntry('msg-clientid')).toMatchObject({ status: 'ready', html: '<p>live</p>' });
     expect(list).toHaveBeenCalledTimes(1);
   });
@@ -265,8 +290,6 @@ describe('ghostCardStore', () => {
       .mockResolvedValueOnce({ cards: [{ callId: 'c9', ghostId: 'g', html: '<p>ok</p>', height: 160 }] });
     mockApi(undefined, list as unknown as (id: string) => Promise<ListResult>);
     ensureSessionCards('s1');
-    // 首次失败后 loadedSessions 回滚(catch 内),再次调用才真正重取。轮询驱动:
-    // loadedSessions 仍占位时 ensureSessionCards 是 no-op,清空后下一次触发 resolved 调用。
     await vi.waitFor(() => {
       ensureSessionCards('s1');
       expect(getGhostCardEntry('c9')).toMatchObject({ status: 'ready' });
@@ -274,8 +297,6 @@ describe('ghostCardStore', () => {
   });
 });
 
-// The popover must not operate another task's follow-up. Existing store tests did not
-// select cards by task + PR. Unit tier, in-memory inputs.
 describe('PR popover card identity', () => {
   const html = '<div data-ghost-pr-status="Octo/repo#42">Following</div><button data-ghost-action="prui:settings" aria-label="PR 设置"></button>';
   it('keeps live updates on the original action identity and excludes other tasks and PRs', () => {
@@ -303,8 +324,6 @@ describe('PR popover card identity', () => {
   });
 });
 
-// Exercise real sanitized GitHub card markup: footer actions keep their bridge
-// attributes, while native title/CI and the separate settings panel own layout.
 describe('PR popover presentation', () => {
   it('separates the existing controls from the duplicate card header and CI', async () => {
     const { default: cards } = await import('../../../scripts/fixtures/pr-popover/cards.json');
@@ -332,9 +351,6 @@ describe('PR popover presentation', () => {
     expect(pending.summaryHtml).toContain('正在开启跟进…');
     expect(pending.settingsHtml).toBeNull();
   });
-  // A PR followed by another task used to leave the popover without any follow state,
-  // which read as a missing feature. Its card has no open-only controls, so the cases
-  // above never reached it. Unit tier, sanitized plugin snapshot as input.
   it('shows the state and task link of a PR followed by another task', async () => {
     const { default: cards } = await import('../../../scripts/fixtures/pr-popover/cards.json');
     const reference = projectPrCard(cards['reference-task'], 'Following');
@@ -346,8 +362,6 @@ describe('PR popover presentation', () => {
     expect(reference.settingsLabel).toBeNull();
   });
 
-  // New 3-scope PR settings panel uses data-ghost-pr-settings="PR 设置": popover dialog must keep
-  // the scope header intact (without deleting its first child) and read the clean label.
   it('preserves the full 3-scope settings container when marked with data-ghost-pr-settings', () => {
     const html = [
       '<div data-ghost-width="full">',

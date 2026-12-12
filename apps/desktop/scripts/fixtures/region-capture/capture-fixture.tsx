@@ -27,8 +27,6 @@ function frame(scroll = 0) {
   return imageDataToBitmap(context.getImageData(0, 0, 480, 240));
 }
 
-// The native handoff is covered in windows.test.ts and the real Desktop run.
-// This adapter mounts the actual independent editor after the capture exports its image.
 function ScrollFixture({ bridge, locale, imageEditor = false }: { bridge: RegionScreenshotOverlayBridge; locale: string; imageEditor?: boolean }) {
   const [image, setImage] = useState<RegionScreenshotBitmap | null>(() => imageEditor ? frame() : null);
   const [clip, setClip] = useState<RecordingPreviewDocument | null>(null);
@@ -99,8 +97,6 @@ mountPage({
         qa.frames++;
         if (!qa.idle) qa.scrollFrames++;
         const image = frame(qa.manualScroll ?? (mode === 'scroll' ? Math.min(qa.scrollLimit, qa.scrollFrames * 30) : qa.frames % 10));
-        // A source window repaints after the frozen selection, before any scroll.
-        // Deliberately larger than a caret so this also exercises unmatched startup.
         if (qa.idle) image.data.fill(255, 480 * 4 * 60, 480 * 4 * 140);
         return { image, autoScrolling: qa.automatic, cursor: { x: 100 + qa.frames, y: 80 }, keys: ['Ctrl', 'C'] };
       },

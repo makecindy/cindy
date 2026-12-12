@@ -1,19 +1,20 @@
-/**
- * + 面板的「协同模式」二级视图(会话页与新建任务页共用)。
- *
- *  - OrcaWorkerFormView:开启协同 / 创建新 Worker 的表单。一张卡片里从上到下是角色、交给它的
- *    第一件事，以及与聊天输入框同序的一行工具(左边只有图标的权限，右边模型)；运行设备等不常改的
- *    收在「更多设置」里。提交按钮由页面放在 ContextSheet 的 footer 槽。
- *  - OrcaTeamPanelView:Lead 任务的 Worker 列表 + 创建 / 结束协同。
- *
- * 两者只用 ContextSheet 的跨平台原语拼装，iOS 原生面板与 Android 面板共用本文件。团队真身和
- * 角色清单都在被控端，这里只渲染镜像并回调页面。
- */
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, View } from 'react-native';
-import { ChevronDown, ChevronUp, CircleStop, UserPlus } from 'lucide-react-native';
 import {
+  Archive,
+  ChevronDown,
+  ChevronUp,
+  CirclePause,
+  CircleStop,
+  Ellipsis,
+  MessageSquare,
+  Pencil,
+  Send,
+  UserPlus,
+} from 'lucide-react-native';
+import {
+  ORCA_WORKER_LABEL_MAX_LENGTH,
   ORCA_WORKER_ROLE_MAX_LENGTH,
   orcaWorkerSlotState,
   type OrcaCollaborationSettings,
@@ -21,22 +22,23 @@ import {
   type OrcaWorkerAgentKind,
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
-import { Text } from '@/components/AppText';
 import {
   ContextSheetChipRow,
   ContextSheetChoiceRow,
-  ContextSheetGroup,
   ContextSheetError,
+  ContextSheetGroup,
+  ContextSheetInfoCard,
   ContextSheetNote,
   ContextSheetRow,
   ContextSheetSelectRow,
   ContextSheetTextField,
 } from '@/session/ContextSheet';
 import {
+  isAbsoluteOrcaWorkerDir,
   orcaAgentLabel,
   orcaWorkerDisplayName,
   orcaWorkerStatusLabel,
-  isAbsoluteOrcaWorkerDir,
+  summarizeOrcaTeamBar,
   type OrcaWorkerFormValue,
 } from '@/session/orcaTeam';
 import { orcaRoleDisplayName } from '@/session/orcaWorkerRoles';
@@ -46,13 +48,17 @@ import {
   pluginEngineModelName,
   usePluginEngineFor,
 } from '@/session/pluginEngines';
-import { iconSize, iconStroke, lineHeight, radius, typeScale, useTheme } from '@/theme';
+import {
+  iconSize,
+  iconStroke,
+  radius,
+  useTheme,
+} from '@/theme';
 import type { OrcaExecutionDeviceView, OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import type { OrcaWorkerEditDraft } from '@/session/useSessionOrcaCollab';
 
-/** iOS 的下拉行(Picker menu)自带行名、分段控件选项自明;Android 的药丸 / 选择行没有行名,要靠分组标题。 */
 const ROW_NAMES_ITSELF = Platform.OS === 'ios';
 
-/** 角色名 1–32 个字符；选了其他运行设备并指定目录时，目录必须是绝对路径。 */
 export function canSubmitOrcaWorkerForm(form: OrcaWorkerFormValue): boolean {
   const role = form.role.trim();
   return role.length > 0 && role.length <= ORCA_WORKER_ROLE_MAX_LENGTH
@@ -62,20 +68,13 @@ export function canSubmitOrcaWorkerForm(form: OrcaWorkerFormValue): boolean {
 export interface OrcaWorkerFormViewProps {
   deviceId?: string | null;
   form: OrcaWorkerFormValue;
-  /** 正在添加角色：加号选中，下面出现角色名输入。 */
   customRoleMode: boolean;
-  /** 这一排列出的角色(任务所在电脑上的清单，最近使用在前)。 */
   roles: readonly string[];
-  /** 电脑上的清单已读到：可以添加角色、长按移除。读不到时只列内置角色。 */
   rolesEditable: boolean;
-  /** 点一个角色；null = 加号。任务、权限和模型的带出由页面处理。 */
   onSelectRole(role: string | null): void;
-  /** 长按一个角色：页面确认后移除。 */
   onRemoveRole(role: string): void;
   onChange(patch: Partial<OrcaWorkerFormValue>): void;
-  /** 切 Agent 交给页面:带出该 Agent 上次记住的模型 / 推理强度 / Fast。 */
   onAgentChange(agent: OrcaWorkerAgentKind): void;
-  /** 权限切换交给页面:进入完全访问前需要确认。 */
   onPermissionChange(mode: OrcaWorkerPermissionMode): void;
   permissionPreference?: OrcaWorkerPermissionPreference | null;
   onRestoreDefaultPermission?(): void;
@@ -83,9 +82,7 @@ export interface OrcaWorkerFormViewProps {
   onPickModel(): void;
   onPickDirectory(): void;
   busy: boolean;
-  /** 卡片下方的一句说明(开启协同时介绍 Lead 与 Worker 的分工)。 */
   description?: string | null;
-  /** 入口暂不可用等提示；有则替代说明。 */
   notice?: string | null;
   error?: string | null;
   executionDevices?: readonly OrcaExecutionDeviceView[];
@@ -142,17 +139,18 @@ export function OrcaWorkerFormView({
   const remoteDirInvalid = form.remoteDirMode === 'path' && !!form.remoteDir && !isAbsoluteOrcaWorkerDir(form.remoteDir);
   const executionDeviceMissing = !!form.executionDeviceId
     && !executionDevices.some((device) => device.deviceId === form.executionDeviceId && device.supported);
-  // 收起的设置里有需要处理的问题时展开，不让提交按钮无故点不了。
   const showMore = moreOpen || remoteDirInvalid || executionDeviceMissing || !!executionDevicesError;
+  const supportedRemoteCount = executionDevices.filter((device) => device.supported).length;
   const executionDeviceName = form.executionDeviceId
     ? executionDevices.find((device) => device.deviceId === form.executionDeviceId)?.name ?? t('session.collab.deviceUnavailable')
-    : undefined;
+    : supportedRemoteCount > 0
+      ? t('session.collab.moreSettingsRemoteHint', { count: supportedRemoteCount })
+      : undefined;
   const MoreIcon = showMore ? ChevronUp : ChevronDown;
-  // 设置类分组:卡片里只放「名称 + 取值」,说明与校验提示写在卡片下方(一组一段)。
   const title = (label: string) => (ROW_NAMES_ITSELF ? '' : label);
   return (
     <>
-      <ContextSheetGroup footer={notice ?? description} label={t('session.collab.taskLabel')}>
+      <ContextSheetGroup footer={notice ?? description} label="">
         <ContextSheetChipRow
           add={rolesEditable ? {
             label: t('session.collab.addRole'),
@@ -171,7 +169,6 @@ export function OrcaWorkerFormView({
         {customRoleMode ? (
           <ContextSheetTextField
             accessibilityLabel={t('session.collab.roleLabel')}
-            // 点加号后直接输入角色名。
             autoFocus
             disabled={busy}
             maxLength={ORCA_WORKER_ROLE_MAX_LENGTH}
@@ -188,11 +185,9 @@ export function OrcaWorkerFormView({
           onChange={(initialTask) => onChange({ initialTask })}
           placeholder={t('session.collab.initialTaskPlaceholder')}
           testID="collab.initialTaskInput"
-          // 与聊天输入框同序：左边是只有图标的权限，右边是模型。
           toolbar={{
             action: {
               accessibilityLabel: t('session.new.modelAccessibility', { model: modelLabel }),
-              // iOS 原生 sheet 不能叠开:先收起 + 面板再打开模型选择器。
               dismissBeforePress: true,
               label: modelLabel,
               onPress: onPickModel,
@@ -242,10 +237,7 @@ export function OrcaWorkerFormView({
       </ContextSheetGroup>
       {showMore ? (
         <>
-          <ContextSheetGroup
-            footer={form.modelGroup || form.model ? null : t('session.collab.modelDefaultHint')}
-            label={title(t('session.collab.agentLabel'))}
-          >
+          <ContextSheetGroup label={title(t('session.collab.agentLabel'))}>
             <ContextSheetChoiceRow
               disabled={busy || agents.length < 2}
               label={t('session.collab.agentLabel')}
@@ -255,12 +247,8 @@ export function OrcaWorkerFormView({
               value={form.agent === 'acp' ? ('' as OrcaWorkerAgentKind) : form.agent}
             />
           </ContextSheetGroup>
-          {/* 工作电脑与模型电脑独立选择。 */}
           {(executionDevices.length > 0 || form.executionDeviceId) ? (
-            <ContextSheetGroup
-              footer={t('session.collab.executionDeviceHint')}
-              label={title(t('session.collab.executionDeviceLabel'))}
-            >
+            <ContextSheetGroup label={title(t('session.collab.executionDeviceLabel'))}>
               <ContextSheetSelectRow
                 disabled={busy || executionDevicesLoading}
                 label={t('session.collab.executionDeviceLabel')}
@@ -284,9 +272,9 @@ export function OrcaWorkerFormView({
           ) : null}
           {form.executionDeviceId ? (
             <ContextSheetGroup
-              footer={t(form.remoteDirMode === 'path'
-                ? remoteDirInvalid ? 'session.collab.remoteDirInvalid' : 'session.collab.remoteDirPathHint'
-                : 'session.collab.remoteDirChatHint')}
+              footer={form.remoteDirMode === 'path'
+                ? t(remoteDirInvalid ? 'session.collab.remoteDirInvalid' : 'session.collab.remoteDirPathHint')
+                : undefined}
               footerTone={remoteDirInvalid ? 'error' : 'secondary'}
               label={title(t('session.collab.remoteDirLabel'))}
             >
@@ -314,9 +302,11 @@ export function OrcaWorkerFormView({
               ) : null}
             </ContextSheetGroup>
           ) : null}
-          {executionDevicesError ? <ContextSheetGroup label={t('session.collab.executionDeviceLabel')}>
-            <ContextSheetError text={executionDevicesError} />
-          </ContextSheetGroup> : null}
+          {executionDevicesError ? (
+            <ContextSheetGroup label={t('session.collab.executionDeviceLabel')}>
+              <ContextSheetError text={executionDevicesError} />
+            </ContextSheetGroup>
+          ) : null}
         </>
       ) : null}
       {error ? (
@@ -332,33 +322,61 @@ export interface OrcaTeamPanelViewProps {
   readOnly?: boolean;
   deviceId?: string | null;
   workers: readonly OrcaTeamWorker[];
-  /** null = 还没读到被控端设置:不在手机上判名额,由被控端裁决。 */
   settings: OrcaCollaborationSettings | null;
   loading: boolean;
   busy: boolean;
   error?: string | null;
-  /** 点按:直接打开 Worker 任务。 */
   onWorkerPress(worker: OrcaTeamWorker): void;
-  /** 长按:设为焦点 / 归档等管理操作。 */
   onWorkerLongPress(worker: OrcaTeamWorker): void;
   onCreateWorker(): void;
   onEndTeam(): void;
 }
 
-function WorkerStatusDot({ status }: { status: OrcaTeamWorker['status'] }) {
+function WorkerStatusDot({
+  status,
+  compact = false,
+  unreachable = false,
+}: {
+  status: OrcaTeamWorker['status'];
+  compact?: boolean;
+  unreachable?: boolean;
+}) {
   const { colors } = useTheme();
-  const color = status === 'running'
-    ? colors.statusAccent
-    : status === 'done'
-      ? colors.statusDone
-      : status === 'error'
-        ? colors.statusError
-        : colors.textTertiary;
+  const color = unreachable
+    ? colors.textTertiary
+    : status === 'running'
+      ? colors.statusAccent
+      : status === 'done'
+        ? colors.statusDone
+        : status === 'error'
+          ? colors.statusError
+          : colors.textTertiary;
+  const dot = (
+    <View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: color }} />
+  );
+  if (compact) return dot;
   return (
     <View style={{ width: iconSize.lg, alignItems: 'center' }}>
-      <View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: color }} />
+      {dot}
     </View>
   );
+}
+
+function useWorkerModelSummary(deviceId: string | null | undefined, worker: OrcaTeamWorker): string {
+  const { t } = useTranslation();
+  const pluginEngine = usePluginEngineFor(
+    worker.pluginEngineProviderId ? worker.executionDevice?.deviceId ?? deviceId : null,
+    worker.pluginEngineProviderId ?? null,
+    worker.agentDeviceId,
+  );
+  if (worker.pluginEngineProviderId) {
+    const engineName = pluginEngine?.name ?? t('models.pluginEngines.genericName');
+    const resolvedModel = worker.model && worker.model !== PLUGIN_ENGINE_DEFAULT_MODEL
+      ? (pluginEngineModelName(pluginEngine, worker.model) ?? worker.model)
+      : null;
+    return [engineName, resolvedModel].filter(Boolean).join(' · ');
+  }
+  return worker.model?.trim() || orcaAgentLabel(worker.agentKind);
 }
 
 function OrcaTeamWorkerRow({
@@ -376,43 +394,35 @@ function OrcaTeamWorkerRow({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const pluginEngine = usePluginEngineFor(
-    worker.pluginEngineProviderId ? deviceId : null,
-    worker.pluginEngineProviderId ?? null,
-    worker.agentDeviceId,
-  );
-  const pluginModel = worker.pluginEngineProviderId
-    ? (worker.model === PLUGIN_ENGINE_DEFAULT_MODEL
-      ? t('models.pluginEngines.defaultModel')
-      : (pluginEngineModelName(pluginEngine, worker.model) ?? worker.model))
-    : worker.model;
+  const modelSummary = useWorkerModelSummary(deviceId, worker);
+  const unreachable = worker.executionDevice?.reachable === false;
+  const detailText = worker.executionDevice
+    ? [
+        worker.executionDevice.deviceName ?? t('session.collab.otherComputer'),
+        unreachable ? t('session.collab.deviceUnreachable') : modelSummary,
+      ].filter(Boolean).join(' · ')
+    : modelSummary;
+  const showStatusWord = !unreachable && worker.status !== 'idle';
   return (
     <ContextSheetRow
-      detail={(worker.executionDevice
-        ? [
-            worker.executionDevice.deviceName ?? t('session.collab.otherComputer'),
-            ...(worker.executionDevice.reachable === false
-              ? [t('session.collab.deviceUnreachable')]
-              : [orcaAgentLabel(worker.agentKind), worker.model]),
-          ]
-        : [
-            worker.pluginEngineProviderId
-              ? (pluginEngine?.name ?? t('models.pluginEngines.genericName'))
-              : orcaAgentLabel(worker.agentKind),
-            pluginModel,
-          ]
-      ).filter(Boolean).join(' · ')}
+      detail={detailText}
       disabled={busy}
-      icon={<WorkerStatusDot status={worker.status} />}
+      icon={<WorkerStatusDot status={worker.status} unreachable={unreachable} />}
       label={orcaWorkerDisplayName(worker)}
       onLongPress={onWorkerLongPress && (() => onWorkerLongPress(worker))}
       onPress={() => onWorkerPress(worker)}
       testID={`collab.worker.${worker.workerId}`}
-      trailing={worker.executionDevice?.reachable === false ? undefined : (
-        <Text style={{ color: worker.status === 'error' ? colors.statusError : colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>
-          {orcaWorkerStatusLabel(worker.status)}
-        </Text>
-      )}
+      trailingAction={onWorkerLongPress ? {
+        accessibilityLabel: t('session.collab.manageWorkerAccessibility', { name: orcaWorkerDisplayName(worker) }),
+        disabled: busy,
+        icon: <Ellipsis color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />,
+        iosSystemName: 'ellipsis',
+        onPress: () => onWorkerLongPress(worker),
+        testID: `collab.workerManage.${worker.workerId}`,
+      } : undefined}
+      value={showStatusWord ? orcaWorkerStatusLabel(worker.status) : undefined}
+      valueTestID={showStatusWord ? `collab.workerStatus.${worker.workerId}` : undefined}
+      valueTone={worker.status === 'error' ? 'error' : 'secondary'}
     />
   );
 }
@@ -432,16 +442,19 @@ export function OrcaTeamPanelView({
 }: OrcaTeamPanelViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const running = workers.filter((worker) => worker.status === 'running').length;
+  const summary = summarizeOrcaTeamBar(workers);
   const slot = settings ? orcaWorkerSlotState(workers, settings) : 'ok';
-  const createHint = settings && slot === 'hard'
+  const limitHint = settings && slot === 'hard'
     ? t('session.collab.hardLimitHint', { limit: settings.workerHardLimit })
     : settings && slot === 'soft'
       ? t('session.collab.softLimitHint', { limit: settings.workerSoftLimit })
       : null;
+  const workerGroupTitle = summary.running > 0
+    ? t('session.collab.workerCountSummary', { count: summary.total, running: summary.running })
+    : t('session.collab.workerCountIdle', { count: summary.total });
   return (
     <>
-      <ContextSheetGroup label={t('session.collab.workerCountSummary', { count: workers.length, running })}>
+      <ContextSheetGroup label={workerGroupTitle}>
         {workers.map((worker) => (
           <OrcaTeamWorkerRow
             busy={busy}
@@ -457,14 +470,9 @@ export function OrcaTeamPanelView({
         ) : null}
       </ContextSheetGroup>
       {!readOnly ? (
-        <ContextSheetGroup
-          footer={[createHint, settings
-            ? t('session.collab.limitSummary', { soft: settings.workerSoftLimit, hard: settings.workerHardLimit })
-            : null].filter(Boolean).join('\n') || null}
-          label={t('session.collab.manageGroup')}
-        >
+        <ContextSheetGroup footer={limitHint} label="">
           <ContextSheetRow
-            accessibilityHint={createHint ?? undefined}
+            accessibilityHint={limitHint ?? undefined}
             disabled={busy || slot === 'hard'}
             icon={<UserPlus color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
             label={t('session.collab.createWorkerTitle')}
@@ -485,6 +493,242 @@ export function OrcaTeamPanelView({
       {error ? (
         <ContextSheetGroup label="">
           <ContextSheetError text={error} testID="collab.teamError" />
+        </ContextSheetGroup>
+      ) : null}
+    </>
+  );
+}
+
+export interface OrcaWorkerManageViewProps {
+  deviceId?: string | null;
+  worker: OrcaTeamWorker;
+  canUpdateWorker: boolean;
+  busy: boolean;
+  error?: string | null;
+  onOpen(): void;
+  onDispatch(): void;
+  onEdit(): void;
+  onIdle(): void;
+  onArchive(): void;
+}
+
+export function OrcaWorkerManageView({
+  deviceId,
+  worker,
+  canUpdateWorker,
+  busy,
+  error,
+  onOpen,
+  onDispatch,
+  onEdit,
+  onIdle,
+  onArchive,
+}: OrcaWorkerManageViewProps) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const modelText = useWorkerModelSummary(deviceId, worker);
+  const remoteDevice = worker.executionDevice;
+  const remoteUnreachable = remoteDevice?.reachable === false;
+  const deviceLabel = remoteDevice
+    ? remoteDevice.deviceName ?? t('session.collab.otherComputer')
+    : t('session.collab.leadComputer');
+  const statusDetail = remoteUnreachable
+    ? t('session.collab.deviceUnreachable')
+    : orcaWorkerStatusLabel(worker.status);
+  return (
+    <>
+      <ContextSheetGroup label="">
+        <ContextSheetInfoCard
+          badge={statusDetail}
+          badgeTone={remoteUnreachable || worker.status === 'error' ? 'error' : 'secondary'}
+          icon={<WorkerStatusDot compact status={worker.status} unreachable={remoteUnreachable} />}
+          path={remoteDevice?.workingDir}
+          subtitle={modelText}
+          testID="collab.workerInfoCard"
+          title={deviceLabel}
+        />
+      </ContextSheetGroup>
+      <ContextSheetGroup
+        footer={remoteUnreachable ? t('session.collab.remoteUnreachableManageHint') : undefined}
+        label=""
+      >
+        <ContextSheetRow
+          disabled={busy}
+          icon={<MessageSquare color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+          label={t('session.collab.openConversation')}
+          onPress={onOpen}
+          testID="collab.workerAction.open"
+          trailing="chevron"
+        />
+        <ContextSheetRow
+          disabled={busy || remoteUnreachable}
+          icon={<Send color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+          label={t('session.collab.dispatchAction')}
+          onPress={onDispatch}
+          testID="collab.workerAction.dispatch"
+          trailing="chevron"
+        />
+        {canUpdateWorker ? (
+          <ContextSheetRow
+            disabled={busy}
+            icon={<Pencil color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            label={t('session.collab.editAction')}
+            onPress={onEdit}
+            testID="collab.workerAction.edit"
+            trailing="chevron"
+          />
+        ) : null}
+        {worker.status !== 'idle' ? (
+          <ContextSheetRow
+            disabled={busy || remoteUnreachable}
+            icon={<CirclePause color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            label={t('session.collab.idleAction')}
+            onPress={onIdle}
+            testID="collab.workerAction.idle"
+          />
+        ) : null}
+      </ContextSheetGroup>
+      <ContextSheetGroup label="">
+        <ContextSheetRow
+          destructive
+          disabled={busy}
+          icon={<Archive color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+          label={t('session.collab.archiveConfirm')}
+          onPress={onArchive}
+          testID="collab.workerAction.archive"
+        />
+      </ContextSheetGroup>
+      {error ? (
+        <ContextSheetGroup label="">
+          <ContextSheetError text={error} testID="collab.workerManageError" />
+        </ContextSheetGroup>
+      ) : null}
+    </>
+  );
+}
+
+export interface OrcaWorkerDispatchViewProps {
+  worker: OrcaTeamWorker;
+  task: string;
+  onChangeTask(value: string): void;
+  busy: boolean;
+  error?: string | null;
+}
+
+export function OrcaWorkerDispatchView({
+  worker,
+  task,
+  onChangeTask,
+  busy,
+  error,
+}: OrcaWorkerDispatchViewProps) {
+  const { t } = useTranslation();
+  const remoteName = worker.executionDevice
+    ? worker.executionDevice.deviceName ?? t('session.collab.otherComputer')
+    : null;
+  return (
+    <>
+      <ContextSheetGroup label="">
+        <ContextSheetInfoCard
+          badge={remoteName ?? orcaWorkerStatusLabel(worker.status)}
+          badgeTone={!remoteName && worker.status === 'error' ? 'error' : 'secondary'}
+          icon={<WorkerStatusDot compact status={worker.status} />}
+          testID="collab.dispatchTargetCard"
+          title={orcaWorkerDisplayName(worker)}
+        />
+      </ContextSheetGroup>
+      <ContextSheetGroup footer={t('session.collab.dispatchTaskHint')} label="">
+        <ContextSheetTextField
+          accessibilityLabel={t('session.collab.dispatchTaskLabel')}
+          autoFocus
+          disabled={busy}
+          multiline
+          onChange={onChangeTask}
+          placeholder={t('session.collab.dispatchTaskPlaceholder')}
+          testID="collab.dispatchTaskInput"
+          value={task}
+        />
+      </ContextSheetGroup>
+      {error ? (
+        <ContextSheetGroup label="">
+          <ContextSheetError text={error} testID="collab.dispatchError" />
+        </ContextSheetGroup>
+      ) : null}
+    </>
+  );
+}
+
+export interface OrcaWorkerEditViewProps {
+  draft: OrcaWorkerEditDraft;
+  roles: readonly string[];
+  roleError: string | null;
+  labelError: string | null;
+  onChange(patch: Partial<Pick<OrcaWorkerEditDraft, 'role' | 'customRoleMode' | 'label'>>): void;
+  busy: boolean;
+  error?: string | null;
+}
+
+export function OrcaWorkerEditView({
+  draft,
+  roles,
+  roleError,
+  labelError,
+  onChange,
+  busy,
+  error,
+}: OrcaWorkerEditViewProps) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <ContextSheetGroup
+        footer={roleError ?? undefined}
+        footerTone={roleError ? 'error' : 'secondary'}
+        label={t('session.collab.roleShortLabel')}
+      >
+        <ContextSheetChipRow
+          add={{
+            label: t('session.collab.addRole'),
+            onPress: () => onChange({ customRoleMode: true, role: '' }),
+            selected: draft.customRoleMode,
+          }}
+          chips={roles.map((role) => ({ id: role, label: orcaRoleDisplayName(role) }))}
+          disabled={busy}
+          label={t('session.collab.roleLabel')}
+          onChange={(role) => onChange({ role, customRoleMode: false })}
+          testID="collab.editRoleOptions"
+          value={draft.customRoleMode ? null : draft.role}
+        />
+        {draft.customRoleMode ? (
+          <ContextSheetTextField
+            accessibilityLabel={t('session.collab.roleLabel')}
+            autoFocus
+            disabled={busy}
+            maxLength={ORCA_WORKER_ROLE_MAX_LENGTH}
+            onChange={(role) => onChange({ role })}
+            placeholder={t('session.collab.roleLabel')}
+            testID="collab.editRoleInput"
+            value={draft.role}
+          />
+        ) : null}
+      </ContextSheetGroup>
+      <ContextSheetGroup
+        footer={labelError ?? t('session.collab.editLabelHint')}
+        footerTone={labelError ? 'error' : 'secondary'}
+        label={t('session.collab.editLabelTitle')}
+      >
+        <ContextSheetTextField
+          accessibilityLabel={t('session.collab.editLabelTitle')}
+          disabled={busy}
+          maxLength={ORCA_WORKER_LABEL_MAX_LENGTH}
+          onChange={(label) => onChange({ label })}
+          placeholder={t('session.collab.editLabelPlaceholder')}
+          testID="collab.editLabelInput"
+          value={draft.label}
+        />
+      </ContextSheetGroup>
+      {error ? (
+        <ContextSheetGroup label="">
+          <ContextSheetError text={error} testID="collab.editError" />
         </ContextSheetGroup>
       ) : null}
     </>

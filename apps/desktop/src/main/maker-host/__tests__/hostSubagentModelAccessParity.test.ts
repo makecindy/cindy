@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 可观察结果：Claude 子代理显式模型的准入结论（allowed / unknown / denied），桌面绑定
- *   （subagent-model-access.ts）与 Host 的装配（apps/host/src/agent/subagent-model-access.ts，Host
- *   自己的代码）在 XD 快照的六种状态下、对同一组请求逐格相同。快照由 Host 自己的供应商目录
- *   （providers.mjs）逐步产生；它与桌面模型目录同步的快照相同，见 hostXdSnapshotAuthorityParity。
- * - 规则依据：放行表第 19 行 C2。只有本轮成功的快照能把清单里的缺席判成拒绝；刷新进行中、失败后
- *   只能是未知（照常放行），付费墓碑在失败后仍然拒绝。
- * - 最小失败输入：Host 不传网关 key；供应商视图读错；按旧清单拒绝。
- * - tier：unit（进程内，`/models` 由测试给出，不连网）。
- */
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -26,7 +15,6 @@ import { resolveDesktopClaudeSubagentModelAccess } from '../subagent-model-acces
 import { getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../active-catalog.js';
 
 type HostAccess = typeof import('../../../../../host/src/agent/subagent-model-access.js');
-// providers.mjs is JavaScript without declarations; the shape this test calls.
 type HostProviders = { createProviderCatalog: (ports: Record<string, unknown>) =>
   (options: { gateway?: { endpoint: string; credential: string }; ownerId: string; force?: boolean }) => Promise<unknown> };
 
@@ -99,8 +87,6 @@ describe('Host subagent model access matches the desktop', () => {
     answer('fail'); await call; states.failureNeverSucceeded = await table();
     expect(h.pending).toEqual([]);
 
-    // The cells that decide: an absent gateway model is denied only by a successful round; the paid
-    // refusal survives a failed refresh; an account change starts from nothing known.
     const xd = (state: string, requested: string) => states[state]![`key xd ${requested}`];
     expect(['firstInFlight', 'success', 'nextInFlight', 'failureAfterSuccess', 'accountChange', 'failureNeverSucceeded']
       .map(state => [xd(state, 'claude-haiku-4-5'), xd(state, 'claude-opus-4-1'), xd(state, 'claude-sonnet-4-5')]))
@@ -112,7 +98,6 @@ describe('Host subagent model access matches the desktop', () => {
         ['unknown', 'unknown', 'unknown'],
         ['unknown', 'unknown', 'unknown'],
       ]);
-    // Outside the gateway the provider views only tell available from unknown.
     expect(states.success!['key cprov-claude custom-model']).toBe('allowed');
     expect(states.success!['key cprov-claude claude-haiku-4-5']).toBe('unknown');
   });

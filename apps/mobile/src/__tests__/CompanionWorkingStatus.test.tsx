@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
+import type { RemoteSessionReconnectAttempt } from '../session/remoteSessionStore';
 import type { RemoteMessage } from '../session/types';
 const h = vi.hoisted(() => ({ activity: { phase: 'running', workingPhase: 'reading-memory' } as Record<string, string>, invoke: vi.fn(), listener: () => {},
   epoch: 1, cachedBotId: '' }));
@@ -32,9 +33,30 @@ vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () =>
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
 import { useCompanionDisplayResource, useCompanionWorkingLabel } from '../session/CompanionWorkingStatus';
 const messages: RemoteMessage[] = [];
-function Probe() {
-  return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: 'bot', active: true, messages, reconnectAttempt: null });
+function Probe({ retry = null, recoveryLabel }: { retry?: RemoteSessionReconnectAttempt | null; recoveryLabel?: string }) {
+  return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: 'bot', active: true, messages, reconnectAttempt: retry, recoveryLabel });
 }
+it('shows engine retry progress and replaces it with the host source switch', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.activity = { phase: 'running' };
+  const node = document.createElement('div');
+  const root = createRoot(node);
+  try {
+    for (const [kind, label] of [
+      ['reconnect', 'session.screen.networkReconnecting'], ['overload', 'session.screen.modelBusyRetrying'],
+      ['rate-limit', 'session.screen.rateLimitRetrying'], ['retry', 'chat.routeRecovery.retrying'],
+    ] as const) {
+      await act(async () => root.render(createElement(Probe, { retry: { kind, attempt: 1, maxAttempts: 2 } })));
+      expect(node.textContent).toBe(`${label} · 1/2`);
+    }
+    await act(async () => root.render(createElement(Probe, { retry: { kind: 'retry' }, recoveryLabel: 'Trying another source…' })));
+    expect(node.textContent).toBe('Trying another source…');
+  } finally {
+    await act(async () => root.unmount());
+    h.activity = { phase: 'running', workingPhase: 'reading-memory' };
+  }
+});
+
 it('uses the host public phase without messages and immediately drops terminal, error or interaction status', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const node = document.createElement('div'); const root = createRoot(node);
@@ -94,7 +116,6 @@ it('names the teammate from the cached roster link when an ordinary task route h
       ref: { collectionId: 'teammates', kind: 'bot', id: 'working:mimi/reading-memory' },
     })]);
     expect(node.textContent).toBe('Checking what you told me');
-    // The route's resource stays authoritative whenever it is available.
     h.invoke.mockClear();
     await act(async () => root.render(createElement(EntryProbe, { botId: 'resource-bot' })));
     expect(h.invoke).toHaveBeenCalledWith('host', expect.any(String), [expect.objectContaining({
@@ -115,7 +136,6 @@ it('names and pictures a chat opened from a task link from its cached roster row
   try {
     await act(async () => root.render(createElement(DisplayProbe, { resource: null, enabled: true })));
     expect(seen.at(-1)).toMatchObject({ ref: { id: 'mimi' }, display: { title: { fallback: 'Mimi' } } });
-    // The route's resource stays authoritative; an ordinary task never borrows a teammate identity.
     const routed = { ref: { collectionId: 'teammates', kind: 'bot', id: 'resource-bot' }, display: { title: { fallback: 'Sora' } }, links: [], revision: 'r' };
     await act(async () => root.render(createElement(DisplayProbe, { resource: routed, enabled: true })));
     expect(seen.at(-1)).toBe(routed);
@@ -135,7 +155,6 @@ it('retries a lost caption once per reconnect and keeps a delivered caption', as
     await act(async () => root.render(createElement(EntryProbe, { botId: 'mimi' })));
     expect(node.textContent).toBe('devices.companions.working.reading-file');
     expect(h.invoke).toHaveBeenCalledTimes(1);
-    // Same turn and phase: nothing re-requests until the link comes back.
     await act(async () => root.render(createElement(EntryProbe, { botId: 'mimi' })));
     expect(h.invoke).toHaveBeenCalledTimes(1);
     h.epoch = 2;

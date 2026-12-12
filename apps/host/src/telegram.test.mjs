@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { on, once } from 'node:events';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -10,16 +11,20 @@ import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import {
-  HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_FEISHU_CARDS, HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makePing, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
-  makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
+  makeFeishuCardResult, makeFeishuCardSubmission, makeToolResponse, makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createHostToolService } from './agent/host-tools.ts';
+import { createHostConfirmations } from './host-confirmations.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { createFakeMaker } from './test-support/input-queue-maker.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
@@ -44,6 +49,11 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
 import { recordGroupMessage } from '../../desktop/src/main/hook-control/groupWindow.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.ts';
+import { slowFsScaledTimeout } from './test-support/slow-fs-timeout.ts';
+
+const require = createRequire(new URL('../../desktop/package.json', import.meta.url));
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -64,11 +74,7 @@ async function until(read, failure = async () => '') {
   assert.fail('Timed out waiting for the fixture operation\n' + await failure());
 }
 
-// Integration regression. A Native CLI command through the real Host server
-// must reach the same Telegram settings transport that validates and stores
-// the desktop token. A loopback Bot API and synthetic owner replace only the
-// platform and model, while the encrypted owner records survive a restart.
-test('local Telegram management validates, receives, resumes and removes the encrypted connection', { timeout: 20_000 }, async t => {
+test('local Telegram management validates, receives, resumes and removes the encrypted connection', { timeout: slowFsScaledTimeout(20_000, 'Telegram, Lark, Discord and Feishu run as one stateful scenario whose slowed file writes add up past the plain budget') }, async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-telegram-test-'));
   const logDir = path.join(profile, 'logs');
   initLogger({ logDir, level: 'debug', isPackaged: true, version: 'telegram-fixture' });
@@ -192,7 +198,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(parseHookMessage(encoded).ok, true, `Invalid synthetic ${frame.type} fixture`);
     feishuSocket.send(encoded);
   };
-  // The hook transport processes earlier frames on this socket before replying to ping.
   const flushFeishuFrames = async () => {
     const pong = nextFeishuFrame('pong');
     sendFeishu(makePing());
@@ -231,13 +236,20 @@ test('local Telegram management validates, receives, resumes and removes the enc
           HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
           ...(feishuMode === 'unsupported' ? [] : [HOOK_FEATURE_PROVIDER_FEISHU]),
           ...(['multi', 'store'].includes(feishuMode) ? [HOOK_FEATURE_FEISHU_STORE_MULTI_BIND] : []),
-          ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP] : []),
+          ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_CARDS, 'im-outbound-v1'] : []),
         ] }));
         if (!deferFeishuSnapshot && feishuMode !== 'unsupported') sendFeishuSnapshot();
         if (flapFeishuConnections > 0) {
           flapFeishuConnections--;
           socket.close(1011);
         }
+      }
+      if (frame.type === 'tool.request' && frame.payload.tool === 'im.send_message') {
+        sendFeishu(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: { deliveryState: 'sent' } }));
+      }
+      if (frame.type === 'feishu.card.request') {
+        const { requestId, operationId, cardId, revision } = frame.payload;
+        sendFeishu(makeFeishuCardResult({ requestId, operationId, cardId, revision, ok: true }));
       }
       if (frame.type === 'provider.bind.start') {
         assert.equal(frame.payload.provider, 'feishu');
@@ -285,6 +297,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const discordRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/discord' });
   await once(discordRelay, 'listening');
   const discordFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD];
+  const discordHelloFeatures = [...discordFeatures, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2];
   const discordAppId = '555555555555555555';
   const discordCode = 'FIXT-DCRD';
   const discordLink = `https://discord.com/oauth2/authorize?client_id=${discordAppId}`;
@@ -316,7 +329,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       discordRelay.emit('fixture-frame', frame);
       if (frame.type === 'hello') {
         assert.equal(frame.payload.deviceId, 'fixture-host');
-        assert.deepEqual([...frame.payload.features].sort(), [...discordFeatures].sort());
+        assert.deepEqual([...frame.payload.features].sort(), [...discordHelloFeatures].sort());
         if (discordRelayMode === 'reject-hello') {
           socket.close(4001, discordCode);
           return;
@@ -362,6 +375,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const delivered = [];
   let conflict = false;
   let sendFailure = null;
+  let takeModelTurn;
   let runtimeCurrent = true;
   let updateId = 0;
   const feishuDelivered = [];
@@ -396,7 +410,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
       getService: () => host.secrets.read('feishu_bot_service') === 'lark' ? 'lark' : 'feishu',
       getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
       onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
+      startReplyFileRecovery() { return () => {}; },
       onCardAction() { return () => {}; },
+      onTaskCardAction() { return () => {}; },
       onStatusChange() { return () => {}; },
       async getChatName() { return null; },
       async fetchChatHistoryPage() {
@@ -527,7 +543,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
         if (!failure) return send(message, options);
         sendFailure = null;
         const previous = session.generation;
-        // Session.send reserves a generation, then rolls it back if no provider accepts the turn.
         try {
           options.onTurnReserved?.(++session.generation);
           await options.beforeProviderStart();
@@ -542,6 +557,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
     };
     maker.onSent(id => {
       const session = maker.getSession(id);
+      if (takeModelTurn) {
+        takeModelTurn({ session, maker });
+        return;
+      }
       if (id.startsWith('discord_')) discordInputs.push(session.sent.at(-1));
       const answer = `Fixture reply for ${JSON.stringify(session.sent.at(-1))}`;
       setImmediate(() => {
@@ -658,7 +677,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   assert.deepEqual(await telegram.listAdoptable(), { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] });
   const secretDir = path.join(profile, 'safe-storage');
   const names = await fs.readdir(secretDir);
-  assert.ok(names.some(name => name.endsWith('telegram-bot-token.enc')));
+  assert.equal(names.filter(name => name.endsWith('telegram-bot-binding.enc')).length, 1);
+  assert.equal(names.some(name => /telegram-(bot-token|owner-user-id)\.enc$/.test(name)), false);
   for (const name of names) {
     assert.ok(hasNoCanary(await fs.readFile(path.join(secretDir, name), 'utf8')), 'Persisted IM data includes a clear credential');
   }
@@ -668,9 +688,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
   assert.equal(opened.db.prepare("SELECT count(*) AS count FROM sessions WHERE source = 'telegram'").get().count, 1);
   assert.equal(opened.db.prepare("SELECT count(*) AS count FROM messages WHERE role = 'user'").get().count, 1);
   const { id: taskId } = opened.db.prepare("SELECT id FROM sessions WHERE source = 'telegram'").get();
-  // Same production ingress and queue as above. A provider rejection or a
-  // throw after the start marker, with no terminal event, must release this task.
-  // Without cleanup, the failure reaches Telegram but the next input waits forever.
   for (const failure of ['reject', 'throw']) {
     await until(() => !queue.isTurnRunning(taskId), readTestLog);
     const before = delivered.length;
@@ -690,8 +707,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
   push('after restart');
   await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes('after restart')), readTestLog);
 
-  // Integration, #14267: one history image before a group @ exercises Host
-  // assembly, which the desktop group-window tests cannot cover.
   const groupChat = { id: -100845, type: 'supergroup', title: 'Fixture group' };
   push(undefined, {
     chat: groupChat, caption: 'Telegram history proof',
@@ -722,7 +737,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await delay(75);
   assert.equal(methods.length, before);
   assert.ok(delivered.every(text => !text.includes('after removal')));
-  // A pending profile-release callback can arrive after sign-out retires the owner.
   await telegram.pause();
   runtimeCurrent = false;
   assert.doesNotThrow(() => telegram.start());
@@ -734,8 +748,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await shutdownRuntime();
   await boot();
 
-  // Production CLI + owner-local HTTP + genuine WebSocket + the shared runner.
-  // Desktop loopback cases cannot exercise Host engine and owner-storage ports.
   await t.test('official Telegram dispatches a Host turn and revokes only the test binding', async () => {
     await assert.rejects(runTelegramCommand(profile, ['official', 'connect'], Readable.from([]), { isTTY: false }),
       /interactive terminal/);
@@ -750,8 +762,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     hookBinding = hookConfirmed;
     sendHook(makeProviderBindUpdate(hookConfirmed));
     await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId);
-    // Use the same synchronous read as dispatch. An overlapping fixture file
-    // handle can block the atomic rename when a snapshot arrives on Windows.
     const sharedEffort = () => getSharedProjectPref('chat').effort;
     await until(() => sharedEffort() === 'high', readTestLog);
     hookPrefs = hookPrefs.map(row => ({ ...row, effort: 'xhigh' }));
@@ -789,8 +799,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-next' }));
     assert.equal((await finish('official-hook-next')).payload.status, 'ok');
 
-    // Integration, #14267: use a saved history row outside eager image-fetch
-    // time, and dispatch the next group turn through the actual Host hook.
     const hookGroupChatId = '-100846';
     await recordGroupMessage({
       provider: 'telegram', chatId: hookGroupChatId, threadId: null, chatName: 'Fixture hook group',
@@ -841,8 +849,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  // FeishuIM is a test double; CLI, owner storage, shared Feishu
-  // orchestrator, Host queue, SQLite and Maker all use production entrypoints.
   await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
     const secret = 'synthetic_feishu_dispatch_canary';
     const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
@@ -859,14 +865,26 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await emit('Lark first');
     const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
     await until(() => firstReply(), readTestLog);
-    // The fake Maker echoes the input it received from the production turn runner.
     assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
     assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
-    const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
+    const feishuSessions = opened.db.prepare("SELECT id, working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
     assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
-    // Integration, #14267: the real Host adapter receives a history image
-    // whose download fails. The desktop adapter should still offer lookup.
+    await until(() => !queue.isTurnRunning(feishuSessions[0].id), readTestLog);
+    const deliveredBeforeFailure = feishuDelivered.length;
+    sendFailure = 'throw';
+    await emit('Lark startup failure');
+    const errors = () => opened.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'error'")
+      .all(feishuSessions[0].id).map(row => JSON.parse(row.content));
+    await until(() => errors().length && feishuDelivered.length > deliveredBeforeFailure, readTestLog);
+    const [error] = errors();
+    assert.equal(error.reason, 'unknown_startup_failure');
+    assert.equal(error.source, 'session.send');
+    assert.equal(feishuDelivered.slice(deliveredBeforeFailure).filter(text => text.includes(error.message)).length, 1);
+    assert.doesNotMatch(JSON.stringify([error, feishuDelivered.slice(deliveredBeforeFailure)]), /Synthetic pre-dispatch error/);
+    await emit('Lark same task recovered');
+    await until(() => feishuDelivered.some(text => text.includes('Fixture reply for') && text.includes('Lark same task recovered')), readTestLog);
+    assert.equal(errors().length, 1);
     await emit('Lark group turn', {
       senderId: 'g/oc_fixture_lark_group', chatId: 'oc_fixture_lark_group',
       speaker: { id: 'ou_feishu_owner', name: 'Fixture owner', isOwner: true },
@@ -896,9 +914,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  // Integration: a real native CLI request and Discord SDK reach the shared
-  // task runner. Stopping one receiver before starting the next keeps the
-  // platform delivery, durable input and terminal POST on a single receiver.
   await t.test('personal Discord switches receivers and restores only saved credentials', async t => {
     const platform = discordPlatform;
     const desktopValues = new Map([
@@ -932,12 +947,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(notice, '');
     assert.ok(hasNoCanary(invalid));
 
-    // The real Host SDK must CONNECT to both the advertised gateway and the
-    // resume host without any local DNS lookup for either (PR #14000).
     const proxy = await platform.useProxiedGateway(t);
     secretsCanary.push(...proxy.canaries);
-    // Discord SDK login settles on the wire READY. Delay the initial guild
-    // packet so the CLI receives a saved binding that is still connecting.
     const releaseGuild = platform.holdNextGuildCreate();
     const ready = Promise.withResolvers();
     let unsubscribeReady;
@@ -1026,8 +1037,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
     assert.doesNotMatch(discordInputs[0], /cindy_discord/);
     const guildRequest = 'Discord allowed channel proof';
-    // Integration, #14267: an oversized history image stays in the context
-    // as an unavailable attachment without contacting an external CDN.
     platform.addHistoryMessage(platform.allowedChannelId, 'Discord history proof', [{
       id: '555555555555555555', filename: 'fixture-history.png', content_type: 'image/png',
       size: 60 * 1024 * 1024, url: 'https://cdn.discordapp.com/attachments/fixture-history.png',
@@ -1072,8 +1081,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  // Use the actual local CLI and owner runtime. The Discord service and Maker
-  // are the only substitutes, so the binding must reach the shared dispatcher.
   await t.test('official Discord only dispatches the current app and user and unlinks the exact binding', async () => {
     let terminal = '';
     const cli = (...args) => runDiscordCommand(profile, ['official', ...args], Readable.from([]),
@@ -1101,7 +1108,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     });
     const reconnectDuringBind = async () => {
       await bind();
-      // The relay can accept the old code while the Host is disconnected.
       const beforeReconnect = discordConnections;
       const beforeReconnectStarts = frames('provider.bind.start').length;
       discordRelayMode = 'defer-snapshot';
@@ -1135,7 +1141,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(browser.status, 403);
     assert.equal(discordConnections, 0);
 
-    // A welcome alone must not start an authorization before the relay's initial binding snapshot.
     discordRelayMode = 'defer-snapshot';
     const hello = nextRelayFrame(discordRelay, 'hello');
     await Promise.all([bind(), (async () => {
@@ -1168,7 +1173,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await closed();
     assert.equal((await cli('list')).status, 'disabled');
 
-    // The relay can push a replacement after welcome while its binding snapshot is still in flight.
     await reconnectDuringBind();
     sendDiscord(makeProviderBindUpdate(firstAttempt));
     sendDiscord(makeProviderBindUpdate({ ...replacement(), attemptId: 'unrelated-attempt' }));
@@ -1199,7 +1203,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const tasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord-hook'));
     assert.deepEqual(tasks.map(row => row.id), [ack.sessionId]);
 
-    // The cached row on a restarted Host grants no dispatch or unlink authority.
     const beforeRestart = discordConnections;
     discordRelayMode = 'defer-snapshot';
     await shutdownRuntime();
@@ -1256,8 +1259,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  // The real Feishu CLI, Host control listener, shared hook manager and dispatcher
-  // must agree on application authority. The relay and Maker are synthetic.
   await t.test('official Feishu authorizes the chosen application and preserves the other binding on unlink', async t => {
     let terminal = '';
     const cli = (...args) => runFeishuCommand(profile, ['official', ...args], Readable.from([]), {
@@ -1317,8 +1318,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(count('provider.bind.cancel'), 1);
     assert.deepEqual((await cli('list')).bindings.map(row => row.bindingId), [orgBinding.bindingId]);
     assert.equal(count('provider.bind.revoke'), 0);
-    // A live explicit authorization survives a socket reconnect without a new link.
-    // The real CLI and relay must agree on which attempt may be cancelled.
     await sendTurn(orgBinding, 'feishu-org-before-cancel');
     for (const reconnect of [false, true]) {
       const oldAttempt = pendingFeishu;
@@ -1358,7 +1357,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
       await sendTurn(orgBinding, reconnect ? 'feishu-org-after-reconnect-cancel' : 'feishu-org-after-connected-cancel');
     }
 
-    // An invalidated owner cannot cancel, and a fresh owner runtime cannot adopt the old attempt.
     await cli('connect', storeApp.appId);
     const ownerBoundaryCancels = count('provider.bind.cancel');
     runtimeCurrent = false;
@@ -1406,13 +1404,82 @@ test('local Telegram management validates, receives, resumes and removes the enc
     });
     assert.equal((await exchange(query(crossed, 'crossed-query'), 'query.response', 'queryId', 'crossed-query')).ok, false);
     assert.equal((await exchange(query(storeBinding, 'own-query'), 'query.response', 'queryId', 'own-query')).ok, true);
+    await t.test('an official-only Feishu Host sends interactive_card through the active hook', async t => {
+      assert.equal((await telegram.feishuControl({ action: 'list' })).appId, null);
+      let stage = 'starting the card turn';
+      t.after(() => { if (!t.passed) t.diagnostic('Last Feishu step: ' + stage); });
+      const started = Promise.withResolvers();
+      takeModelTurn = started.resolve;
+      t.after(() => { takeModelTurn = undefined; });
+      const requestId = 'official-card-turn';
+      sendFeishu(dispatch(orgBinding, requestId));
+      const { session, maker } = await started.promise;
+      t.after(() => session.emit({ type: 'done', data: {} }));
+      const current = () => getCurrentDbClientSnapshot() === dbScope;
+      const confirmations = createHostConfirmations({ current });
+      const tools = createHostToolService({ profileDir: profile, ownerId, current, confirmations,
+        owner: getActiveDataOwnerPushStamp, getGhost: () => null, t: key => key, getSession: maker.getSession,
+        hasFeishuConnection: telegram.hasFeishuConnection,
+      });
+      t.after(() => { tools.close(); confirmations.close(); });
+      const context = { sessionId: session.id, sessionInstanceId: session.instanceId, agentKind: session.agentKind,
+        workingDir: session.workDir, vendorOptions: session.options.vendorOptions };
+      const provider = tools.providers.find(p => p.name === 'cindy_feishu_bot');
+      assert.equal(provider?.isEnabled(context), true);
+      const { instance } = provider.toClaudeSdkConfig(context);
+      const mcp = new Client({ name: 'hook-fixture', version: '1' });
+      const [clientWire, serverWire] = InMemoryTransport.createLinkedPair();
+      t.after(async () => { await mcp.close(); await instance.close(); });
+      await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
+      stage = 'creating the card';
+      const result = await mcp.callTool({ name: 'interactive_card', arguments: {
+        op: 'create', operationId: 'create-card', card: { forms: [{ name: 'details', fields: [{ name: 'name', label: 'Name', type: 'input', required: true }] }],
+          actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
+      } });
+      const frame = feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
+      assert.ok(frame, JSON.stringify(result.content));
+      assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
+      stage = 'finishing the card turn';
+      const ended = nextFeishuFrame('turn.end', p => p.requestId === requestId);
+      session.emit({ type: 'done', data: {} });
+      await ended;
+      await until(() => !queue.isTurnRunning(session.id), readTestLog);
+      stage = 'starting the busy turn';
+      const busy = Promise.withResolvers();
+      takeModelTurn = busy.resolve;
+      sendFeishu(dispatch(orgBinding, 'busy-before-submit'));
+      const { session: busySession } = await busy.promise;
+      assert.equal(busySession.id, session.id);
+      const submit = makeFeishuCardSubmission({ requestId, cardId: frame.payload.cardId, revision: 1,
+        submissionId: 'submit-once', action: 'save', fields: { name: 'sample' }, scopeId: orgBinding.scopeId,
+        bindingId: orgBinding.bindingId, actorOpenId: orgBinding.principalId });
+      const received = nextFeishuFrame('feishu.card.receipt', p => p.submissionId === 'submit-once');
+      stage = 'accepting the submission while the task is busy';
+      sendFeishu(submit);
+      assert.equal((await received).payload.status, 'accepted');
+      const outbound = () => feishuFrames.filter(f => f.type === 'tool.request' && f.payload.tool === 'im.send_message');
+      assert.equal(outbound().length, 0);
+      stage = 'dispatching the queued answer';
+      let answerSession;
+      takeModelTurn = turn => { answerSession = turn.session; };
+      busySession.emit({ type: 'text', data: { text: 'unrelated busy answer', isFinal: true } });
+      busySession.emit({ type: 'done', data: {} });
+      assert.equal((await exchange(submit, 'feishu.card.receipt', 'submissionId', 'submit-once')).status, 'accepted');
+      await until(() => !!answerSession, readTestLog);
+      assert.equal(answerSession.id, session.id);
+      answerSession.emit({ type: 'text', data: { text: 'submitted answer', isFinal: true } });
+      answerSession.emit({ type: 'done', data: {} });
+      stage = 'sending the final reply';
+      await until(() => outbound().length > 0, readTestLog);
+      assert.deepEqual(outbound().map(f => [f.payload.args.bindingId, f.payload.args.chatId, f.payload.args.text]),
+        [[orgBinding.bindingId, orgBinding.principalId, 'submitted answer']]);
+    });
     const orgTask = await sendTurn(orgBinding, 'feishu-org-first');
     const storeTask = await sendTurn(storeBinding, 'lark-store-first');
     assert.notEqual(orgTask, storeTask);
     const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, storeTask));
     assert.equal(row.source, 'feishu');
 
-    // A restart has only a cache until this socket receives authoritative state.
     const hellos = count('hello');
     deferFeishuSnapshot = true;
     await shutdownRuntime();
@@ -1435,7 +1502,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
     selectReply = 'confirm';
 
     await t.test('brief welcomes with binding snapshots increase the Host retry delay', async t => {
-      // A genuine query on this connection resets any prior retry debt.
       assert.equal((await exchange(query(storeBinding, 'before-flapping'), 'query.response', 'queryId', 'before-flapping')).ok, true);
       const retries = [];
       const realSetTimeout = globalThis.setTimeout;
@@ -1447,8 +1513,6 @@ test('local Telegram management validates, receives, resumes and removes the enc
         }
         return realSetTimeout(callback, ms, ...args);
       });
-      // Only shorten the test clock. The real Host and relay still exchange
-      // hello, welcome, the initial binding snapshot, and the close frame.
       const before = feishuConnections;
       flapFeishuConnections = 2;
       feishuSocket.close(1011);

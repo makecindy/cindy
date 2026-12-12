@@ -8,7 +8,13 @@ import { fontWeight, iconSize, radius, spacing, textStyles, useThemedStyles, typ
 import { useFoldableExpandedState } from './expandedBlockMemory';
 import { formatLocalizedSeconds, formatVoiceRecordingTime } from './sessionDurationFormat';
 
-export function VoiceCallHistoryCard({ record }: { record: VoiceCallRecord }) {
+export function VoiceCallHistoryCard({
+  record,
+  assistantLabel,
+}: {
+  record: VoiceCallRecord;
+  assistantLabel?: string;
+}) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggle] = useFoldableExpandedState('voice-call:' + record.callId, false);
@@ -35,12 +41,18 @@ export function VoiceCallHistoryCard({ record }: { record: VoiceCallRecord }) {
         <Text style={[styles.metadata, styles.time]}>{time}</Text>
         <Chevron size={iconSize.sm} color={styles.metadata.color} />
       </Pressable>
-      {expanded && <VoiceCallTranscript record={record} />}
+      {expanded && <VoiceCallTranscript record={record} assistantLabel={assistantLabel} />}
     </View>
   );
 }
 
-function VoiceCallTranscript({ record }: { record: VoiceCallRecord }) {
+function VoiceCallTranscript({
+  record,
+  assistantLabel,
+}: {
+  record: VoiceCallRecord;
+  assistantLabel?: string;
+}) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const handoffs = new Map(record.handoffs.map(handoff => [handoff.inputId, handoff]));
@@ -51,7 +63,11 @@ function VoiceCallTranscript({ record }: { record: VoiceCallRecord }) {
     if (!text?.trim() && !handoff) return null;
     return (
       <View key={turn.id} style={styles.turn}>
-        <Text style={styles.speaker}>{t(turn.role === 'user' ? 'message.voiceCall.you' : 'message.voiceCall.companion')}</Text>
+        <Text style={styles.speaker}>
+          {turn.role === 'user'
+            ? t('message.voiceCall.you')
+            : assistantLabel || t('message.voiceCall.companion')}
+        </Text>
         {!!text && <Text selectable style={styles.body}>{text}</Text>}
         {handoff ? <Text style={styles.speaker}>{t('message.voiceCall.handoff.' + handoff.state)}</Text>
           : turn.failed && turn.role === 'user' && <Text style={styles.speaker}>{t('message.voiceCall.sendFailed')}</Text>}

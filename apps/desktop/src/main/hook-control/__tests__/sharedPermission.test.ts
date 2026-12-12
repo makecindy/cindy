@@ -9,14 +9,13 @@ import {
 } from '../interactions';
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
 describe('hook permission mirrors', () => {
   it('publishes cancellation instead of a held approval when the turn ends', async () => {
     const permission = createSharedPermission();
-    permission.decide = vi.fn(() => true); // Host has stored the answer while paused.
+    permission.decide = vi.fn(() => true);
     const composed = composeInteractionCard({ kind: 'permission', requestId: 'held', toolName: 'Read', input: {} })!;
     const onFallback = vi.fn();
     const pending = registerHookInteraction({ interactionId: 'held', composed, onFallback, sharedPermission: permission });

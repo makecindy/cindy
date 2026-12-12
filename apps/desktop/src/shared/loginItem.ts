@@ -1,7 +1,5 @@
-/** OS-owned login startup setting; only the local desktop may change it. */
 export interface LoginItemState {
   available: boolean;
-  /** installation: Linux build without a stable package launcher (AppImage, moved binary). */
   unavailableReason?: 'development' | 'platform' | 'installation';
   enabled: boolean;
   requiresApproval: boolean;

@@ -1,5 +1,12 @@
 ## 2. ghost.json 身份卡
 
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.10.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.10.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.10.0/ghost.schema.json)。
+将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
+`"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
+字段间引用、字节数和宿主批准要求。
+
 ```json
 {
   "schemaVersion": 3,
@@ -7,7 +14,7 @@
   "name": "我的插件",           // 展示名
   "description": "一句话说清这个插件是干嘛的(给人看:插件详情页)",  // 1–300 字
   "whenToUse": "需要生成图片、插画、配图、修图、P 图、改图时找我",  // 1–300 字,给模型看:进 agent 会话的插件花名册,是"用户不点名时 AI 能不能想起你"的关键。写成场景枚举,可反复调优;花名册会折叠连续空白,异常数据会截断;缺省时花名册回落用 description
-  "icon": "assets/icon.png",   // 建议:插件图标(包内相对路径;扩展名限 png/jpg/jpeg/webp/gif,不收 svg——svg 可携带脚本,虽经 <img> 渲染不执行,仍不给这个面)。图片由用户提供或同意后生成，禁止用纯色占位图；未设置时省略此字段，客户端显示默认符号；官方插件仓惯例放 assets/icon.png
+  "icon": "assets/icon.png",   // 建议:插件图标(包内相对路径;扩展名限 png/jpg/jpeg/webp/gif,不收 svg——svg 可携带脚本,虽经 <img> 渲染不执行,仍不给这个面;单文件上限 180 KiB,推荐 256×256–512×512 PNG/WebP 以兼容所有桌面与手机端)。图片由用户提供或同意后生成，禁止用纯色占位图；未设置时省略此字段，客户端显示默认符号；官方插件仓惯例放 assets/icon.png
   "readme": {                  // 可选:详细介绍(给人看:详情页「介绍」区,不进模型上下文);语言到包内 .md 文件,必须提供 en,见下文「详细介绍」
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
@@ -29,7 +36,7 @@
   // (仅检查插件启用状态与 tools 声明)。除非你的插件完全靠 panel 或 subscribe 驱动,
   // 否则请始终声明一个 command。
   "tools": [ /* 见 §3；下方 open_view 必须在此声明 */ ],
-  // 可选交互页面，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
+  // 可选插件交互视图，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
   "mcpApps": { "ui": {
     "resources": [{ "uri": "ui://records/v1", "file": "ui/page.html" }],
     "tools": { "open_view": { "resourceUri": "ui://records/v1" } }
@@ -53,6 +60,7 @@
   // 关闭 / 最大化 / 弹出按钮由主机统一提供);position:"tab" 时声明本字段拒装
   // 一级主视图是独立能力，见 §4.20。使用时直接声明：
   // "mainView": { "title": "工作台", "icon": "puzzle", "html": "main-view.html" }
+  // 自定义导航图标时，可在 mainView 中另加 "navIcon": "assets/nav.svg"，并保留 icon 作为后备。SVG 规范见 §4.20。
   // 跟对话的任务页(§4.22):页签存在每个任务自己的右侧栏里,随任务切换
   // "taskView": { "title": "模拟器", "html": "task.html" }
   // 可选 "open": "page"(缺省,撑满内容区)/ "sidebar"(作为页签进聊天区某一边,配 "side":
@@ -277,6 +285,12 @@ Host 能力字段。v2 的 `slots` 只用于存量包兼容，新插件不得再
 要读取并修改用户的**模型收藏**、读取**最近使用的模型**（例如在自己的页面里画一份与 Cindy
 一致的模型选择器），另写 `"agent": { "modelPreferences": true }`（§4.0.3c）。它不依赖 tasks，
 安装/更新确认与详情页单列一行权限，更新新增即「权限变多」；必须是布尔值，否则拒装。
+此外，`agent` 还支持：
+- `"observe": true`：只读查看项目任务列表与状态并打开任务（不含任务内容，独立批准）；
+- `"companions": true`：只读查看伙伴名单、实时状态、待处理请求摘要与最新回复并打开伙伴（独立批准）；
+- `"delegation": true`：向已有伙伴发起受限 Auto 委派（必须同时声明 `tasks: true` 与 `targets: true`，独立批准）；
+- `"checks": true` 与 `"checkSources": string[]`：插件间无内容三态变更检查（独立批准，`checkSources` 需配合 `checks: true`）；
+- `"hostTools": string[]`：调用宿主工具组（见 `plugin-host-tools.md`，随整包安装/更新确认）。
 
 **node 工作进程详单**(声明 node 时必写,详见 §4.12):
 
@@ -300,7 +314,8 @@ Host 能力字段。v2 的 `slots` 只用于存量包兼容，新插件不得再
 }
 ```
 
-node 详单**不接受** `command` / `args` / `shell` / `env` 或其它自造字段；
+node 详单中的未知字段（包括 `command` / `args` / `shell` / `env` 等）仅保留为兼容数据，
+**绝不会**传入进程启动器；
 入口固定使用 Cindy 随包运行时启动，用户不需要另装 Node、CLI 或 MCP。
 **不要在 worker 里用 `process.execPath` / `child_process.fork` 再生 Node 子进程**
 ——正式包关闭了 RunAsNode,那样生出来的不是 Node;要多进程就把入口申报进
@@ -356,7 +371,7 @@ node 详单**不接受** `command` / `args` / `shell` / `env` 或其它自造字
 ```json
 "network": {
   "hosts": ["api.example.com", "*.weather.com"],   // 1–8 条；普通域名仅 HTTPS:443；完整 origin 可声明端口；HTTP/WS 只限字面量私网/回环与 localhost，且不注入凭证
-  "secrets": [{                                     // 可选 0–4 条:需要用户填的凭证(你只声明名字和注入位置,值用户填、主机保管)
+  "secrets": [{                                     // 可选 0–6 条:需要用户填的凭证(你只声明名字和注入位置,值用户填、主机保管)
     "key": "api_token",                             // 小写字母开头,小写/数字/下划线,1–32;禁用宿主保留键(见 §2.1)
     "label": "Example API Token",                   // 给用户看的名称(设置页/详情页)
     "source": "user",                               // 可选:凭证值来源。"user"(缺省)=用户可在调用前的主机 Setup 卡内填写,也可在你的 settingsHtml 里长期管理/替换/清除(当前仍要求同时声明 settingsHtml,见 §4.7);"login-email"=主机登录邮箱自动派生(用户不填;声明它时不允许再写 url,见 §4.7);"oauth"=主机托管 OAuth 授权,值 = 授权换来的 access token(必须同时声明 oauth 详单,见 §4.7 与下方 oauth 字段);"gh-cli"=已批准且身份已确认的实例可声明,优先复用本机 gh 登录、不可用时回落同 key 的设置页 PAT;"oidc-token"=主机为当前企业 Membership 按需签发短时 Connection JWT(插件不可读取,必须显式限制 inject.hosts,固定 Authorization: Bearer {value},见 §4.7)
@@ -383,17 +398,19 @@ node 详单**不接受** `command` / `args` / `shell` / `env` 或其它自造字
       "clientSecret": "xxx",                        // 可选(须与 clientId 成对):内置 client 的 secret;桌面应用的 client 凭证本非机密,纯 PKCE 服务商可省略
       "scopes": ["read.a", "write.b"],              // 可选 ≤256 条:申请的权限范围(详情页逐条展示给用户)
       "scopeDelimiter": ",",                        // 可选:authorize URL 的 scope 拼接分隔符;缺省空格(OAuth 标准),Slack 这类逗号分隔的服务商声明 ","(目前只认这一个值)
+      "scopeParam": "user_scope",                   // 可选:authorize URL 携带 scopes 的查询参数名;缺省 "scope",Slack OAuth v2 申请用户令牌声明 "user_scope"(目前只支持 "scope" | "user_scope")
       "pkce": true,                                 // 可选:PKCE(S256)开关,缺省 true
       "extraAuthorizeParams": { "access_type": "offline", "prompt": "consent" },  // 可选 ≤8 条:服务商特有授权参数(协议保留参数禁写)
       "identity": { "url": "https://api.example.com/userinfo", "labelPath": "email", "displayTemplate": "{team} · {user}", "avatarPath": "data.avatar_thumb" },  // 可选:授权后拉一次身份端点给账号打标签(设置页"已连接为 xxx";url 域名须命中 hosts)。labelPath 应指向**唯一且稳定**字段(如邮箱 / user_id)——它是重复授权时的同身份合并判定键,选 name 这类可重名可改名字段会误合并。displayTemplate 可选:人类可读展示名模板,`{点分路径}` 占位符从同一份身份响应取值(至少一个占位符,≤200 字符),任一占位符取不到值整体降级为空、回落显示 labelPath 的值——labelPath 的稳定字段不可读(如 Slack 的 user_id)时声明它,设置页与账号工具展示的就是渲染后的名字(邮箱这类本身可读的服务商不需要)。avatarPath 可选:头像 URL 在身份响应里的点分路径(如飞书的 "data.avatar_thumb")——主机取 https 地址后**不带凭证**下载小图(仅 png/jpeg/webp/gif、≤256KB)转 data URL 存库,`/oauth` 回查里以 account.avatarDataUrl 给你的 settingsHtml 展示(<img> 直接用)。所有插件统一经过安全下载防护，拦截内网、回环和不安全跳转；下载失败降级 null，页面应能回落姓名首字圆片
       "redirectPort": 53682,                        // 可选:loopback 回调固定端口(1024–65535);声明 tokenBroker 时必填。服务商要求回调 URI 与注册值精确匹配(如 Atlassian)时声明,回调恒为 http://127.0.0.1:<端口>/callback;非 broker 模式缺省 = 随机端口(Google 等允许任意 loopback 端口的服务商不用声明)
-      "tokenBroker": "jira",                        // 可选:企业绑定两路资格:当前组织的服务端 organization market 包满足来源/组织/namespace/整包 sha256 绑定;或企业作者用 ghost_forge_install 明确安装到当前组织 namespace。旧企业兼容分支保留;官方公共来源、随包来源和 local 副本不构成资格;手动导入与个人身份不放行。声明时必须同时声明 redirectPort;code/refresh 交换经 Cindy 服务端 broker 完成(client secret 在服务端,不随包分发),与 clientSecret 互斥;设置页不再支持自填 client
+      "tokenBroker": "jira",                        // 可选:企业绑定两路资格:当前组织的服务端 organization market 包满足来源/组织/namespace/整包 sha256 绑定;或企业作者用 ghost_forge_install 明确安装到当前组织 namespace。旧企业兼容分支保留;官方公共来源、随包来源和 local 副本不构成资格;手动导入与个人身份不放行；"tokenBroker": "slack" 仅限已验签的公共市场或官方内置 slack 插件（由 bootstrap 下发 clientId，个人与企业账号均可用）。声明时必须同时声明 redirectPort;code/refresh 交换经 Cindy 服务端 broker 完成(client secret 在服务端,不随包分发),与 clientSecret 互斥;设置页不再支持自填 client
       "brokerBounce": { "path": "/example/bounce", "callbackPath": "/example/callback" }  // 可选:双地址弹跳回调(服务商后台只收 https redirect、不收 http loopback 时用)。必须与 tokenBroker、redirectPort 同时声明;报给服务商的 redirect_uri = broker 服务基地址 + path(主机运行时拼,清单不落域名),浏览器授权后由弹跳路由 302 回 http://127.0.0.1:<redirectPort><callbackPath>
     }
   }],
   "connections": [{                                 // 可选 0–2 条:多连接声明——"地址 + 凭证成对多条"(自建实例场景如 GitLab,详见 §4.7「多连接」)。声明了 connections 时 hosts 可缺省/为空(静态域名与动态连接至少有其一);声明 connections 必须同时声明 settingsHtml
     "key": "gitlab",                                // 小写字母开头,小写/数字/下划线,1–32;禁用宿主保留键;与 secrets[].key 共用命名空间,撞名拒装
     "label": "GitLab 实例",                          // 给用户看的连接类型名(1–64 字;详情页与设置页展示)
+    "source": "glab-cli",                           // 可选:"user"(缺省)/"glab-cli"(未添加同域名连接时回退复用本机 glab 登录)
     "hint": "填实例域名与 Personal Access Token",     // 可选 ≤200 字提示(建议写进你的 settingsHtml 文案)
     "inject": { "header": "Private-Token", "format": "{value}" },  // 凭证注入形态(规则同 secrets 的 inject);**不允许**声明 inject.hosts——凭证恒只注入对应连接自身的地址,写了拒装
     "maxConnections": 4                             // 可选:每种连接可添加的地址数上限(1–8 整数,缺省 8)

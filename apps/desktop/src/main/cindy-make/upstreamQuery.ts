@@ -16,7 +16,6 @@ export interface UpstreamQueryDeps extends UpstreamRuntimeDeps {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
-/** Literal words only: user text cannot inject repository, state or boolean search qualifiers. */
 export function upstreamSearchTerms(request: string): string[] {
   const words = [
     ...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(request.slice(0, 4000)),
@@ -36,7 +35,6 @@ class QueryFailure extends Error {
   }
 }
 
-/** Public, bounded keyword search. No account, source checkout, model or credential required. */
 export async function searchCindyUpstream(
   request: string,
   signal: AbortSignal,
@@ -69,8 +67,6 @@ export async function searchCindyUpstream(
   };
   try {
     controller.signal.throwIfAborted();
-    // Separate literal searches work with REST search grammar without imposing an AND
-    // across every word of a natural-language request. Rank repeated hits first.
     const pages = await Promise.all(
       terms.flatMap((term) =>
         ['is:open', 'is:merged'].map(async (scope) => {

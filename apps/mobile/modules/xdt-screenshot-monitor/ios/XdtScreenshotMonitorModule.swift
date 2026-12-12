@@ -124,12 +124,8 @@ private final class ConversationShareHtmlRenderer: NSObject, WKNavigationDelegat
     webView.scrollView.showsHorizontalScrollIndicator = false
     webView.backgroundColor = .clear
 
-    // WKWebView 的离屏 snapshot 仍需要挂在可见的 UIKit window 层级中。
-    // 不把它挂到业务页面，避免导出期间改变用户当前页面的布局或焦点。
     let hostingWindow = UIWindow(windowScene: windowScene)
     hostingWindow.frame = CGRect(x: 0, y: 0, width: width, height: viewportHeight)
-    // 放到主窗口上方才能让 WebKit 进入可合成状态；极低透明度避免导出时闪屏。
-    // takeSnapshot 直接读取 WKWebView 内容，不会继承 hostingWindow 的透明度。
     hostingWindow.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
     hostingWindow.backgroundColor = .clear
     hostingWindow.alpha = 0.01
@@ -242,8 +238,6 @@ private final class ConversationShareHtmlRenderer: NSObject, WKNavigationDelegat
       snapshot.rect = webView.bounds
       snapshot.snapshotWidth = NSNumber(value: Double(captureWidth * effectiveScale))
       snapshot.afterScreenUpdates = true
-      // 长页面不能用超出 WKWebView.bounds 的 rect 一次截图；按固定视口滚动分片，
-      // 每片的 rect 始终位于 bounds 内，再在原生侧拼接成完整 PNG。
       CATransaction.flush()
       self.captureTiles(
         webView: webView,
@@ -321,8 +315,6 @@ private final class ConversationShareHtmlRenderer: NSObject, WKNavigationDelegat
     }
     guard index < offsets.count else {
       let format = UIGraphicsImageRendererFormat()
-      // outputSize 已包含 effectiveScale；renderer 再采用屏幕 scale 会把像素数额外
-      // 放大 4～9 倍，长图会在合成阶段超时或触发内存压力。
       format.scale = 1
       let renderer = UIGraphicsImageRenderer(size: outputSize, format: format)
       let merged = renderer.image { _ in

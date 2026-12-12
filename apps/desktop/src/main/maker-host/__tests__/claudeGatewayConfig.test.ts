@@ -8,7 +8,6 @@ import {
 } from '../claude-gateway-config.js';
 
 describe('isAnthropicWireModel', () => {
-  // toSdkModelString 改写后的真实 wire string(对照 claude-code/index.ts:101-117)
   const anthropic = [
     'claude-opus-4-8[1m]',
     'claude-opus-4-7[1m]',
@@ -16,7 +15,6 @@ describe('isAnthropicWireModel', () => {
     'claude-fable-5[1m]',
     'sonnet[1m]',
     'claude-haiku-4-5-20251001',
-    // 防御:裸别名也算 Anthropic
     'opus',
     'haiku',
     'fable',
@@ -48,7 +46,6 @@ describe('isAnthropicWireModel', () => {
     expect(isAnthropicWireModel('   ')).toBe(false);
   });
 
-  // ── 目录集合判据:anthropic 供应商名下的模型可直连,新家族名不再依赖前缀发版 ──
   describe('catalog-driven set', () => {
     const ids = new Set(['claude-opus-4-8', 'claude-haiku-4-5', 'mythos-1']);
 
@@ -64,7 +61,6 @@ describe('isAnthropicWireModel', () => {
     });
 
     it('日期版本号 wire 串归一化回目录 id', () => {
-      // 前缀本来就命中 haiku;这里专门用去掉前缀语义的集合验证归一化路径
       expect(isAnthropicWireModel('claude-haiku-4-5-20251001', new Set(['claude-haiku-4-5']))).toBe(true);
     });
 
@@ -117,7 +113,6 @@ describe('anthropicCatalogModelIds', () => {
     const ids = anthropicCatalogModelIds(catalog);
     expect(ids.has('claude-opus-4-8')).toBe(true);
     expect(ids.has('mythos-1')).toBe(true);
-    // 供应商级判据:非 claude-code agent 下的条目同样计入
     expect(ids.has('mythos-agentic')).toBe(true);
     expect(ids.has('gpt-5.5')).toBe(false);
   });
@@ -126,7 +121,3 @@ describe('anthropicCatalogModelIds', () => {
     expect(anthropicCatalogModelIds(catalog)).toBe(anthropicCatalogModelIds(catalog));
   });
 });
-
-// 退役全局鉴权开关后,per-model/默认路由决策改由 catalog 描述符 + spawn-aware 默认承载,
-// 对应的逐字段 no-break 基线断言见 providerRoute.test.ts(buildRouteDecision 的字面量锁定)。
-// 本文件只保留与之解耦的纯分类器 isAnthropicWireModel 测试。

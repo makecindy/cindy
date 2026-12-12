@@ -1,11 +1,3 @@
-/**
- * factory.ts(createBinaryProvisioner)emit 时序回归。
- *
- * 背景(2026-07):统一下载器是单槽 FIFO 串行,agent 二进制下载可能在队列里
- * 排在热更 zip 之后。factory 若在 `await download()` 之前就 emit 'downloading',
- * splash 会在排队期间显示一根冻结在 0% 的假进度条;fromCache 命中时还会闪
- * 0→100 假进度。约定:'downloading' 状态只能由传输层真实 onProgress 事件驱动。
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,7 +47,6 @@ interface DownloadOpts {
   onVerifying?: () => void;
 }
 
-/** download mock 的成功实现:落一个真实 gzip 让后续解压走通。 */
 function fulfillDownload(opts: DownloadOpts, fromCache: boolean): {
   path: string; size: number; sha256: string; fromCache: boolean; durationMs: number; resumedFromBytes: number;
 } {
@@ -72,7 +63,6 @@ function fulfillDownload(opts: DownloadOpts, fromCache: boolean): {
 }
 
 function makeProvisioner() {
-  // installSubdir 每个用例唯一,落在 electron-stub 的 tmp userData 下,互不污染。
   return createBinaryProvisioner({
     vendorKey: 'claude',
     manifestField: 'claudeCode',
@@ -96,7 +86,6 @@ describe('createBinaryProvisioner emit 时序', () => {
     });
 
     expect(result.ready).toBe(true);
-    // 旧实现会在 download() 之前 emit 一次 downloading/0%,造成 splash 假进度条。
     expect(statuses).not.toContain('downloading');
     expect(statuses[statuses.length - 1]).toBe('ready');
   });
@@ -106,10 +95,7 @@ describe('createBinaryProvisioner emit 时序', () => {
     const statuses: Array<VendorRuntimeState['status']> = [];
 
     mocks.download.mockImplementation(async (opts: DownloadOpts) => {
-      // download() 被调用瞬间 = 任务刚入队(可能在队列里等热更 zip)。
-      // 此刻不允许已有任何 downloading emit。
       statusesWhenDownloadInvoked = [...statuses];
-      // 模拟排一拍队后传输真正开始,首个进度事件到达。
       await new Promise((r) => setTimeout(r, 10));
       opts.onProgress?.({ loaded: 1, total: 3, percent: 33.3, speedBps: 1024 });
       opts.onProgress?.({ loaded: 3, total: 3, percent: 100, speedBps: 1024 });
@@ -127,8 +113,6 @@ describe('createBinaryProvisioner emit 时序', () => {
     expect(statuses[statuses.length - 1]).toBe('ready');
   });
 
-  // Regression (2026-11-17): retries and verification were dropped, so the splash bar sat
-  // still with no explanation. They now reach the state as standard `download` progress.
   it('reports retries and verification without announcing a transfer that has not started', async () => {
     const states: VendorRuntimeState[] = [];
     mocks.download.mockImplementation(async (opts: DownloadOpts) => {
@@ -176,7 +160,6 @@ describe('离线启动 fallback', () => {
     const local = await mountVerifiedBinary(installSubdir, version, binaryName);
 
     try {
-      // 让 manifest 和 cache 都返回 null（模拟 CDN 不可达）
       const { getCachedManifest, fetchManifest } = await import('../../manifestService.js');
       vi.mocked(getCachedManifest).mockReturnValue(null as any);
       vi.mocked(fetchManifest).mockResolvedValue(null as any);
@@ -204,7 +187,6 @@ describe('离线启动 fallback', () => {
     const local = await mountVerifiedBinary(installSubdir, version, binaryName);
 
     try {
-      // manifest 返回成功，但 download 会抛错（模拟 CDN 拦截）
       const { getCachedManifest, fetchManifest } = await import('../../manifestService.js');
       vi.mocked(getCachedManifest).mockReturnValue(null as any);
       vi.mocked(fetchManifest).mockResolvedValue({
@@ -212,7 +194,6 @@ describe('离线启动 fallback', () => {
         claude: { file: '/linux-x64/claude.bin', sha256: 'abc', size: 100 },
       } as any);
 
-      // Mock download to throw
       const downloader = await import('../../downloader/index.js');
       vi.mocked(downloader.download).mockRejectedValue(new Error('CDN blocked'));
 
@@ -245,8 +226,6 @@ describe('离线启动 fallback', () => {
         version: '3.0.0',
         claudeCode: { file: 'claude/claude-3.0.0.gz', sha256: FAKE_SHA, size: 3 },
       } as any);
-      // A successful download followed by invalid gzip exercises the catch path
-      // for extraction/verification failures, not just network failures.
       mocks.download.mockImplementation(async (opts: DownloadOpts) => {
         fs.mkdirSync(path.dirname(opts.targetPath), { recursive: true });
         fs.writeFileSync(opts.targetPath, 'not gzip');

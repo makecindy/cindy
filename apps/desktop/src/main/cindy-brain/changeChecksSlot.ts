@@ -46,7 +46,6 @@ interface Pending {
   finish(state: ChangeCheckState): void;
 }
 
-/** Only source plugins see their accounts. Callers receive a tri-state, never tool output. */
 export class GhostChangeChecksSlot {
   private readonly pending = new Map<string, Pending>();
   private readonly busy = new Set<string>();
@@ -150,7 +149,6 @@ export class GhostChangeChecksSlot {
       });
     }
     const key = JSON.stringify([owner, callerId]);
-    // Bound stale owner generations without retaining account activity indefinitely.
     for (const [oldKey, at] of this.lastAttempt)
       if (now - at >= 30_000) this.lastAttempt.delete(oldKey);
     if (this.busy.has(key) || now - (this.lastAttempt.get(key) ?? -Infinity) < 30_000)
@@ -158,7 +156,6 @@ export class GhostChangeChecksSlot {
     this.lastAttempt.set(key, now);
     this.busy.add(key);
     try {
-      // Same range repeated in one request is one provider call. No cross-account cache.
       const flights = new Map<string, Promise<ChangeCheckResult>>();
       const results = await Promise.all(
         checks.map((check) => {
@@ -280,7 +277,6 @@ export class GhostChangeChecksSlot {
       void this.deps
         .wake(ghost)
         .then(() => {
-          // Wake may finish after timeout, owner switch, update or disable. Do not send then.
           if (!this.pending.has(requestId)) return;
           if (
             !current() ||

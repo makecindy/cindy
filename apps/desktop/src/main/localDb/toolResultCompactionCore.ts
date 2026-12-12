@@ -9,9 +9,6 @@ export async function compactSessionToolResults(options: {
   sessionId: string;
 }): Promise<void> {
   try {
-    // Archive/delete must remain responsive, so callers fire-and-forget this
-    // whole helper. Drain only the writes already queued at the status boundary;
-    // the compaction transaction itself stays outside the global persist queue.
     await options.drainWrites();
     const result = await options.client.tx('toolResults.compactSession', {
       sessionId: options.sessionId,

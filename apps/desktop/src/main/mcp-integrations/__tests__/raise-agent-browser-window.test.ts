@@ -128,9 +128,6 @@ describe('raiseAgentBrowserWindow', () => {
   });
 
   it('focuses the page tab and skips an extension service worker listed first', async () => {
-    // The managed browser starts with --no-startup-window, so a fresh tab list
-    // is often led by an extension's service worker. Focusing it succeeds but
-    // raises no window, which is what made the login button look dead.
     const call = vi.fn(async (request: BrowserControlRequest): Promise<BrowserControlResult> => {
       if (request.action === 'tabs') {
         return tabsResult([

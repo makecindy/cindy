@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import {
+  classifyOutboxCreationFailure,
   connectionRecoverySyncRetryDelayMs,
   connectionIssueHint,
   connectionIssueTitle,
@@ -9,16 +11,18 @@ import {
   describeRemoteError,
   describeOutboxEnqueueRefusal,
   formatRemoteError,
+  humanizeOutboxFailureError,
   humanizeRemoteError,
   isAutoRecoveringRemoteError,
   isSessionRunningRemoteError,
   newSessionErrorFromOutbox,
   newSessionErrorFromRoute,
   newSessionErrorFromSubmit,
+  OutboxCreationError,
   relayStatusHint,
   relayStatusLabel,
 } from '@/device-link/remoteStatus';
-import { i18n } from '@/i18n';
+import { ensureLocaleResources, i18n } from '@/i18n';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
 
 beforeAll(async () => {
@@ -26,8 +30,6 @@ beforeAll(async () => {
 });
 
 describe('remoteStatus', () => {
-  // A switch refusal reaches mobile inside the device-link IPC_ERROR envelope.
-  // Verify the real alert/toast formatter, which differs from chat rendering.
   it('localizes nested Harness errors without exposing the technical fallback', async () => {
     const previousLanguage = i18n.language;
     try {
@@ -83,8 +85,6 @@ describe('remoteStatus', () => {
     expect(describeRemoteError('REMOTE_WORKDIR_NOT_FOUND missing folder')).not.toBe(i18n.t('deviceLink.remoteError.notFound'));
   });
 
-  // #4841 (unit): the existing banner cases only cover stable codes, not a
-  // direct Expo Android DNS error that has bypassed the API wrapper.
   it('describes Expo Android DNS failure in the connection banner language', () => {
     const error = 'fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname';
     expect(describeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.transient'));
@@ -101,9 +101,6 @@ describe('remoteStatus', () => {
     expect(formatRemoteError(new Error('[NOT_CONNECTED] offline'))).toBe('[NOT_CONNECTED] offline');
   });
 
-  // Production create-failure formatter, unit: maker:create-session refuses
-  // with binary_not_ready inside the existing precondition envelope. Other
-  // preconditions must still use their original copy.
   it('renders the no-engine refusal in the current language, including after restoring draft state', async () => {
     const error = new DeviceLinkError('IPC_ERROR' as never, '[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available');
     const raw = formatRemoteError(error);
@@ -124,9 +121,6 @@ describe('remoteStatus', () => {
     expect(describeNewSessionError(otherPrecondition)).toBe(otherPrecondition);
   });
 
-  // #13990 follow-up (unit): #13990 only exercised the formatter with an
-  // already-chosen name. Exercise the form's inputs, where the original route
-  // and saved draft can identify different computers from the latest submit.
   it('uses the failed request’s computer from the route, saved draft or submit', () => {
     const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] binary_not_ready: No engine';
     const route = newSessionErrorFromRoute({
@@ -149,9 +143,8 @@ describe('remoteStatus', () => {
     expect(describeNewSessionError(submitted)).toBe(expected('Submit Tower'));
   });
 
-  // #13990 follow-up (unit): a saved draft may carry an unnamed label from a
-  // different locale. Previous formatter tests never passed a picker label or ID.
   it('only uses a known computer name in remote guidance', () => {
+    ensureLocaleResources('ja');
     const otherLocaleLabel = i18n.getResource('ja', 'common', 'devices.cloudCompanion.unknownDevice');
     expect(typeof otherLocaleLabel).toBe('string');
     for (const label of [null, '  ', ' fixture-host ', 'another computer', otherLocaleLabel]) {
@@ -189,7 +182,6 @@ describe('remoteStatus', () => {
   });
 
   it('recognizes a host refusal because the task is still running', () => {
-    // 被控端 handler 抛 `[SESSION_RUNNING] ...`,经隧道到手机时外层 code 是 IPC_ERROR。
     expect(isSessionRunningRemoteError(
       new DeviceLinkError('IPC_ERROR' as never, '[SESSION_RUNNING] Session s1 is running a turn'),
     )).toBe(true);
@@ -261,7 +253,6 @@ describe('remoteStatus', () => {
       expect(connectionIssueHint('version-mismatch')).toContain('Update to the latest version');
       expect(connectionIssueTitle('unstable')).toBe('Connection keeps dropping');
       expect(connectionIssueTitle('device-removed')).toBe('Device removed');
-      // Official removal: the phone rejoins with one tap (2026-11-23), no sign-out.
       expect(connectionIssueHint('device-removed')).toContain('Rejoin');
     } finally {
       await i18n.changeLanguage(previousLanguage);
@@ -272,4 +263,58 @@ describe('remoteStatus', () => {
 it('old phone localizes the precondition sent in the existing IPC_ERROR envelope', () => {
   const error = new DeviceLinkError('IPC_ERROR' as never, '[PRECONDITION_FAILED] synthetic diagnostic');
   expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.preconditionFailed'));
+});
+
+it('localizes busy-archive precondition refusals distinctly from generic precondition errors', async () => {
+  const error = new DeviceLinkError('IPC_ERROR' as never, `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+  const previousLanguage = i18n.language;
+  try {
+    await i18n.changeLanguage('zh-CN');
+    expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked'));
+    expect(humanizeRemoteError(error)).not.toBe(i18n.t('deviceLink.remoteError.preconditionFailed'));
+
+    await i18n.changeLanguage('en');
+    expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked'));
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
+
+describe('outbox retryability, creation failure classification, and error humanization', () => {
+  it('treats retryable upload errors, FILE_PEER_* codes, and wrapped causes as auto-recovering', () => {
+    const retryableUpload = Object.assign(new Error('附件上传超时'), { retryable: true });
+    expect(isAutoRecoveringRemoteError(retryableUpload)).toBe(true);
+    expect(isAutoRecoveringRemoteError(new Error('outer', { cause: retryableUpload }))).toBe(true);
+    expect(isAutoRecoveringRemoteError(Object.assign(new Error('peer timeout'), { code: 'FILE_PEER_TIMEOUT' }))).toBe(true);
+    expect(isAutoRecoveringRemoteError('[FILE_PEER_UNAVAILABLE] peer offline')).toBe(true);
+    expect(isAutoRecoveringRemoteError(new Error('HTTP 403 Forbidden'))).toBe(false);
+  });
+
+  it('classifies OutboxCreationError and host creation failure strings accurately', () => {
+    expect(classifyOutboxCreationFailure(new OutboxCreationError('worktree', 'branch exists'))).toBe('worktree');
+    expect(classifyOutboxCreationFailure(new OutboxCreationError('auth', 'no credentials'))).toBe('auth');
+    expect(classifyOutboxCreationFailure(new OutboxCreationError('model', 'model disabled'))).toBe('model');
+    expect(classifyOutboxCreationFailure('codex not authenticated: no_oauth')).toBe('auth');
+    expect(classifyOutboxCreationFailure('[MODEL_UNAVAILABLE] gpt-x')).toBe('model');
+    expect(classifyOutboxCreationFailure('ENOENT: workingDir missing')).toBe('workspace');
+    expect(classifyOutboxCreationFailure('unexpected error')).toBe('other');
+  });
+
+  it('humanizes raw DEVICE_UNRESPONSIVE and BACKPRESSURE strings without leaking codes or device hashes', async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage('en');
+      const unresponsive = '[DEVICE_UNRESPONSIVE] target device 11f475869c086c258c678a30a57c2a4c75c7e2d3a8c3e264e03e37fdc817c8dc is unresponsive (circuit open)';
+      const backpressure = '[BACKPRESSURE] request expired before socket write within 10000ms';
+      const humanizedUnresponsive = humanizeOutboxFailureError(unresponsive);
+      const humanizedBackpressure = humanizeOutboxFailureError(backpressure);
+      expect(humanizedUnresponsive).toBe(i18n.t('deviceLink.deviceUnresponsiveHint'));
+      expect(humanizedUnresponsive).not.toContain('DEVICE_UNRESPONSIVE');
+      expect(humanizedUnresponsive).not.toContain('11f475869');
+      expect(humanizedBackpressure).toBe(i18n.t('deviceLink.remoteError.transient'));
+      expect(humanizedBackpressure).not.toContain('BACKPRESSURE');
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
 });

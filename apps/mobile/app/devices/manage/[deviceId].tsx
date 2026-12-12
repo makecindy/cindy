@@ -2,16 +2,12 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import {
   Battery,
-  Cloud,
-  Laptop,
-  Monitor,
   Plug,
-  Server,
 } from 'lucide-react-native';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
@@ -22,7 +18,9 @@ import {
   DevicePeerUpdateBanner,
 } from '@/device-link/DeviceLiveStatusCard';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList';
+import { DeviceIconEditorSheet } from '@/device-link/DeviceIconEditorSheet';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
+import { MobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import { platformLabel, toDeviceListItem } from '@/device-link/devices';
 import {
   formatIdleStatus,
@@ -79,39 +77,6 @@ function peerUpdateErrorMessage(
   }
 }
 
-function DevicePlatformGlyph({
-  deviceId,
-  name,
-  platform,
-  modelLabel,
-  color,
-}: {
-  deviceId: string;
-  name: string;
-  platform?: string | null;
-  modelLabel?: string | null;
-  color: string;
-}) {
-  if (deviceId.startsWith('cloud-device-')) {
-    return <Cloud color={color} size={iconSize.xxl} strokeWidth={iconStroke.regular} />;
-  }
-  const normalizedPlatform = platform?.toLowerCase() ?? '';
-  const hint = `${modelLabel ?? ''} ${name}`.toLowerCase();
-  if (normalizedPlatform === 'linux') {
-    return <Server color={color} size={iconSize.xxl} strokeWidth={iconStroke.regular} />;
-  }
-  if (
-    normalizedPlatform === 'darwin'
-    && (hint.includes('macbook') || hint.includes('book') || hint.includes('air'))
-    && !hint.includes('studio')
-    && !hint.includes('mini')
-    && !hint.includes('imac')
-  ) {
-    return <Laptop color={color} size={iconSize.xxl} strokeWidth={iconStroke.regular} />;
-  }
-  return <Monitor color={color} size={iconSize.xxl} strokeWidth={iconStroke.regular} />;
-}
-
 export default function DeviceInformationScreen() {
   const { accountGeneration } = useAuth();
   const { deviceId } = useLocalSearchParams<{ deviceId: string }>();
@@ -163,9 +128,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const [updateModalError, setUpdateModalError] = useState<string | null>(null);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
   const [sessionImportOpen, setSessionImportOpen] = useState(false);
+  const [iconEditorOpen, setIconEditorOpen] = useState(false);
 
-  // 先拉取最新设备列表,再按最新在线态和版本号探测实时状态与更新;
-  // Android RefreshControl 与 iOS refreshable 共用同一等待周期,直到两步全部结束才收起转圈。
   const onNativeRefresh = useCallback(async () => {
     const freshDevices = await manager.refresh();
     if (freshDevices) {
@@ -226,7 +190,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           ),
         );
       } else if (isStalePeerUpdateTarget(result)) {
-        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户按刷新后的版本重新确认。
         setUpdateTarget(null);
         setUpdateFeedback(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
@@ -245,7 +208,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       ? colors.statusAccent
       : colors.statusReady;
 
-  // Hero hardware subtitle merges model / platform / OS version into one crisp line (no duplicate rows).
   const platformText = device?.platform ? platformLabel(device.platform) : null;
   const modelText = device?.deviceInfo?.modelLabel?.trim() || null;
   const osText = device?.deviceInfo?.osVersion?.trim() || null;
@@ -253,7 +215,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   if (modelText) heroSubtitleParts.push(modelText);
   else if (platformText) heroSubtitleParts.push(platformText);
   if (osText) {
-    // Avoid repeating "macOS" when osVersion already starts with platform name.
     const formattedOs = platformText && !osText.toLowerCase().includes(platformText.toLowerCase()) && modelText
       ? `${platformText} ${osText}`
       : osText;
@@ -271,8 +232,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       ? `${presentation.statusLabel} · ${presentation.statusDetail}`
       : presentation?.statusLabel ?? unknown;
 
-  // Deduplicated spec fields: when the live Bento dashboard is active, CPU model & total RAM
-  // are already embedded in their Bento cards and device name/status/OS live in the Hero.
   const specFields: Array<[string, string, string?]> = [];
   if (device) {
     if (!liveReady) {
@@ -306,21 +265,39 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const busy = manager.loading || manager.renameSaving || manager.deleteSaving;
 
+  const openIconEditor = useCallback(() => {
+    if (!busy && device) setIconEditorOpen(true);
+  }, [busy, device]);
+
   const heroGlyph = device ? (
-    <View style={styles.glyphTile}>
-      <DevicePlatformGlyph
+    <Pressable
+      accessibilityLabel={t('devices.management.iconEditor.edit')}
+      accessibilityRole="button"
+      disabled={busy}
+      onPress={openIconEditor}
+      style={({ pressed }) => [styles.glyphTile, pressed && styles.pressed]}
+      testID="deviceInformation.heroIcon"
+    >
+      <MobileDeviceIcon
         color={colors.textPrimary}
         deviceId={device.deviceId}
         modelLabel={device.deviceInfo?.modelLabel}
+        osVersion={device.deviceInfo?.osVersion}
         name={device.name}
         platform={device.platform}
+        app={device.app}
+        size={iconSize.xxl}
       />
       <View style={[styles.glyphStatusDot, { backgroundColor: statusRingColor }]} />
-    </View>
+    </Pressable>
   ) : null;
   const deviceName = device?.name ?? '';
   const openRemoteDesktop = useCallback(() => push({
     pathname: '/devices/desktop/[deviceId]',
+    params: { deviceId, deviceName },
+  }), [deviceId, deviceName, push]);
+  const openRemoteTerminal = useCallback(() => push({
+    pathname: '/devices/terminal/[deviceId]',
     params: { deviceId, deviceName },
   }), [deviceId, deviceName, push]);
   const openImportSessions = () => {
@@ -332,6 +309,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       params: { sessionId, deviceId, deviceName },
     });
   }, [deviceId, deviceName, push]);
+  const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
     void monitoring.checkUpdate();
@@ -343,7 +321,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     onPress: openRemoteDesktop,
     testID: 'deviceInformation.remoteDesktopRow',
   } : undefined;
-  // Stack.Toolbar 按子元素引用推导原生导航栏配置:稳定引用避免实时负载刷新时顶栏按钮闪烁。
   const iosRightToolbar = useMemo(() => (
     Platform.OS === 'ios' && canOpen ? (
       <Stack.Toolbar placement="right">
@@ -398,7 +375,9 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           subtitle={heroSubtitle}
           statusText={heroStatusText}
           power={powerLabel ? { label: powerLabel, onBattery: liveStatus?.onBattery === true } : null}
+          onOpenRemoteTerminal={canOpen ? openRemoteTerminal : null}
           onImportSessions={canOpen ? openImportSessions : null}
+          onOpenProviderShares={canOpen ? openProviderShares : null}
           update={monitoring.updateEligible ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
@@ -432,6 +411,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             label: label ?? t(`devices.management.fields.${key}`),
           }))}
           busy={busy}
+          onEditIcon={openIconEditor}
           onRename={() => {
             if (!busy) manager.openRename(device);
           }}
@@ -454,7 +434,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           )}
           style={styles.scroll}
         >
-          {/* 1. Hero Device Identity (Remote Desktop lives in the top header) */}
           <View style={styles.heroTopRow} testID="deviceInformation.hero">
             {heroGlyph}
             <View style={styles.heroCopy}>
@@ -492,7 +471,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             </View>
           </View>
 
-          {/* 2. High-Signal Actionable Update Banner (only when available or updating) */}
           {monitoring.updateEligible ? (
             <DevicePeerUpdateBanner
               entry={monitoring.updateEntry}
@@ -501,7 +479,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           ) : null}
 
-          {/* 3. Architectural Bento Telemetry Panel (CPU + Memory / Disk) */}
           {monitoring.statusEligible ? (
             <DeviceLiveStatusSection
               cpuModel={device.deviceInfo?.cpuLabel}
@@ -511,7 +488,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           ) : null}
 
-          {/* 4. Deduplicated System & Version Spec Card */}
           <SettingsGroup title={t('devices.management.systemSection')}>
             <DeviceAppVersionRow
               appVersion={device.appVersion ?? unknown}
@@ -530,8 +506,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                   <Text style={rowStyles.rowLabel}>
                     {label ?? t(`devices.management.fields.${key}`)}
                   </Text>
-                  {/* Android 上 selectable 会让 numberOfLines 的省略失效，长 ID 换行后被行高裁掉一半；
-                      设备 ID 改为中间省略，首尾都能看到。 */}
                   <Text
                     ellipsizeMode={key === 'deviceId' ? 'middle' : 'tail'}
                     numberOfLines={key === 'deviceId' ? 1 : 2}
@@ -544,8 +518,17 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             ))}
           </SettingsGroup>
 
-          {/* 5. Quiet Device Management Actions */}
           <SettingsGroup title={t('devices.management.manageSection')}>
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('remoteTerminal.title')}
+                chevron
+                disabled={busy}
+                label={t('remoteTerminal.title')}
+                onPress={openRemoteTerminal}
+                testID="deviceInformation.remoteTerminal"
+              />
+            ) : null}
             {canOpen ? (
               <ActionInfoRow
                 accessibilityLabel={t('devices.sessionImport.entry')}
@@ -556,6 +539,24 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 testID="deviceInformation.sessionImport"
               />
             ) : null}
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('providerShare.manage.list.title')}
+                chevron
+                disabled={busy}
+                label={t('providerShare.manage.list.title')}
+                onPress={openProviderShares}
+                testID="deviceInformation.providerShares"
+              />
+            ) : null}
+            <ActionInfoRow
+              accessibilityLabel={t('devices.management.iconEditor.edit')}
+              chevron={false}
+              disabled={busy}
+              label={t('devices.management.iconEditor.edit')}
+              onPress={openIconEditor}
+              testID="deviceInformation.editIcon"
+            />
             <ActionInfoRow
               accessibilityLabel={t('devices.list.menu.renameDevice')}
               chevron={false}
@@ -581,6 +582,20 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
         </ScrollView>
       ) : null}
       <DeviceManagementDialogs manager={manager} onDeleted={back} />
+      <MountOnFirstOpen open={iconEditorOpen}>{() => (
+        <DeviceIconEditorSheet
+          target={device ? {
+            deviceId: device.deviceId,
+            name: device.name,
+            platform: device.platform ?? null,
+            modelLabel: device.deviceInfo?.modelLabel ?? null,
+            osVersion: device.deviceInfo?.osVersion ?? null,
+            app: device.app ?? null,
+          } : null}
+          visible={iconEditorOpen}
+          onClose={() => setIconEditorOpen(false)}
+        />
+      )}</MountOnFirstOpen>
       <MountOnFirstOpen open={sessionImportOpen}>{() => (
         <SessionImportSheet
           deviceId={deviceId}
@@ -618,12 +633,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   loading: { paddingVertical: spacing.lg },
   errorBlock: { marginHorizontal: spacing.lg, marginBottom: spacing.md },
-  // 报错说明:13/18 errorText(黑白系)。
   errorText: { color: colors.errorText, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
   retryButton: { alignSelf: 'flex-start' },
-  // 成句的说明文字:13/18 textSecondary。
   notFound: { color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption, padding: spacing.lg },
-  // —— Hero Identity ——
   heroTopRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -683,4 +695,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.xs,
   },
+  pressed: { opacity: 0.72 },
 });

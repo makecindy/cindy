@@ -41,7 +41,7 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机�
 | **手机与远程** | iOS 与安卓应用：接着做任何任务、浏览任务文件、发起长期目标，并用**内置远程桌面**直接操作已连接的电脑。你的电脑就是服务器，不用另租、不用自己搭。 |
 | **中途换 Harness** | 自动装好 Claude Code、Codex 和 Pi。先用一个开工，干到一半交给另一个接着做，新的 Harness 会拿到前面工作的交接。还能通过 ACP 插件接入更多引擎。 |
 | **模型** | 已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio），或 Cindy 模型服务。**一台电脑配好的模型供应商，其他电脑也能用。** |
-| **并行开发** | 主 Agent 把工作拆给多个 Worker，可**为本机 Worker 分别新建 Git worktree**；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。见[团队架构](docs/dev-rules/orca-team-architecture.md)。 |
+| **并行开发** | 主 Agent 把工作拆给多个 Worker，可**为本机 Worker 分别新建 Git worktree**；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。 |
 | **Pull Request** | 开 PR 后让 Cindy 在后台跟进：CI 失败、评审意见、合并冲突和合并状态。支持 GitHub 和 GitLab。 |
 | **开发工具** | 应用内有 Diff 审阅、终端和文件编辑器；可为任务创建 worktree，归档后自动清理。 |
 | **不只写代码** | 操作桌面应用（Computer Use）、内置浏览器或你自己的 Chrome、安卓设备；生成 Word、PPT、Excel，生成图片和视频，语音对话。 |
@@ -207,11 +207,8 @@ agent；进入后应用内的账号状态显示为「未登录」。依赖服务
 
 ### 架构
 
-- [`DESIGN.md`](DESIGN.md) —— 视觉设计系统、颜色 token 与 UI 规范
-- [`docs/README.md`](docs/README.md) —— 完整文档与规则索引
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) —— 面向社区贡献者的环境、验证与提交流程
-- [`AGENTS.md`](AGENTS.md) —— 工程规范、启动 / 运行时契约、模块边界
-- [`docs/dev-rules/`](docs/dev-rules/) —— 架构深度文档（如多 Agent 团队协同，内部代号 Orca）
+- [`AGENTS.md`](AGENTS.md) —— 核心验证命令与工程基线
 
 ## 贡献
 
@@ -223,12 +220,12 @@ agent；进入后应用内的账号状态显示为「未登录」。依赖服务
 每个 commit 需带 [DCO](DCO) 签名（`git commit -s`），由 PR 上的 DCO check 校验；
 不需要签 CLA。
 同时请遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；普通使用问题见
-[`SUPPORT.md`](SUPPORT.md)，安全问题仍按 [`SECURITY.md`](SECURITY.md) 私下报告。
+[`SUPPORT.md`](SUPPORT.md)，尚未公开的高风险安全漏洞按 [`SECURITY.md`](SECURITY.md) 私下报告。
 
 ## 安全
 
-任何凭证 / 授权文件都不得提交进工作区。发现安全问题请按照
-[`SECURITY.md`](SECURITY.md) 的说明私下报告，不要开公开 issue。
+任何凭证 / 授权文件都不得提交进工作区。发现尚未公开的高风险安全漏洞请按照
+[`SECURITY.md`](SECURITY.md) 的说明私下报告；普通缺陷、常规加固与已公开问题的修复直接提公开 issue 或 PR。
 
 ## 隐私与遥测
 

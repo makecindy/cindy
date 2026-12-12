@@ -8,7 +8,6 @@ export interface ModelPriceOverrideTarget {
   modelId: string;
 }
 
-/** Sparse local patch. Missing fields continue to follow the current remote reference price. */
 export interface ModelPriceOverrideValues {
   currency?: MoneyCurrency;
   inputPerMtok?: number;
@@ -33,6 +32,5 @@ export interface ModelPriceOverrideView {
   override: ModelPriceOverrideValues | null;
   conflict: boolean;
   registryUpdatedAt: string | null;
-  /** Currencies that can be projected into the active account ledger without guessing FX. */
   allowedCurrencies: MoneyCurrency[];
 }

@@ -75,6 +75,7 @@
       "./plugins/with-app-icons",
       "./plugins/with-third-party-notices",
       "./plugins/with-google-signin-modular-headers",
+      "./plugins/with-onnxruntime-pod-mirror",
       "./plugins/with-wechat-opensdk-modulemap",
       "./plugins/with-async-storage-db-size",
       [
@@ -90,6 +91,7 @@
         }
       ],
       "./plugins/with-android-release-optimization",
+      "./plugins/with-android-text-bounds",
       [
         "expo-splash-screen",
         {
@@ -102,8 +104,7 @@
             "image": "./assets/login/login-hero@2x.png",
             "imageWidth": 128,
             "dark": {
-              "backgroundColor": "#DF0C27",
-              "image": "./assets/login/login-hero@2x.png"
+              "backgroundColor": "#DF0C27"
             }
           }
         }
@@ -114,6 +115,7 @@
       "./plugins/with-communication-notifications",
       "./plugins/with-notification-content",
       "./plugins/with-usage-widgets",
+      "./plugins/with-shortcuts",
       "expo-secure-store",
       "expo-web-browser",
       "./plugins/with-incoming-share-files",

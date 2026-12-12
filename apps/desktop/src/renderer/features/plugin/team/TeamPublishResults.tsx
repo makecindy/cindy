@@ -1,4 +1,3 @@
-/** Team publishes started from the UI that are in progress or finished but not yet dismissed. */
 import { CircleAlert, CircleCheck, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 

@@ -3,7 +3,6 @@ import os from 'node:os';
 import v8 from 'node:v8';
 import { constants } from 'node:buffer';
 
-/** Each input to {@link memoryBudget}, for logs explaining a `MIGRATION_NO_MEMORY`. */
 export function memoryBudgetDetail() {
   const heap = v8.getHeapStatistics();
   const inputs = {
@@ -15,12 +14,10 @@ export function memoryBudgetDetail() {
   return { ...inputs, budget: Math.max(0, Math.floor(Math.min(...Object.values(inputs)) / 4)) };
 }
 
-/** JSZip keeps input, inflated content and JS strings alive together. Reserve headroom. */
 export function memoryBudget(): number {
   return memoryBudgetDetail().budget;
 }
 
-/** Work that does not fit the budget; the numbers explain the failure in logs and the UI. */
 export class MigrationSizeError extends Error {
   constructor(
     readonly code: string,
@@ -37,7 +34,6 @@ export function assertMemoryCapacity(bytes: number): void {
     throw new MigrationSizeError('MIGRATION_NO_MEMORY', bytes, budget);
 }
 
-/** Combine simultaneous allocations on the same filesystem, including separate mount paths. */
 export async function assertDiskCapacity(
   allocations: Array<{ path: string; bytes: number }>,
 ): Promise<void> {
@@ -57,7 +53,6 @@ export async function assertDiskCapacity(
     });
   }
   for (const { free, required } of volumes.values()) {
-    // Relative reserve accounts for filesystem overhead and concurrent writes; no size ceiling.
     if (required + required / 10n > free) throw new Error('MIGRATION_NO_SPACE');
   }
 }

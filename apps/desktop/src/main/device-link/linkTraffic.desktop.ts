@@ -1,3 +1,4 @@
+import { createTransportIngress } from './deviceTransportIngressCore.js';
 import { ipcMain, MessageChannelMain } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -11,13 +12,9 @@ import { LinkTrafficMeter, mergeTrafficBuckets, readTrafficBuckets, TICKS_PER_HO
 
 let current: { scope: string; meter: LinkTrafficMeter } | undefined;
 let priorCheckpoint = Promise.resolve();
-// Old sockets and renderer callbacks may finish after an owner change. Keep their
-// original meter reachable for quit only while it has a live source or unsaved bytes.
 const activeMeters = new Set<LinkTrafficMeter>();
 const log = createLogger('device-link:traffic');
 
-// Twenty-five rotating hour files cover both partial hours at the ends of a rolling day.
-// A checkpoint rewrites at most 240 small rows per active hour.
 const HOUR_FILES = 25;
 function createMeter(previous: Promise<void>): LinkTrafficMeter {
   if (!getActiveAppSession().dataOwnerId) return new LinkTrafficMeter();
@@ -38,7 +35,6 @@ function createMeter(previous: Promise<void>): LinkTrafficMeter {
           .filter(row => Math.floor(row[0] / TICKS_PER_HOUR) % HOUR_FILES === slot);
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
-        // Only malformed contents of a verified regular file are recoverable on the next write.
         log.warn('discarding malformed connection traffic hour');
       }
       cache.set(slot, { version: version(saved.stat), rows });
@@ -50,7 +46,6 @@ function createMeter(previous: Promise<void>): LinkTrafficMeter {
   };
   return new LinkTrafficMeter({
     read: async () => {
-      // Returning to the same owner quickly must also see the checkpoint started on sign-out.
       await previous;
       let names: Set<string>;
       try {
@@ -93,7 +88,6 @@ function createMeter(previous: Promise<void>): LinkTrafficMeter {
 }
 
 export function currentLinkTraffic(): LinkTrafficMeter {
-  // A source created during teardown has no stable owner. Its lifetime stays ephemeral.
   if (isAppSessionBoundaryPending()) return new LinkTrafficMeter();
   const scope = activeOwnerScopeKey();
   if (current?.scope !== scope) {
@@ -112,57 +106,49 @@ export async function flushLinkTraffic(): Promise<void> {
   await Promise.all([priorCheckpoint, ...Array.from(meters, meter => meter.flush())]);
 }
 
-/** Each renderer reports cumulative bytes to the account which registered its top frame. */
 export function registerRtcTraffic(
   host: DesktopCaptureWindow,
   channels: { REGISTER: string; TRAFFIC: string; FINISH_TRAFFIC: string; AGENT_NET_TRAFFIC?: string },
 ) {
-  const reporters = new WeakMap<
-    Electron.WebContents,
-    {
-      deviceLink: (sent: unknown, received: unknown) => void;
-      agentNet: (sent: unknown, received: unknown) => void;
-    }
-  >();
+  const ingress = createTransportIngress<Electron.WebContents>();
   ipcMain.handle(channels.REGISTER, event => {
-    host.registered(event);
-    if (reporters.has(event.sender)) return;
-    const meter = currentLinkTraffic();
-    const makeRecorder = (kind: 'device-link' | 'agent-net') => {
-      let lastSent = 0, lastReceived = 0;
-      return (sent: unknown, received: unknown) => {
-        if (typeof sent !== 'number' || typeof received !== 'number' || !Number.isSafeInteger(sent)
-          || !Number.isSafeInteger(received) || sent < lastSent || received < lastReceived) return;
-        meter.record(kind, sent - lastSent, received - lastReceived);
-        lastSent = sent;
-        lastReceived = received;
+    host.assertSender(event);
+    ingress.register(event.sender, () => {
+      const meter = currentLinkTraffic();
+      const scope = activeOwnerScopeKey();
+      const frame = event.senderFrame;
+      return {
+        check() {
+          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
+              host.contents !== event.sender || event.sender.isDestroyed() || frame !== event.sender.mainFrame)
+            throw new Error('TRANSPORT_OWNER_CHANGED');
+        },
+        record: meter.record.bind(meter),
       };
-    };
-    reporters.set(event.sender, {
-      deviceLink: makeRecorder('device-link'),
-      agentNet: makeRecorder('agent-net'),
     });
+    host.registered(event);
   });
   ipcMain.handle(channels.TRAFFIC, (event, sent: unknown, received: unknown) => {
     host.assertSender(event);
-    reporters.get(event.sender)?.deviceLink(sent, received);
+    ingress.traffic(event.sender, 'deviceLink', sent, received);
   });
   if (channels.AGENT_NET_TRAFFIC) {
     ipcMain.handle(channels.AGENT_NET_TRAFFIC, (event, sent: unknown, received: unknown) => {
       host.assertSender(event);
-      reporters.get(event.sender)?.agentNet(sent, received);
+      ingress.traffic(event.sender, 'agentNet', sent, received);
     });
   }
-  return (contents: Electron.WebContents, destroy: () => void) => {
-    const record = reporters.get(contents);
+  const finishTraffic = (contents: Electron.WebContents, destroy: () => void) => {
+    const record = ingress.takeFinal(contents);
     if (!record || contents.isDestroyed()) { destroy(); return; }
-    // The caller has already revoked all regular IPC. This private port can only settle this
-    // renderer's own meter, even if a different account opens a replacement window immediately.
     const { port1, port2 } = new MessageChannelMain();
     let settled!: () => void;
     const closing = new Promise<void>(resolve => { settled = resolve; });
     closingRtcHosts.add(closing);
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       closingRtcHosts.delete(closing);
       settled();
       clearTimeout(timeout);
@@ -171,6 +157,7 @@ export function registerRtcTraffic(
     };
     const timeout = setTimeout(finish, 1000);
     port1.once('message', ({ data }) => {
+      if (finished) return;
       record.deviceLink(data?.sent, data?.received);
       if (data?.agentNet) record.agentNet(data.agentNet.sent, data.agentNet.received);
       finish();
@@ -179,4 +166,5 @@ export function registerRtcTraffic(
     try { contents.postMessage(channels.FINISH_TRAFFIC, null, [port2]); }
     catch { port2.close(); finish(); }
   };
+  return Object.assign(finishTraffic, { receive: ingress.receive });
 }

@@ -147,8 +147,6 @@ describe('messageSearch', () => {
       }),
     ]);
 
-    // 采用桌面共享实现后,todo 卡作为顶层独立项(itemKey 即其自身 key),不再被折叠进 work_group;
-    // 剩余的 Edit 工具组单独成组,组 key 取首个子项(tool_group)的 `work-edit-1`。
     expect(findMessageSearchHits(items, 'remote screenshots')[0]).toMatchObject({
       itemKey: 'todo-todo-1',
       sourceKey: 'todo-todo-1',
@@ -162,8 +160,6 @@ describe('messageSearch', () => {
   });
 
   it('indexes a sub-agent task by tool input and persisted result when no live update exists', () => {
-    // 重连后无 live agent_task_update:卡片标题/详情来自工具输入(description/prompt)、
-    // 结果摘要来自 secondaryBody。会话内搜索必须能命中这些卡片可见内容(否则用户搜不到子任务)。
     const items = buildMessageRenderItems<TestMessage>([
       message({
         kind: 'tool',

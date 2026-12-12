@@ -1,11 +1,16 @@
 import type {
+  BillingCancelRefundRequestResult,
+  BillingCancelTaxInvoiceResult,
   BillingCatalog,
+  BillingCreateRefundRequestResult,
+  BillingCreateTaxInvoiceResult,
   BillingCurrentSubscription,
   BillingGiftCardPurchasePolicy,
   BillingGiftCardPreviewResult,
   BillingGiftCardRedeemResult,
   BillingOrderList,
   BillingPaymentHistory,
+  BillingPaymentHistoryRecord,
   BillingPaymentOrder,
   BillingPlanChange,
   BillingPurchasedGiftCardCode,
@@ -15,6 +20,7 @@ import type {
   BillingSubscription,
   CreateBillingGiftCardOrderRequest,
   CreateBillingSubscriptionRequest,
+  CreateBillingTaxInvoiceRequest,
   CreateBillingTopupRequest,
 } from '../../../shared/billing';
 import type { ModelAccessBalance, ModelAccessCreditUsage } from '../../../shared/modelAccess';
@@ -34,6 +40,19 @@ export const billingApi = {
   },
   listPaymentHistory(limit = 10, cursor?: string): Promise<BillingPaymentHistory> {
     return window.electronAPI.billing.listPaymentHistory({ limit, ...(cursor ? { cursor } : {}) });
+  },
+  createRefundRequest(
+    source: Pick<BillingPaymentHistoryRecord, 'sourceType' | 'sourceId'>,
+    reason: string,
+  ): Promise<BillingCreateRefundRequestResult> {
+    return window.electronAPI.billing.createRefundRequest({
+      sourceType: source.sourceType,
+      sourceId: source.sourceId,
+      reason,
+    });
+  },
+  cancelRefundRequest(requestId: string): Promise<BillingCancelRefundRequestResult> {
+    return window.electronAPI.billing.cancelRefundRequest({ requestId });
   },
   getOrder(orderId: string): Promise<BillingPaymentOrder> {
     return window.electronAPI.billing.getOrder({ orderId });
@@ -112,5 +131,13 @@ export const billingApi = {
   },
   sendPurchasedGiftCardEmail(cardId: string, email: string): Promise<BillingSendGiftCardEmailResult> {
     return window.electronAPI.billing.sendPurchasedGiftCardEmail({ cardId, email });
+  },
+  createTaxInvoice(
+    request: CreateBillingTaxInvoiceRequest,
+  ): Promise<BillingCreateTaxInvoiceResult> {
+    return window.electronAPI.billing.createTaxInvoice(request);
+  },
+  cancelTaxInvoice(invoiceId: string): Promise<BillingCancelTaxInvoiceResult> {
+    return window.electronAPI.billing.cancelTaxInvoice({ invoiceId });
   },
 };

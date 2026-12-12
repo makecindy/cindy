@@ -89,7 +89,9 @@ on the versions on your PATH. It still picks up your setup:
   **Detected on this computer** in the add-provider wizard (cc-switch, Claude Code,
   Codex, OpenCode and more), or add a custom endpoint.
 - **Existing sessions** from Claude Code and Codex can be imported from **Settings →
-  Session Import** and continued in Cindy.
+  Session Import** and continued in Cindy. If a group shows “Folder status unconfirmed”,
+  click **Scan Again**. Once the folder is confirmed, **Only existing folders** selects its tasks.
+  The empty home page and first-run guide offer tasks whose folders have been confirmed, as well as standalone chats.
 
 ## Why can't my phone see my computer?
 
@@ -162,4 +164,4 @@ prove the feature is missing.
   [mobile](https://openai.com/index/work-with-codex-from-anywhere/),
   [GitHub integration](https://developers.openai.com/codex/integrations/github)
 - Cindy: this repository; see the [README](../README.md) and
-  [team architecture](dev-rules/orca-team-architecture.md).
+  repository.

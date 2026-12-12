@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "已悉",
   "usageOther": "其余",
   "usageTitle": "用度总览",
+  "usageAllComputers": "诸电脑",
+  "usageAllWaitingNotice": "尚未同步：{{names}}",
+  "usageAllOutdatedNotice": "须更新 Cindy：{{names}}",
   "usageOnlyDevice": "唯 {{name}}",
   "usagePlans": "诸约余量",
   "usageBudget": "本期预算之余",
@@ -137,7 +140,7 @@
       "confirm": {
         "title": "更「{{name}}」上之 Cindy 乎？",
         "description": "将自 {{from}} 更至 {{to}}。更毕此机将重启 Cindy，远连暂断。",
-        "busyWarning": "此机尚有行务或暗工，重启必致中断。",
+        "busyWarning": "此机尚有行务或暗工。合条件之对话事务将于更新重启后自续，幕后指令与在途生成则止。",
         "linuxPermissionHint": "Linux 受管所装者，或须于彼机键入密令。",
         "windowsPermissionHint": "若装于护目录中，或须于彼机准许权柄。",
         "action": "即刻更新"
@@ -151,7 +154,75 @@
         "failed": "未能更「{{name}}」上之 Cindy。"
       }
     },
-    "systemSection": "系统与版次"
+    "systemSection": "系统与版次",
+    "wol": {
+      "wakeButton": "远程唤醒",
+      "wakeA11y": "通过局域网远程唤醒 {{name}}",
+      "wakingShort": "唤醒中…",
+      "waitingShort": "候其上线…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。"
+      }
+    },
+    "iconEditor": {
+      "title": "修器徽",
+      "edit": "改徽",
+      "sectionLabel": "徽记",
+      "default": "复旧制",
+      "defaultPlatformHint": "旧制（随本机系统）",
+      "defaultCloudHint": "旧制（官署云机）",
+      "ownImage": "自备图样",
+      "saveError": "器标未能存，请再试。",
+      "imageError": "此图不辨，请易 PNG、JPG 或 WebP。",
+      "cancel": "罢",
+      "save": "存",
+      "presets": {
+        "cindy": "Cindy 云机",
+        "laptop": "行囊机",
+        "desktop": "案头机",
+        "pc-case": "主机",
+        "server": "枢机",
+        "cloud": "云端",
+        "smartphone": "掌机",
+        "tablet": "手版",
+        "terminal": "端机",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "私宅",
+        "building": "官署",
+        "briefcase": "公干",
+        "globe": "远域",
+        "sparkles": "主器",
+        "rocket": "构筑颁行",
+        "wrench": "修治调校",
+        "shield": "守御专用",
+        "bot": "智械主机",
+        "gamepad": "试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "袖珍机",
+        "handheld": "掌中器"
+      },
+      "defaultDetectedHint": "常制 · 辨为 {{label}}"
+    }
   },
   "common": {
     "cancel": "罢",
@@ -367,7 +438,9 @@
     "projectActions": {
       "newTask": "新开差事",
       "allTasks": "诸差事",
-      "search": "寻"
+      "search": "寻",
+      "archiveAll": "悉归档诸任务",
+      "unarchiveAll": "悉复归档诸任务"
     },
     "taskSuggestions": {
       "connected": "机已连接",
@@ -468,7 +541,8 @@
       "orcaRemoteLead": "自 {{device}} 之协同",
       "createdByTask": "他差事所立",
       "createdByTaskNamed": "差事「{{title}}」所立",
-      "unknownDevice": "远方之机"
+      "unknownDevice": "远方之机",
+      "im": "即时通讯组"
     },
     "accounts": {
       "title": "易名籍",
@@ -546,9 +620,12 @@
       },
       "taskInfoHeading": "差事信息",
       "taskInfo": {
-        "teammate": "同伴像",
-        "project": "案徽与名",
+        "project": "案徽",
+        "projectName": "案名",
         "harness": "Harness 图标",
+        "automation": "自运徽",
+        "teammate": "同伴像",
+        "remote": "远机徽",
         "time": "时",
         "pr": "PR 状",
         "tokens": "Token",
@@ -558,6 +635,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可于显示规制之「筛」中调之或重设。",
       "filterTeammatesHeading": "同伴",
+      "showTeammateTasks": "示同伴之务",
       "filterAnySource": "全",
       "filterHideAutomations": "隐自动之务",
       "filterHideAllTeammates": "皆不示",
@@ -583,7 +661,7 @@
             "body": "当亲为者皆已理毕，出户行行，沐日之光。"
           },
           "moon": {
-            "title": "可安寝矣",
+            "title": "且享片时清静",
             "body": "暂无待君之务，新果既至，复见于此。"
           },
           "sprout": {
@@ -625,7 +703,8 @@
       "groupHint": {
         "device": "最外之层",
         "dialogue": "无案之差事",
-        "automation": "自运所行之差事"
+        "automation": "自运所行之差事",
+        "im": "即时通讯所来之差事"
       },
       "sortByHint": {
         "priority": "待君者先",
@@ -641,12 +720,17 @@
       "hideOptions": {
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
-        "teammates": "同伴之务"
+        "teammates": "同伴之务",
+        "im": "即时通讯之务"
       },
       "taskInfoSection": {
         "identity": "差事之识",
         "meta": "右侧之讯 · 依勾选之序"
-      }
+      },
+      "groupIm": "即时通讯",
+      "imFolder": "即时通讯",
+      "manageDevices": "理设备",
+      "automationGenerated": "自运所立"
     },
     "search": {
       "placeholder": "寻标题或内容…",
@@ -721,6 +805,32 @@
       "nextRunDays": "{{count}} 日后行",
       "imminent": "将行",
       "stopped": "已止"
+    },
+    "projectArchive": {
+      "manageSection": "项目治事",
+      "projectTitle": "尽封存「{{name}}」诸差事乎？",
+      "archiveTitle": "尽数归档？",
+      "unarchiveTitle": "尽解封存",
+      "archiveConfirm": "尽封存",
+      "unarchiveConfirm": "尽解封存",
+      "archiveDescription": "将归档「{{name}}」下 {{count}} 项，归档后自列表隐去。",
+      "archiveDescriptionWithSkip": "将归档「{{name}}」下 {{count}} 项，{{skip}}仍留原处。",
+      "unarchiveDescription": "将复此案下 {{count}} 个已封存之差事。复后将自“已封存”录除去，归于“活跃”录。",
+      "skipRunning": "{{count}} 个方行",
+      "skipPinned": "{{count}} 个已置顶",
+      "skipAttached": "{{count}} 系于群聊",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "中有 {{count}} 处 worktree 尚有未呈之改，归档前将存其快照。",
+      "allPinnedOrRunning": "此案下差事皆已置顶或方行，无可封存者",
+      "allPinned": "此案下差事皆已置顶，不封存",
+      "allRunning": "此案下差事皆方行，请先止之再封存",
+      "archiveEmpty": "此案下无可封存之差事",
+      "unarchiveEmpty": "此案下无可解封存之差事",
+      "archivePartialFailure": "已封存 {{ok}} 个，{{fail}} 个未成，请再试",
+      "unarchivePartialFailure": "已复 {{ok}} 个，{{fail}} 个未成，请再试",
+      "previewFailed": "查项目任务未成，请复试。",
+      "unsupported": "此机 Cindy 未具整项目归档之能，请先更新。",
+      "skippedNotice": "已略过{{skip}}之差事"
     }
   },
   "detail": {
@@ -1027,7 +1137,7 @@
   "companionImport": {
     "title": "纳同伴",
     "entry": "自他 Agent 纳之",
-    "description": "择欲自 Hermes 或 OpenClaw 携来之物。",
+    "description": "择自 Hermes、OpenClaw 或 Grok Bot 携入之物。",
     "empty": "遍寻此机，未见已安装之 Agent。",
     "personality": "性情与行事之习",
     "memory": "关乎君之记忆",
@@ -1082,7 +1192,7 @@
     "automationInvalid": "自运之定义不能转换，尚未创建。",
     "itemFailed": "此项未竟，可再试并观所纳之详。",
     "chatPartial": "同伴已立，然部分数据未尽存。下列诸项仍待处置；余者与言谈皆可如常使用。",
-    "imBotOwnerMissing": "寻不得主人之用户 ID，请至同伴之「讯之平台」页连上此机器人。",
+    "imBotOwnerMissing": "寻不得已系用户之 ID，请至同伴之「讯之平台」页连上此机器人。",
     "imBotGatewayRunning": "原闸道仍在用此机器人。先止之，再至「讯之平台」页连接。",
     "imBotInUse": "此机器人已于此机使用：在 设置 → IM 机器人 中，或在另一同伴处。",
     "imBotConnectFailed": "未能连上此机器人，请至同伴之「讯之平台」页再试。",
@@ -1091,7 +1201,12 @@
     "bots": "讯之机器人",
     "botsNote": "纳后，{{source}} 中此等机器人将禁用，由同伴接掌。",
     "sourceDisabled": "原已禁用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "已系用户 ID {{id}}",
+    "grokBotExportInvalid": "未识有效之 Grok Bot 导出文。请录全篇 JSON 复语，或择 .json / .zip 档。",
+    "grokBotExportSecrets": "导出文中疑含密钥令牌，已拒纳。请去秘辛而复出之。",
+    "grokBotReviewNote": "未勾之忆与常课暂不径录，既立之后，由兹同伴与君核其脉络而后定。",
+    "grokBotPausedNote": "径入之常课初皆暂止，请先停 Grok Bot 旧课而后启。",
+    "loading": "方寻此机已安装之 Agent…"
   },
   "glance": {
     "open": "{{name}}之近况",
@@ -1130,7 +1245,7 @@
     "switchFailed": "主力之机暂不能更换，请稍后再试。",
     "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技艺。「{{name}}」仍行于原机。请另择一机。",
     "skillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请另择一机。",
-    "unknownDevice": "另一机",
+    "unknownDevice": "未名之机",
     "runsOn": "行于「{{device}}」",
     "homeTitle": "主力之机",
     "moveTo": "移至「{{device}}」",
@@ -1170,6 +1285,7 @@
     "emptyDescription": "Cindy 可纳下列诸器中之差事。君用过此等器后，归而再察即可。",
     "noMatch": "无合式之差事",
     "dialogue": "言谈",
+    "folderUnconfirmed": "目录存否未明",
     "folderMissing": "原卷匣已不存",
     "groupTasks_one": "差事 {{count}}",
     "groupTasks_other": "差事 {{count}}",

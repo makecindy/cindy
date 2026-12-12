@@ -1,22 +1,6 @@
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
 import { usePluginInPlace } from '@/features/plugin/lib/pluginInPlace';
 import { computerUseSettings } from './ComputerUseSection.settings-search';
-/**
- * ComputerUseSection — Settings →「电脑使用 / Computer Use」面板。
- * ---------------------------------------------------------------------------
- * 电脑使用类能力的统一入口。当前承载「浏览器自动化」(cindy_browser MCP):
- *   - 启用开关 (复用 builtin plugin 系统, id='browser', 项目级 .claude/settings.json)
- *   - 本机浏览器探测状态 (maker.browser.status — 只探测不启动)
- *   - 未探测到时引导去 Chrome 官方下载页
- * 以及「直接操作电脑」能力 (cindy_computer MCP, machine-wide opt-in).
- *
- * 数据流:
- *   - mount → 并行拉 plugins.getState('browser', workingDir) (取 browser 开关态)
- *     + browser.status()。注意 browser 是 HOSTED_ELSEWHERE, 不在 plugins.list()
- *     里, 必须按 id 直接读单个状态, 否则 find() 永远 undefined。
- *   - 各项配置独立加载;慢请求只影响对应控件,不阻塞整页。
- * 浏览器开关读写完全复用 builtin plugin IPC, 不新造持久化通道。
- */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -36,7 +20,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingPermissionIcon from '@/assets/system-settings/screen-recording-icon.png';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
@@ -142,9 +126,6 @@ function isComputerAccessibilityPermissionReady(status: ComputerDriverStatus | n
 
 function isComputerScreenRecordingPermissionReady(status: ComputerDriverStatus | null): boolean {
   const permissionState = status?.permissionState;
-  // capturable 是 daemon 的 ScreenCaptureKit 实测,优先于 TCC 数据库记录(screenRecording):
-  // driver 更新后的 stale grant 表现为「记录 granted / 实测 missing」,必须按未授权展示,
-  // 让用户从徽章进系统设置重新授权;只有实测缺席(旧版 driver)才回退信记录。
   if (permissionState?.screenRecordingCapturable === 'granted') return true;
   if (permissionState?.screenRecordingCapturable === 'missing') return false;
   return permissionState?.screenRecording === 'granted';
@@ -165,8 +146,6 @@ function getComputerPermissionLogSummary(status: ComputerDriverStatus | null) {
 }
 
 interface ComputerUseSectionProps {
-  /** Active session working dir — the project whose .claude/settings.json the
-   *  browser enable toggle reads/writes. */
   workingDir?: string;
 }
 
@@ -225,22 +204,22 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     'browser detection',
     useCallback(() => window.electronAPI.maker.browser.status(), []),
   );
-  const availability = availabilityRead.value;
+  const {
+    value: availability,
+    retry: retryAvailability,
+    refresh: refreshAvailability,
+  } = availabilityRead;
   const [androidStatus, setAndroidStatus] = useState<AndroidStatusSummary | null>(null);
   const [androidConfig, setAndroidConfig] = useState<AndroidAutomationConfigState | null>(null);
   const [androidAdbPathDraft, setAndroidAdbPathDraft] = useState('');
   const [androidAdbPathEdited, setAndroidAdbPathEdited] = useState(false);
   const [computerStatus, setComputerStatus] = useState<ComputerDriverStatus | null>(null);
-  // Update results remain visible, including failures and cached check times.
   const [driverUpdate, setDriverUpdate] = useState<ComputerDriverUpdateCheck | null>(null);
   const [driverCheckPending, setDriverCheckPending] = useState(false);
   const [driverCheckFailed, setDriverCheckFailed] = useState(false);
-  // 上游/CDN 限流时 main 会标注原因:这种失败等一会儿重试就好,和真的要用户
-  // 排查的网络故障分开说。旧版本 main 不下发 checkError,继续按普通失败处理。
   const driverCheckRateLimited =
     driverCheckFailed && driverUpdate?.checkError?.kind === 'rate_limited';
   const [driverUpdatePending, setDriverUpdatePending] = useState(false);
-  // main 侧采样广播的下载进度;null = 未开始/已结束(显示通用「更新中…」)。
   const [driverUpdateProgress, setDriverUpdateProgress] =
     useState<ComputerDriverUpdateProgress | null>(null);
   const [togglePending, setTogglePending] = useState(false);
@@ -258,12 +237,9 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   const computerTogglePendingRef = useRef(false);
   const computerPermissionPendingRef = useRef(false);
   const computerPermissionPollTimerRef = useRef<number | null>(null);
-  // Native grant remains cancellable while the user is moving between Settings panes.
   const computerPermissionGrantInProgressRef = useRef(false);
   const nextScreenRecordingPane = useRef<'requesting' | 'waitingForControl' | null>(null);
   const computerEnableIntentRef = useRef(false);
-  // 授权流程代际号:引导弹窗「取消」时 +1。grant/preflight 的 await 期间用户可能
-  // 已取消,continuation 必须校验代际,否则被取消的流程仍会打开系统设置抢焦点。
   const computerPermissionFlowSeqRef = useRef(0);
   const computerPermissionCompletionInFlightRef = useRef(false);
   const resetComputerPermissionFlow = useCallback(() => {
@@ -281,8 +257,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     computerPermissionPendingRef.current = computerPermissionPending;
   }, [computerPermissionPending]);
 
-  // Leaving Settings / Plugin detail invalidates the whole enable attempt,
-  // including install and fresh-preflight awaits before the guide is visible.
   useEffect(() => {
     computerUseSectionMountedRef.current = true;
     return () => {
@@ -302,15 +276,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     };
   }, [cancelNativeComputerPermissionGrant, resetComputerPermissionFlow]);
 
-  // 引导弹窗的取消:终止当前的一次性授权请求。
   const handleCancelPermissionGuide = useCallback(() => {
     computerPermissionFlowSeqRef.current += 1;
     setComputerPermissionPending(false);
     computerEnableIntentRef.current = false;
     computerPermissionCompletionInFlightRef.current = false;
     resetComputerPermissionFlow();
-    // 收割 main 侧在途的 grant 子进程:取消必须让原生授权流程真正停下,
-    // 而不是只藏起引导弹窗(否则 15s 复用窗口内下次点击还会接上旧流程)。
     cancelNativeComputerPermissionGrant();
   }, [cancelNativeComputerPermissionGrant, resetComputerPermissionFlow]);
 
@@ -327,9 +298,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     [t],
   );
 
-  // Native macOS onboarding observes the System Settings checkbox in main.
-  // Feed those changes back into this panel so the two permission steps can
-  // advance without asking the user to press Recheck.
   useEffect(() => {
     return window.electronAPI.maker.computer.onPermissionGuideStatusChanged((status) => {
       setComputerStatus(status);
@@ -378,9 +346,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       reason: string,
       options?: { fresh?: boolean; bypassCache?: boolean; passiveOnly?: boolean },
     ) => {
-      // fresh:重启 daemon 后现场实测 —— 「辅助功能被撤销」只有重启 daemon 才读得到。
-      // 仅在 driver 替换或已进入授权流程后使用；页面进入/Recheck 走 passiveOnly，
-      // 开启开关会重新验证可变的 macOS TCC 状态，不能消费可能已过期的页面快照。
       const status = await window.electronAPI.maker.computer.status({
         forcePermissionProbe: true,
         ...(options?.fresh ? { freshPermissionProbe: true } : {}),
@@ -408,7 +373,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       log.debug('computer permission grant requested', { reason });
       try {
         const result = await window.electronAPI.maker.computer.grantPermissions({
-          // Main selects the system picker or the legacy drag guide for this Mac.
           showGuide: window.electronAPI.platform === 'darwin',
           ...(openedPaneUrl ? { openedPaneUrl } : {}),
         });
@@ -431,8 +395,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     [],
   );
 
-  // An explicit full setup on the picker can advance once the driver confirms
-  // control. A single badge action, cancellation or unmount clears the follow-up.
   useEffect(() => {
     if (!computerPermissionPending || nextScreenRecordingPane.current !== 'waitingForControl') return;
     if (!isComputerAccessibilityPermissionReady(computerStatus)) return;
@@ -443,22 +405,17 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     }
   }, [computerPermissionPending, computerStatus, openComputerPermissionSettings]);
 
-  // 独立引导浮窗里的关闭按钮由 main 广播回来。
   useEffect(() => {
     return window.electronAPI.maker.computer.onPermissionGuideCancelled(
       handleCancelPermissionGuide,
     );
   }, [handleCancelPermissionGuide]);
-  // 更新检查每次打开面板只跑一次;status 对象在 install/授权流程里会反复刷新,
-  // 用 ref 防止重复触发网络请求。
   const driverUpdateCheckedRef = useRef(false);
 
   const backendRead = useAutomationSettingsRead(
     'browser backend configuration',
     useCallback(async () => {
       const state = await window.electronAPI.browserBackend?.getState?.();
-      // Only a genuinely absent older bridge uses the compatibility default.
-      // A failed read stays unknown, rather than inventing an active backend.
       return {
         active: state?.active ?? 'external',
         useRealProfile: state?.useRealProfile === true,
@@ -467,6 +424,31 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
   const { value: backendConfig, setValue: setBackendConfig } = backendRead;
   const browserBackendKind = backendConfig?.active ?? null;
+  const shouldRefreshAvailabilityOnReturn =
+    browserBackendKind === 'external' &&
+    availability !== null &&
+    (!availability.detected || availability.snapPackaged === true);
+
+  const previousBackendKindRef = useRef(browserBackendKind);
+
+  useEffect(() => {
+    const previousBackendKind = previousBackendKindRef.current;
+    previousBackendKindRef.current = browserBackendKind;
+    if (!shouldRefreshAvailabilityOnReturn) return;
+    if (previousBackendKind !== null && previousBackendKind !== 'external') {
+      refreshAvailability();
+    }
+    const handleReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshAvailability();
+    };
+    window.addEventListener('focus', handleReturn);
+    document.addEventListener('visibilitychange', handleReturn);
+    return () => {
+      window.removeEventListener('focus', handleReturn);
+      document.removeEventListener('visibilitychange', handleReturn);
+    };
+  }, [browserBackendKind, refreshAvailability, shouldRefreshAvailabilityOnReturn]);
   const setBrowserBackendKind = useCallback(
     (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
       setBackendConfig((current) => (current && active ? { ...current, active } : current));
@@ -489,33 +471,22 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   const installedGhosts = useInstalledGhosts();
   const { run: runPluginInPlace } = usePluginInPlace();
   const userBrowserPlugin =
-    // Only the root instance can provide My browser (an organization copy with the same id cannot),
-    // so that is the one the setup steps install, enable and open.
     installedGhosts.find(
       (ghost) => ghost.manifest.id === RECOMMENDED_PAGE_CONTROL_PLUGIN_ID && ghost.namespace == null,
     ) ?? null;
   const [userBrowserSetupBusy, setUserBrowserSetupBusy] = useState(false);
-  // Health can include an automatic embedded-browser recovery and therefore
-  // take several seconds. Track the latest health owner so a late initial
-  // probe cannot overwrite a newer user-initiated switch or recovery result.
   const browserBackendHealthSeqRef = useRef(0);
   const browserBackendKindRef = useRef(browserBackendKind);
   browserBackendKindRef.current = browserBackendKind;
   const refreshUserBrowserHealth = useCallback(async () => {
     const seq = browserBackendHealthSeqRef.current;
     const next = await window.electronAPI.browserBackend?.getHealth?.().catch(() => null);
-    // A switch, recovery or newer read may have landed meanwhile (one read can take seconds);
-    // a late "My browser" answer must not replace the sidebar browser's state.
     if (seq !== browserBackendHealthSeqRef.current || browserBackendKindRef.current !== 'user-browser') return;
     if (next?.active === 'user-browser') {
       browserBackendHealthSeqRef.current += 1;
       setBrowserBackendHealth(next);
     }
   }, []);
-  // Step 1 happens right here: install the plugin from the market (Main still shows its usual
-  // permission confirmation) or turn it on, then re-check so the guidance moves on to step 2.
-  // Step 2, an installed version too old to connect, and anything unexpected open the plugin's own
-  // page, which has the update button and the extension install entry.
   const handleSetUpUserBrowser = useCallback(async () => {
     const openPluginPage = () =>
       navigate(
@@ -524,13 +495,10 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           : '/plugins',
       );
     if (browserBackendHealth?.reason === 'browser-missing') {
-      // No Chrome / Edge yet: get Chrome first; the poll below moves on once it is installed.
       void window.electronAPI.openExternal(CHROME_DOWNLOAD_URL);
       return;
     }
     if (browserBackendHealth?.reason === 'extension-disconnected') {
-      // Open the store page in the user's own browser; the page polls and turns connected once the
-      // extension is added. Without a Chromium browser, the plugin page explains the other routes.
       setUserBrowserSetupBusy(true);
       const opened = await window.electronAPI.browserBackend
         .openExtensionStore?.()
@@ -541,8 +509,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       return;
     }
     if (browserBackendHealth?.reason === 'plugin-selection-required') {
-      // Any enabled page-control plugin can need the confirmation, not only the recommended one:
-      // open the one that does; with several, the list lets the user pick.
       const candidates = installedGhosts.filter(
         (ghost) => ghost.enabled && ghost.approval.state === 'approved' &&
           ghost.manifest.browserExtension?.pageControl === true,
@@ -560,18 +526,15 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     }
     setUserBrowserSetupBusy(true);
     try {
-      await runPluginInPlace({ ghostId: RECOMMENDED_PAGE_CONTROL_PLUGIN_ID, namespace: null }, {
+      await runPluginInPlace({ ghostId: RECOMMENDED_PAGE_CONTROL_PLUGIN_ID, namespace: null, installSource: 'computer_use_guide' }, {
         onReady: refreshUserBrowserHealth,
       });
     } finally {
       setUserBrowserSetupBusy(false);
     }
   }, [browserBackendHealth?.reason, installedGhosts, navigate, refreshUserBrowserHealth, runPluginInPlace, t, userBrowserPlugin]);
-  // While "My browser" still lacks its plugin or extension, check again every few seconds so the
-  // guidance turns into "connected" as soon as the user finishes a step elsewhere.
   useEffect(() => {
     if (browserBackendKind !== 'user-browser' || browserBackendHealth?.status !== 'error') return;
-    // Schedule the next check only after the previous one finished, so slow reads never pile up.
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
@@ -606,9 +569,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       .then((state) => {
         if (cancelled) return;
         setAndroidEnabled(state.effectiveEnabled);
-        // 插件禁用时 mount 不做任何 adb 探测:status() 会跑 `adb devices -l`,
-        // 5037 上没有 server 时会顺手 fork 一个 daemon(#1806)。禁用态只展示
-        // 提示文案;探测留到用户开启开关或手动点「刷新」时进行。
         if (!state.effectiveEnabled) {
           setAndroidStatusPending(false);
           return;
@@ -621,7 +581,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             if (!cancelled && status) setAndroidStatus(status);
           })
           .catch((err) => {
-            // 这个 catch 同时兜 prepareAdb 与后续 status 的失败,文案别写死单边。
             log.warn('android adb probe (prepareAdb/status) failed', err);
             if (!cancelled) setAndroidStatus(androidStatusFallback(err));
           })
@@ -659,8 +618,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
 
   useEffect(() => {
     let cancelled = false;
-    // Machine-wide status is independent of workingDir and may include slow
-    // daemon recovery / TCC probes. Never make it a prerequisite for this page.
     void window.electronAPI.maker.computer
       .status({
         refreshPermissionGuide: false,
@@ -682,7 +639,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       })
       .then((computer) => {
         if (cancelled) return;
-        // A native permission-guide event may already have supplied newer state.
         setComputerStatus((current) => current ?? computer);
         log.debug('computer initial status loaded', getComputerPermissionLogSummary(computer));
       });
@@ -696,8 +652,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     const backendHealthSeq = ++browserBackendHealthSeqRef.current;
     setBrowserBackendHealth(null);
     if (browserBackendKind === null || browserBackendPending) return;
-    // Runtime health depends only on the loaded backend, never other settings.
-    // Wait for a switch to finish before probing its authoritative backend.
     void (async () => {
       try {
         const health = await (window.electronAPI.browserBackend?.getHealth?.() ?? null);
@@ -714,20 +668,16 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     };
   }, [browserBackendKind, browserBackendPending]);
 
-  // Phase 5: 用户点 segmented chip 切换 backend。乐观更新 + IPC 失败回滚。
   const handleSelectBackend = useCallback(
     async (kind: 'external' | 'rsb-webview' | 'user-browser') => {
       if (browserBackendPending) return;
       if (browserBackendKind === kind) return;
       const prev = browserBackendKind;
-      // Results of reads started for the previous browser no longer apply.
       browserBackendHealthSeqRef.current += 1;
       setBrowserBackendKind(kind);
       setBrowserBackendPending(true);
       try {
         const res = await window.electronAPI.browserBackend.setKind(kind);
-        // main 返回 active 是权威 — 万一同一次 swap 失败 router 拒了我们 fallback
-        // 到 main 端的真实值。
         setBrowserBackendKind(res.active);
       } catch (err) {
         log.error('browserBackend.setKind failed', err);
@@ -768,6 +718,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       try {
         const res = await window.electronAPI.browserBackend.setUseRealProfile(next);
         setUseRealProfile(res.enabled);
+        retryAvailability();
         toast.success(
           res.enabled
             ? t('settings.computerUse.realProfile.toast.enabled')
@@ -787,7 +738,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         setUseRealProfilePending(false);
       }
     },
-    [confirmDialog, setUseRealProfile, t, useRealProfilePending],
+    [confirmDialog, retryAvailability, setUseRealProfile, t, useRealProfilePending],
   );
 
   const handleRecoverBrowserBackend = useCallback(async () => {
@@ -813,7 +764,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     }
   }, [browserBackendPending, browserBackendRecovering, setBrowserBackendKind, t]);
 
-  // 更新期间订阅 main 广播的下载进度;phase='done' 或组件卸载时清空。
   useEffect(() => {
     if (!driverUpdatePending) {
       setDriverUpdateProgress(null);
@@ -834,8 +784,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       );
       if (!computerUseSectionMountedRef.current) return null;
       setDriverUpdate(result);
-      // Older peers have no checkStatus. A missing latestVersion still means
-      // that a successful check cannot be established, never “up to date”.
       setDriverCheckFailed(
         result.checkStatus === 'error' || !result.currentVersion || !result.latestVersion,
       );
@@ -854,26 +802,32 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     }
   }, []);
 
-  // 等待 main 侧更新安装完成并刷新本地展示。更新的 in-flight 托管在 main:
-  // 面板关闭它照常跑完;面板重开后本函数 join 同一个安装 Promise。
-  // resume 路径传 joinOnly:若 main 侧安装在 IPC 到达前恰好完成,只读状态
-  // 刷新,绝不误起一次新安装(用户没点按钮不该有安装发生)。
   const joinDriverUpdate = useCallback(
-    async (joinOnly: boolean) => {
+    async (intent: 'manual' | 'resume-manual' | 'resume-background') => {
       try {
         let nextStatus: ComputerDriverStatus | null = null;
         let updateSucceeded = false;
         try {
           const result = await window.electronAPI.maker.computer.updateDriver(
-            joinOnly ? { joinOnly: true } : undefined,
+            intent === 'manual' ? undefined : { joinOnly: true },
           );
+          const statusOnly = result.updateSource === 'status-only';
+          const background = result.updateSource === 'background' || (statusOnly && intent === 'resume-background');
+          if (background) {
+            if (!computerUseSectionMountedRef.current) return;
+            setComputerStatus(result.status);
+            if (!statusOnly && result.ok) setDriverUpdate(null);
+            if (!result.ok && intent === 'manual') {
+              toast.error(t('settings.computerUse.directControl.update.toast.failed'));
+            }
+            return;
+          }
           nextStatus = result.status;
-          updateSucceeded = true;
+          updateSucceeded = !statusOnly && result.ok;
         } catch (err) {
           log.warn('computer driver update failed', err);
-          if (!computerUseSectionMountedRef.current) return;
+          if (!computerUseSectionMountedRef.current || intent === 'resume-background') return;
           toast.error(t('settings.computerUse.directControl.update.toast.failed'));
-          // A nonzero installer exit does not mean the old binary is still on disk.
           try {
             nextStatus = await window.electronAPI.maker.computer.status({
               skipPermissionProbe: true,
@@ -884,8 +838,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         }
         if (!computerUseSectionMountedRef.current) return;
         if (nextStatus) setComputerStatus(nextStatus);
-        // Publish the installed version and remove the old offer before probing
-        // permissions. A slow/failed permission probe must not retain old versions.
         setDriverUpdate(null);
         if (!nextStatus?.installed || !computerUseSectionMountedRef.current) return;
         if (nextStatus.permissionState?.platform === 'macos') {
@@ -895,8 +847,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               forcePermissionProbe: true,
               freshPermissionProbe: true,
             });
-            // Keep the independently verified version if the permission status
-            // request could not even read the binary during daemon recovery.
             nextStatus = {
               ...permissions,
               installed: true,
@@ -923,8 +873,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         if (!isComputerPermissionReady(nextStatus)) {
           setComputerPermissionPending(false);
           try {
-            // Unknown opt-in may still be enabled in main. Only publish off
-            // after persisting it, keeping the initial read alive on failure.
             await window.electronAPI.maker.plugins.setEnabled(COMPUTER_PLUGIN_ID, false);
             if (computerUseSectionMountedRef.current) setComputerEnabled(false);
           } catch (error) {
@@ -938,13 +886,22 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       } finally {
         if (computerUseSectionMountedRef.current) {
           setDriverUpdatePending(false);
-          // Finish local permission recovery before starting the network check.
           void refreshDriverUpdateCheck();
         }
       }
     },
     [refreshDriverUpdateCheck, setComputerEnabled, t],
   );
+
+  const driverUpdateJoinActiveRef = useRef(false);
+  const joinRunningDriverUpdate = useCallback((background: boolean) => {
+    if (driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
+    setDriverUpdatePending(true);
+    void joinDriverUpdate(background ? 'resume-background' : 'resume-manual').finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
+  }, [joinDriverUpdate]);
 
   useEffect(() => {
     if (!computerStatus?.installed || driverUpdateCheckedRef.current) return;
@@ -956,10 +913,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         settled = true;
         if (cancelled || !result) return;
         if (result.updating) {
-          // 上次面板关闭前发起的更新还在 main 侧跑:恢复「更新中」态并以
-          // join-only 语义重挂结果(安装恰好已完成时只读状态,不起新安装)。
-          setDriverUpdatePending(true);
-          void joinDriverUpdate(true);
+          joinRunningDriverUpdate(result.updatingInBackground === true);
         }
       })
       .catch((err) => {
@@ -968,16 +922,28 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       });
     return () => {
       cancelled = true;
-      // Loading the opt-in state can replace joinDriverUpdate before this
-      // request settles. Let the next effect consume the shared main check.
       if (!settled) driverUpdateCheckedRef.current = false;
     };
-  }, [computerStatus?.installed, joinDriverUpdate, refreshDriverUpdateCheck]);
+  }, [computerStatus?.installed, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
+
+  useEffect(() => {
+    if (!computerStatus?.installed || driverUpdatePending) return;
+    return window.electronAPI.maker.computer.onUpdateProgress((progress) => {
+      if (progress.phase !== 'done') {
+        joinRunningDriverUpdate(progress.background === true);
+      } else if (!driverUpdateJoinActiveRef.current) {
+        void refreshDriverUpdateCheck();
+      }
+    });
+  }, [computerStatus?.installed, driverUpdatePending, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
 
   const handleUpdateDriver = useCallback(() => {
-    if (driverUpdatePending || driverCheckPending) return;
+    if (driverUpdatePending || driverCheckPending || driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
     setDriverUpdatePending(true);
-    void joinDriverUpdate(false);
+    void joinDriverUpdate('manual').finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
   }, [driverUpdatePending, driverCheckPending, joinDriverUpdate]);
 
   const persistComputerEnabled = useCallback(
@@ -997,10 +963,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     [setComputerEnabled, t],
   );
 
-  // The system picker and CLI-only installations have no drag-guide broadcasts.
-  // Keep checking the driver's live permission state
-  // while the shared pending UI is visible. The completion ref also prevents a
-  // native broadcast and this fallback poll from enabling the plugin twice.
   useEffect(() => {
     if (!computerPermissionPending) {
       if (computerPermissionPollTimerRef.current !== null) {
@@ -1191,8 +1153,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           await window.electronAPI.maker.android.prepareAdb();
           await handleRefreshAndroidStatus(false);
         } else {
-          // 关闭时清掉旧探测结果:状态区回到禁用提示,设备选择入口一并禁用,
-          // 不再展示已过时的就绪/设备状态(#1829 review)。
           setAndroidStatus(null);
         }
         toast.success(
@@ -1264,8 +1224,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             if (!isCurrentFlow()) return;
           }
           nextStatus = await requestComputerPermissionGrant('toggle', openedPaneUrl);
-          // 用户在 grant 等待期间点了引导弹窗的「取消」:整个流程已终止,
-          // 不再打开系统设置/弹提示。
           if (computerPermissionFlowSeqRef.current !== flowSeq) return;
           if (!isComputerPermissionReady(nextStatus)) {
             toast.warning(t('settings.computerUse.directControl.toast.permissionPending'));
@@ -1275,9 +1233,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           resetComputerPermissionFlow();
         }
         if (next && isComputerPermissionReady(nextStatus)) {
-          // The early status card may have been shown while a fresh check was
-          // in flight; close it when that check proves permissions are already
-          // complete.
           setComputerPermissionPending(false);
           resetComputerPermissionFlow();
         }
@@ -1335,8 +1290,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     void window.electronAPI.openExternal(CUA_GITHUB_URL);
   }, []);
 
-  // Launch the headed automation browser so the user can log into sites once;
-  // logins persist in the managed profile across sessions.
   const handleOpenForLogin = useCallback(async () => {
     try {
       await window.electronAPI.maker.browser.openForLogin();
@@ -1373,9 +1326,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     async (url: string, granted: boolean) => {
       nextScreenRecordingPane.current = null;
       const flowSeq = computerPermissionFlowSeqRef.current;
-      // Open the exact System Settings pane before starting native onboarding.
-      // The old order waited for the paused grant flow first, so the user saw
-      // no feedback while the guide was preparing and the pane could open late.
       const opened = await openComputerPermissionSettings(
         url,
         granted ? 'badge-granted' : 'badge-missing',
@@ -1386,15 +1336,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       ) {
         return;
       }
-      // A user can reopen or switch panes while the same driver grant is pending.
       if (!opened || granted || computerPermissionPending) return;
 
       setComputerPermissionPending(true);
       const initialStatus = computerStatus;
       try {
-        // Page entry/Recheck already supplied the source-of-truth snapshot.
-        // Pass it straight into the guide so its first frame chooses the
-        // current missing step without another probe or a driver restart.
         if (isComputerPermissionReady(initialStatus)) {
           setComputerPermissionPending(false);
           resetComputerPermissionFlow();
@@ -1419,8 +1365,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           'computer permission grant still pending after badge action',
           getComputerPermissionLogSummary(status),
         );
-        // The System Settings pane is already open. Keep the guide alive and
-        // let its native observer complete the remaining step.
         toast.warning(t('settings.computerUse.directControl.toast.permissionPending'));
       } catch (err) {
         if (
@@ -1449,12 +1393,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     ],
   );
 
-  // Recheck restarts the daemon so it picks up revoked permissions that a
-  // running daemon cannot detect (AX revoke is invisible to the live process;
-  // Screen Recording removal may not kill the daemon on all macOS versions).
-  // fresh=true is required: passiveOnly kept the old daemon alive and its
-  // stale TCC preflight kept reporting "granted" even after the user removed
-  // CuaDriver from Screen Recording.
   const handleRecheckComputerStatus = useCallback(async () => {
     setComputerPermissionRecheckPending(true);
     try {
@@ -1482,9 +1420,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   const computerScreenRecordingPending =
     computerPermissionPending && computerAccessibilityGranted && !computerScreenRecordingGranted;
   const computerReady = computerStatus?.installed && isComputerPermissionReady(computerStatus);
-  // Persisted opt-in and runtime readiness are separate states. Keeping an
-  // unavailable enabled configuration checked lets the user turn it off
-  // instead of forcing the only interaction back into onboarding.
   const computerSwitchChecked = getComputerPermissionSwitchChecked(
     computerEnabled ?? false,
     computerTogglePending,
@@ -1512,9 +1447,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     configuredDefaultAndroidDevice &&
     !androidDevices.some((device) => device.device_serial === configuredDefaultAndroidDevice),
   );
-  // 禁用且尚无任何探测结果时显示禁用提示,避免落在 describeAndroidDeviceStatus
-  // 的「正在检查…」上(禁用态 mount 不探测,#1806)。用户手动「刷新」拿到结果后
-  // 仍按真实 status 展示。
   const androidDeviceStatusText =
     androidEnabled === false && !androidStatus
       ? t('settings.computerUse.android.status.disabled')
@@ -1587,9 +1519,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             status={backendRead.status}
             retry={backendRead.retry}
           />
-          {/* Phase 5: backend 切换 segmented control,排在 enable toggle 紧下方 —
-              「使用哪个浏览器」是控制 toggle 之后用户首先需要回答的问题,所以放在
-              探测 / 登录 cell 之前。state 还没拉到时不渲染。 */}
           {browserBackendKind !== null ? (
             <BrowserBackendSubsection
               active={browserBackendKind}
@@ -1610,7 +1539,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               onSetUpUserBrowser={() => void handleSetUpUserBrowser()}
             />
           ) : null}
-          {/* 拷贝登录文件只对独立浏览器有用,其它浏览器下一律隐藏;要删除拷贝时切回独立浏览器再关。 */}
           {browserBackendKind === 'external' ? (
             <BrowserRealProfileSubsection
               enabled={useRealProfile}
@@ -1618,8 +1546,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               onToggle={(next) => void handleToggleRealProfile(next)}
             />
           ) : null}
-          {/* 只在 backend === 'external' 时展示 Chrome 探测 + 登录入口。内置 webview
-              backend 用 Electron 自带 Chromium,这些 UI 对它都没有意义。 */}
           {browserBackendKind === 'external' ? (
             <ConfigurationReadStatus
               label={t('settings.computerUse.configurationRead.browserDetection')}
@@ -1631,14 +1557,19 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
-                  ? t('settings.computerUse.browser.detected', {
-                      browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
-                        c.toUpperCase(),
-                      ),
-                    })
+                  ? t(
+                      availability.snapPackaged
+                        ? 'settings.computerUse.browser.snapDetected'
+                        : 'settings.computerUse.browser.detected',
+                      {
+                        browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
+                          c.toUpperCase(),
+                        ),
+                      },
+                    )
                   : t('settings.computerUse.browser.notDetected')}
               </p>
-              {availability.detected ? (
+              {availability.detected && !availability.snapPackaged ? (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
                   size="sm"
@@ -1649,6 +1580,31 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   <LogIn size={12} className="shrink-0" />
                   {t('settings.computerUse.browser.openForLogin')}
                 </Button>
+              ) : availability.detected && availability.snapPackaged ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    data-settings-search-action="Switch browser backend to the built-in sidebar browser when the resolved Linux external browser is Snap-packaged"
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    disabled={browserBackendPending || browserBackendRecovering}
+                    onClick={() => void handleSelectBackend('rsb-webview')}
+                  >
+                    {t('settings.computerUse.browser.switchToSidebarBrowser')}
+                  </Button>
+                  <Button
+                    data-settings-search-action="Open Chrome download page to install a native non-Snap external browser on Linux"
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    onClick={handleDownload}
+                  >
+                    <Download size={12} className="shrink-0" />
+                    {t('settings.computerUse.browser.download')}
+                  </Button>
+                </div>
               ) : (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
@@ -1665,16 +1621,17 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
         </SettingsCard>
 
-        {browserBackendKind === 'external' && availability?.detected ? (
+        {browserBackendKind === 'external' && availability?.detected && !availability.snapPackaged ? (
           <p className={SETTINGS_HINT}>
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>
         ) : null}
         <p className={SETTINGS_HINT}>
-          {t(
-            workingDir
-              ? 'settings.computerUse.browser.toggleHint'
-              : 'settings.computerUse.browser.userDefaultToggleHint',
+          {workingDir ? t('settings.computerUse.browser.toggleHint') : (
+            <>
+              {t('settings.computerUse.browser.userDefaultScopeHint')}{' '}
+              {t('settings.computerUse.browser.userDefaultToggleHint')}
+            </>
           )}
         </p>
       </SettingsSection>
@@ -1722,7 +1679,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             </SettingsBlock>
           ) : (
             <>
-              {/* Windows/Linux 没有 macOS TCC 权限,整块隐藏;安装进度改在下方状态行展示。 */}
               {window.electronAPI.platform === 'darwin' ? (
                 <SettingsField
                   title={(
@@ -1861,7 +1817,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                                     : driverCheckFailed
                                       ? t('settings.computerUse.directControl.update.checkFailed')
                                       : driverUpdate
-                                        ? t('settings.computerUse.directControl.update.upToDate')
+                                        ? driverUpdate.autoUpdated &&
+                                          driverUpdate.autoUpdated.version === driverUpdate.currentVersion
+                                          ? t('settings.computerUse.directControl.update.autoUpdated', {
+                                              version: driverUpdate.autoUpdated.version,
+                                            })
+                                          : t('settings.computerUse.directControl.update.upToDate')
                                         : t('settings.computerUse.directControl.update.notChecked')}
                             </span>
                           </>
@@ -2218,7 +2179,6 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
 }
 
-// The cloud settings page shows the browser and computer cards with an optional reset and read status.
 export function BrowserAutomationHeader({
   checked,
   disabled,
@@ -2229,9 +2189,7 @@ export function BrowserAutomationHeader({
   checked: boolean;
   disabled: boolean;
   onChange: (next: boolean) => void;
-  /** Optional: a saved override and how to clear it (the cloud page). */
   reset?: DefaultOverrideReset;
-  /** Cloud settings: the card could not be read; this says so in place of the switch. */
   headingStatus?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -2276,9 +2234,7 @@ export function ComputerAutomationHeader({
   checked: boolean;
   disabled: boolean;
   onChange: (next: boolean) => void;
-  /** Optional: a saved override and how to clear it (the cloud page). */
   reset?: DefaultOverrideReset;
-  /** Cloud settings: the card could not be read; this says so in place of the switch. */
   headingStatus?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -2313,7 +2269,6 @@ export function ComputerAutomationHeader({
   );
 }
 
-/** 自动操作页标题与说明。 */
 export function ComputerUseSectionHeader() {
   const { t } = useTranslation();
   return (

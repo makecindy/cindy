@@ -4,7 +4,6 @@ import {
   parseOAuthCallbackUrl,
 } from '@/auth/oauthCallback';
 
-// 回调 URL 的 host 部分对解析无语义,任意 https 基址即可
 const CALLBACK_BASE = 'https://auth.example.invalid';
 
 describe('parseOAuthCallbackUrl', () => {

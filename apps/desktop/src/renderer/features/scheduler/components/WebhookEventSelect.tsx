@@ -16,7 +16,6 @@ interface Props {
 }
 const key = 'scheduler.editor.webhook.eventPicker';
 
-/** The draft cannot accidentally widen a filter: only an explicit All choice saves []. */
 export function WebhookEventSelect({ preset, value, onChange }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -55,7 +54,6 @@ export function WebhookEventSelect({ preset, value, onChange }: Props) {
     }))
     .filter((group) => group.options.length);
   const customValue = custom.trim();
-  // Mirrors the existing scheduler input limit; never rewrites unknown saved values.
   const customInvalid = customValue !== '' && !/^[A-Za-z0-9_.:-]{1,100}$/.test(customValue);
   const tooMany = !all && draft.length > 32;
   const canApply = all || (draft.length > 0 && !tooMany);

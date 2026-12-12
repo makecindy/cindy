@@ -1,18 +1,3 @@
-/**
- * Organization BYOK image channel.
- *
- * Art only executes providers that have a registered image channel. Independent
- * enterprise image models already appear in the catalog as `imageModels`, but
- * BYOK ids are not xd/openai/gemini/xai, so they need their own runtime
- * registration. One channel per organization provider that actually declares
- * imageModels; chat-only BYOK stays unregistered. Closures read the live
- * member key and inference origin so rotate/logout flip ready() without
- * re-registering. Removed accounts are unregistered before either dynamic
- * channel type is added, so a reused ID cannot retain the previous route.
- * The catalog alias is sent as `model` — do not strip the
- * `byok-<uuid>/` prefix.
- */
-
 import { isOrganizationManagedProvider, type Provider } from '@cindy/model-providers';
 
 import type { GhostImageAspectRatio } from '../../shared/ghost.js';
@@ -24,10 +9,6 @@ import type { ImageChannel, ImageChannelRegistry } from './imageChannelRegistry.
 import { isCustomImageProvider } from './customImageChannel.js';
 import { codexImageAccountKind } from './codexImageAuthBinding.js';
 
-/**
- * Consciousness aspect → gpt-image size enum. Mirrors LEGACY_SIZES in
- * cindy-media/imageParameters.ts.
- */
 const GHOST_ASPECT_TO_GATEWAY_SIZE: Record<GhostImageAspectRatio, string> = {
   '1:1': '1024x1024',
   '3:2': '1536x1024',
@@ -109,7 +90,6 @@ export function createByokImageChannel(opts: CreateByokImageChannelOptions): Ima
   };
 }
 
-/** Release obsolete dynamic channels before registering either kind of account. */
 export function pruneDynamicImageChannels(
   registry: ImageChannelRegistry,
   providers: readonly Provider[],
@@ -122,7 +102,6 @@ export function pruneDynamicImageChannels(
     isOrganizationManagedProvider(provider) && provider.imageModels?.length,
   ).map((provider) => provider.id));
   const customIds = new Set(providers.filter(isCustomImageProvider).map(provider => provider.id));
-  // Prune every dynamic kind before registration: IDs can collide across owners.
   for (const [registered, current] of [
     [registeredCodex, codexIds], [registeredByok, byokIds], [registeredCustom, customIds],
   ]) {
@@ -134,7 +113,6 @@ export function pruneDynamicImageChannels(
   }
 }
 
-/** Register one Art channel per organization provider that currently has imageModels. */
 export function registerByokImageChannels(
   registry: ImageChannelRegistry,
   providers: readonly ByokImageProviderSlice[],

@@ -1,6 +1,5 @@
 import { isHostCanvasImageBacked } from '@/cindy-brain/ghostPanelTheme';
 
-/** Alpha of a computed background color: 0 for transparent, 1 for fully opaque. */
 function backgroundAlpha(color: string): number {
   const normalized = color.trim().toLowerCase();
   if (!normalized || normalized === 'transparent') return 0;
@@ -15,12 +14,6 @@ function backgroundAlpha(color: string): number {
   return 1;
 }
 
-/**
- * The color that reproduces what is visible behind the card, or transparent.
- * Painting is only invisible over a fully opaque, image-free ancestor: a
- * translucent layer would be doubled, and an image-backed canvas (wallpaper or
- * desktop background) would be hidden for the App's whole lifetime.
- */
 export function findMcpAppBackdropColor(element: Element): string {
   for (let current: Element | null = element; current; current = current.parentElement) {
     if ((current === document.body || current === document.documentElement) && isHostCanvasImageBacked())

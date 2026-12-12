@@ -1,16 +1,9 @@
-/**
- * 供应商分享受邀者任务独占的 Codex proxy：推理请求的模型必须由分享的供应商提供，请求必须属于
- * 登记过的受邀者会话；认不出会话时只有分享的是网关 / ChatGPT 订阅且鉴权形态一致才按默认路由直达，
- * 不做按模型的隐式推断。自定义供应商路径(冻结路由只有分享的那一个)与控制面请求照常。
- */
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
-// Proxy routing does not perform standby-share cloud mutations. Keep this
-// external writer outside the test process rather than booting the whole app.
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: () => { throw new Error('Unexpected standby-share mutation in proxy test'); },
 }));
@@ -65,8 +58,6 @@ async function statusOf(input: RoutingDecision | null | undefined | Promise<Rout
 }
 
 describe('Codex proxy guard for shared-provider guests', () => {
-  // Unit: a pool member on a different connection still uses the original
-  // share's model grant. Single-provider guard tests cannot detect this crossing.
   it('keeps a pooled connection within its original live grant', async () => {
     let current = true;
     const guest = registerGuestProviderRoute('pooled-guest', 'openai', model => model === 'fixture-model');
@@ -86,12 +77,8 @@ describe('Codex proxy guard for shared-provider guests', () => {
     }
   });
 
-  // Unit: follow the real guest guard's HTTP refusal into the common group
-  // policy. Earlier tests asserted only 403, missing the automatic relocation.
   it('keeps a rejected request outside the shared provider out of group failover', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'guest-session');
-    // The registered guest session now belongs to another provider. This is
-    // explicit scope evidence, unlike a missing model in the shared catalog.
     setSessionProvider('guest-session', 'other-b');
     const decision = await guard({ model: 'other-model' }, ctx('/responses', { 'thread-id': 'guest-thread' }));
     let status = 0;
@@ -110,9 +97,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
       .toEqual({ action: 'stay', why: 'policy' });
   });
 
-  // A missing MIME header must not drop the only token source in receipt mode.
-  // The actual guest binding/receipt parser must also count a duplicate terminal
-  // frame only once, and reject a response belonging to a replaced binding.
   it('meters an untyped Codex SSE response once and isolates replaced guest bindings', () => {
     const record = vi.fn();
     const binding = registerGuestProviderRoute('guest-session', 'shared-a', undefined, undefined, undefined, record);
@@ -188,8 +172,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'guest-thread' }))).toBeUndefined();
   });
 
-  // Unit, provider sharing §12. A registered split subscription and its native
-  // OpenAI transport used different IDs; built-in-only tests missed the first-turn 403.
   it('dispatches only the exact leased share to ChatGPT and rejects a replaced lease', async () => {
     const sharedProviderId = 'openai-sub-test';
     const otherProviderId = 'openai-sub-other';
@@ -251,12 +233,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     }
   });
 
-  // Unit regression: provider-group admission sees the account pool, but the
-  // outbound proxy previously checked only default-account discovery. Existing
-  // guard fixtures put every model in that default catalog and missed this 403.
-  // Minimum: a valid guest/session grant and one model found only in the pool.
-  // The existing proxy graph is imported once; this case adds no process, I/O,
-  // or real wait. Standalone timings are recorded in the PR validation.
   it('uses live pooled membership for guest inference without bypassing model grants', async () => {
     const model = { id: 'pool-only-model', name: 'Pool only model', contextWindow: 100_000,
       efforts: [], defaultEffort: null };
@@ -268,7 +244,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     const guard = createCodexGuestRoutingGuard('openai', 'oauth-bearer', 'guest-session');
     const request = () => guard({ model: model.id }, ctx('/responses', { 'thread-id': 'guest-thread' }));
 
-    // Reproduce the old reader: authorization succeeds, catalog membership fails.
     setGuestProviderModelCatalogReader(getActiveCatalog);
     expect(await statusOf(request())).toBe(403);
     expect(authorize).toHaveReturnedWith(true);
@@ -297,7 +272,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await statusOf(guard({ model: 'codex/gpt-5.5' }, ctx('/responses', { 'thread-id': 'guest-thread' })))).toBe(403);
   });
 
-  // A member allowlist must also guard the frozen custom path and take effect without restarting the task.
   it('rechecks model grants for custom routes and refuses requests without a task identity', async () => {
     let allowed = true;
     registerGuestProviderRoute('guest-session', 'shared-a', (model) => allowed && model === 'shared-model', () => true);
@@ -311,9 +285,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await statusOf(guard({ model: 'other-model' }, ctx(path, { 'thread-id': 'guest-thread' })))).toBe(403);
   });
 
-  // Unit regression for review 4327641928 / provider-sharing §12. Guest-only tests
-  // missed same-account hosted requests. Minimum: authorized parent A and child B
-  // at the same provider; the production proxy must deny B and observe live grants.
   it.each(['ordinary', 'custom'].flatMap(pathKind => ['shared-a', 'other-b'].map(childProvider => ({ pathKind, childProvider }))))('checks same-account child grants on $pathKind routes to $childProvider', async ({ pathKind, childProvider }) => {
     setCustomProviders(['shared-a', 'other-b'].map(id => buildUserProvider({ id, name: id, runtimes: {
       codex: { baseUrl: `https://${id}.example/v1`, wireProtocol: 'openai-responses', supportsImageGeneration: true,
@@ -343,9 +314,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
       .toMatchObject({ upstreamOverride: 'https://shared-a.example/v1' });
   });
 
-  // Unit regression for review 4326610462: the public guard must authorize Guardian's
-  // actual reviewer model, including live revocation. Existing tests only sent catalog ids;
-  // the minimal failure is an allowlisted parent with the internal codex-auto-review marker.
   it.each([
     ['shared-a', '/responses'],
     ['shared-a', `${CODEX_CUSTOM_PROVIDER_ROUTE_ROOT}/0123456789abcdef0123/responses`],
@@ -370,17 +338,12 @@ describe('Codex proxy guard for shared-provider guests', () => {
 
   it('refuses requests that do not belong to the registered guest session', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key');
-    // 认不出会话：分享的是自定义供应商，没有可直达的默认路由。
     expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
-    // 会话属于本机用户自己的任务。
     setSessionProvider('owner-session', 'shared-a');
     registerComposed('owner-session', 'owner-thread', 'prompt');
     expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'owner-thread' })))).toBe(403);
   });
 
-  // A guest Codex fork binds its proxy to the fork host's own key, which is never registered:
-  // thread/fork and rollback need no upstream, so every request must be refused, including
-  // control-plane GETs and headers that name another guest's registered thread.
   it('refuses everything for a proxy bound to an unregistered guest session', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'local-fork:00000000-0000-4000-8000-000000000000');
     expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
@@ -391,7 +354,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
 
   it('routes an unresolved request straight to the default upstream only when that is the shared provider', async () => {
     const gateway = createCodexGuestRoutingGuard('xd', 'env-key');
-    // 模型核对按 xd 的目录：这里的 fixture 没有 xd 模型，所以推理请求被拒；非推理路径只看默认路由。
     expect(await gateway({ model: 'gpt-image-1' }, ctx('/images/generations'))).toBeNull();
     const mismatched = createCodexGuestRoutingGuard('xd', 'oauth-bearer');
     return statusOf(mismatched({ model: 'gpt-image-1' }, ctx('/images/generations')))
@@ -405,17 +367,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
   });
 });
 
-/**
- * 测试价值（OpenAI OAuth 受邀/托管会话 WebSocket 增量传输）
- * - 可观察结果：经真实 createCodexProxyHost + createAnthropicCompatProxy 回环 WS 代理，验证：
- *   1) 受邀与托管 OpenAI OAuth 会话可升级 WS 并透传增量 `response.create`（含 fast policy 限制与 guest usage 计量）；
- *   2) 每帧实时校验模型白名单、成员预算与缺失 model 拦截，被拒帧绝不到达上游且重连干净回退 426 → HTTP 403；
- *   3) `guestRoute.release()`、`ownerRoute.release()`、`setProvider`、`clearSessionProvider`、lease 替换/撤销立即断开活跃 WS；
- *   4) 非 OAuth、非 OpenAI 订阅、API-key pool、subagent/guardian、body recovery、跨会话伪造、未登记受邀会话、入站鉴权失败仍回退 426 / 403。
- * - 覆盖缺口：此前单测仅覆盖 HTTP routing guard 或全量拒绝 WS；无法防止 WS 绕过准入/预算/撤权或漏记用量。
- * - 最小失败输入：受邀/托管会话在活跃 WS 上发送被拒模型或释放授权后继续发帧。
- * - tier：unit（回环 `listen(0)`，无模块重置、无 ≥100ms 真实等待）。
- */
 describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OAuth sessions', () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -628,7 +579,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await host.ensureCodexCustomContextProxyReady('guest-budget-scope', 'oauth-bearer', [], 'openai', 'guest-budget-session');
     const endpoint = host.getCodexCustomContextProxyEndpoint('guest-budget-scope');
 
-    // 1) Turn 1 succeeds over WS; then budget pauses mid-session.
     const client = await openClientWs(wsUrl(endpoint), { 'thread-id': 'guest-budget-thread' });
     const first = await sendAndReceiveJson(client, { type: 'response.create', model: 'gpt-5.5', input: [] });
     expect(first.type).toBe('response.completed');
@@ -639,7 +589,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await closed;
     expect(upstream.received).toHaveLength(1);
 
-    // 2) Reconnect gets 426 -> Codex falls back to HTTP -> HTTP returns canonical 403 budget denial.
     await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': 'guest-budget-thread' }, 426);
     const httpRes = await fetch(`${endpoint}/v1/responses`, {
       method: 'POST',
@@ -738,11 +687,9 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     const clientClosed = once(client, 'close');
     const upstreamClosed = once(upstreamWs!, 'close');
 
-    // Revoke while the socket is completely idle — both client & upstream must sever immediately.
     revoke();
     await Promise.all([clientClosed, upstreamClosed]);
 
-    // Subsequent reconnect must get 426 (never reopen WS or fall back to local WS).
     await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': threadId }, 426);
   });
 
@@ -777,7 +724,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     expect(upstream.received).toHaveLength(1);
     await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': 'hosted-owner-thread' }, 426);
 
-    // Prewarmed WS opened before registerComposed cannot bypass a hosted binding added later.
     const prewarmed = await openClientWs(wsUrl(endpoint), { 'thread-id': 'prewarm-hosted-thread' });
     const lateOwner = bindHostedSessionProvider('late-hosted', 'openai', () => true);
     cleanups.push(() => lateOwner.release());
@@ -804,19 +750,16 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     });
     const authHeaders = { 'x-cindy-proxy-token': 'valid-token' };
 
-    // 1) Guest on non-OAuth authInjection -> 426
     const envGuest = registerGuestProviderRoute('guest-env', 'openai', async () => true);
     cleanups.push(() => envGuest.release());
     await host.ensureCodexCustomContextProxyReady('scope-env', 'env-key', [], 'openai', 'guest-env');
     await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-env')), authHeaders, 426);
 
-    // 2) Guest on non-OpenAI provider (xd / custom) even with oauth-bearer -> 426
     const customGuest = registerGuestProviderRoute('guest-custom', 'shared-a', async () => true);
     cleanups.push(() => customGuest.release());
     await host.ensureCodexCustomContextProxyReady('scope-custom', 'oauth-bearer', [], 'shared-a', 'guest-custom');
     await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-custom')), authHeaders, 426);
 
-    // 3) Guest on OpenAI OAuth: verify inbound auth 403, subagents, cross-session spoof, pool route, custom namespace, recovery -> 426
     const openaiGuest = registerGuestProviderRoute('guest-oa', 'openai', async () => true);
     cleanups.push(() => openaiGuest.release());
     host.registerComposed('guest-oa', 'guest-oa-thread', 'prompt');
@@ -824,16 +767,11 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await host.ensureCodexCustomContextProxyReady('scope-oa', 'oauth-bearer', [], 'openai', 'guest-oa');
     const guestEndpoint = host.getCodexCustomContextProxyEndpoint('scope-oa');
 
-    // Missing inbound token -> 403
     await expectUpgradeStatus(wsUrl(guestEndpoint), { 'thread-id': 'guest-oa-thread' }, 403);
-    // Cross-session thread header spoofing -> 426
     await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'other-thread' }, 426);
-    // Collab subagent & Guardian subagent -> 426
     await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'child-t', 'x-openai-subagent': 'collab_spawn', 'x-codex-parent-thread-id': 'guest-oa-thread' }, 426);
     await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guard-t', 'x-openai-subagent': 'guardian', 'x-codex-parent-thread-id': 'guest-oa-thread' }, 426);
-    // Custom provider namespace URL -> 426
     await expectUpgradeStatus(wsUrl(guestEndpoint, `${CODEX_CUSTOM_PROVIDER_ROUTE_ROOT}/0123456789abcdef0123/responses`), { ...authHeaders, 'thread-id': 'guest-oa-thread' }, 426);
-    // API-key pool execution route -> 426
     const releasePool = bindPoolExecutionRoute('guest-oa', {
       providerId: 'openai',
       connectionId: 'official-key',
@@ -844,7 +782,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guest-oa-thread' }, 426);
     releasePool();
 
-    // Armed HTTP body recovery -> 426 (open once so armCodexHttpRecovery finds a live socket)
     const activeForRecovery = await openClientWs(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guest-oa-thread' });
     const recoveryClosed = once(activeForRecovery, 'close');
     expect(host.armCodexHttpRecovery({
@@ -855,15 +792,10 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await recoveryClosed;
     await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guest-oa-thread' }, 426);
 
-    // 4) Unregistered guest session (e.g. fork proxy) -> 426
     await host.ensureCodexCustomContextProxyReady('scope-unreg', 'oauth-bearer', [], 'openai', 'unregistered-guest');
     await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-unreg')), authHeaders, 426);
   });
 
-  // Review regression (Greptile P1 / PR #14835): model grants and member budgets
-  // can tighten while fitWebSocketRequest awaits image compression or attachment
-  // recovery with the session binding unchanged. Both guest and hosted-owner WS
-  // paths must re-verify live model/budget access after fitting before forwarding.
   it.each(['guest', 'hosted-owner'] as const)('blocks %s WS frame when model access or budget is revoked during async fitWebSocketRequest', async (mode) => {
     setDiscoveredCodexModels([{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null }]);
     const upstream = await startLoopbackWsUpstream();
@@ -901,7 +833,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     const closed = once(client, 'close');
     client.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
 
-    // Pre-fit check passed; now revoke model/budget while fitWebSocketRequest is suspended.
     await fitStarted;
     modelAllowed = false;
     releaseFit();
@@ -911,11 +842,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': threadId }, 426);
   });
 
-  // Self-audit regressions: (1) a hosted owner binding released before its first
-  // WS upgrade must stay declined rather than slipping into local WS; (2) changing
-  // shared-proxy authInjection off oauth-bearer aborts an established hosted WS on
-  // the next chunk; (3) response.id correlation keeps guest usage metering aligned
-  // when a failed response emits both response.failed and a trailing error frame.
   it('blocks pre-WS revoked hosted sessions, enforces live authInjection changes, and correlates guest WS usage by response.id', async () => {
     setDiscoveredCodexModels([
       { id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null },
@@ -943,13 +869,11 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await host.ensureCodexProxyReady();
     const sharedEndpoint = host.getCodexProxyEndpoint();
 
-    // 1) Hosted owner revoked before its very first WS upgrade -> still 426, never local WS.
     const preRevoked = bindHostedSessionProvider('pre-revoked-owner', 'openai', () => true);
     host.registerComposed('pre-revoked-owner', 'pre-revoked-thread', 'prompt');
     preRevoked.release();
     await expectUpgradeStatus(wsUrl(sharedEndpoint), { 'thread-id': 'pre-revoked-thread' }, 426);
 
-    // 2) Active hosted WS aborts immediately if shared authInjection leaves oauth-bearer.
     const liveOwner = bindHostedSessionProvider('auth-switch-owner', 'openai', () => true);
     cleanups.push(() => liveOwner.release());
     host.registerComposed('auth-switch-owner', 'auth-switch-thread', 'prompt');
@@ -960,7 +884,6 @@ describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OA
     await ownerClosed;
     expect(upstream.received).toHaveLength(0);
 
-    // 3) Guest WS usage metering stays correlated by response.id across response.failed + trailing error.
     const usageSamples: GuestRequestUsage[] = [];
     const guest = registerGuestProviderRoute(
       'guest-corr-session',

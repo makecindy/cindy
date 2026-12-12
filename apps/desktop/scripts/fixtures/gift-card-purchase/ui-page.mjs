@@ -34,7 +34,6 @@ export default {
       await dialog.getByLabel(await ui.t('billing.giftCardPurchase.email.recipient'), { exact: true }).fill('friend@example.com');
       await ui.capture('email-dialog');
       await dialog.getByRole('button', { name: await ui.t('billing.giftCardPurchase.email.send'), exact: true }).click();
-      // 同一句话也出现在提示条里；这里等的是卡片列表里的状态行。
       await page.getByRole('listitem').getByText(await ui.t('billing.giftCardPurchase.email.status.sending', { email: 'friend@example.com' }), { exact: true }).waitFor();
       assert.equal(await page.getByRole('dialog').count(), 0);
       await ui.capture('email-sending');
@@ -49,7 +48,6 @@ export default {
       return;
     }
     if (ui.case === 'server-face') {
-      // 「我买的礼品卡」第一行是服务端新卡面；底图到了才截图。
       await page.waitForFunction(() => [...document.querySelectorAll('[data-gift-card-face="snow"]')].length > 0);
       await ui.capture('server-face-list');
     }
@@ -88,7 +86,6 @@ export default {
     await dialog.getByRole('textbox').last().fill('Happy birthday! Use Cindy more, work late less.');
     if (ui.case === 'buy') {
       await ui.capture('buy');
-      // 付款前的退款规则与礼品卡条款链接在可滚动区底部：滚到那里再截一张。
       const termsLink = dialog.getByRole('link', { name: '《礼品卡购买与使用条款》' })
         .or(dialog.getByRole('link', { name: 'Gift Card Terms', exact: true }));
       await termsLink.scrollIntoViewIfNeeded();

@@ -67,8 +67,6 @@ class CindyChatNotificationsModule : Module() {
       require(token.isNotBlank() && token.length <= 16000 && actor.length <= 128 && owner.length <= 512)
       ChatDelivery.identity(context, actor)
       ChatConnectionService.configure(ChatConnection(owner, actor, baseUrl.trimEnd('/'), token, title, stop, preview, language ?: "en"))
-      // Only a visible activity can initiate the foreground service. Token updates
-      // from an already-running service never start/restart an application.
       if (!ChatConnectionService.running) {
         check(appContext.currentActivity?.hasWindowFocus() == true) { "CHAT_OPEN_APP_REQUIRED" }
         ContextCompat.startForegroundService(context, Intent(context, ChatConnectionService::class.java))

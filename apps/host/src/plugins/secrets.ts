@@ -4,11 +4,11 @@ import { createGhostSecretStore } from '../../../desktop/src/main/secrets/ghostS
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { ghostSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 
-/** Same encrypted records and same plugin rules as Desktop. Capturing the
- * generation prevents a queued old-account write from following a new owner. */
 export function createHostPluginSecrets(profileDir: string, ownerId: string, codec: {
   read(key: string): string | null;
+  revision?(key: string): string | null;
   write(key: string, value: string): void;
   remove(key: string): void;
 }) {
@@ -20,7 +20,7 @@ export function createHostPluginSecrets(profileDir: string, ownerId: string, cod
   };
   const key = (value: string) => { check(); return prefix + value; };
   const log = createLogger('host-plugin-secrets');
-  return createGhostSecretStore({
+  const secrets = createGhostSecretStore({
     ownerScoped: true,
     isAvailable() { check(); return true; },
     read: value => codec.read(key(value)),
@@ -39,4 +39,9 @@ export function createHostPluginSecrets(profileDir: string, ownerId: string, cod
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
     },
   }, { warn: (details, message) => log.warn(message, details) });
+  return {
+    ...secrets,
+    ...(codec.revision && { revision: (instance: string, storageKey: string) =>
+      codec.revision!(key(ghostSecretStorageKey(instance, storageKey))) }),
+  };
 }

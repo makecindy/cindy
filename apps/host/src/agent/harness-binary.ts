@@ -1,14 +1,3 @@
-/**
- * The engine binary the Host starts, chosen with the desktop's rules (agent-binaries/index.ts prepare
- * with localOnly, factory.ts findUsableLocalBinary):
- * 1. Pi's explicit selection (`<profile>/pi/selected.json`): a valid selection wins over every other
- *    binary; an invalid one leaves Pi unavailable (`pi_selection_invalid`) and never falls back to a
- *    higher leftover install.
- * 2. The Host's bundled or dev checkout binary.
- * 3. The profile install whose binary reports the highest version (not the first directory listed).
- * Read once when an owner runtime starts (main.ts); nothing here installs, updates or deletes. The
- * harness status the Host reports (probe and boot values) is then that choice, not a separate scan.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -19,7 +8,6 @@ import { resolveSelectedPiBinary } from '../../../desktop/src/main/agent-binarie
 
 export interface HarnessBinary {
   binaryPath: string | null;
-  /** As the desktop's prepare reports it: Pi has a selection that cannot be used. */
   error?: 'pi_selection_invalid';
 }
 
@@ -40,11 +28,9 @@ export async function resolveHarnessBinaryPath(
   const installRoot = path.join(options.userDataDir, layout.installSubdir);
   if (kind === 'pi') {
     try {
-      // The desktop's hasSelection + selectedBinary: null only when there is no selection.
       const selected = await resolveSelectedPiBinary(installRoot, probeBinaryVersion);
       if (selected) return { binaryPath: selected };
     } catch {
-      // Do not resurrect a higher leftover version after an explicit downgrade.
       return { binaryPath: null, error: 'pi_selection_invalid' };
     }
   }
@@ -54,11 +40,9 @@ export async function resolveHarnessBinaryPath(
   return { binaryPath: local?.binaryPath ?? null };
 }
 
-/** The engines the Host runs, in the order the desktop's dev lookup uses. */
 export const HOST_HARNESS_KINDS = ['claude-code', 'codex', 'pi'] as const;
 const platformKey = `${process.platform}-${process.arch}`;
 
-/** The Host's bundled or dev checkout binary of an engine. */
 export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string): string {
   const layout = kind === 'claude-code'
     ? { dir: 'claude-code-bin', file: AGENT_BINARY_LAYOUT['claude-code'].binaryName }
@@ -69,15 +53,9 @@ export function bundledHarnessBinary(kind: AgentBinaryKind, harnessRoot: string)
 }
 
 export interface HostHarnessBinaries {
-  /** Choose every engine binary (resolveHarnessBinaryPath); status() reports this choice from then on. */
   resolve(): Promise<Record<AgentBinaryKind, string | null>>;
-  /**
-   * Whether each engine can start. Once resolve() has run, an engine is ready only when its chosen
-   * binary is still executable: an invalid Pi selection is not ready even with a higher install left.
-   * Before that (no owner runtime yet), the synchronous scan of binaryStatus.ts.
-   */
+  selectedPath(kind: AgentBinaryKind): string | null;
   status(): Record<AgentBinaryKind, boolean>;
-  /** The reason from the last completed binary resolution, with no new filesystem read. */
   isPiSelectionInvalid(): boolean;
 }
 
@@ -88,6 +66,7 @@ export function createHostHarnessBinaries(ports: {
 }): HostHarnessBinaries {
   let chosen: Record<AgentBinaryKind, HarnessBinary> | null = null;
   return {
+    selectedPath: kind => chosen?.[kind].binaryPath ?? null,
     async resolve() {
       const entries = await Promise.all(HOST_HARNESS_KINDS.map(async (kind) => {
         const resolved = await resolveHarnessBinaryPath(kind, {

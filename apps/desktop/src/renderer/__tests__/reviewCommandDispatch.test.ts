@@ -73,7 +73,7 @@ describe('/review command dispatch', () => {
 
   it('re-consumes an accepted desktop command without overwriting newer input', () => {
     expect(handleSendSource).toMatch(
-      /if \(slashDispatch\.handled\) \{\s+if \(slashDispatch\.accepted\) \{\s+\/\/ Desktop commands[\s\S]*?opts\?\.onDeferredAccepted\?\.\(\);/,
+      /if \(slashDispatch\.handled\) \{\s+if \(slashDispatch\.accepted\) \{\s+opts\?\.onDeferredAccepted\?\.\(\);/,
     );
     expect(handleSendSource.indexOf('opts?.onDeferredAccepted?.();')).toBeLessThan(
       handleSendSource.indexOf('return { accepted: slashDispatch.accepted };'),

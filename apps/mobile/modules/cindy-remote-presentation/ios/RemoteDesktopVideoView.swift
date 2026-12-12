@@ -8,8 +8,6 @@ private final class RemoteDesktopSampleBufferView: UIView {
   var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
 }
 
-/// Native media surface beneath the existing HTML input overlay. HTML supplies
-/// its exact fitted/zoomed rectangle; pixels never cross the React bridge.
 final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelegate,
   AVPictureInPictureSampleBufferPlaybackDelegate {
   let onMessage = EventDispatcher()
@@ -46,9 +44,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
   }
   private func updateInlineVisibility() {
-    // Keep the source ready until PiP has actually started. Once detached,
-    // hide the native source itself, not just its React parent's opacity.
-    // The layer, receiver and PiP controller remain attached and alive.
     isHidden = !inlineVisible && presenting
   }
   private var wantsPresentation = false
@@ -64,8 +59,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
   private var playbackReady = false {
     didSet {
       guard playbackReady != oldValue else { return }
-      // AVKit caches the sample-buffer delegate's state. Publish the real
-      // transition from no content to live playback, and invalidate on teardown.
       pip?.invalidatePlaybackState()
     }
   }
@@ -84,8 +77,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     isUserInteractionEnabled = false
     display.videoGravity = .resizeAspect
     presentationDisplay.videoGravity = .resizeAspect
-    // AVKit keeps a viewport-sized projection of the same decoded frame, limited
-    // to the region visible inline; the inline layer follows the pan/zoom rectangle.
     addSubview(videoSurface)
     canvas.backgroundColor = (backgroundColor ?? .systemBackground).cgColor
     layer.addSublayer(canvas)
@@ -96,8 +87,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       pip = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: presentationDisplay, playbackDelegate: self))
       pip?.delegate = self
       pip?.requiresLinearPlayback = true
-      // System readiness is separate from host authorization; challenge replies
-      // remain gated until the host has confirmed view-only access.
       pip?.canStartPictureInPictureAutomaticallyFromInline = false
       pipObservation = pip?.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] _, _ in
         DispatchQueue.main.async { self?.reportCapability() }
@@ -107,10 +96,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       guard let self else { return }
       self.receiver?.resetStats()
       self.reportPresentationState("willResignActive")
-      // The source scene has already resigned active by this notification,
-      // even when UIApplication still reports .active. A manual start here is
-      // rejected by AVKit and its failure can cancel the automatic handoff.
-      // Automatic entry was armed while inline; let AVKit own this transition.
     }
     backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
@@ -119,8 +104,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       self.reportPresentationState("didEnterBackground")
       if !self.presentationAuthorized || self.pip?.isPictureInPictureActive != true {
         if self.automaticPresentation || self.wantsPresentation {
-          // AVKit may finish the automatic transition after background entry.
-          // A failed transition must still release media without relying on JS.
           let current = self.receiver
           DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self, weak current] in
             guard let self, let current, self.receiver === current,
@@ -133,8 +116,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       }
     }
     foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-      // JS may not receive the PiP stop callback until foreground. Replay the
-      // actual native state so it cannot retain a stale presentation exemption.
       guard let self else { return }
       self.backgroundGeneration += 1
       if let epoch = self.configuration?["epoch"] as? String {
@@ -172,8 +153,10 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     switch type {
     case "stop": stop()
     case "pipPolicy":
+      let couldProject = projectionPossible
       automaticPresentation = message["enabled"] as? Bool == true
       if let preparing = message["preparing"] as? Bool { wantsPresentation = preparing }
+      if projectionPossible && !couldProject, let latestFrame { render(latestFrame) }
       if let authorized = message["authorized"] as? Bool { presentationAuthorized = authorized }
       else if !automaticPresentation { presentationAuthorized = false }
       pip?.canStartPictureInPictureAutomaticallyFromInline = automaticPresentation
@@ -304,15 +287,12 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     let current = receiver
     current?.post("presentation", ["active": false])
     current?.post("fallback", ["retry": false, "reason": "background"])
-    // The synchronous fallback observer detaches receiver; retain the old owner
-    // until its tracks, channel and pending callbacks have been explicitly stopped.
     current?.stop()
     stop()
     configuration = saved
   }
   private func stop() {
     playbackReady = false
-    // Stop pongs before asynchronous AVKit callbacks, even with JS suspended.
     presentationAuthorized = false
     startingPresentation = false
     presenting = false
@@ -342,35 +322,42 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     backdropTime = 0
     latestFrame = nil
     pool = nil
+    inlineFormat = nil
+    projectedFormat = nil
     presentationCropper.reset()
   }
-  private func sampleBuffer(_ buffer: CVPixelBuffer) -> CMSampleBuffer? {
-    var format: CMVideoFormatDescription?
-    guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &format) == noErr,
-          let format else { return nil }
+  private var inlineFormat: CMVideoFormatDescription?
+  private var projectedFormat: CMVideoFormatDescription?
+  private func sampleBuffer(_ buffer: CVPixelBuffer, format cache: inout CMVideoFormatDescription?) -> CMSampleBuffer? {
+    if cache.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: buffer) }) ?? true {
+      cache = nil
+      guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &cache) == noErr
+      else { return nil }
+    }
+    guard let format = cache else { return nil }
     var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
     var sample: CMSampleBuffer?
     guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
           let sample else { return nil }
-    // Live remote desktop has no seekable timeline; display every decoded frame
-    // immediately rather than accumulating latency behind presentation timestamps.
     if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
       let entry = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
       CFDictionarySetValue(entry, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
     }
     return sample
   }
-  /// The system projection follows the inline zoom: when the viewer is zoomed
-  /// in, PiP receives only the desktop region that was visible on screen.
+  private var projectionPossible: Bool {
+    pip != nil && (automaticPresentation || wantsPresentation || startingPresentation || presenting
+      || pip?.isPictureInPictureActive == true)
+  }
   private func presentationSample(_ buffer: CVPixelBuffer, inline sample: CMSampleBuffer) -> CMSampleBuffer {
-    guard pip != nil,
+    guard projectionPossible,
           let region = RemoteDesktopPresentationCrop.visibleRegion(viewport: display.frame, bounds: bounds),
           let cropped = presentationCropper.crop(buffer, region: region),
-          let projected = sampleBuffer(cropped) else { return sample }
+          let projected = sampleBuffer(cropped, format: &projectedFormat) else { return sample }
     return projected
   }
   @discardableResult private func render(_ frame: RTCVideoFrame, liveFrame: Bool = false) -> Bool {
-    guard let buffer = pixelBuffer(frame), let sample = sampleBuffer(buffer) else { return false }
+    guard let buffer = pixelBuffer(frame), let sample = sampleBuffer(buffer, format: &inlineFormat) else { return false }
     if presentationDisplay.status == .failed {
       playbackReady = false
       presentationDisplay.flush()
@@ -380,9 +367,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       presentationDisplay.enqueue(presentationSample(buffer, inline: sample))
       if liveFrame { playbackReady = true; renderedFrames += 1 }
     }
-    // The inline renderer shares the decoded sample buffer; no second decode or
-    // copy. Only a zoomed system projection copies its visible region.
-    // Only the system projection consumes frames while inline is not visible.
     let needsInline = inlineVisible && UIApplication.shared.applicationState == .active
     var renderedInline = false
     if needsInline {
@@ -393,7 +377,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
         renderedInline = true
       }
     }
-    // Replaying the last main frame after fallback must not revive its backdrop.
     if liveFrame { backdropActive = true }
     renderBackdrop(buffer)
     return needsInline ? renderedInline : projected
@@ -402,7 +385,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     super.layoutSubviews()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    // Match the HTML ambient canvas overscan without moving the main picture.
     backdrop.frame = bounds.insetBy(dx: -bounds.width * 0.06, dy: -bounds.height * 0.06)
     canvas.frame = bounds
     videoSurface.frame = bounds
@@ -422,7 +404,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     guard backdropActive, inlineVisible, UIApplication.shared.applicationState == .active,
           bounds.width > 0, bounds.height > 0 else { return }
     let now = CACurrentMediaTime()
-    // A blurred ambient image needs neither full desktop resolution nor 60 fps.
     guard now - backdropTime >= 1.0 / 15 else { return }
     backdropTime = now
     let image = RemoteDesktopBackdrop.image(source: CIImage(cvPixelBuffer: buffer),
@@ -485,8 +466,10 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       reportPresentationFailure("scene-not-active")
       return
     }
+    let couldProject = projectionPossible
     startingPresentation = true
     wantsPresentation = true
+    if !couldProject, let latestFrame { render(latestFrame) }
     reportPresentationState("explicitStart")
     pip.startPictureInPicture()
   }
@@ -518,8 +501,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     receiver?.post("presentation", ["active": false])
     if UIApplication.shared.applicationState != .active && !restoringInterface { suspend() }
     restoringInterface = false
-    // Returning inline keeps live playback running. Refresh the delegate state
-    // after AVKit has finished its PiP stop transition.
     controller.invalidatePlaybackState()
   }
   func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
@@ -544,8 +525,6 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     guard restoreGeneration == generation, inlineRestoreRequested, restoreCompletion != nil else { return }
     completeInlineRestoreIfVisible()
     guard restoreCompletion != nil else { return }
-    // Parent-only opacity commits need not deliver layout or a new video frame.
-    // This check ends with the existing five-second restore deadline.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
       self?.waitForInlineRestore(generation: generation)
     }

@@ -54,7 +54,7 @@ class InputGuardTests(unittest.TestCase):
             display.command(['mousedown', '1', 'mouseup', '1', 'keydown', 'a', 'keyup', 'a'])
         self.assertLess(calls.index(('state', 0)), calls.index(('key', 38, True)))
         self.assertEqual(sleep.call_count, 2)
-        self.assertEqual(display.test.XTestFakeButtonEvent.call_count, 2)  # never replay
+        self.assertEqual(display.test.XTestFakeButtonEvent.call_count, 2)
         self.assertFalse(display.buttons)
         self.assertFalse(display.keys)
 
@@ -76,10 +76,10 @@ class InputGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'pointer processing timeout'):
                 display.command(['mousedown', '1', 'mouseup', '1', 'keydown', 'a'])
         self.assertFalse(any(call[0] == 'key' for call in calls))
-        self.assertEqual(display.buttons, {1})  # uncertain release is retained for cleanup
+        self.assertEqual(display.buttons, {1})
         display.library.XQueryPointer.reset_mock()
         display.close()
-        display.library.XQueryPointer.assert_not_called()  # cleanup must not block on the grab
+        display.library.XQueryPointer.assert_not_called()
         display.library.XCloseDisplay.assert_called_once()
         self.assertFalse(display.buttons)
 

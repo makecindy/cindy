@@ -31,8 +31,6 @@ const OS_ENV_KEYS = new Set([
   'tmp',
   'tmpdir',
   'systemroot',
-  // ConPTY does not restore SystemDrive as child_process does. MSBuild needs it
-  // to resolve CommonApplicationData; without it FileTracker fails with MSB4018.
   'systemdrive',
   'windir',
   'comspec',
@@ -48,8 +46,6 @@ const OS_ENV_KEYS = new Set([
   'lang',
   'lc_all',
   'lc_ctype',
-  // The child must reconnect to the user's desktop session on X11 and Wayland.
-  // Keep this explicit: XDT overrides, credentials and loader hooks stay excluded.
   'display',
   'wayland_display',
   'xauthority',
@@ -81,7 +77,6 @@ const OS_ENV_KEYS = new Set([
   'pnpm_manage_package_manager_versions',
 ]);
 
-/** Do not inherit the host's profile, harness credentials, Node hooks or dev overrides. */
 export function makeTestEnvironment(environment: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(environment)) {
@@ -185,8 +180,6 @@ export interface MakeTestProcess {
   stop(): void;
 }
 
-// Only fixed protocol codes enter diagnostics. Raw compiler output, paths,
-// environment values and the wrapper's free-form message are never logged.
 const WRAPPER_FAILURE_CODES = new Set([
   'DEV_PROCESS_EXITED',
   'STARTUP_TIMEOUT',
@@ -214,7 +207,6 @@ export interface MakeTestDiagnostic {
   elapsedMs: number;
 }
 
-/** The existing restart pipeline keeps its TTY runner without opening a terminal window. */
 export async function launchMakeTest(
   task: MakeTestWorkspace,
   tools: { node: string; pnpm: string },
@@ -259,19 +251,12 @@ export async function launchMakeTest(
         cwd: task.workingDir,
         env: {
           ...makeTestEnvironment(environment),
-          // Use the probed entry, not the host's npm_execpath. On Windows, the
-          // restart runner's bare pnpm fallback can give .cmd shims the task cwd
-          // as %~dp0, so they look for pnpm.cjs outside their installation.
           npm_execpath: tools.pnpm,
-          // The child activates its ready window and exits when that window closes.
           XDT_CINDY_MAKE_TEST: '1',
-          // Existing launchers already use os.tmpdir(). Keep their startup and
-          // relaunch markers (including those from older task sources) together.
           TMPDIR: temporary.directory,
           TMP: temporary.directory,
           TEMP: temporary.directory,
         },
-        // Keep the machine-readable identity lines intact even with long profile paths.
         cols: 4096,
         rows: 30,
         name: 'xterm-256color',
@@ -310,8 +295,6 @@ export async function launchMakeTest(
       settled = true;
       rejectReady(makeTestError('interrupted'));
     }
-    // The controller retains its workspace lease until temporary cleanup settles,
-    // so Continue Editing and Generate Personal Version cannot overtake it.
     void clean().then(resolveClosed);
   };
   const stop = () => {
@@ -326,7 +309,6 @@ export async function launchMakeTest(
     try {
       stopMakeTestProcess(child);
     } catch {
-      // A failed stop is not an exit receipt. Do not delete files still in use.
       diagnostic({ event: 'failed', reason: 'stopFailed' });
       stopping = false;
     }
@@ -359,15 +341,12 @@ export async function launchMakeTest(
     finish();
   });
   child.onData((data) => {
-    // Only keep bounded protocol lines, never persist compiler output or environment contents.
     pending = (pending + data).slice(-32_768);
     const lines = pending.split(/\r?\n/);
     pending = lines.pop() ?? '';
     for (const raw of lines) {
       const line = raw.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').trim();
       if (!settled && !stopping && !failedVerdict) {
-        // Older checkouts have no step protocol. Read only fixed stage prefixes;
-        // arbitrary terminal output is never forwarded or persisted.
         const step = /^DESKTOP_DEV_STEP=(stopping|dependencies|assets|launching)$/.exec(
           line,
         )?.[1] as CindyMakeTestStep | undefined;
@@ -389,8 +368,6 @@ export async function launchMakeTest(
       }
       if (line === 'DESKTOP_DEV_VERDICT=failed' && !settled && !failedVerdict) {
         failedVerdict = true;
-        // The code follows the marker and can arrive in a later PTY chunk.
-        // Bound this wait so malformed/older wrappers cannot hang the launch.
         failureTimer = setTimeout(() => fail('launchFailed', 'wrapperFailed'), 250);
         continue;
       }

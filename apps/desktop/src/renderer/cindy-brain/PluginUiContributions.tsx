@@ -1,13 +1,15 @@
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
-import { isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
-import { getApprovedGhostHostUi, ghostInstallApprovalToken, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
+import { GHOST_COMPOSER_STATE_TOPIC, isHostUiPosition, isInlineComposerAction, isDynamicComposerContribution, type GhostHostUiContribution, type GhostHostUiPosition } from '@cindy/plugin-protocol';
+import { getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -35,6 +37,8 @@ const EMPTY: Directory = new Map();
 const NO_ENTRIES: readonly PluginUiEntry[] = [];
 const NO_SETTINGS: readonly InstalledGhost[] = [];
 const DirectoryContext = createContext<Directory>(EMPTY);
+const ComposerSnapshotSubscribersContext = createContext('');
+export const usePluginComposerSnapshotSubscribers = () => useContext(ComposerSnapshotSubscribersContext);
 type SlotVisibility = { element: Element; intersecting: boolean; listeners: Set<(visible: boolean) => void> };
 const observedSlots = new Map<Element, SlotVisibility>();
 let slotObserver: IntersectionObserver | undefined;
@@ -44,7 +48,6 @@ const notifySlotVisibility = (slot: SlotVisibility) => {
 const updateSlotVisibility = () => { for (const slot of observedSlots.values()) notifySlotVisibility(slot); };
 let stopRegionObservation: (() => void) | undefined;
 
-/** One browser observer per window; offscreen history does not hold native-state demand. */
 function observeSlotVisibility(element: Element, changed: (visible: boolean) => void): () => void {
   if (typeof IntersectionObserver === 'undefined') { changed(true); return () => {}; }
   if (!slotObserver) {
@@ -92,7 +95,6 @@ export const EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES: PluginUiMessageCandidates = {
   userMenu: NO_ENTRIES, assistantMenu: NO_ENTRIES,
 };
 
-/** One list owner reads the directory; dormant message rows do not consume Context. */
 export function usePluginUiMessageCandidates(sessionId?: string | null): PluginUiMessageCandidates {
   const directory = useContext(DirectoryContext);
   const messageBody = !!directory.get('message.body')?.length;
@@ -120,6 +122,7 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
     const entries = new Map<GhostHostUiPosition, PluginUiEntry[]>();
     const launchers: PluginUiLauncher[] = [];
     const settings: InstalledGhost[] = [];
+    const composerSubscribers: string[] = [];
     let active = false;
     for (const ghost of ghosts) {
       if (!ghost.enabled) continue;
@@ -127,6 +130,9 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
       if (host?.settings?.length || host?.contributions?.some(item => item.position === 'settings.section')) settings.push(ghost);
       if (host) active = true;
       const instanceId = installedGhostStoragePart(ghost);
+      if (ghostTaskEventApproved(ghost, GHOST_COMPOSER_STATE_TOPIC)) {
+        composerSubscribers.push(JSON.stringify([instanceId, ghostInstallApprovalToken(ghost.approval)]));
+      }
       for (const view of host?.views ?? []) launchers.push({ ghost, instanceId, id: view.id, title: view.title,
         kind: 'view', view: view.id, scope: view.scope ?? 'global' });
       for (const command of host?.commands ?? []) launchers.push({ ghost, instanceId, id: command.id, title: command.title,
@@ -140,21 +146,20 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
           ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}) });
       }
     }
-    return { entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active };
+    return { entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active,
+      composerSubscribers: composerSubscribers.sort().join('\n') };
 }
 function compiledDirectory(ghosts: readonly InstalledGhost[]) {
   let value = compiledDirectories.get(ghosts);
   if (!value) { value = compileDirectory(ghosts); compiledDirectories.set(ghosts, value); }
   return value;
 }
-/** Read the existing owner projection; never subscribe once more at a placement. */
 export const readPluginUiEntries = (position: GhostHostUiPosition) => compiledDirectory(readInstalledGhostsSnapshot()).entries.get(position) ?? NO_ENTRIES;
 function windowCandidates(ghosts: readonly InstalledGhost[]) {
   const { entries, settings } = compiledDirectory(ghosts);
   return { settings, sidebarSections: entries.get('sidebar.section') ?? NO_ENTRIES,
     titlebarEntries: entries.get('window.titlebar') ?? NO_ENTRIES };
 }
-/** The existing panel owner feeds changes; the window root adds no subscription. */
 export function usePluginUiWindowCandidates() {
   const [candidates, setCandidates] = useState(() => windowCandidates(readInstalledGhostsSnapshot()));
   const current = useRef(candidates);
@@ -162,8 +167,6 @@ export function usePluginUiWindowCandidates() {
     const next = windowCandidates(ghosts), previous = current.current;
     if (previous.settings === next.settings && previous.sidebarSections === next.sidebarSections &&
         previous.titlebarEntries === next.titlebarEntries) return;
-    // Broadcasts deserialize the entire roster. Compare only actual window
-    // candidates, so an unrelated plugin cannot invalidate the routed shell.
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     current.current = next;
     setCandidates(next);
@@ -181,11 +184,16 @@ export function usePluginUiComposerCandidates(allowInline = false) {
     completion: directory.get('composer.completion') ?? NO_ENTRIES };
 }
 
-/** One window subscription, compiled only when the original installed projection changes. */
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
   const ghosts = useInstalledGhosts(enabled);
   const directory = compiledDirectory(ghosts);
-  return <DirectoryContext.Provider value={directory.entries}><LauncherContext.Provider value={directory.launchers}>{directory.active && hostNode}{children}</LauncherContext.Provider></DirectoryContext.Provider>;
+  return <DirectoryContext.Provider value={directory.entries}>
+    <LauncherContext.Provider value={directory.launchers}>
+      <ComposerSnapshotSubscribersContext.Provider value={directory.composerSubscribers}>
+        {directory.active && hostNode}{children}
+      </ComposerSnapshotSubscribersContext.Provider>
+    </LauncherContext.Provider>
+  </DirectoryContext.Provider>;
 }
 
 interface Target {
@@ -210,7 +218,6 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
 
-/** Mounted by the existing menu only while it is open; closed history rows have no consumers. */
 export function PluginUiMessageMenuItem({ entry, sessionId, clientId, disabled, className, onSelect }: {
   entry: PluginUiEntry; sessionId: string | null; clientId?: string; disabled?: boolean;
   className?: string; onSelect(): void;
@@ -255,7 +262,6 @@ export function PluginUiMenu({ sessionId, ghostId }: { sessionId?: string | null
     </DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>;
 }
 
-/** Only an open menu with actual candidates mounts this live directory consumer. */
 export function PluginUiSessionMenuItems({ sessionId, disabled, className }: { sessionId: string; disabled: boolean; className?: string }) {
   const entries = useEntries('session.menu', { sessionId });
   const { t } = useTranslation();
@@ -297,7 +303,6 @@ function ComposerHeaderLabel({ title, icon }: { title: string; icon?: string }) 
   return icon ? <Icon size={14} aria-hidden="true" /> : <span className="min-w-0 truncate">{title}</span>;
 }
 
-/** The two native positions share one action owner, scoped to this editor. */
 export function PluginUiComposerActionScope({ sessionId, editor, disabled, children }: {
   sessionId: string | null; editor: Editor | null; disabled: boolean; children: ReactNode;
 }) {
@@ -463,7 +468,6 @@ function WorkdirPopoverPage({ entry, sessionId, path, close }: {
     sessionId={sessionId} composerPlacement={JSON.stringify([id])} input={input} context={context} onUnavailable={close} /></Suspense>;
 }
 
-/** Keep the native directory action as the only click target until a plugin contributes. */
 export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirectory }: {
   sessionId: string; path: string; children: ReactNode; onOpenDirectory(): void;
 }) {
@@ -531,8 +535,12 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const iconOnly = header && Boolean(action.icon);
   const sourceTitle = pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t);
   const controlTitle = header ? `${title} · ${sourceTitle}` : sourceTitle;
-  const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : action.position === 'statusbar'
-    ? (action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12') : undefined;
+  const trailingStatus = action.position === 'statusbar.trailing';
+  const statusbar = trailingStatus || action.position === 'statusbar';
+  const compactButton = header || statusbar;
+  const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : statusbar
+    ? `rounded-lg border-0 px-1.5 first:-ms-1.5 last:-me-1.5 font-normal [--button-face-outset:0px] ${action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12'}`
+    : undefined;
   const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
   if (entry.inlineComposerAction) {
@@ -561,23 +569,23 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     className="max-w-48 text-12" />;
   if (action.presentation === 'popover' && action.view) return <Popover open={open && active} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Tip text={header ? controlTitle : null} contentClassName={HEADER_TOOLTIP_CLASS}>
-      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header} disabled={state?.disabled}
+      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton} disabled={state?.disabled}
         className={buttonClass} aria-label={iconOnly ? title : undefined} title={header ? undefined : controlTitle}>{label}</Button>
     </Tip></PopoverTrigger>
-    <PopoverContent align="start" side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
+    <PopoverContent align={trailingStatus ? 'end' : 'start'}
+      side={action.position === 'composer.header' || action.position === 'composer.toolbar' || statusbar ? 'top' : 'bottom'}
       aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2">
       {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
         sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
-  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header}
+  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
     className={buttonClass} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }
 
-/** No candidate means no View, effect, IPC, SQL or plugin callback. */
 export function PluginUiSlot({ position, toolbarGroup, ...target }: Target & {
   position: GhostHostUiPosition; toolbarGroup?: 'inline' | 'legacy';
 }) {
@@ -652,7 +660,6 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
       const hidden = new Set(keys);
       const hiddenWidths = widths.filter(item => hidden.has(item.key));
       const contentWidth = hiddenWidths.reduce((sum, item) => sum + item.width, 0) + Math.max(0, keys.length - 1) * gap;
-      // Content-sized shelf; only wrap once its bounded width is exhausted.
       const width = keys.length ? Math.min(HEADER_OVERFLOW_MAX_WIDTH, bounds.width, Math.ceil(contentWidth + 10)) : 0;
       const triggerLeft = lane.right - used;
       const offset = keys.length ? Math.max(bounds.left, Math.min(triggerLeft, bounds.right - width)) - triggerLeft : 0;
@@ -720,7 +727,6 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
   const hasInline = entries.some(entry => entry.inlineComposerAction);
   useEffect(() => {
     const element = root.current;
-    // Observe the original message row, whose size is independent of a plugin hiding its control.
     if (element) return observeSlotVisibility(
       element.closest(hasInline ? '[data-chat-input-root]' : '[data-message-client-id]') ?? element.parentElement ?? element, setActive);
   }, [hasInline]);
@@ -736,13 +742,29 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
 }
 
 export function PluginUiSidebarSections({ entries, sessionId }: { entries: readonly PluginUiEntry[]; sessionId: string | null }) {
+  const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  if (!dataOwnerId) return null;
   return <div className="max-h-[45%] shrink-0 overflow-y-auto px-3 pb-2">
-    {entries.map(entry => <PluginUiSidebarSection key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry} sessionId={sessionId} />)}
+    {entries.map(entry => {
+      const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
+      return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId} />;
+    })}
   </div>;
 }
-function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; sessionId: string | null }) {
+function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: PluginUiEntry; sessionId: string | null; storageKey: string }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(() => {
+    try { return localStorage.getItem(storageKey) === 'true'; }
+    catch { return false; }
+  });
+  function toggleExpanded() {
+    const next = !expanded;
+    setExpanded(next);
+    try {
+      if (next) localStorage.setItem(storageKey, 'true');
+      else localStorage.removeItem(storageKey);
+    } catch { }
+  }
   const [visible, setVisible] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -753,15 +775,14 @@ function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; se
     sessionId }), [entry.instanceId, entry.contribution.id, sessionId]), entry.ghost, visible);
   const view = getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === entry.contribution.view);
   const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
-  const title = `${state?.title ?? entry.contribution.title} · ${entry.ghost.manifest.name}`;
+  const title = state?.title ?? entry.contribution.title;
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
-    {/* Ordinary action hover frame: DESIGN §5 Step 2 pill; the chevron is an intrinsic icon. */}
     <button type="button" aria-expanded={expanded} disabled={!available || state?.disabled}
-      onClick={() => setExpanded(value => !value)} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
+      onClick={toggleExpanded} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
       className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-sidebar-item-hover disabled:opacity-40">
       {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
-      <span className="truncate">{title}</span>
+      <span className="truncate">{entry.contribution.showPluginName === false ? title : `${title} · ${entry.ghost.manifest.name}`}</span>
     </button>
     <SectionCollapse collapsed={!expanded} inert={!expanded}>
       {visible && available && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="sidebar-section" ghost={entry.ghost}
@@ -770,14 +791,12 @@ function PluginUiSidebarSection({ entry, sessionId }: { entry: PluginUiEntry; se
   </div>;
 }
 
-/** One explicit selection owns the body; the original stays the default and fallback. */
 export function PluginUiBody({ children, position, ...target }: Target & { children: ReactNode; position: 'message.body' | 'tool.body' }) {
   const entries = useEntries(position, target);
   if (!entries.length || !target.sessionId) return <>{children}</>;
   return <PluginUiBodyChoice entries={entries} sessionId={target.sessionId} clientId={target.clientId} context={target.context}>{children}</PluginUiBodyChoice>;
 }
 
-/** Return the original element itself when the list has no candidate for this body. */
 export function renderPluginUiBody(options: (Target & { position: 'message.body' | 'tool.body' }) | undefined, children: ReactNode): ReactNode {
   return options ? <PluginUiBody {...options}>{children}</PluginUiBody> : children;
 }

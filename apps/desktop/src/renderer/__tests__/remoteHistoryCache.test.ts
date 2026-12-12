@@ -74,7 +74,7 @@ describe('structured history mirror lifecycle', () => {
       const encoded = encodeRemoteHistory(next);
       expect(encoded).not.toContain('cached text');
       const legacy = JSON.parse(encoded);
-      legacy.details = [...cached.details]; // Cache written before revision filtering existed.
+      legacy.details = [...cached.details];
       expect(decodeRemoteHistory(JSON.stringify(legacy))?.details.size).toBe(0);
       remoteHistoryCacheWriter('dev', 'session')(next);
       await flush();
@@ -103,7 +103,7 @@ describe('structured history mirror lifecycle', () => {
       complete: true, loading: false, error: null };
     const expanded: typeof snapshot = { ...snapshot,
       items: [{ type: 'work', key: 'work', summary }], expanded: new Set(['work']) };
-    writer(expanded); // Missing detail, before the request starts.
+    writer(expanded);
     for (const patch of [
       { loading: true, complete: false },
       { loading: false, complete: false, error: 'timeout' },
@@ -121,9 +121,9 @@ describe('structured history mirror lifecycle', () => {
     expect(putMessages.mock.calls[0][6]).toContain('cached text');
 
     const failed = new Map([['work', { ...complete, complete: false, error: 'timeout' }]]);
-    writer({ ...expanded, expanded: new Set(), details: failed }); // Collapsed.
+    writer({ ...expanded, expanded: new Set(), details: failed });
     await flush();
-    writer({ ...snapshot, expanded: new Set(['work']), details: failed }); // Removed.
+    writer({ ...snapshot, expanded: new Set(['work']), details: failed });
     await flush();
     expect(putMessages).toHaveBeenCalledTimes(3);
   });
@@ -136,7 +136,6 @@ describe('structured history mirror lifecycle', () => {
     expect(Buffer.byteLength(JSON.stringify({ version: 1, updatedAt: Date.now(), messages: [], historyView: text }), 'utf8')).toBeGreaterThan(512 * 1024);
     remoteHistoryCacheWriter('dev', 'session')(large);
     await flush();
-    // Existing oversize invalidation still retires a potentially rewound/deleted old page.
     expect(putMessages).toHaveBeenCalledTimes(1);
     expect(putMessages.mock.calls[0][2]).toEqual([]);
     expect(putMessages.mock.calls[0][6]).toBeUndefined();

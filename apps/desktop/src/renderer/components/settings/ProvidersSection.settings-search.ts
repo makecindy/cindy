@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
   connectionKeys: {
     id: 'providers.connectionKeys',
@@ -135,7 +134,7 @@ export const providersSettings = defineSettings({
     sectionKey: 'settings.sections.providers',
     keywordKeys: ['settings.providers.remote.modelsTitle', 'settings.providers.menu.appearance',
       'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
-      'settings.providers.order.hint'],
+      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint'],
   },
   pluginProviders: {
     id: 'providers.pluginProviders',
@@ -144,7 +143,6 @@ export const providersSettings = defineSettings({
     titleKey: 'settings.providers.plugin.title',
     descriptionKey: 'settings.providers.plugin.note',
     sectionKey: 'settings.tabs.providers',
-    // 其他电脑开放的插件引擎也列在这一页(OwnRemotePluginEngines)，行的悬停提示是「引擎 · 电脑名」。
     keywordKeys: [
       'settings.providers.remote.rowLabel',
       'settings.providers.models.advanced.defaultEffort',
@@ -182,7 +180,34 @@ export const providersSettings = defineSettings({
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
       'settings.providers.wizard.officialModelPlugins',
+      'settings.providers.detail.googleAiPlan.title',
+      'settings.providers.detail.googleAiPlan.description',
+      'settings.providers.detail.googleAiPlan.viewBilling',
+      'settings.providers.wizard.googleGeminiSubscription.planSubtitle',
+      'settings.providers.wizard.googleGeminiSubscription.pathGroupLabel',
+      'settings.providers.wizard.googleGeminiSubscription.subtitle',
+      'settings.providers.wizard.googleGeminiSubscription.pathAntigravity.title',
+      'settings.providers.wizard.googleGeminiSubscription.pathApiCredits.title',
+      'settings.providers.wizard.googleGeminiSubscription.creditsSteps.claimTitle',
+      'settings.providers.wizard.googleGeminiSubscription.creditsSteps.keyTitle',
+      'settings.providers.wizard.googleGeminiSubscription.creditsSteps.connectTitle',
+      'settings.providers.wizard.googleGeminiSubscription.claimCreditsAction',
+      'settings.providers.wizard.googleGeminiSubscription.signingInHint',
+      'settings.providers.wizard.googleGeminiSubscription.cliSetupHint',
+      'settings.providers.wizard.googleGeminiApi.planHintTitle',
+      'settings.providers.wizard.googleGeminiApi.planHintDesc',
+      'settings.providers.wizard.copilot.hostLabel',
+      'settings.providers.wizard.copilot.enterpriseDomain',
+      'settings.providers.wizard.copilot.enterpriseDomainHint',
       'settings.ghosts.detail.settingsTitle',
+    ],
+    aliases: [
+      'Google AI Ultra',
+      'Google AI Pro',
+      'Google Cloud Billing',
+      'API credits',
+      '月度 API credits',
+      'Antigravity',
     ],
     sectionKey: 'settings.tabs.providers',
   },

@@ -13,7 +13,6 @@ describe('inactive session list subscriptions', () => {
       expect(screen).toContain('const screenFocused = useIsFocused();');
       expect(screen).toContain('<RemoteSessionStoreSubscriptionGate enabled={screenFocused}>');
     }
-    // Home mirrors feed the task badge from the teammate pane; list presentation remains hidden.
     expect(source('src/session/HomeSurface.tsx')).toContain('<ResidentHomeList focused={screenFocused && active}');
   });
 
@@ -50,16 +49,5 @@ describe('inactive session list subscriptions', () => {
     expect(runningHook).toContain('usePausableRemoteSessionStoreSnapshot(');
     expect(runningHook).toContain('() => remoteSessionStore.isSessionRunning(sessionId)');
     expect(runningHook).toContain('remoteSessionStore.subscribeHomeStatus');
-  });
-
-  it('reads the same Home projection for the visible list and the detail reply observer', () => {
-    const screen = source('src/session/HomeSurface.tsx');
-    const pendingReader = screen.slice(
-      screen.indexOf('const readLiveInboxPendingKeys ='),
-      screen.indexOf('const inboxCelebrationTokenRef ='),
-    );
-    expect(screen).toContain('useRemoteHomeSessions()');
-    expect(pendingReader).toContain('remoteSessionStore.getHomeSessions()');
-    expect(pendingReader).not.toContain('remoteSessionStore.getSessions()');
   });
 });

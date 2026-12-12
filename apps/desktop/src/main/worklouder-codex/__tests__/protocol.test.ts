@@ -278,10 +278,6 @@ describe('isWorkLouderSdkTransportDeath', () => {
   });
 
   it('does not turn HID denial or contention into liveness probes or dead-cable recovery', () => {
-    // Unit regression: the host's recovery classifiers used to call 0xE00002E2
-    // "contention", so main never paused HID access. The old matrix asserted that
-    // wrong route; a single IOKit NotPermitted report is the minimum failing input.
-    // Standalone vitest run: 0.801s (2026-11-10), tests 5ms.
     const denied = [
       'Error sending message: Cannot write to hid device: IOHIDDeviceSetReport failed: (0xE00002E2) (iokit/common) not permitted',
       'Cannot write to hid device: IOHIDDeviceSetReport failed: (0xE00002E2) (iokit/common) not permitted',
@@ -517,7 +513,6 @@ describe('Creator Micro 2 agent keymap', () => {
   });
 
   it('saves the live layout for a Cindy-looking layer unless an unreleased snapshot exists', () => {
-    // Codex Micro's factory layer is itself a full KV_OAI grid.
     expect(shouldSaveCreatorKeymapSession(true, false)).toBe(true);
     expect(shouldSaveCreatorKeymapSession(true, true)).toBe(false);
     expect(shouldSaveCreatorKeymapSession(false, true)).toBe(true);

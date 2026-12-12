@@ -1,15 +1,3 @@
-/**
- * End-to-end test: spin up a real ManagerServer + fake SDK + connect via
- * RpcClient + drive RemoteQuery exactly as ClaudeCodeAgent would in production.
- *
- * Verifies the "fake Query" actually fulfils the Query-like interface:
- *   - AsyncIterable yields SDK events in arrival order
- *   - send() pushes user messages and triggers echo events
- *   - setModel / interrupt / etc. resolve
- *   - close() ends iteration cleanly
- *   - SESSION_CLOSED notification ends iteration too (manager-side close)
- */
-
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -38,7 +26,6 @@ function makeIpcPath(): string {
   return path.join(os.tmpdir(), `${uniq}.sock`);
 }
 
-/** 记录 daemon 侧 SDK stopTask 被调到的 taskId(round-trip 断言用)。 */
 const stopTaskCalls: string[] = [];
 
 function buildFakeFactory(): SdkQueryFactory {
@@ -135,7 +122,6 @@ describe('RemoteQuery', () => {
         env: {},
       },
     });
-    // Pull events.
     const events = await collect(remote, 1);
     expect(events[0]).toMatchObject({ type: 'system', subtype: 'init' });
     await remote.close();
@@ -147,10 +133,8 @@ describe('RemoteQuery', () => {
       sessionId: 's2',
       startParams: { cwd: '/w', model: 'm', env: {} },
     });
-    // Drain init
     await collect(remote, 1);
     await remote.send({ type: 'user', text: 'hello' });
-    // echo + result
     const more = await collect(remote, 2);
     expect((more[0] as { type: string }).type).toBe('assistant');
     expect((more[1] as { type: string }).type).toBe('result');
@@ -272,15 +256,12 @@ describe('RemoteQuery', () => {
   });
 
   it('attach mode resumes an existing session (via second client)', async () => {
-    // Client A: creates the session (auto-attached as part of query/start).
     await ctx!.client.request('query/start', {
       sessionId: 's-attach',
       cwd: '/w',
       model: 'm',
       env: {},
     });
-    // Client B: brand-new RpcClient on a brand-new socket. Attaching from
-    // this client replaces client A's attach (single-attach policy).
     const socketB = net.connect(ctx!.socketPath);
     await new Promise<void>((resolve, reject) => {
       socketB.once('connect', () => resolve());
@@ -293,7 +274,6 @@ describe('RemoteQuery', () => {
       sessionId: 's-attach',
       attach: {},
     });
-    // Push a user message and assert we see echo (new events).
     await remote.send({ type: 'user', text: 'after-attach' });
     const events = await collect(remote, 2);
     expect((events[0] as { type: string }).type).toBe('assistant');
@@ -323,10 +303,6 @@ describe('RemoteQuery', () => {
     ).rejects.toThrow(/must specify either/);
   });
 
-  // U4: daemon-side abrupt death (force-upgrade pkill / SIGKILL / network blip).
-  // SESSION_CLOSED notification may not flush; RemoteQuery must still end its
-  // iterator on stream close so ClaudeCodeAgent's for-await exits and U2
-  // fallback fires (emits error + done → maker session lifecycle cleanup).
   it('iterator ends when underlying RPC stream closes (peer killed)', async () => {
     const remote = await createRemoteQuery({
       client: ctx!.client,
@@ -335,16 +311,10 @@ describe('RemoteQuery', () => {
     });
     await collect(remote, 1);
     const doneP = drainToDone(remote);
-    // Simulate peer death: destroy the socket from underneath. Server-side
-    // SESSION_CLOSED would normally also race here, but we're testing the
-    // **stream-close** path explicitly.
     ctx!.socket.destroy();
     await doneP;
   });
 
-  // Verifies RpcClient.dispose() also ends the iterator (our own teardown,
-  // not peer-driven). Mirrors what cc-manager-client.openCcManagerSession's
-  // dispose() does when forceUpgrade soft-closes the cc session.
   it('iterator ends when RpcClient.dispose() runs', async () => {
     const remote = await createRemoteQuery({
       client: ctx!.client,
@@ -357,8 +327,6 @@ describe('RemoteQuery', () => {
     await doneP;
   });
 });
-
-/* ============================== helpers ============================== */
 
 async function collect(remote: RemoteQuery, count: number, timeoutMs = 2000): Promise<unknown[]> {
   const out: unknown[] = [];

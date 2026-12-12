@@ -1,29 +1,4 @@
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-/**
- * WorktreeChipsRow — folder chip + [分支 │ ☑ worktree] 联合控件。
- *
- * 2026-07(分支外显,Codex 风格)把 Branch 从齿轮 popover 提到独立 chip;
- * 2026-07-28 把 worktree 开关提为一级勾选 chip、齿轮 Advanced popover 移除;
- * 2026-07-29 用户裁决(对齐 Claude Code):分支与 worktree 合并为**一个** pill——
- * 左半分支区、竖分隔线、右半 checkbox + "worktree",两个点击区各管各的。
- *
- * 状态不变量:**勾选状态只属于用户**——
- *   - 系统/环境因素(切项目、探测结果、播种)永远不改 checkbox;资格不满足只是
- *     在 OFF 时禁用开启;
- *   - 用户切换开关、点击「用 worktree 开始」/「都不动，改用 worktree」、或在主目录不可原地切分支
- *     (busy / operation / occupied) 时直接点选列表里的其它分支，均写入同一勾选记忆;
- *   - 主目录可切且未勾时，选分支只切换主目录，不写源分支记忆、不联动开关。
- *
- * 2026-08-07 用户裁决(取代 2026-07-29「已 ON 保留关闭入口 + fail-closed」形态):
- * 勾选记忆**只对具备 worktree 资格的目录生效**——
- *   - 探测成功且确认不合格(非 git 仓库 / git 未安装 / 已在 worktree 内)时整条控件
- *     隐藏,发送侧按普通会话放行;记忆本身保留不动,回到合格目录自动恢复;
- *   - 探测进行中 / 探测失败(断线、老端通道缺失等)时**不算**确认不合格:已 ON 则
- *     照旧显示并由上层 fail closed 拦截——一次弱网不能把用户要求的隔离静默降级。
- * 两种状态的区分经 onConfirmedIneligibleChange 上报(null = 尚未确认)。
- *
- * worktree 名称 **自动生成**（不暴露 UI），由 useSuggestName 拉取后透传给上层。
- */
 
 import {
   useEffect,
@@ -63,8 +38,9 @@ import {
 } from './FolderPickerPopover';
 import { useBranchSync } from '@/hooks/useBranchSync';
 import { useWorkspaceClutter } from '@/hooks/useWorkspaceClutter';
-import { getMainCheckoutBlock, resolveBranchPick } from './branchPick';
+import { getMainCheckoutBlock, normalizeLocalBranch, resolveBranchPick } from './branchPick';
 import { useCheckout } from '@/hooks/useCheckout';
+import type { LinkedWorktreeInfo } from '../../../shared/worktreeCheckout';
 import {
   CheckoutError,
   CheckoutNotice,
@@ -75,30 +51,34 @@ import {
 import {
   BranchGuidePane,
   BranchSyncStatusSection,
+  DirtySourceWorktreeBanner,
   WorkspaceCleanupEntryRow,
   WorkspaceCleanupPane,
   WorktreeModeCard,
 } from './BranchWorkspaceSubpanes';
 import type { BranchCleanupFocusScopes } from '@/lib/branchCleanupPrompt';
 import type { ReactNode } from 'react';
-import { useBranches, useDetectCwd, useSuggestName } from '@/hooks/useWorktreeQueries';
+import { useBranches, useDetectCwd, useSparseProfiles, useSuggestName } from '@/hooks/useWorktreeQueries';
 import { getProjectPickerDisplayName } from '@/hooks/useProjectPickerOptions';
 import { toast } from '@/lib/toast';
+import {
+  readWorktreeSparseProfilePref,
+  resolveEffectiveSparseProfile,
+  writeWorktreeSparseProfilePref,
+} from '@/lib/worktreeSparseProfilePref';
+import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 
 export type FolderPickerMode = 'folder' | 'project';
 
-/** Derived for display/creation only; never persisted as a source preference. */
 export interface WorktreeDefaultSource {
   baseRepo: string | null;
   deviceId: string | null;
   sourceBranch: string;
 }
 
-/** The exact OFF label and its scoped refresh, shared with the explicit-start check. */
 export interface CheckoutBranchView {
   cwd: string | null;
   deviceId: string | null;
-  /** The displayed branch when a Git repo is confirmed, or `null` when probe settled without a branch chip. */
   displayedBranch: string | null;
   refresh: () => void;
 }
@@ -121,28 +101,52 @@ export interface WorkspaceCleanupRequestInfo {
   protectedWorktreePaths: string[];
 }
 
+export interface SelectedExistingWorktree {
+  path: string;
+  branch: string;
+  dirtyFiles?: number;
+}
+
+function formatShortWorktreePath(baseRepo: string | undefined, wtPath: string): string {
+  if (baseRepo) {
+    const normBase = baseRepo.replace(/[\\/]+$/, '');
+    const normWt = wtPath.replace(/[\\/]+$/, '');
+    const baseCmp = /^[A-Za-z]:/.test(normBase) ? normBase.toLowerCase() : normBase;
+    const wtCmp = /^[A-Za-z]:/.test(normWt) ? normWt.toLowerCase() : normWt;
+    if (
+      wtCmp.startsWith(baseCmp) &&
+      (normWt[normBase.length] === '/' || normWt[normBase.length] === '\\')
+    ) {
+      return normWt.slice(normBase.length + 1).replace(/\\/g, '/');
+    }
+  }
+  const parts = wtPath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) return `../${parts[parts.length - 1]}`;
+  return parts[0] ?? wtPath;
+}
+
 export interface WorktreeChipsRowProps {
   cwd: string | null;
-  // 接受 null:当 picker 选了"对话(不在项目中)"时,上游需要清掉 workingDir
-  // 让 send 流程按 workspaceKind='dialogue' 走。
   onSelectFolder?: (folderPath: string | null) => void;
   folderPickerOpen?: boolean;
   onFolderPickerOpenChange?: (open: boolean) => void;
   folderPickerMode?: FolderPickerMode;
   projectOptions?: readonly FolderPickerOption[];
-  /** Phase D — 添加远程项目入口的回调; 上层在 hasAnyAutoConnectHost 为 true
-   *  时才传, 透传给 FolderPickerPopover 决定是否渲染按钮。 */
   onAddRemoteProject?: () => void;
   emptyProjectLabel?: string;
   enabled: boolean;
-  /**
-   * 用户点击 checkbox 或显式「改用 worktree」按钮,上层必持久化
-   * (写工作端勾选记忆)。系统任何路径都不得调用它替用户翻状态。
-   */
   onEnabledChange: (v: boolean) => void;
+  isOneOff?: boolean;
+  oneOffSourceBranch?: string;
+  onEnableOneOff?: (branch?: string) => void;
+  onCancelOneOff?: () => void;
+  onPromoteOneOff?: () => void;
+  existingWorktree?: SelectedExistingWorktree | null;
+  onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
+  onReturnToMain?: () => void;
+  perProjectScope?: boolean;
   sourceBranch: string;
   onSourceBranchChange: (v: string) => void;
-  /** Parent's authoritative preference write state, including remote reconciliation. */
   preferenceSaving?: boolean;
   branchPreferenceSaving?: boolean;
   branchPreferenceError?: boolean;
@@ -150,46 +154,21 @@ export interface WorktreeChipsRowProps {
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
   onBaseRepoChange?: (baseRepo: string | null) => void;
-  /**
-   * 被控端是否支持 recoveryKey 预创建回收。null 表示当前探测结果尚未就绪；
-   * 上层发送侧必须把非 true 视为不具备该能力。
-   */
   onRecoveryKeyDiscardSupportChange?: (supported: boolean | null) => void;
-  /**
-   * 探测**成功**且确认目录不具备 worktree 资格(非 git 仓库 / git 未安装 / 已在
-   * worktree 内)时为 true;null = 探测中或探测失败(未确认,上层必须维持 fail
-   * closed)。true 时上层发送门放行普通会话——勾选记忆只对合格目录生效。
-   */
   onConfirmedIneligibleChange?: (confirmed: boolean | null) => void;
   onSuggestedNameChange?: (name: string) => void;
+  onEffectiveSparseProfileChange?: (profileId: string | null | undefined) => void;
   worktreeDisabled?: boolean;
-  /** Shared creation/environment gate for both halves of the joined control. */
+  sshHostId?: string | null;
+  sshOwnerGeneration?: number;
   disabled?: boolean;
-  /** Branch preference read/write gate; must not disable the checkbox half. */
   branchDisabled?: boolean;
-  /** Checkbox preference write gate; must not disable the branch half. */
   checkboxDisabled?: boolean;
-  /**
-   * device-link 被控端 deviceId。非空表示 cwd 是被控端路径,git 探测 / 分支列表 /
-   * 建议名全部经隧道在被控端执行(本机 git 对远程路径必然误报"不是 git 仓库")。
-   */
   deviceLinkDeviceId?: string | null;
-  /**
-   * relay 或目标设备重连代次。变化时重试远端 git 资格探测，避免一次断线
-   * 或超时把 worktree 资格永久缓存成不可用。
-   */
   deviceLinkReconnectEpoch?: number;
-  /**
-   * 渲染变体(2026-07-19 恢复 worktree 入口):统一创建页对齐 Figma 后项目选择
-   * 由页面自己的 mode pill 承担,'advancedOnly' 只渲染 [分支 chip][worktree chip]
-   * (git 探测/分支/建议名逻辑全保留);缺省 'full' = folder chip + 两 chip 原样。
-   */
   variant?: 'full' | 'advancedOnly';
-  /** true → 齿轮走 30px 紧凑版 + create-agent 控件 token,与新建页 mode pill 同排对齐。 */
   compact?: boolean;
-  /** Optional handoff when a diverged local branch has conflicts or dirty files and user asks Agent to resolve. */
   onResolveBranchConflict?: (info: DivergedBranchResolveInfo) => void;
-  /** Optional handoff when user asks AI to audit & tidy accumulated local branches and worktrees. */
   onOrganizeWorkspace?: (info: WorkspaceCleanupRequestInfo) => void;
 }
 
@@ -204,6 +183,15 @@ export function WorktreeChipsRow({
   emptyProjectLabel,
   enabled,
   onEnabledChange,
+  isOneOff = false,
+  oneOffSourceBranch = '',
+  onEnableOneOff,
+  onCancelOneOff,
+  onPromoteOneOff,
+  existingWorktree = null,
+  onSelectExistingWorktree,
+  onReturnToMain,
+  perProjectScope = false,
   sourceBranch,
   onSourceBranchChange,
   preferenceSaving = false,
@@ -216,7 +204,10 @@ export function WorktreeChipsRow({
   onRecoveryKeyDiscardSupportChange,
   onConfirmedIneligibleChange,
   onSuggestedNameChange,
+  onEffectiveSparseProfileChange,
   worktreeDisabled,
+  sshHostId,
+  sshOwnerGeneration,
   disabled,
   branchDisabled,
   checkboxDisabled,
@@ -228,27 +219,60 @@ export function WorktreeChipsRow({
   onOrganizeWorkspace,
 }: WorktreeChipsRowProps) {
   const { t } = useTranslation();
-  // 统一创建页的 project-picker 模式下, cwd 为空表示即将创建纯对话。
-  // worktree/branch 依赖真实项目目录,这里隐藏 Advanced 并清掉残留状态。
   const advancedHidden = folderPickerMode === 'project' && !cwd;
+  const sshTarget = useMemo(
+    () => worktreeDisabled && sshHostId && cwd && !deviceLinkDeviceId
+      ? { remoteHostId: sshHostId, workingDir: cwd, ownerGeneration: sshOwnerGeneration }
+      : null,
+    [worktreeDisabled, sshHostId, cwd, deviceLinkDeviceId, sshOwnerGeneration],
+  );
+  const [sshBranch, setSshBranch] = useState<{ target: typeof sshTarget; label: string | null }>();
+  useEffect(() => {
+    if (!sshTarget) return;
+    let revision = 0;
+    let hostReady: boolean | undefined;
+    const readHead = async () => {
+      const request = ++revision;
+      const head = await window.electronAPI.gitContext?.getForSshDraft?.({
+        remoteHostId: sshTarget.remoteHostId,
+        workingDir: sshTarget.workingDir,
+      }).catch(() => null);
+      if (request !== revision) return;
+      const label = head?.kind === 'detached' ? head.shortSha : head?.branch ?? null;
+      setSshBranch({ target: sshTarget, label });
+    };
+    const unsubscribe = window.electronAPI.remoteSsh?.onStatusChanged?.((host) => {
+      if (host.config.id !== sshTarget.remoteHostId) return;
+      const ready = host.status === 'ready';
+      if (hostReady === ready) return;
+      hostReady = ready;
+      if (ready) {
+        void readHead();
+      } else {
+        revision++;
+        setSshBranch({ target: sshTarget, label: null });
+      }
+    });
+    void readHead();
+    return () => {
+      revision++;
+      unsubscribe?.();
+    };
+  }, [sshTarget]);
+  const sshBranchLabel = sshTarget && sshBranch?.target === sshTarget ? sshBranch.label : null;
+
   const [branchCheckEpoch, setBranchCheckEpoch] = useState(0);
   const detect = useDetectCwd(
     worktreeDisabled ? null : (cwd ?? null),
     deviceLinkDeviceId,
     deviceLinkReconnectEpoch + branchCheckEpoch,
   );
-  // 探测成功且三种资格(已装 git / 是 git 仓库 / 未嵌套)同时满足为 true;
-  // detect.data 未到达(探测中/失败)时为 null——与「确认不合格」不同,后者必须
-  // fail closed。baseRepo 与 confirmedIneligible 皆从此派生,保证两处使用同一条件。
   const gitEligible: boolean | null = detect.data
     ? detect.data.gitInstalled && detect.data.isGitRepo && !detect.data.isInsideWorktree
     : null;
   const baseRepo = gitEligible ? (detect.data!.repoRoot ?? null) : null;
   const confirmedIneligible: boolean | null = detect.data ? !gitEligible : null;
 
-  // 只有明确具备 worktree 资格的仓库才向发送侧提供 repoRoot。发送 / Goal 的 ON 门
-  // 据此 fail closed，不能静默降级。useDetectCwd 同时按 {cwd, deviceId} 做 render
-  // 阶段 fence，切目标时这里先写 null。
   useLayoutEffect(() => {
     onBaseRepoChange?.(baseRepo);
     onRecoveryKeyDiscardSupportChange?.(
@@ -258,8 +282,6 @@ export function WorktreeChipsRow({
   }, [
     baseRepo,
     detect.data,
-    // confirmedIneligible 从 detect.data 纯派生，同一 render 下与 detect.data 同步变化；
-    // 保留仅满足 exhaustive-deps lint，运行时不会独立触发此 effect。
     confirmedIneligible,
     onBaseRepoChange,
     onRecoveryKeyDiscardSupportChange,
@@ -269,36 +291,113 @@ export function WorktreeChipsRow({
   const cantUseReason = useMemo<string | null>(() => {
     if (detect.loading) return t('newChat.worktree.detecting');
     if (!detect.data) {
-      // 探测失败(非 loading 且无回包):与「确认非 git」不同,这里维持 fail closed,
-      // 控件保留、给出失败原因,不能让一次断线看起来像"目录不合格被隐藏"。
-      // worktreeDisabled 时根本没发起探测(hook 收到 null),不属于失败。
       return cwd && !worktreeDisabled ? t('newChat.worktree.detectFailed') : null;
     }
     const d = detect.data;
     if (!d.gitInstalled) return t('newChat.worktree.gitMissing');
     if (!d.isGitRepo) return t('newChat.worktree.notGitRepo');
-    // 2026-08-07 裁决:isInsideWorktree 时 confirmedIneligible=true → 整条控件隐藏,
-    // 此分支的 tooltip 当前不可达,但保留以解耦 cantUseReason 与控件显隐逻辑。
     if (d.isInsideWorktree) return t('newChat.worktree.alreadyInWorktree');
     return null;
   }, [cwd, detect.data, detect.loading, t, worktreeDisabled]);
 
   const environmentDisabled =
     worktreeDisabled || !!cantUseReason || detect.loading || !cwd || baseRepo === null;
-  const switchDisabled = disabled || checkboxDisabled || (environmentDisabled && !enabled);
+  const [internalMainOnce, setInternalMainOnce] = useState(false);
+  const enabledForDraft = enabled && !internalMainOnce;
+  const switchDisabled = disabled || checkboxDisabled || (environmentDisabled && !enabledForDraft);
 
-  // 状态不变量:这里**没有**任何自动改写 enabled 的 effect——勾选状态只属于用户,
-  // 资格不满足时 OFF 不能开启；已 ON 必须仍能显式关闭，发送侧同时保留输入并阻塞创建。
+  const [internalOneOff, setInternalOneOff] = useState<{ branch?: string } | null>(null);
+  const [internalExistingWt, setInternalExistingWt] = useState<SelectedExistingWorktree | null>(null);
+  useEffect(() => {
+    setInternalOneOff(null);
+    setInternalExistingWt(null);
+    setInternalMainOnce(false);
+  }, [cwd, baseRepo, deviceLinkDeviceId]);
 
-  const effectiveWorktreeEnabled = enabled && !advancedHidden && !worktreeDisabled;
-  // 分支列表懒加载 latch:worktree 未开时不预拉,首次点开分支 chip 菜单才拉,
-  // 之后保持订阅(baseRepo 变化由 hook 自身依赖触发重拉)。
+  const effectiveExistingWorktree = onSelectExistingWorktree ? existingWorktree : internalExistingWt;
+  const effectiveOneOff = onEnableOneOff ? isOneOff : internalOneOff !== null;
+  const effectiveOneOffBranch = onEnableOneOff ? oneOffSourceBranch : (internalOneOff?.branch ?? '');
+  const effectiveWorktreeEnabled =
+    (enabledForDraft || effectiveOneOff) && !effectiveExistingWorktree && !advancedHidden && !worktreeDisabled;
   const [branchListWanted, setBranchListWanted] = useState(false);
   const branches = useBranches(
     effectiveWorktreeEnabled || branchListWanted ? baseRepo : null,
     deviceLinkDeviceId,
   );
   const suggested = useSuggestName(effectiveWorktreeEnabled ? baseRepo : null, deviceLinkDeviceId);
+  const sparseProfiles = useSparseProfiles(
+    effectiveWorktreeEnabled || branchListWanted ? baseRepo : null,
+    deviceLinkDeviceId,
+  );
+  const [savedSparseProfilePref, setSavedSparseProfilePref] = useState<{
+    deviceId: string | null;
+    baseRepo: string | null;
+    value: string | null | undefined;
+  }>({ deviceId: null, baseRepo: null, value: undefined });
+  const currentSparseTargetDeviceId = deviceLinkDeviceId ?? null;
+  const [sparseProfileFailureFullCheckout, setSparseProfileFailureFullCheckout] = useState(false);
+  useEffect(() => {
+    setSparseProfileFailureFullCheckout(false);
+  }, [currentSparseTargetDeviceId, baseRepo]);
+  useEffect(() => {
+    if (!baseRepo) {
+      setSavedSparseProfilePref({ deviceId: currentSparseTargetDeviceId, baseRepo: null, value: undefined });
+      return;
+    }
+    setSavedSparseProfilePref({
+      deviceId: currentSparseTargetDeviceId,
+      baseRepo,
+      value: readWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo),
+    });
+  }, [currentSparseTargetDeviceId, baseRepo]);
+  const alignedSparseProfilePref =
+    savedSparseProfilePref.baseRepo === baseRepo
+    && savedSparseProfilePref.deviceId === currentSparseTargetDeviceId
+      ? savedSparseProfilePref.value
+      : baseRepo
+        ? readWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo)
+        : undefined;
+  const resolvedSparseProfile = useMemo((): string | null | undefined => {
+    if (sparseProfiles.failed) {
+      if (sparseProfileFailureFullCheckout) return null;
+      return alignedSparseProfilePref === undefined ? undefined : alignedSparseProfilePref;
+    }
+    return resolveEffectiveSparseProfile(
+      sparseProfiles.profiles,
+      sparseProfiles.defaultProfile,
+      alignedSparseProfilePref,
+    );
+  }, [
+    alignedSparseProfilePref,
+    sparseProfileFailureFullCheckout,
+    sparseProfiles.defaultProfile,
+    sparseProfiles.failed,
+    sparseProfiles.profiles,
+  ]);
+  const effectiveSparseProfile = !effectiveWorktreeEnabled
+    ? null
+    : sparseProfiles.loading || !baseRepo ? undefined : resolvedSparseProfile;
+  const sparseProfileLoadBlocked =
+    effectiveWorktreeEnabled && effectiveSparseProfile === undefined && sparseProfiles.failed;
+  useLayoutEffect(() => {
+    onEffectiveSparseProfileChange?.(effectiveSparseProfile);
+  }, [effectiveSparseProfile, onEffectiveSparseProfileChange]);
+  const handleSparseProfileChange = useCallback(
+    (nextProfileId: string | null) => {
+      if (!baseRepo) return;
+      writeWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo, nextProfileId);
+      setSavedSparseProfilePref({
+        deviceId: currentSparseTargetDeviceId,
+        baseRepo,
+        value: nextProfileId,
+      });
+    },
+    [currentSparseTargetDeviceId, baseRepo],
+  );
+  const handleSparseProfileFailureFullCheckout = useCallback(() => {
+    setSparseProfileFailureFullCheckout(true);
+    handleSparseProfileChange(null);
+  }, [handleSparseProfileChange]);
 
   const lastNameRef = useRef('');
   useEffect(() => {
@@ -318,8 +417,6 @@ export function WorktreeChipsRow({
     [cwd, projectOptions],
   );
 
-  // project 模式下 cwd 为空就是"对话"默认上下文,但 chip 仍可打开 picker
-  // 切到项目;folder 模式保留原来的"选择文件夹"语义。
   const folderSelectLabel =
     folderPickerMode === 'project' && !cwd
       ? (emptyProjectLabel ?? t('newChat.folderPicker.dialogue'))
@@ -327,7 +424,6 @@ export function WorktreeChipsRow({
         ? t('newChat.folderPicker.selectProject')
         : t('newChat.folderPicker.selectFolder');
 
-  // ── 分支 chip 状态 ──
   const currentBranch = detect.data?.currentBranch ?? null;
   const autoWorktreeFallbackRef = useRef<((branch: string) => boolean) | undefined>(undefined);
   const onAutoWorktree = useCallback(
@@ -351,8 +447,6 @@ export function WorktreeChipsRow({
     if (detect.data?.supportsCheckout) {
       void checkout.refresh();
     } else {
-      // Older controlled computers have no checkout status. Refresh their
-      // existing probe (and the branch list only if it was already requested).
       setBranchCheckEpoch((epoch) => epoch + 1);
       if (branchListWanted) branches.refetch();
     }
@@ -395,14 +489,15 @@ export function WorktreeChipsRow({
       sourceBranch: baseRepo ? defaultSourceBranch : '',
     });
   }, [baseRepo, deviceLinkDeviceId, defaultSourceBranch, onDefaultSourceBranchChange]);
-  const branchLabel = effectiveWorktreeEnabled
-    ? sourceBranch || defaultSourceBranch || actualBranch
-    : actualBranch;
-  // 确认不合格(2026-08-07 裁决)→ 整条控件隐藏,勾选记忆保留、发送侧放行普通会话;
-  // 探测中/失败(confirmedIneligible === null)时已 ON 仍显示,由上层 fail closed。
+  const branchLabel = effectiveExistingWorktree
+    ? effectiveExistingWorktree.branch
+    : effectiveWorktreeEnabled
+      ? (effectiveOneOff && effectiveOneOffBranch) || sourceBranch || defaultSourceBranch || actualBranch
+      : actualBranch;
   const showBranchChip =
-    !advancedHidden && confirmedIneligible !== true && (enabled || !!detect.data?.isGitRepo);
-  // 分支选择与 checkbox 是两条独立轴；仅环境不具备 worktree 资格或创建在途时禁用。
+    !advancedHidden &&
+    confirmedIneligible !== true &&
+    (enabledForDraft || effectiveOneOff || !!effectiveExistingWorktree || !!detect.data?.isGitRepo);
   const branchInteractive =
     !(disabled || branchDisabled || environmentDisabled || checkout.busy) &&
     baseRepo !== null &&
@@ -413,57 +508,117 @@ export function WorktreeChipsRow({
   const canAutoWorktreeFromPreflight =
     !switchDisabled && !environmentDisabled && !effectiveWorktreeEnabled && !branchDisabled;
   const canFallbackToWorktree = canUseWorktree && !branchDisabled;
-  const [pendingAutoWorktree, setPendingAutoWorktree] = useState<{
-    branch: string;
-    repo: string | null;
-    deviceId: string | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!pendingAutoWorktree) return;
-    if (
-      pendingAutoWorktree.repo !== baseRepo ||
-      pendingAutoWorktree.deviceId !== (deviceLinkDeviceId ?? null)
-    ) {
-      setPendingAutoWorktree(null);
-      return;
-    }
-    if (preferenceSaving || branchPreferenceSaving) return;
-    if (enabled && sourceBranch === pendingAutoWorktree.branch && !branchPreferenceError) {
-      toast.info(
-        t('newChat.checkout.autoWorktreeEnabled', {
-          branch: pendingAutoWorktree.branch.replace(/^refs\/remotes\//, ''),
-        }),
-        { duration: 4000 },
-      );
-    } else {
-      toast.error(t('newChat.checkout.autoWorktreeSaveFailed'));
-    }
-    setPendingAutoWorktree(null);
-  }, [
-    pendingAutoWorktree,
-    baseRepo,
-    deviceLinkDeviceId,
-    preferenceSaving,
-    branchPreferenceSaving,
-    branchPreferenceError,
-    enabled,
-    sourceBranch,
-    t,
-  ]);
-  const useWorktree = useCallback(
-    (branch?: string, opts?: { notify?: boolean }) => {
-      if (branch) onSourceBranchChange(branch);
-      onEnabledChange(true);
-      checkout.usedWorktree();
-      if (opts?.notify && branch) {
-        setPendingAutoWorktree({ branch, repo: baseRepo, deviceId: deviceLinkDeviceId ?? null });
+
+  const setExistingWorktreeSelection = useCallback(
+    (wt: SelectedExistingWorktree | null) => {
+      if (onSelectExistingWorktree) {
+        onSelectExistingWorktree(wt);
+      } else {
+        setInternalExistingWt(wt);
+      }
+      if (wt) {
+        if (onCancelOneOff) onCancelOneOff();
+        else setInternalOneOff(null);
       }
     },
-    [onSourceBranchChange, onEnabledChange, checkout.usedWorktree, baseRepo, deviceLinkDeviceId],
+    [onSelectExistingWorktree, onCancelOneOff],
   );
+
+  const useWorktreeOnce = useCallback(
+    (branch?: string, opts?: { notify?: boolean }) => {
+      const targetBranch = branch || sourceBranch || defaultSourceBranch || actualBranch;
+      setExistingWorktreeSelection(null);
+      if (onEnableOneOff) {
+        onEnableOneOff(targetBranch);
+      } else {
+        setInternalOneOff({ branch: targetBranch });
+      }
+      checkout.usedWorktree();
+      if (opts?.notify && targetBranch) {
+        toast.info(
+          t('newChat.checkout.oneOffWorktreeEnabled', {
+            branch: targetBranch.replace(/^refs\/remotes\//, ''),
+          }),
+          { duration: 3500 },
+        );
+      }
+    },
+    [
+      sourceBranch,
+      defaultSourceBranch,
+      actualBranch,
+      setExistingWorktreeSelection,
+      onEnableOneOff,
+      checkout.usedWorktree,
+      t,
+    ],
+  );
+
+  const handleCancelOneOff = useCallback(() => {
+    if (onCancelOneOff) onCancelOneOff();
+    else setInternalOneOff(null);
+  }, [onCancelOneOff]);
+
+  const returnToMain = useCallback(() => {
+    if (onReturnToMain) {
+      onReturnToMain();
+    } else {
+      setExistingWorktreeSelection(null);
+      handleCancelOneOff();
+      setInternalMainOnce(true);
+    }
+  }, [onReturnToMain, setExistingWorktreeSelection, handleCancelOneOff]);
+
+  const handlePromoteOneOff = useCallback(() => {
+    if (onPromoteOneOff) {
+      onPromoteOneOff();
+      return;
+    }
+    if (effectiveOneOffBranch) onSourceBranchChange(effectiveOneOffBranch);
+    setInternalMainOnce(false);
+    onEnabledChange(true);
+    setInternalOneOff(null);
+  }, [onPromoteOneOff, effectiveOneOffBranch, onSourceBranchChange, onEnabledChange]);
+
+  const handleToggleNewCopy = useCallback(
+    (next: boolean) => {
+      if (next) {
+        setExistingWorktreeSelection(null);
+        if (effectiveOneOff && onPromoteOneOff) {
+          onPromoteOneOff();
+          return;
+        }
+        setInternalMainOnce(false);
+        onEnabledChange(true);
+      } else {
+        if (effectiveOneOff) {
+          handleCancelOneOff();
+          return;
+        }
+        onEnabledChange(false);
+      }
+    },
+    [setExistingWorktreeSelection, effectiveOneOff, onPromoteOneOff, onEnabledChange, handleCancelOneOff],
+  );
+
+  const handleSourceBranchPick = useCallback(
+    (branch: string) => {
+      if (effectiveOneOff && onEnableOneOff) {
+        onEnableOneOff(branch);
+        return;
+      }
+      if (effectiveOneOff) {
+        setInternalOneOff({ branch });
+        return;
+      }
+      onSourceBranchChange(branch);
+    },
+    [effectiveOneOff, onEnableOneOff, onSourceBranchChange],
+  );
+
   autoWorktreeFallbackRef.current = (branch: string) => {
     if (!canAutoWorktreeFromPreflight) return false;
-    useWorktree(branch, { notify: true });
+    useWorktreeOnce(branch, { notify: true });
     return true;
   };
   const menuStatus = !effectiveWorktreeEnabled ? checkout.status : undefined;
@@ -477,27 +632,50 @@ export function WorktreeChipsRow({
         {
           worktreeEnabled: effectiveWorktreeEnabled,
           currentBranch: actualBranch,
-          sourceBranch,
+          sourceBranch: effectiveOneOff && effectiveOneOffBranch ? effectiveOneOffBranch : sourceBranch,
+          inExistingWorktree: !!effectiveExistingWorktree,
           fallbackToWorktree: canFallbackToWorktree && fallbackBlock !== null,
         },
         picked,
       );
-      if (effect.kind === 'set-source') onSourceBranchChange(effect.branch);
-      if (effect.kind === 'use-worktree') useWorktree(effect.branch, { notify: true });
-      if (effect.kind === 'checkout') void checkout.pick(effect.branch);
+      if (effect.kind === 'return-to-main') {
+        returnToMain();
+        toast.info(t('newChat.workspaceCapsule.returnedToMainToast', { branch: actualBranch }));
+      }
+      if (effect.kind === 'set-source') handleSourceBranchPick(effect.branch);
+      if (effect.kind === 'use-worktree-once') useWorktreeOnce(effect.branch, { notify: true });
+      if (effect.kind === 'checkout') {
+        if (effectiveExistingWorktree) returnToMain();
+        void checkout.pick(effect.branch);
+      }
     },
     [
       effectiveWorktreeEnabled,
       menuStatus,
       actualBranch,
+      effectiveOneOff,
+      effectiveOneOffBranch,
       sourceBranch,
+      effectiveExistingWorktree,
       canFallbackToWorktree,
-      onSourceBranchChange,
-      useWorktree,
+      returnToMain,
+      handleSourceBranchPick,
+      useWorktreeOnce,
       checkout.pick,
+      t,
     ],
   );
-  const branchWorktree = showBranchChip ? (
+  useEffect(() => {
+    if (!effectiveExistingWorktree || !checkout.status) return;
+    const stillPresent = checkout.status.linkedWorktrees?.some(
+      (wt) => wt.path === effectiveExistingWorktree.path,
+    );
+    if (!stillPresent) {
+      setExistingWorktreeSelection(null);
+    }
+  }, [checkout.status, effectiveExistingWorktree, setExistingWorktreeSelection]);
+
+  const branchWorktree = showBranchChip || sshBranchLabel ? (
     <>
       <div className="min-w-0">
         <BranchWorktreeChip
@@ -505,24 +683,62 @@ export function WorktreeChipsRow({
           deviceId={deviceLinkDeviceId}
           remoteDefaultBranch={branches.remoteDefaultBranch}
           branchLabel={branchLabel}
+          branchDisplayLabel={sshTarget ? sshBranchLabel : undefined}
+          readOnlyHead={!!sshTarget}
+          mainBranch={actualBranch}
           branches={branches.branches}
           branchesLoading={branches.loading}
           branchesFailed={branches.failed}
           onRetryBranches={branches.refetch}
-          checked={enabled}
-          branchSourceSelected={effectiveWorktreeEnabled && !!sourceBranch}
+          checked={enabledForDraft && !effectiveExistingWorktree}
+          branchOnly={!!sshTarget && !enabledForDraft}
+          isOneOff={effectiveOneOff}
+          existingWorktree={effectiveExistingWorktree}
+          linkedWorktrees={checkout.status?.linkedWorktrees}
+          perProjectScope={perProjectScope && !deviceLinkDeviceId}
+          branchSourceSelected={effectiveWorktreeEnabled && !!(effectiveOneOffBranch || sourceBranch)}
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
           checkboxDisabled={switchDisabled || checkout.busy}
+          exitDisabled={disabled || checkout.busy || preferenceSaving}
           cantUseReason={cantUseReason ?? undefined}
+          sparseProfiles={sparseProfiles.profiles}
+          selectedSparseProfile={resolvedSparseProfile}
+          onSparseProfileChange={handleSparseProfileChange}
+          sparseProfileLoadFailed={sparseProfileLoadBlocked}
+          onRetrySparseProfiles={sparseProfiles.retry}
+          onUseFullCheckout={handleSparseProfileFailureFullCheckout}
           onPick={handleBranchPick}
+          onSelectExistingWorktree={(wt) => {
+            if (wt) {
+              setExistingWorktreeSelection(wt);
+              toast.info(
+                wt.dirtyFiles && wt.dirtyFiles > 0
+                  ? t('newChat.workspaceCapsule.enteredExistingDirtyToast', {
+                      branch: wt.branch,
+                      count: wt.dirtyFiles,
+                    })
+                  : t('newChat.workspaceCapsule.enteredExistingToast', { branch: wt.branch }),
+                { duration: 3500 },
+              );
+            } else {
+              returnToMain();
+              toast.info(t('newChat.workspaceCapsule.returnedToMainToast', { branch: actualBranch }));
+            }
+          }}
+          onUseWorktreeOnce={(branch) => useWorktreeOnce(branch, { notify: true })}
+          onCancelOneOff={handleCancelOneOff}
+          onPromoteOneOff={handlePromoteOneOff}
+          onDirectCleanupDone={() => {
+            void checkout.refresh();
+            branches.refetch();
+          }}
           onOpenRequested={() => {
             void checkout.refresh();
             setBranchListWanted(true);
-            // 打开菜单时在后台刷新分支列表（若上次拉取失败也会顺带重试）。
             branches.refetch();
           }}
-          onToggle={onEnabledChange}
+          onToggle={handleToggleNewCopy}
           optionDisabledReason={
             effectiveWorktreeEnabled
               ? undefined
@@ -557,7 +773,7 @@ export function WorktreeChipsRow({
                   !menuStatus.blocked ? (
                     <CheckoutSessions
                       status={menuStatus}
-                      onUseWorktree={canUseWorktree ? () => useWorktree() : undefined}
+                      onUseWorktree={canUseWorktree ? () => useWorktreeOnce(undefined, { notify: false }) : undefined}
                     />
                   ) : (
                     menuStatus.blocked !== 'occupied' && (
@@ -570,7 +786,7 @@ export function WorktreeChipsRow({
                               compact
                               size="sm"
                               variant="secondary"
-                              onClick={() => useWorktree()}
+                              onClick={() => useWorktreeOnce(undefined, { notify: false })}
                             >
                               {t('newChat.checkout.useWorktree')}
                             </Button>
@@ -598,13 +814,11 @@ export function WorktreeChipsRow({
       </div>
       <CheckoutDialog
         checkout={checkout}
-        onUseWorktree={canUseWorktree ? useWorktree : undefined}
+        onUseWorktree={canUseWorktree ? (branch) => useWorktreeOnce(branch, { notify: false }) : undefined}
       />
     </>
   ) : null;
 
-  // advancedOnly:项目选择交给页面自己的 pill,这里出 [分支 │ ☑ worktree] 联合控件
-  // (cwd 为空时不渲染；环境失效但记忆仍 ON 时保留关闭入口)。
   if (variant === 'advancedOnly') {
     if (advancedHidden) return null;
     return branchWorktree;
@@ -620,8 +834,6 @@ export function WorktreeChipsRow({
         onAddRemoteProject={onAddRemoteProject}
         cwd={cwd}
         onSelect={(path, source) => {
-          // "对话(不在项目中)" 入口:把 cwd 清掉,上游按 workspaceKind='dialogue'
-          // 走 send 流程;不写 recent(它不是个真目录)。
           if (source === 'dialogue') {
             onSelectFolder?.(null);
             return;
@@ -637,8 +849,6 @@ export function WorktreeChipsRow({
     </div>
   );
 }
-
-// ── 主操作：folder chip（42px 大 chip） ──────────────────────
 
 function FolderChipBig({
   folderName,
@@ -711,8 +921,6 @@ function FolderChipBig({
           ) : (
             <Folder size={15} className="shrink-0" />
           )}
-          {/* project 模式占位 label "对话"(CJK)视觉重心比 icon 偏高,nudge 1px
-              居中;选中项目后(cwd 有值)项目名多为英文/混排,保持默认基线。 */}
           <span
             className={cn(
               'truncate max-w-[240px]',
@@ -728,26 +936,42 @@ function FolderChipBig({
   );
 }
 
-// ── 单胶囊工作区与分支控件(2026-11-28 用户裁决:单胶囊 + 弹层渐进披露 + 分级 AI 整理) ──
-
 export function BranchWorktreeChip({
   baseRepo,
   deviceId,
   remoteDefaultBranch,
   branchLabel,
   branchDisplayLabel = branchLabel.replace(/^refs\/remotes\//, ''),
+  mainBranch,
   branchOnly = false,
+  readOnlyHead = false,
   branches,
   branchesLoading,
   branchesFailed,
   onRetryBranches,
   checked,
+  isOneOff = false,
+  existingWorktree = null,
+  linkedWorktrees,
+  perProjectScope = false,
   branchSourceSelected,
   branchInteractive,
   checkoutBusy = false,
   checkboxDisabled,
+  exitDisabled = false,
   cantUseReason,
+  sparseProfiles,
+  selectedSparseProfile,
+  onSparseProfileChange,
+  sparseProfileLoadFailed = false,
+  onRetrySparseProfiles,
+  onUseFullCheckout,
   onPick,
+  onSelectExistingWorktree,
+  onUseWorktreeOnce,
+  onCancelOneOff,
+  onPromoteOneOff,
+  onDirectCleanupDone,
   onOpenRequested,
   onToggle,
   compact,
@@ -768,41 +992,96 @@ export function BranchWorktreeChip({
   deviceId?: string | null;
   remoteDefaultBranch?: string;
   branchLabel: string;
-  /** Display text only; branchLabel remains the selection value. */
-  branchDisplayLabel?: string;
+  branchDisplayLabel?: string | null;
+  mainBranch?: string;
   branchOnly?: boolean;
+  readOnlyHead?: boolean;
   branches: string[];
   branchesLoading: boolean;
-  /** 上次分支列表请求失败(区分于"仓库没分支"),菜单给重试入口。 */
   branchesFailed: boolean;
   onRetryBranches: () => void;
-  /** worktree 开关状态(工作端记忆原样直出;禁用时也照常显示,不做视觉造假)。 */
   checked: boolean;
-  /** 用户是否已经显式选择过源分支(用于区分 tooltip 与首次展示的当前 HEAD)。 */
+  isOneOff?: boolean;
+  existingWorktree?: SelectedExistingWorktree | null;
+  linkedWorktrees?: LinkedWorktreeInfo[];
+  perProjectScope?: boolean;
   branchSourceSelected: boolean;
-  /** 分支列表是否可交互(与 worktree 开关独立)。 */
   branchInteractive: boolean;
-  /** Preserve the chevron slot while checkout temporarily disables the menu. */
   checkoutBusy?: boolean;
   checkboxDisabled?: boolean;
+  exitDisabled?: boolean;
   cantUseReason?: string;
+  sparseProfiles?: readonly WorktreeSparseProfileOption[];
+  selectedSparseProfile?: string | null | undefined;
+  onSparseProfileChange?: (profileId: string | null) => void;
+  sparseProfileLoadFailed?: boolean;
+  onRetrySparseProfiles?: () => void;
+  onUseFullCheckout?: () => void;
   onPick: (branch: string) => void;
-  /** 菜单打开时刷新分支列表和切换资格。 */
+  onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
+  onUseWorktreeOnce?: (branch?: string) => void;
+  onCancelOneOff?: () => void;
+  onPromoteOneOff?: () => void;
+  onDirectCleanupDone?: () => void;
   onOpenRequested: () => void;
-  /** Switch 与显式「改用 worktree」按钮共用的偏好写入路径。 */
   onToggle: (v: boolean) => void;
   compact?: boolean;
 }) {
   const { t } = useTranslation();
 
+  const effectiveNewCopyMode = !branchOnly && !existingWorktree && (checked || isOneOff);
+  const capsuleMode: 'main' | 'existing' | 'new' | 'oneoff' = branchOnly
+    ? 'main'
+    : existingWorktree
+      ? 'existing'
+      : isOneOff
+        ? 'oneoff'
+        : checked
+          ? 'new'
+          : 'main';
+
   const sync = useBranchSync(baseRepo, branchLabel, deviceId);
-  const clutter = useWorkspaceClutter(baseRepo, deviceId, !branchOnly && !!onOrganizeWorkspace);
+  const hasDirectCleanupApi =
+    !deviceId &&
+    !!baseRepo &&
+    typeof window.electronAPI?.worktreeCleanupCandidates === 'function' &&
+    typeof window.electronAPI?.worktreeCleanupIdle === 'function';
+  const canShowCleanup = !branchOnly && (!!onOrganizeWorkspace || hasDirectCleanupApi);
+  const clutter = useWorkspaceClutter(baseRepo, deviceId, canShowCleanup);
+
+  const normalizedLinkedMap = useMemo(() => {
+    const map = new Map<string, LinkedWorktreeInfo>();
+    if (branchOnly || !linkedWorktrees?.length) return map;
+    for (const wt of linkedWorktrees) {
+      const key = normalizeLocalBranch(wt.branch);
+      if (key && !map.has(key)) map.set(key, wt);
+    }
+    return map;
+  }, [branchOnly, linkedWorktrees]);
+
+  const localBranchesDeduped = useMemo(() => {
+    if (normalizedLinkedMap.size === 0) return branches;
+    return branches.filter((b) => !normalizedLinkedMap.has(normalizeLocalBranch(b)));
+  }, [branches, normalizedLinkedMap]);
+
   const allBranches = useMemo(
-    () => (remoteDefaultBranch ? [remoteDefaultBranch, ...branches] : branches),
-    [checked, branchOnly, remoteDefaultBranch, branches],
+    () => (remoteDefaultBranch ? [remoteDefaultBranch, ...localBranchesDeduped] : localBranchesDeduped),
+    [remoteDefaultBranch, localBranchesDeduped],
   );
   const displayBranch = (value: string) =>
     value === remoteDefaultBranch ? value.replace(/^refs\/remotes\//, '') : value;
+
+  const dirtySourceWorktree = useMemo(() => {
+    if (!effectiveNewCopyMode || !linkedWorktrees?.length) return null;
+    const key = normalizeLocalBranch(branchLabel);
+    if (!key) return null;
+    return (
+      linkedWorktrees.find(
+        (wt) => normalizeLocalBranch(wt.branch) === key && (wt.dirtyFiles ?? 0) > 0,
+      ) ?? null
+    );
+  }, [effectiveNewCopyMode, linkedWorktrees, branchLabel]);
+
   const syncDisabled = sync.disabled || checkoutBusy;
   const canAskAgentOnDiverged = Boolean(
     onResolveBranchConflict &&
@@ -837,29 +1116,90 @@ export function BranchWorktreeChip({
     });
   };
 
-  // 单胶囊下 worktree Switch 在弹层内，因此只要具备分支交互或可看/切 worktree 开关，胶囊就允许打开弹层。
   const canOpenPopover =
     !checkoutBusy &&
-    (branchInteractive || (!branchOnly && (!checkboxDisabled || !!cantUseReason || checked)));
+    (branchInteractive ||
+      (!branchOnly && (!checkboxDisabled || !!cantUseReason || checked || isOneOff || !!existingWorktree)));
 
-  // 分支菜单内搜索词(2026-08-20 用户裁决:对齐 Codex 分支选择器,菜单顶部加搜索框)。
-  // 菜单关闭即清空——搜索只是本次挑选的临时过滤,不是需要记忆的偏好。
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [secondaryPane, setSecondaryPane] = useState<null | 'guide' | 'cleanup'>(null);
   const [checkingRemote, setCheckingRemote] = useState(false);
   const [branchQuery, setBranchQuery] = useState('');
+  const [busyChoicePath, setBusyChoicePath] = useState<string | null>(null);
   const normalizedBranchQuery = branchQuery.trim().toLowerCase();
-  const visibleBranches = normalizedBranchQuery
-    ? allBranches.filter((b) => displayBranch(b).toLowerCase().includes(normalizedBranchQuery))
-    : allBranches;
 
-  // 组合框键盘导航(2026-09-08 Codex review:改用 aria-activedescendant 组合框结构):
-  // 焦点始终留在输入框,方向键只移动高亮项,Enter 选中高亮项——不再依赖菜单
-  // typeahead 或焦点冒泡,可打印字符输入与选项导航各走各的,互不干扰。
+  const visibleLinkedWorktrees = useMemo(() => {
+    if (branchOnly || !linkedWorktrees?.length) return [] as LinkedWorktreeInfo[];
+    if (!normalizedBranchQuery) return linkedWorktrees;
+    return linkedWorktrees.filter(
+      (wt) =>
+        wt.branch.toLowerCase().includes(normalizedBranchQuery) ||
+        wt.path.toLowerCase().includes(normalizedBranchQuery),
+    );
+  }, [branchOnly, linkedWorktrees, normalizedBranchQuery]);
+
+  const visibleRemoteBranches = useMemo(() => {
+    if (!remoteDefaultBranch) return [] as string[];
+    if (!normalizedBranchQuery) return [remoteDefaultBranch];
+    return displayBranch(remoteDefaultBranch).toLowerCase().includes(normalizedBranchQuery)
+      ? [remoteDefaultBranch]
+      : [];
+  }, [remoteDefaultBranch, normalizedBranchQuery]);
+
+  const visibleLocalBranches = useMemo(() => {
+    if (!normalizedBranchQuery) return localBranchesDeduped;
+    return localBranchesDeduped.filter((b) => b.toLowerCase().includes(normalizedBranchQuery));
+  }, [localBranchesDeduped, normalizedBranchQuery]);
+
+  type BranchListOption =
+    | { kind: 'existing-wt'; key: string; worktree: LinkedWorktreeInfo }
+    | { kind: 'remote'; key: string; branch: string }
+    | { kind: 'local'; key: string; branch: string };
+
+  const visibleOptions = useMemo<BranchListOption[]>(() => {
+    const out: BranchListOption[] = [];
+    for (const wt of visibleLinkedWorktrees) {
+      out.push({ kind: 'existing-wt', key: `wt:${wt.path}`, worktree: wt });
+    }
+    for (const b of visibleRemoteBranches) {
+      out.push({ kind: 'remote', key: `remote:${b}`, branch: b });
+    }
+    for (const b of visibleLocalBranches) {
+      out.push({ kind: 'local', key: `local:${b}`, branch: b });
+    }
+    return out;
+  }, [visibleLinkedWorktrees, visibleRemoteBranches, visibleLocalBranches]);
+
+  const optionIndexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    visibleOptions.forEach((opt, idx) => map.set(opt.key, idx));
+    return map;
+  }, [visibleOptions]);
+
+  const currentOptionIndex = useMemo(() => {
+    if (existingWorktree) {
+      const idx = visibleOptions.findIndex(
+        (opt) => opt.kind === 'existing-wt' && opt.worktree.path === existingWorktree.path,
+      );
+      if (idx >= 0) return idx;
+    }
+    const directIdx = visibleOptions.findIndex(
+      (opt) => opt.kind !== 'existing-wt' && opt.branch === branchLabel,
+    );
+    if (directIdx >= 0) return directIdx;
+    const normLabel = normalizeLocalBranch(branchLabel);
+    if (normLabel) {
+      const wtIdx = visibleOptions.findIndex(
+        (opt) => opt.kind === 'existing-wt' && normalizeLocalBranch(opt.worktree.branch) === normLabel,
+      );
+      if (wtIdx >= 0) return wtIdx;
+    }
+    return -1;
+  }, [existingWorktree, visibleOptions, branchLabel]);
+
   const [activeBranchIndex, setActiveBranchIndex] = useState(0);
   const listboxId = useId();
   const listboxRef = useRef<HTMLDivElement>(null);
-  // Refreshes must not steal keyboard focus from the menu's existing actions.
   const focusBranchSearch = useCallback((el: HTMLInputElement | null) => {
     el?.focus({ preventScroll: true });
   }, []);
@@ -867,9 +1207,8 @@ export function BranchWorktreeChip({
   const autoLocate = useRef(true);
   const keyboardLocate = useRef(false);
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
-  // 过滤后列表可能变短,钳住下标避免指向已不可见的项;空列表用 -1 表示无高亮。
   const clampedActiveIndex =
-    visibleBranches.length === 0 ? -1 : Math.min(activeBranchIndex, visibleBranches.length - 1);
+    visibleOptions.length === 0 ? -1 : Math.min(activeBranchIndex, visibleOptions.length - 1);
 
   const revealBranch = useCallback((index: number) => {
     const list = listboxRef.current;
@@ -877,7 +1216,6 @@ export function BranchWorktreeChip({
     if (!list || !option) return;
     const viewport = list.getBoundingClientRect();
     const row = option.getBoundingClientRect();
-    // Nearest-edge scrolling limited to the list, never the surrounding page.
     if (row.top < viewport.top) list.scrollTop -= viewport.top - row.top;
     else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom;
   }, []);
@@ -886,7 +1224,7 @@ export function BranchWorktreeChip({
     if (!branchMenuOpen || secondaryPane !== null || branchesLoading || branchesFailed) return;
     let frame: number;
     const locate = () => {
-      if (autoLocate.current) revealBranch(allBranches.indexOf(branchLabel));
+      if (autoLocate.current) revealBranch(currentOptionIndex);
     };
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
@@ -909,8 +1247,7 @@ export function BranchWorktreeChip({
     secondaryPane,
     branchesLoading,
     branchesFailed,
-    allBranches,
-    branchLabel,
+    currentOptionIndex,
     revealBranch,
   ]);
 
@@ -925,16 +1262,54 @@ export function BranchWorktreeChip({
 
   useEffect(() => {
     if (!branchMenuOpen || !autoLocate.current || normalizedBranchQuery) return;
-    const current = allBranches.indexOf(branchLabel);
-    setActiveBranchIndex(current >= 0 ? current : 0);
-  }, [branchMenuOpen, allBranches, branchLabel, normalizedBranchQuery]);
+    setActiveBranchIndex(currentOptionIndex >= 0 ? currentOptionIndex : 0);
+  }, [branchMenuOpen, currentOptionIndex, normalizedBranchQuery]);
+
+  const closeMenu = () => {
+    setBranchMenuOpen(false);
+    setSecondaryPane(null);
+    setBranchQuery('');
+    setBusyChoicePath(null);
+  };
+
+  const enterExistingWorktree = (wt: LinkedWorktreeInfo) => {
+    onSelectExistingWorktree?.({
+      path: wt.path,
+      branch: wt.branch,
+      dirtyFiles: wt.dirtyFiles,
+    });
+    closeMenu();
+  };
 
   const pickBranch = (branch: string) => {
     if (optionDisabledReason?.(branch)) return;
     onPick(branch);
-    setBranchMenuOpen(false);
-    setSecondaryPane(null);
-    setBranchQuery('');
+    closeMenu();
+  };
+
+  const handleSelectExistingRow = (wt: LinkedWorktreeInfo) => {
+    if (effectiveNewCopyMode) {
+      pickBranch(wt.branch);
+      return;
+    }
+    if (existingWorktree?.path === wt.path) {
+      closeMenu();
+      return;
+    }
+    const isRunning = wt.sessions.some((s) => s.running);
+    if (isRunning) {
+      setBusyChoicePath((cur) => (cur === wt.path ? null : wt.path));
+      return;
+    }
+    enterExistingWorktree(wt);
+  };
+
+  const activateOption = (opt: BranchListOption) => {
+    if (opt.kind === 'existing-wt') {
+      handleSelectExistingRow(opt.worktree);
+      return;
+    }
+    pickBranch(opt.branch);
   };
 
   const onSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -948,15 +1323,15 @@ export function BranchWorktreeChip({
         if (clampedActiveIndex < 0) return;
         setActiveBranchIndex(
           e.key === 'ArrowDown'
-            ? (clampedActiveIndex + 1) % visibleBranches.length
-            : (clampedActiveIndex - 1 + visibleBranches.length) % visibleBranches.length,
+            ? (clampedActiveIndex + 1) % visibleOptions.length
+            : (clampedActiveIndex - 1 + visibleOptions.length) % visibleOptions.length,
         );
         return;
       }
       case 'Enter': {
         if (clampedActiveIndex < 0) return;
         e.preventDefault();
-        pickBranch(visibleBranches[clampedActiveIndex]);
+        activateOption(visibleOptions[clampedActiveIndex]);
         return;
       }
       default:
@@ -995,10 +1370,45 @@ export function BranchWorktreeChip({
     if (showBehindBadge) {
       return t('newChat.workspaceCapsule.tooltipBehind', { count: sync.status?.behind ?? 0 });
     }
+    if (branchDisplayLabel === null) return t('newChat.workspaceCapsule.popoverTitle');
+    if (readOnlyHead) return t('newChat.branchChip.currentTooltip');
+    if (capsuleMode === 'existing' && existingWorktree) {
+      return t('newChat.workspaceCapsule.tooltipExisting', {
+        path: formatShortWorktreePath(baseRepo, existingWorktree.path),
+      });
+    }
+    if (capsuleMode === 'oneoff') {
+      return selectedSparseProfile
+        ? t('newChat.workspaceCapsule.tooltipOneOffSparse', { profile: selectedSparseProfile })
+        : t('newChat.workspaceCapsule.tooltipOneOff');
+    }
+    if (effectiveNewCopyMode && selectedSparseProfile) {
+      return t('newChat.workspaceCapsule.tooltipNewSparse', { profile: selectedSparseProfile });
+    }
     return checked || branchSourceSelected
       ? t('newChat.branchChip.sourceTooltip')
       : t('newChat.branchChip.currentTooltip');
   })();
+
+  const indicatorLabel =
+    capsuleMode === 'existing'
+      ? t('newChat.workspaceCapsule.pillExisting')
+      : capsuleMode === 'oneoff'
+        ? t('newChat.workspaceCapsule.pillOneOff')
+        : t('newChat.workspaceCapsule.pillNew');
+
+  const indicatorDotClass =
+    capsuleMode === 'existing'
+      ? 'bg-[var(--status-info)]'
+      : capsuleMode === 'oneoff'
+        ? 'bg-[var(--warning-accent)]'
+        : 'bg-[var(--remote-status-ready)]';
+
+  const hasLeadingContent =
+    branchDisplayLabel !== null ||
+    (sync.visible && (sync.busy || sync.done)) ||
+    showWarningBadge ||
+    showBehindBadge;
 
   const branchTrigger = (
     <button
@@ -1007,39 +1417,51 @@ export function BranchWorktreeChip({
       aria-busy={checkoutBusy || undefined}
       tabIndex={canOpenPopover ? 0 : -1}
       data-testid="create-agent-branch-chip"
+      data-worktree-mode={capsuleMode}
       onMouseEnter={sync.visible ? sync.onHover : undefined}
       onFocus={sync.visible ? sync.onHover : undefined}
       className={cn(
         'relative inline-flex min-w-0 items-center rounded-full border transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--create-agent-focus-ring)]',
         compact
-          ? 'h-[30px] max-w-[260px] gap-1.5 border-[var(--create-agent-control-border)] bg-[var(--create-agent-control-bg)] px-2.5 text-12 font-medium leading-[1.167] text-[var(--create-agent-control-text)]'
-          : 'h-[40px] max-w-[300px] gap-2 border-[var(--border-default)] bg-[var(--chat-input-bg)] px-3.5 text-13 font-medium text-[var(--text-primary)]',
+          ? cn(
+              'h-[30px] gap-1.5 border-[var(--create-agent-control-border)] bg-[var(--create-agent-control-bg)] px-2.5 text-12 font-medium leading-[1.167] text-[var(--create-agent-control-text)]',
+              capsuleMode === 'main' ? 'max-w-[260px]' : 'max-w-[280px]',
+            )
+          : cn(
+              'h-[40px] gap-2 border-[var(--border-default)] bg-[var(--chat-input-bg)] px-3.5 text-13 font-medium text-[var(--text-primary)]',
+              capsuleMode === 'main' ? 'max-w-[300px]' : 'max-w-[340px]',
+            ),
+        capsuleMode === 'oneoff' && 'border-dashed border-[var(--warning-accent)]',
+        branchMenuOpen &&
+          (compact
+            ? 'border-[var(--text-tertiary)] bg-[var(--create-agent-control-bg-hover)]'
+            : 'border-[var(--text-tertiary)] bg-[var(--surface-hover)]'),
         canOpenPopover
           ? compact
             ? 'cursor-pointer hover:bg-[var(--create-agent-control-bg-hover)] active:bg-[var(--create-agent-control-bg-pressed)]'
             : 'cursor-pointer hover:bg-[var(--surface-hover)]'
           : 'cursor-default',
-        branchMenuOpen &&
-          (compact
-            ? 'border-[var(--text-tertiary)] bg-[var(--create-agent-control-bg-hover)]'
-            : 'border-[var(--text-tertiary)] bg-[var(--surface-hover)]'),
       )}
-      aria-label={t('newChat.branchChip.label')}
+      aria-label={t(branchDisplayLabel === null ? 'newChat.workspaceCapsule.popoverTitle' : 'newChat.branchChip.label')}
     >
-      <GitBranch
-        size={compact ? 12 : 14}
-        strokeWidth={1.85}
-        aria-hidden
-        className="shrink-0 text-[var(--create-agent-control-icon)]"
-      />
-      <span
-        data-testid="create-agent-branch-name"
-        className="min-w-0 truncate"
-        title={branchDisplayLabel}
-      >
-        {branchDisplayLabel}
-      </span>
+      {branchDisplayLabel !== null && (
+        <>
+          <GitBranch
+            size={compact ? 12 : 14}
+            strokeWidth={1.85}
+            aria-hidden
+            className="shrink-0 text-[var(--create-agent-control-icon)]"
+          />
+          <span
+            data-testid="create-agent-branch-name"
+            className="min-w-0 truncate"
+            title={branchDisplayLabel}
+          >
+            {branchDisplayLabel}
+          </span>
+        </>
+      )}
 
       {sync.visible && sync.busy ? (
         <Spinner size={11} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
@@ -1048,29 +1470,47 @@ export function BranchWorktreeChip({
       ) : showWarningBadge ? (
         <span
           aria-hidden
-          className="inline-flex shrink-0 items-center rounded-full bg-[var(--warning-bg-soft)] px-1 py-[1px] text-[var(--warning-fg)]"
+          className="inline-flex shrink-0 items-center text-[var(--warning-fg)]"
         >
           <AlertTriangle size={11} strokeWidth={2.1} />
         </span>
       ) : showBehindBadge ? (
         <span
           aria-hidden
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium leading-none text-[var(--text-secondary)]"
+          className="inline-flex shrink-0 items-center gap-0.5 text-11 font-medium leading-none tabular-nums text-[var(--text-tertiary)]"
         >
-          <ArrowDown size={9} strokeWidth={2.3} />
+          <ArrowDown size={10} strokeWidth={2.3} />
           {sync.status?.behind}
         </span>
       ) : null}
 
-      {!branchOnly && checked && (
-        <span
-          data-testid="create-agent-worktree-indicator"
-          className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 text-10 font-medium leading-none text-[var(--text-secondary)]"
-        >
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--remote-status-ready)]" />
-          {/* 术语表裁决:worktree 四语一律保留英文小写原词,故 label 不走 locale 分叉。 */}
-          <span>worktree</span>
-        </span>
+      {capsuleMode !== 'main' && (
+        <>
+          {hasLeadingContent && (
+            <span aria-hidden className="h-3 w-px shrink-0 bg-[var(--border-default)]" />
+          )}
+          <span
+            data-testid="create-agent-worktree-indicator"
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1.5 text-11 font-medium leading-none',
+              capsuleMode === 'oneoff'
+                ? 'text-[var(--warning-accent)]'
+                : 'text-[var(--text-secondary)]',
+            )}
+          >
+            <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', indicatorDotClass)} />
+            <span>{indicatorLabel}</span>
+            {effectiveNewCopyMode && selectedSparseProfile && (
+              <span
+                data-testid="create-agent-worktree-sparse-badge"
+                className="max-w-[96px] truncate font-mono text-[var(--text-primary)]"
+                title={selectedSparseProfile}
+              >
+                · {selectedSparseProfile}
+              </span>
+            )}
+          </span>
+        </>
       )}
 
       {checkoutBusy ? (
@@ -1091,7 +1531,7 @@ export function BranchWorktreeChip({
         <span
           data-testid="workspace-clutter-red-dot"
           aria-hidden
-          className="pointer-events-none absolute -right-0.5 -top-0.5 size-2 rounded-full border-[1.5px] border-[var(--surface)] bg-[var(--error-fg)]"
+          className="pointer-events-none absolute right-0.5 -top-0.5 size-2 rounded-full border-[1.5px] border-[var(--surface)] bg-[var(--error-fg)]"
         />
       )}
     </button>
@@ -1103,6 +1543,9 @@ export function BranchWorktreeChip({
     </Tip>
   );
 
+  const hasAnyListItems =
+    (linkedWorktrees?.length ?? 0) > 0 || allBranches.length > 0;
+
   const branchArea = canOpenPopover ? (
     <Popover
       open={branchMenuOpen}
@@ -1110,6 +1553,7 @@ export function BranchWorktreeChip({
         setBranchMenuOpen(open);
         if (open) {
           setSecondaryPane(null);
+          setBusyChoicePath(null);
           autoLocate.current = true;
           keyboardLocate.current = false;
           onOpenRequested();
@@ -1118,6 +1562,7 @@ export function BranchWorktreeChip({
         } else {
           setSecondaryPane(null);
           setBranchQuery('');
+          setBusyChoicePath(null);
         }
       }}
     >
@@ -1142,6 +1587,8 @@ export function BranchWorktreeChip({
           <BranchGuidePane onBack={() => setSecondaryPane(null)} />
         ) : secondaryPane === 'cleanup' && clutter.summary ? (
           <WorkspaceCleanupPane
+            baseRepo={baseRepo}
+            deviceId={deviceId}
             summary={clutter.summary}
             showRedDot={clutter.showRedDot}
             onBack={() => setSecondaryPane(null)}
@@ -1151,10 +1598,13 @@ export function BranchWorktreeChip({
               toast.info(t('newChat.workspaceCleanup.snoozedToast'));
             }}
             onStartCleanup={triggerOrganizeWorkspace}
+            onDirectCleanupDone={() => {
+              void clutter.refresh();
+              onDirectCleanupDone?.();
+            }}
           />
         ) : (
           <div style={WINDOW_NO_DRAG_STYLE} className="flex min-h-0 flex-1 flex-col">
-            {/* Popover Header */}
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3 py-1.5">
               <span className="text-12 font-semibold text-[var(--text-primary)]">
                 {branchOnly
@@ -1201,19 +1651,53 @@ export function BranchWorktreeChip({
               </div>
             </div>
 
-            {/* Worktree Isolation Switch Card */}
             {!branchOnly && (
               <div className="shrink-0">
                 <WorktreeModeCard
                   checked={checked}
+                  isOneOff={isOneOff}
+                  existingWorktreeBranch={existingWorktree?.branch}
+                  existingWorktreePath={
+                    existingWorktree
+                      ? formatShortWorktreePath(baseRepo, existingWorktree.path)
+                      : undefined
+                  }
+                  perProjectScope={perProjectScope}
                   disabled={checkboxDisabled}
+                  returnToMainDisabled={exitDisabled || checkoutBusy}
                   cantUseReason={cantUseReason}
+                  sparseProfiles={sparseProfiles}
+                  selectedSparseProfile={selectedSparseProfile}
+                  onSparseProfileChange={onSparseProfileChange}
+                  sparseProfileLoadFailed={sparseProfileLoadFailed}
+                  onRetrySparseProfiles={onRetrySparseProfiles}
+                  onUseFullCheckout={onUseFullCheckout}
                   onToggle={onToggle}
+                  onReturnToMain={
+                    existingWorktree && onSelectExistingWorktree
+                      ? () => onSelectExistingWorktree(null)
+                      : undefined
+                  }
+                  onPromoteOneOff={onPromoteOneOff}
+                  onCancelOneOff={onCancelOneOff}
                 />
               </div>
             )}
 
-            {/* Contextual Sync Status Section (Plain language + expandable technical details) */}
+            {dirtySourceWorktree && (
+              <div className="shrink-0">
+                <DirtySourceWorktreeBanner
+                  branch={dirtySourceWorktree.branch}
+                  dirtyFiles={dirtySourceWorktree.dirtyFiles ?? 0}
+                  onEnterExistingWorktree={
+                    onSelectExistingWorktree
+                      ? () => enterExistingWorktree(dirtySourceWorktree)
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+
             {sync.visible && (
               <div className="shrink-0">
                 <BranchSyncStatusSection
@@ -1234,13 +1718,11 @@ export function BranchWorktreeChip({
               </div>
             )}
 
-            {/* Existing checkout notices (stashes, running-branch blocks, etc.) */}
             <div ref={noticesRef} className="shrink-0 empty:hidden px-1 pt-1" data-testid="checkout-menu-notices">
               {menuHeader}
             </div>
 
-            {/* Branch Search & List */}
-            {!branchInteractive ? (
+            {!branchInteractive ? branchDisplayLabel !== null && (
               <div className="px-3 py-2.5 text-12 text-[var(--text-secondary)]">
                 {t('newChat.workspaceCapsule.branchSwitchReadOnly', { branch: branchDisplayLabel })}
               </div>
@@ -1248,7 +1730,7 @@ export function BranchWorktreeChip({
               <div className="px-3 py-2.5 text-12 text-muted-foreground">
                 {t('newChat.branchChip.loading')}
               </div>
-            ) : branchesFailed || allBranches.length === 0 ? (
+            ) : branchesFailed || !hasAnyListItems ? (
               <div className="p-1.5">
                 <button
                   type="button"
@@ -1296,19 +1778,152 @@ export function BranchWorktreeChip({
                   onPointerDown={() => {
                     autoLocate.current = false;
                   }}
-                  className="min-h-0 max-h-[208px] flex-1 overflow-y-auto px-1.5 pb-1.5"
+                  className="min-h-0 max-h-[224px] flex-1 overflow-y-auto px-1.5 pb-1.5"
                   role="listbox"
                   id={listboxId}
                   aria-label={t('newChat.branchChip.label')}
                 >
-                  {['remote', 'local'].map((group) => {
-                    const values = visibleBranches.filter(
-                      (b) => (b === remoteDefaultBranch) === (group === 'remote'),
-                    );
+                  {visibleLinkedWorktrees.length > 0 && (
+                    <div
+                      role="group"
+                      data-testid="existing-worktrees-group"
+                      aria-label={t('newChat.workspaceCapsule.existingWorktreeGroup')}
+                    >
+                      <div className="flex items-center justify-between px-2.5 pb-1 pt-1.5 text-11 font-medium text-[var(--text-tertiary)]">
+                        <span>{t('newChat.workspaceCapsule.existingWorktreeGroup')}</span>
+                        <span className="text-10 font-normal">
+                          {effectiveNewCopyMode
+                            ? t('newChat.workspaceCapsule.existingGroupHintCopy')
+                            : t('newChat.workspaceCapsule.existingGroupHintEnter')}
+                        </span>
+                      </div>
+                      {visibleLinkedWorktrees.map((wt) => {
+                        const key = `wt:${wt.path}`;
+                        const index = optionIndexByKey.get(key) ?? -1;
+                        const isSelected = existingWorktree
+                          ? existingWorktree.path === wt.path
+                          : effectiveNewCopyMode &&
+                            normalizeLocalBranch(branchLabel) === normalizeLocalBranch(wt.branch);
+                        const isRunning = wt.sessions.some((s) => s.running);
+                        const dirtyFiles = wt.dirtyFiles;
+                        const shortPath = formatShortWorktreePath(baseRepo, wt.path);
+                        const showBusyChoice = !effectiveNewCopyMode && busyChoicePath === wt.path;
+
+                        return (
+                          <div key={key}>
+                            <div
+                              ref={(el) => {
+                                if (index >= 0) optionRefs.current[index] = el;
+                              }}
+                              id={index >= 0 ? `${listboxId}-option-${index}` : undefined}
+                              role="option"
+                              data-testid="existing-worktree-option"
+                              aria-selected={isSelected}
+                              onMouseMove={() => {
+                                if (index >= 0) setActiveBranchIndex(index);
+                              }}
+                              onClick={() => handleSelectExistingRow(wt)}
+                              className={cn(
+                                'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-13 text-foreground transition-colors',
+                                index === clampedActiveIndex
+                                  ? 'bg-accent text-accent-foreground'
+                                  : isSelected && 'bg-accent/60',
+                              )}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="min-w-0 break-words font-medium">{wt.branch}</span>
+                                  <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--status-info)]">
+                                    {t('newChat.workspaceCapsule.badgeExistingWorktree')}
+                                  </span>
+                                  {isRunning && (
+                                    <span className="shrink-0 text-10 text-[var(--warning-fg)]">
+                                      ● {t('newChat.checkout.running')}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-1 text-10 text-muted-foreground">
+                                  <span className="max-w-[160px] truncate font-mono" title={wt.path}>
+                                    {shortPath}
+                                  </span>
+                                  {dirtyFiles !== undefined && (
+                                    <>
+                                      <span>·</span>
+                                      {dirtyFiles > 0 ? (
+                                        <span className="text-[var(--warning-fg)]">
+                                          {t('newChat.workspaceCapsule.uncommittedCount', {
+                                            count: dirtyFiles,
+                                          })}
+                                          {effectiveNewCopyMode
+                                            ? ` · ${t('newChat.workspaceCapsule.notCarriedOverShort')}`
+                                            : ''}
+                                        </span>
+                                      ) : (
+                                        <span>{t('newChat.workspaceCapsule.workingTreeClean')}</span>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              {isSelected && (
+                                <Check
+                                  size={14}
+                                  strokeWidth={2.2}
+                                  aria-hidden
+                                  className="shrink-0 text-[var(--text-primary)]"
+                                />
+                              )}
+                            </div>
+                            {showBusyChoice && (
+                              <div
+                                data-testid="existing-worktree-busy-choice"
+                                className="mx-1.5 mb-1 mt-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-2"
+                              >
+                                <p className="text-11 text-[var(--text-secondary)]">
+                                  {t('newChat.workspaceCapsule.existingBusyHint')}
+                                </p>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                  {onUseWorktreeOnce && !checkboxDisabled && (
+                                    <Button
+                                      compact
+                                      size="sm"
+                                      variant="primary"
+                                      data-testid="existing-wt-busy-new-copy"
+                                      onClick={() => {
+                                        onUseWorktreeOnce(wt.branch);
+                                        closeMenu();
+                                      }}
+                                    >
+                                      {t('newChat.workspaceCapsule.useOnceNewCopy')}
+                                    </Button>
+                                  )}
+                                  <Button
+                                    compact
+                                    size="sm"
+                                    variant="secondary"
+                                    data-testid="existing-wt-busy-enter"
+                                    onClick={() => enterExistingWorktree(wt)}
+                                  >
+                                    {t('newChat.workspaceCapsule.enterAnyway')}
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {(['remote', 'local'] as const).map((group) => {
+                    const values =
+                      group === 'remote' ? visibleRemoteBranches : visibleLocalBranches;
                     if (!values.length) return null;
+                    const showGroupHeader =
+                      Boolean(remoteDefaultBranch) || visibleLinkedWorktrees.length > 0;
                     return (
                       <div key={group} role="group" aria-label={t(`newChat.branchSync.${group}Group`)}>
-                        {remoteDefaultBranch && (
+                        {showGroupHeader && (
                           <div className="flex items-center justify-between px-2.5 pb-1 pt-1.5 text-11 font-medium text-[var(--text-tertiary)]">
                             <span>{t(`newChat.branchSync.${group}Group`)}</span>
                             <span className="text-10 font-normal">
@@ -1319,21 +1934,29 @@ export function BranchWorktreeChip({
                           </div>
                         )}
                         {values.map((b) => {
-                          const index = visibleBranches.indexOf(b);
-                          const isSelected = b === branchLabel;
-                          const isRemoteOption = b === remoteDefaultBranch;
+                          const key = `${group}:${b}`;
+                          const index = optionIndexByKey.get(key) ?? -1;
+                          const isSelected = !existingWorktree && b === branchLabel;
+                          const isRemoteOption = group === 'remote';
+                          const isMainRepoBranch =
+                            !isRemoteOption &&
+                            !!mainBranch &&
+                            b === mainBranch &&
+                            (visibleLinkedWorktrees.length > 0 || !!existingWorktree);
                           const autoWorktree = !!optionAutoWorktree?.(b);
                           return (
                             <div
-                              key={b}
+                              key={key}
                               ref={(el) => {
-                                optionRefs.current[index] = el;
+                                if (index >= 0) optionRefs.current[index] = el;
                               }}
-                              id={`${listboxId}-option-${index}`}
+                              id={index >= 0 ? `${listboxId}-option-${index}` : undefined}
                               role="option"
                               aria-selected={isSelected}
                               aria-disabled={!!optionDisabledReason?.(b)}
-                              onMouseMove={() => setActiveBranchIndex(index)}
+                              onMouseMove={() => {
+                                if (index >= 0) setActiveBranchIndex(index);
+                              }}
                               onClick={() => pickBranch(b)}
                               className={cn(
                                 'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-13 text-foreground transition-colors',
@@ -1351,6 +1974,11 @@ export function BranchWorktreeChip({
                                   {isRemoteOption && (
                                     <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--status-success)]">
                                       {t('newChat.workspaceCapsule.badgeRecommended')}
+                                    </span>
+                                  )}
+                                  {isMainRepoBranch && (
+                                    <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--text-secondary)]">
+                                      {t('newChat.workspaceCapsule.badgeMainDir')}
                                     </span>
                                   )}
                                   {currentBranchRunning && isSelected && (
@@ -1400,16 +2028,15 @@ export function BranchWorktreeChip({
                   aria-atomic="true"
                   className={cn(
                     'shrink-0 text-12 text-muted-foreground',
-                    visibleBranches.length === 0 && 'px-3 py-2 text-center',
+                    visibleOptions.length === 0 && 'px-3 py-2 text-center',
                   )}
                 >
-                  {visibleBranches.length === 0 ? t('newChat.branchChip.noMatch') : null}
+                  {visibleOptions.length === 0 ? t('newChat.branchChip.noMatch') : null}
                 </div>
               </>
             )}
 
-            {/* Conditional AI Workspace Cleanup Entry (L1 suggest / L2 urgent; hidden at L0 healthy) */}
-            {!branchOnly && onOrganizeWorkspace && (
+            {canShowCleanup && (
               <div className="shrink-0">
                 <WorkspaceCleanupEntryRow
                   summary={clutter.summary}
@@ -1420,7 +2047,6 @@ export function BranchWorktreeChip({
               </div>
             )}
 
-            {/* Popover Footer: Beginner Guide Entry */}
             {!branchOnly && (
               <div className="flex shrink-0 items-center border-t border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5">
                 <button

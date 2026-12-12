@@ -9,11 +9,6 @@ export type CustomAsrSecretStore = {
   remove(id: 'voice-asr'): { success: boolean; error?: string };
 };
 
-/**
- * Persist a custom ASR secret and model-selection patch as one best-effort
- * transaction. The secret is applied first so config is never committed after
- * a rejected safeStorage write; a config failure restores the previous secret.
- */
 export function persistVoiceInputSelectionWithCustomAsrSecret<T>(
   persistSelection: () => T,
   secretStore: CustomAsrSecretStore,
@@ -67,10 +62,6 @@ function restoreSecret(
   }
 }
 
-/**
- * If compensation cannot restore the previous secret, remove the uncertain
- * value so the old config fails closed instead of pairing with the new key.
- */
 function quarantineSecret(secretStore: CustomAsrSecretStore): boolean {
   try {
     return secretStore.remove('voice-asr').success;

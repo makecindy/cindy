@@ -11,7 +11,6 @@ export default {
     'remote-context': { about: '#9501: remote 1M is not replaced by local same-model 272K' },
   },
   async check(page, ui) {
-    // Speed is a labelled segmented row under the reasoning slider: Standard / Fast (/ Ultrafast).
     const speedOption = async (mode) => page.getByRole('radiogroup', { name: await ui.t('newChat.modelSelector.speed.label'), exact: true })
       .getByRole('radio', { name: await ui.t(`newChat.modelSelector.speed.${mode}`), exact: true });
     const pick = async (mode) => {

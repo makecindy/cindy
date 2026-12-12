@@ -5,17 +5,11 @@ import path from 'node:path';
 import { importedScriptName } from './scripts.js';
 import { importedCommand } from './commandAutomation.js';
 
-/** Runtime counters are not configuration; changes to them must not invalidate a handover. */
 export function automationFingerprint(job: Record<string, unknown>): string {
   return fingerprint(Object.fromEntries(Object.entries(job).filter(([key]) =>
     !['state', 'last_run_at', 'last_status', 'last_error', 'last_delivery_error', 'last_delivery_unverified', 'failure_streak', 'next_run_at', 'monitor_state', 'updatedAtMs'].includes(key))));
 }
 
-/**
- * Whether the job needs more than a prompt on a schedule: a native command, a script or monitor
- * before the turn, a script instead of the turn, or a run count. Imported jobs now become ordinary
- * project automations, which only run their prompt, so these stay at their source.
- */
 export function importedRuntimeRequired(kind: ImportSource['kind'], job: Record<string, unknown>): boolean {
   const payload = object(job.payload);
   const schedule = object(job.schedule);
@@ -24,7 +18,6 @@ export function importedRuntimeRequired(kind: ImportSource['kind'], job: Record<
     || job.no_agent === true || (!once && Number(object(job.repeat).times) > 0);
 }
 
-/** Snapshot only dependency providers, never the growing list of normalized jobs. */
 export function indexAutomationDependencies(items: readonly ImportItem[]) {
   const skills = new Map<string, ImportItem[]>();
   const scripts = new Map<string, ImportItem[]>();
@@ -104,17 +97,13 @@ export function normalizeAutomation(source: ImportSource, job: Record<string, un
   }).map(([name]) => name);
   if (scriptNames.some(name => !dependencies.scriptNames.has(name))) issues.push('AUTOMATION_SCRIPT_MISSING');
   if (job.no_agent === true && !job.script) issues.push('AUTOMATION_SCRIPT_MISSING');
-  // These source-specific semantics are retained verbatim and require an explicit adapter.
-  // Never start a simpler task while claiming it inherited a stricter tool policy/model/context.
   if (!command && (job.enabled_toolsets || Object.keys(object(job.tools)).length || dependencies.toolPolicy)) issues.push('SOURCE_TOOL_POLICY_NEEDS_MAPPING');
   if (job.context_from || importedRuntimeRequired(source.kind, job)) issues.push('AUTOMATION_CONTEXT_NEEDS_MAPPING');
   if (!command && (job.model || job.provider || job.base_url || payload.model || job.reasoning_effort || payload.thinking
     || dependencies.model)) issues.push('AUTOMATION_MODEL_NEEDS_MAPPING');
   if (job.workdir && path.resolve(string(job.workdir)) !== path.resolve(source.workspace)) issues.push('AUTOMATION_WORKDIR_NEEDS_MAPPING');
   if (!sourceId.trim()) issues.push('SOURCE_AUTOMATION_INVALID');
-  // These are explicit source features, not guessed equivalent prompt instructions.
   if (Number(schedule.staggerMs) > 0) issues.push('AUTOMATION_STAGGER_NEEDS_ADAPTER');
-  // Preserve unsupported native behavior without pretending a prompt is equivalent.
   if (source.kind === 'openclaw' && payload.kind === 'heartbeat') issues.push('AUTOMATION_CONTEXT_NEEDS_MAPPING');
   else if (source.kind === 'openclaw' && payload.kind && !['command', 'agentTurn', 'systemEvent'].includes(string(payload.kind))) issues.push('SOURCE_AUTOMATION_INVALID');
   const taskPrompt = command ? name : prompt || string(job.script) || [...selectedSkills].filter(Boolean).join('\n');
@@ -126,8 +115,6 @@ export function normalizeAutomation(source: ImportSource, job: Record<string, un
     issues.push('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
     input = parseRoutineInput({ ...draft, triggers: [] });
   }
-  // A disabled draft can have no converted trigger. The entire original remains
-  // encrypted; a job with unresolved issues is never taken over.
 
   return {
     view: { id: `automation-${fingerprint(sourceId || [job, occurrence]).slice(0, 20)}`, category: 'automations', name, enabled, selected: true,
