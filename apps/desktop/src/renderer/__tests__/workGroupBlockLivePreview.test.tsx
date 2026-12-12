@@ -1070,4 +1070,41 @@ describe('WorkGroupBlock — running background tools inside a collapsed active-
     const allDirectTools = screen.getAllByTestId('direct-tool').map((row) => row.textContent);
     expect(allDirectTools).toEqual(['grep -rn "folded"', 'pnpm test']);
   });
+
+  it('renders deferred host running tool lines when history details are not loaded yet', () => {
+    const runningLine = {
+      kind: 'tool' as const,
+      key: 'c-bg',
+      toolName: 'Bash',
+      descriptor: { kind: 'command' as const, toolName: 'Bash', command: 'grep -rn "timeout" .' },
+      status: 'running' as const,
+    };
+    const deferred = {
+      key: 'work-c-bg',
+      revision: 'r1:running:0',
+      hasRunningTools: true,
+      lines: [runningLine],
+      expanded: false,
+      loading: false,
+      failed: false,
+      toggle: vi.fn(),
+      retry: vi.fn(),
+    };
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:c-bg',
+      isStreaming: false,
+      hasRunningTools: true,
+      durationMs: 4000,
+      deferred,
+      childItems: [],
+    }));
+
+    const preview = container.querySelector('[data-running-tools-preview="true"]');
+    expect(preview).not.toBeNull();
+    const row = preview!.querySelector('[data-testid="direct-tool"]');
+    expect(row?.textContent).toBe('c-bg');
+    expect(row?.getAttribute('data-descriptor')).toBe('command');
+    expect(row?.getAttribute('aria-label')).toBe('chat.agentActionRow.status.running');
+  });
 });

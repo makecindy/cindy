@@ -2370,10 +2370,24 @@ export function buildMessageStreamRenderProjection({
                 : item.type === 'agent_task' && item.toolCall
                   ? [item.toolCall.clientId]
                   : [],
-          rebuild: (item, children, deferred) =>
-            item.type === 'work_group'
-              ? { ...item, children: children as WorkGroupChildItem[], deferred }
-              : item,
+          rebuild: (item, children, deferred) => {
+            if (item.type !== 'work_group') return item;
+            const nextChildren = children as WorkGroupChildItem[];
+            const foldedCount = item.key.startsWith('work-summary-')
+              ? Math.max(0, nextChildren.length - Math.max(0, item.openTail ?? 0))
+              : nextChildren.length;
+            const hasRunningTools = item.hasRunningTools === true
+              || deferred?.hasRunningTools === true
+              || nextChildren.slice(0, foldedCount).some(
+                (child) => child.type === 'work_group' && child.hasRunningTools === true,
+              );
+            return {
+              ...item,
+              children: nextChildren,
+              ...(hasRunningTools ? { hasRunningTools: true } : {}),
+              deferred,
+            };
+          },
         },
       });
       const keys = new Set<string>();

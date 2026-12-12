@@ -1491,4 +1491,112 @@ describe('history projection properties from fix history', () => {
       expect(follows).toBe(expected);
     }), { seed: 0x6a03, numRuns: 400 });
   });
+
+  it('surfaces unsettled background tools on reopened active history views before details load and clears once settled', async () => {
+    const doneCall = { ...row(1, 'tool_use', { toolUseId: 't-done', toolName: 'Read', input: { file_path: 'a.ts' } }), toolUseId: 't-done' };
+    const doneRes = { ...row(2, 'tool_result', 'ok'), toolUseId: 't-done' };
+    const bgCall = { ...row(3, 'tool_use', { toolUseId: 't-bg', toolName: 'Bash', input: { command: 'grep -rn foo .' } }), toolUseId: 't-bg' };
+    const answer = row(4, 'assistant', '我已经先给出结论。');
+    const source = [row(0, 'user', 'check'), doneCall, doneRes, bgCall, answer];
+
+    const projected = projectHistoryView(source, true);
+    const work = projected[1];
+    expect(work?.type).toBe('work');
+    if (work?.type !== 'work') throw new Error('Expected work item');
+    expect(work.summary.isStreaming).toBe(false);
+    expect(work.summary.hasRunningTools).toBe(true);
+    expect(work.summary.preview).toMatchObject({
+      key: `running-preview-${work.summary.key}`,
+      firstMessageId: '3',
+      lastMessageId: '3',
+      isStreaming: false,
+      hasRunningTools: true,
+    });
+
+    const details = vi.fn(async (ref: { firstMessageId: string; lastMessageId: string }) => {
+      const start = source.findIndex((item) => item.id === ref.firstMessageId);
+      const end = source.findIndex((item) => item.id === ref.lastMessageId);
+      return { version: 1 as const, messages: source.slice(start, end + 1), nextCursor: null, hasMore: false };
+    });
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projected, nextCursor: null, hasMore: false }),
+      details,
+      expanded: async () => {},
+    });
+    view.setActive(true);
+    await view.refresh();
+
+    type TestItem =
+      | { kind: 'row'; row: HistoryMessageSource }
+      | { kind: 'group'; rows: HistoryMessageSource[]; deferred?: DeferredHistoryWork };
+    const renderUnloaded = () => renderHistoryView<HistoryMessageSource, TestItem>({
+      view,
+      snapshot: view.getSnapshot(),
+      liveMessages: [],
+      streaming: true,
+      build: (rows) => {
+        const idx = rows.findIndex((item) => item.id === answer.id);
+        return [
+          { kind: 'row', row: rows[0]! },
+          { kind: 'group', rows: rows.slice(1, idx) },
+          { kind: 'row', row: rows[idx]! },
+        ];
+      },
+      structure: {
+        placeholder: (summary) => ({
+          id: summary.firstMessageId,
+          clientId: summary.anchorClientId ?? summary.key,
+          role: 'thinking',
+          content: { text: '', isRedacted: true },
+          createdAt: new Date(summary.startedAtMs).toISOString(),
+        }),
+        children: (item) => (item.kind === 'group' ? item.rows.map((r) => ({ kind: 'row' as const, row: r })) : undefined),
+        sourceIds: (item) => (item.kind === 'row' ? [item.row.clientId] : item.rows.map((r) => r.clientId)),
+        rebuild: (item, children, deferred) => item.kind === 'group'
+          ? { kind: 'group', rows: children.map((c) => (c as { kind: 'row'; row: HistoryMessageSource }).row), deferred }
+          : item,
+      },
+    });
+
+    const beforePreview = renderUnloaded();
+    const groupBefore = beforePreview[1];
+    expect(groupBefore?.kind).toBe('group');
+    if (groupBefore?.kind !== 'group') throw new Error('Expected group');
+    expect(groupBefore.rows).toEqual([]);
+    expect(groupBefore.deferred?.hasRunningTools).toBe(true);
+    expect(groupBefore.deferred?.livePreview).toBe(true);
+
+    const release = groupBefore.deferred?.setVisible?.(false, true);
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(work.summary.preview!.key)?.complete).toBe(true));
+    expect(details).toHaveBeenCalledWith(expect.objectContaining({ firstMessageId: '3', lastMessageId: '3' }), undefined);
+
+    const afterPreview = renderUnloaded();
+    const groupAfter = afterPreview[1];
+    expect(groupAfter?.kind).toBe('group');
+    if (groupAfter?.kind === 'group') {
+      expect(groupAfter.rows.map((r) => r.id)).toEqual(['3']);
+    }
+    release?.();
+    view.setActive(false);
+
+    const settledProjected = projectHistoryView([
+      ...source,
+      { ...row(5, 'tool_result', 'done'), toolUseId: 't-bg' },
+    ], true);
+    const settledWork = settledProjected[1];
+    expect(settledWork?.type).toBe('work');
+    if (settledWork?.type === 'work') {
+      expect(settledWork.summary.hasRunningTools).toBeUndefined();
+      expect(settledWork.summary.preview).toBeUndefined();
+      expect(settledWork.summary.revision).not.toBe(work.summary.revision);
+    }
+
+    const idleProjected = projectHistoryView(source, false);
+    const idleWork = idleProjected[1];
+    expect(idleWork?.type).toBe('work');
+    if (idleWork?.type === 'work') {
+      expect(idleWork.summary.hasRunningTools).toBeUndefined();
+      expect(idleWork.summary.preview).toBeUndefined();
+    }
+  });
 });

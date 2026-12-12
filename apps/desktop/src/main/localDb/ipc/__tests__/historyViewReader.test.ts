@@ -753,3 +753,52 @@ it('invalidates cached subagent membership on a database revision and still reje
   source.length = 0;
   await expect(api.details('s', ref, '3')).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
+
+it('populates running tool workLines for active-turn folded work before an idle-flushed answer and respects late tool_result', async () => {
+  const doneCall = { ...row(1, 'tool_use'), toolUseId: 't-done', content: { toolUseId: 't-done', toolName: 'Read', input: { file_path: '/repo/a.ts' } } };
+  const doneRes = { ...row(2, 'tool_result'), toolUseId: 't-done', content: 'ok' };
+  const bg1 = { ...row(3, 'tool_use'), toolUseId: 't-bg-1', content: { toolUseId: 't-bg-1', toolName: 'Bash', input: { command: 'grep -rn alpha .' } } };
+  const bg2 = { ...row(4, 'tool_use'), toolUseId: 't-bg-2', content: { toolUseId: 't-bg-2', toolName: 'Bash', input: { command: 'grep -rn beta .' } } };
+  const answer = { ...row(5, 'assistant'), content: '先汇报阶段结果。' };
+  const source = [row(0, 'user'), doneCall, doneRes, bg1, bg2, answer];
+  const base = reader(source);
+  const api = createHistoryViewReader({
+    list: base.list,
+    outline: async (sid, opts) => (await base.list(sid, opts)).map((message) =>
+      message.role === 'tool_use' ? { ...message, content: { ...(message.content as object), input: {} } } : message),
+    hydrate: async (_sid, ids) => source.filter((message) => ids.includes(message.id)),
+    anchor: async (_sid, id) => source.find((message) => message.id === id)!,
+    running: () => true,
+  });
+
+  const initial = await api.page('s', undefined, true, { workLines: true });
+  const initialWork = initial.items[1];
+  expect(initialWork?.type).toBe('work');
+  if (initialWork?.type !== 'work') throw new Error('Expected work summary');
+  expect(initialWork.summary.isStreaming).toBe(false);
+  expect(initialWork.summary.hasRunningTools).toBe(true);
+  expect(initialWork.summary.lines).toHaveLength(2);
+  expect(initialWork.summary.lines?.map((line) => line.kind === 'tool' ? [line.key, line.status] : [line.key])).toEqual([
+    ['c3', 'running'],
+    ['c4', 'running'],
+  ]);
+
+  source.push({ ...row(6, 'tool_result'), toolUseId: 't-bg-1', content: 'finished' });
+  const partial = await api.page('s', undefined, true, { workLines: true });
+  const partialWork = partial.items[1];
+  expect(partialWork?.type).toBe('work');
+  if (partialWork?.type === 'work') {
+    expect(partialWork.summary.hasRunningTools).toBe(true);
+    expect(partialWork.summary.lines?.map((line) => line.key)).toEqual(['c4']);
+    expect(partialWork.summary.revision).not.toBe(initialWork.summary.revision);
+  }
+
+  source.push({ ...row(7, 'tool_result'), toolUseId: 't-bg-2', content: 'finished' });
+  const done = await api.page('s', undefined, true, { workLines: true });
+  const doneWork = done.items[1];
+  expect(doneWork?.type).toBe('work');
+  if (doneWork?.type === 'work') {
+    expect(doneWork.summary.hasRunningTools).toBeUndefined();
+    expect(doneWork.summary.lines).toBeUndefined();
+  }
+});

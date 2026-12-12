@@ -4,7 +4,7 @@ import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
   HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
-  HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyWorkSummaries,
+  HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
 } from '@cindy/maker-shared/message-window';
 
@@ -64,6 +64,7 @@ function hasVolatileItem<T extends HistoryMessageSource>(
       || item.messages.some((message) => volatileId(message.id))
       || item.deferred?.liveMessageIds?.some((id) => volatileId(id)) === true
     : item.summary.isStreaming
+      || item.summary.hasRunningTools === true
       || item.summary.liveMessageIds?.some((id) => volatileId(id)) === true
       || item.summary.preview?.liveMessageIds?.some((id) => volatileId(id)) === true
       || (item.children ? hasVolatileItem(item.children, isVolatile, liveIds) : false));
@@ -300,6 +301,44 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             item.summary.lines = lines;
           } catch {
             item.summary.lines = [];
+          }
+        }
+        const foldedRunningLeaves = historyViewLeaves(items).filter(
+          (item): item is Extract<HistoryViewItem<T>, { type: 'work' }> =>
+            item.type === 'work' && !item.children && !item.summary.isStreaming && item.summary.hasRunningTools === true,
+        );
+        if (foldedRunningLeaves.length > 0) {
+          const allSettled = new Set<string>();
+          for (const row of rows) {
+            if (row.role === 'tool_result' && row.toolUseId) allSettled.add(row.toolUseId);
+          }
+          for (const item of foldedRunningLeaves) {
+            const start = rows.findIndex((row) => row.id === item.summary.firstMessageId);
+            const end = rows.findIndex((row) => row.id === item.summary.lastMessageId);
+            if (start < 0 || end < start) continue;
+            try {
+              const unsettled: T[] = [];
+              for (let index = start; index <= end; index += 1) {
+                const row = rows[index];
+                if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
+                const toolId = row.toolUseId ?? parseMessageToolUse(row).toolUseId;
+                const settled = toolId
+                  ? allSettled.has(toolId)
+                  : rows[index + 1]?.role === 'tool_result';
+                if (!settled) unsettled.push(row);
+              }
+              const tail = unsettled.slice(-HISTORY_WORK_LINE_LIMIT);
+              const missing = outlined ? tail.filter((row) => !row.id.startsWith('history-live:')) : [];
+              const hydrated = missing.length > 0
+                ? new Map((await deps.hydrate!(sessionId, missing.map((row) => row.id))).map((row) => [row.id, row]))
+                : null;
+              item.summary.lines = projectHistoryWorkLines(
+                tail.map((row) => hydrated?.get(row.id) ?? row),
+                true,
+              );
+            } catch {
+              item.summary.lines = [];
+            }
           }
         }
       }

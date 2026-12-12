@@ -15,7 +15,7 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
-import { mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectLiveMobileWorkActivities, projectMobileWorkActivities, projectRunningMobileToolActivities } from '@/session/workActivityProjection';
+import { collectDeferredRunningMobileToolLines, mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectLiveMobileWorkActivities, projectMobileWorkActivities, projectRunningMobileToolActivities } from '@/session/workActivityProjection';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -88,7 +88,7 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   WorkRhythmBar: leaf, WorkOverviewLine: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
-  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectMobileWorkActivities, projectLiveMobileWorkActivities, projectRunningMobileToolActivities,
+  projectWorkTimeline, pickLiveWorkPreview, mobileWorkActivityKey, mobileWorkFoldCounts, mobileWorkFoldRhythm, projectMobileWorkActivities, projectLiveMobileWorkActivities, projectRunningMobileToolActivities, collectDeferredRunningMobileToolLines,
   WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey, formatToolRowText,
   ThinkingInlineText: ({ content }: { content: string }) => content,
   FoldablePanel: ({ children, collapsedBody, controlledExpanded, onControlledToggle, testID, heading }: any) =>
@@ -385,5 +385,30 @@ describe('message detail lifecycle', () => {
       expect(s.host.querySelector('[data-testid="message.workFoldTail"]')?.textContent).toContain('运行测试');
       expect(s.host.textContent?.match(/运行测试/g)?.length).toBe(1);
     } finally { s.unmount(); }
+
+    const unloadedDeferredItem: any = {
+      type: 'work_group',
+      key: 'work-unloaded-running',
+      isStreaming: false,
+      hasRunningTools: true,
+      durationMs: 5000,
+      deferred: {
+        owner: 'host',
+        key: 'work-unloaded-running',
+        hasRunningTools: true,
+        lines: [{
+          kind: 'tool',
+          key: 'bg-line',
+          toolName: 'Bash',
+          descriptor: { kind: 'command', toolName: 'Bash', command: 'grep -rn "timeout" .', intent: { action: 'search', target: 'timeout' } },
+          status: 'running',
+        }],
+      },
+      children: [],
+    };
+    const u = mount('WorkGroupCard', { item: unloadedDeferredItem, actions: {} });
+    try {
+      expect(u.host.textContent).toContain('搜索 timeout');
+    } finally { u.unmount(); }
   });
 });

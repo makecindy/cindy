@@ -440,6 +440,7 @@ import {
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
+  collectDeferredRunningMobileToolLines,
   projectRunningMobileToolActivities,
   type MobileProjectedToolActivity,
   sameMobileWorkToolActivity,
@@ -5824,12 +5825,12 @@ function WorkGroupCard({
     () => (tailCount > 0 ? item.children.slice(0, item.children.length - tailCount) : item.children),
     [item.children, tailCount],
   );
-  const runningToolSteps = useMemo(
-    () => (!expanded && !liveHeadless && hasRunningTools && !lines?.length && !liveActivities.length
-      ? projectRunningMobileToolActivities(foldedChildren)
-      : []),
-    [expanded, liveHeadless, hasRunningTools, lines, liveActivities.length, foldedChildren],
-  );
+  const runningToolSteps = useMemo(() => {
+    if (expanded || liveHeadless || !hasRunningTools || lines?.length || liveActivities.length) return [];
+    const projected = projectRunningMobileToolActivities(foldedChildren);
+    if (projected.length > 0) return projected;
+    return collectDeferredRunningMobileToolLines(foldedChildren, summary ? undefined : item.deferred);
+  }, [expanded, liveHeadless, hasRunningTools, lines, liveActivities.length, foldedChildren, summary, item.deferred]);
   const previewSteps = lines?.length ? lines : (liveActivities.length ? liveActivities : runningToolSteps);
   const visibleSteps = expanded && !holdLines ? activityProjection?.activities : previewSteps;
   const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);

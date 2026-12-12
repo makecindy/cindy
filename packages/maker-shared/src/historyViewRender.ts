@@ -41,8 +41,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     if (!preview || current.expanded.has(summary.key)) return false;
     if (current.expanded.has(preview.key)) return true;
     const cached = current.details.get(preview.key);
-    return summary.isStreaming && !summary.lines && cached?.complete === true
-      && cached.revision === preview.revision;
+    return (summary.isStreaming || summary.hasRunningTools === true) && !summary.lines
+      && cached?.complete === true && cached.revision === preview.revision;
   };
   const rows: T[] = [];
   const seen = new Set<string>();
@@ -204,16 +204,21 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const states = summaries.map((summary) => snapshot.details.get(
       readsPreview(summary, snapshot) ? summary.preview!.key : summary.key));
     const lines = [...summaries].reverse().find((summary) => summary.lines)?.lines;
-    const livePreview = !lines && summaries.some((summary) => summary.isStreaming && summary.preview);
+    const hasRunningTools = summaries.some((summary) => summary.hasRunningTools === true);
+    const livePreview = !lines
+      && summaries.some((summary) => (summary.isStreaming || summary.hasRunningTools === true) && summary.preview);
     const setVisible = (full: boolean, preview: boolean) => view.retainExpanded(summaries.flatMap((summary) =>
       full ? [summary.key]
-        : preview && livePreview && summary.isStreaming && summary.preview ? [summary.preview.key] : []));
+        : preview && livePreview && (summary.isStreaming || summary.hasRunningTools === true) && summary.preview
+          ? [summary.preview.key]
+          : []));
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
       revision: summaries.map((summary) => summary.revision).join('|'),
       timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
+      ...(hasRunningTools ? { hasRunningTools: true } : {}),
       livePreview,
       awaitingDetails: states.some((state) => !state?.complete && !state?.messages.length),
       loading: states.some((state) => state?.loading), failed: states.some((state) => !!state?.error),

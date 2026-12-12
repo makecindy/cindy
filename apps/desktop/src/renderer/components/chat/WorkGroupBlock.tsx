@@ -101,6 +101,33 @@ function thinkingActivityForMessage(message: ChatMessage): ProjectedThinkingActi
   return content ? { kind: 'thinking', key: message.clientId, rawContent, content } : null;
 }
 
+function collectDeferredRunningToolLines(
+  children: readonly WorkGroupChild[],
+  deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork,
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): Extract<import('@cindy/maker-shared/message-window').HistoryWorkLine, { kind: 'tool' }>[] {
+  const seen = new Set<string>();
+  const running: Extract<import('@cindy/maker-shared/message-window').HistoryWorkLine, { kind: 'tool' }>[] = [];
+  const pushLines = (source?: import('@cindy/maker-shared/message-window').DeferredHistoryWork) => {
+    if (!source?.hasRunningTools || !source.lines?.length) return;
+    for (const line of source.lines) {
+      if (line.kind !== 'tool' || line.status !== 'running' || seen.has(line.key)) continue;
+      seen.add(line.key);
+      running.push(line);
+    }
+  };
+  pushLines(deferred);
+  const visit = (items: readonly WorkGroupChild[]) => {
+    for (const child of items) {
+      if (child.kind !== 'group') continue;
+      pushLines(child.deferred);
+      visit(child.childItems);
+    }
+  };
+  visit(children);
+  return running.length > limit ? running.slice(-limit) : running;
+}
+
 export function collectLiveWorkActivities(
   childItems: WorkGroupChild[],
   isStreaming: boolean,
@@ -922,8 +949,16 @@ function ActivityWorkGroupBlock({
         : [],
     [compact, hasRunningTools, effectiveExpanded, isLivePreviewVisible, foldedChildren],
   );
+  const runningToolLines = useMemo(
+    () =>
+      !compact && hasRunningTools && !effectiveExpanded && !isLivePreviewVisible && runningToolsPreview.length === 0
+        ? collectDeferredRunningToolLines(foldedChildren, summary ? undefined : deferred)
+        : [],
+    [compact, hasRunningTools, effectiveExpanded, isLivePreviewVisible, runningToolsPreview.length, foldedChildren, summary, deferred],
+  );
   const visibleSteps = isLivePreviewVisible ? workLines ?? liveActivities
     : runningToolsPreview.length > 0 ? runningToolsPreview
+    : runningToolLines.length > 0 ? runningToolLines
     : effectiveExpanded ? activityProjection?.activities : undefined;
   const timeline = useMemo(() => projectWorkTimeline(visibleSteps ?? [], showRunningInDetails), [visibleSteps, showRunningInDetails]);
 
@@ -1086,20 +1121,30 @@ function ActivityWorkGroupBlock({
 
         {livePreview}
 
-        {runningToolsPreview.length > 0 && (
+        {(runningToolsPreview.length > 0 || runningToolLines.length > 0) && (
           <div
             data-running-tools-preview="true"
             className={cn('flex min-w-0 flex-col', !liveHeadless && 'mt-1')}
           >
-            {runningToolsPreview.map((activity) => (
-              <ToolActivityRow
-                key={activity.key}
-                activity={activity}
-                node={timeline.get(activity.key)}
-                pluginUi={pluginUi}
-                located={!!highlightClientId && activity.message.clientId === highlightClientId}
-              />
-            ))}
+            {runningToolsPreview.length > 0
+              ? runningToolsPreview.map((activity) => (
+                  <ToolActivityRow
+                    key={activity.key}
+                    activity={activity}
+                    node={timeline.get(activity.key)}
+                    pluginUi={pluginUi}
+                    located={!!highlightClientId && activity.message.clientId === highlightClientId}
+                  />
+                ))
+              : runningToolLines.map((line) => (
+                  <ToolLineRow
+                    key={line.key}
+                    line={line}
+                    node={timeline.get(line.key)}
+                    onActivate={onActivatePreview}
+                    pluginUi={pluginUi}
+                  />
+                ))}
           </div>
         )}
 
