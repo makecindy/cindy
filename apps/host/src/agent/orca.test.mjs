@@ -186,6 +186,9 @@ function orcaDatabase(sql) {
   }
   sql.exec(`CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE im_bindings (target_session_id TEXT);
+    CREATE UNIQUE INDEX inbox_session ON agent_input_queue_snapshots (session_id);
+    CREATE UNIQUE INDEX inbox_source ON agent_input_queue_snapshots (source, message_id);
+    CREATE UNIQUE INDEX inbox_receipt ON agent_input_queue_snapshots (target_session_id, target_client_id);
     CREATE UNIQUE INDEX active_team ON orca_teams (lead_session_id) WHERE status = 'active';
     CREATE UNIQUE INDEX worker_session ON orca_workers (session_id);
     CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);`);
