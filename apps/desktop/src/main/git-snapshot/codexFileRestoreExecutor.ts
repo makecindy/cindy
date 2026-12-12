@@ -4,7 +4,10 @@ import path from 'node:path';
 
 import { createLogger } from '../logger';
 import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
-import { CodexFileRewindExecutionError } from './codexFileRewindExecutor';
+import {
+  CodexFileRewindExecutionError,
+  findBlockedGitOperationMarker,
+} from './codexFileRewindExecutor';
 import type { CodexRewindPlan, CodexFileRestorePlan } from './codexFileRewindPlanner';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
 import {
@@ -58,14 +61,6 @@ const defaultDeps: CodexFileRestoreExecutorDeps = {
   createShadowMarker,
   writeWorktreeTree: writeWorktreeTreeForPaths,
 };
-
-const BLOCKED_GIT_STATE_MARKERS = [
-  'MERGE_HEAD',
-  'rebase-merge',
-  'rebase-apply',
-  'CHERRY_PICK_HEAD',
-  'REVERT_HEAD',
-] as const;
 
 export async function executeCodexFileRestorePlan(
   plan: CodexRewindPlan,
@@ -484,33 +479,12 @@ async function ensureNoActiveGitOperation(
   repoRoot: string,
   deps: CodexFileRestoreExecutorDeps,
 ): Promise<void> {
-  for (const marker of BLOCKED_GIT_STATE_MARKERS) {
-    const markerPath = await resolveGitInternalPath(repoRoot, marker, deps);
-    if (markerPath && (await pathExists(markerPath))) {
-      throw new CodexFileRewindExecutionError(
-        'REWIND_GIT_FAILED',
-        '文件回退需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作',
-      );
-    }
+  if (await findBlockedGitOperationMarker(repoRoot, deps.gitExec)) {
+    throw new CodexFileRewindExecutionError(
+      'REWIND_GIT_FAILED',
+      '文件回退需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作',
+    );
   }
-}
-
-async function resolveGitInternalPath(
-  repoRoot: string,
-  marker: string,
-  deps: CodexFileRestoreExecutorDeps,
-): Promise<string | null> {
-  const { stdout } = await deps.gitExec(['rev-parse', '--git-path', marker], repoRoot);
-  const gitPath = stdout.trim();
-  if (!gitPath) return null;
-  return path.isAbsolute(gitPath) ? gitPath : path.resolve(repoRoot, gitPath);
-}
-
-async function pathExists(filePath: string): Promise<boolean> {
-  return fs.lstat(filePath).then(
-    () => true,
-    () => false,
-  );
 }
 
 function toRewindGitFailed(err: unknown): CodexFileRewindExecutionError {
