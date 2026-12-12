@@ -291,7 +291,14 @@ export interface HookDispatcher {
   onMessageOpResult(payload: MessageOpResultPayload): void;
   setEmojiReactionsMode(mode: TelegramEmojiReactions | null): void;
   settleAckReactions(): void;
-  cancel(connectionId: string, requestId: string): void;
+  cancel(connectionId: string, requestId: string, retained?: boolean): void;
+  fenceCancellation?(connectionId: string, requestId: string): void;
+  releaseCancellationFence?(connectionId: string, requestId: string): void;
+  cancellationStatus?(connectionId: string, requestId: string): 'cancelled' | 'clear' | 'unavailable';
+  hasActiveRequest?(connectionId: string, requestId: string): boolean;
+  hasCancelledTerminal?(connectionId: string, requestId: string): boolean;
+  listCancellations?(connectionId: string): string[] | null;
+  reclaimCancellation?(connectionId: string, requestId: string, assertCurrent: () => void): boolean;
   handleSessionArchive(connectionId: string, externalKey: string): void;
   createSession(
     connectionId: string,
@@ -876,6 +883,38 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     { task: PendingTask; accepted: boolean; cancelled: boolean }
   >();
   const cancelRequested = new Set<string>();
+  const volatileCancellations = new Set<string>();
+  const failedCancellations = new Set<string>();
+  const cancellationRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const cancellationFences = new Set<string>();
+  function retryCancellation(connectionId: string, requestId: string, generation: number): void {
+    const key = ackKey(connectionId, requestId);
+    if (cancellationRetryTimers.has(key)) return;
+    const timer = setTimeout(() => {
+      cancellationRetryTimers.delete(key);
+      if (!isCurrentGeneration(generation) || mediaDisposed || !failedCancellations.has(key)) return;
+      let recorded = false;
+      try { recorded = terminalLedger?.recordCancellation?.(connectionId, requestId) === true; } catch { }
+      if (recorded) failedCancellations.delete(key);
+      else retryCancellation(connectionId, requestId, generation);
+    }, 1_000);
+    timer.unref?.();
+    cancellationRetryTimers.set(key, timer);
+  }
+  async function awaitCancellationPersistence(connectionId: string, requestId: string, generation: number): Promise<boolean> {
+    const key = ackKey(connectionId, requestId);
+    while (failedCancellations.has(key) && isCurrentGeneration(generation) && !mediaDisposed) {
+      await new Promise<void>(resolve => { const timer = setTimeout(resolve, 250); timer.unref?.(); });
+    }
+    return isCurrentGeneration(generation) && !mediaDisposed && cancellationStatus(connectionId, requestId) !== 'unavailable';
+  }
+  function cancellationStatus(connectionId: string, requestId: string): 'cancelled' | 'clear' | 'unavailable' {
+    const key = ackKey(connectionId, requestId);
+    if (failedCancellations.has(key) || cancellationFences.has(key)) return 'unavailable';
+    if (volatileCancellations.has(key)) return 'cancelled';
+    try { return terminalLedger?.cancellationStatus?.(connectionId, requestId) ?? 'clear'; }
+    catch { return 'unavailable'; }
+  }
   const publishingClientFinals = new Set<string>();
   const isPublishingClientFinal = (connectionId: string, requestId: string): boolean =>
     publishingClientFinals.has(ackKey(connectionId, requestId));
@@ -1998,6 +2037,25 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         : {}),
       ...(outcome.xMediaIds?.length ? { xMediaIds: outcome.xMediaIds } : {}),
     };
+    if (status === 'cancelled' && failedCancellations.has(requestKey)
+      && !await awaitCancellationPersistence(task.connectionId, task.requestId, task.accountGeneration)) {
+      turnCarrier?.close();
+      await notices?.drain();
+      running.delete(sessionId);
+      if (isCurrentGeneration(task.accountGeneration)) drainQueue(sessionId, task, sessionPersisted);
+      return;
+    }
+    if (status === 'cancelled' && task.durable) {
+      const persisted = !terminalLedger || persistTerminal({ connectionId: task.connectionId, requestId: task.requestId,
+        ack: task.ack, turnEnd: durableTurnEnd(turnEnd, task.run.source?.im), delivery: 'pending' });
+      if (!persisted || !await settleDurable(task.durable, task.accountGeneration)) {
+        turnCarrier?.close();
+        await notices?.drain();
+        running.delete(sessionId);
+        if (isCurrentGeneration(task.accountGeneration)) drainQueue(sessionId, task, sessionPersisted);
+        return;
+      }
+    }
     const finalIntent = messageLifecycle?.beginFinal() ?? null;
     await notices?.drain();
     const terminalRecord = {
@@ -2060,7 +2118,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(media ? { media } : {}),
     }, terminalCompletedAt);
     publishingClientFinals.delete(publishingKey);
-    if (task.durable) settleDurable(task.durable);
+    if (task.durable && status !== 'cancelled') void settleDurable(task.durable);
     if (messageLifecycle && finalIntent) {
       messageLifecycle.markFinalSent(finalIntent);
       if (messageLifecycle.beginCleanup()) messageLifecycle.finishCleanup();
@@ -2200,17 +2258,35 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
 
-  function settleDurable(ticket: HookInboxTicket): void {
-    void ticket.settle().catch(() => log.warn('hook inbox settlement unavailable'));
+  async function settleDurable(ticket: HookInboxTicket, generation = accountGeneration): Promise<boolean> {
+    let delay = 250;
+    while (!mediaDisposed && isCurrentGeneration(generation)) {
+      if (ticket.source && ticket.messageId && cancellationStatus(ticket.source, ticket.messageId) === 'unavailable') return false;
+      try {
+        const settled = await ticket.settle();
+        if (!settled) log.warn('hook inbox settlement no longer current');
+        return settled && isCurrentGeneration(generation) && !mediaDisposed;
+      } catch {
+        log.warn('hook inbox settlement unavailable; retrying');
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, delay);
+          timer.unref?.();
+        });
+        delay = Math.min(delay * 2, 10_000);
+      }
+    }
+    return false;
   }
 
-  function finishTaskAsCancelled(task: PendingTask): void {
+  async function finishTaskAsCancelled(task: PendingTask): Promise<void> {
     if (task.pendingWorktree) {
       task.pendingWorktree.handle.abort(new Error('hook task cancelled'));
       void task.pendingWorktree.handle.promise.then((late) => {
         if (late.ok) void late.cleanup().catch(() => undefined);
       });
     }
+    if (failedCancellations.has(ackKey(task.connectionId, task.requestId))
+      && !await awaitCancellationPersistence(task.connectionId, task.requestId, task.accountGeneration)) return;
     const turnEnd: TurnEndPayload = {
       requestId: task.requestId,
       externalKey: task.externalKey,
@@ -2220,13 +2296,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       errorMessage: null,
       usage: { durationMs: null },
     };
-    sendOrBuffer(task.connectionId, makeTurnEnd(turnEnd), {
-      connectionId: task.connectionId,
-      requestId: task.requestId,
-      ack: task.ack,
-      turnEnd: durableTurnEnd(turnEnd),
-    });
-    if (task.durable) settleDurable(task.durable);
+    const terminal = { connectionId: task.connectionId, requestId: task.requestId,
+      ack: task.ack, turnEnd: durableTurnEnd(turnEnd) };
+    if (task.durable && terminalLedger && !persistTerminal({ ...terminal, delivery: 'pending' })) return;
+    if (task.durable && !await settleDurable(task.durable, task.accountGeneration)) return;
+    sendOrBuffer(task.connectionId, makeTurnEnd(turnEnd), terminal);
     ackReactions.onFinished(
       ackTaskOf(task),
       'cancelled',
@@ -2698,52 +2772,62 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     sendFns.set(connectionId, send);
 
     const rKey = ackKey(connectionId, payload.requestId);
+    const cancellation = cancellationStatus(connectionId, payload.requestId);
+    if (cancellation === 'unavailable') return;
     let terminalReplay: HookTerminalRecord | null = null;
     try {
       terminalReplay = terminalLedger?.get(connectionId, payload.requestId) ?? null;
     } catch {
       log.warn('hook terminal request lookup threw; using in-memory dedupe only');
     }
+    if (cancellation === 'cancelled' && terminalReplay?.turnEnd?.status !== 'cancelled') return;
     if (terminalReplay) {
-      if (durable) settleDurable(durable);
-      cacheAck(connectionId, terminalReplay.ack);
-      const ackDelivered = send(makeTaskAck(terminalReplay.ack));
-      if (!terminalReplay.turnEnd) return;
-      if (isPublishingClientFinal(connectionId, payload.requestId)) return;
-      if (terminalDeliveryExpired(terminalReplay.completedAt, Date.now())) {
-        log.warn(
-          `terminal replay dropped (past delivery horizon): ${payload.requestId}; ack replayed only`,
-        );
-        return;
-      }
       const replayRecord = terminalReplay;
-      replayManagedTerminal(replayRecord, send, (restoredTurn) => {
-        if (supportsDeliveryAck(connectionId)) {
-          if (replayRecord.delivery === 'sent') {
-            persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
-          }
-          trackPendingDelivery(
-            connectionId,
-            makeTurnEnd(restoredTurn),
-            replayRecord.completedAt,
+      const replayTerminal = () => {
+        cacheAck(connectionId, replayRecord.ack);
+        const ackDelivered = send(makeTaskAck(replayRecord.ack));
+        if (!replayRecord.turnEnd) return;
+        if (isPublishingClientFinal(connectionId, payload.requestId)) return;
+        if (terminalDeliveryExpired(replayRecord.completedAt, Date.now())) {
+          log.warn(
+            `terminal replay dropped (past delivery horizon): ${payload.requestId}; ack replayed only`,
           );
           return;
         }
-        if (!ackDelivered) {
-          persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
-          return;
-        }
-        if (!send(makeTurnEnd(restoredTurn))) {
-          persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
-          return;
-        }
-        if (
-          replayRecord.delivery === 'pending' &&
-          !markTerminalSent(connectionId, payload.requestId)
-        ) {
-          persistTerminalRecord({ ...replayRecord, delivery: 'sent' });
-        }
-      });
+        replayManagedTerminal(replayRecord, send, (restoredTurn) => {
+          if (supportsDeliveryAck(connectionId)) {
+            if (replayRecord.delivery === 'sent') {
+              persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
+            }
+            trackPendingDelivery(
+              connectionId,
+              makeTurnEnd(restoredTurn),
+              replayRecord.completedAt,
+            );
+            return;
+          }
+          if (!ackDelivered) {
+            persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
+            return;
+          }
+          if (!send(makeTurnEnd(restoredTurn))) {
+            persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
+            return;
+          }
+          if (
+            replayRecord.delivery === 'pending' &&
+            !markTerminalSent(connectionId, payload.requestId)
+          ) {
+            persistTerminalRecord({ ...replayRecord, delivery: 'sent' });
+          }
+        });
+      };
+      if (durable && replayRecord.turnEnd?.status === 'cancelled') {
+        void settleDurable(durable, admittedGeneration).then(settled => { if (settled) replayTerminal(); });
+      } else {
+        if (durable) void settleDurable(durable, admittedGeneration);
+        replayTerminal();
+      }
       return;
     }
 
@@ -3117,6 +3201,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         runningByRequest.clear();
         pendingGroupAdmissions.clear();
         cancelRequested.clear();
+        volatileCancellations.clear();
+        failedCancellations.clear();
+        for (const timer of cancellationRetryTimers.values()) clearTimeout(timer);
+        cancellationRetryTimers.clear();
+        cancellationFences.clear();
         awaitingPersist.clear();
         companionTargets.clear();
         staleTakeoverReplacements.clear();
@@ -3320,8 +3409,52 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         `turn.end delivery ${payload.state}: requestId=${payload.requestId} attempt=${payload.attempt}`,
       );
     },
-    cancel(connectionId, requestId) {
+    cancellationStatus,
+    listCancellations(connectionId) {
+      try { return terminalLedger?.listCancellations?.(connectionId) ?? null; } catch { return null; }
+    },
+    reclaimCancellation(connectionId, requestId, assertCurrent) {
+      const key = ackKey(connectionId, requestId);
+      if (!accountActive || cancellationStatus(connectionId, requestId) !== 'cancelled'
+        || inflightRequests.has(key) || runningByRequest.has(key) || hookInbox.findPending(key) || pendingGroupAdmissions.has(key)) return false;
+      try {
+        const terminal = terminalLedger?.get(connectionId, requestId);
+        if (terminal?.turnEnd?.status !== 'cancelled' || terminal.delivery !== 'sent') return false;
+        assertCurrent();
+        return terminalLedger?.removeCancellation?.(connectionId, requestId) === true;
+      } catch { return false; }
+    },
+    fenceCancellation(connectionId, requestId) { cancellationFences.add(ackKey(connectionId, requestId)); },
+    releaseCancellationFence(connectionId, requestId) { cancellationFences.delete(ackKey(connectionId, requestId)); },
+    hasCancelledTerminal(connectionId, requestId) {
+      try { return terminalLedger?.get(connectionId, requestId)?.turnEnd?.status === 'cancelled'; }
+      catch { return false; }
+    },
+    hasActiveRequest(connectionId, requestId) {
+      const key = ackKey(connectionId, requestId);
+      return inflightRequests.has(key) || runningByRequest.has(key) || !!hookInbox.findPending(key) || pendingGroupAdmissions.has(key);
+    },
+    cancel(connectionId, requestId, retained = false) {
       if (!accountActive) return;
+      const key = ackKey(connectionId, requestId);
+      const active = inflightRequests.has(key) || runningByRequest.has(key) || !!hookInbox.findPending(key) || pendingGroupAdmissions.has(key);
+      if (!active && !retained) return;
+      if (!active) {
+        try {
+          if (terminalLedger?.get(connectionId, requestId)) return;
+        } catch { }
+      }
+      if (terminalLedger?.recordCancellation) {
+        let recorded = false;
+        try { recorded = terminalLedger.recordCancellation(connectionId, requestId); } catch { }
+        if (!recorded) {
+          failedCancellations.add(key);
+          retryCancellation(connectionId, requestId, accountGeneration);
+          log.warn('hook cancellation persistence unavailable');
+        } else failedCancellations.delete(key);
+      } else {
+        volatileCancellations.add(key);
+      }
       const [queued] = hookInbox.removePending(undefined, ({ clientId }) => clientId === ackKey(connectionId, requestId));
       if (queued) {
         finishTaskAsCancelled(queued.task);
@@ -3378,6 +3511,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     dispose() {
       discardPendingHookTasks(false);
       mediaDisposed = true;
+      for (const timer of cancellationRetryTimers.values()) clearTimeout(timer);
+      cancellationRetryTimers.clear();
       if (mediaCleanupTimer) clearInterval(mediaCleanupTimer);
       backgroundResults.clear();
       unsubscribeBackgroundResults?.();

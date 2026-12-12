@@ -45,6 +45,7 @@ import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/se
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { cancelHookQueueDelivery } from '../../../desktop/src/main/hook-control/queueCancellation.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -2198,6 +2199,14 @@ export function createInputQueue(deps) {
         }));
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
+      },
+      hasHookQueuedInput(id, clientId) {
+        assertCurrent();
+        return !coordinator.isQueueRestored(id) || coordinator.hasPendingQueueItem(id, clientId);
+      },
+      cancelHookQueuedInput(id, clientId, assertOwnerCurrent) {
+        const check = () => { assertOwnerCurrent(); assertCurrent(); };
+        return cancelHookQueueDelivery(id, clientId, check, () => coordinator.remove(id, clientId), () => flushed(id));
       },
       flushQueueSnapshots: id => flushed(id).catch(() => undefined),
       setCurrentTurnNotification(sessionId, mode) {

@@ -340,6 +340,13 @@ const RUN_NOW_OPTIONS: HostIpcSchema = {
   properties: { expectedSchedule: { type: 'json', optional: true } },
 };
 
+const RUN_NOW_V2_OPTIONS: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  nullable: true,
+  properties: { expectedSchedule: { type: 'json', optional: true }, note: { type: 'string', optional: true, maxLength: 2000 } },
+};
+
 const TEMPLATE: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -660,6 +667,17 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     access: 'write',
     sender: 'trusted-app-renderer',
     params: [ID, RUN_NOW_OPTIONS],
+    result: RUN_NOW_RESULT,
+    timeoutMs: 270_000,
+    awaitsAcceptedWork: true,
+  },
+  {
+    channel: 'maker:schedule:run-now:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [ID, RUN_NOW_V2_OPTIONS],
     result: RUN_NOW_RESULT,
     timeoutMs: 270_000,
     awaitsAcceptedWork: true,

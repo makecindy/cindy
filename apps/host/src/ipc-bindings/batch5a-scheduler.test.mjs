@@ -20,6 +20,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
 import { createScheduleOperations, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
+import { createSchedulerRemoteDeps } from '../../../desktop/src/main/mcp-integrations/schedulerDevices.ts';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.ts';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
@@ -101,7 +102,7 @@ async function createBatch5aHarness(t, runPrecheck) {
     storage,
     runner: {
       async fire(schedule, ctx) {
-        fires.push({ scheduleId: schedule.id, runId: ctx.runId });
+        fires.push({ scheduleId: schedule.id, runId: ctx.runId, note: ctx.note });
         if (schedule.preRunHook && runPrecheck) return runPrecheck();
         return { sessionId: 'sess-' + schedule.id, resultText: 'done' };
       },
@@ -237,6 +238,23 @@ async function createBatch5aHarness(t, runPrecheck) {
     },
   };
 }
+
+test('run-now v2 validates options before scheduler admission while legacy keeps its behavior', async () => {
+  const calls = [];
+  const operations = createScheduleOperations({
+    withScheduler: async operation => operation({ scheduler: { runNow: async (...args) => { calls.push(args); return { runId: 'r' }; } } }),
+    isRemoteInvoke: () => true, hookPathDeps: {}, broadcast: () => {}, warn: () => {},
+  });
+  for (const options of [false, 42, 'note', [], { note: null }, { note: 42 }, { note: 'x'.repeat(2001) }, { other: true }]) {
+    await assert.rejects(operations['maker:schedule:run-now:v2']('s', options), { code: 'INVALID_PARAMS' });
+  }
+  assert.deepEqual(calls, []);
+  await operations['maker:schedule:run-now:v2']('s', null);
+  await operations['maker:schedule:run-now:v2']('s', { note: 'hello' });
+  await operations['maker:schedule:run-now']('s', ['ignored']);
+  await operations['maker:schedule:run-now']('s', { note: 'ignored' });
+  assert.deepEqual(calls, [['s', undefined], ['s', { note: 'hello' }], ['s', undefined], ['s', undefined]]);
+});
 
 async function createProductionSchedulerHarness(t, groupPorts = {}) {
   t = lifoCleanup(t);
@@ -431,6 +449,33 @@ const CREATE_INPUT = {
   notify: { desktop: true, feishu: false },
 };
 
+test('remote run-now v2 rejects invalid and stale guards before creating a run', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch5aHarness(t);
+  const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
+  const snapshot = await h.scheduler.get(created.id);
+  const remote = createSchedulerRemoteDeps({
+    captureAccess: () => () => {}, listDevices: async () => [],
+    invoke: async (_device, channel, args) => {
+      try { return { ok: true, result: await h.invoke(channel, ...args) }; }
+      catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error.message } }; }
+    },
+  });
+  for (const expectedSchedule of [false, 0, null, [], {}, { ...snapshot, id: 'other' }]) {
+    const result = await remote.invoke('device', 'run-now', [created.id, { note: 'note', expectedSchedule }]);
+    assert.deepEqual({ ok: result.ok, code: result.code }, { ok: false, code: 'INVALID_PARAMS' });
+  }
+  const stale = { ...snapshot, prompt: 'different' };
+  const conflict = await remote.invoke('device', 'run-now', [created.id, { note: 'note', expectedSchedule: stale }]);
+  assert.deepEqual({ ok: conflict.ok, code: conflict.code }, { ok: false, code: 'SCHEDULE_CHANGED' });
+  const legacyConflict = await remote.invoke('device', 'run-now', [created.id, { expectedSchedule: stale }]);
+  assert.deepEqual({ ok: legacyConflict.ok, code: legacyConflict.code }, { ok: false, code: 'SCHEDULE_CHANGED' });
+  assert.equal(h.fires.length, 0);
+  assert.deepEqual(await h.scheduler.listRuns(created.id), []);
+  const valid = await remote.invoke('device', 'run-now', [created.id, { note: 'note', expectedSchedule: snapshot }]);
+  assert.equal(valid.ok, true);
+  assert.equal(h.fires[0].note, 'note');
+});
+
 test('Host window owns group delivery consent; remote or edited content requires confirmation', { timeout: TEST_TIMEOUT_MS }, async t => {
   const groupId = '20000000-0000-4000-8000-000000000100';
   const groupDelivery = { groupId, sender: 'assistant' };
@@ -508,9 +553,15 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   await h.invoke('maker:schedule:update:v2', created.id, { groupDelivery: null });
   assert.equal((await h.invoke('maker:schedule:get:v2', created.id)).groupDelivery, undefined);
 
-  const ran = await h.invoke('maker:schedule:run-now', created.id);
-  assert.match(ran.runId, /^id-/);
+  const remote = createSchedulerRemoteDeps({
+    captureAccess: () => () => {}, listDevices: async () => [],
+    invoke: async (_device, channel, args) => ({ ok: true, result: await h.invoke(channel, ...args) }),
+  });
+  const remoteRun = await remote.invoke('device', 'run-now', [created.id, { note: 'manual note' }]);
+  assert.equal(remoteRun.ok, true);
+  assert.match(remoteRun.data.runId, /^id-/);
   assert.equal(h.fires.length, 1);
+  assert.equal(h.fires[0].note, 'manual note');
 
   const runs = await h.invoke('maker:schedule:list-runs', created.id, 10);
   assert.equal(runs.length, 1);

@@ -30,7 +30,7 @@ import {
 
 interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'agents' | 'deviceInfo' | 'getAuthToken' | 'getTelegramUrl' |
-  'listAgentModels' | 'refreshAuthToken'> {
+  'listAgentModels' | 'refreshAuthToken' | 'durableInbox' | 'readInboxDeliveryReceipt' | 'cancelQueuedInput' | 'hasQueuedInput'> {
   ownerRoot: string;
   settingsFile?: string;
   admission?: ImWriterAdmission;

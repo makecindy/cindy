@@ -35,6 +35,7 @@ import { setSharedTaskDispatchHost } from '../sharedTaskDispatch.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { createSchedulerRemoteDeps } from '../../mcp-integrations/schedulerDevices';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, GITHUB_READ_CHANNEL } from '../../../shared/githubReadInvoke';
 import { handleGithubReadInvoke } from '../../git-context/githubToolRouting';
@@ -109,6 +110,25 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+it('dispatches run-now v2 and classifies invalid notes as pre-execution rejection', async () => {
+  const runNow = vi.fn(async (_id: unknown, _options: unknown) => ({ runId: 'r1' }));
+  registry.register('maker:schedule:run-now:v2', (_event, id, options) => {
+    const note = (options as { note?: unknown }).note;
+    if (typeof note !== 'string') throw createIpcError('INVALID_PARAMS', 'note must be a string');
+    return runNow(id, options);
+  });
+  const remote = createSchedulerRemoteDeps({
+    listDevices: async () => [], captureAccess: () => () => {},
+    invoke: async (_device, channel, args) => runInvoke('ctrl-1', { channel, args }),
+  });
+  expect(await remote.invoke('target', 'run-now', ['s1', { note: 42 }]))
+    .toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+  expect(runNow).not.toHaveBeenCalled();
+  expect(await remote.invoke('target', 'run-now', ['s1', { note: 'hello' }]))
+    .toEqual({ ok: true, data: { runId: 'r1' } });
+  expect(runNow).toHaveBeenCalledWith('s1', { note: 'hello' });
 });
 
 it.each(['completed', 'error'] as const)('only sends minimal Worker activity to capable controllers (%s)', async phase => {

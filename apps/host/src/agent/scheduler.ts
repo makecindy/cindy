@@ -1,4 +1,5 @@
 import { readAtResourceRootGrants } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { currentTemplateWrite, type TemplateAuthority } from '../../../desktop/src/main/maker-ipc/scheduleTemplateCreateCore.js';
 import { listRegisteredProjectPaths } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -318,6 +319,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             ports.workingDirectory.recoverMissingWorkingDir(sessionId, workingDir, { assertWritable })),
       });
       const notifier = { async notify() {} };
+      const residentReceiptDir = process.platform === 'win32' ? ownerScopedPath('automation-state', 'resident-release') : undefined;
       const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
       const broker = typeof ports.scriptBroker === 'function' ? ports.scriptBroker(leaseStore) : ports.scriptBroker;
       const scriptRunner = new ScriptScheduleRunner({
@@ -348,13 +350,19 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           signal.throwIfAborted();
           return blocked;
         },
-        createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined }),
+        createExecutor: options => new ResidentScriptExecutor({ ...options,
+          windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+          posixResidentOwner: hostRuntimeLayout().posixResidentOwner ?? undefined }),
         leaseStore,
+        ...(residentReceiptDir ? { nativeScope: {
+          executable: hostRuntimeLayout().windowsResidentOwner!,
+          receiptDirectory: residentReceiptDir,
+        } } : {}),
         logger: deps.logger,
         isPassive: () => stopping || !!ports.profileHold(),
-        callCapability: ({ schedule, generation, runId, method, params }) => {
+        callCapability: ({ schedule, generation, runId, signal, method, params }) => {
           assertFireWritable();
-          return broker.call({ method, params }, new Set(schedule.scriptConfig?.capabilities ?? []), { schedule, generation, runId });
+          return broker.call({ method, params }, new Set(schedule.scriptConfig?.capabilities ?? []), { schedule, generation, runId, signal });
         },
         finalizeCapabilityCalls: runId => broker.finalizeActiveCalls?.(runId),
         expireSchedule: async schedule => {
@@ -524,6 +532,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     releaseResidentExecutor: input => residentSupervisor!.release(input),
     refreshResidentSchedule: schedule => residentSupervisor?.refreshSchedule(schedule),
+    fenceResidentScheduleUpdate: schedule => residentSupervisor!.fenceScheduleUpdate(schedule),
     createBackgroundInterval: createScheduleBackgroundInterval,
     runInBackground: work =>
       runOutsideScheduleCallContext(() =>

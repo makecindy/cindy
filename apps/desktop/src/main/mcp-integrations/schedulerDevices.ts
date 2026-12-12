@@ -93,6 +93,9 @@ export function createSchedulerRemoteDeps(deps: {
           message: MESSAGES.DEVICE_LINK_NOT_READY,
         };
       }
+      const runOptions = op === 'run-now' ? args[1] : undefined;
+      const channel = runOptions && typeof runOptions === 'object' && 'note' in runOptions
+        ? 'maker:schedule:run-now:v2' : CHANNELS[op];
       let response: InvokeResultPayload;
       let operationStarted = false;
       try {
@@ -185,7 +188,7 @@ export function createSchedulerRemoteDeps(deps: {
           }
         }
         operationStarted = true;
-        response = await deps.invoke(deviceId, CHANNELS[op], invokeArgs, { preSend: assertCurrent });
+        response = await deps.invoke(deviceId, channel, invokeArgs, { preSend: assertCurrent });
         if (op === 'get') {
           assertCurrent();
           let schedule = response.ok ? response.result : null;
@@ -236,6 +239,14 @@ export function createSchedulerRemoteDeps(deps: {
         return unknownOutcome(op);
       }
       if (!response.ok) {
+        if (op === 'run-now' && response.error.code === 'IPC_ERROR'
+          && response.error.message.startsWith('[PRECONDITION_FAILED] SCHEDULE_CHANGED:')) {
+          return { ok: false, code: 'SCHEDULE_CHANGED', message: '目标自动化已更改，请刷新后重新确认' };
+        }
+        if (channel === 'maker:schedule:run-now:v2' && response.error.code === 'IPC_ERROR'
+          && response.error.message.includes('[UNSUPPORTED_CAPABILITY] Capability maker:schedule:run-now:v2 is not supported in host client mode')) {
+          return { ok: false, code: 'REMOTE_UNSUPPORTED', message: MESSAGES.REMOTE_UNSUPPORTED };
+        }
         if (
           response.error.code === 'IPC_ERROR' &&
           (response.error.message.includes(POST_HANDLER_REJECTION) ||

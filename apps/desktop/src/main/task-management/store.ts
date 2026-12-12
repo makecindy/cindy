@@ -87,10 +87,14 @@ export function createTaskManagementStore(options: {
       settings.invalidateIfChanged();
       return settings.read().restoredAt;
     },
-    async restored(ids: readonly string[], now: number) {
+    async restored(ids: readonly string[], now: number, assertRestoreWritable?: () => void) {
       options.scopeKey();
       if (!ids.length) return;
-      const assertWritable = currentDeviceOperation();
+      const assertDeviceWritable = currentDeviceOperation();
+      const assertWritable = () => {
+        assertDeviceWritable?.();
+        assertRestoreWritable?.();
+      };
       await settings.updateAtomic(({ value }) => ({
         restoredAt: {
           ...Object.fromEntries(

@@ -241,6 +241,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:schedule:pause',
   'maker:schedule:resume',
   'maker:schedule:run-now',
+  'maker:schedule:run-now:v2',
   'maker:schedule:list-runs',
   'maker:schedule:list-sidebar-index-runs',
   'maker:schedule:list-cost-summaries',

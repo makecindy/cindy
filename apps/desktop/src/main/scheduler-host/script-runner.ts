@@ -91,7 +91,7 @@ export interface ScriptCapabilityBroker {
   call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string; generation?: number },
+    context: { schedule: Schedule; runId?: string; generation?: number; signal?: AbortSignal },
   ): Promise<unknown>;
   finalizeActiveCalls?(runId: string): void;
 }

@@ -31,6 +31,10 @@ import {
 } from '../remoteResources.js';
 
 describe('REMOTE_INVOKE_ALLOWLIST', () => {
+  it('allows both schedule run-now contracts', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:schedule:run-now')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:schedule:run-now:v2')).toBe(true);
+  });
   it('admits Worker project context but not project labels', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-context')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:worker:project-label')).toBe(false);

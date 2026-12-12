@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ResidentScriptExecutor, type ResidentExecutorOptions } from '../resident-script-runner.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.js';
@@ -189,6 +191,7 @@ function executor(command: string, overrides: Partial<ResidentExecutorOptions> =
     runId: 'run-1',
     firedAt: Date.now(),
     heartbeatIntervalMs: 1_000,
+    posixResidentOwner: fileURLToPath(new URL(`../../../../native/posix-resident-owner/dist/${process.platform}-${process.arch}/cindy-resident-owner`, import.meta.url)),
     handleCall: async () => ({}),
     onReady,
     onHeartbeat: vi.fn(),
@@ -203,6 +206,27 @@ function executor(command: string, overrides: Partial<ResidentExecutorOptions> =
 }
 
 describe('ResidentScriptExecutor (real child process)', () => {
+  beforeAll(() => { execFileSync(process.execPath, [fileURLToPath(new URL('../../../../native/posix-resident-owner/build.mjs', import.meta.url))]); });
+  it('retains an injected asynchronously admitted scope after an error before pid', async () => {
+    const child = Object.assign(new EventEmitter(), { pid: undefined, stdin: null, stdout: null, stderr: null });
+    const terminate = vi.fn((settled: (confirmed: boolean) => void) => settled(true));
+    const processFactory: residentProcess.ResidentProcessFactory = () => ({
+      child,
+      terminate,
+      spawnFailureConfirmsRelease: false,
+    });
+    const { instance, onExit } = executor('unused', { processFactory });
+    instance.start();
+    child.emit('error', new Error('owner lost before pid'));
+    await expect(instance.waitForReady(1_000)).rejects.toThrow('owner lost before pid');
+    expect(await instance.waitForExit(0)).toBeNull();
+    expect(onExit).not.toHaveBeenCalled();
+    instance.kill();
+    expect(await instance.waitForExit(1_000)).not.toBeNull();
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(onExit).toHaveBeenCalledOnce();
+  });
+
   it('retains ownership after root exit until actual resource confirmation', async () => {
     const original = residentProcess.spawnResidentProcess;
     let retry!: () => void;
@@ -327,6 +351,7 @@ rl.on('line', line => {
     const command = await fixtureCommand(source);
     const instance = new ResidentScriptExecutor({
       schedule: { id: 's1', name: '旧名字', scriptConfig: { command }, workingDir: null },
+      posixResidentOwner: fileURLToPath(new URL(`../../../../native/posix-resident-owner/dist/${process.platform}-${process.arch}/cindy-resident-owner`, import.meta.url)),
       runId: 'run-1',
       firedAt: Date.now(),
       heartbeatIntervalMs: 1_000,

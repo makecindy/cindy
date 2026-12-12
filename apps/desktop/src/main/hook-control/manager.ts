@@ -1,4 +1,5 @@
-import { hookInboxTicket, readHookInput, serializeHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput } from './inbox.js';
+import { hookInboxTicket, readHookInput, serializeHookInput, reconcileClaimedHookInput, reconcileHookCancellation, recoverUnstartedHookInput } from './inbox.js';
+import { cachedHookQueueTarget, fenceHookQueueCancellation, pendingHookQueueCancellations } from './queueCancellation.js';
 import type { InboxDeliveryReader, InboxIngressRecord, TaskInboxIngress } from '../localDb/taskInboxIngress.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
@@ -185,6 +186,9 @@ export interface HookControlManagerDeps {
   dispatcher?: HookDispatcher;
   durableInbox?: () => TaskInboxIngress;
   readInboxDeliveryReceipt?: InboxDeliveryReader;
+  cancelQueuedInput?: (sessionId: string, clientId: string, assertCurrent: () => void) => Promise<void>;
+  hasQueuedInput?: (sessionId: string, clientId: string) => boolean;
+  cancellationSweepDelayMs?: number;
   listAgentModels?: () => AgentModelSource[] | Promise<AgentModelSource[]>;
   listRecentSessions?: () => QuerySessionEntry[] | Promise<QuerySessionEntry[]>;
   syncProjectWorkspaces?: () => Promise<void>;
@@ -920,6 +924,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     resetTelegramEmojiReactions();
     trackAccountOp(sweepGroupWindowExpired());
     dispatcher?.activateAccount();
+    resumeQueueCancellations();
     registerBoundTasks();
     multiBindings = store.get().bindingsCache.map((entry) => ({ ...entry, displaced: false }));
     for (const lane of lanes) {
@@ -2142,8 +2147,160 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   }
 
   const inboxOwner = randomUUID();
+  const retainingRequests = new Map<string, number>();
+  const retainingKey = (source: string, requestId: string) => JSON.stringify([source, requestId]);
+  const cancellationSweeps = new Map<string, { timer: ReturnType<typeof setTimeout>; watched: Set<string> }>();
+  const cancellationResolutions = new Map<string, { timer: ReturnType<typeof setTimeout> | null; active: boolean }>();
+
+  function resolveInactiveCancellation(provider: HookProvider, source: string, requestId: string, active = false): void {
+    if (!dispatcher || !deps.durableInbox || !dispatcher.fenceCancellation) return;
+    const key = retainingKey(source, requestId);
+    const existing = cancellationResolutions.get(key);
+    if (existing) {
+      if (active) { existing.active = true; fenceHookQueueCancellation(source, requestId, true); }
+      return;
+    }
+    const generation = accountGeneration;
+    const resolution = { timer: null as ReturnType<typeof setTimeout> | null, active };
+    cancellationResolutions.set(key, resolution);
+    const releaseQueueFence = fenceHookQueueCancellation(source, requestId, active);
+    dispatcher.fenceCancellation(source, requestId);
+    let delay = 250;
+    const current = () => !disposed && accountActive && generation === accountGeneration
+      && source === dispatchId(provider) && cancellationResolutions.get(key) === resolution;
+    const assertCurrent = () => { if (!current()) throw new Error('Hook account changed'); };
+    const finish = () => {
+      if (!current()) return;
+      cancellationResolutions.delete(key);
+      dispatcher.releaseCancellationFence?.(source, requestId);
+      releaseQueueFence();
+    };
+    const attempt = () => {
+      resolution.timer = null;
+      if (!current()) return;
+      trackAccountOp((async () => {
+        try {
+          const inbox = deps.durableInbox!();
+          if (resolution.active) {
+            const target = cachedHookQueueTarget(source, requestId) ?? await inbox.deliveryTarget(source, requestId);
+            assertCurrent();
+            if (target && deps.cancelQueuedInput) {
+              await deps.cancelQueuedInput(target.sessionId, target.clientId, assertCurrent);
+              finish();
+              return;
+            }
+            dispatcher.releaseCancellationFence?.(source, requestId);
+            if (dispatcher.cancellationStatus?.(source, requestId) !== 'cancelled') dispatcher.cancel(source, requestId, true);
+            if (dispatcher.cancellationStatus?.(source, requestId) !== 'cancelled') throw new Error('Hook cancellation persistence unavailable');
+            finish();
+            return;
+          }
+          const row = await inbox.read(source, requestId);
+          assertCurrent();
+          if (resolution.active) throw new Error('Hook cancellation became active');
+          if (!row) {
+            if (retainingRequests.has(key)) throw new Error('Hook input retention pending');
+            finish();
+            return;
+          }
+          const target = await inbox.deliveryTarget(source, requestId);
+          assertCurrent();
+          if (resolution.active) throw new Error('Hook cancellation became active');
+          if (row.phase === 'settled') {
+            if (!target || !deps.readInboxDeliveryReceipt) throw new Error('Hook input receipt unavailable');
+            const receipt = await deps.readInboxDeliveryReceipt(target.sessionId, target.clientId);
+            assertCurrent();
+            if (resolution.active) throw new Error('Hook cancellation became active');
+            if (receipt === 'unknown') throw new Error('Hook input receipt unavailable');
+            if (receipt !== 'pending') { finish(); return; }
+          }
+          dispatcher.releaseCancellationFence?.(source, requestId);
+          dispatcher.cancel(source, requestId, true);
+          if (target && deps.cancelQueuedInput && dispatcher.cancellationStatus?.(source, requestId) !== 'clear') {
+            await deps.cancelQueuedInput(target.sessionId, target.clientId, assertCurrent);
+          } else if (dispatcher.cancellationStatus?.(source, requestId) === 'unavailable') {
+            throw new Error('Hook cancellation persistence unavailable');
+          }
+          finish();
+        } catch {
+          if (!current()) return;
+          log.warn('hook cancellation lookup unavailable; retrying');
+          dispatcher.fenceCancellation?.(source, requestId);
+          resolution.timer = setTimeout(attempt, delay);
+          resolution.timer.unref?.();
+          delay = Math.min(delay * 2, 10_000);
+        }
+      })());
+    };
+    attempt();
+  }
+
+  function resumeQueueCancellations(): void {
+    if (!accountActive || disposed) return;
+    for (const pending of pendingHookQueueCancellations()) {
+      for (const provider of ['slack', 'telegram', 'x', 'feishu', 'discord'] as const) {
+        if (pending.source === dispatchId(provider)) {
+          resolveInactiveCancellation(provider, pending.source, pending.requestId, pending.active);
+          break;
+        }
+      }
+    }
+  }
+  queueMicrotask(resumeQueueCancellations);
+
+  function scheduleCancellationSweep(source: string, requestId?: string): void {
+    if (!deps.durableInbox || !deps.readInboxDeliveryReceipt || !deps.hasQueuedInput
+      || !dispatcher?.listCancellations || !dispatcher.reclaimCancellation || !dispatcher.hasActiveRequest) return;
+    const existing = cancellationSweeps.get(source);
+    if (existing) { if (requestId) existing.watched.add(requestId); return; }
+    const generation = accountGeneration;
+    const watched = new Set(requestId ? [requestId] : []);
+    const timer = setTimeout(() => {
+      cancellationSweeps.delete(source);
+      if (disposed || !accountActive || generation !== accountGeneration) return;
+      trackAccountOp((async () => {
+        const check = (id: string) => {
+          if (disposed || !accountActive || generation !== accountGeneration || retainingRequests.has(retainingKey(source, id))
+            || dispatcher.hasActiveRequest?.(source, id)) throw new Error('Hook cancellation recovery changed');
+        };
+        const ids = dispatcher.listCancellations?.(source);
+        if (ids === null || ids === undefined) { scheduleCancellationSweep(source, requestId); return; }
+        const inbox = deps.durableInbox!();
+        for (const id of ids) {
+          try {
+            check(id);
+            const row = await inbox.read(source, id);
+            check(id);
+            if (row?.phase !== 'settled') continue;
+            const target = await inbox.deliveryTarget(source, id);
+            check(id);
+            if (!target || deps.hasQueuedInput?.(target.sessionId, target.clientId)) continue;
+            const receipt = await deps.readInboxDeliveryReceipt!(target.sessionId, target.clientId);
+            check(id);
+            if ((receipt !== 'removed' && receipt !== 'accepted') || deps.hasQueuedInput?.(target.sessionId, target.clientId)) continue;
+            dispatcher.reclaimCancellation?.(source, id, () => check(id));
+          } catch { }
+        }
+        const remaining = dispatcher.listCancellations?.(source);
+        const unavailable = [...watched].some(id => dispatcher.cancellationStatus?.(source, id) === 'unavailable');
+        if (remaining === null || remaining === undefined || remaining.length || unavailable) {
+          for (const id of watched) scheduleCancellationSweep(source, id);
+          if (!watched.size) scheduleCancellationSweep(source);
+        }
+      })());
+    }, Math.max(1, deps.cancellationSweepDelayMs ?? 10_000));
+    timer.unref?.();
+    cancellationSweeps.set(source, { timer, watched });
+  }
 
   async function recoverClaimed(inbox: TaskInboxIngress, row: InboxIngressRecord, assertAuthorized: () => void): Promise<InboxIngressRecord | undefined> {
+    const assertAuthority = assertAuthorized;
+    const check = () => {
+      assertAuthority();
+      if ((dispatcher?.cancellationStatus?.(row.source, row.messageId) ?? 'clear') !== 'clear') throw new Error('Hook cancellation blocks recovery');
+    };
+    if ((dispatcher?.cancellationStatus?.(row.source, row.messageId) ?? 'clear') !== 'clear') return;
+    assertAuthorized = check;
     if (readHookInput(row.payload)?.reservation?.owner === inboxOwner) return;
     if (deps.readInboxDeliveryReceipt && await reconcileClaimedHookInput(inbox, row, deps.readInboxDeliveryReceipt, assertAuthorized)) return;
     return recoverUnstartedHookInput(inbox, row, inboxOwner, assertAuthorized);
@@ -2182,6 +2339,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     if (!deps.durableInbox || !accountActive || disposed) return;
     const generation = accountGeneration;
     const source = dispatchId(provider);
+    scheduleCancellationSweep(source);
     const connection = inboxTransport(provider);
     trackAccountOp((async () => {
       const inbox = deps.durableInbox!();
@@ -2190,6 +2348,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         if (row.authority.startsWith('["transport-only",')) continue;
         const input = readHookInput(row.payload);
         if (!input || input.frame.payload.requestId !== row.messageId || row.authority !== inboxAuthority(provider, input.frame.payload)) continue;
+        if (await reconcileHookCancellation(inbox, row,
+          () => dispatcher?.cancellationStatus?.(source, row.messageId) ?? 'clear',
+          () => dispatcher?.hasActiveRequest?.(source, row.messageId) ?? false,
+          () => {
+            if (disposed || !accountActive || generation !== accountGeneration || inboxTransport(provider) !== connection
+              || dispatchId(provider) !== source || row.authority !== inboxAuthority(provider, input.frame.payload)) throw new Error('Hook inbox authority changed');
+          }, () => dispatcher?.hasCancelledTerminal?.(source, row.messageId) ?? false)) continue;
         if (row.phase === 'claimed') {
           const restored = await recoverClaimed(inbox, row, () => {
             if (disposed || !accountActive || generation !== accountGeneration || inboxTransport(provider) !== connection
@@ -2698,14 +2863,18 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (dispatcher) {
         const source = dispatchId(expectedProvider);
         const requestId = msg.payload.requestId;
-        if (deps.durableInbox) {
-          const generation = accountGeneration;
-          trackAccountOp((async () => {
-            await deps.durableInbox!().settle(source, requestId);
-            if (accountActive && generation === accountGeneration) dispatcher.cancel(source, requestId);
-          })());
+        scheduleCancellationSweep(source, requestId);
+        const candidate = cachedHookQueueTarget(source, requestId);
+        const cached = candidate && deps.hasQueuedInput?.(candidate.sessionId, candidate.clientId) ? candidate : undefined;
+        const retaining = retainingRequests.has(retainingKey(source, requestId));
+        if (dispatcher.hasActiveRequest?.(source, requestId) || retaining || cached || !deps.durableInbox || !dispatcher.fenceCancellation) {
+          dispatcher.cancel(source, requestId, retaining || !!cached);
+          if (deps.durableInbox && dispatcher.cancellationStatus?.(source, requestId) !== 'clear') {
+            resolveInactiveCancellation(expectedProvider, source, requestId, true);
+          }
+        } else {
+          resolveInactiveCancellation(expectedProvider, source, requestId);
         }
-        dispatcher.cancel(source, requestId);
       } else {
         log.warn('task.cancel ignored (no dispatcher)');
       }
@@ -2816,6 +2985,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         };
         if (deps.durableInbox && retained === undefined) {
           const connection = inboxTransport(provider);
+          const key = retainingKey(source, msg.payload.requestId);
+          if (authority) retainingRequests.set(key, (retainingRequests.get(key) ?? 0) + 1);
           trackAccountOp((async () => {
             const inbox = deps.durableInbox!();
             if (!authority) {
@@ -2832,12 +3003,21 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             let row = await inbox.retain(source, msg.payload.requestId, authority, serializeHookInput(msg));
             assertAuthorized();
             if (inboxTransport(provider) !== connection) return;
+            if (await reconcileHookCancellation(inbox, row,
+              () => dispatcher.cancellationStatus?.(source, msg.payload.requestId) ?? 'clear',
+              () => dispatcher.hasActiveRequest?.(source, msg.payload.requestId) ?? false,
+              assertAuthorized, () => dispatcher.hasCancelledTerminal?.(source, msg.payload.requestId) ?? false)) return;
             const input = readHookInput(row.payload);
             if (row.phase === 'pending' && (!input || input.frame.payload.requestId !== row.messageId)) throw new Error('Invalid stored Hook input');
             if (row.authority.startsWith('["transport-only",') && input && !isDeepStrictEqual(input.frame.payload, msg.payload)) return;
             if (row.phase === 'claimed') row = await recoverClaimed(inbox, row, assertAuthorized) ?? row;
             handleBusinessMessage(provider, input?.frame ?? msg, send, { inbox, row });
-          })());
+          })().finally(() => {
+            if (!authority) return;
+            const remaining = (retainingRequests.get(key) ?? 1) - 1;
+            if (remaining > 0) retainingRequests.set(key, remaining);
+            else retainingRequests.delete(key);
+          }));
           return;
         }
         if (retained && (retained.row.authority !== authority || retained.row.source !== source || retained.row.messageId !== msg.payload.requestId)) return;
@@ -3025,6 +3205,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         if (s === 'connected') {
           const t = created;
           dispatcher?.onConnected(dispatchId('slack'), (m) => t.send(m), serverFeatures);
+          scheduleCancellationSweep(dispatchId('slack'));
         }
         notifyStatus(toView());
       },
@@ -3102,6 +3283,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         } else if (lane.status === 'connected') {
           const t = created;
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures);
+          scheduleCancellationSweep(dispatchId(provider));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
         notifyStatus(toView());
@@ -3124,6 +3306,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         if (s === 'connected' && laneCapabilityReady(lane)) {
           const t = created;
           dispatcher?.onConnected(dispatchId(provider), (m) => t.send(m), lane.serverFeatures);
+          scheduleCancellationSweep(dispatchId(provider));
           if (provider === 'telegram') primeTelegramEmojiReactions();
         }
         notifyStatus(toView());
@@ -3706,6 +3889,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     async deactivateAccount() {
       accountActive = false;
       accountGeneration += 1;
+      for (const entry of cancellationSweeps.values()) clearTimeout(entry.timer);
+      cancellationSweeps.clear();
+      for (const entry of cancellationResolutions.values()) if (entry.timer) clearTimeout(entry.timer);
+      cancellationResolutions.clear();
       dispatcher?.settleAckReactions();
       resetTelegramEmojiReactions();
       for (const lane of lanes) {
@@ -3781,6 +3968,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     },
     dispose() {
       disposed = true;
+      for (const entry of cancellationSweeps.values()) clearTimeout(entry.timer);
+      cancellationSweeps.clear();
+      for (const entry of cancellationResolutions.values()) if (entry.timer) clearTimeout(entry.timer);
+      cancellationResolutions.clear();
       stopAll();
       dispatcher?.dispose();
     },

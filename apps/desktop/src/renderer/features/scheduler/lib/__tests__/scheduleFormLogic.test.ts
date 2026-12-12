@@ -1381,6 +1381,13 @@ describe('plugin engine selection', () => {
 });
 
 describe('buildResidentConfig', () => {
+  it.each([true, false])('keeps resident scripts active after the first event (recurring=%s)', recurring => {
+    const input = buildScheduleInput(makeForm({
+      executionMode: 'script', scriptCommand: 'node worker.js', lifecycle: 'resident', recurring, manual: false,
+    }));
+    expect(input).toMatchObject({ lifecycle: 'resident', manual: !recurring, recurring });
+  });
+
   it('drops editable heartbeat fields when their inputs are cleared', () => {
     expect(buildResidentConfig({
       lifecycle: 'resident',

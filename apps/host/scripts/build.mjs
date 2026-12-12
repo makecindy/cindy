@@ -209,6 +209,10 @@ try {
       recursive: true, dereference: true,
     });
   }
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    execFileSync(process.execPath, [path.join(desktop, 'native/posix-resident-owner/build.mjs'),
+      path.join(resources, 'tools/posix-resident-owner/cindy-resident-owner'), process.platform, process.arch], { stdio: 'inherit' });
+  }
   if (process.platform === 'win32') {
     const target = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : process.arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
     if (!target) throw new Error(`Unsupported Windows atomic rename architecture: ${process.arch}`);

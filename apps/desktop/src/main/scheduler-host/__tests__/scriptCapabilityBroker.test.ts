@@ -17,6 +17,7 @@ import { installedGhostStoragePart, resolveInstalledGhost } from '../../../share
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.desktop';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capability-broker';
 import { ResidentStateStore } from '../resident-state-store';
+import { residentCreationFence } from '../../localDb/residentCreationFence.js';
 import { desktopScriptGhostResolverRuntime } from '../script-capability-ghosts.desktop';
 import { resolveScriptCapabilityStatuses } from '../script-capability-status';
 import { ScriptScheduleRunner } from '../script-runner';
@@ -125,6 +126,75 @@ describe('SchedulerScriptCapabilityBroker', () => {
     mockAvailableGhosts(['xd-atlassian', 'xd-feishu'].map((id) => ({
       ...makeInstalledGhost(id), namespaceState: 'pending',
     })), ['xd-atlassian', 'xd-feishu']);
+  });
+
+  it('does not register a ghost call when stopped during the generation read', async () => {
+    let finish!: (lease: { generation: number }) => void;
+    const broker = new SchedulerScriptCapabilityBroker({ residentLeaseStore: { read: () => new Promise(resolve => { finish = resolve; }) } } as never);
+    const controller = new AbortController();
+    const call = broker.call({ method: 'jira.get', params: { issue_key: 'DING-1' } }, new Set(['jira.read']),
+      { schedule: schedule(), generation: 1, runId: 'resident', signal: controller.signal });
+    const rejected = expect(call).rejects.toMatchObject({ code: 'EVENT_FINISHED' });
+    controller.abort();
+    finish({ generation: 1 });
+    await rejected;
+    expect(registerCallMock).not.toHaveBeenCalled();
+    expect(callGhostToolMock).not.toHaveBeenCalled();
+  });
+
+  it('does not restore or dispatch when stopped during target lookup', async () => {
+    let finish!: (target: { status: string; source: string }) => void;
+    getSessionRowSnapshotStrict.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const broker = new SchedulerScriptCapabilityBroker({ residentLeaseStore: { read: async () => ({ generation: 1 }) } } as never);
+    const controller = new AbortController();
+    const call = broker.call({ method: 'sessions.dispatch', params: { target_session_id: 'target', message: 'hi' } },
+      new Set(['sessions.dispatch']), { schedule: schedule(), generation: 1, signal: controller.signal });
+    const rejected = expect(call).rejects.toMatchObject({ code: 'EVENT_FINISHED' });
+    await vi.waitFor(() => expect(getSessionRowSnapshotStrict).toHaveBeenCalledOnce());
+    controller.abort();
+    finish({ status: 'archived', source: 'user' });
+    await rejected;
+    expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(sendToSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when stopped during archive restoration', async () => {
+    let finish!: () => void;
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'archived', source: 'user' });
+    const restoreWrite = vi.fn();
+    restoreArchivedSessionForSend.mockImplementationOnce(async (_id: string, options: { signal: AbortSignal; beforeWrite: () => void; residentFence: { scheduleId: string; generation: number } }) => {
+      expect(options.residentFence).toEqual({ scheduleId: 'script-schedule', generation: 1 });
+      await new Promise<void>(resolve => { finish = resolve; });
+      expect(options.signal.aborted).toBe(true);
+      options.beforeWrite();
+      restoreWrite();
+    });
+    const broker = new SchedulerScriptCapabilityBroker({ residentLeaseStore: { read: async () => ({ generation: 1 }) } } as never);
+    const controller = new AbortController();
+    const call = broker.call({ method: 'sessions.dispatch', params: { target_session_id: 'target', message: 'hi' } },
+      new Set(['sessions.dispatch']), { schedule: schedule(), generation: 1, signal: controller.signal });
+    const rejected = expect(call).rejects.toMatchObject({ code: 'EVENT_FINISHED' });
+    await vi.waitFor(() => expect(restoreArchivedSessionForSend).toHaveBeenCalledOnce());
+    controller.abort();
+    finish();
+    await rejected;
+    expect(restoreWrite).not.toHaveBeenCalled();
+    expect(sendToSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when stopped during default model lookup', async () => {
+    let finish!: (route: { model: string; providerId: string }) => void;
+    const resolveDefaultModelRoute = vi.fn(() => new Promise<{ model: string; providerId: string }>(resolve => { finish = resolve; }));
+    const broker = new SchedulerScriptCapabilityBroker({ resolveDefaultModelRoute, residentLeaseStore: { read: async () => ({ generation: 1 }) } } as never);
+    const controller = new AbortController();
+    const call = broker.call({ method: 'sessions.dispatch', params: { message: 'hi' } }, new Set(['sessions.dispatch']),
+      { schedule: schedule({ model: '' }), generation: 1, signal: controller.signal });
+    const rejected = expect(call).rejects.toMatchObject({ code: 'EVENT_FINISHED' });
+    await vi.waitFor(() => expect(resolveDefaultModelRoute).toHaveBeenCalledOnce());
+    controller.abort();
+    finish({ model: 'model', providerId: 'provider' });
+    await rejected;
+    expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -847,6 +917,20 @@ describe('SchedulerScriptCapabilityBroker', () => {
       },
     });
     expect(result).toMatchObject({ target_session_id: 'session-1', wake_kind: 'created' });
+  });
+
+  it.each([undefined, 'owner'])('carries the resident fence into dispatch for target %s', async (targetSessionId) => {
+    const controller = new AbortController();
+    sendToSessionMock.mockImplementation(async () => {
+      expect(residentCreationFence.getStore()).toEqual({ scheduleId: 'script-schedule', generation: 3, signal: controller.signal });
+      return { ok: true, targetSessionId: 'new', agentKind: 'codex', wakeKind: 'created' };
+    });
+    const broker = new SchedulerScriptCapabilityBroker({ residentLeaseStore: { read: async () => ({ generation: 3 }) } } as never);
+    await broker.call({ method: 'sessions.dispatch', params: { message: 'run task' } }, new Set(['sessions.dispatch']),
+      { schedule: schedule({ targetSessionId }), generation: 3, signal: controller.signal });
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      residentFence: { scheduleId: 'script-schedule', generation: 3 },
+    }));
   });
 
   it('dispatches a new task with the explicit model Harness', async () => {

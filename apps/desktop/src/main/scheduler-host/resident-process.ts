@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
-import { resolve } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { constants as osConstants } from 'node:os';
+import { isAbsolute, resolve } from 'node:path';
+import { PassThrough, type Writable } from 'node:stream';
 import type { ObservedProcess } from '../utils/process-observation.js';
 
 interface Job {
@@ -15,34 +16,103 @@ interface Job {
   release(): boolean;
 }
 
-interface ResidentProcess {
+export interface ResidentProcess {
   child: ObservedProcess;
+  spawnFailureConfirmsRelease?: boolean;
+  onUnconfirmedTermination?(notify: (error: Error) => void): void;
   terminate(settled: (confirmed: boolean) => void): void;
 }
 
-export function spawnResidentProcess(command: string, cwd: string | undefined, env: NodeJS.ProcessEnv, addon?: string): ResidentProcess {
+export type ResidentProcessFactory = (
+  command: string,
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv,
+  addon?: string,
+  posixOwner?: string,
+) => ResidentProcess;
+
+export function spawnResidentProcess(command: string, cwd: string | undefined, env: NodeJS.ProcessEnv, addon?: string, posixOwner?: string, authorizeStart?: () => { allowed: boolean; deadline: number | null }): ResidentProcess {
   if (process.platform !== 'win32') {
-    const child = spawn(command, { cwd, env, stdio: 'pipe', windowsHide: true, detached: true, shell: true });
+    if (!posixOwner || !isAbsolute(posixOwner)) throw new Error('Absolute POSIX resident owner path is required');
+    const monitorChild = spawn(posixOwner, [command], {
+      cwd, env, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], detached: true,
+    });
+    const control = monitorChild.stdio[3] as Writable | null;
+    const status = monitorChild.stdio[4];
+    const events = new EventEmitter();
+    const child = Object.assign(events, {
+      pid: monitorChild.pid, stdin: monitorChild.stdin, stdout: monitorChild.stdout, stderr: monitorChild.stderr,
+    });
+    let scriptStatus = '';
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    let statusClosed = false;
+    let close: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    let emitted = false;
+    const emitExit = () => {
+      if (!exited || !statusClosed || emitted) return;
+      emitted = true;
+      const parsed = parseStatus();
+      const code = parsed ? parsed[0] : exited.code;
+      const signal = parsed ? parsed[1] : exited.signal;
+      events.emit('exit', code, signal);
+      if (close) events.emit('close', code, signal);
+    };
+    const parseStatus = (): [number | null, NodeJS.Signals | null] | null => {
+      const match = /^([ES])(\d+)\n$/.exec(scriptStatus);
+      if (!match) return null;
+      const number = Number(match[2]);
+      if (match[1] === 'E') return number <= 255 ? [number, null] : null;
+      const signal = Object.entries(osConstants.signals).find(([, value]) => value === number)?.[0];
+      return signal ? [null, signal as NodeJS.Signals] : null;
+    };
+    control?.on('error', () => {});
+    status?.on('error', () => {});
+    let pendingStatus = '';
+    let authorized = false;
+    status?.on('data', chunk => {
+      pendingStatus += String(chunk);
+      if (pendingStatus.length > 128) { control?.destroy(); return; }
+      for (;;) {
+        const end = pendingStatus.indexOf('\n');
+        if (end < 0) break;
+        const line = pendingStatus.slice(0, end);
+        pendingStatus = pendingStatus.slice(end + 1);
+        if (line === 'R' && !authorized) {
+          authorized = true;
+          try {
+            const admission = authorizeStart?.() ?? { allowed: true, deadline: null };
+            if (!admission.allowed || (admission.deadline !== null && (!Number.isSafeInteger(admission.deadline) || admission.deadline <= Date.now()))) control?.destroy();
+            else control?.write(`${admission.deadline ?? 0}\n`);
+          } catch { control?.destroy(); }
+        } else if (/^[ES]\d+$/.test(line) && !scriptStatus) scriptStatus = `${line}\n`;
+        else control?.destroy();
+      }
+    });
+    status?.once('close', () => { statusClosed = true; emitExit(); });
+    monitorChild.on('error', error => events.emit('error', error));
+    monitorChild.once('exit', (code, signal) => { exited = { code, signal }; emitExit(); });
+    monitorChild.once('close', (code, signal) => {
+      close = { code, signal };
+      if (emitted) {
+        const parsed = parseStatus();
+        events.emit('close', parsed ? parsed[0] : code, parsed ? parsed[1] : signal);
+      }
+    });
     let empty = false;
     return {
       child,
       terminate(settled) {
+        control?.destroy();
         if (empty) { settled(true); return; }
-        if (child.pid === undefined) { settled(false); return; }
-        const complete = (error: unknown) => {
-          empty = (error as NodeJS.ErrnoException).code === 'ESRCH';
-          settled(empty);
-        };
-        const group = -child.pid;
-        try { process.kill(group, 'SIGKILL'); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
-        }
+        const pid = monitorChild.pid;
+        if (pid === undefined) { settled(false); return; }
         const deadline = Date.now() + 2_000;
         const poll = () => {
-          try { process.kill(group, 0); } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
+          try { process.kill(-pid, 0); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') { empty = true; settled(true); return; }
+            if ((error as NodeJS.ErrnoException).code !== 'EPERM') { settled(false); return; }
           }
-          setTimeout(poll, Date.now() < deadline ? 50 : 1_000);
+          setTimeout(poll, Date.now() < deadline ? 100 : 1_000).unref();
         };
         poll();
       },

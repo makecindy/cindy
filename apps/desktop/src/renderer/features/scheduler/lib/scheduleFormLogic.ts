@@ -764,6 +764,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
     base.workingDir = form.workingDir.trim();
     base.useWorktree = false;
     if (base.lifecycle === 'resident') {
+      if (!base.recurring) base.manual = true;
       base.preRunHook = undefined;
       base.preRunPlugin = null;
       base.workspaceKind = 'project';

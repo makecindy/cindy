@@ -60,6 +60,16 @@ describe('task archive preferences and restore retention', () => {
     ).toMatchObject({ enabled: false, days: 7 });
   });
 
+  it('does not persist restore retention when admission is revoked before the locked write', async () => {
+    const f = fixture();
+    let checks = 0;
+    await expect(f.store.restored(['task'], 500 * DAY_MS, () => {
+      if (++checks >= 2) throw new Error('restore cancelled');
+    })).rejects.toThrow('restore cancelled');
+    expect(f.store.restoredAt()).toEqual({});
+    expect(fs.existsSync(f.options.filePath('task-management.json'))).toBe(false);
+  });
+
   it('fails closed on malformed settings and does not overwrite the unreadable file', async () => {
     const f = fixture();
     const file = f.options.filePath('task-management.json');

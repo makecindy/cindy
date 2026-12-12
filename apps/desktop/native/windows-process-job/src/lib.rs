@@ -1,15 +1,16 @@
+mod job;
+
+use job::{JobScope, SpawnCommand};
 use napi::{Error, Result};
 use napi_derive::napi;
 use std::{
-    ffi::c_void,
     fs::OpenOptions,
-    mem::{size_of, zeroed},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{JobObjects::*, LibraryLoader::*, Threading::*},
+    System::{LibraryLoader::*, Threading::*},
 };
 
 #[napi(object)]
@@ -32,13 +33,6 @@ fn os_error(operation: &str) -> Error {
 
 fn checked(ok: BOOL, operation: &str) -> Result<()> {
     if ok == 0 { Err(os_error(operation)) } else { Ok(()) }
-}
-
-fn wide(value: &str) -> Result<Vec<u16>> {
-    if value.contains('\0') {
-        return Err(Error::from_reason("Embedded NUL"));
-    }
-    Ok(value.encode_utf16().chain([0]).collect())
 }
 
 fn duplicate_stream_handle(raw: HANDLE) -> Result<OwnedHandle> {
@@ -77,42 +71,9 @@ fn stream(path: Option<&str>, fd: Option<i32>, input: bool) -> Result<OwnedHandl
     duplicate_stream_handle(file.as_raw_handle())
 }
 
-struct Attributes {
-    storage: Vec<usize>,
-}
-
-impl Attributes {
-    fn new() -> Result<Self> {
-        let mut bytes = 0;
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes); }
-        if bytes == 0 { return Err(os_error("Size attribute list")); }
-        let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-        unsafe {
-            checked(InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut bytes), "InitializeProcThreadAttributeList")?;
-        }
-        Ok(Self { storage })
-    }
-
-    fn ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.storage.as_mut_ptr().cast()
-    }
-
-    fn add(&mut self, attribute: u32, handles: &[HANDLE]) -> Result<()> {
-        unsafe {
-            checked(UpdateProcThreadAttribute(self.ptr(), 0, attribute as usize, handles.as_ptr().cast(), std::mem::size_of_val(handles), null_mut(), null()), "UpdateProcThreadAttribute")
-        }
-    }
-}
-
-impl Drop for Attributes {
-    fn drop(&mut self) {
-        unsafe { DeleteProcThreadAttributeList(self.ptr()); }
-    }
-}
-
 #[napi]
 pub struct ProcessJob {
-    job: Option<OwnedHandle>,
+    job: Option<JobScope>,
     process: Option<OwnedHandle>,
     pid: u32,
 }
@@ -121,48 +82,16 @@ pub struct ProcessJob {
 impl ProcessJob {
     #[napi(constructor)]
     pub fn new(options: JobOptions) -> Result<Self> {
-        let application = wide(&options.application)?;
-        let mut command = wide(&options.command_line)?;
-        let cwd = options.cwd.as_deref().map(wide).transpose()?;
-        let environment = options.env.map(|mut entries| -> Result<Vec<u16>> {
-            entries.sort_by_cached_key(|entry| entry.to_uppercase());
-            let mut block = Vec::new();
-            for entry in entries {
-                if !entry.contains('=') { return Err(Error::from_reason("Invalid environment entry")); }
-                block.extend(wide(&entry)?);
-            }
-            if block.is_empty() { block.push(0); }
-            block.push(0);
-            Ok(block)
-        }).transpose()?;
-        unsafe {
-            let raw = CreateJobObjectW(null(), null());
-            if raw.is_null() { return Err(os_error("CreateJobObjectW")); }
-            let job = OwnedHandle::from_raw_handle(raw);
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            checked(SetInformationJobObject(raw, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32), "SetInformationJobObject")?;
-            let stdin = stream(options.stdin_path.as_deref(), options.stdin_fd, true)?;
-            let stdout = stream(options.stdout_path.as_deref(), options.stdout_fd, false)?;
-            let stderr = stream(options.stderr_path.as_deref(), options.stderr_fd, false)?;
-            let handles = [stdin.as_raw_handle(), stdout.as_raw_handle(), stderr.as_raw_handle()];
-            let jobs = [raw];
-            let mut attrs = Attributes::new()?;
-            attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
-            attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
-            let mut startup: STARTUPINFOEXW = zeroed();
-            startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-            startup.StartupInfo.hStdInput = handles[0];
-            startup.StartupInfo.hStdOutput = handles[1];
-            startup.StartupInfo.hStdError = handles[2];
-            startup.lpAttributeList = attrs.ptr();
-            let mut info: PROCESS_INFORMATION = zeroed();
-            checked(CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 1, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, environment.as_ref().map_or(null(), |v| v.as_ptr() as *const c_void), cwd.as_ref().map_or(null(), |v| v.as_ptr()), &startup.StartupInfo, &mut info), "CreateProcessW (job list)")?;
-            let process = OwnedHandle::from_raw_handle(info.hProcess);
-            drop(OwnedHandle::from_raw_handle(info.hThread));
-            Ok(Self { job: Some(job), process: Some(process), pid: info.dwProcessId })
-        }
+        let command = SpawnCommand::new(&options.application, &options.command_line, options.cwd.as_deref(), options.env)
+            .map_err(|error| Error::from_reason(format!("Prepare process: {error}")))?;
+        let job = JobScope::new().map_err(|error| Error::from_reason(format!("Create job: {error}")))?;
+        let stdin = stream(options.stdin_path.as_deref(), options.stdin_fd, true)?;
+        let stdout = stream(options.stdout_path.as_deref(), options.stdout_fd, false)?;
+        let stderr = stream(options.stderr_path.as_deref(), options.stderr_fd, false)?;
+        let handles = [stdin.as_raw_handle(), stdout.as_raw_handle(), stderr.as_raw_handle()];
+        let (process, pid) = job.spawn(command, handles)
+            .map_err(|error| Error::from_reason(format!("CreateProcessW (job list): {error}")))?;
+        Ok(Self { job: Some(job), process: Some(process), pid })
     }
 
     #[napi(getter)]
@@ -186,18 +115,14 @@ impl ProcessJob {
 
     #[napi]
     pub fn active_processes(&self) -> Result<u32> {
-        let job = self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?.as_raw_handle();
-        unsafe {
-            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
-            checked(QueryInformationJobObject(job, JobObjectBasicAccountingInformation, (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(), size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut()), "QueryInformationJobObject")?;
-            Ok(accounting.ActiveProcesses)
-        }
+        self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?
+            .active_processes().map_err(|error| Error::from_reason(format!("QueryInformationJobObject: {error}")))
     }
 
     #[napi]
     pub fn terminate(&self, exit_code: u32) -> Result<()> {
-        let job = self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?.as_raw_handle();
-        unsafe { checked(TerminateJobObject(job, exit_code), "TerminateJobObject") }
+        self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?
+            .terminate(exit_code).map_err(|error| Error::from_reason(format!("TerminateJobObject: {error}")))
     }
 
     #[napi]

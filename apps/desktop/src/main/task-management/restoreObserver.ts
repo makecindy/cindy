@@ -8,6 +8,7 @@ import { taskManagementScope, taskManagementStore } from './store.js';
 export async function recordTaskArchiveRestores(
   ids: readonly string[],
   db: DbClient['drizzle'],
+  assertWritable?: () => void,
 ): Promise<void> {
   const scope = taskManagementScope();
   const current = getCurrentDbClientSnapshot();
@@ -28,6 +29,7 @@ export async function recordTaskArchiveRestores(
     await taskManagementStore.restored(
       rows.map((row) => row.id),
       Date.now(),
+      assertWritable,
     );
     if (scope !== taskManagementScope()) throw new Error('TASK_ARCHIVE_SCOPE_CHANGED');
   }

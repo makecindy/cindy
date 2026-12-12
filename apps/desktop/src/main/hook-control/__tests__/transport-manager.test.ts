@@ -1,6 +1,20 @@
 import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.js';
+import { getTaskInboxIngress } from '../../localDb/taskInboxIngress.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import { awaitAgentInputQueueSnapshotPersistence, getPersistedInputClientIds, hasInputDeliveryCancellation, loadAgentInputQueueSnapshotState, readInputDeliveryReceipts, saveAgentInputQueueSnapshot } from '../../localDb/agentInputQueueSnapshots.js';
+import { cancelHookQueueDelivery, reconcileHookQueueCancellations } from '../queueCancellation.js';
+import { createHookRequestLedger } from '../requestLedger.js';
+import { createHookDispatcher } from '../dispatcher.js';
+import { hookInboxTicket, readHookInput } from '../inbox.js';
 
 import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +56,7 @@ import {
   makeProviderPrefsState,
   makeQueryRequest,
   makeTaskDispatch,
+  makeTaskCancel,
   makeTurnDelivery,
   makeToolResponse,
   makeWelcome,
@@ -1725,6 +1740,242 @@ const TELEGRAM_CONFIRMED: ProviderBindStatusPayload = {
 };
 
 describe('durable Hook recovery', () => {
+  it('persists cancellation while the original retain is still pending', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-retain-cancel-'));
+    const ledger = createHookRequestLedger({ filePath: path.join(folder, 'ledger.json'), log: noopLog });
+    const dispatcher = createHookDispatcher({ getConnection: () => null, bindings: { get: () => null, set: () => {}, remove: () => {} },
+      terminalLedger: ledger, runner: { isBusy: () => false, inspect: async () => null, run: vi.fn() }, log: noopLog });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const retain = vi.fn(async (source: string, messageId: string, authority: string, payload: string) => {
+      await pending;
+      return { source, messageId, authority, payload, phase: 'pending' as const, acceptedAt: 1 };
+    });
+    const inbox = { retain, deliveryTarget: vi.fn(async () => undefined), read: vi.fn(async () => undefined) };
+    const transportOpts: HookTransportOpts[] = [];
+    const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: true }), {
+      dispatcher, durableInbox: () => inbox as unknown as TaskInboxIngress,
+      cancelQueuedInput: async () => {},
+      createTransport: opts => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+    });
+    try {
+      manager.sync();
+      const opts = transportOpts[0]!;
+      opts.onWelcome?.({ serverName: 'slack', features: [] });
+      opts.onStatus('connected', null);
+      opts.onMessage(makeBindUpdate({ state: 'confirmed', slackUserId: 'U1', slackUserName: 'Owner', message: null }), () => true);
+      opts.onMessage(makeTaskDispatch({ requestId: 'in-flight', externalKey: 'slack:T1:C1:1.2', workspace: 'chat', prompt: 'private', source: { im: 'slack', teamId: 'T1' } }), () => true);
+      expect(retain).toHaveBeenCalledOnce();
+      opts.onMessage(makeTaskCancel({ requestId: 'in-flight' }), () => true);
+      expect(ledger.cancellationStatus!('slack:no-account:slack', 'in-flight')).toBe('cancelled');
+      release();
+      await expect.poll(() => ledger.cancellationStatus!('slack:no-account:slack', 'in-flight')).toBe('cancelled');
+      expect(dispatcher.hasActiveRequest!('slack:no-account:slack', 'in-flight')).toBe(false);
+    } finally { release(); manager.dispose(); dispatcher.dispose(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it.each(['restored', 'restoring'] as const)('cancels a %s host queue through the real manager and coordinator', async phase => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-manager-queue-'));
+    const sqlite = new Database(path.join(folder, 'inbox.sqlite'));
+    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT "active"); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    sqlite.exec(readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id)); INSERT INTO sessions(id) VALUES (\'task\');');
+    const db = { drizzle: drizzle(sqlite), query: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args),
+      queryOne: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).get(...args),
+      exec: async (sql: string, args: unknown[] = [], check?: () => void) => { check?.(); return sqlite.prepare(sql).run(...args); } } as unknown as DbClient;
+    setCurrentDbClient(db, 'account');
+    const openLedger = () => createHookRequestLedger({ filePath: path.join(folder, 'ledger.json'), log: noopLog });
+    const ledger = openLedger();
+    const dispatcher = createHookDispatcher({ getConnection: () => null, bindings: { get: () => null, set: () => {}, remove: () => {} },
+      terminalLedger: ledger, runner: { isBusy: () => false, inspect: async () => null, run: vi.fn() }, log: noopLog });
+    let release!: () => void;
+    let reached!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const reachedBarrier = new Promise<void>(resolve => { reached = resolve; });
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => true,
+      hasPendingInteraction: () => false, getAgentKind: () => 'pi', getSdkSessionId: async () => undefined,
+      createUserMessage: vi.fn(), touchUserSend: vi.fn(), emitProjection: () => {},
+      isInputDeliveryCancelled: hasInputDeliveryCancellation,
+      loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+      persistQueueSnapshot: saveAgentInputQueueSnapshot,
+      getPersistedClientIds: async (sid, ids, batch) => {
+        await reconcileHookQueueCancellations(sid, ids, openLedger(), () => {});
+        reached();
+        if (phase === 'restoring') await barrier;
+        return getPersistedInputClientIds(sid, ids, batch);
+      },
+    });
+    const transportOpts: HookTransportOpts[] = [];
+    let receiptState: 'unknown' | 'pending' | 'real' = 'unknown';
+    const receipt = vi.fn(async (sid: string, cid: string) => receiptState === 'real' ? (await readInputDeliveryReceipts(sid, [cid]))[0].state : receiptState);
+    const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: true }), {
+      dispatcher, durableInbox: getTaskInboxIngress, readInboxDeliveryReceipt: receipt, cancellationSweepDelayMs: 20,
+      hasQueuedInput: (sid, cid) => !coordinator.isQueueRestored(sid) || coordinator.hasPendingQueueItem(sid, cid),
+      cancelQueuedInput: (sid, cid, check) => cancelHookQueueDelivery(sid, cid, check, () => coordinator.remove(sid, cid), () => awaitAgentInputQueueSnapshotPersistence(sid)),
+      createTransport: opts => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+    });
+    try {
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'live-request', externalKey: 'slack:T1:C1:1.2', workspace: 'chat', prompt: 'private' });
+      const source = 'slack:no-account:slack';
+      const row = await inbox.retain(source, frame.payload.requestId, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'previous');
+      expect(await ticket.bindTarget('task', false)).toBe(true);
+      const clientId = ticket.inputClientId!;
+      expect(await ticket.claim()).toBe(true);
+      const queued = { clientId, text: 'private', persistedContent: 'private', model: 'model', effort: 'medium', permissionMode: 'default', workingDir: '/tmp',
+        chatMessage: { clientId, role: 'user', content: 'private' }, createOpts: { agentKind: 'pi', model: 'model', effort: 'medium', permissionMode: 'default', workingDir: '/tmp' } };
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?,?,?)').run('task', JSON.stringify([queued]), 1);
+      expect((await inbox.read(source, frame.payload.requestId))?.phase).toBe('settled');
+      const restoring = coordinator.ensureQueueRestored('task');
+      await reachedBarrier;
+      if (phase === 'restored') { await restoring; expect(coordinator.hasPendingQueueItem('task', clientId)).toBe(true); }
+      manager.sync();
+      const opts = transportOpts[0]!;
+      opts.onWelcome?.({ serverName: 'slack', features: [] });
+      opts.onStatus('connected', null);
+      opts.onMessage(makeTaskCancel({ requestId: frame.payload.requestId }), () => true);
+      expect(ledger.cancellationStatus!(source, frame.payload.requestId)).toBe('cancelled');
+      release();
+      await restoring;
+      await expect.poll(() => hasInputDeliveryCancellation('task', clientId)).toBe(true);
+      expect(coordinator.hasPendingQueueItem('task', clientId)).toBe(false);
+      await expect.poll(async () => (await getPersistedInputClientIds('task', [clientId])).has(clientId)).toBe(true);
+      expect(ledger.set({ connectionId: source, requestId: frame.payload.requestId,
+        ack: { requestId: frame.payload.requestId, result: 'accepted', reason: null, sessionId: 'task', queuePosition: null },
+        turnEnd: { requestId: frame.payload.requestId, externalKey: frame.payload.externalKey, sessionId: 'task', status: 'cancelled', finalText: '', errorMessage: null, usage: { durationMs: null } },
+        delivery: 'sent', completedAt: Date.now() })).toBe(true);
+      await expect.poll(() => receipt.mock.calls.length).toBeGreaterThan(0);
+      expect(ledger.cancellationStatus!(source, frame.payload.requestId)).toBe('cancelled');
+      expect(openLedger().cancellationStatus!(source, frame.payload.requestId)).toBe('cancelled');
+      const checked = receipt.mock.calls.length;
+      receiptState = 'pending';
+      await expect.poll(() => receipt.mock.calls.length).toBeGreaterThan(checked);
+      expect(ledger.cancellationStatus!(source, frame.payload.requestId)).toBe('cancelled');
+      receiptState = 'real';
+      await expect.poll(() => ledger.cancellationStatus!(source, frame.payload.requestId)).toBe('clear');
+      expect(openLedger().cancellationStatus!(source, frame.payload.requestId)).toBe('clear');
+      expect((await inbox.read(source, frame.payload.requestId))?.phase).toBe('settled');
+    } finally { release(); await manager.deactivateAccount(); manager.dispose(); dispatcher.dispose(); clearCurrentDbClient(db); sqlite.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it.each(['read', 'target', 'target-missing', 'receipt-error', 'receipt-unknown'] as const)(
+    'keeps the cancellation fence and retries the complete lookup after %s', async failure => {
+      const transportOpts: HookTransportOpts[] = [];
+      let fenced = false;
+      let cancelled = false;
+      const dispatcher = {
+        fenceCancellation: vi.fn(() => { fenced = true; }),
+        releaseCancellationFence: vi.fn(() => { fenced = false; }),
+        cancellationStatus: () => fenced ? 'unavailable' : cancelled ? 'cancelled' : 'clear',
+        cancel: vi.fn(() => { cancelled = true; }), hasActiveRequest: () => false,
+        onConnected: vi.fn(), onDisconnected: vi.fn(), dispose: vi.fn(), settleAckReactions: vi.fn(), setEmojiReactionsMode: vi.fn(),
+        activateAccount: vi.fn(), deactivateAccount: vi.fn(async () => {}),
+      } as unknown as NonNullable<HookControlManagerDeps['dispatcher']>;
+      const read = vi.fn(async () => {
+        if (failure === 'read' && read.mock.calls.length === 1) throw new Error('read failed');
+        return { phase: 'settled' as const };
+      });
+      const deliveryTarget = vi.fn(async () => {
+        if (failure === 'target' && deliveryTarget.mock.calls.length === 1) throw new Error('target failed');
+        if (failure === 'target-missing' && deliveryTarget.mock.calls.length === 1) return undefined;
+        return { sessionId: 'task', clientId: 'input' };
+      });
+      const receipt = vi.fn(async () => {
+        if (receipt.mock.calls.length === 1 && failure === 'receipt-error') throw new Error('receipt failed');
+        if (receipt.mock.calls.length === 1 && failure === 'receipt-unknown') return 'unknown' as const;
+        return 'pending' as const;
+      });
+      const cancelQueuedInput = vi.fn(async () => {});
+      const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: true }), {
+        dispatcher, durableInbox: () => ({ read, deliveryTarget }) as unknown as TaskInboxIngress,
+        readInboxDeliveryReceipt: receipt, cancelQueuedInput,
+        createTransport: opts => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+      });
+      try {
+        manager.sync();
+        const opts = transportOpts[0]!;
+        opts.onWelcome?.({ serverName: 'slack', features: [] });
+        opts.onStatus('connected', null);
+        opts.onMessage(makeTaskCancel({ requestId: 'retry-lookup' }), () => true);
+        opts.onMessage(makeTaskCancel({ requestId: 'retry-lookup' }), () => true);
+        expect(dispatcher.fenceCancellation).toHaveBeenCalledTimes(1);
+        await expect.poll(() => failure === 'read' ? read.mock.calls.length : failure === 'target' || failure === 'target-missing'
+          ? deliveryTarget.mock.calls.length : receipt.mock.calls.length).toBeGreaterThan(0);
+        expect(fenced).toBe(true);
+        expect(cancelled).toBe(false);
+        await expect.poll(() => cancelled).toBe(true);
+        expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(fenced).toBe(false);
+        expect(cancelQueuedInput).toHaveBeenCalledOnce();
+      } finally { await manager.deactivateAccount(); manager.dispose(); }
+    },
+  );
+
+  it('blocks redispatch while an inactive cancellation lookup is unavailable', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-fenced-lookup-'));
+    const ledger = createHookRequestLedger({ filePath: path.join(folder, 'ledger.json'), log: noopLog });
+    const dispatcher = createHookDispatcher({ getConnection: () => null, bindings: { get: () => null, set: () => {}, remove: () => {} },
+      terminalLedger: ledger, runner: { isBusy: () => false, inspect: async () => null, run: vi.fn() }, log: noopLog });
+    const read = vi.fn(async () => { throw new Error('unavailable'); });
+    const transportOpts: HookTransportOpts[] = [];
+    const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: true }), {
+      dispatcher, durableInbox: () => ({ read }) as unknown as TaskInboxIngress,
+      createTransport: opts => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+    });
+    try {
+      manager.sync();
+      const opts = transportOpts[0]!;
+      opts.onWelcome?.({ serverName: 'slack', features: [] });
+      opts.onStatus('connected', null);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      opts.onMessage(makeTaskCancel({ requestId: 'blocked-lookup' }), () => true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalled();
+      const send = vi.fn(() => true);
+      dispatcher.handleDispatch('slack:no-account:slack', makeTaskDispatch({ requestId: 'blocked-lookup',
+        externalKey: 'slack:T1:C1:1.2', workspace: 'chat', prompt: 'private' }).payload, send);
+      expect(dispatcher.cancellationStatus!('slack:no-account:slack', 'blocked-lookup')).toBe('unavailable');
+      expect(send).not.toHaveBeenCalled();
+      await manager.deactivateAccount();
+      const count = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(350);
+      expect(read).toHaveBeenCalledTimes(count);
+    } finally { vi.useRealTimers(); manager.dispose(); dispatcher.dispose(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it('ignores unknown cancellations and resolves a retained queued input by identity', async () => {
+    const transportOpts: HookTransportOpts[] = [];
+    const cancel = vi.fn();
+    const fenceCancellation = vi.fn();
+    const releaseCancellationFence = vi.fn();
+    const dispatcher = { cancel, fenceCancellation, releaseCancellationFence, hasActiveRequest: () => false,
+      cancellationStatus: () => 'cancelled', onConnected: vi.fn(), onDisconnected: vi.fn(), dispose: vi.fn(),
+      activateAccount: vi.fn(), deactivateAccount: vi.fn(async () => {}) } as unknown as NonNullable<HookControlManagerDeps['dispatcher']>;
+    const inbox = { read: vi.fn(async (_source: string, id: string) => id === 'stored' ? { phase: 'settled' } : undefined),
+      deliveryTarget: vi.fn(async () => ({ sessionId: 'task', clientId: 'input' })) };
+    const cancelQueuedInput = vi.fn(async () => {});
+    const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: true }), {
+      dispatcher, durableInbox: () => inbox as unknown as TaskInboxIngress, cancelQueuedInput,
+      readInboxDeliveryReceipt: async () => 'pending',
+      createTransport: opts => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+    });
+    try {
+      manager.sync();
+      const opts = transportOpts[0]!;
+      opts.onWelcome?.({ serverName: 'slack', features: [] });
+      opts.onStatus('connected', null);
+      opts.onMessage(makeTaskCancel({ requestId: 'unknown' }), () => true);
+      await expect.poll(() => releaseCancellationFence.mock.calls.length).toBe(1);
+      expect(cancel).not.toHaveBeenCalled();
+      opts.onMessage(makeTaskCancel({ requestId: 'stored' }), () => true);
+      await expect.poll(() => cancelQueuedInput.mock.calls.length).toBe(1);
+      expect(cancel).toHaveBeenCalledWith(expect.stringMatching(/:slack$/), 'stored', true);
+      expect(cancelQueuedInput).toHaveBeenCalledWith('task', 'input', expect.any(Function));
+    } finally { manager.dispose(); }
+  });
+
   it('retains legacy Slack deliveries after current binding confirmation without passive replay', async () => {
     const transportOpts: HookTransportOpts[] = [];
     const handleDispatch = vi.fn();

@@ -792,6 +792,7 @@ function makeHarness(opts?: {
   ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
   releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
   refreshResidentSchedule?: (schedule: Schedule) => void;
+  fenceResidentScheduleUpdate?: (schedule: Schedule) => Promise<() => void>;
   captureFireContext?: () => () => void;
   isManagedWorkspaceDir?: (dir: string) => boolean;
   validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
@@ -831,6 +832,7 @@ function makeHarness(opts?: {
     ...(opts?.ensureResidentExecutor ? { ensureResidentExecutor: opts.ensureResidentExecutor } : {}),
     ...(opts?.releaseResidentExecutor ? { releaseResidentExecutor: opts.releaseResidentExecutor } : {}),
     ...(opts?.refreshResidentSchedule ? { refreshResidentSchedule: opts.refreshResidentSchedule } : {}),
+    ...(opts?.fenceResidentScheduleUpdate ? { fenceResidentScheduleUpdate: opts.fenceResidentScheduleUpdate } : {}),
   };
   const scheduler = new Scheduler({
     storage,
@@ -861,6 +863,61 @@ function makeHarness(opts?: {
   });
   return { scheduler, storage, clock, runner: runner as Harness['runner'], fireCalls };
 }
+
+describe('guarded run admission', () => {
+  it('serializes the guard and run insertion with updates without holding the lock during execution', async () => {
+    let releaseFire!: () => void;
+    let fireStarted!: () => void;
+    const fireGate = new Promise<void>(resolve => { releaseFire = resolve; });
+    const firing = new Promise<void>(resolve => { fireStarted = resolve; });
+    const h = makeHarness({ runnerImpl: async () => { fireStarted(); await fireGate; return { sessionId: 'result' }; } });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    let releaseInsert!: () => void;
+    let insertStarted!: () => void;
+    const inserted = new Promise<void>(resolve => { insertStarted = resolve; });
+    const gate = new Promise<void>(resolve => { releaseInsert = resolve; });
+    const insert = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementation(async run => { insertStarted(); await gate; return insert(run); });
+    const running = h.scheduler.runNow(schedule.id, { expectedSchedule: schedule });
+    await inserted;
+    const update = h.scheduler.update(schedule.id, { name: 'changed' });
+    await Promise.resolve();
+    expect((await h.storage.get(schedule.id))?.name).toBe(schedule.name);
+    releaseInsert();
+    await firing;
+    await update;
+    expect((await h.storage.get(schedule.id))?.name).toBe('changed');
+    expect(h.fireCalls[0]?.schedule.name).toBe(schedule.name);
+    releaseFire();
+    await running;
+    h.scheduler.stop();
+  });
+
+  it('rejects the guard if an earlier update commits before run admission', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    let releaseUpdate!: () => void;
+    let updateStarted!: () => void;
+    const started = new Promise<void>(resolve => { updateStarted = resolve; });
+    const gate = new Promise<void>(resolve => { releaseUpdate = resolve; });
+    const updateStorage = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.name === 'changed') { updateStarted(); await gate; }
+      return updateStorage(id, patch, expected);
+    });
+    const update = h.scheduler.update(schedule.id, { name: 'changed' });
+    await started;
+    const running = h.scheduler.runNow(schedule.id, { expectedSchedule: schedule });
+    releaseUpdate();
+    await update;
+    await expect(running).rejects.toThrow('Schedule changed');
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.fireCalls).toHaveLength(0);
+    h.scheduler.stop();
+  });
+});
 
 describe('Scheduler', () => {
   let h: Harness;
@@ -2582,6 +2639,45 @@ describe('Scheduler', () => {
       expect(replanReads).toBe(5);
       expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
 
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles a stalled one-shot after a deadline edit causes an expiry CAS conflict', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        runnerImpl: () => new Promise<FireResult>(() => {}),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id === sch.id && (new Error().stack ?? '').includes('applyStalledClaimReplan')) {
+          replanReads += 1;
+          if (replanReads === 1 && staleRow) return { ...staleRow };
+        }
+        return realGet(id);
+      });
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+      const deadline = h.clock.now() + 600_000;
+      await h.scheduler.update(sch.id, { expireAt: deadline });
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.storage.schedules.get(sch.id)?.status).toBe('expired'));
+      expect(h.storage.schedules.get(sch.id)?.expireAt).toBe(deadline);
+      expect(replanReads).toBeGreaterThanOrEqual(2);
       await h.scheduler.stop();
     } finally {
       vi.useRealTimers();
@@ -11400,6 +11496,106 @@ describe('resident lifecycle (持续运行)', () => {
     };
   };
 
+  it.each(['scheduler', 'runner'] as const)('revokes an expired resident release on reactivation (%s)', async (owner) => {
+    const clock = new FakeClock();
+    let entered!: () => void;
+    let proceed!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { proceed = resolve; });
+    let assertion: (() => void) | undefined;
+    let stopped = false;
+    const h = makeHarness({ clock, residentDeliveryOwner: owner, ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async input => {
+        if (!input.assertCurrent) return;
+        assertion = input.assertCurrent;
+        entered();
+        await gate;
+        input.assertCurrent();
+        stopped = true;
+      } });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 60_000 });
+    clock.advance(60_000);
+    await h.scheduler.tick();
+    await started;
+    expect(assertion).toBeDefined();
+    expect(() => assertion!()).not.toThrow();
+    await h.scheduler.update(schedule.id, { expireAt: clock.now() + 600_000 });
+    expect(() => assertion!()).toThrow('Resident retirement superseded');
+    proceed();
+    await h.scheduler.stop();
+    expect(stopped).toBe(false);
+  });
+
+  it.each(['create', 'update'] as const)('keeps a resident active after its one-shot wake-up via %s', async (entry) => {
+    const clock = new FakeClock();
+    const h = makeHarness({ clock, ensureResidentExecutor: async () => {} });
+    await h.scheduler.start();
+    const input = { ...residentInput, recurring: false };
+    const schedule = entry === 'create'
+      ? await h.scheduler.create(input)
+      : await h.scheduler.update((await h.scheduler.create({ ...input, lifecycle: 'oneshot' })).id, { lifecycle: 'resident' });
+    await tickOnce(h, clock);
+    expect(await h.scheduler.get(schedule.id)).toMatchObject({ status: 'active', nextFireAt: undefined });
+    expect(h.fireCalls).toHaveLength(1);
+    await tickOnce(h, clock);
+    expect(h.fireCalls).toHaveLength(1);
+    await h.scheduler.stop();
+    await h.scheduler.start();
+    expect(await h.scheduler.get(schedule.id)).toMatchObject({ status: 'active', nextFireAt: undefined });
+    await h.scheduler.runNow(schedule.id);
+    expect((await h.scheduler.get(schedule.id))?.status).toBe('active');
+    expect(h.fireCalls).toHaveLength(2);
+  });
+
+  it.each([false, true])('settles a stalled one-shot resident after force release (deadline=%s)', async (deadline) => {
+    vi.useFakeTimers();
+    try {
+      const release = vi.fn(async () => {});
+      const h = makeHarness({
+        runStallMs: 60_000, runStallAbortGraceMs: 30_000,
+        ensureResidentExecutor: async () => {}, releaseResidentExecutor: release,
+        runnerImpl: () => new Promise<FireResult>(() => {}),
+      });
+      await h.scheduler.start();
+      const schedule = await h.scheduler.create({ ...baseInput, recurring: false });
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      await h.storage.update(schedule.id, { lifecycle: 'resident', executionMode: 'script', scriptConfig: residentInput.scriptConfig,
+        residentConfig: residentInput.residentConfig, ...(deadline ? { expireAt: h.clock.now() + 70_000 } : {}) });
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      await vi.waitFor(async () => expect(await h.scheduler.get(schedule.id)).toMatchObject({ status: deadline ? 'expired' : 'active', nextFireAt: undefined }));
+      expect((await h.storage.listRuns(schedule.id))[0]?.status).toBe('failed');
+      if (deadline) await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      else expect(release).not.toHaveBeenCalled();
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('retires a resident deferred across its deadline (manual=%s)', async (manual) => {
+    const clock = new FakeClock();
+    const release = vi.fn(async () => {});
+    const expireAt = clock.now() + 120_000;
+    const h = makeHarness({ clock, ensureResidentExecutor: async () => {}, releaseResidentExecutor: release,
+      runnerImpl: async () => { clock.setTo(expireAt); return { sessionId: '', deferred: true }; } });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({ ...residentInput, expireAt });
+    if (manual) await h.scheduler.runNow(schedule.id);
+    else { clock.setTo(schedule.nextFireAt!); await h.scheduler.tick(); }
+    expect(await h.scheduler.get(schedule.id)).toMatchObject({ status: 'expired' });
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ schedule: expect.objectContaining({ id: schedule.id, status: 'expired' }) }));
+    expect(await h.storage.listRuns(schedule.id)).toHaveLength(0);
+    await h.scheduler.stop();
+  });
+
   it('创建持续运行自动化时立即拉起执行体；拉起失败不阻断创建', async () => {
     const clock = new FakeClock();
     let calls = 0;
@@ -11690,6 +11886,159 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.update(s.id, patch);
     expect(order).toEqual([]);
     expect(refreshed).toEqual([value]);
+  });
+
+  it('holds the resident deadline fence until persistence and refresh finish', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    let allow!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { allow = resolve; });
+    const h = makeHarness({ clock, ensureResidentExecutor: async () => {},
+      fenceResidentScheduleUpdate: async () => { entered(); await gate; return () => { order.push('unfence'); }; },
+      refreshResidentSchedule: () => { order.push('refresh'); },
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(residentInput);
+    const expiry = clock.now() + 60_000;
+    const update = h.scheduler.update(schedule.id, { expireAt: expiry });
+    await blocked;
+    expect((await h.storage.get(schedule.id))?.expireAt).toBeUndefined();
+    allow();
+    await update;
+    expect((await h.storage.get(schedule.id))?.expireAt).toBe(expiry);
+    expect(order).toEqual(['refresh', 'unfence']);
+    await h.scheduler.stop();
+  });
+
+  it('does not persist a resident deadline when the startup fence fails', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({ clock, ensureResidentExecutor: async () => {},
+      fenceResidentScheduleUpdate: async () => { throw new Error('stop unconfirmed'); },
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(residentInput);
+    await expect(h.scheduler.update(schedule.id, { expireAt: clock.now() + 60_000 })).rejects.toThrow('stop unconfirmed');
+    expect((await h.storage.get(schedule.id))?.expireAt).toBeUndefined();
+    await h.scheduler.stop();
+  });
+
+  it('restores the active resident when a combined deadline and configuration fence fails', async () => {
+    const clock = new FakeClock();
+    const h = makeHarness({ clock, ensureResidentExecutor: async () => {},
+      fenceResidentScheduleUpdate: async () => { throw new Error('fence failed'); },
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(residentInput);
+    await expect(h.scheduler.update(schedule.id, { expireAt: clock.now() + 60_000, targetSessionId: 'new-session' })).rejects.toThrow('fence failed');
+    expect(await h.storage.get(schedule.id)).toEqual(schedule);
+    const active = (h.scheduler as unknown as { activeSchedules: Map<string, Schedule> }).activeSchedules;
+    expect(active.get(schedule.id)).toMatchObject({ id: schedule.id, status: 'active' });
+    await h.scheduler.stop();
+  });
+
+  it('does not restore an expired snapshot after shutdown while its fence rejects', async () => {
+    const clock = new FakeClock();
+    let entered!: () => void;
+    let rejectFence!: (error: Error) => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const h = makeHarness({ clock, ensureResidentExecutor: async () => {}, releaseResidentExecutor: async () => {},
+      fenceResidentScheduleUpdate: () => { entered(); return new Promise((_resolve, reject) => { rejectFence = reject; }); },
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 1_000 });
+    clock.advance(2_000);
+    const ticking = h.scheduler.tick();
+    await waiting;
+    await h.scheduler.stop();
+    rejectFence(new Error('late fence failure'));
+    await ticking;
+    const active = (h.scheduler as unknown as { activeSchedules: Map<string, Schedule> }).activeSchedules;
+    expect(active.has(schedule.id)).toBe(false);
+  });
+
+  it('bounds an expiry fence wait and does not write after a late fence grant', async () => {
+    const clock = new FakeClock();
+    let resolveFence!: (release: () => void) => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const unfence = vi.fn();
+    const h = makeHarness({ clock, preGateStorageTimeoutMs: 30, ensureResidentExecutor: async () => {},
+      fenceResidentScheduleUpdate: () => { entered(); return new Promise(resolve => { resolveFence = resolve; }); },
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 1_000 });
+    const update = vi.spyOn(h.storage, 'update');
+    clock.advance(2_000);
+    const ticking = h.scheduler.tick();
+    await waiting;
+    await ticking;
+    expect((await h.storage.get(schedule.id))?.status).toBe('active');
+    expect(update.mock.calls.some(([, patch]) => patch.status === 'expired')).toBe(false);
+    resolveFence(unfence);
+    await yieldUntil(() => unfence.mock.calls.length > 0);
+    expect(unfence).toHaveBeenCalledOnce();
+    expect(update.mock.calls.some(([, patch]) => patch.status === 'expired')).toBe(false);
+    await h.scheduler.stop();
+  });
+
+  it('holds the expiry fence while a timed-out storage write remains pending', async () => {
+    const clock = new FakeClock();
+    const unfence = vi.fn();
+    const h = makeHarness({ clock, preGateStorageTimeoutMs: 30, ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {}, fenceResidentScheduleUpdate: async () => unfence,
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 1_000 });
+    const update = h.storage.update.bind(h.storage);
+    let finishWrite!: () => void;
+    vi.spyOn(h.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status !== 'expired') return update(id, patch, expected);
+      return new Promise((resolve, reject) => { finishWrite = () => { void update(id, patch, expected).then(resolve, reject); }; });
+    });
+    clock.advance(2_000);
+    await h.scheduler.tick();
+    expect(finishWrite).toBeTypeOf('function');
+    expect(unfence).not.toHaveBeenCalled();
+    expect((await h.storage.get(schedule.id))?.status).toBe('active');
+    finishWrite();
+    await yieldUntil(() => unfence.mock.calls.length > 0);
+    expect(unfence).toHaveBeenCalledOnce();
+    expect((await h.storage.get(schedule.id))?.status).toBe('expired');
+    await h.scheduler.stop();
+  });
+
+  it.each(['resolve', 'reject'] as const)('releases an expiry fence only after the real stop %ss and can retry', async outcome => {
+    const clock = new FakeClock();
+    const unfence = vi.fn();
+    let settle!: () => void;
+    let stopStarted!: () => void;
+    let calls = 0;
+    const stopping = new Promise<void>(resolve => { stopStarted = resolve; });
+    const h = makeHarness({ clock, preGateStorageTimeoutMs: 30, ensureResidentExecutor: async () => {},
+      fenceResidentScheduleUpdate: async () => unfence,
+      releaseResidentExecutor: () => {
+        calls++;
+        if (calls > 1) return Promise.resolve();
+        stopStarted();
+        return new Promise<void>((resolve, reject) => { settle = outcome === 'resolve' ? resolve : () => reject(new Error('stop unconfirmed')); });
+      },
+    });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create({ ...residentInput, expireAt: clock.now() + 1_000 });
+    clock.advance(2_000);
+    const first = h.scheduler.tick();
+    await stopping;
+    await first;
+    expect(unfence).not.toHaveBeenCalled();
+    expect((await h.storage.get(schedule.id))?.status).toBe('active');
+    settle();
+    await yieldUntil(() => unfence.mock.calls.length === 1);
+    expect(unfence).toHaveBeenCalledTimes(1);
+    await h.scheduler.tick();
+    expect((await h.storage.get(schedule.id))?.status).toBe('expired');
+    await h.scheduler.stop();
   });
 
   it('改回一次性后放掉执行体且不再触碰', async () => {
@@ -12489,7 +12838,7 @@ describe('resident lifecycle (持续运行)', () => {
     expect(order).toContain('run-aborted');
   });
 
-  it.each(['expireAt', 'non-recurring'] as const)('持续运行 %s 终结后放掉执行体', async (reason) => {
+  it.each(['expireAt', 'non-recurring'] as const)('持续运行 %s 完成后保持正确的执行体状态', async (reason) => {
     const clock = new FakeClock();
     const order: string[] = [];
     const h = makeHarness({
@@ -12511,8 +12860,9 @@ describe('resident lifecycle (持续运行)', () => {
     });
     order.length = 0;
     await tickOnce(h, clock);
-    expect((await h.scheduler.get(s.id))?.status).toBe('expired');
-    expect(order).toContain('release');
+    expect((await h.scheduler.get(s.id))?.status).toBe(reason === 'expireAt' ? 'expired' : 'active');
+    if (reason === 'expireAt') expect(order).toContain('release');
+    else expect(order).not.toContain('release');
   });
 
   it('持续运行 runNow 返回值携带 silenced：安静成功为真，普通成功为假', async () => {

@@ -274,6 +274,15 @@ export class TaskInboxIngress {
     return row;
   }
 
+  async deliveryTarget(source: string, messageId: string): Promise<InboxTarget | undefined> {
+    this.assertCurrent();
+    const target = await this.owner.client.queryOne<{ sessionId: string | null; clientId: string | null }>(
+      'SELECT target_session_id AS sessionId, target_client_id AS clientId FROM agent_input_queue_snapshots WHERE source = ? AND message_id = ?',
+      [source, messageId]);
+    this.assertCurrent();
+    return target?.sessionId && target.clientId ? { sessionId: target.sessionId, clientId: target.clientId } : undefined;
+  }
+
   async backgroundReportTarget(sessionId: string, scheduleId: string): Promise<{ status: string; clearedAt: number | null; clientId?: string } | undefined> {
     this.assertCurrent();
     const row = await this.owner.client.queryOne<{ status: string; clearedAt: number | null; clientId?: string }>(`SELECT status, cleared_at AS clearedAt,
@@ -312,6 +321,35 @@ export class TaskInboxIngress {
     const row = await this.read(source, messageId);
     if (!row) throw new Error('Task inbox capacity exceeded');
     if (row.authority !== authority) throw new Error('Task inbox message authority changed');
+    return row;
+  }
+
+  async retainResident(source: string, messageId: string, authority: string, payload: string,
+    fence: { scheduleId: string; generation: number }, target?: InboxTarget & { clearedAt: number | null },
+    assertAuthorized?: () => void): Promise<InboxIngressRecord> {
+    this.assertCurrent();
+    if (!source || !messageId || !authority || !payload || Buffer.byteLength(payload) > MAX_PENDING_BYTES ||
+      !fence.scheduleId || !Number.isSafeInteger(fence.generation) || fence.generation <= 0) {
+      throw new Error('Invalid resident task inbox message');
+    }
+    await this.owner.client.exec(`INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase, target_session_id, target_client_id)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (? IS NULL OR EXISTS (
+        SELECT 1 FROM sessions WHERE id = ? AND status = 'active' AND cleared_at IS ?
+      )) AND EXISTS (
+        SELECT 1 FROM schedules WHERE id = ? AND status = 'active' AND (expire_at IS NULL OR expire_at > unixepoch('subsec') * 1000) AND json_valid(resident_lease)
+          AND json_extract(resident_lease, '$.generation') = ?
+          AND json_extract(resident_lease, '$.state') = 'ready'
+      ) AND ? + COALESCE((SELECT SUM(length(CAST(${BODY} AS BLOB)))
+        FROM agent_input_queue_snapshots WHERE source IS NOT NULL AND phase <> 'settled'), 0) <= ?
+      ON CONFLICT(source, message_id) DO NOTHING`,
+    [source, messageId, authority, encode(payload), Date.now(), target ? 'claimed' : 'pending', target?.sessionId ?? null,
+      target?.clientId ?? null, target?.sessionId ?? null, target?.sessionId ?? null, target?.clearedAt ?? null, fence.scheduleId, fence.generation,
+      Buffer.byteLength(payload), MAX_PENDING_BYTES], () => { this.assertCurrent(); assertAuthorized?.(); });
+    const row = await this.read(source, messageId);
+    if (!row) throw Object.assign(new Error('Resident lease is not current or task inbox capacity exceeded'), { code: 'PRECONDITION_FAILED' });
+    if (row.authority !== authority || (!target && row.phase !== 'settled' && row.payload !== payload)) {
+      throw new Error('Task inbox message identity changed');
+    }
     return row;
   }
 

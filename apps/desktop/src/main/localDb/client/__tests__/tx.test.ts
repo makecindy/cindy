@@ -1914,6 +1914,31 @@ describe('db worker tx handlers', () => {
     });
   });
 
+  it.each([false, true])('sessions.setStatus fences a superseded resident generation (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT 'active', expire_at INTEGER)");
+      await seedSession(client, 'target');
+      await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['target']);
+      await client.exec('INSERT INTO schedules (id, resident_lease) VALUES (?, ?)', ['schedule', JSON.stringify({ generation: 1, state: 'ready' })]);
+      const fence = { scheduleId: 'schedule', generation: 1 };
+      await client.exec('UPDATE schedules SET resident_lease = ? WHERE id = ?', [JSON.stringify({ generation: 2, state: 'ready' }), 'schedule']);
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: fence }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(client.queryOne('SELECT status FROM sessions WHERE id = ?', ['target'])).resolves.toEqual({ status: 'archived' });
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: { ...fence, generation: 2 } }))
+        .resolves.toEqual([expect.objectContaining({ status: 'active' })]);
+      await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['target']);
+      await client.exec("UPDATE schedules SET expire_at = 1 WHERE id = 'schedule'");
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: { ...fence, generation: 2 } }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(client.queryOne('SELECT status FROM sessions WHERE id = ?', ['target'])).resolves.toEqual({ status: 'archived' });
+      await client.exec('UPDATE schedules SET expire_at = NULL, resident_lease = ? WHERE id = ?', [JSON.stringify({ generation: 2, state: 'stopping' }), 'schedule']);
+      await expect(client.tx('sessions.setStatus', { sessionIds: ['target'], status: 'active', residentFence: { ...fence, generation: 2 } }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(client.queryOne('SELECT status FROM sessions WHERE id = ?', ['target'])).resolves.toEqual({ status: 'archived' });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])(
     'sessions.setStatus returns project retention identity (inline=%s)',
     async (useInlineWorker) => {

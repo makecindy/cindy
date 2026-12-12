@@ -1896,7 +1896,7 @@ export async function updateSessionInDb(
 
 export async function restoreArchivedSessionForSend(
   sessionId: string,
-  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; residentFence?: { scheduleId: string; generation: number } } = {},
 ): Promise<void> {
   await restoreArchivedTaskForSend(sessionId, options, { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent });
 }
@@ -1971,7 +1971,7 @@ export async function patchSessionMetaInDb(
     snoozedUntil?: string | null;
     inboxHandled?: string | null;
   },
-  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; residentFence?: { scheduleId: string; generation: number }; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
   const ownerScope = captureOwnerScope();
   const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -2095,14 +2095,20 @@ export async function patchSessionMetaInDb(
             throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
           beforeWrite();
         };
-        await noteSessionsRestoring([sessionId], db);
-        const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
-        await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
+        if (options.residentFence && Object.keys(patch).some(key => key !== 'status'))
+          throwIpcError('INVALID_PARAMS', 'Resident restore cannot include additional changes');
+        await noteSessionsRestoring([sessionId], db, options.residentFence ? assertRestoreCurrent : undefined);
+        if (!options.residentFence) {
+          const { status: _status, archivedAt: _archivedAt, ...nonStatusPatch } = setObj;
+          await writeSessionPatch(db, sessionId, nonStatusPatch, undefined, assertRestoreCurrent);
+        }
         assertRestoreCurrent();
         await dbClient.tx('sessions.setStatus', {
           sessionIds: [sessionId], status: 'active', ...(options.projectGuard && { projectGuard: options.projectGuard }),
+          ...(options.residentFence && { residentFence: options.residentFence }),
         }, undefined, assertRestoreCurrent);
       } else {
+        if (options.residentFence) throwIpcError('PRECONDITION_FAILED', 'Resident restore transaction unavailable');
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
         await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
       }

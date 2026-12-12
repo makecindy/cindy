@@ -12,13 +12,14 @@ import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/s
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
 
 type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
+type SchedulerScriptCapabilityBrokerRuntimeRestore = import('../../../desktop/src/main/scheduler-host/script-capability-broker.js').SchedulerScriptRuntime['restoreArchivedSessionForSend'];
 
 export function createHostSchedulerScriptBroker(ports: {
   plugins(): Plugins | null;
   residentLeaseStore: ResidentLeaseStore;
   residentStateDir: string;
   listProviders(): Promise<ProviderView[]>;
-  restoreArchivedSessionForSend(sessionId: string): Promise<void>;
+  restoreArchivedSessionForSend: SchedulerScriptCapabilityBrokerRuntimeRestore;
 }) {
   const plugins = () => {
     const current = ports.plugins();

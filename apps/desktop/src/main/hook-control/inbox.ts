@@ -11,6 +11,8 @@ interface StoredHookInput {
 }
 
 export interface HookInboxTicket {
+  readonly source?: string;
+  readonly messageId?: string;
   readonly phase: InboxIngressRecord['phase'];
   readonly expectedTarget?: StoredHookInput['target'];
   readonly inputClientId?: string;
@@ -48,12 +50,18 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
   let reservation = input?.reservation;
   const claimReservation = owner ? { owner, token: randomUUID(), sealed: false } : undefined;
   let sealedByTicket = false;
+  const possibleRows: InboxIngressRecord[] = [row];
+  function rememberPossible(phase: InboxIngressRecord['phase'], payload: string): void {
+    possibleRows.push({ ...row, phase, payload });
+  }
   async function matchesCurrentClaim(payload: string): Promise<boolean> {
     const current = await inbox.read(row.source, row.messageId);
     assertAuthorized();
     return current?.phase === 'claimed' && current.authority === row.authority && current.payload === payload;
   }
   return {
+    source: row.source,
+    messageId: row.messageId,
     phase: row.phase,
     expectedTarget: target,
     get inputClientId() { return target?.inputClientId; },
@@ -64,6 +72,7 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       if (target && target.sessionId !== sessionId) return false;
       const nextTarget = { sessionId, isNew, inputClientId: target?.inputClientId ?? randomUUID() };
       const payload = JSON.stringify({ ...input, target: nextTarget });
+      rememberPossible('pending', payload);
       const updated = await inbox.updatePayload(row, payload, assertAuthorized);
       if (updated) { row = { ...row, payload }; target = nextTarget; }
       return updated;
@@ -73,9 +82,10 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       if (row.phase !== 'pending') return row.phase === 'claimed' && !!claimReservation
         && reservation?.token === claimReservation.token && await matchesCurrentClaim(row.payload);
       const payload = claimReservation && input ? JSON.stringify({ ...input, target, reservation: claimReservation }) : row.payload;
+      if (claimReservation && input) rememberPossible('claimed', payload);
       const claimed = await inbox.claim(row, assertAuthorized, payload, target?.inputClientId ? { sessionId: target.sessionId, clientId: target.inputClientId } : undefined)
         || (!!claimReservation && !!input && await matchesCurrentClaim(payload));
-      if (claimed) { row = { ...row, phase: 'claimed', payload }; reservation = claimReservation; sealedByTicket = false; }
+      if (claimed) { row = { ...row, phase: 'claimed', payload }; rememberPossible('claimed', payload); reservation = claimReservation; sealedByTicket = false; }
       return claimed;
     },
     async sealClaim() {
@@ -83,12 +93,36 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
       if (sealedByTicket) { assertAuthorized(); return true; }
       const nextReservation = { ...reservation, sealed: true };
       const payload = JSON.stringify({ ...input, target, reservation: nextReservation });
+      rememberPossible('claimed', payload);
       const sealed = await inbox.updateClaim(row, payload, assertAuthorized) || await matchesCurrentClaim(payload);
       if (sealed) { row = { ...row, payload }; reservation = nextReservation; sealedByTicket = true; }
       return sealed;
     },
-    settle: () => inbox.settleRecord(row),
+    async settle() {
+      const current = await inbox.read(row.source, row.messageId);
+      if (!current || current.authority !== row.authority) return false;
+      if (current.phase === 'settled') return true;
+      if (row.phase === 'claimed' && current.phase === 'pending') return false;
+      if (!possibleRows.some(candidate => candidate.phase === current.phase && candidate.payload === current.payload)) return false;
+      return inbox.settleRecord(current);
+    },
   };
+}
+
+export async function reconcileHookCancellation(
+  inbox: TaskInboxIngress, row: InboxIngressRecord,
+  status: () => 'cancelled' | 'clear' | 'unavailable',
+  isActive: () => boolean, assertAuthorized: () => void, canSettle: () => boolean = () => false,
+): Promise<boolean> {
+  const current = status();
+  if (current === 'clear') return false;
+  if (current === 'cancelled' && !isActive() && canSettle()) {
+    await inbox.settleRecord(row, () => {
+      assertAuthorized();
+      if (status() !== 'cancelled' || isActive() || !canSettle()) throw new Error('Hook cancellation state changed');
+    });
+  }
+  return true;
 }
 
 export async function reconcileClaimedHookInput(

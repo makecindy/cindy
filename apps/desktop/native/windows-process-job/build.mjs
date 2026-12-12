@@ -18,7 +18,9 @@ try {
   ], { stdio: 'inherit', windowsHide: true });
   fs.mkdirSync(path.dirname(output), { recursive: true });
   fs.copyFileSync(path.join(build, target, 'release', 'cindy_windows_process_job.dll'), output);
-  console.log(`Windows process job (${arch}): ${output}`);
+  const owner = path.join(path.dirname(output), 'cindy-resident-owner.exe');
+  fs.copyFileSync(path.join(build, target, 'release', 'resident-owner.exe'), owner);
+  console.log(`Windows process job (${arch}): ${output}; resident owner: ${owner}`);
 } finally {
   fs.rmSync(build, { recursive: true, force: true });
 }

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:schedule:resident-log",
+  "row": "| `maker:schedule:resident-log` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

@@ -329,6 +329,7 @@ export interface SessionsRenameTitleResult {
 }
 
 export interface SessionsSetStatusArgs {
+  residentFence?: { scheduleId: string; generation: number };
   projectGuard?: ProjectArchiveGuard;
   sessionIds: string[];
   status: 'active' | 'archived';

@@ -1,5 +1,6 @@
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import type { ResidentLeaseStore } from './resident-lease-store.js';
+import { residentCreationFence } from '../localDb/residentCreationFence.js';
 import { readGithub } from '../git-context/githubReadRuntime';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -282,10 +283,19 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
   async call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string; generation?: number },
+    context: { schedule: Schedule; runId?: string; generation?: number; signal?: AbortSignal },
   ): Promise<unknown> {
     const params = request.params;
-    if (context.generation !== undefined) await this.assertResidentGeneration(context.schedule.id, context.generation);
+    const assertActive = () => {
+      if (context.signal?.aborted) fail('EVENT_FINISHED', 'Resident capability call has been cancelled');
+    };
+    const assertCurrent = async () => {
+      assertActive();
+      if (context.generation !== undefined) await this.assertResidentGeneration(context.schedule.id, context.generation);
+      assertActive();
+    };
+    if (context.generation !== undefined) await assertCurrent();
+    assertActive();
     const runId = context.runId ?? '';
     switch (request.method) {
       case 'host.capabilities':
@@ -309,7 +319,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         requireCapability(granted, request.method.startsWith('usage.') ? 'usage.read' : 'settings.read');
         const settings = this.runtime.settings;
         if (!settings) fail('UNSUPPORTED_CAPABILITY', 'Host reads are unavailable on this host');
-        const assertCurrent = settings.captureScope();
+        const assertScope = settings.captureScope();
+        const assertCurrent = () => { assertActive(); assertScope(); };
         if (request.method === 'usage.get_subscription_usage') {
           const input = subscriptionUsageInputSchema.safeParse(params);
           if (!input.success) fail('INVALID_ARGS', input.error.message);
@@ -501,7 +512,11 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         let restoredFromArchive: { startedAtMs: number; priorArchivedAt: number | null } | undefined;
         if (targetSessionId && !schedule.targetSessionId) {
           const target = await this.runtime.getSessionRowSnapshotStrict(targetSessionId);
+          await assertCurrent();
+          assertActive();
           await assertReviewSessionExternalInputAllowed(targetSessionId, () => target?.source ?? null);
+          await assertCurrent();
+          assertActive();
           if (target && !isManagedScheduledTarget(target)) {
             if (silent && target.status === 'archived') {
               restoredFromArchive = {
@@ -509,7 +524,16 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
                 priorArchivedAt: target.archivedAt ?? null,
               };
             }
-            await this.runtime.restoreArchivedSessionForSend(targetSessionId);
+            if (context.signal || context.generation !== undefined) {
+              await this.runtime.restoreArchivedSessionForSend(targetSessionId, {
+                signal: context.signal,
+                beforeWrite: assertActive,
+                ...(context.generation !== undefined ? { residentFence: { scheduleId: schedule.id, generation: context.generation } } : {}),
+              });
+            } else {
+              await this.runtime.restoreArchivedSessionForSend(targetSessionId);
+            }
+            await assertCurrent();
           }
         }
         const modelGroup = !targetSessionId ? schedule.modelGroup?.trim() || undefined : undefined;
@@ -518,13 +542,17 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           scheduleId: schedule.id,
           scheduleName: schedule.name,
         };
-        const result = await service.sendToSession({
+        const createDefaults = targetSessionId ? undefined : await this.createDefaultsFor(schedule);
+        await assertCurrent();
+        assertActive();
+        const send = () => service.sendToSession({
           targetSessionId,
           deliveryClientId,
           message,
           title: typeof params.title === 'string' ? params.title : undefined,
           useWorktree: false,
           origin,
+          ...(context.generation !== undefined ? { residentFence: { scheduleId: schedule.id, generation: context.generation } } : {}),
           ...(silent ? { silent: true } : {}),
           ...(restoredFromArchive
             ? {
@@ -538,8 +566,11 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           ...(modelGroup ? { modelGroup } : {}),
           ...(targetSessionId
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
-            : { createDefaults: await this.createDefaultsFor(schedule) }),
+            : { createDefaults }),
         });
+        const result = context.generation !== undefined
+          ? await residentCreationFence.run({ scheduleId: schedule.id, generation: context.generation, signal: context.signal }, send)
+          : await send();
         if (!result.ok) fail(result.errorCode, result.message);
         return {
           target_session_id: result.targetSessionId,

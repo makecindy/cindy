@@ -1830,6 +1830,12 @@ const config: ForgeConfig = {
           throw new Error('[forge] Windows process job addon build failed');
         }
       }
+      if (platform === 'linux' || isMacForgePlatform(platform)) {
+        const ownerPlatform = isMacForgePlatform(platform) ? 'darwin' : platform;
+        const result = spawnSync(process.execPath, [path.join(__dirname, 'native/posix-resident-owner/build.mjs'),
+          path.join(__dirname, 'resources/tools/posix-resident-owner/cindy-resident-owner'), ownerPlatform, arch], { stdio: 'inherit' });
+        if (result.error || result.status !== 0) throw new Error('[forge] POSIX resident owner build failed');
+      }
       stageAgentNetNative(platform, arch);
       if (platform === 'darwin') {
         const desktopBlurBuild = spawnSync(

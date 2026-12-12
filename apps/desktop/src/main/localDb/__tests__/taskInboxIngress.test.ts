@@ -1,11 +1,16 @@
+import { admitResidentInput, resumeResidentInputs } from '../../maker-ipc/residentInputInbox.js';
+import { setSessionInputBoundaryCapture } from '../../maker-ipc/sessionInputBoundary.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { makeTaskDispatch } from '@cindy/slack-hook-protocol';
-import { hookInboxTicket, readHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput, serializeHookInput } from '../../hook-control/inbox.js';
-import { loadAllQueueSnapshotPayloads, readInputDeliveryReceipts } from '../agentInputQueueSnapshots.js';
+import { hookInboxTicket, readHookInput, reconcileClaimedHookInput, reconcileHookCancellation, recoverUnstartedHookInput, serializeHookInput } from '../../hook-control/inbox.js';
+import { createHookRequestLedger } from '../../hook-control/requestLedger.js';
+import { saveAgentInputQueueSnapshot, listResumableQueuedSessionIds, getPersistedInputClientIds, loadAllQueueSnapshotPayloads, readInputDeliveryReceipts } from '../agentInputQueueSnapshots.js';
+import { cachedHookQueueTarget, cancelHookQueueDelivery, reconcileHookQueueCancellations } from '../../hook-control/queueCancellation.js';
 import { createDurableImInbox, durableImBinding } from '../../im/shared/durableImInbox.js';
 import type { IMMessageEvent, TextChannelIM } from '@cindy/im';
 import { isKnownImQuestionQuote } from '../../im/shared/questionPresentation.js';
@@ -28,7 +33,7 @@ function connect(file: string, initialize = false) {
   if (initialize) {
     sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT "active"); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
     sqlite.exec(migration);
-    sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));');
+    sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));');
   }
   const db = {
     drizzle: drizzle(sqlite),
@@ -57,6 +62,128 @@ it('upgrades an existing inbox and preserves its queued inputs when wait tables 
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_inbox_waits'").get()).toEqual({ name: 'task_inbox_waits' });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_inbox_execution_terminals'").get()).toEqual({ name: 'task_inbox_execution_terminals' });
   } finally { db.close(); }
+});
+
+it('recovers distinct resident messages once across a generation change and a queue handoff', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'resident-delivery-'));
+  const file = path.join(dir, 'inbox.sqlite');
+  let db = connect(file, true);
+  const release = setSessionInputBoundaryCapture(() => () => {});
+  try {
+    db.sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT 'active', expire_at INTEGER);
+      INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{"generation":1,"state":"ready"}');
+      ALTER TABLE sessions ADD COLUMN archived_at INTEGER;
+      ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
+      ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
+      INSERT INTO sessions (id) VALUES ('task');`);
+    const fence = { scheduleId: 'schedule', generation: 1 };
+    const current = () => true;
+    const input = (clientId: string, text = clientId) => ({
+      sessionId: 'task', clearedAt: null, item: {
+        clientId, text, persistedContent: text, chatMessage: { clientId, role: 'user', content: text },
+        createOpts: { agentKind: 'pi' }, origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'resident' },
+        silent: true, quietArchiveOnSilentComplete: { startedAtMs: 1, createdForSilentDispatch: false, priorArchivedAt: 1 },
+      } as AgentInputQueuedMessage,
+    });
+    const crash = async () => { throw new Error('interrupted'); };
+    for (const id of ['one', 'two']) await expect(admitResidentInput(input(id), fence, current, crash)).rejects.toThrow('interrupted');
+    db.sqlite.exec('UPDATE schedules SET expire_at = 1');
+    await expect(admitResidentInput(input('late'), fence, current, crash)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    db.sqlite.exec("UPDATE schedules SET expire_at = NULL, status = 'paused'");
+    await expect(admitResidentInput(input('paused'), fence, current, crash)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    db.sqlite.exec(`UPDATE schedules SET resident_lease = '{"generation":2,"state":"ready"}', status = 'active'`);
+    await expect(admitResidentInput(input('stale'), fence, current, crash)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    db.close();
+    db = connect(file);
+    const queued: AgentInputQueuedMessage[] = [];
+    const errors: unknown[] = [];
+    const replay = () => resumeResidentInputs(current, async ({ sessionId, item }) => {
+      queued.push(item);
+      await saveAgentInputQueueSnapshot(sessionId, queued);
+    }, error => errors.push(error));
+    await Promise.all([replay(), replay()]);
+    expect(errors).toEqual([]);
+    expect(queued.map(item => item.clientId)).toEqual(['one', 'two']);
+    expect(queued[0]).toMatchObject({ silent: true, quietArchiveOnSilentComplete: { priorArchivedAt: 1 } });
+    expect(await getTaskInboxIngress().pending('resident-input', true)).toEqual([]);
+    await admitResidentInput(input('one'), fence, current, crash);
+    await expect(admitResidentInput(input('one', 'changed'), fence, current, crash)).rejects.toThrow('identity changed');
+    expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+    await saveAgentInputQueueSnapshot('task', queued, false, true);
+    expect(await listResumableQueuedSessionIds()).toEqual([]);
+    await expect(admitResidentInput(input('cleared'), { ...fence, generation: 2 }, current, crash)).rejects.toThrow('interrupted');
+    db.sqlite.exec('UPDATE sessions SET cleared_at = 99');
+    await replay();
+    expect(errors).toEqual([]);
+    expect(queued).toHaveLength(2);
+    expect(await getTaskInboxIngress().pending('resident-input', true)).toEqual([]);
+  } finally {
+    release();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('atomically admits resident input only for the ready generation and keeps accepted input after replacement', async () => {
+  const db = connect(':memory:', true);
+  try {
+    db.sqlite.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER); INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{\"generation\":1,\"state\":\"ready\"}');");
+    const inbox = getTaskInboxIngress();
+    const fence = { scheduleId: 'schedule', generation: 1 };
+    const row = await inbox.retainResident('resident', 'first', 'owner', '{"text":"one"}', fence);
+    expect(row.phase).toBe('pending');
+    db.sqlite.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?').run('{"generation":2,"state":"ready"}', 'schedule');
+    await expect(inbox.retainResident('resident', 'stale', 'owner', '{"text":"two"}', fence)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await inbox.read('resident', 'stale')).toBeUndefined();
+    expect(await inbox.retainResident('resident', 'first', 'owner', '{"text":"one"}', fence)).toEqual(row);
+    await expect(inbox.retainResident('resident', 'first', 'owner', '{"text":"different"}', fence)).rejects.toThrow('identity changed');
+    expect((await inbox.pending('resident')).map(item => item.messageId)).toEqual(['first']);
+  } finally { db.close(); }
+});
+
+it.each(['replacement', 'deadline', 'cleared'] as const)('rejects a concurrent %s at the resident inbox commit', async change => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'resident-commit-'));
+  const file = path.join(dir, 'inbox.sqlite');
+  const db = connect(file, true);
+  const other = new Database(file);
+  try {
+    db.sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT, expire_at INTEGER);
+      INSERT INTO schedules VALUES ('schedule', '{"generation":1,"state":"ready"}', 'active', NULL);
+      INSERT INTO sessions (id) VALUES ('target');`);
+    const inbox = getTaskInboxIngress();
+    const mutate = vi.fn(() => {
+      if (change === 'replacement') other.exec(`UPDATE schedules SET resident_lease = '{"generation":2,"state":"ready"}'`);
+      if (change === 'deadline') other.exec("UPDATE schedules SET expire_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)");
+      if (change === 'cleared') other.exec('UPDATE sessions SET cleared_at = 1');
+    });
+    await expect(inbox.retainResident('resident-input', 'client', 'owner', '{"text":"candidate"}',
+      { scheduleId: 'schedule', generation: 1 }, { sessionId: 'target', clearedAt: null, clientId: 'client' }, mutate))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(await inbox.read('resident-input', 'client')).toBeUndefined();
+    expect(db.sqlite.prepare('SELECT count(*) FROM agent_input_queue_snapshots').pluck().get()).toBe(0);
+  } finally {
+    other.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('restores an accepted resident inbox record after database restart', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'resident-inbox-'));
+  const file = path.join(dir, 'inbox.sqlite');
+  let db = connect(file, true);
+  try {
+    db.sqlite.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER); INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{\"generation\":1,\"state\":\"ready\"}');");
+    await getTaskInboxIngress().retainResident('resident', 'message', 'owner', '{"text":"accepted"}', { scheduleId: 'schedule', generation: 1 });
+    db.close();
+    db = connect(file);
+    db.sqlite.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?').run('{"generation":2,"state":"ready"}', 'schedule');
+    expect(await getTaskInboxIngress().pending('resident', true)).toMatchObject([{ messageId: 'message', payload: '{"text":"accepted"}', phase: 'pending' }]);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it('revalidates persisted IM authority using the transport host credential revisions', () => {
@@ -1007,6 +1134,97 @@ describe('persistent task inbox ingress', () => {
     } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
   });
 
+  it.each(['pending', 'claimed'] as const)('recovers a persisted cancellation before %s input can replay', async phase => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-cancel-restart-'));
+    const file = path.join(folder, 'test.sqlite');
+    const ledgerFile = path.join(folder, 'ledger.json');
+    const openLedger = () => createHookRequestLedger({ filePath: ledgerFile, log: { warn: () => {} } });
+    let db = connect(file, true);
+    try {
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'cancelled', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'private' });
+      const row = await inbox.retain('hook:channel', frame.payload.requestId, 'binding', serializeHookInput(frame));
+      if (phase === 'claimed') {
+        const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'old-host');
+        expect(await ticket.bindTarget('task', true)).toBe(true);
+        expect(await ticket.claim()).toBe(true);
+      }
+      expect(openLedger().recordCancellation!(row.source, row.messageId)).toBe(true);
+      db.close(); db = connect(file);
+      const restored = getTaskInboxIngress();
+      const [saved] = await restored.pending(row.source, true);
+      const ledger = openLedger();
+      const status = () => ledger.cancellationStatus!(saved.source, saved.messageId);
+      expect(await reconcileHookCancellation(restored, saved, status, () => true, () => {}, () => true)).toBe(true);
+      expect((await restored.read(row.source, row.messageId))?.phase).toBe(phase);
+      expect(await reconcileHookCancellation(restored, saved, status, () => false, () => {})).toBe(true);
+      expect((await restored.read(row.source, row.messageId))?.phase).toBe(phase);
+      expect(await reconcileHookCancellation(restored, saved, status, () => false, () => {}, () => true)).toBe(true);
+      db.close(); db = connect(file);
+      expect(await getTaskInboxIngress().read(row.source, row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      expect(openLedger().cancellationStatus!(row.source, row.messageId)).toBe('cancelled');
+      expect(openLedger().cancellationStatus!('other-account', row.messageId)).toBe('clear');
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it('seals the queued input after the admission trigger removed its Hook payload and the process restarted', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-queue-cancel-'));
+    const file = path.join(folder, 'test.sqlite');
+    const ledgerFile = path.join(folder, 'ledger.json');
+    const openLedger = () => createHookRequestLedger({ filePath: ledgerFile, log: { warn: () => {} } });
+    let db = connect(file, true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'queue-cancel', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'private' });
+      const row = await inbox.retain('hook:channel', frame.payload.requestId, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'old-host');
+      expect(await ticket.bindTarget('task', false)).toBe(true);
+      const clientId = ticket.inputClientId!;
+      expect(await ticket.claim()).toBe(true);
+      const queued = { clientId, text: 'private', persistedContent: 'private', chatMessage: {}, createOpts: { agentKind: 'pi' } };
+      db.sqlite.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?,?,?)').run('task', JSON.stringify([queued]), 1);
+      expect(await inbox.read(row.source, row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      expect(openLedger().recordCancellation!(row.source, row.messageId)).toBe(true);
+      db.close(); db = connect(file);
+      expect(await getPersistedInputClientIds('task', [clientId])).toEqual(new Set());
+      await reconcileHookQueueCancellations('task', [clientId], openLedger(), () => {});
+      db.close(); db = connect(file);
+      expect(await getPersistedInputClientIds('task', [clientId])).toEqual(new Set([clientId]));
+      expect(db.sqlite.prepare('SELECT role FROM messages WHERE session_id = ? AND client_id = ?').get('task', clientId)).toEqual({ role: 'message_tombstone' });
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it('removes a restored queued input immediately and persists its cancellation across restart', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-live-queue-cancel-'));
+    const file = path.join(folder, 'test.sqlite');
+    const ledgerFile = path.join(folder, 'ledger.json');
+    const openLedger = () => createHookRequestLedger({ filePath: ledgerFile, log: { warn: () => {} } });
+    let db = connect(file, true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'live-cancel', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'private' });
+      const row = await inbox.retain('hook:channel', frame.payload.requestId, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'old-host');
+      expect(await ticket.bindTarget('task', false)).toBe(true);
+      const clientId = ticket.inputClientId!;
+      expect(await ticket.claim()).toBe(true);
+      const queued = { clientId, text: 'private', persistedContent: 'private', chatMessage: {}, createOpts: { agentKind: 'pi' } };
+      db.sqlite.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?,?,?)').run('task', JSON.stringify([queued]), 1);
+      await reconcileHookQueueCancellations('task', [clientId], openLedger(), () => {});
+      expect(cachedHookQueueTarget(row.source, row.messageId)).toEqual({ sessionId: 'task', clientId });
+      expect(openLedger().recordCancellation!(row.source, row.messageId)).toBe(true);
+      const live = [clientId];
+      const cancel = cancelHookQueueDelivery('task', clientId, () => {}, () => { live.splice(0, 1); }, async () => {});
+      expect(live).toEqual([]);
+      await cancel;
+      db.close(); db = connect(file);
+      expect(cachedHookQueueTarget(row.source, row.messageId)).toBeUndefined();
+      expect(await getPersistedInputClientIds('task', [clientId])).toEqual(new Set([clientId]));
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
   it('reclaims only an unstarted reservation and fences the old provider attempt', async () => {
     const db = connect(':memory:', true);
     try {
@@ -1036,6 +1254,40 @@ describe('persistent task inbox ingress', () => {
       authorized = false;
       await expect(next.sealClaim!()).rejects.toThrow('revoked');
     } finally { db.close(); }
+  });
+
+  it.each(['bind', 'claim', 'seal'] as const)('settles a persisted %s with a lost response before restart', async (operation) => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'hook-settle-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    try {
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: operation, externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'hello' });
+      const row = await inbox.retain('hook:channel', operation, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'host');
+      if (operation === 'bind') {
+        const update = inbox.updatePayload.bind(inbox);
+        vi.spyOn(inbox, 'updatePayload').mockImplementationOnce(async (...args) => { await update(...args); throw new Error('lost'); });
+        await expect(ticket.bindTarget('task', true)).rejects.toThrow('lost');
+      } else {
+        expect(await ticket.bindTarget('task', true)).toBe(true);
+        if (operation === 'claim') {
+          const claim = inbox.claim.bind(inbox);
+          vi.spyOn(inbox, 'claim').mockImplementationOnce(async (...args) => { await claim(...args); throw new Error('lost'); });
+          await expect(ticket.claim()).rejects.toThrow('lost');
+        } else {
+          expect(await ticket.claim()).toBe(true);
+          const update = inbox.updateClaim.bind(inbox);
+          vi.spyOn(inbox, 'updateClaim').mockImplementationOnce(async (...args) => { await update(...args); throw new Error('lost'); });
+          await expect(ticket.sealClaim!()).rejects.toThrow('lost');
+        }
+      }
+      expect(await ticket.settle()).toBe(true);
+      db.close(); db = connect(file);
+      const reopened = getTaskInboxIngress();
+      expect(await reopened.pending(row.source, true)).toEqual([]);
+      expect(await reopened.read(row.source, row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
   });
 
   it('recognizes its own committed Hook claim after a lost response but rejects other tickets', async () => {

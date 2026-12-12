@@ -119,6 +119,7 @@ export function observeChildProcess(child: ObservedProcess, callbacks: ProcessOb
 export interface ProcessOwnerOptions extends ProcessObservationCallbacks {
   terminate: (settled: (confirmed: boolean) => void) => void;
   requireTreeConfirmation?: boolean;
+  spawnFailureConfirmsRelease?: boolean;
   scopeEmpty?: () => boolean;
 }
 
@@ -128,13 +129,15 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
   let attempt: ReturnType<typeof completionSignal<boolean>> | undefined;
   let confirmed = false;
   let streamsCleaned = false;
+  const spawnFailureReleased = () => observation.spawnFailed && options.spawnFailureConfirmsRelease !== false;
   const checkRelease = () => {
-    if (observation.spawnFailed || (observation.exit && (!(options.requireTreeConfirmation || options.scopeEmpty) || confirmed))) {
+    if (spawnFailureReleased() || (observation.spawnFailed && confirmed) ||
+        (observation.exit && (!(options.requireTreeConfirmation || options.scopeEmpty) || confirmed))) {
       released.settle(true);
     }
   };
   const confirmTree = () => {
-    if (options.scopeEmpty && !observation.spawnFailed) {
+    if (options.scopeEmpty && !spawnFailureReleased()) {
       try { if (!options.scopeEmpty()) return false; } catch { return false; }
     }
     confirmed = true;
@@ -149,7 +152,7 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
   };
   void observation.physicalCompletion.then(checkScopeRelease);
   const terminate = (budgetMs: number): Promise<boolean> => {
-    if (confirmed || observation.spawnFailed) return Promise.resolve(true);
+    if (confirmed || spawnFailureReleased()) return Promise.resolve(true);
     if (!attempt) {
       const current = completionSignal<boolean>();
       attempt = current;
@@ -175,7 +178,7 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
     get exit() { return observation.exit; },
     get close() { return observation.close; },
     get spawnFailed() { return observation.spawnFailed; },
-    get treeConfirmed() { return confirmed || observation.spawnFailed; },
+    get treeConfirmed() { return confirmed || spawnFailureReleased(); },
     ownershipReleased: released.promise,
     waitForRelease: released.wait,
     confirmTree,

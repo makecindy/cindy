@@ -167,6 +167,7 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:resident-status': { result: RESIDENT_STATUS_FIELDS },
   'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:run-now': { result: RUN_NOW_FIELDS },
+  'maker:schedule:run-now:v2': { result: RUN_NOW_FIELDS },
   'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
 } as const satisfies HostIpcResultFields;
@@ -232,7 +233,8 @@ function bindChannel(deps: MakerScheduleDeps, channel: string, access: 'read' | 
   return async (args, ctx) => {
     assertLocalAdmission(deps, ctx, access);
     const operations = deps.getScheduleOperations(access);
-    const operation = channel.endsWith(':v2') ? channel.slice(0, -3) : channel;
+    const operation = channel.endsWith(':v2') && channel !== 'maker:schedule:run-now:v2'
+      ? channel.slice(0, -3) : channel;
     const handler = operations?.[operation];
     if (typeof handler !== 'function') throwIpcError('PRECONDITION_FAILED', NOT_READY);
     let result: unknown;
@@ -280,6 +282,7 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:resident-status', 'read'],
   ['maker:schedule:resume', 'write'],
   ['maker:schedule:run-now', 'write'],
+  ['maker:schedule:run-now:v2', 'write'],
   ['maker:schedule:update', 'write'],
   ['maker:schedule:update:v2', 'write'],
 ];

@@ -9,6 +9,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { normalizeRemoteHostId } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { noteSessionHidden } from '../localDb/sessionFlagRegistry.js';
+import { residentCreationFence } from './residentCreationFence.js';
 
 function toDbKind(k: EngineKind): DbEngineKind {
   return makerToDbEngineKind(k);
@@ -71,7 +72,7 @@ export class OwnerSessionStorage implements SessionStorage {
     const db = client.drizzle;
     const now = Date.now();
     const workingDir = normalizeWorkingDirForStorage(meta.workDir);
-    await db.insert(sessions).values({
+    const row: typeof sessions.$inferInsert = {
       id: meta.id,
       title: meta.title,
       workingDir,
@@ -93,7 +94,25 @@ export class OwnerSessionStorage implements SessionStorage {
       ...(meta.hiddenAt != null ? { hiddenAt: meta.hiddenAt } : {}),
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    const fence = residentCreationFence.getStore();
+    if (fence) {
+      const result = await client.exec(
+        `INSERT INTO sessions (id, title, working_dir, workspace_kind, project_dir, model, provider_id, effort, permission_mode, fast_mode, plan_mode_enabled, status, sdk_session_id, agent_kind, parent_session_id, remote_host_id, agent_device_id, source, hidden_at, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM schedules WHERE id = ? AND status = 'active' AND (expire_at IS NULL OR expire_at > unixepoch('subsec') * 1000) AND json_valid(resident_lease)
+           AND json_extract(resident_lease, '$.generation') = ? AND json_extract(resident_lease, '$.state') = 'ready')`,
+        [row.id, row.title, row.workingDir, row.workspaceKind, row.projectDir, row.model, row.providerId,
+          row.effort, row.permissionMode, Number(row.fastMode), Number(row.planModeEnabled), row.status,
+          row.sdkSessionId, row.agentKind, row.parentSessionId, row.remoteHostId, row.agentDeviceId,
+          row.source, meta.hiddenAt ?? null, row.createdAt, row.updatedAt, fence.scheduleId, fence.generation],
+        () => fence.signal?.throwIfAborted(),
+      );
+      if (result.changes !== 1) throw Object.assign(new Error('Resident lease is not current'), { code: 'PRECONDITION_FAILED' });
+      fence.signal?.throwIfAborted();
+    } else {
+      await db.insert(sessions).values(row);
+    }
     if (meta.hiddenAt != null) noteSessionHidden(meta.id, true, client);
     return { ...meta, workDir: workingDir ?? '', createdAt: now, updatedAt: now };
   }

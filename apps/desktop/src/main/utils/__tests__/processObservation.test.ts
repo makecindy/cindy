@@ -27,6 +27,28 @@ describe('ownChildProcess', () => {
     expect(owner.treeConfirmed).toBe(true);
   });
 
+  it('does not release an asynchronously admitted scope when its owner fails before reporting a pid', async () => {
+    const child = fakeChild();
+    let empty = false;
+    const terminate = vi.fn((settled: (confirmed: boolean) => void) => settled(true));
+    const owner = ownChildProcess(child as unknown as ChildProcess, {
+      terminate,
+      requireTreeConfirmation: true,
+      spawnFailureConfirmsRelease: false,
+      scopeEmpty: () => empty,
+    });
+    child.emit('error', new Error('owner exited before pid'));
+    expect((await owner.physicalCompletion).kind).toBe('spawn-failure');
+    expect(owner.treeConfirmed).toBe(false);
+    expect(await owner.waitForRelease(0)).toBeUndefined();
+    expect(await owner.terminate(100)).toBe(false);
+    expect(owner.treeConfirmed).toBe(false);
+    empty = true;
+    expect(await owner.terminate(100)).toBe(true);
+    expect(await owner.ownershipReleased).toBe(true);
+    expect(terminate).toHaveBeenCalledTimes(2);
+  });
+
   it('deduplicates pending attempts across deadlines and retries an unconfirmed result', async () => {
     vi.useFakeTimers();
     try {

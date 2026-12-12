@@ -8,6 +8,12 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 远程立即运行备注
+
+- `maker:schedule:run-now` 契约保持不变。带备注的远程调用使用 `maker:schedule:run-now:v2`，参数为任务 ID 和含 `note`、可选 `expectedSchedule` 的选项；备注最多 2000 字符。Desktop 与 Node Host 均接入同一执行核心。
+- `expectedSchedule` 一旦提供，必须是含完整必需字段且 ID 与任务一致的快照；非法快照在执行前拒绝。新目标的快照冲突在创建运行记录前返回可识别的 `SCHEDULE_CHANGED`，其他结果不明的写入仍不得视为未执行。
+- 不带备注时继续调用旧通道，兼容旧目标；旧目标不支持新通道时明确失败，不回退执行，也不重试结果未知的写入。旧控制端继续使用旧通道。新通道沿用原权限、等待时限和结果结构，不新增 relay 帧。
+
 ## 跨区供应商分享目录的只读核验
 
 - 官方签发区域的 `POST /api/device-link/provider-shares/x/session` 可追加 `directoryReadSupported: true`。仅当明确声明支持时，客户端向同一签发区域发送 `POST /x/directory`，请求体为 `{}`，认证为现有的 `ProviderShareGuest` 凭证，响应为 `{ shares: ReceivedShare[] }`。

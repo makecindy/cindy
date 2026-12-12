@@ -1,6 +1,6 @@
 import { prepareTemplate, withTemplateWrite, type TemplateAuthority, type TemplateResources } from './scheduleTemplateCreateCore.js';
 import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
-import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
+import { ScheduleMutationConflictError, stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
@@ -194,6 +194,59 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
     const residentExecutor = residentExecutorForRemote(schedule.id, getResidentSupervisor());
     return residentExecutor ? { ...schedule, residentExecutor } : schedule;
   };
+  const runNowLegacy = async (id: unknown, optionsRaw?: unknown) => {
+    const scheduleId = requireString(id, 'id');
+    const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
+      ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
+    try {
+      return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
+        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+    } catch (error) {
+      if (error instanceof ScheduleMutationConflictError) {
+        throwIpcError('PRECONDITION_FAILED', 'SCHEDULE_CHANGED: refresh before executing the approved action');
+      }
+      throw error;
+    }
+  };
+  const runNowV2 = async (id: unknown, optionsRaw?: unknown) => {
+    const scheduleId = requireString(id, 'id');
+    const options = optionsRaw == null ? undefined : requireObject(optionsRaw, 'options');
+    if (options && Object.keys(options).some(key => key !== 'expectedSchedule' && key !== 'note')) {
+      throwIpcError('INVALID_PARAMS', 'options has a field that is not part of the contract');
+    }
+    const note = options?.note;
+    if (note !== undefined && (typeof note !== 'string' || note.length > 2000)) {
+      throwIpcError('INVALID_PARAMS', 'note must be a string of at most 2000 characters');
+    }
+    let expected: Schedule | undefined;
+    if (options && Object.prototype.hasOwnProperty.call(options, 'expectedSchedule')) {
+      const snapshot = requireObject(options.expectedSchedule, 'expectedSchedule');
+      const stringFields = ['id', 'name', 'prompt', 'kind', 'cronExpr', 'timezone', 'agentKind', 'workspaceKind', 'status'];
+      const booleanFields = ['recurring', 'manual', 'useWorktree'];
+      const notify = snapshot.notify;
+      if (snapshot.id !== scheduleId || stringFields.some(key => typeof snapshot[key] !== 'string')
+        || booleanFields.some(key => typeof snapshot[key] !== 'boolean')
+        || !Number.isFinite(snapshot.createdAt) || !Number.isFinite(snapshot.updatedAt)
+        || !notify || typeof notify !== 'object' || Array.isArray(notify)
+        || typeof (notify as Record<string, unknown>).desktop !== 'boolean'
+        || typeof (notify as Record<string, unknown>).feishu !== 'boolean'
+        || (snapshot.effectiveWorkingDir !== undefined && typeof snapshot.effectiveWorkingDir !== 'string')) {
+        throwIpcError('INVALID_PARAMS', 'expectedSchedule must be a valid schedule snapshot');
+      }
+      expected = snapshot as unknown as Schedule;
+    }
+    try {
+      return await withScheduler(({ scheduler }) => scheduler.runNow(scheduleId, options ? {
+        ...(expected !== undefined ? { expectedSchedule: expected } : {}),
+        ...(typeof note === 'string' ? { note } : {}),
+      } : undefined));
+    } catch (error) {
+      if (error instanceof ScheduleMutationConflictError) {
+        throwIpcError('PRECONDITION_FAILED', 'SCHEDULE_CHANGED: refresh before executing the approved action');
+      }
+      throw error;
+    }
+  };
   return {
     [MAKER_INVOKE.SCHEDULE_LIST]: async (filter: unknown) =>
       withScheduler(async ({ scheduler }) =>
@@ -272,13 +325,8 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       return withScheduler(({ scheduler }) => scheduler.resume(scheduleId, expected));
     },
 
-    [MAKER_INVOKE.SCHEDULE_RUN_NOW]: async (id: unknown, optionsRaw?: unknown) => {
-      const scheduleId = requireString(id, 'id');
-      const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
-        ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
-    },
+    [MAKER_INVOKE.SCHEDULE_RUN_NOW]: runNowLegacy,
+    'maker:schedule:run-now:v2': runNowV2,
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {
       const id = requireString(scheduleId, 'scheduleId');

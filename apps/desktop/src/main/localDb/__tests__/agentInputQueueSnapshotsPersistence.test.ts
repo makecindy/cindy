@@ -1,4 +1,7 @@
 import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +17,9 @@ vi.mock('../client/current', () => ({
 
 import {
   AgentInputQueueSnapshotTooLargeError,
+  commitResidentQueueSnapshot,
+  readResidentQueueSnapshotBaseline,
+  updateResidentQueueSnapshot,
   awaitAgentInputQueueSnapshotPersistence,
   loadAgentInputQueueSnapshotCounts,
   loadAgentInputQueueSnapshot,
@@ -76,6 +82,143 @@ function installDb(
 }
 
 describe('agent input queue snapshot durability boundary', () => {
+  it('commits a resident snapshot only for the ready generation', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{"generation":1,"state":"ready"}');`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
+      query: async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params) });
+    const fence = { scheduleId: 'schedule', generation: 1 };
+    try {
+      await saveAgentInputQueueSnapshot('resident-target', [queued('first')], false, false, undefined, fence);
+      sqlite.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?')
+        .run(JSON.stringify({ generation: 2, state: 'ready' }), 'schedule');
+      await expect(saveAgentInputQueueSnapshot('resident-target', [queued('stale')], false, false, undefined, fence))
+        .rejects.toThrow('Resident lease is not current');
+      expect(JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+        .get('resident-target') as { payload: string }).payload)[0].text).toBe('first');
+      await saveAgentInputQueueSnapshot('resident-target', [queued('next')], false, false, undefined, { ...fence, generation: 2 });
+      sqlite.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?')
+        .run(JSON.stringify({ generation: 2, state: 'starting' }), 'schedule');
+      await expect(saveAgentInputQueueSnapshot('resident-target', [queued('not-ready')], false, false, undefined, { ...fence, generation: 2 }))
+        .rejects.toThrow('Resident lease is not current');
+    } finally { sqlite.close(); }
+  });
+  it('observes a resident generation replaced on another database connection', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'resident-queue-'));
+    const path = join(dir, 'queue.sqlite');
+    const sqlite = new Database(path);
+    const replacement = new Database(path);
+    sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{"generation":1,"state":"ready"}');`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
+      query: async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params) });
+    try {
+      await saveAgentInputQueueSnapshot('target', [queued('original')], false, false, undefined, { scheduleId: 'schedule', generation: 1 });
+      replacement.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?')
+        .run(JSON.stringify({ generation: 2, state: 'ready' }), 'schedule');
+      await expect(saveAgentInputQueueSnapshot('target', [queued('stale')], false, false, undefined,
+        { scheduleId: 'schedule', generation: 1 })).rejects.toThrow('Resident lease is not current');
+      const row = replacement.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+        .get('target') as { payload: string };
+      expect(JSON.parse(row.payload)[0].text).toBe('original');
+    } finally {
+      replacement.close();
+      sqlite.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a stale resident snapshot baseline from another SQLite connection', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'resident-cas-'));
+    const path = join(dir, 'queue.sqlite');
+    const sqlite = new Database(path);
+    const other = new Database(path);
+    sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{"generation":1,"state":"ready"}');`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
+      query: async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params) });
+    const fence = { scheduleId: 'schedule', generation: 1 };
+    try {
+      const empty = await readResidentQueueSnapshotBaseline('target');
+      other.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run('target', '["other"]', 1);
+      expect(await commitResidentQueueSnapshot('target', empty, '["candidate"]', fence)).toBe(false);
+      const baseline = await readResidentQueueSnapshotBaseline('target');
+      expect(await commitResidentQueueSnapshot('target', baseline, '["candidate"]', fence)).toBe(true);
+      other.prepare('UPDATE schedules SET resident_lease = ? WHERE id = ?')
+        .run('{"generation":2,"state":"ready"}', 'schedule');
+      const next = await readResidentQueueSnapshotBaseline('target');
+      expect(await commitResidentQueueSnapshot('target', next, '["stale"]', fence)).toBe(false);
+      expect((other.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+        .get('target') as { payload: string }).payload).toBe('["candidate"]');
+    } finally {
+      other.close();
+      sqlite.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes resident baseline and CAS with ordinary SQLite snapshot writes', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
+      INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{"generation":1,"state":"ready"}');`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
+      query: async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params) });
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const fence = { scheduleId: 'schedule', generation: 1 };
+    try {
+      const oldWrite = saveAgentInputQueueSnapshot('ordered', [queued('old')]);
+      const resident = updateResidentQueueSnapshot('ordered', fence, async baseline => {
+        expect(JSON.parse(baseline.payload!)[0].text).toBe('old');
+        started.resolve();
+        await release.promise;
+        return JSON.stringify([...JSON.parse(baseline.payload!), queued('resident')]);
+      });
+      await started.promise;
+      await oldWrite;
+      const laterWrite = saveAgentInputQueueSnapshot('ordered', [queued('later')]);
+      expect(JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+        .get('ordered') as { payload: string }).payload)[0].text).toBe('old');
+      release.resolve();
+      expect(await resident).toBe(true);
+      await laterWrite;
+      expect(JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+        .get('ordered') as { payload: string }).payload)[0].text).toBe('later');
+    } finally {
+      release.resolve();
+      sqlite.close();
+    }
+  });
+
+  it('rejects resident CAS when another SQLite connection changes the baseline during preparation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'resident-chain-'));
+    const path = join(dir, 'queue.sqlite');
+    const sqlite = new Database(path);
+    const other = new Database(path);
+    sqlite.exec(`CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT, status TEXT DEFAULT \'active\', expire_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      INSERT INTO schedules (id, resident_lease) VALUES ('schedule', '{"generation":1,"state":"ready"}');`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
+      query: async (sql: string, params: unknown[]) => sqlite.prepare(sql).all(...params) });
+    try {
+      expect(await updateResidentQueueSnapshot('target', { scheduleId: 'schedule', generation: 1 }, () => {
+        other.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run('target', '["other"]', 1);
+        return '["resident"]';
+      })).toBe(false);
+      expect((other.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+        .get('target') as { payload: string }).payload).toBe('["other"]');
+    } finally {
+      other.close();
+      sqlite.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reads the sender expiry receipt after queue removal and restart', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
@@ -273,7 +416,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     try {
       sqlite.exec(
-        'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
+        'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER, source TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);' +
         'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
         'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);' +
         "INSERT INTO sessions VALUES ('task', 'active', NULL, 0, 100, 200);" +

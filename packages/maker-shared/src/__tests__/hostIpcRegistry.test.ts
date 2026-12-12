@@ -80,6 +80,17 @@ describe('host IPC registry', () => {
     expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
+  it('keeps the old run-now signature and validates notes only on the new channel', () => {
+    const legacy = findHostIpcEntry('maker:schedule:run-now')!;
+    const extended = findHostIpcEntry('maker:schedule:run-now:v2')!;
+    expect(hostIpcFingerprint(legacy)).toBe(LOCKED_FINGERPRINTS[legacy.channel]);
+    expect(checkHostIpcArgs(legacy, ['id', { note: 'hello' }])).not.toBeNull();
+    expect(checkHostIpcArgs(extended, ['id', { note: 'hello', expectedSchedule: { id: 'id' } }])).toBeNull();
+    expect(checkHostIpcArgs(extended, ['id', { note: 'x'.repeat(2001) }])).not.toBeNull();
+    expect(extended.timeoutMs).toBe(270_000);
+    expect(extended.awaitsAcceptedWork).toBe(true);
+  });
+
   it('keeps every registration point sorted and every channel registered once', () => {
     expect(Object.keys(HOST_IPC_FAMILIES)).toEqual(sorted(Object.keys(HOST_IPC_FAMILIES)));
     for (const [family, entries] of Object.entries(HOST_IPC_FAMILIES)) {
