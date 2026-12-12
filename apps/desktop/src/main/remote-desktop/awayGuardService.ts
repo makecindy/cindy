@@ -9,7 +9,13 @@ import { t } from '../i18n.desktop';
 import { onQuit } from '../lifecycle';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { requireBoolean, throwIpcError } from '../utils/ipcValidate';
-import { AwayGuardController, awayGuardFailure, consoleSessionLocked, parseWindowsDisplayOffMs } from './awayGuard';
+import {
+  AwayGuardController,
+  awayGuardFailure,
+  consoleSessionLocked,
+  parseExternalDisplaySleepAssertion,
+  parseWindowsDisplayOffMs,
+} from './awayGuard';
 import {
   verifyDesktopOwner,
   lockDesktopScreen,
@@ -97,6 +103,29 @@ async function readWindowsDisplayOff(): Promise<number[]> {
     return [parseWindowsDisplayOffMs(stdout, powerMonitor.isOnBatteryPower())];
   } catch {
     return [0];
+  }
+}
+
+function collectOwnPids(): Set<number> {
+  const pids = new Set<number>([process.pid]);
+  if (typeof app.getAppMetrics === 'function') {
+    for (const metric of app.getAppMetrics()) {
+      if (Number.isInteger(metric.pid) && metric.pid > 0) pids.add(metric.pid);
+    }
+  }
+  return pids;
+}
+
+async function readExternalDisplaySleepAssertion(): Promise<boolean | null> {
+  if (process.platform !== 'darwin') return null;
+  try {
+    const { stdout } = await exec('/usr/bin/pmset', ['-g', 'assertions'], {
+      timeout: 5000,
+      maxBuffer: 256 * 1024,
+    });
+    return parseExternalDisplaySleepAssertion(stdout, collectOwnPids());
+  } catch {
+    return null;
   }
 }
 
@@ -345,6 +374,9 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     enabled: () => supportsAwayGuard() && deps.enabled(),
     screenLocked: deps.screenLocked,
     msSinceOwnerInput: deps.msSinceOwnerInput,
+    ...(process.platform === 'darwin'
+      ? { externalDisplaySleepPrevented: readExternalDisplaySleepAssertion }
+      : {}),
     awayAfterMs: currentAwayAfterMs,
     keepDisplayAwake: (requested) => {
       const awake = requested && !heldUntilLocked;

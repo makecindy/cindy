@@ -9,6 +9,7 @@ export interface AwayGuardDeps {
   enabled(): boolean;
   screenLocked(): boolean;
   msSinceOwnerInput(): number | null;
+  externalDisplaySleepPrevented?(): boolean | null | Promise<boolean | null>;
   awayAfterMs(): number;
   keepDisplayAwake(awake: boolean): void;
   showMasks(): Promise<void>;
@@ -21,7 +22,65 @@ export interface AwayGuardDeps {
 }
 
 export const AWAY_GUARD_RETRY_MS = 60_000;
+export const AWAY_GUARD_ASSERTION_CHECK_MS = 15_000;
 export const AWAY_GUARD_PREVIEW_MS = 2 * 60_000;
+
+const DISPLAY_SLEEP_ASSERTION_TYPES = new Set([
+  'NoDisplaySleepAssertion',
+  'PreventUserIdleDisplaySleep',
+]);
+const PMSET_ASSERTION_LINE =
+  /^\s+pid\s+(\d+)\((.*?)\):\s+\[0x[0-9a-f]+\]\s+\d+:\d{2}:\d{2}\s+([A-Za-z0-9_]+)(?:\s|$)/i;
+const PMSET_CREATED_FOR_PID = /^\s+Created for PID:\s*(\d+)\b/i;
+
+export function parseExternalDisplaySleepAssertion(
+  pmsetAssertions: string,
+  ownPids: Iterable<number>,
+): boolean | null {
+  const excluded = new Set<number>();
+  for (const pid of ownPids) {
+    if (Number.isInteger(pid) && pid > 0) excluded.add(pid);
+  }
+  const lines = pmsetAssertions.split(/\r?\n/);
+  let inOwningSection = false;
+  let current: { pid: number; processName: string; type: string; createdForPid?: number } | null =
+    null;
+
+  const isExternalDisplayAssertion = (
+    entry: { pid: number; processName: string; type: string; createdForPid?: number } | null,
+  ): boolean => {
+    if (!entry || !Number.isInteger(entry.pid) || entry.pid <= 0) return false;
+    if (!DISPLAY_SLEEP_ASSERTION_TYPES.has(entry.type)) return false;
+    if (excluded.has(entry.pid)) return false;
+    if (entry.createdForPid !== undefined && excluded.has(entry.createdForPid)) return false;
+    if (entry.processName === 'powerd' && entry.createdForPid === undefined) return false;
+    return true;
+  };
+
+  for (const line of lines) {
+    if (!inOwningSection) {
+      if (/^Listed by owning process:\s*$/i.test(line)) inOwningSection = true;
+      continue;
+    }
+    if (line.length > 0 && !/^\s/.test(line)) break;
+    const match = PMSET_ASSERTION_LINE.exec(line);
+    if (match) {
+      if (isExternalDisplayAssertion(current)) return true;
+      current = {
+        pid: Number.parseInt(match[1], 10),
+        processName: match[2].trim(),
+        type: match[3],
+      };
+      continue;
+    }
+    if (current) {
+      const createdFor = PMSET_CREATED_FOR_PID.exec(line);
+      if (createdFor) current.createdForPid = Number.parseInt(createdFor[1], 10);
+    }
+  }
+  if (!inOwningSection) return null;
+  return isExternalDisplayAssertion(current);
+}
 
 export function consoleSessionLocked(ioreg: string, uid: number | undefined): boolean | null {
   if (uid === undefined) return null;
@@ -45,6 +104,8 @@ type MaskState = 'none' | 'showing' | 'shown' | 'ending';
 export class AwayGuardController {
   private mask: MaskState = 'none';
   private ownerInputAt: number;
+  private assertionCheckedAt: number;
+  private externalAssertionActive = false;
   private retryAt = 0;
   private lastFailure?: AwayGuardFailure;
   get backgroundFailure(): AwayGuardFailure | undefined {
@@ -57,7 +118,9 @@ export class AwayGuardController {
   private showing: Promise<boolean> | null = null;
 
   constructor(private readonly deps: AwayGuardDeps) {
-    this.ownerInputAt = deps.now();
+    const now = deps.now();
+    this.ownerInputAt = now;
+    this.assertionCheckedAt = now;
   }
 
   get masked(): boolean {
@@ -142,9 +205,12 @@ export class AwayGuardController {
   }
 
   screenLockedNow(): void {
+    const now = this.deps.now();
     this.persistent = null;
     this.previewUntil = 0;
-    this.ownerInputAt = this.deps.now();
+    this.externalAssertionActive = false;
+    this.ownerInputAt = now;
+    this.assertionCheckedAt = now;
     if (this.mask === 'shown' || this.mask === 'showing') {
       this.mask = 'none';
       this.deps.hideMasks();
@@ -156,9 +222,12 @@ export class AwayGuardController {
   masksEnded(): void {
     this.persistent = null;
     this.previewUntil = 0;
+    this.externalAssertionActive = false;
     if (this.mask === 'none') return;
     this.mask = 'none';
-    this.ownerInputAt = this.deps.now();
+    const now = this.deps.now();
+    this.ownerInputAt = now;
+    this.assertionCheckedAt = now;
     this.deps.log('masks ended');
   }
 
@@ -176,6 +245,7 @@ export class AwayGuardController {
   private async finishShowing(): Promise<boolean> {
     if (this.mask !== 'showing') return false;
     this.mask = 'shown';
+    this.externalAssertionActive = false;
     if (this.displayAddedWhileShowing && !(await this.coverAddedDisplays('display added while covering')))
       return false;
     this.lastFailure = undefined;
@@ -200,6 +270,7 @@ export class AwayGuardController {
     const now = deps.now();
     if (deps.screenLocked()) {
       this.ownerInputAt = now;
+      this.assertionCheckedAt = now;
       this.previewUntil = 0;
       this.persistent = null;
       return this.standDown('locked');
@@ -229,17 +300,54 @@ export class AwayGuardController {
       return;
     }
     if (Number.isFinite(since)) this.ownerInputAt = Math.max(this.ownerInputAt, now - since);
-    if (now < this.retryAt) {
+    const inRetryBackoff = now < this.retryAt;
+    deps.keepDisplayAwake(!inRetryBackoff);
+    const awayAfter = deps.awayAfterMs();
+    const dueToCover = now - this.ownerInputAt >= awayAfter;
+    if (deps.externalDisplaySleepPrevented) {
+      const checkInterval = Math.min(AWAY_GUARD_ASSERTION_CHECK_MS, Math.max(1, awayAfter));
+      const shouldProbe =
+        (!inRetryBackoff && dueToCover) ||
+        (now - this.ownerInputAt >= checkInterval && now - this.assertionCheckedAt >= checkInterval);
+      if (shouldProbe) {
+        this.assertionCheckedAt = now;
+        const { prevented, failed } = await this.readExternalDisplaySleepPrevented();
+        if (this.mask !== 'none') return;
+        const postProbeNow = deps.now();
+        this.assertionCheckedAt = postProbeNow;
+        if (deps.screenLocked()) {
+          this.ownerInputAt = postProbeNow;
+          return this.standDown('locked');
+        }
+        if (!deps.enabled()) {
+          this.lastFailure = undefined;
+          return this.standDown('disabled');
+        }
+        this.applyAssertionProbe(postProbeNow, prevented, failed);
+        const postProbeSince = deps.msSinceOwnerInput();
+        if (postProbeSince === null) {
+          deps.keepDisplayAwake(false);
+          return;
+        }
+        if (Number.isFinite(postProbeSince)) {
+          this.ownerInputAt = Math.max(this.ownerInputAt, postProbeNow - postProbeSince);
+        }
+        const postProbeInRetryBackoff = postProbeNow < this.retryAt;
+        deps.keepDisplayAwake(!postProbeInRetryBackoff);
+        if (prevented || postProbeInRetryBackoff) return;
+      }
+    }
+    const coverNow = deps.now();
+    if (coverNow < this.retryAt) {
       deps.keepDisplayAwake(false);
       return;
     }
-    deps.keepDisplayAwake(true);
-    if (now - this.ownerInputAt < deps.awayAfterMs()) return;
+    if (coverNow - this.ownerInputAt < deps.awayAfterMs()) return;
     try {
       if (await this.show()) deps.log('masks shown');
     } catch (error) {
       if ((this.mask as MaskState) === 'showing') this.mask = 'none';
-      this.retryAt = now + AWAY_GUARD_RETRY_MS;
+      this.retryAt = deps.now() + AWAY_GUARD_RETRY_MS;
       deps.keepDisplayAwake(false);
       deps.log('masks unavailable', { error: error instanceof Error ? error.message : String(error) });
       const reason = awayGuardFailure(error);
@@ -250,7 +358,34 @@ export class AwayGuardController {
     }
   }
 
+  private applyAssertionProbe(now: number, prevented: boolean, failed: boolean): void {
+    if (prevented) {
+      this.ownerInputAt = Math.max(this.ownerInputAt, now);
+      if (!this.externalAssertionActive) {
+        this.externalAssertionActive = true;
+        this.deps.log('cover deferred by external display assertion');
+      }
+      return;
+    }
+    if (!failed && this.externalAssertionActive) {
+      this.externalAssertionActive = false;
+      this.ownerInputAt = Math.max(this.ownerInputAt, now);
+      this.deps.log('external display assertion ended');
+    }
+  }
+
+  private async readExternalDisplaySleepPrevented(): Promise<{ prevented: boolean; failed: boolean }> {
+    try {
+      const result = await this.deps.externalDisplaySleepPrevented?.();
+      if (result === null || result === undefined) return { prevented: false, failed: true };
+      return { prevented: result, failed: false };
+    } catch {
+      return { prevented: false, failed: true };
+    }
+  }
+
   private standDown(reason: string): void {
+    this.externalAssertionActive = false;
     if (this.mask === 'shown' || this.mask === 'showing') {
       this.mask = 'none';
       this.deps.hideMasks();
@@ -270,7 +405,10 @@ export class AwayGuardController {
       this.deps.log('lock not confirmed', { reason, error: error instanceof Error ? error.message : String(error) });
     } finally {
       this.mask = 'none';
-      this.ownerInputAt = this.deps.now();
+      const endedAt = this.deps.now();
+      this.ownerInputAt = endedAt;
+      this.assertionCheckedAt = endedAt;
+      this.externalAssertionActive = false;
       this.deps.keepDisplayAwake(false);
       this.deps.log('masks ended', { reason, locked: lock });
     }
