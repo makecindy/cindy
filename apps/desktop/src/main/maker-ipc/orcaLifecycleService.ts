@@ -347,6 +347,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         teamWorkerPermissionMode: params.followsWorkerPermissionDefault
           ? null
           : (team.workerPermissionMode ?? null),
+        persistPreference: params.followsWorkerPermissionDefault !== true,
       },
     );
     const initialTask = hasNonEmptyInitialTask(params.initialTask) ? params.initialTask : undefined;
