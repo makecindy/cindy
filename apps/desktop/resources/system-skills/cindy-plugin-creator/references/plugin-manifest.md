@@ -283,7 +283,7 @@ Host 能力字段。v2 的 `slots` 只用于存量包兼容，新插件不得再
 `targets` 是独立权限，安装/更新确认单列，需 Host 显式批准；旧 tasks 批准不授予目标访问。
 新包的 targets 必须是布尔值，targets:true 缺 tasks:true 时拒装。
 要读取并修改用户的**模型收藏**、读取**最近使用的模型**（例如在自己的页面里画一份与 Cindy
-一致的模型选择器），另写 `"agent": { "modelPreferences": true }`（§4.0.3c）。它不依赖 tasks，
+一致的模型选择器），另写 `"agent": { "modelPreferences": true }`（§4.0.3d）。它不依赖 tasks，
 安装/更新确认与详情页单列一行权限，更新新增即「权限变多」；必须是布尔值，否则拒装。
 此外，`agent` 还支持：
 - `"observe": true`：只读查看项目任务列表与状态并打开任务（不含任务内容，独立批准）；
