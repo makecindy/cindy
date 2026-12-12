@@ -277,8 +277,8 @@ describe('one Cindy entry across devices', () => {
       expect(container.querySelector('[data-teammate-status="awaiting"]')).not.toBeNull();
       expect(container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
       const toggle = screen.getByTestId('bot-nested-toggle');
-      fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('bot-nested-task-row')).toBeNull();
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       const row = screen.getByTestId('bot-nested-task-row');
@@ -286,6 +286,8 @@ describe('one Cindy entry across devices', () => {
       fireEvent.dragStart(row, { dataTransfer: { setData } });
       expect(setData).toHaveBeenCalledWith(expect.any(String), child.id);
       fireEvent.dragEnd(row);
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
     } finally {
       tasks.mockRestore();
       visible.mockRestore();
