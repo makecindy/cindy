@@ -209,12 +209,14 @@ function ThumbCell({
 }
 
 function AttachmentThumbStrip({
+  align,
   thumbs,
   resolveRemoteMedia,
   renderImage,
   onOpenImage,
   onRetry,
 }: {
+  align: 'left' | 'right';
   renderImage: (uri: string | null, sourceUri: string | null, onError: () => void, tileHeight: number) => ReactNode;
   onRetry?: () => void;
   thumbs: readonly MobileOutboxThumb[];
@@ -225,7 +227,7 @@ function AttachmentThumbStrip({
   if (thumbs.length === 0) return null;
   const tileHeight = userImageTileHeight(thumbs.length);
   return (
-    <AttachmentImageRow align="right" tileHeight={tileHeight} testID="pendingSend.thumbStrip">
+    <AttachmentImageRow align={align} tileHeight={tileHeight} testID="pendingSend.thumbStrip">
       {thumbs.map((thumb, slot) => (
         <ThumbCell renderImage={renderImage} key={thumb.key} resolveRemoteMedia={resolveRemoteMedia}
           thumb={thumb} slot={slot} tileHeight={tileHeight} onOpenImage={onOpenImage} onRetry={onRetry} />
@@ -348,6 +350,7 @@ export function PendingSendBubble({
   const [letterClientId, setLetterClientId] = useState<string | null>(null);
   const letterExpanded = letterClientId === item.clientId;
   const letterActive = Boolean(taskLetter) && !editing && !activeEdit;
+  const letterSending = letterActive && (item.phase === 'sending' || item.phase === 'settling');
   const letterPreview = displayBody.trimStart().split('\n', 1)[0]!.trimEnd();
   const [badgeAnchor, setBadgeAnchor] = useState<{ clientId: string; left: number } | null>(null);
   const bubbleTouchOriginRef = useRef<{ start: ShareSelectionTapPoint; startedAt: number } | null>(null);
@@ -491,8 +494,11 @@ export function PendingSendBubble({
           testID={`pendingSend.bubble.${item.clientId}`}
         >
           {hasAttachments ? (
-            <View key={`attachments:${item.clientId}`} onLayout={measureBadgeAnchor} style={[styles.attachmentStrip, { gap: layout.attachmentGap }]}>
+            <View key={`attachments:${item.clientId}`} onLayout={measureBadgeAnchor}
+              style={[styles.attachmentStrip, letterActive && styles.attachmentStripLetter, { gap: layout.attachmentGap }]}
+              testID={`pendingSend.attachments.${item.clientId}`}>
               <AttachmentThumbStrip
+                align={letterActive ? 'left' : 'right'}
                 onOpenImage={onOpenImage}
                 onRetry={failed && !item.unsentGeneration ? () => actions.onRetryOutbox(item.clientId) : undefined}
                 renderImage={renderImage}
@@ -500,7 +506,7 @@ export function PendingSendBubble({
                 thumbs={item.thumbs}
               />
               {item.fileNames?.length ? (
-                <View style={[styles.thumbStrip, { gap: layout.attachmentGap, maxWidth: layout.fileChipMaxWidth }]}>
+                <View style={[styles.thumbStrip, letterActive && styles.thumbStripLetter, { gap: layout.attachmentGap, maxWidth: layout.fileChipMaxWidth }]}>
                   {item.fileNames.map(renderFile)}
                 </View>
               ) : null}
@@ -612,6 +618,13 @@ export function PendingSendBubble({
           <OutboxHistoryConfirmationRow clientId={item.clientId}
             requested={item.historyConfirmation === 'requested'} onConfirm={actions.onRetryOutbox}
             onRemove={actions.onRemoveOutbox} />
+        ) : letterSending && statusShown && !pendingText ? (
+          <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
+            <View style={styles.statusActions} testID={`pendingSend.letterSending.${item.clientId}`}>
+              <ActivityIndicator color={colors.textTertiary} size="small" />
+              <Text numberOfLines={1} style={styles.queueStatusText}>{t('message.queue.letterSending')}</Text>
+            </View>
+          </CompanionFadeIn>
         ) : failed && !item.hideFailureNotice ? (
           <>
             <Text numberOfLines={1} style={styles.statusError}>
@@ -859,7 +872,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   attachmentLine: { alignItems: 'center', flexDirection: 'row', gap: 4 },
   attachmentLineText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   attachmentStrip: { alignItems: 'flex-end', marginBottom: spacing.xs, maxWidth: '100%' },
+  attachmentStripLetter: { alignItems: 'flex-start' },
   thumbStrip: { alignItems: 'flex-end', maxWidth: '100%' },
+  thumbStripLetter: { alignItems: 'flex-start' },
   thumbCell: { borderRadius: radius.container, overflow: 'hidden' },
   thumbUploadingOverlay: {
     alignItems: 'center',
