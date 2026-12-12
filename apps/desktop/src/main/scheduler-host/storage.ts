@@ -36,7 +36,7 @@ import {
   scheduleSessionLatestRuns,
   sessions,
 } from '../localDb/schema';
-import { readPrCheckDiagnosis, scheduleRunMissingPlugin, type PrCheckDiagnosis, type ScheduleMissingPlugin } from '@cindy/maker-shared/schedule-model';
+import { readPrecheckContext, type PrecheckContext, readPrCheckDiagnosis, scheduleRunMissingPlugin, type PrCheckDiagnosis, type ScheduleMissingPlugin } from '@cindy/maker-shared/schedule-model';
 import {
   scheduleToCamel,
   scheduleCreateToRow,
@@ -177,6 +177,7 @@ export interface ScheduleSidebarIndexRun {
   errorMsg?: string;
   failureRecovered?: boolean;
   missingPlugin?: ScheduleMissingPlugin;
+  precheckContext?: PrecheckContext;
   prCheckDiagnosis?: PrCheckDiagnosis;
 }
 
@@ -405,10 +406,6 @@ function turnCostFromAgentMeta(agentMeta: string | null): {
       totalTokens: 0,
     };
   }
-}
-
-function finitePositiveNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 function chunkArray<T>(items: readonly T[], size: number): T[][] {
@@ -846,6 +843,40 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
+  async previousPrecheckFailures(scheduleId: string, firedAt: number): Promise<number | undefined> {
+    const limit = 32;
+    const rows = await this.getDb().select({
+      status: scheduleRuns.status,
+      hook: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+        THEN json_object(
+          'decision', json_extract(schedule_runs.pre_run_hook_result, '$.decision'),
+          'ok', json_extract(schedule_runs.pre_run_hook_result, '$.checkSucceeded'),
+          'failures', json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext.failures'),
+          'output', CASE WHEN schedule_runs.status = 'skipped'
+            AND NOT coalesce(json_extract(schedule_runs.pre_run_hook_result, '$.stdoutTruncated'), 0)
+            THEN substr(json_extract(schedule_runs.pre_run_hook_result, '$.stdout'), 1, 4096) END)
+        END`,
+    }).from(scheduleRuns).where(and(
+      eq(scheduleRuns.scheduleId, scheduleId), lt(scheduleRuns.firedAt, firedAt),
+    )).orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id)).limit(limit);
+    let count = 0;
+    for (const row of rows) {
+      if (!row.hook) return count;
+      const hook = JSON.parse(row.hook);
+      if (hook.ok) return count;
+      if (row.status === 'failed' && hook.decision === 'block') {
+        if (Number.isSafeInteger(hook.failures) && hook.failures > 0) return count + hook.failures;
+      } else if (row.status === 'skipped' && hook.decision === 'skip' && hook.output) {
+        try {
+          const report = JSON.parse(hook.output);
+          if (report?.incomplete !== true || !report.error) return count;
+        } catch { return count; }
+      } else return count;
+      count++;
+    }
+    return count === limit ? undefined : count;
+  }
+
   async getTransientPrecheckOutageState(
     scheduleId: string,
     excludeRunId: string,
@@ -1080,6 +1111,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
             AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        precheckContext: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.precheckContext') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext') END END`,
         prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
@@ -1189,6 +1223,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
             ...(row.finishedAt != null ? { finishedAt: row.finishedAt } : {}),
             ...(row.failureKind ? { failureKind: row.failureKind } : {}),
             ...(row.status === 'failed' ? {
+              ...(row.preRunBlocked === 1 && row.precheckContext ? { precheckContext: readPrecheckContext(JSON.parse(row.precheckContext)) } : {}),
               ...(row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
               ...(truncateCompactScheduleErrorMsg(row.errorMsg) !== undefined
                 ? { errorMsg: truncateCompactScheduleErrorMsg(row.errorMsg) }
@@ -1250,6 +1285,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         preRunBlocked: sql<number | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.decision') = 'block'
             AND json_extract(schedule_runs.pre_run_hook_result, '$.status') IN ('failed', 'timed_out') END`,
+        precheckContext: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
+          THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.precheckContext') = 'object'
+          THEN json_extract(schedule_runs.pre_run_hook_result, '$.precheckContext') END END`,
         prCheckDiagnosis: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
           THEN CASE WHEN json_type(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
           THEN json_extract(schedule_runs.pre_run_hook_result, '$.prCheckDiagnosis') END END`,
@@ -1328,6 +1366,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           finishedAt: row.finishedAt ?? undefined,
           failureRecovered: Boolean(row.failureRecovered),
           failureKind: row.failureKind,
+          ...(row.status === 'failed' && row.preRunBlocked === 1 && row.precheckContext ? { precheckContext: readPrecheckContext(JSON.parse(row.precheckContext)) } : {}),
           ...(row.status === 'failed' && row.preRunBlocked === 1 ? { preRunBlocked: true as const } : {}),
           ...(row.status === 'failed' && row.preRunTransientQuiet === 1 ? { preRunTransientQuiet: true as const } : {}),
           errorMsg: row.errorMsg ?? undefined,
