@@ -11,6 +11,7 @@ import {
   buildClaudeEnv,
   exploreInheritCapEnvNeedsSync,
   shouldDisableExploreInheritCap,
+  stripSensitiveAnthropicEnv,
 } from '../env-builder.js';
 
 const MODEL_CONTEXT_WINDOWS_ENV = 'XDT_MAKER_MODEL_CONTEXT_WINDOWS';
@@ -149,24 +150,21 @@ describe('buildClaudeEnv', () => {
     expect(env).toEqual({ CLAUDE_CODE_ENTRYPOINT: entrypoint, [credential]: 'route-token' });
   });
 
-  it('pins ANTHROPIC_SMALL_FAST_MODEL to the session wire model when provided (#3557)', async () => {
-    const env = await buildClaudeEnv(createAuthAdapter(), {}, {
-      smallFastModel: 'anthropic/claude-opus-5',
-    });
-
-    expect(env.ANTHROPIC_SMALL_FAST_MODEL).toBe('anthropic/claude-opus-5');
+  it('removes the inherited small fast model from the host startup environment', () => {
+    const startupEnv = { ANTHROPIC_SMALL_FAST_MODEL: 'parent/model' };
+    stripSensitiveAnthropicEnv(startupEnv);
+    expect(startupEnv.ANTHROPIC_SMALL_FAST_MODEL).toBeUndefined();
   });
 
-  it('leaves ANTHROPIC_SMALL_FAST_MODEL untouched when not provided or already set (#3557)', async () => {
-    const absent = await buildClaudeEnv(createAuthAdapter(), {});
-    expect(absent.ANTHROPIC_SMALL_FAST_MODEL).toBeUndefined();
-
-    const overridden = await buildClaudeEnv(
-      createAuthAdapter(),
-      { behaviorFlags: { ANTHROPIC_SMALL_FAST_MODEL: 'anthropic/claude-haiku-4-5' } },
-      { smallFastModel: 'anthropic/claude-opus-5' },
-    );
-    expect(overridden.ANTHROPIC_SMALL_FAST_MODEL).toBe('anthropic/claude-haiku-4-5');
+  it.each([
+    { source: 'CLI default', pin: undefined, explicit: undefined, expected: undefined },
+    { source: 'session model', pin: 'session/model', explicit: undefined, expected: 'session/model' },
+    { source: 'explicit override', pin: 'session/model', explicit: 'user/model', expected: 'user/model' },
+  ])('uses the $source for internal calls despite an inherited small fast model', async ({ pin, explicit, expected }) => {
+    vi.stubEnv('ANTHROPIC_SMALL_FAST_MODEL', 'parent/model');
+    const behaviorFlags = explicit ? { ANTHROPIC_SMALL_FAST_MODEL: explicit } : undefined;
+    const env = await buildClaudeEnv(createAuthAdapter(), { behaviorFlags }, { smallFastModel: pin });
+    expect(env.ANTHROPIC_SMALL_FAST_MODEL).toBe(expected);
   });
 
   it('passes requested credential mode to the auth adapter', async () => {
