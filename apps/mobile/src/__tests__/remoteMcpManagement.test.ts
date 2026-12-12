@@ -5,8 +5,12 @@ import {
   inferMcpDefaultsFromUrl,
   isValidMcpHeaderName,
   listRemoteMcpForDevice,
+  rebindRemoteMcpEditor,
   runRemoteMcpAction,
+  type RemoteMcpDeviceSnapshot,
+  type RemoteMcpEditorTarget,
   type RemoteMcpInvoke,
+  type RemoteMcpServerSummary,
 } from '@/settings/remoteMcpManagement';
 
 const OPEN_DESKTOP_OK = {
@@ -325,6 +329,182 @@ describe('remoteMcpManagement', () => {
       ok: false,
       reason: 'clear-credentials-first',
       code: 'MANAGEMENT_MCP_CLEAR_CREDENTIALS_FIRST',
+    });
+  });
+
+  it('handles desktop running-to-MANAGEMENT_OPERATION_FAILED, expired ticket envelope, and unknown phase', async () => {
+    const failedInvoke = vi.fn<RemoteMcpInvoke>(async (_id, _ch, args) => {
+      const cmd = (args?.[0] as { command: { command: { operation: string; operationId: string } } }).command.command;
+      if (cmd.operation === 'run') {
+        return {
+          ok: true,
+          management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' },
+        };
+      }
+      return {
+        ok: true,
+        management: {
+          kind: 'operation',
+          operationId: cmd.operationId,
+          phase: 'failed',
+          code: 'MANAGEMENT_OPERATION_FAILED',
+        },
+      };
+    });
+    const failedOutcome = await runRemoteMcpAction(failedInvoke, 'desktop-1', 'act-edit-s1', { name: 'Renamed' }, {
+      operationId: '55555555-5555-4555-8555-555555555555',
+      sleep: async () => undefined,
+    });
+    expect(failedOutcome).toEqual({
+      ok: false,
+      reason: 'failed',
+      code: 'MANAGEMENT_OPERATION_FAILED',
+    });
+    expect(failedInvoke).toHaveBeenCalledTimes(2);
+
+    const expiredInvoke = vi.fn<RemoteMcpInvoke>(async () => ({
+      ok: false,
+      code: 'MANAGEMENT_ACTION_EXPIRED',
+    }));
+    const expiredOutcome = await runRemoteMcpAction(expiredInvoke, 'desktop-1', 'act-edit-s1', { name: 'Renamed' }, {
+      operationId: '66666666-6666-4666-8666-666666666666',
+      sleep: async () => undefined,
+    });
+    expect(expiredOutcome).toEqual({
+      ok: false,
+      reason: 'expired',
+      code: 'MANAGEMENT_ACTION_EXPIRED',
+    });
+
+    const ownerChangedInvoke = vi.fn<RemoteMcpInvoke>(async () => ({
+      ok: false,
+      code: 'MANAGEMENT_OWNER_CHANGED',
+    }));
+    const ownerChangedOutcome = await runRemoteMcpAction(ownerChangedInvoke, 'desktop-1', 'act-edit-s1', { name: 'Renamed' }, {
+      operationId: '77777777-7777-4777-8777-777777777777',
+      sleep: async () => undefined,
+    });
+    expect(ownerChangedOutcome).toEqual({
+      ok: false,
+      reason: 'revoked',
+      code: 'MANAGEMENT_OWNER_CHANGED',
+    });
+
+    const unknownInvoke = vi.fn<RemoteMcpInvoke>(async (_id, _ch, args) => {
+      const cmd = (args?.[0] as { command: { command: { operation: string; operationId: string } } }).command.command;
+      if (cmd.operation === 'run') {
+        return {
+          ok: true,
+          management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' },
+        };
+      }
+      return {
+        ok: true,
+        management: { kind: 'operation', operationId: cmd.operationId, phase: 'unknown' },
+      };
+    });
+    const unknownOutcome = await runRemoteMcpAction(unknownInvoke, 'desktop-1', 'act-edit-s1', { name: 'Renamed' }, {
+      operationId: '88888888-8888-4888-8888-888888888888',
+      sleep: async () => undefined,
+    });
+    expect(unknownOutcome).toEqual({ ok: false, reason: 'unknown', code: undefined });
+  });
+});
+
+describe('rebindRemoteMcpEditor', () => {
+  const makeServerSummary = (ticketSuffix: string, hasToken = false): RemoteMcpServerSummary => ({
+    itemId: 'mcp:s1',
+    serverId: 's1',
+    name: 'Linear',
+    url: 'https://mcp.linear.app/mcp',
+    transport: 'http',
+    hasToken,
+    headerNames: [],
+    actions: {
+      edit: { id: `edit-${ticketSuffix}`, label: 'management.actions.edit', intent: 'edit', fields: [], expiresAt: 9999999999 },
+      setToken: { id: `token-${ticketSuffix}`, label: 'management.setToken', intent: 'connect', fields: [], expiresAt: 9999999999 },
+      setHeader: { id: `header-${ticketSuffix}`, label: 'management.setHeader', intent: 'edit', fields: [], expiresAt: 9999999999 },
+      delete: { id: `delete-${ticketSuffix}`, label: 'management.actions.delete', intent: 'delete', fields: [], expiresAt: 9999999999 },
+    },
+  });
+
+  it('rebinds edit, create, and manage targets to fresh tickets from the synced snapshot', () => {
+    const oldServer = makeServerSummary('v1', false);
+    const freshServer = makeServerSummary('v2', true);
+    const freshSnapshot: RemoteMcpDeviceSnapshot = {
+      status: 'supported',
+      runtimeKind: 'desktop',
+      createAction: { id: 'create-v2', label: 'management.actions.create', intent: 'create', fields: [], expiresAt: 9999999999 },
+      servers: [freshServer],
+    };
+
+    const editTarget: RemoteMcpEditorTarget = {
+      kind: 'edit',
+      deviceId: 'desktop-1',
+      deviceName: 'Mac Studio',
+      server: oldServer,
+      action: oldServer.actions.edit!,
+    };
+    const editResult = rebindRemoteMcpEditor(editTarget, freshSnapshot);
+    expect(editResult).toEqual({
+      status: 'rebound',
+      editor: {
+        kind: 'edit',
+        deviceId: 'desktop-1',
+        deviceName: 'Mac Studio',
+        server: freshServer,
+        action: freshServer.actions.edit!,
+      },
+    });
+
+    const createTarget: RemoteMcpEditorTarget = {
+      kind: 'create',
+      deviceId: 'desktop-1',
+      deviceName: 'Mac Studio',
+      action: { id: 'create-v1', label: 'management.actions.create', intent: 'create', fields: [], expiresAt: 9999999999 },
+    };
+    expect(rebindRemoteMcpEditor(createTarget, freshSnapshot)).toMatchObject({
+      status: 'rebound',
+      editor: { kind: 'create', action: { id: 'create-v2' } },
+    });
+
+    const manageTarget: RemoteMcpEditorTarget = {
+      kind: 'manage',
+      deviceId: 'desktop-1',
+      deviceName: 'Mac Studio',
+      server: oldServer,
+    };
+    expect(rebindRemoteMcpEditor(manageTarget, freshSnapshot)).toEqual({
+      status: 'rebound',
+      editor: { kind: 'manage', deviceId: 'desktop-1', deviceName: 'Mac Studio', server: freshServer },
+    });
+  });
+
+  it('clears spent action without closing draft on transient unavailable refresh and closes when server disappears or access revokes', () => {
+    const oldServer = makeServerSummary('v1', false);
+    const editTarget: RemoteMcpEditorTarget = {
+      kind: 'edit',
+      deviceId: 'desktop-1',
+      deviceName: 'Mac Studio',
+      server: oldServer,
+      action: oldServer.actions.edit!,
+    };
+
+    expect(rebindRemoteMcpEditor(editTarget, { status: 'unavailable', servers: [] })).toEqual({
+      status: 'retry-refresh',
+      editor: { ...editTarget, action: null },
+    });
+    expect(rebindRemoteMcpEditor(editTarget, { status: 'supported', servers: [] })).toEqual({
+      status: 'close',
+      reason: 'changed',
+    });
+    expect(rebindRemoteMcpEditor(editTarget, { status: 'revoked', servers: [] })).toEqual({
+      status: 'close',
+      reason: 'revoked',
+    });
+    expect(rebindRemoteMcpEditor(editTarget, { status: 'update-required', servers: [] })).toEqual({
+      status: 'close',
+      reason: 'unsupported',
     });
   });
 });

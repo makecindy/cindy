@@ -86,6 +86,18 @@ export type RemoteMcpOperationOutcome =
   | { ok: true }
   | { ok: false; reason: RemoteMcpOperationFailureReason; code?: string };
 
+export type RemoteMcpEditorTarget =
+  | { kind: 'create'; deviceId: string; deviceName: string; action: RemoteMcpManagementAction | null }
+  | { kind: 'manage'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary }
+  | { kind: 'edit'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction | null }
+  | { kind: 'token'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction | null }
+  | { kind: 'header'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction | null };
+
+export type RemoteMcpEditorRebindResult =
+  | { status: 'rebound'; editor: RemoteMcpEditorTarget }
+  | { status: 'retry-refresh'; editor: RemoteMcpEditorTarget }
+  | { status: 'close'; reason: 'revoked' | 'unsupported' | 'changed' };
+
 export type RemoteMcpInvoke = (
   deviceId: string,
   channel: string,
@@ -428,6 +440,7 @@ export function mapManagementCodeToReason(code?: string): RemoteMcpOperationFail
     case 'INVALID_PARAMS':
       return 'invalid-input';
     case 'CLOUD_SETTINGS_SCOPE_CHANGED':
+    case 'MANAGEMENT_OWNER_CHANGED':
     case 'ACCESS_REVOKED':
     case 'REMOTE_DISABLED':
       return 'revoked';
@@ -637,4 +650,53 @@ export async function runRemoteMcpAction(
   }
 
   return { ok: false, reason: 'unknown' };
+}
+
+export function rebindRemoteMcpEditor(
+  editor: RemoteMcpEditorTarget,
+  snapshot: RemoteMcpDeviceSnapshot,
+): RemoteMcpEditorRebindResult {
+  if (snapshot.status === 'revoked') {
+    return { status: 'close', reason: 'revoked' };
+  }
+  if (snapshot.status === 'host-unsupported' || snapshot.status === 'update-required') {
+    return { status: 'close', reason: 'unsupported' };
+  }
+  if (snapshot.status !== 'supported') {
+    if (editor.kind === 'manage') {
+      return { status: 'close', reason: 'changed' };
+    }
+    return { status: 'retry-refresh', editor: { ...editor, action: null } };
+  }
+  if (editor.kind === 'create') {
+    if (!snapshot.createAction) {
+      return { status: 'close', reason: 'changed' };
+    }
+    return {
+      status: 'rebound',
+      editor: { ...editor, action: snapshot.createAction },
+    };
+  }
+  const freshServer = snapshot.servers.find((item) => item.serverId === editor.server.serverId);
+  if (!freshServer) {
+    return { status: 'close', reason: 'changed' };
+  }
+  if (editor.kind === 'manage') {
+    return {
+      status: 'rebound',
+      editor: { ...editor, server: freshServer },
+    };
+  }
+  const freshAction = editor.kind === 'edit'
+    ? freshServer.actions.edit
+    : editor.kind === 'token'
+      ? freshServer.actions.setToken
+      : freshServer.actions.setHeader;
+  if (!freshAction) {
+    return { status: 'close', reason: 'changed' };
+  }
+  return {
+    status: 'rebound',
+    editor: { ...editor, server: freshServer, action: freshAction },
+  };
 }

@@ -22,8 +22,10 @@ import {
   inferMcpDefaultsFromUrl,
   isValidMcpHeaderName,
   listRemoteMcpForDevice,
+  rebindRemoteMcpEditor,
   runRemoteMcpAction,
   type RemoteMcpDeviceSnapshot,
+  type RemoteMcpEditorTarget,
   type RemoteMcpManagementAction,
   type RemoteMcpOperationFailureReason,
   type RemoteMcpServerSummary,
@@ -36,13 +38,6 @@ import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
-
-type EditorMode =
-  | { kind: 'create'; deviceId: string; deviceName: string; action: RemoteMcpManagementAction }
-  | { kind: 'manage'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary }
-  | { kind: 'edit'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction }
-  | { kind: 'token'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction }
-  | { kind: 'header'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction };
 
 function isDesktopCandidate(device: DeviceView): boolean {
   if (device.isSelf || isSharedTaskPeer(device.deviceId)) return false;
@@ -102,7 +97,7 @@ export default function McpSettingsScreen() {
   const [devicesError, setDevicesError] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<Record<string, RemoteMcpDeviceSnapshot>>({});
   const [loadingByDevice, setLoadingByDevice] = useState<Record<string, boolean>>({});
-  const [editor, setEditor] = useState<EditorMode | null>(null);
+  const [editor, setEditor] = useState<RemoteMcpEditorTarget | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [nameInput, setNameInput] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -118,8 +113,9 @@ export default function McpSettingsScreen() {
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
   const accountGenerationRef = useRef(auth.accountGeneration);
-  const editorOpenRef = useRef(false);
-  editorOpenRef.current = editor !== null;
+  const editorRef = useRef<RemoteMcpEditorTarget | null>(null);
+  editorRef.current = editor;
+  const pendingReloadRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -129,20 +125,25 @@ export default function McpSettingsScreen() {
     };
   }, []);
 
-  useEffect(() => {
-    if (accountGenerationRef.current !== auth.accountGeneration) {
-      accountGenerationRef.current = auth.accountGeneration;
-      generationRef.current += 1;
-      setDevices([]);
-      setSnapshots({});
-      setLoadingByDevice({});
-      setEditor(null);
-      setEditorError(null);
-      setBannerMessage(null);
-    }
-  }, [auth.accountGeneration]);
+  const resetEditorDrafts = useCallback(() => {
+    editorRef.current = null;
+    setEditor(null);
+    setEditorError(null);
+    setUrlInput('');
+    setNameInput('');
+    setNameTouched(false);
+    setTransportInput('http');
+    setTransportTouched(false);
+    setTokenInput('');
+    setHeaderNameInput('');
+    setHeaderValueInput('');
+    setSubmitting(false);
+  }, []);
 
-  const loadDeviceSnapshot = useCallback(async (deviceId: string, gen: number) => {
+  const loadDeviceSnapshot = useCallback(async (
+    deviceId: string,
+    gen: number,
+  ): Promise<RemoteMcpDeviceSnapshot | null> => {
     const scopeGuard = () => {
       if (!mountedRef.current || generationRef.current !== gen) {
         throw new Error('CLOUD_SETTINGS_SCOPE_CHANGED');
@@ -151,8 +152,9 @@ export default function McpSettingsScreen() {
     setLoadingByDevice((prev) => ({ ...prev, [deviceId]: true }));
     try {
       const snap = await listRemoteMcpForDevice(invoke, deviceId, { preSend: scopeGuard });
-      if (!mountedRef.current || generationRef.current !== gen) return;
+      if (!mountedRef.current || generationRef.current !== gen) return null;
       setSnapshots((prev) => ({ ...prev, [deviceId]: snap }));
+      return snap;
     } finally {
       if (mountedRef.current && generationRef.current === gen) {
         setLoadingByDevice((prev) => ({ ...prev, [deviceId]: false }));
@@ -183,15 +185,39 @@ export default function McpSettingsScreen() {
   }, [focusedDeviceId, loadDeviceSnapshot, readDeviceList, t]);
 
   useEffect(() => {
-    if (editorOpenRef.current) return;
+    const accountChanged = accountGenerationRef.current !== auth.accountGeneration;
+    if (accountChanged) {
+      accountGenerationRef.current = auth.accountGeneration;
+      generationRef.current += 1;
+      pendingReloadRef.current = false;
+      setDevices([]);
+      setDevicesError(null);
+      setSnapshots({});
+      setLoadingByDevice({});
+      setBannerMessage(null);
+      resetEditorDrafts();
+      void loadAll(false);
+      return;
+    }
+    if (editorRef.current !== null) {
+      pendingReloadRef.current = true;
+      return;
+    }
+    pendingReloadRef.current = false;
     void loadAll(false);
-  }, [auth.accountGeneration, linkStatus, presenceVersion, loadAll]);
+  }, [auth.accountGeneration, linkStatus, presenceVersion, loadAll, resetEditorDrafts]);
+
+  useEffect(() => {
+    if (editor === null && pendingReloadRef.current) {
+      pendingReloadRef.current = false;
+      void loadAll(false);
+    }
+  }, [editor, loadAll]);
 
   const closeEditor = useCallback(() => {
     if (submitting) return;
-    setEditor(null);
-    setEditorError(null);
-  }, [submitting]);
+    resetEditorDrafts();
+  }, [resetEditorDrafts, submitting]);
 
   const openCreateEditor = useCallback((device: DeviceView, action: RemoteMcpManagementAction) => {
     setUrlInput('');
@@ -249,6 +275,33 @@ export default function McpSettingsScreen() {
     }
   }, [nameTouched, transportTouched]);
 
+  const refreshEditorTicket = useCallback(async (deviceId: string) => {
+    const gen = generationRef.current;
+    setSubmitting(true);
+    setEditorError(null);
+    try {
+      const freshSnap = await loadDeviceSnapshot(deviceId, gen);
+      if (!mountedRef.current || generationRef.current !== gen || !freshSnap) return;
+      const activeEditor = editorRef.current;
+      if (!activeEditor || activeEditor.deviceId !== deviceId) return;
+      const rebound = rebindRemoteMcpEditor(activeEditor, freshSnap);
+      if (rebound.status === 'rebound') {
+        editorRef.current = rebound.editor;
+        setEditor(rebound.editor);
+        setEditorError(t('settings.mcp.errors.expired'));
+      } else if (rebound.status === 'retry-refresh') {
+        editorRef.current = rebound.editor;
+        setEditor(rebound.editor);
+        setEditorError(t('settings.mcp.errors.actionFailed'));
+      } else {
+        resetEditorDrafts();
+        setBannerMessage(outcomeMessage(rebound.reason, t));
+      }
+    } finally {
+      if (mountedRef.current && generationRef.current === gen) setSubmitting(false);
+    }
+  }, [loadDeviceSnapshot, resetEditorDrafts, t]);
+
   const executeMutation = useCallback(async (
     deviceId: string,
     actionId: string,
@@ -268,27 +321,55 @@ export default function McpSettingsScreen() {
       });
       if (!mountedRef.current || generationRef.current !== gen) return;
       if (outcome.ok) {
-        setEditor(null);
+        resetEditorDrafts();
         setBannerMessage(t(successKey));
         await loadDeviceSnapshot(deviceId, gen);
         return;
       }
       const message = outcomeMessage(outcome.reason, t);
-      if (outcome.reason === 'changed' || outcome.reason === 'expired' || outcome.reason === 'unknown') {
-        setEditor(null);
+      if (outcome.reason === 'revoked' || outcome.reason === 'unsupported') {
+        resetEditorDrafts();
         setBannerMessage(message);
         await loadDeviceSnapshot(deviceId, gen);
-      } else {
+        return;
+      }
+      const freshSnap = await loadDeviceSnapshot(deviceId, gen);
+      if (!mountedRef.current || generationRef.current !== gen) return;
+      const activeEditor = editorRef.current;
+      if (!activeEditor || activeEditor.deviceId !== deviceId) {
+        setBannerMessage(message);
+        return;
+      }
+      if (!freshSnap) {
+        return;
+      }
+      const rebound = rebindRemoteMcpEditor(activeEditor, freshSnap);
+      if (rebound.status === 'rebound' || rebound.status === 'retry-refresh') {
+        editorRef.current = rebound.editor;
+        setEditor(rebound.editor);
         setEditorError(message);
+      } else {
+        resetEditorDrafts();
+        setBannerMessage(
+          rebound.reason === 'changed' && outcome.reason === 'unknown'
+            ? message
+            : outcomeMessage(rebound.reason, t),
+        );
       }
     } finally {
-      if (mountedRef.current) setSubmitting(false);
+      if (mountedRef.current && generationRef.current === gen) setSubmitting(false);
     }
-  }, [invoke, loadDeviceSnapshot, t]);
+  }, [invoke, loadDeviceSnapshot, resetEditorDrafts, t]);
 
   const handleSubmitEditor = useCallback(() => {
     if (!editor || submitting) return;
+    if (editor.kind !== 'manage' && editor.action === null) {
+      void refreshEditorTicket(editor.deviceId);
+      return;
+    }
     if (editor.kind === 'create') {
+      const action = editor.action;
+      if (!action) return;
       const inferred = inferMcpDefaultsFromUrl(urlInput);
       const trimmedName = nameInput.trim();
       if (!inferred.valid) {
@@ -301,13 +382,15 @@ export default function McpSettingsScreen() {
       }
       void executeMutation(
         editor.deviceId,
-        editor.action.id,
+        action.id,
         { name: trimmedName, url: inferred.normalizedUrl, transport: transportInput },
         'settings.mcp.feedback.added',
       );
       return;
     }
     if (editor.kind === 'edit') {
+      const action = editor.action;
+      if (!action) return;
       const trimmedName = nameInput.trim();
       const trimmedUrl = urlInput.trim();
       if (!trimmedName) {
@@ -327,7 +410,12 @@ export default function McpSettingsScreen() {
         ...(trimmedUrl ? { url: trimmedUrl } : {}),
       };
       const urlChanging = trimmedUrl.length > 0 && trimmedUrl !== editor.server.url;
+      if (urlChanging && (editor.server.hasToken || editor.server.headerNames.length > 0)) {
+        setEditorError(t('settings.mcp.errors.clearCredentialsFirst'));
+        return;
+      }
       if (urlChanging) {
+        const expectedGen = generationRef.current;
         Alert.alert(
           t('settings.mcp.confirm.endpointChangeTitle'),
           t('settings.mcp.confirm.endpointChangeBody'),
@@ -336,17 +424,20 @@ export default function McpSettingsScreen() {
             {
               text: t('settings.mcp.actions.save'),
               onPress: () => {
-                void executeMutation(editor.deviceId, editor.action.id, payload, 'settings.mcp.feedback.saved');
+                if (generationRef.current !== expectedGen) return;
+                void executeMutation(editor.deviceId, action.id, payload, 'settings.mcp.feedback.saved');
               },
             },
           ],
         );
         return;
       }
-      void executeMutation(editor.deviceId, editor.action.id, payload, 'settings.mcp.feedback.saved');
+      void executeMutation(editor.deviceId, action.id, payload, 'settings.mcp.feedback.saved');
       return;
     }
     if (editor.kind === 'token') {
+      const action = editor.action;
+      if (!action) return;
       const trimmedToken = tokenInput.trim();
       if (!trimmedToken) {
         setEditorError(t('settings.mcp.errors.tokenRequired'));
@@ -354,13 +445,15 @@ export default function McpSettingsScreen() {
       }
       void executeMutation(
         editor.deviceId,
-        editor.action.id,
+        action.id,
         { bearerToken: trimmedToken },
         'settings.mcp.feedback.tokenSaved',
       );
       return;
     }
     if (editor.kind === 'header') {
+      const action = editor.action;
+      if (!action) return;
       const trimmedHeader = headerNameInput.trim();
       if (!isValidMcpHeaderName(trimmedHeader)) {
         setEditorError(t('settings.mcp.errors.invalidHeaderName'));
@@ -372,16 +465,17 @@ export default function McpSettingsScreen() {
       }
       void executeMutation(
         editor.deviceId,
-        editor.action.id,
+        action.id,
         { headerName: trimmedHeader, headerValue: headerValueInput },
         'settings.mcp.feedback.headerSaved',
       );
     }
-  }, [editor, executeMutation, headerNameInput, headerValueInput, nameInput, submitting, t, tokenInput, transportInput, urlInput]);
+  }, [editor, executeMutation, headerNameInput, headerValueInput, nameInput, refreshEditorTicket, submitting, t, tokenInput, transportInput, urlInput]);
 
   const confirmRemoveToken = useCallback((deviceId: string, server: RemoteMcpServerSummary) => {
     const action = server.actions.removeToken;
     if (!action || submitting) return;
+    const expectedGen = generationRef.current;
     Alert.alert(
       t('settings.mcp.confirm.removeTokenTitle'),
       t('settings.mcp.confirm.removeTokenBody', { name: server.name }),
@@ -391,6 +485,7 @@ export default function McpSettingsScreen() {
           text: t('settings.mcp.actions.removeToken'),
           style: 'destructive',
           onPress: () => {
+            if (generationRef.current !== expectedGen) return;
             void executeMutation(deviceId, action.id, {}, 'settings.mcp.feedback.tokenRemoved');
           },
         },
@@ -401,6 +496,7 @@ export default function McpSettingsScreen() {
   const confirmRemoveHeader = useCallback((deviceId: string, server: RemoteMcpServerSummary, headerName: string) => {
     const action = server.actions.removeHeader;
     if (!action || submitting) return;
+    const expectedGen = generationRef.current;
     Alert.alert(
       t('settings.mcp.confirm.removeHeaderTitle'),
       t('settings.mcp.confirm.removeHeaderBody', { header: headerName, name: server.name }),
@@ -410,6 +506,7 @@ export default function McpSettingsScreen() {
           text: t('settings.mcp.actions.removeHeader'),
           style: 'destructive',
           onPress: () => {
+            if (generationRef.current !== expectedGen) return;
             void executeMutation(deviceId, action.id, { headerName }, 'settings.mcp.feedback.headerRemoved');
           },
         },
@@ -420,6 +517,7 @@ export default function McpSettingsScreen() {
   const confirmDeleteServer = useCallback((deviceId: string, server: RemoteMcpServerSummary) => {
     const action = server.actions.delete;
     if (!action || submitting) return;
+    const expectedGen = generationRef.current;
     Alert.alert(
       t('settings.mcp.confirm.deleteTitle'),
       t('settings.mcp.confirm.deleteBody', { name: server.name }),
@@ -429,6 +527,7 @@ export default function McpSettingsScreen() {
           text: t('settings.mcp.actions.delete'),
           style: 'destructive',
           onPress: () => {
+            if (generationRef.current !== expectedGen) return;
             void executeMutation(deviceId, action.id, {}, 'settings.mcp.feedback.deleted');
           },
         },
