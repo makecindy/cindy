@@ -2406,6 +2406,7 @@ export type SessionChatLightState = Pick<
   | 'recoverableError'
   | 'errorRetryText'
   | 'errorCanContinue'
+  | 'errorInstanceId'
   | 'errorPersistId'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
@@ -9651,6 +9652,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
       && queueHead?.clientId === state.inputRecovery.clientId
       && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
     errorCanContinue: state.errorCanContinue,
+    errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
@@ -9716,6 +9718,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.inputNotDispatched === b.inputNotDispatched &&
     a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
+    a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&

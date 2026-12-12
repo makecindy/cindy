@@ -558,7 +558,9 @@ export async function setLocalProjectHidden(
   return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden }, assertCurrent);
 }
 
-export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () => void): Promise<boolean> {
+export async function setProjectHidden(rawRequest: unknown, guard?: (() => void) | { assertWritable: () => void }): Promise<boolean> {
+  const assertWritable = typeof guard === 'object' ? guard.assertWritable : undefined;
+  const assertCurrent = typeof guard === 'function' ? guard : assertWritable;
   const request = requireWriteRequest(rawRequest);
   const projectKey = requireProjectKey(request.projectKey);
   if (typeof request.hidden !== 'boolean') {
@@ -571,6 +573,7 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
     dataOwnerId: request.dataOwnerId,
     ownerGeneration: request.ownerGeneration,
   };
+  assertWritable?.();
   requireSidebarStoreAccess();
   const store = currentStore();
   let changed = false;
@@ -597,7 +600,7 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
                 (entry) => projectKeyComparisonKey(entry, process.platform) !== comparisonKey,
               ),
         };
-      }, SIDEBAR_WRITE_OPTIONS),
+      }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable }),
     );
     assertScopeCurrent(scopeKey);
   } catch (err) {
@@ -609,6 +612,7 @@ export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () =
     throwIpcError('INTERNAL', 'failed to persist sidebar settings');
   }
   if (changed) {
+    try { assertCurrent?.(); } catch { return changed; }
     broadcastHiddenProjectKeysChanged(nextSettings.hiddenProjectKeys, ownerStamp);
   }
   return changed;

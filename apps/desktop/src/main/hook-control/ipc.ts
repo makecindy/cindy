@@ -30,7 +30,7 @@ import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
-import { getMaker } from '../maker-host/index.js';
+import { getMaker, getMakerIfReady } from '../maker-host/index.js';
 import { invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.desktop.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { WorktreeManager } from '../worktree/index.js';
@@ -120,7 +120,6 @@ import {
   addOfficialProject,
   changeCompanionBinding,
   parseProviderCompanionChange,
-  providerDisplayName,
   rebindOfficialTeam,
   requireNeutralProvider,
   requireTeamId,
@@ -133,11 +132,9 @@ import {
 } from './officialSettingsCore.js';
 import {
   createHookControlManager,
-  hookNotConnectedIpcMessage,
-  HookNotConnectedError,
-  HookPrefsTimeoutError,
   type HookControlManager,
 } from './manager.js';
+import { createOfficialBindingControl, throwHookPrefsError } from './officialBindingControlCore.js';
 import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
 import { registerImOutboundBridge, unregisterImOutboundBridge } from './imOutboundBridge.js';
@@ -148,7 +145,6 @@ import {
   buildGroupContextPrefix,
   listTelegramKnownGroups,
   listTelegramKnownGroupsForStableBinding,
-  mergeTelegramGroupActivationViews,
   readOfficialTelegramLocalMessages,
   resetGroupContextCursorsSafely,
 } from './groupWindow.js';
@@ -575,18 +571,15 @@ function currentAccountFingerprint(): string | null {
   return createHash('sha256').update(fingerprintSource).digest('base64url').slice(0, 22);
 }
 
-function throwHookPrefsError(err: unknown): never {
-  if (err instanceof HookNotConnectedError) {
-    throwIpcError('HOOK_NOT_CONNECTED', hookNotConnectedIpcMessage(err.provider));
-  }
-  if (err instanceof HookPrefsTimeoutError) {
-    throwIpcError(
-      'HOOK_PREFS_TIMEOUT',
-      'hook server did not answer prefs request (server too old or stalled)',
-    );
-  }
-  throw err;
-}
+const officialBinding = createOfficialBindingControl({
+  manager: () => {
+    requireHookControl();
+    return ensureInstances().manager;
+  },
+  captureAccount: captureChannelAccount,
+  listKnownGroups: listTelegramKnownGroupsForStableBinding,
+  userScreenOpener: true,
+});
 
 
 
@@ -775,6 +768,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       onSlackToolProviderEnabledChanged: () => {
         invalidatePiEnvironment();
+        void getMakerIfReady()?.syncLiveSessionsMcp({ reason: 'slack-binding' }).catch((error) => {
+          log.warn('Slack MCP hot-mount sync failed', { error: String(error) });
+        });
       },
       store,
       isAvailable: hookControlAvailable,
@@ -826,25 +822,13 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           : shell.openExternal(url);
         void opened.catch(() => log.warn('Slack authorization browser could not open'));
       },
-      openTelegramUrl: (url) => {
-        const safeUrl = validateTelegramExternalUrl(url);
-        if (cloudAuthorizationWindows?.pending('telegram')) return cloudAuthorizationWindows.open('telegram', safeUrl);
-        return shell.openExternal(safeUrl);
-      },
-      openXUrl: (url) => {
-        const safeUrl = validateXExternalUrl(url);
-        if (cloudAuthorizationWindows?.pending('x')) return cloudAuthorizationWindows.open('x', safeUrl);
-        return shell.openExternal(safeUrl);
-      },
-      openFeishuUrl: (url) => {
-        const safeUrl = validateFeishuExternalUrl(url);
-        if (cloudAuthorizationWindows?.pending('feishu')) return cloudAuthorizationWindows.open('feishu', safeUrl);
-        return shell.openExternal(safeUrl);
-      },
-      openDiscordUrl: (url) => {
-        const safeUrl = validateDiscordExternalUrl(url);
-        return shell.openExternal(safeUrl);
-      },
+      openTelegramUrl: (url) => officialBinding.deliverUrl('telegram', validateTelegramExternalUrl(url), (safeUrl) =>
+        cloudAuthorizationWindows?.pending('telegram') ? cloudAuthorizationWindows.open('telegram', safeUrl) : shell.openExternal(safeUrl)),
+      openXUrl: (url) => officialBinding.deliverUrl('x', validateXExternalUrl(url), (safeUrl) =>
+        cloudAuthorizationWindows?.pending('x') ? cloudAuthorizationWindows.open('x', safeUrl) : shell.openExternal(safeUrl)),
+      openFeishuUrl: (url) => officialBinding.deliverUrl('feishu', validateFeishuExternalUrl(url), (safeUrl) =>
+        cloudAuthorizationWindows?.pending('feishu') ? cloudAuthorizationWindows.open('feishu', safeUrl) : shell.openExternal(safeUrl)),
+      openDiscordUrl: (url) => officialBinding.deliverUrl('discord', validateDiscordExternalUrl(url), (safeUrl) => shell.openExternal(safeUrl)),
       log,
     });
     const m = manager;
@@ -1058,54 +1042,13 @@ export function registerHookControlIpc(): void {
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.SET_PROVIDER_ENABLED, (_e, payload) => {
     requireHookControl();
+    officialBinding.authorizeLane(payload);
     return setOfficialProviderEnabled(ensureInstances().manager, payload);
   });
 
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_START, (_e, payload) => {
-    requireHookControl();
-    const { manager: m } = ensureInstances();
-    const provider = requireNeutralProvider(payload);
-    const p = requireObject(payload);
-    const scopeId = p.scopeId === undefined ? undefined : requireString(p.scopeId, 'scopeId');
-    if (scopeId !== undefined && provider !== 'feishu') throwIpcError('INVALID_PARAMS', 'scopeId is only supported for Feishu');
-    if (!m.providerBindStart(provider, scopeId)) {
-      throwIpcError(
-        'HOOK_NOT_CONNECTED',
-        `${providerDisplayName(provider)} provider is not connected`,
-      );
-    }
-    return { hook: m.snapshot() };
-  });
-
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_CANCEL, (_e, payload) => {
-    requireHookControl();
-    const { manager: m } = ensureInstances();
-    const provider = requireNeutralProvider(payload);
-    if (!m.providerBindCancel(provider)) {
-      throwIpcError(
-        'HOOK_NOT_CONNECTED',
-        `${providerDisplayName(provider)} binding attempt is not active`,
-      );
-    }
-    return { hook: m.snapshot() };
-  });
-
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_SELECT, async (_e, payload) => {
-    requireHookControl();
-    const { manager: m } = ensureInstances();
-    const provider = requireNeutralProvider(payload);
-    const request = requireObject(payload);
-    const bindingId = request.bindingId === undefined ? undefined : requireString(request.bindingId, 'bindingId');
-    const assertAccount = captureChannelAccount();
-    try {
-      await m.providerBindSelect(provider, bindingId);
-    } catch (error) {
-      if (error instanceof HookNotConnectedError) throwIpcError('HOOK_NOT_CONNECTED', hookNotConnectedIpcMessage(provider));
-      throwIpcError('PRECONDITION_FAILED', 'Unable to set working computer');
-    }
-    assertAccount();
-    return { hook: m.snapshot() };
-  });
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_START, (_e, payload) => officialBinding.bindStart(payload));
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_CANCEL, (_e, payload) => officialBinding.bindCancel(payload));
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_SELECT, (_e, payload) => officialBinding.bindSelect(payload));
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_BIND_REVOKE, (_e, payload) => {
     requireHookControl();
@@ -1118,40 +1061,7 @@ export function registerHookControlIpc(): void {
     return providerActionUrlFromIpc(ensureInstances().manager, provider, requireObject(payload).action);
   });
 
-  registerTrustedHookControlHandler(
-    HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION,
-    async (_e, payload) => {
-      requireHookControl();
-      const { manager: m } = ensureInstances();
-      const provider = requireNeutralProvider(payload);
-      const p = requireObject(payload);
-      if (p.scopeId !== undefined && provider !== 'feishu') throwIpcError('INVALID_PARAMS', 'scopeId is only available for Feishu');
-      const action = requireString(p.action, 'action');
-      if (action !== 'connect' && action !== 'provider' && action !== 'add-to-group') {
-        throwIpcError('INVALID_PARAMS', `invalid ${providerDisplayName(provider)} open action`);
-      }
-      try {
-        if (!(await m.openProviderAction(provider, action, p.scopeId === undefined ? undefined : requireString(p.scopeId, 'scopeId')))) {
-          throwIpcError(
-            'INVALID_PARAMS',
-            `${providerDisplayName(provider)} action is not available`,
-          );
-        }
-      } catch (err) {
-        if (
-          err instanceof Error &&
-          (err.name === 'TelegramDeepLinkValidationError' ||
-            err.name === 'XLinkValidationError' ||
-            err.name === 'FeishuLinkValidationError' ||
-            err.name === 'DiscordLinkValidationError')
-        ) {
-          throwIpcError('INVALID_PARAMS', err.message);
-        }
-        throw err;
-      }
-      return { ok: true as const };
-    },
-  );
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.PROVIDER_OPEN_ACTION, (_e, payload) => officialBinding.openAction(payload));
 
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.ADD_PROJECT, async (_e, payload) => {
     const { manager: m, store: current } = ensureInstances();
@@ -1217,12 +1127,7 @@ export function registerHookControlIpc(): void {
     return revokeOfficialTeam(ensureInstances().manager, teamId);
   });
 
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.CANCEL_PENDING_BIND, () => {
-    requireHookControl();
-    const mgr = ensureInstances().manager;
-    mgr.cancelPendingBind();
-    return { hook: mgr.snapshot() };
-  });
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.CANCEL_PENDING_BIND, () => officialBinding.cancelPendingBind());
 
   const writeSharedProjectPref = (payload: unknown): void => {
     const parsed = parseWorkspacePrefsWrite(payload);
@@ -1305,33 +1210,7 @@ export function registerHookControlIpc(): void {
     },
   );
 
-  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.TELEGRAM_GROUPS_LIST, async (_e, payload) => {
-    requireHookControl();
-    const bindingId = requireString(requireObject(payload).bindingId, 'bindingId');
-    try {
-      const { manager: m } = ensureInstances();
-      const behavior = await m.getTelegramBehavior(bindingId);
-      const binding = m.snapshot().telegram.binding;
-      if (
-        binding?.state !== 'confirmed' ||
-        binding.bindingId !== bindingId ||
-        binding.bindingId !== behavior.bindingId ||
-        !binding.principalId
-      ) {
-        throw new HookNotConnectedError('telegram');
-      }
-      const knownGroups = await listTelegramKnownGroupsForStableBinding(
-        { bindingId: binding.bindingId, principalId: binding.principalId },
-        () => m.snapshot().telegram.binding,
-      );
-      if (knownGroups === null) throw new HookNotConnectedError('telegram');
-      return {
-        groups: mergeTelegramGroupActivationViews(knownGroups, behavior.groupActivation),
-      };
-    } catch (err) {
-      throwHookPrefsError(err);
-    }
-  });
+  registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.TELEGRAM_GROUPS_LIST, (_e, payload) => officialBinding.telegramGroupsList(payload));
 
   registerTrustedHookControlHandler(
     HOOK_CONTROL_INVOKE.TELEGRAM_GROUP_ACTIVATION_SET,

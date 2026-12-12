@@ -296,7 +296,6 @@ import {
 } from '@/session/messagePaging';
 import type { InputProjection, PendingInteraction, RemoteMessage } from '@/session/types';
 import { NO_DEVICE_CONNECTIONS, readDeviceConnections, type ReadDeviceConnections } from './deviceManagementConnection';
-import { prepareVisualMockDeviceLinkContext } from '@/debug/visualMock';
 import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLinkTraffic';
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
@@ -3039,9 +3038,11 @@ function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
   const [value, setValue] = useState<DeviceLinkContextValue | null>(null);
   useEffect(() => {
     let mounted = true;
-    void prepareVisualMockDeviceLinkContext().then((context) => {
-      if (mounted) setValue(context);
-    });
+    void import('@/debug/visualMock')
+      .then(({ prepareVisualMockDeviceLinkContext }) => prepareVisualMockDeviceLinkContext())
+      .then((context) => {
+        if (mounted) setValue(context);
+      });
     return () => { mounted = false; };
   }, []);
   if (!value) return null;

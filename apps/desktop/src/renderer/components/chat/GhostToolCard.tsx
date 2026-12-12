@@ -406,7 +406,7 @@ function GhostCardCanvas({
     rect: { top: number; left: number; width: number; height: number };
   } | null>(null);
   const promptSourceElRef = useRef<HTMLElement | null>(null);
-  const [sessionLinks, setSessionLinks] = useState<HTMLElement[]>([]);
+  const [sessionLinks, setSessionLinks] = useState<Array<{ element: HTMLElement; href: string }>>([]);
   const openCardLink = (url: string): void => {
     void window.electronAPI.openExternal(url).then((res) => {
       if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
@@ -833,14 +833,18 @@ function GhostCardCanvas({
         );
       });
     });
-    const taskLinks: HTMLElement[] = [];
+    const taskLinks: Array<{ element: HTMLElement; href: string }> = [];
     if (allowExternalLinks) doc.querySelectorAll<HTMLElement>('[data-ghost-link], [data-ghost-session-link]').forEach((el) => {
-      if (ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '') ||
-          (ghostCardSessionLinkId(el.dataset.ghostLink ?? '') && !el.dataset.ghostAction)) {
+      const sessionHref = ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')
+        ? (el.dataset.ghostSessionLink ?? '')
+        : ghostCardSessionLinkId(el.dataset.ghostLink ?? '') && !el.dataset.ghostAction
+          ? (el.dataset.ghostLink ?? '')
+          : '';
+      if (sessionHref) {
         el.style.cursor = 'pointer';
         el.setAttribute('tabindex', '0');
         el.setAttribute('role', 'link');
-        taskLinks.push(el);
+        taskLinks.push({ element: el, href: sessionHref });
         return;
       }
       if (el.dataset.ghostAction) return;
@@ -867,7 +871,10 @@ function GhostCardCanvas({
         }
       });
     });
-    setSessionLinks(previous => previous.length === taskLinks.length && previous.every((el, i) => el === taskLinks[i]) ? previous : taskLinks);
+    setSessionLinks(previous => previous.length === taskLinks.length
+      && previous.every((entry, i) => entry.element === taskLinks[i].element && entry.href === taskLinks[i].href)
+      ? previous
+      : taskLinks);
     measureHeight();
   }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
   attachClickBridgeRef.current = attachClickBridge;
@@ -1060,7 +1067,9 @@ function GhostCardCanvas({
               : t('chat.ghostCall.actionUnconfirmed')}
         </div>
       ) : null}
-      {sessionLinks.map((element, index) => <GhostCardSessionLink key={index} element={element} />)}
+      {sessionLinks.map(({ element, href }, index) => (
+        <GhostCardSessionLink key={index} element={element} href={href} defaultDeviceId={remote?.deviceId} />
+      ))}
       {gallerySrcs.map((src, imageIndex) => (
         <span
           key={ghostCardGalleryId(callId, imageIndex)}

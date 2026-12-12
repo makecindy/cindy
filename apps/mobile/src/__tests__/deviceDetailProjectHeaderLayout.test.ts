@@ -50,7 +50,7 @@ function renderProject(searchOpen: boolean) {
   };
   for (const name of ['SafeAreaView', 'SimpleStackHeader', 'View', 'ListDisclosureScope',
     'SectionList', 'DeviceListCell', 'RefreshControl', 'HomeSearchBar', 'MainWindowActionGroup',
-    'RemoteListSyncingPlaceholder']) scope[name] = name;
+    'RemoteListSyncingPlaceholder', 'AgentNetRefusalBanner']) scope[name] = name;
   const tree = new Function(...Object.keys(scope), compiled + '; return renderProject();')(
     ...Object.values(scope),
   ) as Element;
