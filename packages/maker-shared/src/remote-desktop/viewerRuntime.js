@@ -821,7 +821,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "scaleMode", mode: scaleMode });
       }
     }
-    const directTouch = mode === "touch" && !nativeTouchpad;
+    const directTouch = mode === "touch" && !nativeTouchpad && (control || !androidHardwareInput);
     const touchFeedback = control && directTouch && touchCursorVisible;
     const cursorX = directTouch && touchCursor ? touchCursor.x : cx;
     const cursorY = directTouch && touchCursor ? touchCursor.y : cy;
@@ -2970,7 +2970,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         inputGateUntil = 0;
         control = message.enabled;
-        if (!control) showKeyboard(false);
+        if (!control) {
+          if (androidHardwareInput) {
+            hardwareCursor = false;
+            touchCursorVisible = false;
+            if (remoteCursor) {
+              cx = remoteCursor.x;
+              cy = remoteCursor.y;
+            }
+          }
+          showKeyboard(false);
+        }
         pending = [];
         if (releaseHost) {
           pending = [{ kind: "release" }];

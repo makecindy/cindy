@@ -410,8 +410,8 @@ describe("native media overlay", () => {
 });
 
 describe("Android remote desktop hardware input", () => {
-  function androidViewer(mode = "pointer", focusHardware = true) {
-    const v = viewer(false, true, false, true);
+  function androidViewer(mode = "pointer", focusHardware = true, nativeMedia = false) {
+    const v = viewer(false, true, nativeMedia, true);
     const init = (epoch: string) =>
       v.send({ type: "init", epoch, width: 1920, height: 1080 });
     init("android");
@@ -613,6 +613,21 @@ describe("Android remote desktop hardware input", () => {
       { kind: "button", button: 0, down: true, x, y: (300 - top) / height },
       { kind: "button", button: 0, down: false, x, y: (500 - top) / height },
     ]);
+  });
+
+  it.each(["pointer", "touch"])("restores the host cursor immediately when Android %s control ends", (mode) => {
+    const v = androidViewer(mode, true, true);
+    v.mousePointer("pointermove", 300, 300, -1, 0);
+    v.send({
+      type: "nativeCursor", epoch: "android",
+      cursor: { x: 0.25, y: 0.5, width: 18, height: 18, hotX: 9, hotY: 9, visible: true, png: "iVBORw0KGgo=" },
+    });
+    expect(v.elements.cursor.style.display).toBe("none");
+
+    v.send({ type: "control", enabled: false });
+    expect(v.elements.cursor.style.display).toBe("block");
+    expect(v.elements.cursor.style.opacity).toBe("1");
+    expect(parseFloat(v.elements.cursor.style.left)).toBeCloseTo(91);
   });
 
   it("keeps host cursor feedback hidden during hardware mouse use", () => {
