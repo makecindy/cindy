@@ -15069,7 +15069,10 @@
       "portrait": "Porträt {{number}}",
       "upload": "Bild hochladen",
       "generateAvatar": "Porträt generieren",
-      "useAvatar": "Dieses Porträt verwenden"
+      "useAvatar": "Dieses Porträt verwenden",
+      "liveAvatars": "Live-Avatare",
+      "liveBlackCat": "Minimalistische schwarze Katze",
+      "liveBlackCatHint": "Reagiert live auf Gesprächszustände"
     },
     "import": {
       "title": "Freund importieren",

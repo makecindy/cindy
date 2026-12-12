@@ -15000,7 +15000,10 @@
       "portrait": "头像 {{number}}",
       "upload": "上传图片",
       "generateAvatar": "生成头像",
-      "useAvatar": "使用这张"
+      "useAvatar": "使用这张",
+      "liveAvatars": "动态形象",
+      "liveBlackCat": "极简黑猫",
+      "liveBlackCatHint": "随对话状态实时互动"
     },
     "import": {
       "title": "导入伙伴",

@@ -15000,7 +15000,10 @@
       "portrait": "像 {{number}}",
       "upload": "上呈圖",
       "generateAvatar": "造像",
-      "useAvatar": "用此"
+      "useAvatar": "用此",
+      "liveAvatars": "靈動之象",
+      "liveBlackCat": "玄貓極簡",
+      "liveBlackCatHint": "隨語境即時應答"
     },
     "import": {
       "title": "納同伴",

@@ -15053,7 +15053,10 @@
       "portrait": "Avatar {{number}}",
       "upload": "Unggah gambar",
       "generateAvatar": "Buat avatar",
-      "useAvatar": "Pakai ini"
+      "useAvatar": "Pakai ini",
+      "liveAvatars": "Avatar langsung",
+      "liveBlackCat": "Kucing Hitam Minimalis",
+      "liveBlackCatHint": "Bereaksi langsung terhadap status percakapan"
     },
     "import": {
       "title": "Impor Rekan",

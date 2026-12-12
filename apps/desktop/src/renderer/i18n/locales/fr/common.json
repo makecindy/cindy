@@ -15203,7 +15203,10 @@
       "portrait": "Portrait {{number}}",
       "upload": "Importer une image",
       "generateAvatar": "Générer un portrait",
-      "useAvatar": "Utiliser ce portrait"
+      "useAvatar": "Utiliser ce portrait",
+      "liveAvatars": "Avatars animés",
+      "liveBlackCat": "Chat noir minimaliste",
+      "liveBlackCatHint": "Réagit en direct aux états de conversation"
     },
     "import": {
       "title": "Importer un ami",
