@@ -5,7 +5,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, cloudInstanceApiBaseUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, shareBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -35,6 +35,8 @@ function parseAuthEndpoints(text, file) {
   const discordHookWsUrl = readHookUrl(manifest.discordHookWsUrl);
   return {
     authApiBaseUrl: base,
+    ...(typeof manifest.cloudInstanceApiBaseUrl === 'string' && manifest.cloudInstanceApiBaseUrl
+      ? { cloudInstanceApiBaseUrl: manifest.cloudInstanceApiBaseUrl } : {}),
     ...(telegramHookWsUrl ? { telegramHookWsUrl } : {}),
     ...(feishuHookWsUrl ? { feishuHookWsUrl } : {}),
     ...(discordHookWsUrl ? { discordHookWsUrl } : {}),

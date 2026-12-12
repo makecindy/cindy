@@ -3,6 +3,7 @@ import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } fro
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
+  WechatCommitPollBatchArgs,
   WechatCommitPollBatchResult,
   WechatCommitTerminalResult,
   WechatMarkOutboxDeliveredResult,
@@ -214,8 +215,11 @@ export class WechatTaskStore {
     });
   }
 
-  commitPollBatch(input: WechatCommitBatchInput): Promise<WechatCommitPollBatchResult> {
-    return this.#db.tx('wechatCommitPollBatch', {
+  async commitPollBatch(
+    input: WechatCommitBatchInput,
+    guardedCommit?: (args: WechatCommitPollBatchArgs) => WechatCommitPollBatchResult,
+  ): Promise<WechatCommitPollBatchResult> {
+    const args: WechatCommitPollBatchArgs = {
       bindingEpoch: input.bindingEpoch,
       expectedCursor: input.expectedCursor,
       nextCursor: input.nextCursor,
@@ -244,7 +248,8 @@ export class WechatTaskStore {
       mediaRefs: input.mediaRefs ?? [],
       fileAttachments: input.fileAttachments ?? [],
       maxQueuedTasks: input.maxQueuedTasks,
-    });
+    };
+    return guardedCommit ? guardedCommit(args) : this.#db.tx('wechatCommitPollBatch', args);
   }
 
   async leaseNextTask(args: {

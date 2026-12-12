@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 
 import {
   applyDesktopDevStartupConfig,
-  stripDesktopDevRegionArgs,
+  normalizeElectronForgeStartArgs,
 } from '../../../scripts/shared/desktop-dev-region.mjs';
 import { withDesktopDevNodeOptions } from '../../../scripts/shared/desktop-dev-node-options.mjs';
 
@@ -14,7 +14,7 @@ if (!command) {
 }
 
 const startupConfig = applyDesktopDevStartupConfig({ argv: rawArgs, mode: 'remote' });
-const args = stripDesktopDevRegionArgs(rawArgs);
+const args = normalizeElectronForgeStartArgs(command, rawArgs);
 const env = withDesktopDevNodeOptions({
   ...process.env,
   XDT_DESKTOP_DEV_MODE: 'remote',

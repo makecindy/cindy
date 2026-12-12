@@ -177,6 +177,8 @@ import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcu
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
+import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -194,7 +196,8 @@ import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNe
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
-import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { getCompanionCloudSnapshot, useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { cloudRemoteBots } from '@/features/bots/companionCloudPresentation';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
 import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
@@ -406,6 +409,7 @@ export function MainLayout() {
   useActiveCompanionWallpaper();
   const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
   const splitGroup = useSplitGroup();
+  const { confirm: confirmDialog } = useConfirmDialog();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(getInitialCollapsed);
   const [performanceTraceStatusHost, setPerformanceTraceStatusHost] = useState<HTMLDivElement | null>(null);
   const [sharedTaskInvitation, setSharedTaskInvitation] = useState<{ link: string; id: number } | null>(null);
@@ -699,7 +703,7 @@ export function MainLayout() {
       const route = deviceId === 'local'
         ? Promise.resolve(standardSessionRoute(sessionId))
         : deviceId
-        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId)?.route
+        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
         : resolveSessionRoute(sessionId, remoteSession);
       void route.then((target) => {
@@ -737,7 +741,7 @@ export function MainLayout() {
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
     readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
-      ?? remoteBotRouteForSession(readRemoteBots(), sessionId),
+      ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
     resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,
@@ -827,6 +831,7 @@ export function MainLayout() {
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
+        | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
@@ -888,6 +893,23 @@ export function MainLayout() {
             ? `/plugins?ghost=${encodeURIComponent(installedGhostStoragePart(resolved.ghost))}`
             : '/plugins',
         );
+        return;
+      }
+      if (payload.type === 'ask') {
+        void applyAskDeepLink(payload, {
+          getInstalledGhosts: readInstalledGhostsSnapshot,
+          getSetupStatus: (instanceId) => window.electronAPI.ghosts.setupStatus(instanceId),
+          navigate,
+          notifyError: (message) => toast.error(message),
+          confirmReplaceDraft: (options) =>
+            confirmDialog({
+              title: options.title,
+              description: options.description,
+              confirmText: options.confirmText,
+              cancelText: options.cancelText,
+            }),
+          t: (key, params) => t(key, params),
+        });
         return;
       }
       if (payload.type === 'session') {
@@ -962,6 +984,10 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'gift-card') {
+        void pullChatInvitations();
+        return;
+      }
+      if (payload.type === 'ask') {
         void pullChatInvitations();
         return;
       }

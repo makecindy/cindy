@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
-import { ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
+import { __resetGhostCardStoreForTest, ensureRemoteCard, ingestCardPending, ingestCardPush } from '@/cindy-brain/ghostCardStore';
 import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
@@ -25,8 +25,14 @@ const prStatuses = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => ({ eligible: true, checkEligibility: () => true }),
   usePrStatuses: () => ({ statuses: prStatuses }) }));
 vi.mock('../GhostCardModelSelect', () => ({ GhostCardModelSelect: () => null }));
-vi.mock('../GhostCardSessionLink', () => ({ GhostCardSessionLink: () => null }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const sessionLinkCalls = vi.hoisted(() => [] as Array<{ element: HTMLElement; href?: string; defaultDeviceId?: string }>);
+vi.mock('../GhostCardSessionLink', () => ({
+  GhostCardSessionLink: (props: { element: HTMLElement; href?: string; defaultDeviceId?: string }) => {
+    sessionLinkCalls.push(props);
+    return null;
+  },
+}));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); sessionLinkCalls.length = 0; __resetGhostCardStoreForTest(); });
 const hostReports = { onCardPending: () => () => {}, getCardPendingSnapshot: async () => ({}) };
 
 it('keeps the send target and HTML preview alive across sync and send states', async () => {
@@ -547,4 +553,53 @@ it('swaps a CSS-drawn button label for the processing text and restores it with 
   expect(button().getAttribute('aria-label')).toBe('Create PR');
   expect(button().querySelector('[data-xdt-busy-spinner]')).toBeNull();
   expect(button().getAttribute('aria-busy')).toBeNull();
+});
+
+it('forwards remote card deviceId and updated href to GhostCardSessionLink across in-place updates', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const firstHtml = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/follow-local">打开跟进任务 ↗</button>';
+  const updatedHtml = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/follow-remote?device=studio-2">打开跟进任务 ↗</button>';
+  vi.stubGlobal('electronAPI', {
+    ghosts: {
+      dispatchCardAction: vi.fn().mockResolvedValue({ ok: true }),
+      getRemoteCard: vi.fn().mockResolvedValue({
+        card: { ghostId: 'xd-sites', html: firstHtml, height: 80, revision: 'r1', externalLinks: true },
+      }),
+      ...hostReports,
+    },
+    deviceLink: {
+      onRemotePush: () => () => {},
+      invoke: vi.fn().mockResolvedValue({ ok: false }),
+    },
+  });
+  ensureRemoteCard('remote-studio', 's-remote', 'remote-pr-card');
+  await act(async () => {});
+  const props = {
+    callId: 'remote-pr-card',
+    ghostId: 'xd-sites',
+    toolName: 'pr_card',
+    toolInput: {},
+    height: 80,
+    running: false,
+    sessionId: 's-remote',
+  };
+  const view = render(<GhostToolCard {...props} html={firstHtml} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  await act(async () => {});
+  const firstButton = frame.contentDocument!.querySelector('button[data-ghost-action="pr:open-task"]');
+  expect(sessionLinkCalls.at(-1)).toMatchObject({
+    element: firstButton,
+    href: 'cindy://session/follow-local',
+    defaultDeviceId: 'remote-studio',
+  });
+  view.rerender(<GhostToolCard {...props} html={updatedHtml} />);
+  await act(async () => {});
+  const updatedButton = frame.contentDocument!.querySelector('button[data-ghost-action="pr:open-task"]');
+  expect(sessionLinkCalls.at(-1)).toMatchObject({
+    element: updatedButton,
+    href: 'cindy://session/follow-remote?device=studio-2',
+    defaultDeviceId: 'remote-studio',
+  });
 });

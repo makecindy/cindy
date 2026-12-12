@@ -6,16 +6,18 @@ import {
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
   TLS_CERTIFICATE_ERROR_REASON,
+  UPSTREAM_SERVER_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isAcpTransientInvalidArgumentError,
+  isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
@@ -88,11 +90,11 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
 export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-startup-admission';
 
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
-  'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
+  'pi-gateway-drop', 'upstream-overload', UPSTREAM_SERVER_ERROR_REASON, 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
   'acp-agent-exited', 'acp-auth-required',
   TLS_CERTIFICATE_ERROR_REASON,
   'provider-rejected-before-dispatch',
-  'provider_auth_or_access', 'provider_quota_limit', 'provider_rate_limit',
+  'provider_auth_or_access', ...PROVIDER_QUOTA_REASONS, 'provider_rate_limit',
   'provider_server_error', 'model_unavailable', 'user_model_access_denied', 'agent-start-failed',
   BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
 ]);
@@ -102,17 +104,25 @@ const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i;
 
-export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
-  if (isRemoteAgentRouteLostReason(signals.reason)) return true;
+export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals): boolean {
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const message = signals.message ?? '';
-  if (
+  return (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
     tag === 'content_filter' ||
     isProviderSafetyRefusalError(message, reason)
-  ) {
+  );
+}
+
+export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpTransientModelCatalogError(signals)) return false;
+  if (isRemoteAgentRouteLostReason(signals.reason)) return true;
+  const reason = signals.reason ?? '';
+  const tag = signals.sdkError ?? '';
+  const message = signals.message ?? '';
+  if (isSafetyRefusalErrorSignals(signals)) {
     return false;
   }
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
@@ -159,7 +169,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
     || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(message);
 }
 
-export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection';
+export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection' | 'safety-refusal';
 
 export const MODEL_GROUP_SAME_SOURCE_RETRIES = 2;
 
@@ -188,7 +198,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
     signals.codexErrorInfo === 'usageLimitExceeded' ||
     signals.usageResetAt !== undefined ||
     reason === 'acp-usage-limit' ||
-    reason === 'provider_quota_limit' ||
+    PROVIDER_QUOTA_REASONS.has(reason) ||
     isModelGroupConnectionOutOfCredit(signals) ||
     matchesDeterministicUsageExhaustionText(message) ||
     isAccountUsageLimitReachedText(message) ||
@@ -207,12 +217,13 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
-    ['sessionBudgetExceeded', 'contextWindowExceeded', 'cyberPolicy', 'misalignmentPolicyViolation'].includes(input.codexErrorInfo ?? '') ||
-    ['invalid_request', 'invalid_request_error', 'context_length_exceeded', 'content_filter'].includes(tag) ||
-    isProviderSafetyRefusalError(input.message ?? '', reason)) return null;
+    ['sessionBudgetExceeded', 'contextWindowExceeded'].includes(input.codexErrorInfo ?? '') ||
+    ['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag)) return null;
+  if (isSafetyRefusalErrorSignals(input)) return 'safety-refusal';
   if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
@@ -231,7 +242,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isModelGroupConnectionOutOfCredit(signals)
     || accountUsageLimit || signals.codexErrorInfo === 'usageLimitExceeded'
     || matchesDeterministicUsageExhaustionText(message)
-    || ['provider_quota_limit', 'provider_auth_or_access', 'acp-auth-required'].includes(reason)
+    || PROVIDER_QUOTA_REASONS.has(reason) || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
     || ['authentication_failed', 'authentication_error', 'billing_error', 'account_on_hold'].includes(tag)
     || signals.errorStatus === 401
     || MODEL_GROUP_AUTH_TEXT.test(message)
@@ -268,9 +279,11 @@ export interface ModelGroupRecovery {
   manualOffer?: ModelGroupSwitchOffer;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  excludeCurrentModel?: true;
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;
+  refusedTurnClientId?: string;
 }
 
 export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
@@ -281,7 +294,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, text);
   if (accountUsageLimit || Boolean(signals.providerGroupUsageLimit) || signals.codexErrorInfo === 'usageLimitExceeded' || reason === 'acp-usage-limit'
-    || reason === 'provider_quota_limit' || matchesDeterministicUsageExhaustionText(signals.message ?? '')
+    || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
@@ -289,7 +302,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';
   if (scope === 'overload' || (scope === 'transient' &&
     (signals.codexErrorInfo === 'rateLimitExceeded' ||
-      ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
+      ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error', UPSTREAM_SERVER_ERROR_REASON].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
   const agentCode = parseAgentErrorCode(text)?.code;
