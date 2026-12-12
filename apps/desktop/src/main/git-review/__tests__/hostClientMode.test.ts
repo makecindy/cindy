@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../scheduler-host/pre-run-hook-windows.desktop.js', () => ({}));
+
 type Listener = (...args: unknown[]) => unknown;
 const ipc = vi.hoisted(() => {
   const handlers = new Map<string, Listener>();

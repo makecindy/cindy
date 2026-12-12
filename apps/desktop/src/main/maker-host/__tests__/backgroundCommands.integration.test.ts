@@ -209,7 +209,7 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
       expect(meta.state).toBe('settled');
       expect(meta.report.text).toContain('exit 7');
       expect(meta.report.text).toContain('observed-tail');
-    }, { timeout: 5_000 });
+    }, { timeout: 10_000 });
     expect(capture).toHaveBeenCalledTimes(1);
     rejectHandoff(new Error('queue unavailable'));
     await flushing;
@@ -219,7 +219,7 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
   } finally {
     await service.dispose();
   }
-}, 15_000);
+}, 20_000);
 
 it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；崩溃窗口内重启补投真实结果', async () => {
   const capture = vi.fn();

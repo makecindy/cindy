@@ -548,6 +548,7 @@ export class Scheduler extends EventEmitter {
   private readonly residentEnsureControllers = new Map<string, Set<AbortController>>();
   private readonly residentExecutorHolders = new Map<string, Schedule>();
   private readonly claimTeardownAbortedRunIds = new Set<string>();
+  private readonly automaticRunNowLoading = new Set<string>();
 
   private readonly residentTeardownFences = new Map<string, number>();
 
@@ -2352,31 +2353,35 @@ export class Scheduler extends EventEmitter {
     const assertFireContext = this.captureFireContext?.();
     let loaded: Schedule | undefined;
     let precheckOnly = false;
+    this.beginInflightAttempt({
+      scheduleId: id, runId, source: 'run-now', phase: 'loading', scheduleAttributed: false,
+      bypassExecutionSlotGate: true,
+    });
+    if (automaticRunNow) this.automaticRunNowLoading.add(runId);
+    try {
     if (automaticRunNow) {
       const generation = this.lifecycleGeneration;
       const current = await this.storage.get(id);
-      if (this.stopRequested || this.lifecycleGeneration !== generation || this.hasInflightAttemptForSchedule(id)) {
+      this.automaticRunNowLoading.delete(runId);
+      if (this.stopRequested || this.lifecycleGeneration !== generation || this.claimTeardownAbortedRunIds.has(runId) ||
+          [...this.inflightAttempts.values()].some(attempt => attempt.scheduleId === id && attempt.runId !== runId &&
+            !this.automaticRunNowLoading.has(attempt.runId))) {
         return { runId, deferred: true };
       }
       if (!current) throw new Error(`Schedule not found: ${id}`);
       loaded = current;
+      this.updateInflightAttempt(runId, 'loading', current);
       precheckOnly = this.usesPrecheckPool(current);
       if (precheckOnly ? !this.hasFreePrecheckSlot() : !this.hasFreeSlot()) return { runId, deferred: true };
     }
-    this.beginInflightAttempt({
-      scheduleId: id,
-      runId,
-      source: 'run-now',
-      phase: 'loading',
-      scheduleAttributed: loaded !== undefined,
-      ...(loaded?.targetSessionId ? { targetSessionId: loaded.targetSessionId } : {}),
-      ...(loaded?.workingDir ? { workingDir: loaded.workingDir } : {}),
-      ...(precheckOnly ? { precheckOnly: true } : {}),
-      ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
-    });
-    try {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt) {
+        attempt.bypassExecutionSlotGate = manualAdmissionBypass;
+        if (precheckOnly) attempt.precheckOnly = true;
+      }
       return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded);
     } finally {
+      this.automaticRunNowLoading.delete(runId);
       this.finishInflightAttempt(runId);
     }
   }
@@ -2524,13 +2529,15 @@ export class Scheduler extends EventEmitter {
     const expectedUpdatedAt = updatedSchedule?.updatedAt ?? schedule.updatedAt;
     const cached = this.activeSchedules.get(schedule.id);
     if (cached && !recovery && updatedSchedule) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
-    if (!this.inflightAttempts.has(runId)) {
+    const teardownAborted = this.claimTeardownAbortedRunIds.has(runId);
+    if (!this.inflightAttempts.has(runId) || teardownAborted) {
       if (!this.consumeAbandonedRun(runId)) {
         await this.storage.updateRun(runId, {
           status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-          errorMsg: 'scheduler stopped before dispatch',
+          errorMsg: teardownAborted ? 'schedule teardown in progress' : 'scheduler stopped before dispatch',
         });
       }
+      if (teardownAborted) return { runId };
       this.logger?.info?.('scheduler: attempt released during pre-register await (stopped); dropping runNow', {
         schedulerInstanceId: this.schedulerInstanceId,
         processId: this.processId,
@@ -2991,13 +2998,22 @@ export class Scheduler extends EventEmitter {
     id: string,
     buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
     expected?: ScheduleMutationGuard,
+    internal?: { exemptRunId: string },
   ): Promise<Schedule> {
     return this.serializeScheduleMutation(id, async () => {
       const current = await this.get(id);
       if (!current) throw new Error(`Schedule not found: ${id}`);
       assertScheduleMutationGuard(expected, current);
-      return this.updateUnlocked(id, await buildPatch(current), expected);
+      this.assertInternalUpdateRun(id, internal?.exemptRunId);
+      return this.updateUnlocked(id, await buildPatch(current), expected, internal);
     });
+  }
+
+  private assertInternalUpdateRun(id: string, runId?: string): void {
+    if (runId && (this.inflightAttempts.get(runId)?.scheduleId !== id ||
+      this.inflightControllers.get(runId)?.signal.aborted !== false)) {
+      throw new Error('Invalid update run');
+    }
   }
 
   private resolveNewPreRunPlugin(plugin: PreRunPluginConfig | undefined): PreRunPluginConfig | undefined {
@@ -3023,7 +3039,7 @@ export class Scheduler extends EventEmitter {
     id: string,
     patch: UpdateScheduleInput,
     expected?: ScheduleMutationGuard,
-    internal?: { residentReleased?: boolean },
+    internal?: { residentReleased?: boolean; exemptRunId?: string },
   ): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
@@ -3260,7 +3276,7 @@ export class Scheduler extends EventEmitter {
     try {
       if (processImpacted) {
         try {
-          await this.releaseProcesses(id);
+          await this.releaseProcesses(id, internal?.exemptRunId ? new Set([internal.exemptRunId]) : undefined);
         } catch (err) {
           this.rollbackResidentTeardown(existing, now, false);
           throw err;
@@ -3269,7 +3285,7 @@ export class Scheduler extends EventEmitter {
       if (pendingResident || (residentImpacted && !internal?.residentReleased)) {
         try {
           this.abortResidentEnsure(id);
-          await this.abortInflightAndWait(id, new Set());
+          await this.abortInflightAndWait(id, new Set(internal?.exemptRunId ? [internal.exemptRunId] : []));
           await this.releaseResidentExecutor(pendingResident?.schedule ?? existing);
         } catch (err) {
           this.rollbackResidentTeardown(existing, now, false);
@@ -3277,7 +3293,10 @@ export class Scheduler extends EventEmitter {
         }
       }
       try {
-        updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
+        updated = await this.trackScheduleWrite(() => {
+          this.assertInternalUpdateRun(id, internal?.exemptRunId);
+          return this.storage.update(id, updates, existing);
+        });
       } catch (err) {
         this.rollbackResidentTeardown(existing, now, residentImpacted || internal?.residentReleased);
         throw err;
@@ -3286,6 +3305,7 @@ export class Scheduler extends EventEmitter {
         try {
           return await this.updateUnlocked(id, patch, expected, {
             residentReleased: (internal?.residentReleased ?? false) || residentImpacted,
+            exemptRunId: internal?.exemptRunId,
           });
         } catch (retryErr) {
           const fresh = await this.get(id);
@@ -4166,7 +4186,6 @@ export class Scheduler extends EventEmitter {
 
     const claimRunIds: string[] = [];
     for (const [runId, attempt] of this.inflightAttempts) {
-      if (attempt.source === 'run-now') continue;
       if (attempt.scheduleId !== scheduleId || exempt?.has(runId)) continue;
       if (set?.has(runId)) continue;
       claimRunIds.push(runId);

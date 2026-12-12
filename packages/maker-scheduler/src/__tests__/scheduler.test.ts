@@ -5969,6 +5969,89 @@ describe('Scheduler', () => {
     else expect(updated.preRunHook?.command).toBe('echo updated');
   });
 
+  it('admits one concurrent automatic run after loading and tracks its schedule and slot', async () => {
+    const local = makeHarness({ maxConcurrentRuns: 1 });
+    const sch = await local.scheduler.create({ ...baseInput, workingDir: '/project', targetSessionId: 'target' });
+    const get = local.storage.get.bind(local.storage);
+    const load = Promise.withResolvers<void>();
+    let loads = 0;
+    vi.spyOn(local.storage, 'get').mockImplementation(async id => {
+      if (id === sch.id && loads < 2) { loads += 1; await load.promise; }
+      return get(id);
+    });
+    const insert = local.storage.insertRun.bind(local.storage);
+    const persisted = Promise.withResolvers<void>();
+    const insertGate = Promise.withResolvers<void>();
+    vi.spyOn(local.storage, 'insertRun').mockImplementation(async run => {
+      persisted.resolve();
+      await insertGate.promise;
+      return insert(run);
+    });
+    const options = { webhook: { events: [], omitted: 0 }, deferToCaller: true };
+    const first = local.scheduler.runNow(sch.id, options);
+    const second = local.scheduler.runNow(sch.id, options);
+    expect(loads).toBe(2);
+    expect(local.scheduler.hasFreeSlot()).toBe(true);
+    load.resolve();
+    await persisted.promise;
+    const attempts = [...(local.scheduler as any).inflightAttempts.values()] as Array<any>;
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({ scheduleAttributed: true, targetSessionId: 'target', workingDir: '/project' });
+    expect(local.scheduler.hasFreeSlot()).toBe(false);
+    insertGate.resolve();
+    const results = await Promise.all([first, second]);
+    expect(results.filter(result => result.deferred)).toHaveLength(1);
+    expect(local.runner.fire).toHaveBeenCalledTimes(1);
+    expect(local.scheduler.hasFreeSlot()).toBe(true);
+  });
+
+  it('cancels a run-now blocked before controller registration during execution update', async () => {
+    const storage = new InMemoryStorage();
+    const insert = storage.insertRun.bind(storage);
+    let release!: () => void;
+    storage.insertRun = async run => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return insert(run);
+    };
+    const local = makeHarness({ storage, releaseScheduleProcesses: async () => {} });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    vi.spyOn(local.scheduler as any, 'waitForRunSettlement').mockResolvedValue(1);
+    const update = local.scheduler.update(sch.id, { preRunHook: { command: 'echo new' } });
+    await update;
+    expect((local.scheduler as any).claimTeardownAbortedRunIds.size).toBe(1);
+    release();
+    await running;
+    expect(local.runner.fire).not.toHaveBeenCalled();
+    expect((await storage.listRuns(sch.id))[0].status).toBe('aborted');
+  });
+
+  it('rejects an aborted internal update after the external mutation times out waiting', async () => {
+    let resolveRunner!: (value: { sessionId: string }) => void;
+    const local = makeHarness({ releaseScheduleProcesses: async () => {}, runnerImpl: () =>
+      new Promise(resolve => { resolveRunner = resolve; }) });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    let releaseWait!: () => void;
+    vi.spyOn(local.scheduler as any, 'waitForRunSettlement').mockImplementation(async () => {
+      await new Promise<void>(resolve => { releaseWait = resolve; });
+      return 1;
+    });
+    const external = local.scheduler.update(sch.id, { preRunHook: { command: 'echo new' } });
+    await vi.waitFor(() => expect(releaseWait).toBeDefined());
+    const internal = local.scheduler.updateFromCurrent(sch.id, async () => ({ name: 'stale' }), undefined,
+      { exemptRunId: local.fireCalls[0].ctx.runId });
+    const rejected = expect(internal).rejects.toThrow('Invalid update run');
+    releaseWait();
+    await external;
+    await rejected;
+    expect((await local.storage.get(sch.id))?.name).not.toBe('stale');
+    resolveRunner({ sessionId: 'session' });
+    await running;
+  });
+
   it('delete with exemptRunId leaves caller run running; it completes normally', async () => {
     const signalAborted: boolean[] = [];
     let resolveRunner!: (v: { sessionId: string }) => void;
@@ -6004,6 +6087,36 @@ describe('Scheduler', () => {
     expect(run?.status).toBe('success');
     expect(await local.storage.get(sch.id)).toBeNull();
   });
+
+  it.each([{ targetSessionId: 'new-session' }, { workspaceKind: 'dialogue' as const }])(
+    'internal execution update %o preserves only its caller', async patch => {
+      const release = vi.fn(async () => {});
+      const resolvers = new Map<string, (v: { sessionId: string }) => void>();
+      const local = makeHarness({ releaseScheduleProcesses: release, runnerImpl: (_s, ctx) =>
+        new Promise<{ sessionId: string }>((resolve, reject) => {
+          resolvers.set(ctx.runId, resolve);
+          ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }) });
+      const sch = await local.scheduler.create({ ...baseInput, workspaceKind: 'project' });
+      local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+      const tick = local.scheduler.tick();
+      await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+      const sibling = local.scheduler.runNow(sch.id);
+      await vi.waitFor(() => expect(local.fireCalls).toHaveLength(2));
+      const callerId = local.fireCalls[0].ctx.runId;
+      const siblingId = local.fireCalls[1].ctx.runId;
+      await expect(local.scheduler.updateFromCurrent(sch.id, async () => patch, undefined,
+        { exemptRunId: 'unrelated' })).rejects.toThrow('Invalid update run');
+      await local.scheduler.updateFromCurrent(sch.id, async () => patch, undefined, { exemptRunId: callerId });
+      expect(release).toHaveBeenCalledWith(sch.id, new Set([callerId]));
+      expect(local.fireCalls[0].ctx.signal.aborted).toBe(false);
+      expect(local.fireCalls[1].ctx.signal.aborted).toBe(true);
+      resolvers.get(callerId)!({ sessionId: 'session' });
+      await Promise.allSettled([tick, sibling]);
+      expect(local.storage.runs.get(callerId)?.status).toBe('success');
+      expect(local.storage.runs.get(siblingId)?.status).toBe('aborted');
+    },
+  );
 
   it('delete with exemptRunId still aborts sibling in-flight runs', async () => {
     const abortedRunIds: string[] = [];
@@ -12957,15 +13070,15 @@ describe('resident lifecycle (持续运行)', () => {
     const running = h.scheduler.runNow(s.id);
     await yieldUntil(() => updateEntered);
     const pausing = h.scheduler.pause(s.id);
-    await pausing;
+    await vi.waitFor(() => expect((h.scheduler as any).claimTeardownAbortedRunIds.size).toBe(1));
     releaseUpdate();
-    await running;
+    await Promise.all([running, pausing]);
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
     expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
     expect(runs).toHaveLength(2);
     expect(runs[runs.length - 1]).toEqual(
-      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule no longer active before dispatch' }),
+      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule teardown in progress' }),
     );
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
@@ -13228,9 +13341,10 @@ describe('resident lifecycle (持续运行)', () => {
     const pending = h.scheduler.runNow(s.id);
     await yieldUntil(() => typeof releaseGet === 'function');
     const deleting = h.scheduler.delete(s.id);
-    await yieldUntil(() => releaseCalls >= 1);
+    await vi.waitFor(() => expect((h.scheduler as any).claimTeardownAbortedRunIds.size).toBe(1));
     releaseGet!();
     const result = await pending;
+    await yieldUntil(() => releaseCalls >= 1);
     expect(result.runId).toBe('id-3');
     releaseGateResolve!();
     await deleting;

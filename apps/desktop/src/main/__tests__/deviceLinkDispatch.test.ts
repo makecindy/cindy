@@ -1,3 +1,4 @@
+vi.mock('../scheduler-host/pre-run-hook-windows.desktop.js', () => ({}));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async value => value) }));
 vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn() }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';

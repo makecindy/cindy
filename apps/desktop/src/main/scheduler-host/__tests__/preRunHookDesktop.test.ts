@@ -13,6 +13,8 @@ it.each([
   { spawned: false, code: 0, decision: 'block', exitCode: null },
 ])('handles exit $code before ready (spawned=$spawned) and drains late output', async ({ spawned, code, decision, exitCode }) => {
   vi.useFakeTimers();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(), stderr: new PassThrough(), postMessage: vi.fn(), kill: vi.fn(),
   });
@@ -22,15 +24,18 @@ it.each([
       command: 'cindy-node-script "check.cjs"', timeoutMs: 5000,
       stdinPayload: { event: 'schedule-pre-run', runId: 'run', scheduleId: 'id', scheduleName: 'name', firedAt: 0 },
     });
+    expect(fork).toHaveBeenCalled();
     if (spawned) child.emit('spawn');
     child.emit('exit', code);
     child.stdout.end('tail');
+    child.stderr.end();
     await vi.advanceTimersByTimeAsync(200);
     await expect(result).resolves.toMatchObject({ decision, exitCode, stdout: 'tail', stderr: '' });
     expect(child.kill).not.toHaveBeenCalled();
   } finally {
     child.stdout.destroy();
     child.stderr.destroy();
+    Object.defineProperty(process, 'platform', platform);
     vi.useRealTimers();
   }
 });

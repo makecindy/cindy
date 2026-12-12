@@ -10,6 +10,8 @@ import { ResidentStateStore } from '../resident-state-store.js';
 import type { ResidentSupervisorDeps } from '../resident-supervisor.js';
 import type { Schedule } from '@cindy/maker-scheduler';
 
+vi.mock('../pre-run-hook-windows.desktop.js', () => ({}));
+
 const mocks = vi.hoisted(() => ({
   pendingInput: vi.fn<(sessionId: string) => boolean>(),
   restore: vi.fn<(sessionId: string) => Promise<boolean>>(),
@@ -35,7 +37,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
   pluginAutomationAccount: () => ({ run: mocks.accountRun, read: mocks.accountRead }),
 }));
-vi.mock('electron', () => ({ app: { isPackaged: true } }));
+vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => process.cwd() } }));
 vi.mock('@cindy/maker-scheduler', () => ({ SCHEDULER_SUSPEND_GAP_MS: 30_000, Scheduler: class {
   constructor(options: SchedulerOptions) { mocks.schedulerOptions = options; }
   async start() {}

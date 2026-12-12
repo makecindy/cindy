@@ -861,7 +861,8 @@ describe('ScriptScheduleRunner', () => {
 
     controller.abort();
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    expect(child.kill).not.toHaveBeenCalled();
+    if (process.platform === 'win32') expect(child.kill).not.toHaveBeenCalled();
+    else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
 
     resolveCall({ ok: true });
   });
@@ -897,7 +898,8 @@ describe('ScriptScheduleRunner', () => {
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
-    expect(child.kill).not.toHaveBeenCalled();
+    if (process.platform === 'win32') expect(child.kill).not.toHaveBeenCalled();
+    else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
 
     resolveCall({ ok: true });
   });
