@@ -35,6 +35,7 @@ import {
   getNextAgentIslandTimerAt,
   isAgentIslandPendingFocusAck,
   markAgentIslandSessionAttention,
+  patchAgentIslandMetadata,
   requestAgentIslandManualCollapse,
   requestAgentIslandManualExpand,
   requestAgentIslandSessionFocus,
@@ -3669,5 +3670,79 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(unhide.changed).toBe(true);
     expect(unhide.baselineSessionIds).toContain('remote-auto');
     expect(buildAgentIslandDisplayState(state, 1_900).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+  });
+
+  it('emits vendorIcon for Antigravity ACP tasks and clears stale providerId across engine switches', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandUserPrompt(
+      state,
+      {
+        sessionId: 'agy-1',
+        title: 'Antigravity task',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      },
+      'investigate',
+      1_000,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions[0]).toMatchObject({
+      sessionId: 'agy-1',
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    applyAgentIslandUserPrompt(
+      state,
+      {
+        sessionId: 'agy-extracted',
+        title: 'Extracted Antigravity',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy~ab12cd34',
+      },
+      'check',
+      1_150,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions.find((s) => s.sessionId === 'agy-extracted')?.vendorIcon)
+      .toBe('antigravity');
+
+    applyAgentIslandUserPrompt(state, { sessionId: 'agy-1', agentKind: 'codex' }, 'switch to codex', 1_300);
+    expect(buildAgentIslandDisplayState(state, 1_350).sessions.find((s) => s.sessionId === 'agy-1')?.vendorIcon)
+      .toBeUndefined();
+
+    applyAgentIslandUserPrompt(state, { sessionId: 'agy-1', agentKind: 'acp' }, 'switch to generic acp', 1_400);
+    expect(buildAgentIslandDisplayState(state, 1_450).sessions.find((s) => s.sessionId === 'agy-1')?.vendorIcon)
+      .toBeUndefined();
+
+    applyAgentIslandUserPrompt(
+      state,
+      { sessionId: 'other-acp', agentKind: 'acp', providerId: 'acp-plugin:demo:deepseek' },
+      'run',
+      1_500,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_550).sessions.find((s) => s.sessionId === 'other-acp'))
+      .toMatchObject({ agentKind: 'acp' });
+    expect(buildAgentIslandDisplayState(state, 1_550).sessions.find((s) => s.sessionId === 'other-acp')?.vendorIcon)
+      .toBeUndefined();
+
+    applyAgentIslandUserPrompt(state, { sessionId: 'cold-acp', agentKind: 'acp' }, 'run', 1_600);
+    expect(patchAgentIslandMetadata(state, { sessionId: 'cold-acp', providerId: null })).toBe(false);
+    expect(
+      patchAgentIslandMetadata(state, {
+        sessionId: 'cold-acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+    ).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 1_650).sessions.find((s) => s.sessionId === 'cold-acp')?.vendorIcon)
+      .toBe('antigravity');
+
+    applyAgentIslandUserPrompt(
+      state,
+      { sessionId: 'provider-only-agy', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+      'queued prompt',
+      1_700,
+    );
+    expect(patchAgentIslandMetadata(state, { sessionId: 'provider-only-agy', agentKind: 'acp' })).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 1_750).sessions.find((s) => s.sessionId === 'provider-only-agy'))
+      .toMatchObject({ agentKind: 'acp', vendorIcon: 'antigravity' });
   });
 });

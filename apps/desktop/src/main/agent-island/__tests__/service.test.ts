@@ -102,6 +102,8 @@ const mocks = vi.hoisted(() => ({
     projectDir?: string | null;
     workspaceKind: string | null;
     source?: string | null;
+    agentKind?: string | null;
+    providerId?: string | null;
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
@@ -8830,6 +8832,184 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['new-pinned-child']);
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
+
+  it('backfills Antigravity providerId from DB snapshot without overriding live route changes', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      title: 'Cold ACP task',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound: () => true,
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+
+    service.handleAgentEvent({ sessionId: 'cold-agy' }, {
+      type: 'status',
+      data: { isRunning: true, status: 'Running' },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    service.handleUserPrompt(
+      { sessionId: 'live-override', agentKind: 'acp', providerId: 'acp-plugin:other:harness' },
+      'run',
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')).toMatchObject({
+      agentKind: 'acp',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
+      .toBeUndefined();
+
+    service.handleUserPrompt(
+      { sessionId: 'live-null', agentKind: 'acp', providerId: null },
+      'run',
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-null')?.vendorIcon)
+      .toBeUndefined();
+
+    service.handlePluginSetupInteraction('live-override', 'req-override', 'Authorize plugin');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
+      .toBeUndefined();
+    service.handlePluginSetupInteraction('live-null', 'req-null', 'Authorize plugin');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-null')?.vendorIcon)
+      .toBeUndefined();
+
+    service.handleSessionClosed('cold-agy');
+    service.handlePluginSetupInteraction('cold-agy', 'req-warm', 'Authorize Antigravity');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    mocks.getSessionRowSnapshot
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        status: 'active',
+        title: 'Delayed row task',
+        userSendAt: null,
+        workingDir: '/repo',
+        workspaceKind: 'project',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      });
+    service.handleUserPrompt({ sessionId: 'delayed-row', agentKind: 'acp' }, 'first prompt');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'delayed-row')?.vendorIcon)
+      .toBeUndefined();
+    service.handleAgentEvent({ sessionId: 'delayed-row', agentKind: 'acp' }, {
+      type: 'status',
+      data: { isRunning: true, status: 'Reading files' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'delayed-row')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Provider-only agy',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:other:harness',
+    });
+    service.handleUserPrompt(
+      { sessionId: 'provider-only-agy', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+      'queued prompt',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    service.handlePluginSetupInteraction('provider-only-agy', 'req-po-agy', 'Authorize');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'provider-only-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Provider-only null',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    service.handleUserPrompt({ sessionId: 'provider-only-null', providerId: null }, 'queued prompt');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    service.handlePluginSetupInteraction('provider-only-null', 'req-po-null', 'Authorize');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'provider-only-null')).toMatchObject({
+      agentKind: 'acp',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'provider-only-null')?.vendorIcon)
+      .toBeUndefined();
+
+    service.handleUserPrompt(
+      { sessionId: 'cold-agy', agentKind: 'acp', providerId: 'acp-plugin:other:harness' },
+      'switch to other plugin',
+    );
+    service.handleSessionClosed('cold-agy');
+    service.handlePluginSetupInteraction('cold-agy', 'req-after-switch', 'Authorize other');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')).toMatchObject({
+      agentKind: 'acp',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'cold-agy')?.vendorIcon)
+      .toBeUndefined();
+
+    service.handleSessionClosed('live-override');
+    service.handlePluginSetupInteraction('live-override', 'req-recreated', 'Authorize other');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')).toMatchObject({
+      agentKind: 'acp',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'live-override')?.vendorIcon)
+      .toBeUndefined();
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Switch to Codex',
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    service.handleUserPrompt({ sessionId: 'switch-codex', agentKind: 'acp' }, 'start');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    service.handleUserPrompt({ sessionId: 'switch-codex', agentKind: 'codex' }, 'switch');
+    service.handleSessionClosed('switch-codex');
+    service.handlePluginSetupInteraction('switch-codex', 'req-codex', 'Authorize');
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'switch-codex')).toMatchObject({
+      agentKind: 'codex',
+    });
+    expect(published.at(-1)?.sessions.find((s) => s.sessionId === 'switch-codex')?.vendorIcon)
+      .toBeUndefined();
+  });
 
   it('keeps brand-new task-created local tasks visible on the island when awaiting permission or errored under hideTaskCreated', async () => {
     const { AgentIslandService } = await import('../service.js');

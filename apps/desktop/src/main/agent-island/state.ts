@@ -22,6 +22,7 @@ import {
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { DEFAULT_TOOL_ROW_WORDING, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   isSessionErrorAttentionExpired,
   SESSION_ERROR_ATTENTION_TTL_MS,
@@ -29,7 +30,7 @@ import {
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
-import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
+import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 
@@ -119,6 +120,7 @@ interface AgentIslandDisplayDecision {
 interface AgentIslandSessionMeta {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   projectDir?: string | null;
   title?: string | null;
@@ -169,6 +171,7 @@ interface AgentIslandSessionState {
   toolDetailUntil: number | null;
   phase: AgentIslandSessionPhase;
   agentKind: string;
+  providerId?: string | null;
   interactionKind?: AgentIslandInteractionKind;
   pendingInteractionIds: Set<string>;
   pendingInteractionKinds: Map<string, AgentIslandInteractionKind>;
@@ -545,11 +548,13 @@ export function patchAgentIslandMetadata(
   const previousCompanion = session.companion;
   const previousProjectName = session.projectName;
   const previousAgentKind = session.agentKind;
+  const previousProviderId = session.providerId;
   applyMeta(session, meta);
   return previousTitle !== session.title
     || previousCompanion !== session.companion
     || previousProjectName !== session.projectName
-    || previousAgentKind !== session.agentKind;
+    || previousAgentKind !== session.agentKind
+    || (previousProviderId ?? null) !== (session.providerId ?? null);
 }
 
 export function applyAgentIslandUserPrompt(
@@ -1270,6 +1275,13 @@ export function syncAgentIslandDeviceSessions(
   return result;
 }
 
+function normalizeRemoteAgentKind(kind: string | null | undefined): string {
+  const trimmed = kind?.trim();
+  if (!trimmed) return 'agent';
+  if (isDbEngineKind(trimmed)) return dbToMakerEngineKind(trimmed);
+  return trimmed;
+}
+
 function applyDeviceSessionMeta(
   session: AgentIslandSessionState,
   input: AgentIslandRemoteSessionInput,
@@ -1279,19 +1291,22 @@ function applyDeviceSessionMeta(
     ? companion.groupName ?? null
     : projectNameForSession(input);
   const projectName = [project, input.deviceName].filter(Boolean).join(' · ') || null;
-  const agentKind = dbToMakerEngineKind(input.agentKind);
+  const agentKind = normalizeRemoteAgentKind(input.agentKind);
+  const providerId = input.providerId ?? null;
   const sidebarHidden = input.sidebarHidden === true;
   const changed = session.title !== input.title
     || session.sourceCompletionToken !== input.completionToken
     || session.companion !== companion
     || session.projectName !== projectName
     || session.agentKind !== agentKind
+    || session.providerId !== providerId
     || (session.sidebarHidden === true) !== sidebarHidden;
   session.title = input.title;
   session.sourceCompletionToken = input.completionToken;
   session.companion = companion;
   session.projectName = projectName;
   session.agentKind = agentKind;
+  session.providerId = providerId;
   session.sidebarHidden = sidebarHidden || undefined;
   return changed;
 }
@@ -2789,6 +2804,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     workingPhase: 'thinking',
     workingTools: new Map(),
     agentKind: meta.agentKind ?? 'agent',
+    providerId: meta.providerId,
     pendingInteractionIds: new Set(),
     pendingInteractionKinds: new Map(),
     pendingInteractionDetails: new Map(),
@@ -2880,7 +2896,13 @@ function restorePendingInteractionKind(session: AgentIslandSessionState): void {
 }
 
 function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMeta): void {
+  const previousAgentKind = session.agentKind;
   if (meta.agentKind) session.agentKind = meta.agentKind;
+  if (meta.providerId !== undefined) {
+    session.providerId = meta.providerId;
+  } else if (meta.agentKind && previousAgentKind !== 'agent' && meta.agentKind !== previousAgentKind) {
+    session.providerId = undefined;
+  }
   const title = meta.title?.trim();
   if (title) session.title = title;
   if (meta.companion !== undefined) session.companion = meta.companion;
@@ -2908,6 +2930,9 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     phase: session.phase,
     workingPhase: session.running && session.phase === 'running' ? session.workingPhase : undefined,
     agentKind: session.agentKind,
+    ...(session.agentKind === 'acp' && isAntigravityProviderId(session.providerId)
+      ? { vendorIcon: 'antigravity' as const }
+      : {}),
     interactionKind: session.interactionKind,
     permissionAction: session.permissionRequestId
       ? {
