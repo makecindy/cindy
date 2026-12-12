@@ -1322,6 +1322,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         stdinPayload: buildPreRunHookPayload(schedule, ctx, decoupledPrHook ? undefined : effectiveHookCwd, webhookHealthy),
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       if (isPreRunHookAborted(hook, ctx.signal)) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,

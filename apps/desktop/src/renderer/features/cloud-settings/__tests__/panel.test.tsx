@@ -7,6 +7,7 @@ import { CLOUD_SYNC_DEBOUNCE_MS } from '../cloudSettingsSync';
 import { CLOUD_RECONNECT_DELAYS_MS, CloudSettingsPanel } from '../CloudSettingsView';
 import { toast } from '@/lib/toast';
 import { createTrialCloudSettingsClient } from '../trialClient';
+import { peerUpdateStore } from '@/features/remote-connection-v2/peerAppUpdate';
 import { SETTINGS_SEARCH_ENTRIES } from '@/components/settings/settingsSearchCatalog';
 import { cloudSearchEntryAllowed } from '../search';
 import type { CloudSettingsClient } from '../client';
@@ -88,6 +89,35 @@ it('keeps About available and reads Pi status for a Host with no settings domain
   expect(await screen.findByRole('region', { name: 'cloudSettings.piKernel.title' })).toBeTruthy();
   expect(screen.getByRole('tab', { name: 'settings.tabs.about' }).getAttribute('aria-selected')).toBe('true');
   expect(invoke).toHaveBeenCalledExactlyOnceWith('host', REMOTE_RESOURCE_GET_CHANNEL, expect.any(Array));
+});
+
+it('changes the managed desktop auto-update policy from About over its own update channel', async () => {
+  peerUpdateStore.resetForTest();
+  let policy: { autoRelaunchOnIdle: boolean; autoUpdateWindow: null } = { autoRelaunchOnIdle: false, autoUpdateWindow: null };
+  const command = vi.fn(async (input: { request: { action: string; autoRelaunchOnIdle?: boolean } }) => {
+    if (input.request.action === 'set-policy') policy = { ...policy, autoRelaunchOnIdle: input.request.autoRelaunchOnIdle! };
+    return { state: 'connected', peerUpdate: { ok: true, result: {
+      version: 1, state: 'up-to-date', currentVersion: '1.2.3', runtimeKind: 'desktop',
+      canManageAutoUpdate: true, unattendedInstallSupported: true, timeZone: 'Pacific/Auckland', ...policy,
+    } } };
+  });
+  Object.assign(window, { electronAPI: { selfHostedRelay: { command } } });
+  const client = createTrialCloudSettingsClient();
+  vi.spyOn(client, 'connect').mockResolvedValue({
+    version: 1, deviceId: 'desk', runtimeId: 'desk-runtime', ownerGeneration: 1,
+    runtimeKind: 'desktop', domains: ['privacy'],
+  });
+  render(<CloudSettingsPanel name="Desk" client={client} online version="1.2.3" onBack={vi.fn()} initialTab="about" />);
+  const toggle = await screen.findByRole('switch', { name: 'settings.about.autoUpdateLabel' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  expect(screen.queryByText('settings.about.autoUpdateWindowLabel')).toBeNull();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+  expect(command).toHaveBeenCalledWith({
+    type: 'peer-app-update', deviceId: 'desk', request: { action: 'set-policy', autoRelaunchOnIdle: true },
+  });
+  expect(await screen.findByText('settings.about.autoUpdateWindowLabel')).toBeTruthy();
+  expect(command.mock.calls.filter(([input]) => input.request.action === 'status')).toHaveLength(1);
 });
 
 function setup(
@@ -308,15 +338,19 @@ describe('shared native cloud settings', () => {
     await ready(maker);
     await waitFor(() => expect(switches()).toHaveLength(1));
   });
-  it('removes obsolete global compaction controls and reads only current domains', async () => {
+  it('offers only the Codex server compaction the local page has, and saves it like the local switch', async () => {
     let read: MockInstance<CloudSettingsClient['read']>;
-    setup((client) => {
+    const { save } = setup((client) => {
       read = vi.spyOn(client, 'read');
     });
-    await screen.findByText('settings.memory.title');
-    expect(screen.queryByText('settings.compaction.title')).toBeNull();
+    const toggle = await screen.findByRole('switch', { name: 'settings.compaction.codex.label' });
+    await ready(toggle);
     expect(read!.mock.calls.flat(2)).not.toContain('claudeCompaction');
     expect(read!.mock.calls.flat(2)).not.toContain('piCompaction');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0].domain).toBe('codexCompaction');
+    expect(save.mock.calls[0][1]).toEqual({ serverEnabled: false });
   });
   it('shows an unavailable saved shell instead of an empty selection without changing it', async () => {
     const { save } = setup((client) => {
@@ -508,6 +542,7 @@ describe('shared native cloud settings', () => {
     for (const [id, domain] of [
       ['settings.computerUse.browser.title', 'browserTools'],
       ['settings.computerUse.directControl.title', 'computerTools'],
+      ['settings.computerUse.android.title', 'androidTools'],
     ] as const) {
       const entry = SETTINGS_SEARCH_ENTRIES.find((e) => e.id === id)!;
       expect(cloudSearchEntryAllowed(entry, [domain], false)).toBe(true);
@@ -541,8 +576,7 @@ describe('shared native cloud settings', () => {
     );
     expect(allowed.some((e) => e.id === 'settings.agentResource.preset')).toBe(true);
     expect(allowed.some((e) => e.id === 'general.language')).toBe(true);
-    expect(CLOUD_SETTINGS_DOMAINS).not.toContain('androidTools');
-    expect(allowed.some((e) => e.tab === 'computer-use' && /android/i.test(e.id))).toBe(false);
+    expect(allowed.some((e) => e.id === 'settings.computerUse.android.title')).toBe(true);
     expect(allowed.some((e) => e.id === 'settings.about.analyticsLabel')).toBe(true);
     for (const denied of [
       'general.appearance',
@@ -564,6 +598,31 @@ describe('shared native cloud settings', () => {
         allowed.some((e) => e.id === denied),
         denied,
       ).toBe(false);
+  });
+  it('shows all three Git safety modes on a real instance and saves the chosen mode itself', async () => {
+    const { save } = setup(undefined, undefined, false);
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
+    const modes = await screen.findByRole('radiogroup', { name: 'settings.gitSafety.modeAria' });
+    expect(
+      within(modes).getByRole('radio', { name: 'settings.gitSafety.modes.existingGit' }).getAttribute('aria-checked'),
+    ).toBe('true');
+    const all = within(modes).getByRole('radio', { name: 'settings.gitSafety.modes.allProjects' });
+    await ready(all);
+    fireEvent.click(all);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0].domain).toBe('gitSafetyMode');
+    expect(save.mock.calls[0][1]).toEqual({ mode: 'all-projects' });
+  });
+  it('turns Android automation on and off on the instance like the local switch', async () => {
+    const { save } = setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.computerUse' }));
+    const android = await screen.findByRole('switch', { name: 'settings.computerUse.android.toggleAria' });
+    await ready(android);
+    expect(android.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(android);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0].domain).toBe('androidTools');
+    expect(save.mock.calls[0][1]).toEqual({ android: false });
   });
   it('does not write any settings just by opening every supported category', async () => {
     const { save } = setup();
@@ -825,6 +884,30 @@ describe('the shown cloud settings', () => {
     const results = options('settings.sections.collaboration');
     fireEvent.click(results[0]);
     await waitFor(() => expect(selected('settings.tabs.general')).toBe('true'));
+  });
+  it('finds Subagent and auxiliary models, which the local app files under model groups, and opens them in Personalization', async () => {
+    setup(undefined, CLOUD_SETTINGS_VISIBILITY);
+    Object.assign(window, { matchMedia: () => ({ matches: true }) });
+    HTMLElement.prototype.scrollTo = vi.fn();
+    const rects = vi
+      .spyOn(HTMLElement.prototype, 'getClientRects')
+      .mockImplementation(function (this: HTMLElement) {
+        const list = this.closest('[hidden]') ? [] : [{} as DOMRect];
+        return Object.assign(list, { item: (index: number) => list[index] ?? null }) as DOMRectList;
+      });
+    onTestFinished(() => rects.mockRestore());
+    await screen.findByText('settings.memory.title');
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
+    await waitFor(() => expect(selected('settings.tabs.general')).toBe('true'));
+    const search = screen.getByRole('combobox', { name: 'settings.search.ariaLabel' });
+    for (const titleKey of ['settings.sections.subagentModels', 'settings.sections.auxiliaryModels']) {
+      fireEvent.change(search, { target: { value: `text ${titleKey}` } });
+      const results = screen.queryAllByRole('option');
+      expect(results.length, titleKey).toBeGreaterThan(0);
+      fireEvent.click(results[0]);
+      await waitFor(() => expect(selected('settings.tabs.personalization')).toBe('true'));
+      fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
+    }
   });
 });
 

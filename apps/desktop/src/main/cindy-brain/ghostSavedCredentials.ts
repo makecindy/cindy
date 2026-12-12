@@ -99,7 +99,7 @@ export class GhostSavedCredentialManager {
       label: resolved?.option.label ?? ref.secretKey, status: resolved ? 'connected' : 'expired' }] : [] };
   }
 
-  async reuse(id: string, key: string, ref: GhostSavedCredentialReference): Promise<GhostAccountReuseResult> {
+  async reuse(id: string, key: string, ref: GhostSavedCredentialReference, assertCurrent?: () => void): Promise<GhostAccountReuseResult> {
     const candidate = this.candidate(id, key, ref);
     const target = this.deps.captureTarget(id);
     const sourceTarget = this.deps.captureTarget(ref.instanceKey);
@@ -108,6 +108,7 @@ export class GhostSavedCredentialManager {
       const current = this.candidate(id, key, ref);
       if (target !== this.deps.captureTarget(id) || sourceTarget !== this.deps.captureTarget(ref.instanceKey) ||
           !current || !isDeepStrictEqual(candidate.hosts, current.hosts)) return { ok: false, error: 'INVALID_CONFIG' };
+      assertCurrent?.();
       const previous = this.deps.vault.read(id, referenceKey(key));
       if (!this.deps.vault.store(id, referenceKey(key), JSON.stringify(ref))) return { ok: false, error: 'VAULT_WRITE_FAILED' };
       if (!this.deps.vault.store(id, key, GHOST_SAVED_CREDENTIAL_MARKER)) {

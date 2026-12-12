@@ -10,6 +10,7 @@ import type {
 export class ScheduleQueueInterruptedError extends Error {}
 
 export interface PreRunHookCompletionOutcome {
+  precheckFailures?: number;
   quietFailure?: boolean;
   persistentBackoffMs?: number;
   consecutivePersistentFailures?: number;

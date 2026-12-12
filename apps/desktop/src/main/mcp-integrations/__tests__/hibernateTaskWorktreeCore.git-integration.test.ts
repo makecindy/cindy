@@ -49,7 +49,9 @@ import { commitVolatileAppSession } from '../../appSessionState';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import * as schema from '../../localDb/schema';
+import { setSessionRouteLockImplementation } from '../../localDb/sessionRouteLock';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage';
+import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { createWorkingDirectoryPreflight } from '../../maker-ipc/workingDirectoryPreflight';
 import { createWorkingDirectoryRecovery } from '../../maker-ipc/workingDirectoryRecovery';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
@@ -426,6 +428,7 @@ beforeAll(async () => {
   const db = drizzle(sqlite, { schema });
   client = createDbClientForHandle({ db: sqlite, drizzle: db });
   setCurrentDbClient(client, OWNER_ID);
+  setSessionRouteLockImplementation(withSendToSessionLock);
 
   const storage = new DrizzleScheduleStorage(() => db, () => {});
   scheduler = new Scheduler({
@@ -445,6 +448,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
+  setSessionRouteLockImplementation(null);
   clearCurrentDbClient(client);
   sqlite.close();
   commitVolatileAppSession('signed-out');

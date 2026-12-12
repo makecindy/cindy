@@ -139,7 +139,10 @@ vi.mock('../git-snapshot/gitSnapshotService', () => ({
     pathspecs.length > 0 ? [Array.from(pathspecs)] : [],
 }));
 
-vi.mock('../worktree/gitExec', () => ({ gitExec: gitExecMock }));
+vi.mock('../worktree/gitExec', async importOriginal => ({
+  ...await importOriginal<typeof import('../worktree/gitExec')>(),
+  gitExec: gitExecMock,
+}));
 
 const setLastAssistantTranscriptUuidMock = vi.fn();
 vi.mock('../messagePersistBroadcaster.desktop.js', () => ({
@@ -1570,6 +1573,23 @@ describe('commitRewindAtMessage', () => {
       sdkSessionId: 'pi-session-rewound',
     });
     expect(result.id).toBe('sess-1');
+  });
+
+  it('drops the preview when the original anchor expires while waiting for Git', async () => {
+    useFakeSession('codex');
+    let current = true;
+    detectCwdMock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      current = false;
+      return { gitInstalled: false, isGitRepo: false, isInsideWorktree: false };
+    });
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })], [],
+      [makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    await expect(previewRewindAtMessage('sess-1', 'client-id', () => {
+      if (!current) throw new Error('Preview anchor expired');
+    })).rejects.toThrow('Preview anchor expired');
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(txCalls).toHaveLength(0);
   });
 
   it('Codex: previews file rewind savepoints before commit (legacy numstat 方向对调)', async () => {
