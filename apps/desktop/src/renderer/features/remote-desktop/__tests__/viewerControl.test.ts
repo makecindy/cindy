@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { RemoteDesktopRequest } from '@cindy/device-link';
+import type { RemoteDesktopLease, RemoteDesktopRequest } from '@cindy/device-link';
 import type {
   RememberedViewerResolution,
   RemoteDesktopViewerApi,
@@ -52,6 +52,15 @@ async function fixture(
   const control = vi.fn(async (enabled: boolean) => ({ controlling: enabled }));
   if (firstControl) control.mockImplementationOnce(() => firstControl);
   const heartbeat = vi.fn(async () => ({ controlling: true }));
+  const switchDisplay = vi.fn(
+    async (displayId: string, _serial?: number): Promise<RemoteDesktopLease | null> => ({
+      lease: 'lease',
+      display: { id: displayId, name: displayId, width: 1736, height: 1133 },
+      controlling: true,
+      videoKept: true,
+    }),
+  );
+  const moveWindowHere = vi.fn(async () => ({ moved: true }));
   const clipboard = vi.fn(async () => {});
   const resolution = vi.fn(async (modeId: string) => ({
     lease: 'lease',
@@ -111,6 +120,10 @@ async function fixture(
           return control(request.enabled);
         case 'heartbeat':
           return heartbeat();
+        case 'switchDisplay':
+          return switchDisplay(request.displayId, request.serial);
+        case 'moveWindowHere':
+          return moveWindowHere();
         case 'displayModes':
           return [
             { id: '640', width: 640, height: 1242, current: false },
@@ -144,7 +157,7 @@ async function fixture(
     snapshot = state;
   });
   await vi.advanceTimersByTimeAsync(0);
-  return { control, heartbeat, clipboard, resolution, memory, api };
+  return { control, heartbeat, clipboard, resolution, memory, api, switchDisplay, moveWindowHere };
 }
 const present = () => runtime.post?.({ type: 'streaming', epoch: 'lease' });
 const mode4k = { id: '4k', width: 3840, height: 2160, current: false };
@@ -152,6 +165,131 @@ const portrait = { id: '640', width: 640, height: 1242, current: false };
 const inputEnabled = () =>
   runtime.receive.mock.calls.filter(([message]) => message.type === 'control').at(-1)?.[0]
     .enabled ?? false;
+
+const multiDisplayCaps = {
+  windowDisplay: true,
+  displays: [
+    { id: 'one', name: 'External', width: 3008, height: 1692 },
+    { id: 'two', name: 'Built-in', width: 1736, height: 1133 },
+  ],
+};
+
+it('follows the remote window once, then respects a manual screen choice and move', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  const hint = { type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 1 };
+  runtime.post?.(hint);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenCalledWith('two', 1);
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'displayGeometry',
+    width: 1736,
+    height: 1133,
+    restore: true,
+  });
+  expect(snapshot).toMatchObject({ displayId: 'two', controlling: true, controlPending: false });
+  expect(inputEnabled()).toBe(true);
+  controller.selectDisplay('one');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenLastCalledWith('one', undefined);
+  expect(snapshot).toMatchObject({ displayId: 'one', followWindow: false });
+  runtime.post?.(hint);
+  expect(snapshot.windowTarget).toBeFalsy();
+  runtime.post?.({ ...hint, serial: 2 });
+  expect(snapshot.windowTarget).toBe('two');
+  await expect(controller.moveWindowHere()).resolves.toBe(true);
+  expect(current.moveWindowHere).toHaveBeenCalledOnce();
+  expect(snapshot.windowTarget).toBeNull();
+  expect(current.switchDisplay).toHaveBeenCalledTimes(2);
+});
+
+it('waits for the new video attempt before accepting input on the switched display', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  const request = vi.spyOn(current.api, 'request');
+  const post = (type: string, attemptId?: string) => runtime.post?.({ type, epoch: 'lease', attemptId });
+  post('iceConfig', 'old');
+  post('streaming', 'old');
+  expect(inputEnabled()).toBe(true);
+  current.switchDisplay.mockResolvedValueOnce({
+    lease: 'lease', display: multiDisplayCaps.displays[1], controlling: true, videoKept: false,
+  });
+  runtime.post?.({ type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'two', ready: false, controlling: false });
+  post('streaming', 'old');
+  post('streaming');
+  post('framePresented');
+  post('iceConfig', 'new');
+  post('streaming', 'old');
+  const click = {
+    type: 'input', epoch: 'lease', sequence: 1,
+    events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+  };
+  runtime.post?.(click);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(current.heartbeat).toHaveBeenCalled();
+  expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(false);
+  expect(inputEnabled()).toBe(false);
+  post('streaming', 'new');
+  expect(snapshot).toMatchObject({ displayId: 'two', ready: true, controlling: true });
+  expect(inputEnabled()).toBe(true);
+  runtime.post?.({ ...click, sequence: 2 });
+  expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(true);
+});
+
+it('discards delayed screenshots and waits for a presentation from this display switch', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  const original = current.api.request;
+  const previous = deferred<{ jpeg: string }>();
+  const frame = vi.fn(async () => ({ jpeg: 'bmV3' })).mockReturnValueOnce(previous.promise);
+  vi.spyOn(current.api, 'request').mockImplementation(async (generation, request) =>
+    request.op === 'frame' ? frame() : original(generation, request));
+  runtime.post?.({ type: 'framePresented', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(frame).toHaveBeenCalledOnce();
+  current.switchDisplay.mockResolvedValueOnce({
+    lease: 'lease', display: multiDisplayCaps.displays[1], controlling: true, videoKept: false,
+  });
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  previous.resolve({ jpeg: 'b2xk' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(runtime.receive.mock.calls.filter(([message]) => message.type === 'frame')).toEqual([
+    [{ type: 'frame', jpeg: 'bmV3', displayRevision: 1 }],
+  ]);
+  runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 0 });
+  expect(inputEnabled()).toBe(false);
+  runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 1 });
+  expect(inputEnabled()).toBe(true);
+  expect(snapshot).toMatchObject({ ready: true, displayId: 'two', transport: 'screenshots' });
+});
+
+it('keeps the current display interactive when the host refuses to switch input', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_DISPLAY_BUSY'));
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'one', windowTarget: 'two', ready: true, error: null });
+  expect(inputEnabled()).toBe(true);
+});
+
+it('ignores old leases and offers a temporary jump when automatic switching is unavailable', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  const hint = { type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 7 };
+  runtime.post?.({ ...hint, epoch: 'old' });
+  expect(current.switchDisplay).not.toHaveBeenCalled();
+  current.switchDisplay.mockResolvedValueOnce(null);
+  runtime.post?.(hint);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'one', windowTarget: 'two', controlling: true });
+  expect(inputEnabled()).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(snapshot.windowTarget).toBeNull();
+  runtime.post?.(hint);
+  expect(current.switchDisplay).toHaveBeenCalledOnce();
+});
 
 it('keeps high-resolution system modes on a restorable lease', async () => {
   const f = await fixture(undefined, true);

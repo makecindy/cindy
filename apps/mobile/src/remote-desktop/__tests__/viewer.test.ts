@@ -2003,6 +2003,21 @@ describe("remote desktop three-segment backdrop", () => {
     expect(v.elements.bg.style.display).toBe("none");
   });
 
+  it("confirms only the switched display screenshot that survives until paint", () => {
+    const view = landscapeViewer();
+    const image = view.elements.image as unknown as { onload: () => void };
+    const presented = () => view.messages.filter((message) => message.type === "framePresented");
+    view.send({ type: "frame", jpeg: "b2xk", displayRevision: 1 });
+    image.onload();
+    view.frame();
+    view.send({ type: "frame", jpeg: "bmV3", displayRevision: 2 });
+    image.onload();
+    view.frame();
+    expect(presented()).toEqual([]);
+    view.frame();
+    expect(presented()).toEqual([{ type: "framePresented", epoch: "bg", displayRevision: 2 }]);
+  });
+
   it("draws JPEG fallback frames into the backdrop canvas", () => {
     const v = landscapeViewer();
     v.bgDraws.length = 0;

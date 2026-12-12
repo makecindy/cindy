@@ -53,6 +53,35 @@ function viewer(lease: string, request: DesktopViewerRequest, regions = false) {
   };
 }
 
+it("binds display readiness to the current attempt or screenshot and clears it with the lease", async () => {
+  const { media, config } = viewer("lease", vi.fn());
+  await config("original");
+  expect(media.streaming("original")).toBe(true);
+  media.displayChanged(false);
+  const first = media.displayRevision;
+  await config("original");
+  expect(media.streaming("original")).toBe(false);
+  expect(media.streaming(undefined)).toBe(false);
+  expect(media.screenshotPresented(undefined)).toBe(false);
+  expect(media.waitingForDisplay).toBe(true);
+  expect(media.screenshotPresented(first)).toBe(true);
+  expect(media.waitingForDisplay).toBe(false);
+  media.displayChanged(false);
+  expect(media.screenshotPresented(first)).toBe(false);
+  await config("replacement");
+  expect(media.waitingForDisplay).toBe(true);
+  expect(media.streaming("replacement")).toBe(true);
+  expect(media.waitingForDisplay).toBe(false);
+  media.displayChanged(true);
+  expect(media.matches("replacement")).toBe(true);
+  expect(media.waitingForDisplay).toBe(false);
+  media.displayChanged(false);
+  media.reset();
+  expect(media.waitingForDisplay).toBe(false);
+  expect(media.screenshotPresented(first)).toBe(false);
+  expect(media.screenshotPresented(undefined)).toBe(true);
+});
+
 it("keeps consent pending local to one viewer and leaves other signaling untouched", async () => {
   const transport = vi.fn(async (request: { lease?: string }) => {
     if (request.lease === "waiting") throw new Error("DESKTOP_CAPTURE_PENDING");

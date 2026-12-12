@@ -291,6 +291,7 @@ export function RemoteDesktopViewerWindow() {
       ? { width: root.current.clientWidth, height: root.current.clientHeight }
       : null;
   const ownDisplay = state?.caps?.displays.find((display) => display.id === state.displayId);
+  const windowTarget = state?.caps?.displays.find((display) => display.id === state.windowTarget);
   const fitted = state?.fittedDisplay ?? null;
   const showWindow = !!windowSize && !sameRatio(windowSize, screenSize);
   const aspectValue = !fitted
@@ -586,6 +587,7 @@ export function RemoteDesktopViewerWindow() {
               <Select
                 label={t('remoteDesktop.display')}
                 className="remote-viewer-display-select"
+                disabled={state?.controlPending}
                 value={state?.displayId ?? ''}
                 options={
                   state?.caps?.displays.map((display) => ({
@@ -593,9 +595,40 @@ export function RemoteDesktopViewerWindow() {
                     label: display.name,
                   })) ?? []
                 }
-                onValueChange={(value) => controller.current?.selectDisplay(value)}
+                onValueChange={(value) => {
+                  if (value === state?.displayId) return;
+                  setModes([]);
+                  setSettings(null);
+                  controller.current?.selectDisplay(value);
+                }}
                 onOpenChange={onSelectOpenChange}
               />
+            )}
+            {state?.caps?.windowDisplay && !state.window && !state.screen && (
+              <div className="remote-viewer-panel-section">
+                <label className="remote-viewer-toggle-row" htmlFor="viewer-follow-window">
+                  <span>{t('remoteDesktop.followWindow')}</span>
+                  <Switch
+                    id="viewer-follow-window"
+                    checked={state.followWindow !== false}
+                    disabled={!state.controlling || state.controlPending}
+                    onCheckedChange={(enabled) => controller.current?.followWindow(enabled)}
+                  />
+                </label>
+                <Button
+                  variant="secondary"
+                  disabled={!state.controlling || state.controlPending}
+                  onClick={async () => {
+                    const owner = generation.current;
+                    setSettings(null);
+                    const moved = await controller.current?.moveWindowHere();
+                    if (owner === generation.current && !moved)
+                      setNotice(t('remoteDesktop.moveWindowFailed'));
+                  }}
+                >
+                  {t('remoteDesktop.moveWindowHere')}
+                </Button>
+              </div>
             )}
             {state?.caps?.videoSettings && (
               <>
@@ -1012,6 +1045,13 @@ export function RemoteDesktopViewerWindow() {
         <span className="sr-only" role="status">
           {state?.safety.privacyActive ? t('remoteDesktop.privacyActive') : ''}
         </span>
+        {windowTarget && state?.controlling && !notice && !persistentSafetyNotice && (
+          <div className="remote-viewer-feedback" role="status">
+            <Button variant="secondary" onClick={() => controller.current?.selectDisplay(windowTarget.id)}>
+              {t('remoteDesktop.windowOnDisplay', { display: windowTarget.name })}
+            </Button>
+          </div>
+        )}
         {(notice || persistentSafetyNotice) && (
           <div className="remote-viewer-feedback" role="status">
             <span>{notice ?? t(`remoteDesktop.${persistentSafetyNotice}`)}</span>

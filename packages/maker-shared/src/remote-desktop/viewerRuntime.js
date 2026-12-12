@@ -1823,6 +1823,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const context = canvas.getContext("2d");
       if (context) {
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        image.onload = null;
         image.src = canvas.toDataURL("image/jpeg", 0.7);
       }
     } catch {
@@ -2149,6 +2150,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (typeof e.data !== "string" || e.data.length > 80000) return;
           const message = JSON.parse(e.data);
           if (message.type === "cursor") receiveCursor(message.cursor);
+          if (message.type === "windowDisplay")
+            post({ type: "windowDisplay", id: message.id, serial: message.serial });
           if (
             message.type === "reply" &&
             typeof message.id === "string" &&
@@ -2628,6 +2631,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "init":
+        image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
         desktopScale = null;
@@ -2701,12 +2705,20 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if ("cursor" in message) receiveCursor(message.cursor);
         else resetCursor();
         const frameEpoch = epoch;
-        image.onload = () => {
-          if (epoch === frameEpoch) {
-            scheduleBackgroundDraw();
+        const loaded = () => {
+          if (epoch !== frameEpoch || image.onload !== loaded) return;
+          scheduleBackgroundDraw();
+          const displayRevision = message.displayRevision;
+          if (displayRevision === undefined) {
             post({ type: "framePresented" });
+            return;
           }
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (epoch === frameEpoch && image.onload === loaded && !nativeVideoActive)
+              post({ type: "framePresented", displayRevision });
+          }));
         };
+        image.onload = loaded;
         image.src = "data:image/jpeg;base64," + message.jpeg;
         break;
       }
@@ -2821,6 +2833,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           sending = false;
         break;
       case "stop":
+        image.onload = null;
         nativeVideoActive = false;
         image.style.visibility = "";
         showKeyboard(false);
