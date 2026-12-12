@@ -60,4 +60,14 @@ describe('desktop device-link transfer codec', () => {
     expect(second).toBe(first);
     expect(desktopTransferCodec.inflateRawBase64!(first, payload.length, 'dict-v1')).toBe(payload);
   });
+
+  it('rejects non-integer, negative, NaN, and infinite maxChars bounds', async () => {
+    const gz = desktopTransferCodec.gzipBase64!('hello');
+    const raw = desktopTransferCodec.deflateRawBase64!('hello', 'dict-v1');
+    for (const invalid of [Number.NaN, -1, Number.POSITIVE_INFINITY, 1.5]) {
+      expect(() => desktopTransferCodec.gunzipBase64!(gz, invalid)).toThrow(RangeError);
+      await expect(desktopTransferCodec.gunzipBase64Async!(gz, invalid)).rejects.toThrow(RangeError);
+      expect(() => desktopTransferCodec.inflateRawBase64!(raw, invalid, 'dict-v1')).toThrow(RangeError);
+    }
+  });
 });

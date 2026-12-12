@@ -1072,7 +1072,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       for (const [peer, last] of this.lastLinkOpens) if (!this.sentRequests.has(last.id)) this.lastLinkOpens.delete(peer);
       if (!resend) {
-        if (this.sentRequests.size >= 10_000) { this.reject(frame, 'BACKPRESSURE'); return; }
+        const existed = this.sentRequests.delete(frame.id);
+        if (!existed && this.sentRequests.size >= 10_000) { this.reject(frame, 'BACKPRESSURE'); return; }
         this.sentRequests.set(frame.id, {
           peer: id,
           at: now,

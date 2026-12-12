@@ -2394,6 +2394,53 @@ it('clears tracked sentRequests on relay-error and evicts expired entries monoto
     onChannelData?.(new Uint8Array(framed));
     expect(sentMap.has('req-prune-fresh')).toBe(false);
     expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-prune-fresh' && m.payload?.dst === remote.deviceId)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-1',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-2',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-3',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    await vi.advanceTimersByTimeAsync(14 * 60 * 1_000 - 2_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-1',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: ['retransmit'] },
+    }));
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1_000);
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-order-4',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    expect(sentMap.has('req-order-2')).toBe(false);
+    expect(sentMap.has('req-order-3')).toBe(false);
+    expect(sentMap.has('req-order-1')).toBe(true);
+    expect(sentMap.has('req-order-4')).toBe(true);
   } finally {
     socket.close();
     vi.useRealTimers();

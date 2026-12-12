@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -666,6 +667,27 @@ rl.on('line', (line) => {
     } finally {
       readSpy.mockRestore();
       session.stop('lease-bp');
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the LinuxCaptureSession SIGKILL timer when child emits error without exit', async () => {
+    vi.useFakeTimers();
+    const session = new LinuxCaptureSession({ env: { DISPLAY: ':99' } });
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: { destroy: vi.fn() },
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: vi.fn(),
+    });
+    try {
+      (session as unknown as { child: typeof fakeChild | null }).child = fakeChild;
+      session.stop();
+      expect(fakeChild.kill).toHaveBeenCalledWith('SIGTERM');
+      fakeChild.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(fakeChild.kill).not.toHaveBeenCalledWith('SIGKILL');
+    } finally {
       vi.useRealTimers();
     }
   });

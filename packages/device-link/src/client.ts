@@ -4558,7 +4558,7 @@ export class DeviceLinkClient {
       } catch (err) {
         if (!pending.sent) {
           peer.pending.delete(seq);
-          peer.pendingBytes -= reservedBytes;
+          peer.pendingBytes -= pending.bytes;
           if (peer.nextSeq === seq + 1) peer.nextSeq = seq;
           throw err;
         }

@@ -17951,4 +17951,68 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       vi.useRealTimers();
     }
   });
+
+  it('rolls back pendingBytes using replaced pending.bytes when sendGuard shrinks payload before frame 0 throws', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ reliablePeerTransport: () => true, timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-rollback',
+        src: 'peer-rollback',
+        payload: {
+          controllerName: 'Phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        },
+      });
+      h.client.sendLinkAccept('peer-rollback', 'open-rollback', {
+        appVersion: '1.0.0',
+        allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+      });
+
+      const ws = h.current();
+      const origSend = ws.send.bind(ws);
+      let failOnce = true;
+      ws.send = (data: string) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('ws write boom');
+        }
+        origSend(data);
+      };
+
+      let authChecks = 0;
+      const revokedPayload: InvokeResultPayload = {
+        ok: false,
+        error: { code: 'ACCESS_REVOKED', message: 'revoked' },
+      };
+      expect(() =>
+        h.client.sendInvokeResult(
+          'peer-rollback',
+          'req-rollback',
+          { ok: true, result: { data: 'X'.repeat(8_000) } },
+          { isAuthorized: () => ++authChecks === 1, revokedPayload },
+        ),
+      ).toThrow('ws write boom');
+
+      const peerMap = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, unknown>; pendingBytes: number }>;
+      }).peerTransport;
+      const peerState = peerMap.get('peer-rollback');
+      expect(authChecks).toBe(2);
+      expect(peerState?.pending.size).toBe(0);
+      expect(peerState?.pendingBytes).toBe(0);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });

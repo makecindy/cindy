@@ -137,3 +137,33 @@ it('ignores late exit of a timed-out startup child and signals video drain to li
     vi.useRealTimers();
   }
 });
+
+it('clears the SIGKILL escalation timer when a terminated child emits error without exit', async () => {
+  vi.useFakeTimers();
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockReset();
+  vi.mocked(spawn).mockReturnValueOnce(child);
+
+  const client = new NativeMediaClient({ binaryPath: process.execPath });
+  try {
+    const start = client.ensureStarted();
+    child.stdout.write('{"type":"ready"}\n');
+    await start;
+
+    client.dispose();
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(child.kill).not.toHaveBeenCalledWith('SIGKILL');
+  } finally {
+    client.dispose();
+    vi.useRealTimers();
+  }
+});

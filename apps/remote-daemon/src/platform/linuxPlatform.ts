@@ -740,7 +740,13 @@ export class LinuxCaptureSession {
         }
       }, 3_000);
       killTimer.unref?.();
-      child.once('exit', () => clearTimeout(killTimer));
+      const clearKillTimer = () => {
+        clearTimeout(killTimer);
+        child.off('exit', clearKillTimer);
+        child.off('error', clearKillTimer);
+      };
+      child.once('exit', clearKillTimer);
+      child.once('error', clearKillTimer);
     }
   }
 

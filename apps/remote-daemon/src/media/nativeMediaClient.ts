@@ -450,7 +450,13 @@ export class NativeMediaClient {
         }
       }, SIGKILL_ESCALATION_MS);
       killTimer.unref?.();
-      target.once('exit', () => clearTimeout(killTimer));
+      const clearKillTimer = () => {
+        clearTimeout(killTimer);
+        target.off('exit', clearKillTimer);
+        target.off('error', clearKillTimer);
+      };
+      target.once('exit', clearKillTimer);
+      target.once('error', clearKillTimer);
     }
   }
 

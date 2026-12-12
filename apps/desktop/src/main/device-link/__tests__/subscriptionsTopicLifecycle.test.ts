@@ -147,4 +147,45 @@ describe('subscriptions topic lifecycle listeners', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cancels offline expiry when controller reconnects via updateControllerMetadata before TTL', () => {
+    vi.useFakeTimers();
+    const expired: string[][] = [];
+    const off = subscriptions.onRememberedControllersExpired((ids) => expired.push([...ids]));
+    try {
+      subscriptions.subscribe('c-meta-rejoin', ['session:s1'], 'Phone', ['cap-a']);
+      subscriptions.clearController('c-meta-rejoin');
+
+      vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS - 5_000);
+      subscriptions.updateControllerMetadata('c-meta-rejoin', 'Phone', ['cap-a']);
+
+      vi.advanceTimersByTime(10_000);
+      expect(expired).toEqual([]);
+      expect(subscriptions.controllerSupports('c-meta-rejoin', 'cap-a')).toBe(true);
+      expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual(['c-meta-rejoin']);
+      expect(subscriptions.getKnownControllerIds()).toEqual(['c-meta-rejoin']);
+    } finally {
+      off();
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires link-open-only controllers that disconnected before subscribing', () => {
+    vi.useFakeTimers();
+    const expired: string[][] = [];
+    const off = subscriptions.onRememberedControllersExpired((ids) => expired.push([...ids]));
+    try {
+      subscriptions.updateControllerMetadata('c-link-only', 'Phone', ['cap-b']);
+      expect(subscriptions.controllerSupports('c-link-only', 'cap-b')).toBe(true);
+
+      expect(subscriptions.clearController('c-link-only')).toBe(false);
+      vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 10);
+
+      expect(expired).toEqual([['c-link-only']]);
+      expect(subscriptions.controllerSupports('c-link-only', 'cap-b')).toBe(false);
+    } finally {
+      off();
+      vi.useRealTimers();
+    }
+  });
 });

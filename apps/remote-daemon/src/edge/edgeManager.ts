@@ -157,6 +157,7 @@ export class RemoteDaemonEdgeManager {
   private configInFlight = false;
   private readonly configWaiters: Array<() => void> = [];
   private configGeneration = 0;
+  private edgeGeneration = 0;
   private revokedControllersSnapshot: string[];
   private remoteControlEnabledSnapshot: boolean;
   private remoteDesktopEnabledSnapshot: boolean;
@@ -359,13 +360,14 @@ export class RemoteDaemonEdgeManager {
       next = this.validateConfig(raw);
     } catch (error) {
       if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl) {
+        const invalidGeneration = ++this.configGeneration;
         return this.withConfigLock(async () => {
           if (
             !this.disposed &&
+            this.configGeneration === invalidGeneration &&
             this.activeConfig &&
             (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)
           ) {
-            this.configGeneration += 1;
             await this.revokeLocked('disabled');
           }
           throw error;
@@ -471,7 +473,8 @@ export class RemoteDaemonEdgeManager {
     this.daemon.setEdgeAuthMode(next.mode);
     this.daemon.setEdgeIssue(null);
 
-    const edge = this.createEdge(next, generation);
+    const edgeGeneration = ++this.edgeGeneration;
+    const edge = this.createEdge(next, edgeGeneration);
     this.activeEdge = edge;
     edge.start();
   }
@@ -481,10 +484,10 @@ export class RemoteDaemonEdgeManager {
       config.rootPublicKey, undefined, { fetch: this.fetchImpl });
   }
 
-  private createEdge(config: RemoteDaemonEdgeConfig, generation: number): DeviceLinkEdge {
+  private createEdge(config: RemoteDaemonEdgeConfig, edgeGeneration: number): DeviceLinkEdge {
     let createdEdge: DeviceLinkEdge | null = null;
     const isCurrentEdge = () =>
-      !this.disposed && this.configGeneration === generation && this.activeEdge === createdEdge;
+      !this.disposed && this.edgeGeneration === edgeGeneration && this.activeEdge === createdEdge;
     const onConnectionIssue = (issue: { kind: string; detail?: string } | null) => {
       if (!isCurrentEdge()) return;
       this.activeIssue = issue?.kind ?? null;
@@ -517,7 +520,7 @@ export class RemoteDaemonEdgeManager {
     if (config.mode === 'self-hosted-relay') {
       const frameAuth = this.createSelfHostedFrameAuth(
         config,
-        () => !this.disposed && this.configGeneration === generation,
+        () => !this.disposed && this.edgeGeneration === edgeGeneration,
       );
       createdEdge = new DeviceLinkEdge({
         daemon: this.daemon,
@@ -766,6 +769,7 @@ export class RemoteDaemonEdgeManager {
   }
 
   private stopCurrentEdge(): void {
+    this.edgeGeneration += 1;
     if (this.relayFrameAuthTimer) {
       clearInterval(this.relayFrameAuthTimer);
       this.relayFrameAuthTimer = null;

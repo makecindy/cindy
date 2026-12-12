@@ -289,6 +289,7 @@ export function updateControllerMetadata(
   name: string,
   capabilities?: readonly string[],
 ): boolean {
+  if (disconnectedAtByController.delete(deviceId)) scheduleRememberedOfflineSweep();
   const e = registry.get(deviceId);
   if (capabilities) {
     const normalized = normalizeCapabilities(capabilities);
@@ -340,7 +341,10 @@ export function unsubscribe(deviceId: string, topics: readonly string[]): void {
 export function clearController(deviceId: string): boolean {
   clearHistoryViews(deviceId);
   const e = registry.get(deviceId);
-  if (!e) return false;
+  if (!e) {
+    if (!disconnectedAtByController.has(deviceId)) markControllerOfflineRemembered(deviceId);
+    return false;
+  }
   const held = [...e.topics];
   registry.delete(deviceId);
   markControllerOfflineRemembered(deviceId);
