@@ -87,7 +87,23 @@ export type ChannelOverloadRecoveryDecision =
       maxTotalAttempts: number;
     };
 
+function isInterruptedCapacityReconnect(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const record = data as Record<string, unknown>;
+  const attempt = readNumberField(record, 'reconnectAttempt');
+  const limit = readNumberField(record, 'reconnectMaxAttempts');
+  return record.reason === UPSTREAM_OVERLOAD_REASON &&
+    record.codexErrorInfo === 'serverOverloaded' &&
+    record.isTerminal === true && record.willRetry === false &&
+    record.pendingToolCount === 0 &&
+    attempt !== undefined && limit !== undefined &&
+    Number.isSafeInteger(attempt) && Number.isSafeInteger(limit) &&
+    attempt > 0 && attempt < limit;
+}
+
 export function decideChannelOverloadRecovery(input: {
+  channel?: string;
+  botFallback?: boolean;
   errorData: unknown;
   errorReason?: string | null;
   sameSourceAttempt: number;
@@ -123,11 +139,14 @@ export function decideChannelOverloadRecovery(input: {
     }
     return { action: 'switch-model-group', delayMs: 0, maxTotalAttempts };
   }
-  const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
-  if (input.sameSourceAttempt >= maxSameSource) return { action: 'stop' };
+  let maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
   if (!input.hasOutput && input.hadInTurnOverloadRetry && !input.canSwitchAccount) {
-    return { action: 'stop' };
+    if (input.channel !== 'feishu' || input.botFallback || !isInterruptedCapacityReconnect(input.errorData)) {
+      return { action: 'stop' };
+    }
+    maxSameSource = Math.min(maxSameSource, 1);
   }
+  if (input.sameSourceAttempt >= maxSameSource) return { action: 'stop' };
   const attempt = input.sameSourceAttempt + 1;
   return {
     action: 'retry-same-source',
@@ -486,6 +505,7 @@ export type ChannelFallbackRecoveryDecision =
     };
 
 export function decideChannelFallbackRecovery(input: {
+  channel?: string;
   errorData: unknown;
   errorReason?: string | null;
   sameSourceAttempt: number;

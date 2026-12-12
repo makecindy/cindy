@@ -2292,6 +2292,7 @@ export function createMakerHookSessionRunner(
             : [false, false, false];
           const recovery = canEvaluateRecovery && !req.isCancelRequested?.() && accountStillCurrent()
             ? decideChannelFallbackRecovery({
+                channel: req.source?.im,
                 errorData: errData,
                 errorReason: errReason,
                 sameSourceAttempt: sameSourceRetryAttempt,
@@ -2404,10 +2405,10 @@ export function createMakerHookSessionRunner(
               }, 200);
               poll.unref?.();
             });
-            if (req.isCancelRequested?.() || !accountStillCurrent()) {
+            if (req.isCancelRequested?.() || req.cancelSignal?.aborted || !accountStillCurrent()) {
               notifyTurnTerminalOnce();
               return fail(
-                req.isCancelRequested?.()
+                req.isCancelRequested?.() || req.cancelSignal?.aborted
                   ? imText('imBot.text.hook.run.cancelledBeforeRun')
                   : (err instanceof Error ? err.message : String(err)),
                 '',

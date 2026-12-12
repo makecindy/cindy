@@ -3830,6 +3830,65 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     }
   });
 
+  it.each(['recover', 'overload', 'cancel'])('飞书零输出首轮重连中断只补试一次，保留原请求和单次回执 %s', async (result) => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      const first = makeManualSession('sess-new');
+      const second = makeManualSession('sess-new');
+      fakeMaker.createSession.mockResolvedValueOnce(first);
+      if (result !== 'cancel') fakeMaker.createSession.mockResolvedValueOnce(second);
+      const onTurnTerminal = vi.fn();
+      const abort = new AbortController();
+      const progress: string[] = [];
+      const pending = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'feishu', userText: '查进度' },
+        laneKind: 'group',
+        prompt: '查进度',
+        cancelSignal: abort.signal,
+        onTurnTerminal,
+        onProgress: (text) => progress.push(text),
+      }));
+      const stall = () => {
+        const emit = h.eventCbs.get('sess-new')!;
+        emit({ type: 'error', data: {
+          message: 'Reconnecting... 1/5', codexErrorInfo: 'serverOverloaded', isTerminal: false, willRetry: true,
+        } });
+        emit({ type: 'error', data: {
+          message: 'Selected model is at capacity.', reason: 'upstream-overload',
+          codexErrorInfo: 'serverOverloaded', isTerminal: true, willRetry: false,
+          reconnectAttempt: 1, reconnectMaxAttempts: 5, pendingToolCount: 0,
+        } });
+      };
+      await vi.advanceTimersByTimeAsync(0);
+      stall();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onTurnTerminal).not.toHaveBeenCalled();
+      if (result === 'cancel') abort.abort();
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (result !== 'cancel') {
+        expect(progress.join('')).toContain('自动重试');
+        expect(second.send).toHaveBeenCalledTimes(1);
+        expect(second.send.mock.calls[0]?.[0]).toEqual(first.send.mock.calls[0]?.[0]);
+        if (result === 'recover') {
+          h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '已恢复', isFinal: true } });
+          h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+        } else {
+          stall();
+        }
+      }
+      const outcome = await pending;
+      expect(outcome.status).toBe(result === 'recover' ? 'ok' : 'error');
+      if (result === 'recover') expect(outcome.finalText).toBe('已恢复');
+      if (result === 'overload') expect(outcome.errorMessage).toContain('模型服务繁忙');
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(result === 'cancel' ? 1 : 2);
+      expect(h.createMessage).toHaveBeenCalledTimes(1);
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('零产出且底层已过载重试耗尽、同池又无可切换账号时直接以本地化错误收口', async () => {
     setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>

@@ -4956,6 +4956,7 @@ export function createTurnRunner(
       state.providerId = resolvedProviderId;
     }
     const decision = decideChannelFallbackRecovery({
+      channel,
       errorData: errData,
       sameSourceAttempt: turn.sameSourceOverloadRetryCount,
       totalAttempt: turn.overloadRetryCount,
