@@ -41,5 +41,8 @@ export async function readMessagesAround(
   const before = await side(true);
   const after = await side(false);
   const rows = [...before.reverse(), anchor, ...after];
-  return hydrateLegacyUserTurnCosts((restoreTaskImages ? await restoreTaskImages(client, rows) : rows).map(messageToCamelWithRowid));
+  return hydrateLegacyUserTurnCosts(
+    (restoreTaskImages ? await restoreTaskImages(client, rows) : rows).map(messageToCamelWithRowid),
+    { clearedAtMs: sessionRow.clearedAt ?? null, contiguousWindow: true },
+  );
 }

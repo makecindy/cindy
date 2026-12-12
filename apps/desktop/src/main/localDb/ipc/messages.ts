@@ -418,6 +418,7 @@ export function registerMessageIpc(
 
       const rows = await hydrateLegacyUserTurnCosts(
         (await restoreTaskImageRows(imageDbClient, [...before.reverse(), anchor, ...after])).map(messageToCamelWithRowid),
+        { clearedAtMs, contiguousWindow: true },
       );
       return capReferenceMessageRows(rows, contentCharLimit);
     },
