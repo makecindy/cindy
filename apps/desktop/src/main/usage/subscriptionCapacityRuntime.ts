@@ -23,6 +23,7 @@ import {
   resolveObservedPluginCapacityPool,
   selectCodexGenericCapacityBucket,
   extractCodexCapacityWindows,
+  localCapacityBookingSpanStartMs,
   type CapacityTurnAccount,
 } from './subscriptionCapacityQuota.js';
 import type { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
@@ -236,6 +237,7 @@ export function recordSubscriptionCapacityTurn(
     const target = resolveTurnTarget(signal, atMs, store);
     if (!target) return false;
 
+    const spanStartMs = localCapacityBookingSpanStartMs(signal.sessionId);
     let recorded = false;
     for (const pool of target.poolKeys) {
       if (
@@ -248,6 +250,7 @@ export function recordSubscriptionCapacityTurn(
           cacheReadTokens: Math.max(0, signal.tokens.cacheReadTokens),
           weightedTokens,
           atMs,
+          ...(spanStartMs !== undefined ? { spanStartMs } : {}),
         })
       ) {
         recorded = true;
