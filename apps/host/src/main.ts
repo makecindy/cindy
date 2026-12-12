@@ -257,6 +257,7 @@ import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src
 import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
+import { startMemoryLog } from '../../desktop/src/main/process-monitor/memory-log.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
@@ -5810,10 +5811,16 @@ server.listen(PORT, '127.0.0.1', () => {
   });
 });
 
+const stopMemoryLog = startMemoryLog({
+  memoryUsage: () => process.memoryUsage(),
+  log: createLogger('memory-usage'),
+  intervalMs: 10 * 60_000,
+});
 let shuttingDown = false;
 const stop = () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopMemoryLog();
   authClosed = true;
   loginFlow.dispose();
   endAuthRefreshes();

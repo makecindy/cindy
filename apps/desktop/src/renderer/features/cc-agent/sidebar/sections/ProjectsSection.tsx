@@ -463,7 +463,7 @@ export function ProjectsSection({
   const urgentSet = useSessionAttentionUrgencySet();
   const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
-  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
   const collapsedAttentionToneFor = useCallback(
     (sessions: readonly Session[]) =>
       resolveCollapsedProjectAttentionTone({
@@ -545,21 +545,10 @@ export function ProjectsSection({
     viewedPriorityHold.recentlyViewedAtMs = priorityHold.recentlyViewedAtMs;
   }, [hasPairedPriority, priorityHold]);
 
-  const lampAgg = useMemo(() => {
-    const cache = new WeakMap<readonly Session[], SessionLampAggregate>();
-    return (list: readonly Session[]): SessionLampAggregate => {
-      const previous = cache.get(list);
-      const lamp = aggregateSessionLamps(list, {
-        runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
-      });
-      if (previous?.running === lamp.running && previous.dotTone === lamp.dotTone) return previous;
-      cache.set(list, lamp);
-      return lamp;
-    };
-  },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSet, remoteActivityRevision],
-  );
+  const lampAgg = (list: readonly Session[]): SessionLampAggregate =>
+    aggregateSessionLamps(list, {
+      runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
+    });
   const sortingPriorityContext = filter.sortBy === 'priority' ? priorityContext : undefined;
   const startingSessionIds = useStartingSessionIds();
   const startingTurnBaselines = useRef(new Map<string, number>());
@@ -933,7 +922,11 @@ export function ProjectsSection({
       }
       parentSectionCollapsed={false}
       lamp={lampAgg(project.sessions)}
-      foldExemptSessionIds={lampFoldExemptIds}
+      foldExemptSessionIds={
+        lampFoldExemptIds.size > 0 && project.sessions.some((session) => lampFoldExemptIds.has(session.id))
+          ? lampFoldExemptIds
+          : undefined
+      }
       activeSessionId={
         project.sessions.some((session) => session.id === activeSessionId)
           ? activeSessionId

@@ -411,6 +411,44 @@ it.each([
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['DEVICE_LINK_DEVICE_OFFLINE', 'queue', true],
+  ['DEVICE_LINK_DEVICE_OFFLINE', 'steer', false],
+  ['PERMISSION_DENIED', 'queue', false],
+] as const)('handles an assigned remote Codex probe failure (%s, %s)', async (code, deliveryMode, proceeds) => {
+  const invoke = vi.fn(async () => { throw new Error(`[${code}] probe failed`); });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send, enqueue } = setup({
+    proceed: false, vendor: 'codex', gate: result.current,
+    catalogDeviceId: 'source-mac', currentAgentDeviceId: 'source-mac',
+  });
+  await expect(send('next message', 'model', '', 'ask', undefined, undefined, { literalText: true, deliveryMode }))
+    .resolves.toBe(proceeds);
+  expect(enqueue).toHaveBeenCalledTimes(proceeds ? 1 : 0);
+  expect(confirm).toHaveBeenCalledTimes(proceeds ? 0 : 1);
+});
+
+it.each(['different-device', 'missing-binary'] as const)('still checks the proposed remote Codex source (%s)', async (scenario) => {
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (scenario === 'missing-binary' && channel === 'maker:agent:status') {
+      return { binaryReady: false, authReady: false };
+    }
+    throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] probe failed');
+  });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send, enqueue } = setup({
+    proceed: false, vendor: 'codex', gate: result.current,
+    catalogDeviceId: 'source-mac', currentAgentDeviceId: 'source-mac',
+    ...(scenario === 'different-device' ? { switchAgentDeviceId: 'other-mac' } : {}),
+  });
+  await expect(send('next message', 'model', '', 'ask', undefined, undefined, { literalText: true, deliveryMode: 'queue' }))
+    .resolves.toBe(false);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledOnce();
+});
+
 it.each([undefined, 'ssh-host'])('keeps local/SSH sends on the existing local readiness path (%s)', async remoteHostId => {
   revalidate.mockResolvedValue('ready');
   const invoke = vi.fn();

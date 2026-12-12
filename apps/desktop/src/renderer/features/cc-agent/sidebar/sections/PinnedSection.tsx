@@ -46,7 +46,7 @@ import {
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useActionableAgentIslandActivities } from '@/state/agentIslandActivity';
 import {
   useManualUnreadRemoteRowKeys,
   useSessionAttentionKinds,
@@ -216,10 +216,10 @@ export function PinnedSection({
     setCollapsed(!collapsed);
   }, [collapsed]);
 
-  const activities = useAgentIslandActivityMap();
+  const activities = useActionableAgentIslandActivities();
   const attentionKinds = useSessionAttentionKinds();
   const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
-  useRemoteSessionActivityRevision();
+  useRemoteSessionActivityRevision('phase');
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)
     || (session.deviceLinkDeviceId
       ? manualUnreadRemoteRows.has(sessionRowKey(session))
