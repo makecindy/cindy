@@ -242,7 +242,6 @@ describe('sidebar display settings menu', () => {
     expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('1 项生效');
     const submenu = await openSubmenu(/^筛选/);
     expect(within(submenu).queryByText('任务状态')).toBeNull();
-    expect(within(submenu).queryByRole('menuitemcheckbox')).toBeNull();
     const harness = await openSubmenu(/^Harness/);
     const checked = (name: string) =>
       within(harness).getByRole('menuitemcheckbox', { name }).getAttribute('aria-checked');
@@ -360,13 +359,14 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
 });
 
-it('shows hidden teammates as a checked hide option that returns to all', async () => {
+it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {
   const filter = makeFilter({ creators: 'none' });
   render(<Preview filter={filter} />);
   expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="伙伴的任务"]')).toBeTruthy();
   const hidden = await openSubmenu(/^隐藏/);
-  const teammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
-  expect(teammates.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(teammates);
+  const hideTeammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
+  expect(hideTeammates.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(hideTeammates);
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
 });

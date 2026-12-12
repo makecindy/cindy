@@ -178,32 +178,66 @@ function joinLocalized(
   return parts.slice(0, -1).join(translate(keys.joiner)) + translate(keys.last) + parts[parts.length - 1];
 }
 
+const RESUMABLE_ACTIVITY_CATEGORIES = new Set<RelaunchActivityCategory>([
+  'companion',
+  'conversation',
+]);
+
+export function hasNonResumableRelaunchActivity(summary: RelaunchActivitySummary | null): boolean {
+  if (!summary || summary.categories.length === 0) return true;
+  return summary.categories.some((category) => !RESUMABLE_ACTIVITY_CATEGORIES.has(category));
+}
+
+function formatCategoryList(
+  categories: readonly RelaunchActivityCategory[],
+  companionNames: readonly string[],
+  translate: (key: string, vars?: Record<string, string>) => string,
+): string {
+  const parts = categories.map((category) => {
+    if (category !== 'companion' || companionNames.length === 0
+      || companionNames.length > MAX_LISTED_COMPANION_NAMES) {
+      return translate(CATEGORY_KEYS[category]);
+    }
+    const names = joinLocalized(companionNames, (key) => translate(key), {
+      joiner: 'update.banner.activityNameJoiner',
+      pair: 'update.banner.activityNameJoinerPair',
+      last: 'update.banner.activityNameJoinerLast',
+    });
+    const key = companionNames.length === 1
+      ? 'update.banner.activity.companionOne'
+      : 'update.banner.activity.companionOther';
+    return translate(key, { names });
+  });
+  return joinLocalized(parts, (key) => translate(key), {
+    joiner: 'update.banner.activityJoiner',
+    pair: 'update.banner.activityJoinerPair',
+    last: 'update.banner.activityJoinerLast',
+  });
+}
+
 export function formatRelaunchActivityHint(
   translate: (key: string, vars?: Record<string, string>) => string,
   summary: RelaunchActivitySummary | null,
 ): string | null {
   if (!summary || summary.categories.length === 0) return null;
-  const parts = summary.categories.map((category) => {
-    if (category !== 'companion' || summary.companionNames.length === 0
-      || summary.companionNames.length > MAX_LISTED_COMPANION_NAMES) {
-      return translate(CATEGORY_KEYS[category]);
-    }
-    const names = joinLocalized(summary.companionNames, (key) => translate(key), {
-      joiner: 'update.banner.activityNameJoiner',
-      pair: 'update.banner.activityNameJoinerPair',
-      last: 'update.banner.activityNameJoinerLast',
+  const resumableCategories = summary.categories.filter((category) =>
+    RESUMABLE_ACTIVITY_CATEGORIES.has(category));
+  const nonResumableCategories = summary.categories.filter((category) =>
+    !RESUMABLE_ACTIVITY_CATEGORIES.has(category));
+  if (resumableCategories.length > 0 && nonResumableCategories.length > 0) {
+    return translate('update.banner.confirmBusyMixed', {
+      resumable: formatCategoryList(resumableCategories, summary.companionNames, translate),
+      nonResumable: formatCategoryList(nonResumableCategories, summary.companionNames, translate),
     });
-    const key = summary.companionNames.length === 1
-      ? 'update.banner.activity.companionOne'
-      : 'update.banner.activity.companionOther';
-    return translate(key, { names });
+  }
+  if (resumableCategories.length > 0) {
+    return translate('update.banner.confirmBusyResumable', {
+      activities: formatCategoryList(resumableCategories, summary.companionNames, translate),
+    });
+  }
+  return translate('update.banner.confirmBusyActivities', {
+    activities: formatCategoryList(nonResumableCategories, summary.companionNames, translate),
   });
-  const activities = joinLocalized(parts, (key) => translate(key), {
-    joiner: 'update.banner.activityJoiner',
-    pair: 'update.banner.activityJoinerPair',
-    last: 'update.banner.activityJoinerLast',
-  });
-  return translate('update.banner.confirmBusyActivities', { activities });
 }
 
 export function normalizeRelaunchActivitySummary(value: unknown): {

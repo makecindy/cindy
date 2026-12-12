@@ -1,4 +1,5 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
+import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
@@ -132,6 +133,56 @@ it('persists native sampling uncertainty and releases exact accepted items witho
   clearSessionPersistState(sessionId);
 });
 
+it('flushes sampling metadata behind only its own session and unattributed durable writes', async () => {
+  const busy = 'sampling-flush-busy';
+  const idle = 'sampling-flush-idle';
+  for (const id of [busy, idle]) {
+    clearSessionPersistState(id);
+    noteSessionAgentKind(id, 'codex');
+  }
+  await drainPersistQueue();
+  let releaseBusy = () => {};
+  let releaseExternal = () => {};
+  const externalGate = new Promise<void>(resolve => { releaseExternal = resolve; });
+  const busyWriting = new Promise<void>(entered => {
+    vi.mocked(createMessage).mockImplementationOnce(() => new Promise(resolve => {
+      releaseBusy = () => resolve({} as never);
+      entered();
+    }));
+  });
+  try {
+    onAssistantTextEvent(busy, { agentMessageId: 'item', text: 'still writing', isFinal: true }, null);
+    await busyWriting;
+    const settled: string[] = [];
+    const track = (label: string, flush: Promise<boolean>) => flush.then(flushed => {
+      settled.push(label);
+      return flushed;
+    });
+    const idleFlush = track('idle', flushAssistantSamplingMetadata(idle));
+    const busyFlush = track('busy', flushAssistantSamplingMetadata(busy));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle']);
+    const external = enqueueDurableWrite('unattributed-write', () => externalGate);
+    const idleBehindExternal = track('idle-behind-external', flushAssistantSamplingMetadata(idle));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle']);
+    releaseBusy();
+    await busyFlush;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle', 'busy']);
+    releaseExternal();
+    await external;
+    expect(await idleBehindExternal).toBe(true);
+    expect(await idleFlush).toBe(true);
+    expect(settled).toEqual(['idle', 'busy', 'idle-behind-external']);
+  } finally {
+    releaseBusy();
+    releaseExternal();
+    await drainPersistQueue();
+    for (const id of [busy, idle]) clearSessionPersistState(id);
+  }
+});
+
 it.each(['accepted', 'failed'])('retries a rejected %s metadata patch and retires its native runtime on close', async outcome => {
   const sessionId = `sampling-retry-${outcome}`;
   clearSessionPersistState(sessionId);
@@ -252,6 +303,7 @@ import {
   flushOrphanToolResults,
   isSuccessfulCodexDoneEventData,
   onTurnErrorEvent,
+  recordStartupError,
   captureDeferredTurnError,
   persistDeferredTurnError,
   reserveTurnErrorPersistId,
@@ -4177,7 +4229,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     }
     await flushWrites();
     const [, body] = vi.mocked(createMessage).mock.calls[0];
-    expect(body.content).toEqual(expected);
+    expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
   });
 
   it('persists only bounded output-limit usage for later history rendering', async () => {
@@ -4220,6 +4272,26 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     );
   });
 
+  it('publishes one independent startup receipt without settling another active turn', async () => {
+    noteTurnStarted(SESSION);
+    noteSessionAgentKind(SESSION, 'pi');
+    const first = onAssistantTextEvent(SESSION, { text: 'Hello ', isFinal: false }, null);
+    recordStartupError(SESSION, 'missing credentials', 'failed-mention');
+    recordStartupError(SESSION, 'missing credentials', 'failed-mention');
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => row.role)).toEqual(['error']);
+    expect(mockSend).not.toHaveBeenCalled();
+    const final = onAssistantTextEvent(SESSION, { text: 'Hello world', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
+    await flushWrites();
+    expect(first).toBeTruthy();
+    expect(final).toBe(first);
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => [row.role, row.content])).toEqual([
+      ['error', { message: 'missing credentials', occurredAtMs: expect.any(Number) }],
+      ['assistant', 'Hello world'],
+    ]);
+  });
+
   it('message 为空 → 不落库也不发脏信号', async () => {
     expect(onTurnErrorEvent(SESSION, { reason: 'turn-failed' })).toBeUndefined();
     expect(onTurnErrorEvent(SESSION, null)).toBeUndefined();
@@ -4228,11 +4300,11 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('reason / sdkError 缺省时 content 只含 message', async () => {
+  it('reason / sdkError 缺省时仍记录实际报错时间', async () => {
     onTurnErrorEvent(SESSION, { message: 'boom' });
     await flushWrites();
     const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
-    expect((bodyArg as { content: unknown }).content).toEqual({ message: 'boom' });
+    expect((bodyArg as { content: unknown }).content).toEqual({ message: 'boom', occurredAtMs: expect.any(Number) });
   });
 
   it('redacts credentials before writing terminal errors to the local database', async () => {
@@ -4274,16 +4346,23 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect('providerId' in body.content).toBe(false);
   });
 
-  it('error 前的在飞 assistant 文本先 flush 落库,error 行排在其后', async () => {
-    onAssistantTextEvent(SESSION, { text: '正在收尾…', isFinal: false }, null);
-    onTurnErrorEvent(SESSION, { message: 'turn 崩了' });
+  it('长时间静默后报错时保留消息排序并单独记录报错时间', async () => {
+    const occurredAt = Date.now();
+    const earlierAt = occurredAt - 5 * 60 * 60 * 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(earlierAt);
+    try {
+      onAssistantTextEvent(SESSION, { text: '正在收尾…', isFinal: false }, null);
+      clock.mockReturnValue(occurredAt);
+      onTurnErrorEvent(SESSION, { message: 'turn 崩了' });
+    } finally {
+      clock.mockRestore();
+    }
 
     await flushWrites();
     expect(createMessage).toHaveBeenCalledTimes(2);
-    const roles = vi.mocked(createMessage).mock.calls.map(
-      (c) => (c[1] as { role: string }).role,
-    );
-    expect(roles).toEqual(['assistant', 'error']);
+    const [assistant, error] = vi.mocked(createMessage).mock.calls.map(([, body]) => body);
+    expect(assistant).toMatchObject({ role: 'assistant', createdAt: earlierAt });
+    expect(error).toMatchObject({ role: 'error', createdAt: earlierAt + 1, content: { occurredAtMs: occurredAt } });
   });
 
   it.each([undefined, 'native-item'])('error 事件自带的 agentMeta 透传给 flush 边界与 error 行(rewind/fork 锚点不丢, item=%s)', async (agentMessageId) => {
@@ -4401,7 +4480,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
         SESSION,
         expect.objectContaining({
           role: 'error',
-          content: { message: '换电脑没成', reason: 'usage_limit' },
+          content: { message: '换电脑没成', reason: 'usage_limit', occurredAtMs: occurredAt },
           agentMeta: { uuid: 'failed-turn' },
           createdAt: occurredAt + 1,
         }),
@@ -4432,7 +4511,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       await flushWrites();
       expect(createMessage).toHaveBeenCalledWith(
         SESSION,
-        expect.objectContaining({ role: 'error', content: { message: 'agent stopped' } }),
+        expect.objectContaining({ role: 'error', content: { message: 'agent stopped', occurredAtMs: row!.occurredAt } }),
         expect.anything(),
       );
     });
@@ -4793,6 +4872,21 @@ describe('媒体 echo 兜底:flushOrphanToolResults 从 fallback 池认领', () 
 });
 
 describe('ask_user persist first-write-wins', () => {
+  it('retains async delivery when a question is created and cancelled', async () => {
+    const request = {
+      kind: 'ask_user_question', requestId: 'async-request', delivery: 'async', questions: [{ question: 'What color?' }],
+    };
+    const persistId = onInteractionMessage(SESSION, request);
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request, { dismissed: true });
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({
+      role: 'ask_user', content: expect.objectContaining({ status: 'pending', delivery: 'async' }),
+    }), expect.objectContaining({ shouldBroadcast: expect.any(Function) }));
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, persistId,
+      expect.objectContaining({ status: 'cancelled', delivery: 'async' }),
+      { text: '', acceptedAt: expect.any(Number) });
+  });
+
   it('persists a withdrawal reason with the existing cancelled status', async () => {
     const request = { kind: 'ask_user_question', requestId: 'obsolete-question', questions: [{ question: 'Logged in?' }] };
     const persistId = onInteractionMessage(SESSION, request);
@@ -5095,6 +5189,11 @@ it('persists process media on its accepted result and broadcasts the durable row
   ] });
   expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, expect.anything(), ownerScopeState.scope);
   expect(materializeToolProcessMedia).toHaveBeenCalled();
+  const storedFromBytes = vi.mocked(materializeToolProcessMedia).mock.calls.at(-1)![4]!;
+  const stored = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
+  storedFromBytes(stored);
+  expect(taskMediaFromBytes.has(SESSION, stored)).toBe(true);
+  expect(taskMediaFromBytes.has(SESSION + '-other', stored)).toBe(false);
 });
 
 it('keeps unrelated writes flowing and merges later summaries with process media', async () => {

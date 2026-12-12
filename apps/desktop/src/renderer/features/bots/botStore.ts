@@ -1139,6 +1139,6 @@ export function removeBotProfile(id: string): void {
 }
 
 export async function retryBotInvitation(id: string): Promise<void> {
-  await botsApi()?.update({ id, retryInvitation: true });
+  await botsApi()?.retryInvitation(id);
   refreshBotProfiles();
 }

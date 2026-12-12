@@ -199,12 +199,12 @@ export class McpAppController {
   }
   private suspended = false;
   private visibilityDelivery: Promise<void> = Promise.resolve();
-  suspend(): Promise<void> {
+  suspend(windowHidden = false): Promise<void> {
     if (this.document?.transport !== 'sandbox' || this.closing || this.suspended) return this.visibilityDelivery;
     this.suspended = true;
     const viewId = this.document.viewId;
     return this.visibilityDelivery = this.visibilityDelivery.then(async () => {
-      if (!this.closing) await this.invoke(this.sessionId, { op: 'suspend', viewId });
+      if (!this.closing) await this.invoke(this.sessionId, { op: 'suspend', viewId, ...(windowHidden ? { windowHidden: true } : {}) });
     });
   }
   resume(): Promise<void> {
@@ -350,7 +350,8 @@ export class McpAppController {
   }
 }
 export function mcpAppFailureKey(error: unknown):
-  'mcpApps.updateRequired' | 'mcpApps.loadFailed' | 'mcpApps.viewLimit' | 'mcpApps.sessionDisabled' | 'mcpApps.sessionUninstalled' {
+  'mcpApps.updateRequired' | 'mcpApps.loadFailed' | 'mcpApps.viewLimit' | 'mcpApps.sessionDisabled' | 'mcpApps.sessionUninstalled' | 'mcpApps.openOnPluginComputer' {
+  if (/\bMCP_APP_PACKAGE_ASSETS_LOCAL_ONLY\b/.test(String(error))) return 'mcpApps.openOnPluginComputer';
   if (/MCP_APP_PLUGIN_DISABLED/.test(String(error))) return 'mcpApps.sessionDisabled';
   if (/MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) return 'mcpApps.sessionUninstalled';
   if (/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) return 'mcpApps.viewLimit';

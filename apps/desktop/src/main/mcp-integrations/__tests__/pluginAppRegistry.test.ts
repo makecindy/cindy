@@ -6,8 +6,10 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { sharedPluginConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
 import { McpAppsHost, appServerRevision, type McpAppResourceBinding } from '../../mcp-apps/host.js';
+import { handleMcpAppOperation } from '../../mcp-apps/operations.js';
 import { validateGhostManifest, validateNormalizedGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
 import {
   findInstalledGhostByInstanceId,
@@ -150,6 +152,7 @@ it('uses the new locale for cards published after a locale-only refresh', async 
   const owner = {};
   const records: McpAppRecord[] = [];
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner, config: readAppServer,
     readCard: async () => { throw new Error('no existing card'); },
     writeCard: async (_session, _client, record) => { records.push(record); },
@@ -320,6 +323,104 @@ it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
   }
 });
 
+it.each([false, true])('gates a local-only resource from remote opens and resource reads (assets=%s)', async multipleFiles => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-local-view-'));
+  const f = fixture();
+  f.ghost.dir = dir;
+  const resourceUri = 'ui://form';
+  const file = multipleFiles ? 'ui/form.html' : 'form.html';
+  const html = '<p>Open on the execution computer</p>';
+  f.ghost.manifest.mcpApps = { ui: {
+    resources: [
+      { uri: resourceUri, file, localOnly: true, ...(multipleFiles && { assetRoot: 'ui' }) },
+      { uri: 'ui://summary', file: 'summary.html' },
+    ],
+    tools: { open: { resourceUri } },
+  } };
+  f.refresh();
+  const config = readAppServer(pluginAppServerId(f.ghost))!;
+  const owner = {};
+  const serverRevision = appServerRevision(config);
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: readAppServer,
+    readCard: async () => ({ version: 1, serverId: config.id, serverRevision, resourceUri,
+      tool: { name: 'open', description: 'Open', inputSchema: { type: 'object' } },
+      arguments: {}, result: { content: [] } }),
+    writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+  });
+  const binding: McpAppResourceBinding = {
+    config, id: 'named', title: 'Named', serverId: config.id, serverRevision, resourceUri,
+    assertCurrent: async () => config.plugin!.assertCurrent(),
+  };
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  try {
+    for (const caller of ['device:desktop', 'device:phone']) {
+      for (const preference of [{}, { viewPackage: 1 }]) {
+        await expect(handleMcpAppOperation(host, caller, 'task', { op: 'open', clientId: 'card', ...preference },
+          undefined, undefined, undefined, true)).rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+        await expect(handleMcpAppOperation(host, caller, 'task', { op: 'open-session', ...preference },
+          undefined, async () => binding, undefined, true)).rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+      }
+      await expect(host.openResource(caller, null, binding, {})).rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    }
+    expect(state.reads).toBe(0);
+
+    await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await fs.writeFile(path.join(dir, file), html);
+    await fs.writeFile(path.join(dir, 'summary.html'), '<p>Summary</p>');
+    state.realFiles = true;
+    const supply = vi.fn();
+    for (const input of [
+      { op: 'open', clientId: 'card' },
+      { op: 'open-session' },
+      { op: 'open-resource', source: { instanceId: 'planner', viewId: 'named' } },
+    ]) {
+      const sessionId = input.op === 'open-resource' ? null : 'task';
+      await expect(handleMcpAppOperation(host, 'renderer:1', sessionId, input,
+        { resource: async () => binding, supply }, async () => binding))
+        .resolves.toMatchObject({ transport: 'sandbox' });
+    }
+    expect(supply).toHaveBeenCalledTimes(3);
+    for (const [document] of supply.mock.calls) {
+      expect(document.html).toBe(html);
+      expect(document).not.toHaveProperty('viewPackage');
+    }
+    const summaryUri = 'ui://summary';
+    const summaryHtml = '<p>Summary</p>';
+    for (const caller of ['device:phone', 'renderer:1']) {
+      const document = await host.openResource(caller, 'task', { ...binding, id: 'summary', resourceUri: summaryUri }, {});
+      expect(document.html).toBe(summaryHtml);
+      const dispatch = (message: JSONRPCMessage) => host.dispatch(caller, 'task', document.viewId, message);
+      const response = async (id: number) => vi.waitFor(async () => {
+        const events = await host.poll(caller, 'task', document.viewId, 0);
+        const message = events.find(({ message }) => message && 'id' in message && message.id === id)?.message;
+        expect(message).toBeDefined();
+        return message;
+      });
+      await dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+        params: { protocolVersion: '2026-01-26', appInfo: { name: 'Summary', version: '1' }, appCapabilities: {} } });
+      expect(await response(1)).toMatchObject({ result: expect.anything() });
+      await dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      const readsBefore = state.reads;
+      await dispatch({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: resourceUri } });
+      if (caller === 'device:phone') {
+        expect(await response(2)).toMatchObject({ error: { message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } });
+        expect(state.reads).toBe(readsBefore);
+        await dispatch({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: summaryUri } });
+        expect(await response(3)).toMatchObject({ result: { contents: [{ uri: summaryUri, text: summaryHtml }] } });
+      } else {
+        expect(await response(2)).toMatchObject({ result: { contents: [{ uri: resourceUri, text: html }] } });
+      }
+      expect(state.reads).toBe(readsBefore + 1);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await host.reset();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('revokes old Views and transports when the approved package moves directories', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-move-'));
   const beforeDir = path.join(root, 'before');
@@ -339,6 +440,7 @@ it('revokes old Views and transports when the approved package moves directories
     const client = await connection.getClient();
     const tool = (await connection.tools())[0];
     host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner, config: readAppServer,
       readCard: async () => ({ version: 1, serverId: before.id,
         serverRevision: appServerRevision(before), resourceUri: 'ui://form', tool,
@@ -369,6 +471,61 @@ it('revokes old Views and transports when the approved package moves directories
     await host?.reset();
     vi.restoreAllMocks();
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('opens an already approved pre-assetRoot installation without changing its grants', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-upgrade-'));
+  state.realFiles = true;
+  const manager = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
+  let host: McpAppsHost | undefined;
+  try {
+    await fs.cp(new URL('./fixtures/pre-asset-root/', import.meta.url), tmp, { recursive: true });
+    const receiptPath = path.join(tmp, 'brain-install-state', '_ns', '_root', 'perf-app.json');
+    const before = await fs.readFile(receiptPath, 'utf8');
+    const receipt = JSON.parse(before);
+    const ghosts = manager.list();
+    expect(ghosts).toHaveLength(1);
+    const ghost = ghosts[0]!;
+    expect(ghost).toMatchObject({ enabled: true, approval: { state: 'approved', revision: receipt.revision } });
+
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry(next => { configs = next; });
+    registry.refreshPluginApps(ghosts, {
+      available: () => true,
+      find: id => manager.findInstalledInstance(id) ?? null,
+      evidence: id => manager.approvedInstallEvidence(id),
+      verify: id => manager.readInstalledInstanceAppAuth(id),
+    });
+    const config = configs.get(pluginAppServerId(ghost))!();
+    const uri = 'ui://page';
+    expect(config.plugin!.assetPage(uri)).toBeUndefined();
+    expect(config.plugin!.browserFeatures(uri)).toBeUndefined();
+    const owner = {};
+    host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: id => configs.get(id)?.(),
+      readCard: async () => { throw new Error('unexpected card read'); },
+      writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
+    });
+    const doc = await host.openResource('renderer:1', 'task', {
+      config, id: 'main', title: 'Main', serverId: config.id, serverRevision: host.serverRevision(config),
+      resourceUri: uri, assertCurrent: () => config.plugin!.assertCurrent(),
+    }, {});
+    expect(doc.html).toContain('<body>Page</body>');
+    await host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Perf App', version: '1' }, appCapabilities: {} } });
+    const events = await host.poll('renderer:1', 'task', doc.viewId, 0);
+    const initialized = events.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+    const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
+    expect(capabilities).toBeDefined();
+    expect(capabilities).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+    expect(await fs.readFile(receiptPath, 'utf8')).toBe(before);
+  } finally {
+    await host?.reset();
+    manager.disposeNotificationIndex();
+    await fs.rm(tmp, { recursive: true, force: true });
   }
 });
 
@@ -453,6 +610,7 @@ it('verifies plugin apps in one receipt read with zero market or migration ledge
 
     const owner = {};
     host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: (id) => configs.get(id)?.(),
       readCard: async () => { throw new Error('unused'); },
@@ -656,6 +814,7 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
   let revokeDuringAsync = false;
   let cardRevokeDuringAsync = false;
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: (id) => (id === config.id ? config : undefined),
     readCard: async () => {
@@ -706,6 +865,7 @@ it('revalidates plugin authority after async await boundaries in assertViewAutho
     f2.refresh();
     const config2 = state.configs.get(pluginAppServerId(f2.ghost))!();
     const host2 = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: (id) => (id === config2.id ? config2 : undefined),
       readCard: async () => {

@@ -1,6 +1,21 @@
 import { GifWorker } from './gifWorker';
-import { MAX_RECORDING_BYTES } from '../../../shared/regionCapture';
-import { finalizeWebmDuration } from './webmDuration';
+import { MAX_RECORDING_BYTES, type RegionRecordingFormat } from '../../../shared/regionCapture';
+import { finalizeMp4 } from './mp4Finalize';
+
+const MP4_MIME_WITH_AUDIO = [
+  'video/mp4;codecs=avc1,mp4a.40.2',
+  'video/mp4;codecs=avc1.4d002a,mp4a.40.2',
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1,opus',
+  'video/mp4',
+] as const;
+
+const MP4_MIME_VIDEO_ONLY = [
+  'video/mp4;codecs=avc1',
+  'video/mp4;codecs=avc1.4d002a',
+  'video/mp4;codecs=avc1.42E01E',
+  'video/mp4',
+] as const;
 
 export class CaptureRecorder {
   private readonly gif: GifWorker | null;
@@ -12,13 +27,13 @@ export class CaptureRecorder {
   private stopped = false;
   private failure: Error | null = null;
 
-  constructor(private readonly canvas: HTMLCanvasElement, readonly format: 'webm' | 'gif', private readonly onLimit: () => void, createGifWorker?: () => Worker, audioTrack?: MediaStreamTrack) {
+  constructor(private readonly canvas: HTMLCanvasElement, readonly format: RegionRecordingFormat, private readonly onLimit: () => void, createGifWorker?: () => Worker, audioTrack?: MediaStreamTrack) {
     this.gif = format === 'gif' ? new GifWorker(canvas.width, canvas.height, createGifWorker) : null;
-    this.stream = format === 'webm' ? canvas.captureStream(0) : null;
+    this.stream = format === 'mp4' ? canvas.captureStream(0) : null;
     if (this.stream) {
       if (audioTrack) this.stream.addTrack(audioTrack);
-      const mimeType = (audioTrack ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']).find((type) => MediaRecorder.isTypeSupported(type));
-      if (!mimeType) { this.dispose(); throw new Error('WebM recording unavailable'); }
+      const mimeType = (audioTrack ? MP4_MIME_WITH_AUDIO : MP4_MIME_VIDEO_ONLY).find((type) => MediaRecorder.isTypeSupported(type));
+      if (!mimeType) { this.dispose(); throw new Error('MP4 recording unavailable'); }
       this.recorder = new MediaRecorder(this.stream, { mimeType, videoBitsPerSecond: 5_000_000 });
       this.recorder.ondataavailable = ({ data }) => {
         if (!data.size) return;
@@ -68,7 +83,9 @@ export class CaptureRecorder {
       this.stream?.getTracks().forEach((track) => track.stop());
       if (this.failure) throw this.failure;
       if (!this.bytes) throw new Error('No video frames were encoded');
-      const bytes = finalizeWebmDuration(new Uint8Array(await new Blob(this.chunks, { type: 'video/webm' }).arrayBuffer()), at);
+      const raw = new Uint8Array(await new Blob(this.chunks, { type: 'video/mp4' }).arrayBuffer());
+      this.chunks.length = 0;
+      const bytes = finalizeMp4(raw);
       if (bytes.length > MAX_RECORDING_BYTES) throw new Error('Recording size limit');
       return bytes;
     }

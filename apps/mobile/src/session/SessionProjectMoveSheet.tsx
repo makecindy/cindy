@@ -5,7 +5,7 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type { RemoteDirectoryListResult } from '@/device-link/mobileMakerTransport';
 import { NewTaskSelectionSheet } from './NewTaskSelectionSheet';
 import { filterRemoteDirectoryEntries, normalizeRemoteDirectoryDrives, shouldRetryRemoteBrowseDrives } from './newSession';
@@ -48,7 +48,7 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
   onClosed(): void;
 }) {
   const { t } = useTranslation();
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [devices] = useState(() => resolveSessionWriteDevices(session.id, session, preferredDeviceId));
   const [page, setPage] = useState<'workspace' | 'directory' | null>('workspace');
   const [projects, setProjects] = useState<string[]>([]);

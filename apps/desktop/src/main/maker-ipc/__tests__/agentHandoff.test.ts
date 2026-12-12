@@ -15,10 +15,13 @@ import {
   estimateHandoffTokens,
   extractAgentIslandPromptText,
   extractPlainText,
+  findTrailingRefusedUserClientId,
   handoffPreviewText,
+  hasTrailingSafetyRefusal,
   isPureControlSlashCommand,
   prependHandoffToUserMessage,
   resolvePluginHandoffMaxUtf8Bytes,
+  stripRefusedTurnFragments,
   type HandoffSourceMessage,
   formatIdleGapForHandoff,
 } from '../agentHandoff';
@@ -52,8 +55,51 @@ describe('visible handoff decisions and inputs', () => {
       expect(result).not.toContain('private');
     }
     const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
-    expect(closed).toContain('provider refused');
-    expect(closed).not.toContain('layout.png');
+    expect(closed).toContain('layout.png');
+    expect(closed).not.toContain('private');
+  });
+  it('preserves normal history, work ledger, decisions, and plans before a safety refusal while stripping the refused turn', () => {
+    const bash = (id: string, command: string, at: number) => [
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, at), toolUseId: id },
+      { ...msg('tool_result', { fullText: 'ok', exitCode: 0 }, at + 1), toolUseId: id },
+    ];
+    const approvedPlan = msg('plan_review', {
+      status: 'approved',
+      plan: 'Step 1: run unit checks',
+      planFilePath: 'docs/plans/checks.md',
+    }, 5);
+    const full: HandoffSourceMessage[] = [
+      { ...msg('user', 'Run the existing suite first.', 1), clientId: 'u1' },
+      ...bash('b-ok', 'pnpm test --run', 2),
+      { ...card, createdAt: 4 },
+      approvedPlan,
+      msg('assistant', 'The existing test suite passed.', 6),
+      { ...msg('user', 'Audit the firewall rules.', 10), clientId: 'u2' },
+      msg('assistant', 'Starting partial refused output...', 11),
+      ...bash('b-refused', 'nmap -sV target.example', 12),
+      msg('error', { reason: 'provider-safety-refusal', message: 'This content was flagged for possible cybersecurity risk.' }, 14),
+    ];
+    const handoff = buildHandoffText(full, opts);
+    expect(handoff).toContain('Run the existing suite first.');
+    expect(handoff).toContain('The existing test suite passed.');
+    expect(handoff).toContain('pnpm test --run');
+    expect(handoff).toContain('Sort order?');
+    expect(handoff).toContain('Ascending');
+    expect(handoff).toContain('Step 1: run unit checks');
+    expect(handoff).toContain('Audit the firewall rules.');
+    expect(handoff).not.toContain('Starting partial refused output');
+    expect(handoff).not.toContain('nmap -sV target.example');
+    expect(handoff).not.toContain('cybersecurity risk');
+
+    const replay = buildUserReplayHandoff(full, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Run the existing suite first.');
+    expect(replay?.text).toContain('The existing test suite passed.');
+    expect(replay?.text).toContain('pnpm test --run');
+    expect(replay?.text).toContain('Step 1: run unit checks');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Starting partial refused output');
+    expect(replay?.text).not.toContain('nmap -sV target.example');
   });
   it('budgets the human answer ahead of earlier assistant progress', () => {
     const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));
@@ -912,6 +958,46 @@ describe('buildHandoffText', () => {
     }
     const text = buildHandoffText(messages, opts);
     expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+
+  it('换模型时 Worker 长回报只带通知与 report_id，短回报照旧带全文', () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const row = (clientId: string, content: string, origin: Record<string, unknown>): HandoffSourceMessage => ({
+      clientId,
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content }),
+      createdAt: 1,
+      agentMeta: JSON.stringify({ origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: content, ...origin } }),
+    });
+    const rows = [
+      row('report-long', longReport, { reportSummary: '已修复两处回归', reportOutcome: 'failed' }),
+      row('report-short', 'Feature X done', {}),
+    ];
+    for (const handoffOpts of [opts, { ...opts, visibleProgressOnly: true }]) {
+      const text = buildHandoffText(rows, handoffOpts);
+      expect(text).toContain('[User · 来自 Orca Worker「Backend」(session_id: ws-1)]\n(Long report, 1257 chars, report_id "report-long".');
+      expect(text).toContain('Outcome: failed\nSummary: 已修复两处回归\nRead the full text with read_report(report_id: "report-long")');
+      expect(text).not.toContain('排查细节。排查细节。排查细节。');
+      expect(text).toContain('(session_id: ws-1)]\nFeature X done');
+    }
+  });
+
+  it('分叉后重放 Worker 长回报沿用 agentMeta.orcaReportId 作为稳定 report_id', () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const forkedRow: HandoffSourceMessage = {
+      clientId: 'forked-client-id',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      createdAt: 1,
+      agentMeta: JSON.stringify({
+        orcaReportId: 'report-original-id',
+        origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: longReport, reportSummary: '已完成重构', reportOutcome: 'completed' },
+      }),
+    };
+    const text = buildHandoffText([forkedRow], opts);
+    expect(text).toContain('report_id "report-original-id"');
+    expect(text).toContain('read_report(report_id: "report-original-id")');
+    expect(text).not.toContain('forked-client-id');
   });
 });
 
@@ -1852,5 +1938,122 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(reviewWire).toEqual({ wire: '/review auth.ts\n\nHANDOFF', attached: true });
     const compactWire = attachHandoffToUserMessage('/compact', 'HANDOFF', 'claude-code');
     expect(compactWire).toEqual({ wire: '/compact', attached: false });
+  });
+
+  it('strips unpersisted refused turn fragments via stripAfterRefusedUserClientId from replay and work ledger', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: { command: 'cat /etc/firewall.conf' } }, createdAt: 6 },
+      { role: 'assistant', content: 'Partial refused answer A.', createdAt: 7 },
+      { role: 'agent_switch', content: { fromAgentKind: 'codex', toAgentKind: 'cc' }, createdAt: 8 },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 9,
+      },
+      { role: 'assistant', content: 'Partial refused answer B.', createdAt: 10 },
+    ];
+    const opts = {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex' as const,
+      toAgentKind: 'claude-code' as const,
+      stripAfterRefusedUserClientId: ['u2', 'u2-retry'],
+    };
+    const built = buildHandoff(history, opts);
+    expect(built.handoff).toContain('Inspect build config.');
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Partial refused answer A.');
+    expect(built.handoff).not.toContain('Partial refused answer B.');
+    expect(built.handoff).not.toContain('/etc/firewall.conf');
+
+    const replay = buildUserReplayHandoff(history, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Build config looks healthy.');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Partial refused answer A.');
+    expect(replay?.text).not.toContain('Partial refused answer B.');
+    expect(replay?.text).not.toContain('/etc/firewall.conf');
+  });
+
+  it('stops refused fragment stripping at non-editable user boundaries so earlier completed turns stay intact', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Summarize auth module.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'git status' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'clean', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Auth module uses JWT sessions.', createdAt: 4 },
+      {
+        role: 'user',
+        clientId: 'u-auto',
+        content: '[UI_ACTION_TRIGGER] Please continue from where you left off.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 5,
+      },
+      { role: 'assistant', content: 'Partial refused continuation.', createdAt: 6 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 7 },
+    ];
+    expect(hasTrailingSafetyRefusal(history)).toBe(true);
+    expect(findTrailingRefusedUserClientId(history)).toBeUndefined();
+    const cleaned = stripRefusedTurnFragments(history);
+    expect(cleaned.some((row) => row.content === 'Auth module uses JWT sessions.')).toBe(true);
+    expect(cleaned.some((row) => row.toolUseId === 't1')).toBe(true);
+    expect(cleaned.some((row) => row.content === 'Partial refused continuation.')).toBe(false);
+    expect(cleaned.some((row) => row.role === 'error')).toBe(false);
+
+    const built = buildHandoff(history, {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex',
+      toAgentKind: 'claude-code',
+    });
+    expect(built.handoff).toContain('Auth module uses JWT sessions.');
+    expect(built.handoff).toContain('git status');
+    expect(built.handoff).not.toContain('Partial refused continuation.');
+  });
+
+  it('strips earlier suppressed refused hops recorded on agent_switch boundaries without touching completed turns', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'assistant', content: 'Suppressed refusal partial A.', createdAt: 6 },
+      {
+        role: 'agent_switch',
+        content: {
+          fromAgentKind: 'codex',
+          toAgentKind: 'cc',
+          refusedTurnClientId: 'u2',
+        },
+        createdAt: 7,
+      },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 8,
+      },
+      { role: 'assistant', content: 'Suppressed refusal partial B.', createdAt: 9 },
+    ];
+    const built = buildHandoff(history, {
+      fromLabel: 'Claude Code',
+      toLabel: 'Pi',
+      fromAgentKind: 'claude-code',
+      toAgentKind: 'pi',
+      stripAfterRefusedUserClientId: 'u2-retry',
+    });
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Suppressed refusal partial A.');
+    expect(built.handoff).not.toContain('Suppressed refusal partial B.');
   });
 });

@@ -104,8 +104,8 @@ describe('homeViewPreferenceStore', () => {
     });
   });
 
-  it('persists teammate multi-selection for its owner and resets without changing project choices', async () => {
-    const { saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+  it('persists teammate multi-selection and explicit hide-none for its owner and migrates legacy v2 none to all', async () => {
+    const { __testing, saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
     await saveHomeViewPreferences({ teammateFilter: { owner: OWNER, value: ['cindy', 'filo'] }, projectFilter: { owner: OWNER, value: ['project'] } });
     expect((await readHomeViewPreferences(OWNER)).teammateFilter).toEqual(['cindy', 'filo']);
     expect((await readHomeViewPreferences('another-owner')).teammateFilter).toBe('all');
@@ -114,6 +114,12 @@ describe('homeViewPreferenceStore', () => {
     expect((await readHomeViewPreferences('another-owner')).teammateFilter).toBe('all');
     await saveHomeViewPreferences({ teammateFilter: { owner: OWNER, value: 'all' } });
     expect(await readHomeViewPreferences(OWNER)).toMatchObject({ teammateFilter: 'all', projectFilter: ['project'] });
+    store.set(__testing.storageKey, JSON.stringify({
+      teammateFilter: 'none',
+      teammateFilterOwner: OWNER,
+      teammateFilterVersion: 2,
+    }));
+    expect((await readHomeViewPreferences(OWNER)).teammateFilter).toBe('all');
   });
   it('does not overwrite saved grouping when the merge read fails', async () => {
     const { saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');

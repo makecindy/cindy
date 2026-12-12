@@ -172,6 +172,9 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
   }
+  if (serverName === 'cindy_im') {
+    return toolName === 'list_targets' ? 'auto-approve' : 'prompt-each-time';
+  }
   if (serverName === 'cindy_browser') {
     const params = readJsonObject(toolParams);
     if (!toolName && (!params || Object.keys(params).some(key => key !== 'name' && key !== 'args'))) {
@@ -299,6 +302,17 @@ export function getDesktopMcpToolApprovalPolicy(
     if (SCHEDULER_CROSS_DEVICE_WRITE_TOOLS.has(innerName) && targetsAnotherComputer(args?.device)) {
       return 'prompt-each-time';
     }
+  }
+  if (serverName === 'cindy_memory' && (toolName === 'call_tool' || !toolName)) {
+    const args = readJsonObject(readJsonObject(toolParams)?.args);
+    if (args && args.project !== undefined && args.project !== null) return 'prompt-each-time';
+  }
+  if (serverName === 'cindy_slack') {
+    if (toolName === 'slack_list_tools') return 'auto-approve';
+    if (toolName !== 'slack_call_tool') return 'prompt-each-time';
+    const params = readJsonObject(toolParams);
+    const innerName = typeof params?.name === 'string' ? params.name.trim() : '';
+    if (!innerName || innerName.toLowerCase() === 'cindy_send_message') return 'prompt-each-time';
   }
   if (serverName === 'cindy_telegram_bot' && (!toolName || toolName === 'call_api' || toolName === 'delete_message')) {
     return 'prompt-each-time';

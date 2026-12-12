@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
 import { buildCommitMessage, type SnapshotMeta } from './snapshotTrailers';
 import { getHead } from './gitSnapshotService';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
@@ -19,7 +19,7 @@ export interface CodexFileRewindExecutionResult {
 
 type CompletedCodexFileRewindExecutionResult = CodexFileRewindExecutionResult & { rollbackCommit: string };
 
-interface CodexFileRewindExecutorDeps { gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>; getHead: (repoRoot: string) => Promise<string>; createRollbackId: () => string; }
+interface CodexFileRewindExecutorDeps { beforeWrite?: () => void; gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>; getHead: (repoRoot: string) => Promise<string>; createRollbackId: () => string; }
 export interface CodexFileRewindLockedRollbackHooks<T> {
   commitThreadRollback: (execution: CodexFileRewindExecutionResult | null) => Promise<T>;
   onCompensationError?: (error: unknown, execution: CompletedCodexFileRewindExecutionResult) => void;
@@ -43,14 +43,17 @@ export async function executeCodexFileRewindPlanWithThreadRollback<T>(
     return { fileRewind: null, threadRollback: await hooks.commitThreadRollback(null) };
   }
 
-  return enqueueGitRepoWrite(plan.repoRoot, async () => {
+  const execute = async () => {
+    deps.beforeWrite?.();
     const fileRewind = await executeCodexFileRewindPlanLocked(plan, deps);
     try {
+      deps.beforeWrite?.();
       return { fileRewind, threadRollback: await hooks.commitThreadRollback(fileRewind) };
     } catch (err) {
       if (fileRewind.rollbackCommit) {
         const completedExecution = { ...fileRewind, rollbackCommit: fileRewind.rollbackCommit };
         try {
+          deps.beforeWrite?.();
           await compensateCodexFileRewindExecutionLocked(completedExecution, sessionId, deps);
         } catch (compErr) {
           hooks.onCompensationError?.(compErr, completedExecution);
@@ -58,7 +61,8 @@ export async function executeCodexFileRewindPlanWithThreadRollback<T>(
       }
       throw err;
     }
-  });
+  };
+  return enqueueGitRepoWrite(plan.repoRoot, () => deps.beforeWrite ? withWorktreeGitAdmission(deps.beforeWrite, execute) : execute());
 }
 
 async function executeCodexFileRewindPlanLocked(plan: Extract<CodexRewindPlan, { mode: 'file-rewind' }>, deps: Partial<CodexFileRewindExecutorDeps>): Promise<CodexFileRewindExecutionResult> {

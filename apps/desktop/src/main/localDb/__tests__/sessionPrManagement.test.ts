@@ -19,6 +19,7 @@ import {
   managePrRefs,
   listPrRefs,
   listAllPrRefs,
+  listRemoteListablePrRefs,
   recordPrRefsForMessage,
   recordPrRefsForImportedMessages,
   recomputePrRefsForSession,
@@ -192,6 +193,48 @@ describe('manual PR management', () => {
     }
   });
 
+  it('lists remote PR references only for tasks the remote sidebar lists, before the row limit', async () => {
+    for (const [id, status, hiddenAt, source, sideChatPromoted] of [
+      ['archived', 'archived', null, 'desktop', false],
+      ['companion-task', 'active', null, 'bot', false],
+      ['deleted', 'deleted', null, 'desktop', false],
+      ['hidden', 'active', 2, 'desktop', false],
+      ['internal-review', 'active', null, 'review', false],
+      ['side-chat', 'active', null, 'side-chat', false],
+      ['promoted-side-chat', 'active', null, 'side-chat', true],
+      ['draft', 'active', null, 'desktop', false],
+    ] as const) {
+      db.insert(sessions).values({ id, title: id, source, status, hiddenAt, sideChatPromoted, workingDir: '/fixture', createdAt: 1, updatedAt: 1 }).run();
+    }
+    db.insert(botProfiles).values({
+      id: 'archived-companion', displayName: 'Archived companion', status: 'archived', createdAt: 1, updatedAt: 1,
+    }).run();
+    db.insert(botSessionLinks).values({
+      id: 'companion-link', botId: 'archived-companion', sessionId: 'companion-task', role: 'routine', createdAt: 1,
+    }).run();
+    const ref = (sessionId: string, prNumber: number, lastSeenAt: number) => ({
+      id: `${sessionId}-${prNumber}`, sessionId, owner: 'example', repo: 'repo', prNumber,
+      url: `https://github.com/example/repo/pull/${prNumber}`, firstSeenAt: 1, lastSeenAt, associationSource: 'explicit',
+    });
+    db.insert(sessionPrRefs).values(['s', 'archived', 'companion-task', 'hidden', 'internal-review', 'side-chat', 'promoted-side-chat', 'draft']
+      .map((id, index) => ref(id, index + 1, 1))).run();
+    db.insert(sessionPrRefs).values({ ...ref('archived', 99, 999), pinned: true }).run();
+    for (let offset = 0; offset < 2000; offset += 500) {
+      db.insert(sessionPrRefs).values(Array.from({ length: 500 }, (_, index) => ref('deleted', 100 + offset + index, 10))).run();
+    }
+    markProvisionalSession('draft');
+    try {
+      const local = await listAllPrRefs();
+      expect(local).toHaveLength(2000);
+      expect(local.every(row => row.sessionId === 'deleted' || row.id === 'archived-99')).toBe(true);
+      const remote = await listRemoteListablePrRefs();
+      expect(remote.map(row => row.sessionId).slice(0, 2).sort()).toEqual(['promoted-side-chat', 's']);
+      expect(remote.map(row => row.id).slice(2)).toEqual(['archived-99', 'archived-2']);
+    } finally {
+      forgetProvisionalSession('draft');
+    }
+  });
+
   it('reports an unsupported PR lookup on an older computer', async () => {
     await expect(callGithubHelper('find_pr_sessions', { pr: { repo: 'o/r', number: 1 }, device: 'old' }, { sessionId: 's' }, {
       deviceId: 'this-device',
@@ -318,6 +361,89 @@ describe('manual PR management', () => {
         expect(rows.map(r => r.priority)).toEqual([0, 3, 2, 1]);
       }
     } finally { clock.mockRestore(); }
+  });
+
+  it('puts new mentions and manual adds ahead of the reordered unpinned group', async () => {
+    await add(1);
+    await add(2);
+    await add(3);
+    const refs = await listPrRefs('s');
+    const idFor = (number: number) => refs.find(ref => ref.prNumber === number)!.id;
+    await managePrRefs('s', { action: 'pin', id: idFor(1) }, verify);
+    await managePrRefs('s', { action: 'reorder', ids: [idFor(2), idFor(3)] }, verify);
+
+    const mention = async (number: number, at: number) => {
+      const url = `https://github.com/example/repo/pull/${number}`;
+      const id = `mention-${at}`;
+      db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'assistant', content: JSON.stringify(url), createdAt: at }).run();
+      await recordPrRefsForMessage({ id, sessionId: 's', role: 'assistant', content: url, createdAt: at });
+    };
+    const order = async () => (await listPrRefs('s')).map(ref => [ref.prNumber, ref.priority]);
+    await mention(4, 100);
+    expect(await order()).toEqual([[1, 0], [4, 3], [2, 2], [3, 1]]);
+    await add(5);
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [2, 2], [3, 1]]);
+    await mention(3, 200);
+    await add(3);
+    await add(4);
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [2, 2], [3, 1]]);
+    await managePrRefs('s', { action: 'remove', id: idFor(2) }, verify);
+    await mention(2, 300);
+    await expect(add(2)).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [3, 1]]);
+    await managePrRefs('s', { action: 'restore', id: idFor(2) }, verify);
+    expect(await order()).toEqual([[1, 0], [5, 4], [4, 3], [2, 2], [3, 1]]);
+  });
+
+  it('ignores pinned, removed, legacy timestamp and other task priorities for new unpinned links', async () => {
+    await add(1);
+    await add(2);
+    await add(3);
+    const refs = await listPrRefs('s');
+    const idFor = (number: number) => refs.find(ref => ref.prNumber === number)!.id;
+    await managePrRefs('s', { action: 'pin', id: idFor(1) }, verify);
+    await managePrRefs('s', { action: 'reorder', ids: [idFor(1)] }, verify);
+    await managePrRefs('s', { action: 'remove', id: idFor(2) }, verify);
+    db.update(sessionPrRefs).set({ priority: 50 }).where(eq(sessionPrRefs.id, idFor(2))).run();
+    db.update(sessionPrRefs).set({ priority: 1_800_000_000_000 }).where(eq(sessionPrRefs.id, idFor(3))).run();
+    db.insert(sessions).values({ id: 'other', title: 'other', workingDir: '/fixture', source: 'desktop', createdAt: 1, updatedAt: 1 }).run();
+    const [foreign] = await managePrRefs('other', { action: 'add', url: 'https://github.com/example/repo/pull/6' }, verify);
+    await managePrRefs('other', { action: 'reorder', ids: [foreign.id] }, verify);
+    await add(4);
+    expect((await listPrRefs('s')).find(ref => ref.prNumber === 4)?.priority).toBe(0);
+    await managePrRefs('s', { action: 'reorder', ids: [idFor(3), (await listPrRefs('s')).find(ref => ref.prNumber === 4)!.id] }, verify);
+    await add(5);
+    expect((await listPrRefs('s')).map(ref => [ref.prNumber, ref.priority])).toEqual([[1, 1], [5, 3], [3, 2], [4, 1]]);
+  });
+
+  it('preserves reordered links and stable priority across repeated import and rollback recomputes', async () => {
+    await add(1);
+    await add(2);
+    const refs = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [refs.find(ref => ref.prNumber === 1)!.id, refs.find(ref => ref.prNumber === 2)!.id] }, verify);
+    for (const number of [3, 4]) {
+      const id = `history-${number}`;
+      db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'assistant',
+        content: JSON.stringify(`https://github.com/example/repo/pull/${number}`), createdAt: number * 100 }).run();
+    }
+    const state = async () => (await listPrRefs('s')).map(ref => [ref.prNumber, ref.priority, ref.manuallyAdded]);
+    const expected = [[4, 4, false], [3, 3, false], [1, 2, true], [2, 1, true]];
+    await recordPrRefsForImportedMessages('s');
+    expect(await state()).toEqual(expected);
+    await recordPrRefsForImportedMessages('s');
+    expect(await state()).toEqual(expected);
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+    db.update(messages).set({ rewindAt: 500 }).where(eq(messages.sessionId, 's')).run();
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual([[1, 2, true], [2, 1, true]]);
+    db.update(messages).set({ rewindAt: null }).where(eq(messages.sessionId, 's')).run();
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
+    await recomputePrRefsForSession('s');
+    expect(await state()).toEqual(expected);
   });
 
   it('keeps removed links out of active reads until explicit restore', async () => {

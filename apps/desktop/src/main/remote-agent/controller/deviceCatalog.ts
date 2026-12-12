@@ -1,16 +1,18 @@
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, readProviderMetadataContinuity, readProviderShareGroupSize, scrubSharedProvider } from '@cindy/device-link';
 import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isModelVisible, remoteInvocationModels, type ProviderView, type AgentKind } from '@cindy/model-providers';
 
-import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
+import { remoteProviderDisableKey, isProviderDisabled, type ModelDisableOverrides } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow.js';
+
+import type { ProviderMetadataReadOptions } from '../../device-link/providerMetadataContinuity.js';
 
 type RemoteInvoke = (
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { liveProviderMetadata?: true; ownFreshness?: true; preSend?: () => void },
+  options?: ProviderMetadataReadOptions & { liveProviderMetadata?: true; preSend?: () => void },
 ) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,12 +55,16 @@ export interface DeviceProviderCatalogRead {
 export async function readDeviceProviderCatalog(
   invoke: RemoteInvoke,
   deviceId: string,
-  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean; preSend?: () => void } = {},
+  options: {
+    visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean; waitForRefresh?: true; preSend?: () => void;
+    readDisableOverrides?: () => ModelDisableOverrides;
+  } = {},
 ): Promise<DeviceProviderCatalogRead> {
   const args = [
     { capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] },
   ];
-  const invokeOptions: { liveProviderMetadata?: true; ownFreshness?: true; preSend?: () => void } = {
+  const invokeOptions: NonNullable<Parameters<RemoteInvoke>[3]> = {
+    ...(options.waitForRefresh ? { waitForRefresh: true } : {}),
     ...(options.live ? { liveProviderMetadata: true } : options.ownFreshness ? { ownFreshness: true } : {}),
     ...(options.preSend ? { preSend: options.preSend } : {}),
   };
@@ -72,7 +78,8 @@ export async function readDeviceProviderCatalog(
   const stale = continuity?.stale === true;
   const remainingMs = continuity?.remainingMs;
   const offered = parseDeviceProviderViews(result.result).filter((view) => view.remoteInvocationEnabled === true).map(remoteInvocationModels);
-  const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
+  const access = isProviderShareAgentDeviceId(deviceId) ? undefined
+    : (options.readDisableOverrides ?? readModelDisableOverrides)();
   const providers = isProviderShareAgentDeviceId(deviceId) && !options.groupMember
     ? offered.map(scrubSharedProvider)
     : offered.map(provider => isProviderDisabled(access, remoteProviderDisableKey(deviceId, provider.id))

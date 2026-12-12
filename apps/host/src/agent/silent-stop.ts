@@ -6,7 +6,7 @@ import {
   type SilentStopSettlePorts,
   type SilentStopSettleReason,
 } from '../../../desktop/src/main/maker-ipc/silentStopSettle.ts';
-import { surfaceSilentStopFailureWithPorts } from '../../../desktop/src/main/maker-ipc/silentStopFailure.ts';
+import type { SilentStopFailureCause } from '../../../desktop/src/main/maker-ipc/silentStopFailure.ts';
 import { SILENT_STOP_DECISION_DELAY_MS, type SilentStopAutoResumeGuard } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import type { SessionListActivityTracker } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
@@ -24,7 +24,7 @@ export interface HostSilentStopPorts<Turn> {
   isProfileHeld(): boolean;
   isStopping(): boolean;
   writeRow: SilentStopTurnEndPorts['createDbMessage'];
-  publishFailure(sessionId: string, turn: Turn, data: object): void;
+  surfaceFailure(sessionId: string, turn: Turn, cause: SilentStopFailureCause): Promise<void>;
   isTurnCurrent(sessionId: string, turn: Turn): boolean;
   isAwaitingDecision(sessionId: string, turn: Turn): boolean;
   adoptGeneration(turn: Turn, generation: number): void;
@@ -72,6 +72,7 @@ export function createHostSilentStop<Turn>(ports: HostSilentStopPorts<Turn>) {
 
   function turnEndPorts(sessionId: string, turn: Turn, guard: SilentStopAutoResumeGuard): SilentStopTurnEndPorts {
     return explicitPorts<SilentStopTurnEndPorts>({
+      sleepInterrupted: false,
       silentStopTurnLeaseGate: gate,
       agentInputCoordinatorHolder: {
         hasPendingQueuedWork: id => ports.isProfileHeld() || ports.isStopping() || ports.coordinator.hasPendingQueuedWork(id),
@@ -95,11 +96,7 @@ export function createHostSilentStop<Turn>(ports: HostSilentStopPorts<Turn>) {
       createDbMessage: ports.writeRow,
       settleSilentStopDone: (id, reason, turnLeaseId, runtime, generation) =>
         settleSilentStopDoneWithPorts(id, reason, turnLeaseId, runtime, generation, settlePorts(sessionId, turn, reason)),
-      surfaceSilentStopExhaustedBanner: (id, cause) => surfaceSilentStopFailureWithPorts(id, cause, {
-        createDbMessage: ports.writeRow,
-        broadcast: data => ports.publishFailure(id, turn, data),
-        log: ports.log,
-      }),
+      surfaceSilentStopExhaustedBanner: (id, cause) => ports.surfaceFailure(id, turn, cause),
       log: ports.log,
     });
   }

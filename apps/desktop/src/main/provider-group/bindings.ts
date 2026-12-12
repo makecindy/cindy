@@ -1,8 +1,9 @@
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
-import { isProviderGroupProviderId, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderGroupBindingCleanup } from './store.js';
 
 
@@ -50,28 +51,27 @@ const { completeProviderGroupBindingCleanup, listProviderGroupBindingCleanups, r
 
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/; const MAX_PROVIDER_GROUP_BINDINGS = 4000;
 
 function normalizeBinding(raw: unknown, remote: boolean): ProviderGroupBinding | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  if (!isProviderGroupProviderId(value.providerId)) return null;
-  if (typeof value.memberKey !== 'string' || !MEMBER_KEY_PATTERN.test(value.memberKey)) return null;
+  if (!(remote ? isProviderGroupProviderId(value.providerId) : isLocalProviderGroupId(value.providerId))) return null;
+  if (!isLocalProviderGroupMemberKey(value.providerId as string, value.memberKey)) return null;
   const at = typeof value.at === 'number' && Number.isFinite(value.at) && value.at > 0 ? value.at : 0;
-  if (!remote) return { providerId: value.providerId, memberKey: value.memberKey, at };
+  if (!remote) return { providerId: value.providerId as string, memberKey: value.memberKey, at };
   if (typeof value.groupDeviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.groupDeviceId)) return null;
-  return { providerId: value.providerId, memberKey: value.memberKey, groupDeviceId: value.groupDeviceId, at };
+  return { providerId: value.providerId as string, memberKey: value.memberKey, groupDeviceId: value.groupDeviceId, at };
 }
 
 function normalizeRelease(raw: unknown): ProviderGroupRelease | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  if (!isProviderGroupProviderId(value.providerId)) return null;
+  if (!(value.groupDeviceId === undefined ? isLocalProviderGroupId(value.providerId) : isProviderGroupProviderId(value.providerId))) return null;
   const at = typeof value.at === 'number' && Number.isFinite(value.at) && value.at > 0 ? value.at : 0;
-  if (value.groupDeviceId === undefined) return { providerId: value.providerId, at };
+  if (value.groupDeviceId === undefined) return { providerId: value.providerId as string, at };
   if (typeof value.groupDeviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.groupDeviceId)) return null;
-  return { providerId: value.providerId, groupDeviceId: value.groupDeviceId, at };
+  return { providerId: value.providerId as string, groupDeviceId: value.groupDeviceId, at };
 }
 
 function prune<T extends { at: number }>(sessions: Record<string, T>): Record<string, T> {
@@ -162,7 +162,10 @@ function pendingRelease(
   cleanups: Readonly<Record<string, ProviderGroupBindingCleanup>>,
 ): boolean {
   const cleanup = cleanups[binding.providerId];
-  return cleanup !== undefined && (cleanup.keepMemberKeys === null || !cleanup.keepMemberKeys.includes(binding.memberKey));
+  return cleanup !== undefined && (
+    cleanup.keepMemberKeys === null ||
+    (!isPluginGroupProviderId(binding.providerId) && !cleanup.keepMemberKeys.includes(binding.memberKey))
+  );
 }
 
 async function finishPendingCleanups(assertCurrent: () => void, assertWritable?: () => void): Promise<void> {
@@ -326,6 +329,7 @@ async function writeReleases(
     assertCurrent();
     const stored = readProviderGroup(providerId);
     const current = stored ? withLocalProviderGroupAccounts(stored, providerId) : null;
+    if (current && isPluginGroupProviderId(providerId)) return;
     if (current && (keepMemberKeys === null || current.members.length !== keepMemberKeys.size
       || current.members.some((member) => !keepMemberKeys.has(member.key)))) return;
     await store.updateAtomic(({ value }) => {
