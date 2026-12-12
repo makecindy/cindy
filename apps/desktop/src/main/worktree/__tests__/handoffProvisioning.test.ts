@@ -297,7 +297,7 @@ describe('handoffProvisioning', () => {
     expect(h.service.getSnapshot('admitted-retry')?.status).toBe(created ? undefined : 'failed');
   });
 
-  it.each(['unbound', 'already bound'] as const)('settles a revoked retry through the next admitted retry for its owner only (%s)', async binding => {
+  it.each(['unbound', 'already bound', 'archived'] as const)('settles a revoked retry through the next admitted retry for its owner only (%s)', async binding => {
     const id = 'interrupted';
     const ordinary = 'ordinary';
     const queue = new AgentInputCoordinator({
@@ -371,8 +371,14 @@ describe('handoffProvisioning', () => {
         const target = makeMeta(id).path;
         h.lifecycles.set(id, { state: 'active', worktreePath: target, workingDir: target });
       }
+      if (binding === 'archived') h.lifecycles.set(id, { state: 'terminal' });
       const results = await Promise.all([retry(current), retry(current)]);
-      expect(results.filter(result => result.ok)).toHaveLength(binding === 'unbound' ? 1 : 2);
+      expect(results.filter(result => result.ok)).toHaveLength({ unbound: 1, 'already bound': 2, archived: 0 }[binding]);
+      if (binding === 'archived') {
+        expect(results).toEqual(Array(2).fill({ ok: false, errorCode: 'PRECONDITION_FAILED', message: '任务已归档或删除，无法重试创建 worktree。' }));
+      }
+      expect(h.service.getSnapshot(id)).toBeNull();
+      expect(h.changes.filter(change => change.sessionId === id).at(-1)?.snapshot).toBeNull();
       if (binding === 'unbound') expect(h.boundWorktrees.get(id)).toEqual(makeMeta(id));
       expect(create).toHaveBeenCalledTimes(binding === 'unbound' ? 3 : 2);
       expect(locked()).toBe(false);

@@ -606,7 +606,21 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
         }
         const settled = readOwnedEntry(sessionId);
-        if (!settled) return { ok: true };
+        if (!settled) {
+          let after: Awaited<ReturnType<HandoffProvisioningPorts['readSessionLifecycle']>>;
+          try {
+            after = await ports.readSessionLifecycle(sessionId);
+          } catch (error) {
+            return { ok: false, errorCode: 'INTERNAL', message: sanitizeProvisioningError(error instanceof Error ? error.message : String(error)) };
+          }
+          assertCurrent();
+          if (!ports.isOwnerTokenCurrent(settlingOwner)) {
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
+          }
+          return after.state === 'active'
+            ? { ok: true }
+            : { ok: false, errorCode: 'PRECONDITION_FAILED', message: '任务已归档或删除，无法重试创建 worktree。' };
+        }
         if (needsAdmission.has(settled)) {
           return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
         }
@@ -807,7 +821,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             if (!entry.ownerScopeKey || currentTime - entry.startedAt >= FOREIGN_ENTRY_TTL_MS) {
               foreignEntries.delete(entry.sessionId);
               recordChange();
-              if (needsAdmission.has(entry)) ports.setProvisioningLock(entry.sessionId, false);
+              if (needsAdmission.has(entry)) {
+                ports.setProvisioningLock(entry.sessionId, false);
+                emitChange(entry.sessionId, null);
+              }
             }
             continue;
           }
@@ -816,7 +833,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             foreignEntries.delete(entry.sessionId);
             entries.delete(entry.sessionId);
             recordChange();
-            if (needsAdmission.has(entry)) ports.setProvisioningLock(entry.sessionId, false);
+            if (needsAdmission.has(entry)) {
+              ports.setProvisioningLock(entry.sessionId, false);
+              emitChange(entry.sessionId, null);
+            }
             continue;
           }
 
