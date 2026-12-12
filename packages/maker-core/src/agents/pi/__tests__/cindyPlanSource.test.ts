@@ -164,7 +164,7 @@ describe('cindy-plan extension source', () => {
     expect(busy.handlers.has('session_start')).toBe(true);
   });
 
-  it('reports malformed input as an error result with its own marker', async () => {
+  it('rejects malformed input on every supported Pi kernel', async () => {
     const tool = await loadTool();
     const invalid: unknown[] = [
       undefined,
@@ -175,9 +175,7 @@ describe('cindy-plan extension source', () => {
       { todos: [null] },
     ];
     for (const params of invalid) {
-      const result = await tool.execute('call-x', params);
-      expect(result).toMatchObject({ isError: true, details: { cindyTodos: [] } });
-      expect(result.content[0]?.text).toContain('TodoWrite:');
+      await expect(tool.execute('call-x', params)).rejects.toThrow('TodoWrite:');
     }
   });
 });

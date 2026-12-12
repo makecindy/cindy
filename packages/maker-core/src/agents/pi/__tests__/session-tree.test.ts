@@ -302,6 +302,12 @@ describe('pi session tree adapter', () => {
       { toolUseId: 'other', toolName: 'TodoWrite', input: { todos: [{ content: 'Foreign', status: 'pending' }] } },
       { toolUseId: 'dup', toolName: 'TodoWrite', input: { todos: [{ content: 'Free', status: 'completed' }] } },
     ]);
+    const anchored = { leafId: 'a1', tree: [user] };
+    const anchoredRows = activePiHistoryFromTree(anchored, normalizePiSessionTree(anchored))
+      .filter(message => message.role === 'tool_use');
+    expect(anchoredRows.map(row => row.content)).toEqual([
+      { toolUseId: 'dup', toolName: 'pi:todo_write', input: { todos: [{ content: 'Owned', status: 'pending' }] } },
+    ]);
   });
 
   it('normalizes branches and derives the active root-to-leaf path', () => {

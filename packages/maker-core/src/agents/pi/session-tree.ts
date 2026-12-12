@@ -389,7 +389,7 @@ export function activePiHistoryFromTree(
             : rawName === 'update_plan' ? Array.isArray(outcome?.details?.cindyPlan)
               : false;
           const neutral = (rawName === 'TodoWrite' || rawName === 'update_plan')
-            && (outcome?.isError === true || (owned && suppressed));
+            && (outcome?.isError === true || (suppressed && (owned || outcome === undefined)));
           let toolName = rawName;
           if (neutral && rawName === 'TodoWrite') toolName = 'pi:todo_write';
           if (neutral && rawName === 'update_plan') toolName = 'pi:update_plan';
