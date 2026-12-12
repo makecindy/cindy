@@ -12,7 +12,12 @@ import {
   type BuddySetsState,
 } from '@cindy/maker-shared/buddy-sets';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, options?: { index?: number }) => options?.index ? `${key} ${options.index}` : key,
+    i18n: { resolvedLanguage: 'en' },
+  }),
+}));
 vi.mock('lucide-react', () => ({
   ChevronDown: () => null, ChevronRight: () => null, Pencil: () => null,
   Plus: () => null, Trash2: () => null, Users: () => null,
@@ -125,15 +130,15 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
   expect(addChange(moved)).toBe(moved);
 });
 
-it('only allows removals until a full set has room for another buddy', () => {
+it.each(['visible', 'unavailable'] as const)('frees a slot in a full set when the removed member is %s', (availability) => {
   const offline = Array.from({ length: BUDDY_SET_MEMBER_LIMIT - 1 }, (_, index) => `offline-${index}`);
   const fullSet = { buddySetId: 'target', name: 'Writers', buddyIds: [...offline, 'current'] };
   const source = { buddySetId: 'source', name: 'Source', buddyIds: ['incoming'] };
   const state: BuddySetsState = { version: 1, sets: [fullSet, source] };
-  const candidates = [
-    toBuddySetRosterItem({ kind: 'bot', bot: { id: 'current', name: 'Current' } }),
-    toBuddySetRosterItem({ kind: 'bot', bot: { id: 'incoming', name: 'Incoming' } }),
-  ];
+  const candidates = [toBuddySetRosterItem({ kind: 'bot', bot: { id: 'incoming', name: 'Incoming' } })];
+  if (availability === 'visible') {
+    candidates.push(toBuddySetRosterItem({ kind: 'bot', bot: { id: 'current', name: 'Current' } }));
+  }
   const onChange = vi.fn();
   const groups = (next: BuddySetsState) => <BuddySetGroups
     groups={[{ set: next.sets[0]!, rows: [] }]}
@@ -149,9 +154,12 @@ it('only allows removals until a full set has room for another buddy', () => {
 
   toggleMemberMenu();
   const add = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' });
-  const remove = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Current' });
+  const remove = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', {
+    name: availability === 'visible' ? 'Current' : `bots.buddySets.unavailableMember ${BUDDY_SET_MEMBER_LIMIT}`,
+  });
   expect(add.disabled).toBe(true);
   expect(remove.disabled).toBe(false);
+  expect(remove.getAttribute('aria-checked')).toBe('true');
   fireEvent.click(add);
   expect(onChange).not.toHaveBeenCalled();
 
@@ -159,7 +167,12 @@ it('only allows removals until a full set has room for another buddy', () => {
   const afterRemoval = onChange.mock.calls[0]![0](state) as BuddySetsState;
   expect(afterRemoval.sets).toEqual([{ ...fullSet, buddyIds: offline }, source]);
   rerender(groups(afterRemoval));
-  expect(screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' }).disabled).toBe(false);
+  const replacement = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Incoming' });
+  expect(replacement.disabled).toBe(false);
+  fireEvent.click(replacement);
+  expect(onChange.mock.calls[1]![0](afterRemoval).sets).toEqual([
+    { ...fullSet, buddyIds: [...offline, 'incoming'] }, { ...source, buddyIds: [] },
+  ]);
 });
 
 it('distinguishes members on the same computer and preserves sidebar ordinals for local buddies', () => {
@@ -212,7 +225,7 @@ it('distinguishes members on the same computer and preserves sidebar ordinals fo
 it.each([
   { rowId: 'cindy-default', bot: { id: 'cindy-default', name: 'Cindy' } },
   { rowId: 'mac-a:cindy-peer', bot: { id: 'cindy-peer', name: 'Cindy', templateId: 'cindy', deviceId: 'mac-a' } },
-])('keeps built-in Cindy $rowId outside a collapsed set and its member picker', ({ rowId, bot }) => {
+])('keeps built-in Cindy $rowId outside sets and only lets its stale membership be removed', ({ rowId, bot }) => {
   const state = setBuddySetCollapsed(
     assignBuddyToSet(createBuddySet(emptyBuddySets(), 'set-1', 'Trio'), rowId, 'set-1'),
     'set-1',
@@ -228,22 +241,32 @@ it.each([
   expect(groups[0]?.rows).toEqual([]);
 
   const onChange = vi.fn<(change: (current: BuddySetsState) => BuddySetsState) => void>();
-  render(<BuddySetGroups
-    groups={groups}
+  const renderGroups = (next: BuddySetsState) => <BuddySetGroups
+    groups={partitionBuddyRoster(candidates, next).groups}
     getCandidates={() => candidates}
-    buddySets={state}
+    buddySets={next}
     renderEntry={() => null}
     onChange={onChange}
     onNewSet={() => {}}
     onFocusFallback={() => {}}
     onRename={() => {}}
-  />);
+  />;
+  const view = render(renderGroups(state));
 
   toggleMemberMenu();
   const customCindy = screen.getByRole('menuitemcheckbox', { name: 'Cindy' });
-  expect(screen.getAllByRole('menuitemcheckbox')).toEqual([customCindy]);
-  fireEvent.click(customCindy);
-  expect(onChange.mock.calls[0]?.[0](state).sets[0]?.buddyIds).toEqual([rowId, 'custom-cindy']);
+  const unavailable = screen.getByRole('menuitemcheckbox', { name: 'bots.buddySets.unavailableMember 1' });
+  expect(screen.getAllByRole('menuitemcheckbox')).toEqual([unavailable, customCindy]);
+  expect(unavailable.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(unavailable);
+  const cleaned = onChange.mock.calls[0]![0](state);
+  expect(cleaned.sets[0]?.buddyIds).toEqual([]);
+  view.rerender(renderGroups(cleaned));
+
+  const addable = screen.getByRole('menuitemcheckbox', { name: 'Cindy' });
+  expect(screen.getAllByRole('menuitemcheckbox')).toEqual([addable]);
+  fireEvent.click(addable);
+  expect(onChange.mock.calls[1]![0](cleaned).sets[0]?.buddyIds).toEqual(['custom-cindy']);
 });
 
 function NameDialogHarness({ initialName = '' }: { initialName?: string }) {

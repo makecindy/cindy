@@ -4,14 +4,13 @@ import { ChevronDown, ChevronRight, Pencil, Plus, Trash2, Users } from 'lucide-r
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
-  assignBuddyToSet,
   BUDDY_SET_LIMIT,
   BUDDY_SET_MEMBER_LIMIT,
-  buddySetIdForBuddy,
   buddySetMemberLabels,
+  buddySetMemberOptions,
   createBuddySet,
   deleteBuddySet,
-  removeBuddyFromSet,
+  reconcileBuddySetMembers,
   renameBuddySet,
   setBuddySetCollapsed,
   type BuddyRosterRow,
@@ -176,8 +175,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                       {copy.addBuddy}
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="max-h-72 max-w-64 overflow-y-auto">
-                      <BuddySetMemberItems set={set} buddySets={buddySets} getCandidates={getCandidates}
-                        emptyLabel={copy.addBuddy} onChange={onChange} />
+                      <BuddySetMemberItems set={set} getCandidates={getCandidates} emptyLabel={copy.addBuddy} onChange={onChange} />
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                   <DropdownMenuItem onSelect={() => onRename(set.buddySetId, set.name,
@@ -213,18 +211,19 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
   );
 }
 
-function BuddySetMemberItems({ set, buddySets, getCandidates, emptyLabel, onChange }: {
+function BuddySetMemberItems({ set, getCandidates, emptyLabel, onChange }: {
   set: BuddySet;
-  buddySets: BuddySetsState;
   getCandidates: () => readonly BuddySetRosterItem<BuddySetChatEntry>[];
   emptyLabel: string;
   onChange: (change: (current: BuddySetsState) => BuddySetsState) => void;
 }) {
-  const buddies = getCandidates().filter((item) => item.kind === 'buddy');
+  const { t } = useTranslation();
+  const buddies = buddySetMemberOptions(getCandidates().filter((item) => item.kind === 'buddy'), set.buddyIds,
+    (index) => t('bots.buddySets.unavailableMember', { index }));
   if (buddies.length === 0) return <DropdownMenuItem disabled>{emptyLabel}</DropdownMenuItem>;
   const full = set.buddyIds.length >= BUDDY_SET_MEMBER_LIMIT;
   return buddies.map((buddy) => {
-    const checked = buddySetIdForBuddy(buddySets, buddy.id) === set.buddySetId;
+    const checked = set.buddyIds.includes(buddy.id);
     const label = [buddy.name, buddy.device].filter(Boolean).join(' · ');
     return (
       <DropdownMenuCheckboxItem
@@ -234,12 +233,9 @@ function BuddySetMemberItems({ set, buddySets, getCandidates, emptyLabel, onChan
         aria-label={label}
         checked={checked}
         disabled={full && !checked}
-        onCheckedChange={() => onChange((current) => {
-          if (!checked) return assignBuddyToSet(current, buddy.id, set.buddySetId);
-          return current.sets.some((target) => target.buddySetId === set.buddySetId && target.buddyIds.includes(buddy.id))
-            ? removeBuddyFromSet(current, buddy.id)
-            : current;
-        })}
+        onCheckedChange={() => onChange((current) =>
+          reconcileBuddySetMembers(current, set.buddySetId, [buddy.id], checked ? [] : [buddy.id]) ?? current,
+        )}
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate" title={buddy.name}>{buddy.name}</span>

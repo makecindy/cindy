@@ -15687,6 +15687,7 @@
       "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
     },
     "buddySets": {
+      "unavailableMember": "利用できない仲間（{{index}}）",
       "new": "新しい仲間グループ",
       "rename": "仲間グループの名前を変更",
       "addBuddy": "仲間を追加",

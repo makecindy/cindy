@@ -1048,6 +1048,7 @@
     "mrCount_other": "{{count}} MRs",
     "prMrCount_other": "{{count}} PRs",
     "buddySets": {
+      "unavailableMember": "Nicht verfügbarer Freund ({{index}})",
       "new": "Neue Freundesgruppe",
       "createTitle": "Neue Freundesgruppe",
       "renameTitle": "Freundesgruppe umbenennen",

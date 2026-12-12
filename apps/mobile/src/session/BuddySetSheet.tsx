@@ -4,6 +4,7 @@ import { Check, Trash2 } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
   BUDDY_SET_LIMIT,
+  buddySetMemberOptions,
   createBuddySet,
   deleteBuddySet,
   reconcileBuddySetMembers,
@@ -34,7 +35,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, o
   const editTargetMissing = editing && current === null;
   const open = visible && !editTargetMissing;
   const [name, setName] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
+  const [memberEdits, setMemberEdits] = useState(() => new Map<string, boolean>());
   const [saveError, setSaveError] = useState<'members' | 'save' | null>(null);
   const submitted = useRef(false);
 
@@ -42,7 +43,7 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, o
     if (!open) return;
     submitted.current = false;
     setName(current?.name ?? '');
-    setSelected(current?.buddyIds ?? []);
+    setMemberEdits(new Map());
     setSaveError(null);
   }, [open, current?.buddySetId]);
   useEffect(() => {
@@ -58,14 +59,17 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, o
     submitted.current = true;
     const newId = `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const targetId = buddySetId ?? newId;
-    const candidateIds = getCandidates().map((candidate) => candidate.id);
+    const available = new Set(getCandidates().map((candidate) => candidate.id));
+    const edits = [...memberEdits].filter(([id, checked]) => !checked || available.has(id));
+    const affectedIds = edits.map(([id]) => id);
+    const selectedIds = edits.flatMap(([id, checked]) => checked ? [id] : []);
     let memberLimitReached = false;
     const updated = onChange((state) => {
       const next = buddySetId
         ? renameBuddySet(state, buddySetId, trimmed)
         : createBuddySet(state, newId, trimmed);
       if (!buddySetId && next === state) return state;
-      const reconciled = reconcileBuddySetMembers(next, targetId, candidateIds, selected);
+      const reconciled = reconcileBuddySetMembers(next, targetId, affectedIds, selectedIds);
       memberLimitReached = reconciled === null;
       return reconciled ?? state;
     });
@@ -84,7 +88,14 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, o
 
   const toggle = (id: string) => {
     setSaveError(null);
-    setSelected((prev) => prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]);
+    const member = current?.buddyIds.includes(id) ?? false;
+    setMemberEdits((previous) => {
+      const next = new Map(previous);
+      const checked = !(previous.get(id) ?? member);
+      if (checked === member) next.delete(id);
+      else next.set(id, checked);
+      return next;
+    });
   };
 
   const remove = () => {
@@ -108,7 +119,8 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, o
       </View>
       <View style={styles.field}>
         <Text style={styles.label}>{copy.membersLabel}</Text>
-        <BuddySetMemberRows getCandidates={getCandidates} selected={selected} onToggle={toggle} styles={styles} />
+        <BuddySetMemberRows getCandidates={getCandidates} buddyIds={current?.buddyIds}
+          edits={memberEdits} onToggle={toggle} styles={styles} />
       </View>
       {current ? <Pressable accessibilityRole="button" disabled={!visible} onPress={remove}
         style={({ pressed }) => [styles.deleteRow, pressed && mobileInteractionStyles.pressed]} testID="buddySet.delete">
@@ -119,17 +131,20 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, getCandidates, o
   </FormSheet>;
 }
 
-function BuddySetMemberRows({ getCandidates, selected, onToggle, styles }: {
+function BuddySetMemberRows({ getCandidates, buddyIds, edits, onToggle, styles }: {
   getCandidates: () => readonly BuddySetCandidate[];
-  selected: readonly string[];
+  buddyIds?: readonly string[];
+  edits: ReadonlyMap<string, boolean>;
   onToggle: (id: string) => void;
   styles: ReturnType<typeof makeStyles>;
 }) {
-  const candidates = useMemo(() => getCandidates(), [getCandidates]);
+  const { t } = useTranslation();
+  const candidates = useMemo(() => buddySetMemberOptions(getCandidates(), buddyIds ?? [],
+    (index) => t('devices.companions.buddySets.unavailableMember', { index })), [getCandidates, buddyIds, t]);
   const { colors } = useTheme();
   return <View style={styles.group}>
     {candidates.map((candidate, index) => {
-      const checked = selected.includes(candidate.id);
+      const checked = edits.get(candidate.id) ?? buddyIds?.includes(candidate.id) ?? false;
       const label = [candidate.name, candidate.device].filter(Boolean).join(' · ');
       return <Pressable key={candidate.id} accessibilityRole="checkbox" accessibilityLabel={label}
         accessibilityState={{ checked }} onPress={() => onToggle(candidate.id)}

@@ -15894,6 +15894,7 @@
       "followAppHint": "Seguindo o papel de parede do app no momento: {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "Amigo indisponível ({{index}})",
       "new": "Novo grupo de amigos",
       "rename": "Renomear grupo de amigos",
       "addBuddy": "Adicionar amigo",

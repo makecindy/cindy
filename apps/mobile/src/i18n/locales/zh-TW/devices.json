@@ -1048,6 +1048,7 @@
     "mrCount_other": "{{count}} 個 MR",
     "prMrCount_other": "{{count}} 個 PR",
     "buddySets": {
+      "unavailableMember": "無法使用的夥伴（{{index}}）",
       "new": "新增夥伴集",
       "createTitle": "新增夥伴集",
       "renameTitle": "重新命名夥伴集",

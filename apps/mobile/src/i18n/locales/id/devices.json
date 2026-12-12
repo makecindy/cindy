@@ -1048,6 +1048,7 @@
     "mrCount_other": "{{count}} MR",
     "prMrCount_other": "{{count}} PR",
     "buddySets": {
+      "unavailableMember": "Rekan tidak tersedia ({{index}})",
       "new": "Grup Rekan baru",
       "createTitle": "Grup Rekan baru",
       "renameTitle": "Ubah nama grup Rekan",

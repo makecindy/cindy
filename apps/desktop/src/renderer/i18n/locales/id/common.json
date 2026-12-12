@@ -15741,6 +15741,7 @@
       "followAppHint": "Saat ini mengikuti latar belakang aplikasi: {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "Rekan tidak tersedia ({{index}})",
       "new": "Grup Rekan baru",
       "rename": "Ubah nama grup Rekan",
       "addBuddy": "Tambah Rekan",

@@ -15687,6 +15687,7 @@
       "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "이용할 수 없는 동반자 ({{index}})",
       "new": "새 동반자 그룹",
       "rename": "동반자 그룹 이름 변경",
       "addBuddy": "동반자 추가",

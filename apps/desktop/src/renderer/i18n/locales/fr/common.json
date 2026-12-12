@@ -15894,6 +15894,7 @@
       "followAppHint": "Suit actuellement le fond d'écran de l'application : {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "Ami indisponible ({{index}})",
       "new": "Nouveau groupe d’amis",
       "rename": "Renommer le groupe d’amis",
       "addBuddy": "Ajouter un ami",

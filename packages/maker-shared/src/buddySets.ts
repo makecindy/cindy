@@ -152,16 +152,17 @@ export function reconcileBuddySetMembers(
   const selected = new Set(
     selectedIds.map(cleanId).filter((id): id is string => id !== null && candidates.has(id)),
   );
-  const kept = target.buddyIds.filter((id) => !candidates.has(id));
-  if (kept.length + selected.size > BUDDY_SET_MEMBER_LIMIT) return null;
+  const retained = target.buddyIds.filter((id) => !candidates.has(id) || selected.has(id));
   const targetIds = new Set(target.buddyIds);
-  const retained = target.buddyIds.filter((id) => candidates.has(id) && selected.has(id));
   const additions = [...candidates].filter((id) => selected.has(id) && !targetIds.has(id));
+  if (retained.length + additions.length > BUDDY_SET_MEMBER_LIMIT) return null;
+  if (retained.length === target.buddyIds.length && additions.length === 0) return state;
   const sets = state.sets.map((set) => {
     if (set.buddySetId !== buddySetId) {
-      return { ...set, buddyIds: set.buddyIds.filter((id) => !selected.has(id)) };
+      const buddyIds = set.buddyIds.filter((id) => !selected.has(id));
+      return buddyIds.length === set.buddyIds.length ? set : { ...set, buddyIds };
     }
-    return { ...set, buddyIds: [...kept, ...retained, ...additions] };
+    return { ...set, buddyIds: [...retained, ...additions] };
   });
   return normalizeBuddySets({ version: BUDDY_SETS_STATE_VERSION, sets });
 }
@@ -202,6 +203,25 @@ export type BuddyRosterKind = 'buddy' | 'group' | 'task' | 'device';
 export interface BuddyRosterRow {
   id: string;
   kind: BuddyRosterKind;
+}
+
+interface BuddySetMemberOption {
+  id: string;
+  name: string;
+  device?: string;
+}
+
+export function buddySetMemberOptions(
+  candidates: readonly BuddySetMemberOption[],
+  buddyIds: readonly string[],
+  unavailableLabel: (index: number) => string,
+): readonly BuddySetMemberOption[] {
+  if (buddyIds.length === 0) return candidates;
+  const available = new Set(candidates.map(({ id }) => id));
+  const unavailable = buddyIds.flatMap((id, index) =>
+    available.has(id) ? [] : [{ id, name: unavailableLabel(index + 1) }],
+  );
+  return unavailable.length > 0 ? [...unavailable, ...candidates] : candidates;
 }
 
 interface BuddySetMemberCandidate {

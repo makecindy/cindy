@@ -15758,6 +15758,7 @@
       "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "Nicht verfügbarer Freund ({{index}})",
       "new": "Neue Freundesgruppe",
       "rename": "Freundesgruppe umbenennen",
       "addBuddy": "Freund hinzufügen",

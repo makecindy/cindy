@@ -15757,6 +15757,7 @@
       "followAppHint": "Currently following app wallpaper: {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "Unavailable buddy ({{index}})",
       "new": "New buddy set",
       "rename": "Rename buddy set",
       "addBuddy": "Add buddy",

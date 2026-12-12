@@ -1048,6 +1048,7 @@
     "mrCount_other": "MR {{count}} 件",
     "prMrCount_other": "PR {{count}} 件",
     "buddySets": {
+      "unavailableMember": "利用できない仲間（{{index}}）",
       "new": "新しい仲間グループ",
       "createTitle": "新しい仲間グループ",
       "renameTitle": "仲間グループの名前を変更",

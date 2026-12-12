@@ -1056,6 +1056,7 @@
     "mrCount_many": "{{count}} MRs",
     "prMrCount_many": "{{count}} PRs",
     "buddySets": {
+      "unavailableMember": "Amigo no disponible ({{index}})",
       "new": "Nuevo grupo de amigos",
       "createTitle": "Nuevo grupo de amigos",
       "renameTitle": "Renombrar grupo de amigos",

@@ -15894,6 +15894,7 @@
       "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
     },
     "buddySets": {
+      "unavailableMember": "Amigo indisponível ({{index}})",
       "new": "Novo grupo de amigos",
       "rename": "Renomear grupo de amigos",
       "addBuddy": "Adicionar amigo",

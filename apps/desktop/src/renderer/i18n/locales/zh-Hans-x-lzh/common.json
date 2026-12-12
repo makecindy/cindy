@@ -15687,6 +15687,7 @@
       "followAppHint": "今从应用壁纸：{{name}}"
     },
     "buddySets": {
+      "unavailableMember": "同伴不可用（{{index}}）",
       "new": "增同伴之集",
       "rename": "易同伴之集名",
       "addBuddy": "增同伴",

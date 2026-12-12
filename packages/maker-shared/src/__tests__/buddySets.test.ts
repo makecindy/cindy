@@ -152,7 +152,7 @@ describe('buddy sets: saving one set never changes another set', () => {
       sets: [{ buddySetId: 'set-a', name: 'A', buddyIds: ['bot-1', 'offline'] }],
     });
     const saved = reconcileBuddySetMembers(state, 'set-a', ['bot-1'], ['bot-1'])!;
-    expect(saved.sets[0]!.buddyIds).toEqual(['offline', 'bot-1']);
+    expect(saved).toBe(state);
   });
 
   it('is a no-op when the target set does not exist (a refused create)', () => {

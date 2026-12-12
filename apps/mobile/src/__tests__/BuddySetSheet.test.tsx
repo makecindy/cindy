@@ -212,7 +212,7 @@ it('keeps every selection and creates nothing when a new set is over the member 
   expect(node.querySelector('[role="alert"]')?.textContent).toBe('devices.companions.buddySets.memberLimitReached');
 });
 
-it('checks the live offline membership before renaming or moving members, then allows a swap', async () => {
+it.each(['visible', 'unavailable'] as const)('checks live capacity when the replaced member is %s', async (availability) => {
   const offline = Array.from({ length: BUDDY_SET_MEMBER_LIMIT - 1 }, (_, index) => `offline-${index}`);
   const source = { buddySetId: 'source', name: 'Source', buddyIds: ['incoming', 'staying'] };
   const initialTarget = { buddySetId: 'target', name: 'Writers', buddyIds: [...offline.slice(1), 'outgoing'] };
@@ -222,7 +222,9 @@ it('checks the live offline membership before renaming or moving members, then a
   await act(async () => root!.render(el(Harness, {
     buddySetId: 'target',
     initialState,
-    candidates: [{ id: 'outgoing', name: 'Outgoing' }, { id: 'incoming', name: 'Incoming' }],
+    candidates: availability === 'visible'
+      ? [{ id: 'outgoing', name: 'Outgoing' }, { id: 'incoming', name: 'Incoming' }]
+      : [{ id: 'incoming', name: 'Incoming' }],
   })));
   await act(async () => {
     h.input.onChangeText('Draft name');
@@ -235,10 +237,12 @@ it('checks the live offline membership before renaming or moving members, then a
   expect(h.readLiveState()).toBe(liveState);
   expect(h.form.visible).toBe(true);
   expect(h.input.value).toBe('Draft name');
-  expect(node.querySelectorAll('[aria-checked="true"]')).toHaveLength(2);
+  expect(node.querySelector('[data-testid="buddySet.member.incoming"]')?.getAttribute('aria-checked')).toBe('true');
   expect(node.querySelector('[role="alert"]')?.textContent).toBe('devices.companions.buddySets.memberLimitReached');
 
-  await act(async () => node.querySelector<HTMLElement>('[data-testid="buddySet.member.outgoing"]')!.click());
+  const outgoing = node.querySelector<HTMLElement>('[data-testid="buddySet.member.outgoing"]');
+  expect(outgoing?.getAttribute('aria-checked')).toBe('true');
+  await act(async () => outgoing!.click());
   await act(async () => h.form.trailingAction.onPress());
 
   expect(h.form.visible).toBe(false);
@@ -246,6 +250,24 @@ it('checks the live offline membership before renaming or moving members, then a
     { ...source, buddyIds: ['staying'] },
     { ...liveTarget, name: 'Draft name', buddyIds: [...offline, 'incoming'] },
   ]);
+});
+
+it('does not detach an unavailable member that moved to another set before save', async () => {
+  const target = { buddySetId: 'target', name: 'Writers', buddyIds: ['moving', 'remaining'] };
+  const other = { buddySetId: 'other', name: 'Other set', buddyIds: [] };
+  await act(async () => root!.render(el(Harness, {
+    buddySetId: target.buddySetId,
+    initialState: { version: 1, sets: [target, other] },
+  })));
+  await act(async () => node.querySelector<HTMLElement>('[data-testid="buddySet.member.moving"]')!.click());
+  const latest: BuddySetsState = {
+    version: 1,
+    sets: [{ ...target, buddyIds: ['remaining', 'newcomer'] }, { ...other, buddyIds: ['moving'] }],
+  };
+  h.setLiveState(latest);
+  await act(async () => h.form.trailingAction.onPress());
+  expect(h.form.visible).toBe(false);
+  expect(h.readLiveState()).toEqual(latest);
 });
 
 it('keeps same-name buddy candidates distinguishable by device in visible and accessible labels', async () => {

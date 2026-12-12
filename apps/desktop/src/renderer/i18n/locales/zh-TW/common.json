@@ -15687,6 +15687,7 @@
       "followAppHint": "目前跟隨應用程式桌布：{{name}}"
     },
     "buddySets": {
+      "unavailableMember": "無法使用的夥伴（{{index}}）",
       "new": "新增夥伴集",
       "rename": "重新命名夥伴集",
       "addBuddy": "加入夥伴",

@@ -1048,6 +1048,7 @@
     "mrCount_other": "MR {{count}}개",
     "prMrCount_other": "PR {{count}}개",
     "buddySets": {
+      "unavailableMember": "이용할 수 없는 동반자 ({{index}})",
       "new": "새 동반자 그룹",
       "createTitle": "새 동반자 그룹",
       "renameTitle": "동반자 그룹 이름 변경",
