@@ -308,18 +308,17 @@ export function BotGroupComposer({
       }
     });
   }, []);
-  const mentionMemberRef = useRef((memberId: string): boolean => {
+  const mentionMember = (memberId: string): boolean => {
     if (topicMode && !thread) setTopicComposerOpen(true);
     const mentioned = mention.mentionMember(memberId);
-    if (mentioned) groupMask?.participate();
-    return mentioned;
-  });
-  mentionMemberRef.current = (memberId: string): boolean => {
-    if (topicMode && !thread) setTopicComposerOpen(true);
-    const mentioned = mention.mentionMember(memberId);
-    if (mentioned) groupMask?.participate();
+    if (mentioned) {
+      onDraftEditing?.();
+      groupMask?.participate();
+    }
     return mentioned;
   };
+  const mentionMemberRef = useRef(mentionMember);
+  mentionMemberRef.current = mentionMember;
   useImperativeHandle(ref, () => ({
     mentionReplyAuthor: mention.mentionReplyAuthor,
     mentionMember: (memberId: string) => mentionMemberRef.current(memberId),

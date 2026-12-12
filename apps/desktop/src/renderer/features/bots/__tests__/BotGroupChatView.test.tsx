@@ -772,6 +772,68 @@ describe('BotGroupChatView', () => {
     expect(mask.markMentionsRead).not.toHaveBeenCalled();
   });
 
+  it.each(['main', 'thread'] as const)('keeps personal mentions unread when a %s author shortcut deduplicates the draft', async pane => {
+    const threadId = pane === 'thread' ? 'mention-author-topic' : undefined;
+    const groupId = 'g1';
+    const nana = { botId: 'nana', actorId: 'nana', name: 'Nana', actorKind: 'human' as const, status: 'active' as const, avatar: '', avatarColor: '' };
+    const original = msg({ id: 'unread-author-original', sequence: 2, threadRootId: threadId, isSelf: false, authorName: nana.name, authorBotId: nana.botId, content: '@Me still unread' });
+    const threadRoot = msg({ id: threadId, content: 'Topic root' });
+    const group = detail({ serverBacked: true, readSequence: '2', members: [nana], messages: [threadId ? threadRoot : original] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    mocks.thread.mockResolvedValue({ ok: true, root: threadRoot, replies: [original], hasMore: false });
+    const markMentionsRead = vi.fn();
+    const mask = { groupId, status: 'off', self: { id: 'self', name: 'Me' }, companions: [], attributions: {},
+      settings: { companionId: null, enabled: false, trigger: 'manual', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 30, collectTodos: false, digest: 'manual' },
+      unreadMentions: [{ messageId: original.id, threadRootId: threadId, sequence: '2', authorName: 'Nana', text: original.content }],
+      markMentionsRead, saving: false } as unknown as GroupMaskPresentation;
+    const observers = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private element?: Element;
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { this.element = element; observers.set(element, this.callback); }
+      disconnect() { if (this.element && observers.get(this.element) === this.callback) observers.delete(this.element); }
+    });
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    onTestFinished(() => { focused.mockRestore(); visible.mockRestore(); vi.useRealTimers(); });
+    const view = render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}>
+      <GroupMaskContext.Provider value={mask}>
+        {threadId ? <ChatThreadPanel group={group} rootId={threadId} onClose={vi.fn()} /> : <><HeaderSlot /><BotGroupChatView /></>}
+      </GroupMaskContext.Provider>
+    </FeatureSidebarSlotProvider></Tooltip.Provider>);
+    const name = await screen.findByTestId('bot-group-author-name-mention');
+    const avatar = screen.getByTestId('bot-group-author-avatar-mention');
+    const draft = screen.getByRole('textbox') as HTMLTextAreaElement;
+    const clickAuthor = (trigger: HTMLElement) => {
+      fireEvent.pointerDown(trigger, { button: 0 });
+      expect(fireEvent.mouseDown(trigger, { button: 0 })).toBe(false);
+      fireEvent.click(trigger);
+    };
+    clickAuthor(avatar);
+    expect(draft.value).toBe('@Nana ');
+    expect(document.activeElement).toBe(draft);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-group-message-id="unread-author-original"]')!;
+    const observer = () => [...observers].find(([element]) => row.contains(element) || element.contains(row));
+    expect(observer()).toBeUndefined();
+    clickAuthor(name);
+    expect(draft.value).toBe('@Nana ');
+    expect(draft.selectionStart).toBe(6);
+    expect(document.activeElement).toBe(draft);
+    expect(observer()).toBeUndefined();
+
+    fireEvent.pointerDown(screen.getByText('@Me still unread'));
+    const [element, callback] = observer()!;
+    vi.useFakeTimers();
+    act(() => callback([{
+      target: element, time: 0, isIntersecting: true, intersectionRect: { height: 40, width: 100 },
+      boundingClientRect: { height: 60 }, rootBounds: { height: 200 },
+    } as IntersectionObserverEntry], {} as IntersectionObserver));
+    act(() => vi.advanceTimersByTime(799));
+    expect(markMentionsRead).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(markMentionsRead).toHaveBeenCalledExactlyOnceWith([original.id]);
+  });
+
   it('offers jump to bottom while scrolling down through read history', async () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail() });
     const mask = {
