@@ -1,15 +1,50 @@
-import { promises as fs } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cachedBotSkillRuntime, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
+import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
 import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, watch: vi.fn(fs.watch) };
+});
 
 let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-cache-')); });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await disposeBotSkillRuntimeCache();
+  await fs.rm(root, { recursive: true, force: true });
+});
 const projection = (name: string) => ({ pluginRoot: root,
   skills: [{ name, description: name, path: root, filePath: path.join(root, 'SKILL.md') }] });
+
+it('finishes owner disposal and detaches its listener when a watcher never emits close', async () => {
+  const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+  vi.mocked(watch).mockReturnValueOnce(watcher as unknown as FSWatcher);
+  await cachedBotSkillRuntime(root, async () => projection('fixture'));
+
+  vi.useFakeTimers();
+  try {
+    const finished = vi.fn();
+    const disposal = disposeBotSkillRuntimeCache().then(finished);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finished).toHaveBeenCalledWith(1);
+    expect(watcher.close).toHaveBeenCalledOnce();
+    expect(watcher.listenerCount('close')).toBe(0);
+    expect(warn.mock.calls).toEqual([['Timed out waiting for companion Skill watchers to close']]);
+    await disposal;
+  } finally {
+    watcher.emit('close');
+    vi.useRealTimers();
+  }
+});
 
 it('keeps query artifacts separate from runtime mounts and invalidates both on a Skill write', async () => {
   const catalog = path.join(root, 'query-catalog.jsonl');
@@ -83,13 +118,10 @@ it.each([false, true])('serializes catalog writers after eviction, including fai
     try { return await projectBotSkillMounts(root, oldSnapshot()); }
     finally { events.push('old-finished'); }
   });
-  // Capture failures immediately, so the failed-predecessor case cannot produce
-  // an unhandled rejection while its replacement is still queued.
   const first = cachedBotSkillRuntime(root, oldBuild).then(value => ({ value }), error => ({ error }));
   let second: ReturnType<typeof cachedBotSkillRuntime> | undefined;
   try {
     await vi.waitFor(() => expect(events).toEqual(['old-reading']));
-    // More roots than the LRU can retain; the old writer stays in flight.
     await Promise.all(Array.from({ length: 33 }, async (_, index) => {
       const other = path.join(root, `other-${index}`);
       await fs.mkdir(other);
@@ -101,8 +133,6 @@ it.each([false, true])('serializes catalog writers after eviction, including fai
     });
     const stats = vi.spyOn(fs, 'stat');
     second = cachedBotSkillRuntime(root, replacement);
-    // Wait for this hydration's source checks and then one event-loop turn. No
-    // source I/O remains between those checks and entering the writer queue.
     await vi.waitFor(() => expect(stats.mock.calls.some(([file]) => file === root)).toBe(true));
     await Promise.allSettled(stats.mock.results.map(result => result.value));
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -117,7 +147,6 @@ it.each([false, true])('serializes catalog writers after eviction, including fai
     expect((await fs.readFile(catalog, 'utf8')).trim().split('\n').map(line => JSON.parse(line).slug))
       .toEqual(['before', 'added']);
     expect((await fs.readdir(path.dirname(catalog))).some(file => file.endsWith('.tmp'))).toBe(false);
-    // The evicted build's completion/failure must not clear the replacement.
     await cachedBotSkillRuntime(root, replacement);
     expect(replacement).toHaveBeenCalledTimes(1);
     invalidateBotSkillRuntime(root);

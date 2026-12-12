@@ -9,7 +9,6 @@ import {
   type PanelComponentProps,
 } from '../registry';
 
-/** 测试用哑组件 —— registry 只存引用,不渲染,普通函数即可。 */
 function makeComponent(name: string) {
   const Component = (_props: PanelComponentProps) => null;
   Component.displayName = name;

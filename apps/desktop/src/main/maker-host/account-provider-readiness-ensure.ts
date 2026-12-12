@@ -34,10 +34,6 @@ const defaultDeps: EnsureAccountProviderReadinessDeps = {
   isBoundaryPending: isAppSessionBoundaryPending,
 };
 
-/**
- * Adopt a completed same-owner discovery task, or start one for this owner
- * incarnation. Shared by renderer send/create and the Maker start hook.
- */
 export async function ensureCurrentAccountProviderReadiness(
   deps: EnsureAccountProviderReadinessDeps = defaultDeps,
 ): Promise<boolean> {

@@ -1,14 +1,8 @@
-/**
- * sidebarSessionTime — SessionItem right-side activity time.
- *
- * Project sessions and standalone dialogues both render through SessionItem, so
- * the timestamp belongs here rather than in ProjectsSection / DialogueSection.
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 
 import {
   formatSidebarFutureTime,
@@ -87,21 +81,19 @@ describe('formatSidebarFutureTime', () => {
 describe('SessionItem activity time', () => {
   it('always renders the right-side activity info from the sidebar sort clock', () => {
     expect(sessionItemSource).not.toContain('SHOW_SIDEBAR_TIMESTAMPS');
-    // activityIso uses max(userSendAt, updatedAt) to backfill pre-migration rows
     expect(sessionItemSource).toContain('const activityIso =');
-    expect(sessionItemSource).toContain('session.updatedAt');
-    // C 期起时间渲染并入 SessionInfoMeta(任务信息复选,同一 activityIso 时间轴);
-    // 时间文本与 text-sidebar-action-icon 色由该组件承担。
-    // 2026-08-12 起多传 hasPrRef(让 PR 参与「按勾选顺序」排列),调用被 prettier
-    // 折成多行——断言收窄到函数与前四个入参。
+    expect(formatSidebarTime(getSessionListActivityAt({
+      lastActivityAt: '2026-05-20T11:15:00.000Z',
+      userSendAt: '2026-05-19T12:00:00.000Z',
+      updatedAt: '2026-05-20T12:00:00.000Z',
+    }), t, new Date('2026-05-20T12:00:00.000Z'))).toBe('45 分钟');
     expect(sessionItemSource).toMatch(
       /buildSessionInfoPieces\(\s*session,\s*taskInfoFields,\s*activityIso,\s*t,/,
     );
     expect(sessionItemSource).toContain('<SessionInfoMeta');
     expect(sessionItemSource).toContain('pieces={infoPieces}');
-    // 任务标签常显、紧跟标题，不再作为任务信息复选项进右侧信息槽。
     expect(sessionItemSource).toMatch(
-      /<\/SidebarTitleMarquee>\s*\{\/\*[^*]*\*\/\}\s*<TaskTagDots tags=\{session\.tags\} \/>/,
+      /<\/SidebarTitleMarquee>\s*<TaskTagDots tags=\{session\.tags\} \/>/,
     );
     expect(sessionInfoMetaSource).toContain('formatSidebarTime(activityIso, t)');
     expect(sessionInfoMetaSource).toContain('text-sidebar-action-icon');
@@ -112,7 +104,6 @@ describe('SessionItem activity time', () => {
     expect(sessionItemSource).toContain(
       'relative ml-auto flex h-6 shrink-0 items-center justify-end',
     );
-    // 文字模式信息槽按内容收缩:「任务信息 = 无」或短时间都不能再预留 56px 空位挤标题。
     expect(sessionItemSource).not.toMatch(
       /group\/slot relative ml-auto flex h-6 shrink-0 items-center justify-end min-w-14/,
     );

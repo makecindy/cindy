@@ -11,15 +11,6 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Expand a Host-attested Skill from its exact file before Claude's name-only
- * slash-command resolver can choose a colliding project or user Skill.
- *
- * The command envelope mirrors Claude Code's native prompt-command transcript
- * shape, so the task still appears and behaves like the user's original
- * `/name args` invocation. Only the instruction source changes: it comes from
- * the path that Main attested for this exact turn.
- */
 export async function preparePinnedClaudeSkillInvocation(
   input: string,
   pinned: PinnedSkillInvocation,
@@ -32,7 +23,7 @@ export async function preparePinnedClaudeSkillInvocation(
   }
 
   const invocation = new RegExp(
-    `^/(?:skill:)?${escapeRegExp(pinned.name)}(?:\\s+([\\s\\S]*))?$`,
+    `^/(?:(?:skill|cindy):)?${escapeRegExp(pinned.name)}(?:\\s+([\\s\\S]*))?$`,
     'i',
   ).exec(input.trim());
   if (!invocation) {

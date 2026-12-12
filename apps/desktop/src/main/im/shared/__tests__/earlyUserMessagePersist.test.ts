@@ -1,24 +1,9 @@
-/**
- * 入站用户消息「提前落库」的路由契约。
- *
- * 背景: 渠道用户消息平时是在 provider 受理那一刻才写进 messages 表, 于是桌面端
- * 那条会话里要等 turn 真正派发才看得到这句话。带 prepareAgentTurnText 的渠道
- * (飞书/钉钉/telegram 群) 在派发之前还要拼群上下文 —— 回翻群历史 + 轻量模型扫描,
- * 2026-08-14 实测新话题首句 61.7s、话题内消息 15.3s(小模型超时后再换备选)。
- * 那段时间桌面端一片空白, 看着像消息丢了。
- *
- * 因此 messageHandler 在拼装**之前**先落一条, 并把结果透传给 runAgentTurn。
- * 这里锁住四条:
- *   1. 顺序: 提前落库排在 prepareAgentTurnText 之前(否则等于没提前);
- *   2. 落库用渠道原文, 不是拼了群上下文前缀的 agentText;
- *   3. 落不成(忙 / 新会话 / 抛错) ⇒ 照常跑 turn, 不带该字段, 完全退回原行为;
- *   4. 没有 prepareAgentTurnText 的渠道根本不走这条路(它们本就立刻派发)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelIM, IMMessageEvent } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  recordImage: vi.fn(async () => undefined),
   logger: {
     info: vi.fn(),
     warn: vi.fn(),
@@ -36,9 +21,13 @@ vi.mock('../slashCommands', () => ({
 }));
 
 import { createMessageHandler } from '../messageHandler';
+vi.mock('../receivedImageHistory', async (original) => ({
+  ...(await original<typeof import('../receivedImageHistory')>()),
+  recordReceivedImageMessage: mocks.recordImage,
+}));
 import { activateImAccountBoundary } from '../../accountBoundary';
 import type { ImSlashHandlers } from '../slashCommands';
-import type { ImRunAgentTurnArgs, ImTurnRunner } from '../turnRunner';
+import type { ImRunAgentTurnArgs, ImTurnDispatch, ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
 import { ui as slackUi } from './threadUiFixture';
 
@@ -59,22 +48,32 @@ function makeEvent(overrides: Partial<IMMessageEvent> = {}): IMMessageEvent {
 interface Harness {
   deliver: (event: IMMessageEvent) => void;
   runAgentTurn: ReturnType<typeof vi.fn>;
+  dispatchAgentTurn: ReturnType<typeof vi.fn>;
   persistEarly: ReturnType<typeof vi.fn>;
   prepareAgentTurnText: ReturnType<typeof vi.fn> | undefined;
   calls: string[];
   reactToMessage: ReturnType<typeof vi.fn>;
+  sendText: ReturnType<typeof vi.fn>;
+  sendMarkdownText: ReturnType<typeof vi.fn>;
+  removeMessageReaction: ReturnType<typeof vi.fn>;
 }
 
 function wire(
   opts: {
     withPrepare: boolean;
+    channel?: string;
     notificationSessionId?: string;
     ambientTurnGate?: ImChannelAdapter['ambientTurnGate'];
+    channelToolScopeFor?: ImChannelAdapter['channelToolScopeFor'];
   } = { withPrepare: true },
 ): Harness {
   const calls: string[] = [];
   const runAgentTurn = vi.fn(async () => undefined);
+  const dispatchAgentTurn = vi.fn(async (): Promise<ImTurnDispatch> => ({ kind: 'busy', reason: 'session_running' }));
   const reactToMessage = vi.fn(async () => 'reaction-1');
+  const sendText = vi.fn(async () => undefined);
+  const sendMarkdownText = vi.fn(async () => undefined);
+  const removeMessageReaction = vi.fn(async () => undefined);
   const persistEarly = vi.fn(async () => {
     calls.push('persistEarly');
     return { sessionId: 'feishu-session', clientId: 'early-client' };
@@ -95,13 +94,14 @@ function wire(
       deliver = handler;
       return () => undefined;
     },
-    sendMarkdownText: vi.fn(async () => undefined),
-    sendText: vi.fn(async () => undefined),
+    sendMarkdownText,
+    sendText,
     reactToMessage,
+    removeMessageReaction,
   } as unknown as ChannelIM;
 
   const adapter = {
-    channel: 'feishu',
+    channel: opts.channel ?? 'feishu',
     ...(opts.notificationSessionId ? { resolveNotificationReply: async () => opts.notificationSessionId } : {}),
     im,
     ui: slackUi,
@@ -109,6 +109,7 @@ function wire(
     processingEmoji: 'Eyes',
     ...(prepareAgentTurnText ? { prepareAgentTurnText } : {}),
     ...(opts.ambientTurnGate ? { ambientTurnGate: opts.ambientTurnGate } : {}),
+    ...(opts.channelToolScopeFor ? { channelToolScopeFor: opts.channelToolScopeFor } : {}),
   } as unknown as ImChannelAdapter;
 
   const attach = createMessageHandler(
@@ -116,13 +117,14 @@ function wire(
     { handleSlashCommand: vi.fn(async () => true) } as unknown as ImSlashHandlers,
     {
       runAgentTurn,
+      dispatchAgentTurn,
       persistInboundUserMessageEarly: persistEarly,
       stopActiveTurn: vi.fn(async () => ({ stopped: false, droppedQueued: 0 })),
     } as unknown as ImTurnRunner,
   );
   attach(im);
 
-  return { deliver, runAgentTurn, persistEarly, prepareAgentTurnText, calls, reactToMessage };
+  return { deliver, runAgentTurn, dispatchAgentTurn, persistEarly, prepareAgentTurnText, calls, reactToMessage, sendText, sendMarkdownText, removeMessageReaction };
 }
 
 function turnArgs(runAgentTurn: ReturnType<typeof vi.fn>): ImRunAgentTurnArgs {
@@ -135,6 +137,132 @@ beforeEach(() => {
 });
 
 describe('messageHandler early user-message persist', () => {
+  it.each([false, true])('only falls back from history failure while the ingress grant remains current (revoked=%s)', async revoked => {
+    const scope = vi.fn(() => undefined);
+    const h = wire({ withPrepare: true, channel: 'discord', channelToolScopeFor: scope });
+    let grant = 1;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const event = makeEvent({ assertCurrent: () => { if (grant !== 1) throw new Error('DISCORD_AUTHORIZATION_CHANGED'); } });
+    h.prepareAgentTurnText!.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      event.assertCurrent?.();
+      throw new Error('history unavailable');
+    });
+    const work = h.deliver(event);
+    await entered.promise;
+    if (revoked) grant = 2;
+    release.resolve();
+    await work;
+    expect(scope).toHaveBeenCalledTimes(revoked ? 0 : 1);
+    expect(h.runAgentTurn).toHaveBeenCalledTimes(revoked ? 0 : 1);
+    expect(h.dispatchAgentTurn).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+    if (revoked) expect(h.removeMessageReaction).toHaveBeenCalledWith(event.messageId, 'reaction-1');
+    else expect(turnArgs(h.runAgentTurn).agentText).toContain(event.text);
+  });
+
+  it('retains the ingress guard until a queued turn actually starts its provider', async () => {
+    const h = wire();
+    let current = true;
+    await h.deliver(makeEvent({ assertCurrent: () => { if (!current) throw new Error('DISCORD_AUTHORIZATION_CHANGED'); } }));
+    const args = turnArgs(h.runAgentTurn);
+    await expect(args.beforeProviderStart!()).resolves.toBeUndefined();
+    current = false;
+    await expect(args.beforeProviderStart!()).rejects.toThrow('DISCORD_AUTHORIZATION_CHANGED');
+  });
+
+  it('defers durable inputs on a busy runner and waits for persistence on accepted dispatch', async () => {
+    const h = wire({ withPrepare: false, channel: 'imessage' });
+    const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
+    const unsupported = [{ type: 'unsupported', label: 'photo.heic' }];
+    await h.deliver(makeEvent({ channelName: 'imessage', delivery, unsupported }));
+    expect(h.runAgentTurn).not.toHaveBeenCalled();
+    expect(h.dispatchAgentTurn).toHaveBeenCalledWith(expect.objectContaining({ queueMode: 'external' }));
+    expect(delivery.awaitPersistence).toHaveBeenCalledOnce();
+    expect(delivery.defer).toHaveBeenCalledOnce();
+    expect(delivery.accept).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+    h.dispatchAgentTurn.mockResolvedValueOnce({ kind: 'accepted', sessionId: 'session', acceptedAt: 1,
+      terminal: Promise.resolve({ kind: 'done', text: '', completedAt: 1 }) });
+    delivery.defer.mockClear();
+    await h.deliver(makeEvent({ channelName: 'imessage', messageId: 'next', delivery, unsupported }));
+    expect(delivery.defer).not.toHaveBeenCalled();
+    expect(delivery.accept).not.toHaveBeenCalled();
+    expect(h.sendText).toHaveBeenCalledOnce();
+  });
+  it('skips non-idempotent early persistence for durable context retries', async () => {
+    const h = wire({ withPrepare: true, channel: 'imessage' });
+    const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
+    const event = makeEvent({ channelName: 'imessage', delivery });
+    await h.deliver(event);
+    await h.deliver(event);
+    expect(h.prepareAgentTurnText).toHaveBeenCalledTimes(2);
+    expect(h.persistEarly).not.toHaveBeenCalled();
+    expect(h.dispatchAgentTurn).toHaveBeenCalledTimes(2);
+    expect(delivery.defer).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['missing_auth', 'companion_unavailable', 'SEND_FAILED'])('reports %s before accepting a durable input', async reason => {
+    const h = wire({ withPrepare: false, channel: 'imessage' });
+    const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
+    h.dispatchAgentTurn.mockResolvedValue({ kind: 'rejected', reason });
+    h.sendText.mockImplementation(async () => { expect(delivery.accept).not.toHaveBeenCalled(); });
+    await h.deliver(makeEvent({ channelName: 'imessage', delivery }));
+    expect(h.sendText).toHaveBeenCalledOnce();
+    expect(h.sendText.mock.calls[0][1]).toBe(reason === 'missing_auth' ? slackUi.agent.apiKeyMissing
+      : reason === 'companion_unavailable' ? slackUi.agent.runtimeError(reason) : slackUi.agent.sendInternalError(reason));
+    expect(delivery.accept).toHaveBeenCalledOnce();
+    h.sendText.mockRejectedValueOnce(new Error('offline'));
+    delivery.accept.mockClear();
+    await h.deliver(makeEvent({ channelName: 'imessage', delivery }));
+    expect(delivery.accept).not.toHaveBeenCalled();
+    expect(delivery.defer).toHaveBeenCalledOnce();
+  });
+
+  it.each(['/stop', '!stop'])('cancels durable pending inputs on %s', async text => {
+    const h = wire({ withPrepare: false, channel: 'imessage' });
+    const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn(), cancelPending: vi.fn(() => 2) };
+    await h.deliver(makeEvent({ channelName: 'imessage', text, delivery }));
+    expect(delivery.cancelPending).toHaveBeenCalledOnce();
+    expect(h.dispatchAgentTurn).not.toHaveBeenCalled();
+    expect(h.sendMarkdownText).toHaveBeenCalledWith(expect.anything(), slackUi.agent.stopDone(2), expect.anything());
+  });
+
+  it.each([
+    {
+      channel: 'wecom',
+      senderId: `group/${Buffer.from('chat').toString('base64url')}`,
+      messageId: 'msg',
+    },
+    { channel: 'dingtalk', senderId: 'owner', messageId: 'msg' },
+    { channel: 'discord', senderId: 'owner', messageId: 'chat|msg' },
+  ])(
+    'registers %s image history before assembling context, with native message IDs',
+    async ({ channel, senderId, messageId }) => {
+      const h = wire({ withPrepare: true, channel });
+      h.prepareAgentTurnText!.mockImplementation(async () => {
+        expect(mocks.recordImage).toHaveBeenCalledOnce();
+        return null;
+      });
+      h.deliver(
+        makeEvent({
+          channelName: channel as IMMessageEvent['channelName'],
+          senderId,
+          chatId: 'chat',
+          messageId,
+        }),
+      );
+      await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalledOnce());
+      expect(turnArgs(h.runAgentTurn).groupHistoryAccess).toEqual({
+        access: 'lane',
+        provider: `${channel}-personal:cli_bot`,
+        lane: { provider: `${channel}-personal:cli_bot`, chatId: 'chat', threadId: '' },
+      });
+      expect(mocks.recordImage).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'msg' }));
+    },
+  );
   it('先落库再拼群上下文, 并把落库结果透传给 turn', async () => {
     const h = wire();
     h.deliver(makeEvent());
@@ -155,6 +283,7 @@ describe('messageHandler early user-message persist', () => {
     expect(turnArgs(h.runAgentTurn).channelNoteSource).toEqual({
       chatKind: 'group',
       chatId: 'oc_chat',
+      senderIsOwner: true,
       senderId: 'ou_y',
     });
     expect(turnArgs(h.runAgentTurn).text).toBe('出行要注意什么吗');
@@ -193,7 +322,6 @@ describe('messageHandler early user-message persist', () => {
       userId: 'g/oc_chat/omt_topic',
       text: '总结上面',
     });
-    // 前缀只进模型消息。
     expect(turnArgs(h.runAgentTurn).agentText).toContain('group_chat_context');
     expect(turnArgs(h.runAgentTurn).text).toBe('总结上面');
     expect(turnArgs(h.runAgentTurn).contextSnapshot).toEqual({
@@ -240,7 +368,6 @@ describe('messageHandler early user-message persist', () => {
   });
 });
 
-
 it('does not persist a notification reply into the default IM session before dispatch', async () => {
   activateImAccountBoundary();
   const h = wire({ withPrepare: true, notificationSessionId: 'original-session' });
@@ -251,10 +378,6 @@ it('does not persist a notification reply into the default IM session before dis
   expect(h.persistEarly).not.toHaveBeenCalled();
 });
 
-/**
- * 全响应(ambient)前置判定: 判成 skip 的消息不留任何痕迹 —— 排在 ack 与提前落库之前,
- * 不拼上下文、不起轮次; 判不出来 / 抛错照常走; 被召唤的消息从不经过判定。
- */
 describe('messageHandler ambient gate', () => {
   it('drops a judged-skip ambient message before ack, early persist and context assembly', async () => {
     const ambientTurnGate = vi.fn(async () => 'skip' as const);
@@ -266,6 +389,17 @@ describe('messageHandler ambient gate', () => {
     expect(h.persistEarly).not.toHaveBeenCalled();
     expect(h.prepareAgentTurnText).not.toHaveBeenCalled();
     expect(h.runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'background text'])('silences uninvoked unsupported attachments with text=%s', async text => {
+    const gate = vi.fn(async () => 'skip' as const);
+    const h = wire({ withPrepare: true, ambientTurnGate: gate, channel: 'imessage' });
+    await h.deliver(makeEvent({ channelName: 'imessage', text, ambient: true, invoked: false,
+      unsupported: [{ type: 'unsupported', label: 'photo.heic' }] }));
+    expect(gate).toHaveBeenCalledOnce();
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(h.runAgentTurn).not.toHaveBeenCalled();
+    expect(h.prepareAgentTurnText).not.toHaveBeenCalled();
   });
 
   it('runs the normal turn when the judge says proceed, and when it throws', async () => {
@@ -285,5 +419,56 @@ describe('messageHandler ambient gate', () => {
     h.deliver(makeEvent({ channelName: 'telegram', senderId: 'g/-100', invoked: true }));
     await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalledTimes(1));
     expect(ambientTurnGate).not.toHaveBeenCalled();
+  });
+});
+
+it('preserves an unlinked private topic through early persistence and dispatch', async () => {
+  const h = wire({ withPrepare: true });
+  const scopeKey = 'feishu-topic:om_root:omt_topic:oc_chat';
+  h.deliver(makeEvent({ senderId: 'ou_owner', scopeKey,
+    replyThread: { rootMessageId: 'om_root', threadId: 'omt_topic', parentMessageId: 'om_parent' } }));
+  await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalled());
+  expect(h.persistEarly).toHaveBeenCalledWith(expect.objectContaining({ userId: 'ou_owner', scopeKey }));
+  expect(turnArgs(h.runAgentTurn)).toMatchObject({ userId: 'ou_owner', scopeKey });
+});
+
+describe('messageHandler fallback error localization', () => {
+  it.each([
+    [
+      'subscription usage limit with resetAtMs',
+      new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'),
+      'SUBSCRIPTION_ACCOUNT_LIMITED',
+    ],
+    [
+      'paused provider group member',
+      new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'),
+      'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    ],
+    [
+      'exhausted provider group usage limit',
+      new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached: the available accounts for this model have reached their usage limit'),
+      'REMOTE_AGENT_GROUP_USAGE_LIMIT',
+    ],
+  ])('localizes %s instead of leaking internal error text', async (_label, failure, rawCode) => {
+    const h = wire({ withPrepare: false, channel: 'telegram' });
+    h.runAgentTurn.mockRejectedValueOnce(failure);
+
+    h.deliver(makeEvent({ channelName: 'telegram', senderId: 'g/-1001313889252', text: '是啥东西？' }));
+
+    await vi.waitFor(() => expect(h.sendText).toHaveBeenCalledOnce());
+    const reply = String(h.sendText.mock.calls[0]![1]);
+    expect(reply).not.toContain('内部出 bug 了');
+    expect(reply).not.toContain(rawCode);
+    expect(reply).not.toContain('resetAtMs=');
+  });
+
+  it('keeps sendInternalError for unclassified errors thrown by runAgentTurn', async () => {
+    const h = wire({ withPrepare: false, channel: 'telegram' });
+    h.runAgentTurn.mockRejectedValueOnce(new Error('unexpected crash'));
+
+    h.deliver(makeEvent({ channelName: 'telegram', senderId: 'g/-1001313889252', text: '是啥东西？' }));
+
+    await vi.waitFor(() => expect(h.sendText).toHaveBeenCalledOnce());
+    expect(h.sendText.mock.calls[0]![1]).toBe(slackUi.agent.sendInternalError('unexpected crash'));
   });
 });

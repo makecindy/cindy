@@ -12,7 +12,6 @@ const MAX_FILE_BYTES = 256 * 1024 ** 2;
 const MAX_EXPANDED_BYTES = 1024 ** 3;
 const MAX_ENTRIES = 30_000;
 
-/** Publisher paths are POSIX paths, independent of the host extracting the archive. */
 export function safeArchivePath(name: string): string {
   const clean = name.replace(/^(\.\/)+/, '').replace(/\/$/, '');
   if (
@@ -33,10 +32,6 @@ export function safeArchiveLink(name: string, link: string, hard: boolean): void
   safeArchivePath(path.posix.join(hard ? '' : path.posix.dirname(name), link));
 }
 
-/** Extract only hash-verified publisher artifacts into a fresh, unreferenced directory.
- * tar handles internal symlinks (Python/Node); ZIP symlinks are not needed by our catalog.
- * Preflight tar entries before any write; bound ZIP expansion while streaming each file.
- */
 export async function extractToolArchive(
   archive: string,
   destination: string,
@@ -97,7 +92,6 @@ export async function extractToolArchive(
       strict: true,
       onReadEntry(entry) {
         try {
-          // A harmless top-level './' directory is used by some tar publishers.
           if (entry.type === 'Directory' && /^\.(\/)?$/.test(entry.path)) return;
           safeArchivePath(entry.path);
           if (!['File', 'Directory', 'SymbolicLink', 'Link'].includes(entry.type))

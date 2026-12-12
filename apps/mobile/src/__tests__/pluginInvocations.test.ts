@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
-import { companionPluginWorkEntries, collectCompanionPluginInvocations } from '@/session/pluginInvocations';
+import { companionPluginSourceMessages, companionPluginWorkEntries, collectCompanionPluginInvocations } from '@/session/pluginInvocations';
+import { sameArrayIdentity } from '@/utils/valueEquality';
 import { buildMobileMessageRenderItems, type MobileWorkGroupItem } from '@/session/messageRenderModel';
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({
@@ -46,7 +47,6 @@ describe('plugin annotations on user messages', () => {
   it('settles plugins independently while other calls and assistant output continue', () => {
     const rows = [msg('u', 'user', 'Work'), call('a'),
       call('b', undefined, { ghost_id: 'browser', tool: 'read' }),
-      // This result is adjacent to b, but belongs only to a.
       msg('ra', 'tool_result', '', { toolUseId: 'a' }),
       msg('text', 'assistant', 'Still working')];
     const plugins = () => normalizeRemoteMessages(rows)[0].pluginInvocations;
@@ -58,6 +58,15 @@ describe('plugin annotations on user messages', () => {
     rows.push(msg('rb', 'tool_result', '{"ok":false}', { toolUseId: 'b' }),
       msg('ra2', 'tool_result', 'done', { toolUseId: 'a2' }));
     expect(plugins()?.map((plugin) => plugin.hasPendingCalls)).toEqual([false, false]);
+  });
+  it('narrows the companion source rows without changing legacy adjacency pairing', () => {
+    const legacyCall = msg('c', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: { ghost_id: 'art', tool: 'generate' } });
+    const rows = [msg('u', 'user', 'Draw'), legacyCall, msg('text', 'assistant', 'Working'), msg('other', 'tool_result', 'done')];
+    expect(collectCompanionPluginInvocations(rows).get('u')?.[0].hasPendingCalls).toBe(true);
+    const narrowed = companionPluginSourceMessages(rows);
+    expect(collectCompanionPluginInvocations(narrowed)).toEqual(collectCompanionPluginInvocations(rows));
+    const flushed = [...rows.slice(0, 2), msg('text', 'assistant', 'Working on it'), rows[3]];
+    expect(sameArrayIdentity(companionPluginSourceMessages(flushed), narrowed)).toBe(true);
   });
   it('keeps steers in their owner turn and never carries calls into the next question', () => {
     const rows = normalizeRemoteMessages([msg('u1', 'user', 'art'), msg('steer', 'user', 'blue', { agentMeta: { delivery: 'steer' } }), call('c'), msg('u2', 'user', 'art')]);

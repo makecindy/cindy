@@ -1,16 +1,7 @@
-/**
- * 单消费者 async queue —— 多生产者 push + 单次 end()。
- *
- * 同一个算法在 vendor/codex/sessionWrapper.ts 和 maker-host/agents/async-queue.ts
- * 都用过，搬到 maker-core/agents/shared/ 让 Claude / Codex agent 共用。
- */
-
 export interface AsyncQueue<T> extends AsyncIterable<T> {
   push(item: T): boolean;
   end(): void;
-  /** 丢弃尚未被消费者取走的排队项,不结束队列。用于用户主动 Stop 时取消 queued turn。 */
   clear(): void;
-  /** 未被消费者取走的排队项数量。0 = 空; >0 = 消费者拿完当前 item 后立即有下一个。 */
   readonly pending: number;
 }
 

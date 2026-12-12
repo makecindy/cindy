@@ -33,7 +33,6 @@ describe('offline mirror wipe queue', () => {
   it('extends a queued wipe on reconnect without delaying another offline peer', async () => {
     const { flush, queue, timers, availability, deps, offline } = protectedQueue();
     offline('reconnecting');
-    // This peer expires in the same batch, after the reconnect reset.
     await vi.advanceTimersByTimeAsync(5);
     offline('offline');
     await vi.advanceTimersByTimeAsync(4_996);
@@ -85,7 +84,6 @@ describe('offline mirror wipe queue', () => {
     for (let i = 0; i < count; i++) {
       setTimeout(() => queue.enqueue('dev-' + i), 5_000 + i % 10);
     }
-    // Async advancement drains microtasks between timers, as RN may do.
     await vi.advanceTimersByTimeAsync(5_010);
     expect(flush).not.toHaveBeenCalled();
     expect(queue.pendingCount()).toBe(count);

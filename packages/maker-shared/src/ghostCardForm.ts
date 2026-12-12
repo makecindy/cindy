@@ -1,6 +1,5 @@
 import { parse, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 
-/** Declarative, non-secret text fields. Plugins never supply executable controls. */
 export interface GhostCardFormField {
   name: string;
   label: string;
@@ -27,11 +26,7 @@ export function parseMailAttachmentItems(value: string): MailAttachmentItem[] | 
       ...(typeof i.previewUrl === 'string' && /^cindy-media:\/\/blobs\/[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp)$/.test(i.previewUrl) ? { previewUrl: i.previewUrl } : {}) }));
   } catch { return null; }
 }
-/** Presentation only: body images keep their MIME parts and preview URLs, but
- * do not also appear as attachments. Removing the reference reveals them again. */
-export function visibleMailAttachments(values: Record<string, string>, field = 'attachmentItems'): MailAttachmentItem[] {
-  const files = parseMailAttachmentItems(values[field]) || [];
-  if (!files.some(file => file.contentId)) return files;
+function usedMailImageCids(values: Record<string, string>): Set<string> {
   const used = new Set<string>();
   const walk = (node: DefaultTreeAdapterTypes.Node) => {
     if ('tagName' in node) {
@@ -44,10 +39,14 @@ export function visibleMailAttachments(values: Record<string, string>, field = '
     if ('childNodes' in node) for (const child of node.childNodes) walk(child);
   };
   for (const name of ['bodyHtml', 'quoteHtml']) if (values[name]) walk(parse(values[name]));
+  return used;
+}
+export function visibleMailAttachments(values: Record<string, string>, field = 'attachmentItems'): MailAttachmentItem[] {
+  const files = parseMailAttachmentItems(values[field]) || [];
+  if (!files.some(file => file.contentId)) return files;
+  const used = usedMailImageCids(values);
   return files.filter(file => !file.contentId || !used.has(file.contentId.replace(/^<|>$/g, '')));
 }
-/** Remove the MIME part and its visible CID image together, preserving the rest
- * of the authored document (including head styles) on both clients. */
 export function removeMailAttachment(values: Record<string, string>, field: string, key: string): Record<string, string> {
   const files = parseMailAttachmentItems(values[field]) || [];
   const file = files.find(f => f.key === key);
@@ -64,10 +63,8 @@ export function removeMailAttachment(values: Record<string, string>, field: stri
 export function canInsertMailImage(values: Record<string, string>, file: MailAttachmentItem): boolean {
   if (typeof values.bodyHtml !== 'string' || !/^image\/(png|jpeg|gif|webp)$/i.test(file.mimeType || '')) return false;
   const cid = file.contentId?.replace(/^<|>$/g, '');
-  return !cid || !(values.bodyHtml + (values.quoteHtml || '')).includes('cid:' + cid);
+  return !cid || !usedMailImageCids(values).has(cid);
 }
-/** Reuse an existing MIME part. Only its CID/disposition changes; its bytes
- * remain at the provider. Preview URLs are never written into the HTML. */
 export function insertMailImage(values: Record<string, string>, field: string, key: string): Record<string, string> {
   const files = parseMailAttachmentItems(values[field]) || [];
   const file = files.find(f => f.key === key);
@@ -95,24 +92,24 @@ export function mailPreviewImages(values: Record<string, string>, images: { cid:
   }
   return [...result].map(([cid, url]) => ({ cid, url }));
 }
-/** Cindy-owned mail presentation, transported inside the existing persisted card.
- * Provider instance + account + draft identify the entity; callId identifies a view. */
 export interface MailCardData {
   accountId: string;
   draftId: string;
   key: string;
   from: string;
   fields: GhostCardFormField[];
-  /** Last verified provider values, used for three-way merging after restart. */
   baseValues?: Record<string, string>;
   attachments: string[];
   images?: { cid: string; url: string }[];
   state: 'draft' | 'syncing' | 'sending' | 'sent' | 'error' | 'unconfirmed' | 'deleting' | 'deleted';
   status: string;
   sendLabel: string;
+  sendingLabel?: string;
   fromLabel: string;
   continueLabel?: string;
   deleteLabel?: string;
+  addQuoteLabel?: string;
+  cancelLabel?: string;
   supersededBy?: string;
   pendingSend?: { deadline: number; label: string; cancelLabel: string; sendNowLabel: string };
 }
@@ -132,7 +129,9 @@ export function parseMailCard(value: unknown): MailCardData | null {
       !Array.isArray(p.attachments) || p.attachments.length > 100 ||
       p.attachments.some(a => typeof a !== 'string' || a.length > 1024) ||
       (p.continueLabel !== undefined && (typeof p.continueLabel !== 'string' || p.continueLabel.length > 128)) ||
+      (p.addQuoteLabel !== undefined && (typeof p.addQuoteLabel !== 'string' || p.addQuoteLabel.length > 128)) ||
       (p.deleteLabel !== undefined && (typeof p.deleteLabel !== 'string' || p.deleteLabel.length > 128)) ||
+      (p.sendingLabel !== undefined && (typeof p.sendingLabel !== 'string' || p.sendingLabel.length > 128)) ||
       (p.supersededBy !== undefined && (typeof p.supersededBy !== 'string' || p.supersededBy.length > 128))) return null;
   const pending = p.pendingSend as MailCardData['pendingSend'];
   const images = p.images as MailCardData['images'];
@@ -140,13 +139,18 @@ export function parseMailCard(value: unknown): MailCardData | null {
   if (pending !== undefined && (!pending || p.state !== 'sending' ||
       !Number.isSafeInteger(pending.deadline) || pending.deadline <= 0 ||
       [pending.label, pending.cancelLabel, pending.sendNowLabel].some(v => typeof v !== 'string' || !v || v.length > 128))) return null;
+  if (p.cancelLabel !== undefined && (p.state !== 'sending' || pending !== undefined ||
+      typeof p.cancelLabel !== 'string' || !p.cancelLabel || p.cancelLabel.length > 128)) return null;
   return { accountId: p.accountId as string, draftId: p.draftId as string, key: p.key as string,
     from: p.from as string, fields, attachments: p.attachments as string[], state: p.state as MailCardData['state'],
     ...(baseValues ? { baseValues } : {}),
     status: p.status as string, sendLabel: p.sendLabel as string, fromLabel: p.fromLabel as string,
     ...(images ? { images: images.map(i => ({ cid: i.cid, url: i.url })) } : {}),
     ...(p.continueLabel ? { continueLabel: p.continueLabel as string } : {}),
+    ...(p.addQuoteLabel ? { addQuoteLabel: p.addQuoteLabel as string } : {}),
     ...(p.deleteLabel ? { deleteLabel: p.deleteLabel as string } : {}),
+    ...(p.sendingLabel ? { sendingLabel: p.sendingLabel as string } : {}),
+    ...(p.cancelLabel ? { cancelLabel: p.cancelLabel as string } : {}),
     ...(pending ? { pendingSend: { deadline: pending.deadline, label: pending.label, cancelLabel: pending.cancelLabel, sendNowLabel: pending.sendNowLabel } } : {}),
     ...(p.supersededBy ? { supersededBy: p.supersededBy as string } : {}) };
 }
@@ -155,7 +159,6 @@ export function mailCardStatus(mail: MailCardData, now = Date.now()): string {
     ? mail.pendingSend.label.replace('{seconds}', String(Math.max(0, Math.ceil((mail.pendingSend.deadline - now) / 1000))))
     : mail.status;
 }
-/** Remaining portion of the host's ten-second send grace period. */
 export function mailSendRemainingFraction(mail: MailCardData, now = Date.now()): number {
   return mail.pendingSend ? Math.max(0, Math.min(1, (mail.pendingSend.deadline - now) / 10000)) : 0;
 }
@@ -165,11 +168,17 @@ export function readMailCard(html: string): MailCardData | null {
   try { return parseMailCard(JSON.parse(value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))); }
   catch { return null; }
 }
+const SUPERSEDED_MARKER = /^<div data-cindy-superseded-by="([A-Za-z0-9_:.-]{1,128})" hidden><\/div>/;
+export function markGhostCardSuperseded(html: string, by: string): string {
+  return `<div data-cindy-superseded-by="${by}" hidden></div>${html}`;
+}
+export function readGhostCardSupersededBy(html: string): string | undefined {
+  return SUPERSEDED_MARKER.exec(html)?.[1] ?? readMailCard(html)?.supersededBy;
+}
 export function isLegacyMailCard(html: string): boolean {
   return !readMailCard(html) && !!readGhostCardFormChange(html)?.startsWith('mail:change:');
 }
 const NAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-/** Adopt remote changes only where this editor has no newer local change. */
 export function mergeGhostCardFormValues(
   local: Record<string, string>,
   base: Record<string, string>,
@@ -182,8 +191,6 @@ export function mergeGhostCardFormValues(
     ]),
   );
 }
-// Only delivery promises, never form text. A chat send must not overtake local
-// editor events still travelling to the Host (especially over device-link).
 const deliveries = new Map<string, Map<string, Promise<boolean>>>();
 export function trackGhostCardFormDelivery(
   scope: string,
@@ -199,11 +206,19 @@ export function trackGhostCardFormDelivery(
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
   });
 }
-/** Retire an editor's failed barrier without letting chat overtake an in-flight edit. */
-export function releaseGhostCardFormDelivery(scope: string, key: string): void {
+export function releaseGhostCardFormDelivery(
+  scope: string,
+  key: string,
+  expected?: Promise<boolean>,
+): void {
   const entries = deliveries.get(scope);
   const delivery = entries?.get(key);
-  if (!delivery) return;
+  if (!delivery || (expected && delivery !== expected)) return;
+  if (expected) {
+    entries!.delete(key);
+    if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
+    return;
+  }
   void delivery.then(() => {
     if (entries!.get(key) === delivery) entries!.delete(key);
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
@@ -211,13 +226,17 @@ export function releaseGhostCardFormDelivery(scope: string, key: string): void {
 }
 export function pendingGhostCardFormDelivery(
   scope: string,
+  excludeKey?: string,
 ): Promise<boolean> | undefined {
   const entries = deliveries.get(scope);
   if (!entries?.size) return undefined;
-  const snapshot = [...entries.values()];
+  const snapshot = excludeKey
+    ? [...entries].filter(([key]) => key !== excludeKey).map(([, delivery]) => delivery)
+    : [...entries.values()];
+  if (!snapshot.length) return undefined;
   return Promise.all(snapshot).then(async (results) => {
     if (results.some((ok) => !ok)) return false;
-    return (await pendingGhostCardFormDelivery(scope)) ?? true;
+    return (await pendingGhostCardFormDelivery(scope, excludeKey)) ?? true;
   });
 }
 export function parseGhostCardForm(
@@ -270,7 +289,6 @@ export function parseGhostCardForm(
   return result;
 }
 
-/** Display parsing only: preserve the original header string for editing/sending. */
 export function ghostCardRecipients(
   value: string,
 ): { address: string; label: string }[] {
@@ -314,7 +332,6 @@ export function ghostCardRecipients(
     }));
 }
 
-/** Both clients measure their own typography; only the packing decision is shared. */
 export function fitGhostCardRecipients(
   available: number,
   groups: { label: number; chips: number[]; more: number[] }[],
@@ -345,11 +362,9 @@ export function fitGhostCardRecipients(
       )
         candidate = i;
     });
-    // Keep one name per group first, then preserve earlier fields (To before Cc).
     if (candidate < 0) break;
     counts[candidate]--;
   }
-  // A shorter name may fit even when the wider group's next name does not.
   for (let i = 0; i < groups.length; i++) {
     while (counts[i] < groups[i].chips.length) {
       counts[i]++;
@@ -362,7 +377,6 @@ export function fitGhostCardRecipients(
   return counts;
 }
 
-/** A stable change action also identifies the editing session across autosave updates. */
 export function readGhostCardFormChange(html: string): string | undefined {
   const match = /<div\b[^>]*\sdata-ghost-change="([a-zA-Z0-9_:-]{1,128})"/.exec(
     html,
@@ -388,7 +402,6 @@ export function parseGhostCardFormValues(
   if (JSON.stringify(value).length > 200000) return null;
   return Object.fromEntries(entries) as Record<string, string>;
 }
-/** Sanitized HTML attributes only; text is never interpreted as markup. */
 export function readGhostCardForm(html: string): GhostCardFormField[] | null {
   const matches = [...html.matchAll(/<div\b[^>]*\sdata-ghost-form="([^"]*)"/g)];
   if (matches.length !== 1) return null;
@@ -402,11 +415,8 @@ export function readGhostCardForm(html: string): GhostCardFormField[] | null {
   );
 }
 
-/** Omit the legacy preview only when a client will render the native fields. */
 export function omitGhostCardFormPreview(html: string): string {
   if (!readGhostCardForm(html)) return html;
-  // Remove nodes, never source substrings: deletion must not join malformed
-  // markup into a new executable tag. Serialization escapes remaining text.
   const doc = parseFragment(html);
   let removed = false;
   const visit = (parent: DefaultTreeAdapterTypes.ParentNode) => {
@@ -422,4 +432,26 @@ export function omitGhostCardFormPreview(html: string): string {
   };
   visit(doc);
   return removed ? serialize(doc) : html;
+}
+
+export const PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE = 'plugin-card-remote-session-links';
+
+export interface GhostCardSessionLink {
+  sessionId: string;
+  deviceId?: string;
+}
+
+const GHOST_CARD_SESSION_LINK_RE = /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})(?:\?device=([A-Za-z0-9_-]{1,128}))?$/;
+
+export function parseGhostCardSessionLink(url: string): GhostCardSessionLink | null {
+  if (typeof url !== 'string') return null;
+  const match = GHOST_CARD_SESSION_LINK_RE.exec(url);
+  if (!match) return null;
+  const [, sessionId, deviceId] = match;
+  if (deviceId === 'local') return null;
+  return deviceId ? { sessionId, deviceId } : { sessionId };
+}
+
+export function ghostCardSessionLinkId(url: string): string | null {
+  return parseGhostCardSessionLink(url)?.sessionId ?? null;
 }

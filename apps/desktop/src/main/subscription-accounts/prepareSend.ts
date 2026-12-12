@@ -1,0 +1,86 @@
+import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { readAccountBinding, readPool } from './store.js';
+import { acquireSubscriptionAccount, codexSubscriptionAccountForHistoryHome } from './runtime.js';
+import { readTaskPoolAccount } from './taskAccount.js';
+import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
+import { apiKeyPoolMember } from './apiKeyMembers.js';
+
+interface PrepareAccountSendDeps {
+  readSession(id: string): Promise<SessionRowSnapshot | null>;
+  isRunning(id: string): boolean;
+  resolveCodexHistoryHome?(threadId: string): Promise<string | undefined>;
+  rebuild(id: string, assertCurrent: () => void): Promise<void>;
+  moveRoute?(id: string, providerId: string, assertCurrent: () => void, fromProviderId: string): Promise<void>;
+}
+
+export async function prepareSubscriptionAccountForSend(
+  sessionId: string,
+  deps: PrepareAccountSendDeps,
+): Promise<boolean> {
+  const owner = activeOwnerScopeKey();
+  const assertOwner = () => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+      throw new Error('Subscription account owner changed');
+  };
+  assertOwner();
+  const read = await deps.readSession(sessionId);
+  assertOwner();
+  const row = read && { ...read };
+  let historyAccountId: string | undefined;
+  if (row?.status !== 'deleted' && row?.providerId === 'openai' && row.agentKind === 'codex'
+    && row.sdkSessionId && !row.remoteHostId && !row.agentDeviceId && readPool('openai')
+    && !readAccountBinding(`task:${sessionId}`, 'openai')
+    && !readAccountBinding(`native:${row.sdkSessionId}`, 'openai') && deps.resolveCodexHistoryHome) {
+    const home = await deps.resolveCodexHistoryHome(row.sdkSessionId);
+    assertOwner();
+    const latest = await deps.readSession(sessionId);
+    assertOwner();
+    if (!latest || latest.status !== row.status || latest.providerId !== row.providerId
+      || latest.agentKind !== row.agentKind || latest.sdkSessionId !== row.sdkSessionId
+      || latest.remoteHostId !== row.remoteHostId || latest.agentDeviceId !== row.agentDeviceId
+      || latest.model !== row.model) throw new Error('The task route changed');
+    historyAccountId = home ? codexSubscriptionAccountForHistoryHome(home) : undefined;
+  }
+  const task = row && readTaskPoolAccount(sessionId, row, historyAccountId);
+  if (!task || (task.previousProviderId && !deps.moveRoute)) return false;
+  const { provider } = task;
+  const pool = readPool(provider);
+  if (!pool || (pool.disconnected && task.providerId === provider)) return false;
+  const original = pool.accounts.find(account => account.id === task.accountId)
+    ?? (provider === 'openai' ? apiKeyPoolMember(task.accountId) : undefined);
+  if (original && !original.paused) return false;
+  if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
+  if (!(await subscriptionRouteAllowsModel(task.providerId, row!.model ?? undefined)))
+    throw new Error('No subscription account is available');
+  assertOwner();
+
+  const lease = await acquireSubscriptionAccount(task.providerId, row!.model ?? undefined, [], false, {
+    includeApiKeys: true, agent: row?.agentKind === 'pi' ? 'pi' : 'codex',
+  });
+  if (!lease) throw new Error('No subscription account is available');
+  try {
+    const assertCurrent = () => {
+      assertOwner();
+      lease.assertDispatchable();
+      const current = readTaskPoolAccount(sessionId, row!, historyAccountId);
+      if (current?.providerId !== task.providerId || current.accountId !== task.accountId)
+        throw new Error('The task subscription account changed');
+      if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
+    };
+    assertCurrent();
+    await deps.rebuild(sessionId, assertCurrent);
+    assertCurrent();
+    if (task.previousProviderId) {
+      const latest = await deps.readSession(sessionId);
+      if (latest?.providerId !== task.previousProviderId) throw new Error('The task route changed');
+      await deps.moveRoute!(sessionId, task.providerId, assertCurrent, task.previousProviderId);
+      assertCurrent();
+    }
+    await lease.bind([`task:${sessionId}`]);
+    lease.reserveForTask(sessionId);
+    return true;
+  } finally {
+    lease.release();
+  }
+}

@@ -18,8 +18,6 @@ struct MacSystemAccount: Codable, Equatable {
     return MacSystemAccount(uid: uid, recordID: uuid.uuidString.lowercased(), name: name)
   }
 
-  /// Exactly one OS password verification attempt; never invokes shell tools,
-  /// simulates keyboard input, retries, or stores a local copy of the password.
   func verify(_ password: Data) throws {
     guard !password.isEmpty, password.count <= 4096, !password.contains(0),
       let text = String(data: password, encoding: .utf8) else { throw CredentialError.invalidMessage }
@@ -30,8 +28,6 @@ struct MacSystemAccount: Codable, Equatable {
         consoleUID == uid else { throw CredentialError.invalidIdentity }
       try Self.localRecord(name).verifyPassword(text)
       guard try Self.current() == self else { throw CredentialError.invalidIdentity }
-      // Check again after OpenDirectory returns; fast user switching must not
-      // authorize a different current desktop through the same long-lived helper.
       guard SCDynamicStoreCopyConsoleUser(nil, &consoleUID, &consoleGID) != nil,
         consoleUID == uid else { throw CredentialError.invalidIdentity }
     } catch { throw CredentialError.invalidIdentity }
@@ -43,8 +39,6 @@ struct MacSystemAccount: Codable, Equatable {
       attributes: [kODAttributeTypeGUID, kODAttributeTypeUniqueID])
   }
 
-  /// A display name is accepted only if it identifies this one local record.
-  /// Duplicate full names must not let another selected user receive a secret.
   func unambiguousDisplayNames() throws -> Set<String> {
     var names = Set<String>()
     let node = try ODNode(session: ODSession.default(), type: UInt32(kODNodeTypeLocalNodes))

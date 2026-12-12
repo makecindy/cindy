@@ -1,9 +1,3 @@
-/**
- * session-provider-store 启动派发边界单测(Refs #4154)。
- * 不变量:三态 id / null / undefined —— 把 undefined 折叠成 null 会清掉
- * learn-host 等在 createSession 之前自行写好 store 的路径。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -16,6 +10,8 @@ import {
   freezeSessionProviderAtStart,
   getSessionProvider,
   hasSessionProvider,
+  hasHostedSessionModelAccess,
+  hostedSessionModelAllowed,
   setSessionProvider,
 } from '../session-provider-store';
 
@@ -23,19 +19,22 @@ describe('hosted provider binding lifecycle', () => {
   beforeEach(() => clearAllSessionProviders());
 
   it('keeps a replacement run registered despite late updates and cleanup from the old run', () => {
-    const old = bindHostedSessionProvider('remote-task', 'fp');
-    const current = bindHostedSessionProvider('remote-task', 'other');
+    const old = bindHostedSessionProvider('remote-task', 'fp', () => false);
+    const current = bindHostedSessionProvider('remote-task', 'other', (id, model) => id === 'other' && model === 'allowed');
     old.setProvider('stale');
     old.release();
     expect(getSessionProvider('remote-task')).toBe('other');
+    expect(hostedSessionModelAllowed('remote-task', 'other', 'allowed')).toBe(true);
+    expect(hostedSessionModelAllowed('remote-task', 'other', 'denied')).toBe(false);
     current.setProvider('fp');
     expect(getSessionProvider('remote-task')).toBe('fp');
     current.release();
     expect(hasSessionProvider('remote-task')).toBe(false);
+    expect(hasHostedSessionModelAccess('remote-task')).toBe(false);
   });
 
   it.each(['session', 'account', 'overwrite'] as const)('invalidates late callbacks on %s cleanup', (boundary) => {
-    const binding = bindHostedSessionProvider('remote-task', 'fp');
+    const binding = bindHostedSessionProvider('remote-task', 'fp', () => false);
     if (boundary === 'session') clearSessionProvider('remote-task');
     if (boundary === 'account') clearAllSessionProviders();
     if (boundary === 'overwrite') setSessionProvider('remote-task', 'new-source');
@@ -43,6 +42,7 @@ describe('hosted provider binding lifecycle', () => {
     binding.release();
     expect(getSessionProvider('remote-task')).toBe(boundary === 'overwrite' ? 'new-source' : null);
     expect(hasSessionProvider('remote-task')).toBe(boundary === 'overwrite');
+    expect(hasHostedSessionModelAccess('remote-task')).toBe(false);
   });
 });
 
@@ -67,7 +67,6 @@ describe('freezeSessionProviderAtStart', () => {
     freezeSessionProviderAtStart('s-untouched', undefined);
     expect(hasSessionProvider('s-untouched')).toBe(false);
 
-    // learn-host / cardActionHandler 会在 createSession 之前自己写 store。
     setSessionProvider('s-preset', 'my-relay');
     freezeSessionProviderAtStart('s-preset', undefined);
     expect(getSessionProvider('s-preset')).toBe('my-relay');
@@ -80,10 +79,6 @@ describe('freezeSessionProviderAtStart', () => {
   });
 });
 
-/**
- * 接线本身也要钉住,否则删掉调用点这组三态断言照样全绿。钩子早于
- * `agent.startSession` 那半由 maker-core 的 order 断言保证,这里不重复。
- */
 describe('启动边界接线', () => {
   it('冻结挂在 prepareStartOptions 内,且排在账号就绪门之后', () => {
     const makerHostSource = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8');

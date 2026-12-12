@@ -42,14 +42,12 @@ export interface AccountDeletionReceiptRecordV2 {
   version: 2;
   realm: AuthRegion;
   receiptToken: string;
-  /** Passport identity (membership fallback for legacy claims) that requested the challenge. */
   authIdentity: string;
 }
 
 export type AccountDeletionReceiptRecord =
   AccountDeletionReceiptRecordV1 | AccountDeletionReceiptRecordV2;
 
-/** Parse an encrypted-storage plaintext without throwing or logging credentials. */
 export function parseAuthSessionRecord(
   raw: string | null,
 ): AuthSessionRecord | null {
@@ -71,10 +69,6 @@ export function serializeAuthSessionRecord(
   );
 }
 
-/**
- * Account-deletion receipts outlive the authenticated session, so their realm
- * must travel with the credential after logout resets the active session realm.
- */
 export function parseAccountDeletionReceiptRecord(
   raw: string | null,
 ): AccountDeletionReceiptRecord | null {

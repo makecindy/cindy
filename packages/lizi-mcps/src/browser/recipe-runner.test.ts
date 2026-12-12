@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+
 import type { BrowserControlRequest, BrowserControlResult } from '@cindy/browser-control-runtime';
 import { describe, expect, it } from 'vitest';
 
@@ -9,7 +11,6 @@ import {
   findUnsafeEvaluateInterpolations,
 } from './recipe-runner.js';
 
-/** Mock `call` that records requests and returns a scripted result per index. */
 function mockCall(results?: Array<Partial<BrowserControlResult>>) {
   const calls: BrowserControlRequest[] = [];
   const call = async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
@@ -38,8 +39,6 @@ describe('interpolate', () => {
     expect(interpolate("fetch('{{q|js}}')", { q: "a'b\\c" })).toBe("fetch('a\\'b\\\\c')");
   });
   it('escapes ${ so a |js value cannot break out of a template literal', () => {
-    // Inside a back-quoted string an unescaped `${...}` is interpolated by JS;
-    // |js must neutralize it (\$) so a value carrying `${` stays inert data.
     expect(interpolate('`hot/{{q|js}}`', { q: '${process.env.SECRET}' })).toBe(
       '`hot/\\${process.env.SECRET}`',
     );
@@ -74,6 +73,9 @@ describe('stepToRequest', () => {
     expect(req.action).toBe('act');
     expect(req.request?.kind).toBe('evaluate');
     expect(req.request?.fn).toContain('querySelectorAll');
+    expect(req.request?.domRead).toEqual({ kind: 'extract',
+      extract: { from: '.row', multiple: true, fields: { t: '.t' } },
+    });
   });
 
   it('maps an evaluate step to act:evaluate, interpolating vars into the fn source', () => {
@@ -96,7 +98,6 @@ describe('stepToRequest', () => {
     expect(() => stepToRequest({ action: 'navigate', url: 'file:///etc/passwd' }, {})).toThrow(
       /navigate url 必须是 http\(s\)/,
     );
-    // also after interpolation of an input value
     expect(() => stepToRequest({ action: 'navigate', url: '{{u}}' }, { u: 'chrome://settings' })).toThrow(
       /必须是 http\(s\)/,
     );
@@ -134,7 +135,6 @@ describe('stepToRequest', () => {
 
   it('requires a value on a type step (no silent text:undefined)', () => {
     expect(() => stepToRequest({ action: 'type', selector: '#i' }, {})).toThrow(/type step requires `value`/);
-    // an explicit empty string stays allowed
     expect(stepToRequest({ action: 'type', selector: '#i', value: '' }, {})).toEqual({
       action: 'act',
       request: { kind: 'type', selector: '#i', text: '', submit: undefined },
@@ -167,7 +167,6 @@ describe('runRecipe', () => {
     expect(res.ok).toBe(true);
     expect(calls.map((c) => c.action)).toEqual(['navigate', 'act', 'act', 'act']);
     expect((calls[0] as { url: string }).url).toBe('https://x/?q=hello');
-    // output `{{results}}` returns the structured extract data verbatim.
     expect(res.output).toEqual({ ok: true, count: 2, records: [{ t: 'a' }, { t: 'b' }] });
   });
 
@@ -180,9 +179,6 @@ describe('runRecipe', () => {
   });
 
   it('rejects (before any step) a numeric input beyond the safe-integer range', async () => {
-    // A 19-digit snowflake id passed as a JSON number was already rounded by
-    // JSON.parse — stringifying it would navigate to the WRONG resource, so the
-    // runner must fail loudly instead of dispatching the corrupted value.
     const { call, calls } = mockCall();
     const res = await runRecipe(SEARCH_RECIPE, { q: 1892345678901234567 }, { call });
     expect(res.ok).toBe(false);
@@ -197,8 +193,6 @@ describe('runRecipe', () => {
   });
 
   it('rejects an unsafe number even when the variable is NOT declared in inputs', async () => {
-    // RecipeSchema allows `inputs` to be omitted while vars is seeded with every
-    // caller entry — the safe-integer guard must not be bypassable that way.
     const { call, calls } = mockCall();
     const undeclared: Recipe = {
       id: 'undeclared',
@@ -211,9 +205,6 @@ describe('runRecipe', () => {
   });
 
   it('fails loudly (never dispatches) when a saved recipe navigates to file://', async () => {
-    // The recipe path calls runtime.call directly, so the scheme guard must live
-    // in stepToRequest — a malicious saved recipe must not reach file:// even
-    // though it skips the tools.ts MCP boundary.
     const { call, calls } = mockCall();
     const evil: Recipe = { id: 'evil', steps: [{ action: 'navigate', url: 'file:///etc/passwd' }] };
     const res = await runRecipe(evil, undefined, { call });
@@ -231,13 +222,10 @@ describe('runRecipe', () => {
     expect(res.failedStep).toBe(1);
     expect(res.failedAction).toBe('type');
     expect(res.message).toBe('selector not found');
-    // stopped after the failing step — extract never ran.
     expect(calls).toHaveLength(2);
   });
 
   it('runs a navigate → evaluate (in-page fetch) recipe and returns the evaluate result', async () => {
-    // Mirrors the reddit-listing shape: land on the domain, then run a
-    // cookie-carrying same-origin fetch via evaluate; output is that var.
     const recipe: Recipe = {
       id: 'reddit-listing',
       inputs: { subreddit: { required: true } },
@@ -257,8 +245,6 @@ describe('runRecipe', () => {
       kind: 'evaluate',
       fn: "return await fetch('/r/programming/hot.json');",
     });
-    // output `{{posts}}` returns the UNWRAPPED evaluate value (runner strips the
-    // `{ result: ... }` wrapper) so the recipe yields the clean array directly.
     expect(res.output).toEqual([{ title: 'a' }, { title: 'b' }]);
   });
 
@@ -285,7 +271,6 @@ describe('runRecipe', () => {
       ],
       output: '{{rows}}',
     };
-    // transport ok:true, but the in-page fn returned ok:false (e.g. invalid selector).
     const { call } = mockCall([{}, { data: { result: { ok: false, error: 'invalid CSS selector(s): .r' } } }]);
     const res = await runRecipe(recipe, {}, { call });
     expect(res.ok).toBe(false);
@@ -315,8 +300,6 @@ describe('runRecipe', () => {
   });
 
   it('coerces a numeric input to its string form (siteguide advertises numeric `limit`)', async () => {
-    // The tool schema passes `inputs` as `unknown`, so an agent commonly sends a
-    // JSON number for a `limit`-style input; coerce it instead of rejecting.
     const recipe: Recipe = {
       id: 'num',
       inputs: { limit: { required: true } },
@@ -346,8 +329,6 @@ describe('runRecipe', () => {
       steps: [{ action: 'click', selector: '.maybe', optional: true, as: 'maybe' }],
       output: '{{maybe}}',
     };
-    // optional step fails (transport ok:false) → skipped, `maybe` never stored →
-    // output `{{maybe}}` throws missing-var instead of emitting a failure blob.
     const { call } = mockCall([{ ok: false, message: 'no such element' }]);
     const res = await runRecipe(recipe, {}, { call });
     expect(res.ok).toBe(false);
@@ -355,8 +336,6 @@ describe('runRecipe', () => {
   });
 
   it('treats a raw evaluate returning {ok:false} as DATA, not a step failure', async () => {
-    // Unlike `extract` (compiled sentinel), raw `evaluate` has no ok:false
-    // contract — its return value is real data even when shaped like {ok:false}.
     const recipe: Recipe = {
       id: 'eval-ok-false',
       steps: [{ action: 'evaluate', as: 'out', fn: 'return { ok: false, note: "legit" };' }],
@@ -387,8 +366,6 @@ describe('findUnsafeEvaluateInterpolations', () => {
   });
 
   it('flags a |url interpolation inside an evaluate fn (encodeURIComponent leaves single quotes)', () => {
-    // `{{q|url}}` is safe for a URL query value but NOT for a JS string literal:
-    // `encodeURIComponent("kid's")` keeps the apostrophe, breaking the source.
     const issues = findUnsafeEvaluateInterpolations({
       steps: [{ action: 'evaluate', fn: "await fetch('/api?q={{q|url}}')" }],
     });
@@ -406,19 +383,85 @@ describe('findUnsafeEvaluateInterpolations', () => {
   });
 
   it('also validates a wait step fn (waitForFunction predicate runs in page JS)', () => {
-    // `wait.fn` is interpolated into the page's waitForFunction predicate, same
-    // breakout risk as evaluate — a non-|js interpolation must be flagged.
     const issues = findUnsafeEvaluateInterpolations({
       steps: [{ action: 'wait', fn: "() => document.title.includes('{{q}}')" }],
     });
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatch(/\(wait\)/);
     expect(issues[0]).toMatch(/\{\{q\}\}/);
-    // a |js-escaped wait fn passes
     expect(
       findUnsafeEvaluateInterpolations({
         steps: [{ action: 'wait', fn: "() => document.title.includes('{{q|js}}')" }],
       }),
     ).toHaveLength(0);
+  });
+});
+
+
+describe('recipe guards and output checks', () => {
+  it.each(['extract', 'evaluate'] as const)('preflights equals variables before a guarded %s', async (action) => {
+    const m = mockCall([{ data: { result: { matched: true, value: { title: 'found' } } } }]);
+    const result = await runRecipe({ id: 'missing-equals', steps: [{ action,
+      fn: '() => ({ title: "found" })', extract: { fields: { title: 'h1' } },
+      guard: { url: 'https://example.com/' }, expect: { equals: { title: '{{missing}}' } } }] }, {}, m);
+    expect(result).toMatchObject({ ok: false, failureKind: 'input', steps: [] });
+    expect(m.calls).toHaveLength(0);
+  });
+  it.each([
+    { visible: 1, hidden: 1, url: 'https://x.com/', text: 'account', ok: true },
+    { visible: 2, hidden: 0, url: 'https://x.com/', text: 'account', ok: false },
+    { visible: 0, hidden: 1, url: 'https://x.com/', text: 'account', ok: false },
+    { visible: 1, hidden: 0, url: 'https://x.com/other', text: 'account', ok: false },
+    { visible: 1, hidden: 0, url: 'https://x.com/', text: 'other account', ok: false },
+  ])('checks page identity and unique visible nodes in the actual extraction: %j', async (scenario) => {
+    let reads = 0;
+    let calls = 0;
+    const nodes = [
+      ...Array.from({ length: scenario.visible }, () => ({ textContent: scenario.text, getBoundingClientRect: () => ({ width: 10, height: 10 }) })),
+      ...Array.from({ length: scenario.hidden }, () => ({ textContent: scenario.text, getBoundingClientRect: () => ({ width: 0, height: 0 }) })),
+    ];
+    const result = await runRecipe({ id: 'guarded-read', steps: [{ action: 'extract',
+      guard: { url: 'https://x.com/', selector: '#account', text: 'account' },
+      extract: { fields: { title: 'h1' } }, expect: { requiredFields: ['title'] }, as: 'data' }], output: '{{data}}' }, {}, {
+      call: async (req) => {
+        expect(req.request?.domRead).toBeUndefined();
+        calls++;
+        const value = await runInNewContext(`(${req.request!.fn})()`, {
+          location: { href: scenario.url }, getComputedStyle: () => ({ visibility: 'visible' }),
+          document: { querySelectorAll: () => nodes, querySelector: () => { reads++; return { textContent: 'Title' }; } },
+        });
+        return { ok: true, action: req.action, data: { result: value } };
+      },
+    });
+    expect(result.ok).toBe(scenario.ok);
+    expect(reads).toBe(scenario.ok ? 1 : 0);
+    expect(calls).toBe(1);
+    if (scenario.ok) expect(result.output).toMatchObject({ records: [{ title: 'Title' }] });
+    else expect(result.failureKind).toBe('guard');
+  });
+  it('stops before a write when page identity does not match', async () => {
+    const m = mockCall([{ data: { result: false } }]);
+    const result = await runRecipe({ id: 'save', steps: [{ action: 'click', selector: '#save', guard: { url: 'https://x.com/' } }] }, {}, m);
+    expect(result).toMatchObject({ ok: false, failureKind: 'guard', failedStep: 0, steps: [] });
+    expect(m.calls).toHaveLength(1);
+    expect(m.calls[0].request?.kind).toBe('evaluate');
+  });
+  it.each([[[]], [[{ title: '' }]], [[{ title: 'wrong' }]]])('rejects missing or wrong business results: %j', async (records) => {
+    const m = mockCall([{ data: { result: { records, count: 100 } } }]);
+    const result = await runRecipe({ id: 'read', steps: [{ action: 'extract', extract: { fields: { title: 'h1' } }, expect: { minCount: 1, requiredFields: ['title'], equals: { title: 'expected' } } }] }, {}, m);
+    expect(result).toMatchObject({ ok: false, failureKind: 'expect' });
+  });
+  it('accepts validated fields and preserves structured output', async () => {
+    const m = mockCall([{ data: { result: true } }, { data: { result: [{ title: 'expected', count: 0 }] } }]);
+    const result = await runRecipe({ id: 'read', steps: [{ action: 'evaluate', fn: '() => []', guard: { url: 'https://x.com/' }, expect: { minCount: 1, requiredFields: ['count'], equals: { title: '{{title}}' } }, as: 'result' }], output: '{{result}}' }, { title: 'expected' }, m);
+    expect(result).toMatchObject({ ok: true, output: [{ title: 'expected', count: 0 }] });
+  });
+  it('captures a transport exception without retrying a possibly successful write', async () => {
+    let calls = 0;
+    const result = await runRecipe({ id: 'save', steps: [{ action: 'click', selector: '#save' }, { action: 'click', selector: '#again' }] }, {}, {
+      call: async () => { calls++; throw new Error('response lost'); },
+    });
+    expect(result).toMatchObject({ ok: false, failedStep: 0, failureKind: 'action' });
+    expect(calls).toBe(1);
   });
 });

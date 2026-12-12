@@ -10,7 +10,6 @@ import {
 } from 'node:crypto';
 import { PLUGIN_OAUTH_SEALED_MAX_BYTES, isPluginOauthBox } from '@cindy/device-link';
 
-/** Ephemeral X25519 + HKDF/AES-GCM. Relay identity routing remains a trust root. */
 export class OauthBox {
   private readonly privateKey: KeyObject;
   readonly publicKey: string;

@@ -7,18 +7,21 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandNeedsRemoteSession, parseMobileLocalSystemCommand } from '@/session/systemCard';
 import { parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
+import { hasUncreatedHostSession } from '@/session/durableOutbox';
 
 const h = vi.hoisted(() => ({
   get: vi.fn(),
   language: "en", focused: true,
   t: (key: string) => key, metadataVerified: true,
-  resourceId: 'bot-1', sessionId: 'task-1', openSearch: '',
-  markRead: vi.fn(),
+  resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
+  markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
   store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn() },
   router: { replace: vi.fn(), setParams: vi.fn() },
+  onCanonicalRedirect: vi.fn(),
   auth: { user: { id: 'owner' }, accountGeneration: 1 },
   link: { openLink: vi.fn(), invoke: vi.fn(), connectionEpoch: 1, status: 'online', onRemoteResourceChanged: vi.fn(() => () => {}), subscribe: vi.fn(), unsubscribe: vi.fn() },
 }));
+vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => null }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t, i18n: { language: h.language } }) }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
@@ -27,20 +30,18 @@ vi.mock('expo-router', async () => {
   return {
     useIsFocused: () => h.focused,
     useFocusEffect: (effect: () => void | (() => void)) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]),
-    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch }),
+    useLocalSearchParams: () => ({ resourceCollectionId: 'teammates', resourceId: h.resourceId, resourceKind: 'bot', openSearch: h.openSearch, resourceHistorySessionId: h.resourceHistorySessionId, resourceThreadRootSessionId: h.resourceThreadRootSessionId, resourceThreadRootClientId: h.resourceThreadRootClientId }),
     useRouter: () => h.router,
   };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/remoteStatus', async () => ({ ...await vi.importActual<typeof import('@/device-link/remoteStatus')>('@/device-link/remoteStatus'), formatRemoteError: String }));
-vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead }));
+vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get, invokeRemoteResourceAction: h.reportRead }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, forgetRemoteResource: h.forget }));
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
 import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
-// Evaluate the real screen's hook argument so this regression also catches a
-// missing recovery fence at the call site, rather than testing a copied gate.
 const screen = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -67,21 +68,20 @@ let result: ReturnType<typeof useRemoteResourceSession>;
 let root: Root | undefined;
 let container: HTMLDivElement;
 function Probe({ canMarkRead }: { canMarkRead: boolean }) {
-  result = useRemoteResourceSession('mac', 'My Mac', h.sessionId, canMarkRead, h.metadataVerified);
+  result = useRemoteResourceSession('mac', 'My Mac', h.sessionId, canMarkRead, h.metadataVerified, h.onCanonicalRedirect);
   const { resource } = result;
   return typeof resource?.display.title === 'string' ? resource.display.title : null;
 }
 async function render(canMarkRead = false) {
   if (!root) { container = document.createElement('div'); root = createRoot(container); }
   await act(async () => root!.render(createElement(Probe, { canMarkRead })));
-  // A viewport receipt is separate from loading/entering the chat.
   result.markReadThrough(200);
 }
-beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
+beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
 
 describe('companion task visibility refresh', () => {
-  it('does not acknowledge on entry and never acknowledges beyond the rendered tail', async () => {
+  it('acknowledges only the rendered reply, even when the profile snapshot lags behind it', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
     container = document.createElement('div'); root = createRoot(container);
     await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
@@ -89,7 +89,7 @@ describe('companion task visibility refresh', () => {
     result.markReadThrough(100);
     expect(h.markRead).toHaveBeenLastCalledWith('owner', 'mac', 'bot-1', 100);
     result.markReadThrough(300);
-    expect(h.markRead).toHaveBeenLastCalledWith('owner', 'mac', 'bot-1', 200);
+    expect(h.markRead).toHaveBeenLastCalledWith('owner', 'mac', 'bot-1', 300);
   });
   it('does not mark read until the entered task has rendered its synchronized history', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
@@ -99,17 +99,15 @@ describe('companion task visibility refresh', () => {
     expect(h.markRead).toHaveBeenCalledWith('owner', 'mac', 'bot-1', 200);
   });
   it('keeps the gap reply unread until the snapshot after the exact subscription ACK is applied', async () => {
-    // Old history has rendered and the ordinary read ACK gate is open, but the
-    // resource already advertises a reply produced in the subscription gap.
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
     await render(screenReadGate(null, null));
     expect(h.markRead).not.toHaveBeenCalled();
     const ack = JSON.stringify(['mac', 'task-1', 1, 7]);
-    await render(screenReadGate(ack, null)); // ACK arrived; recovery read pending.
+    await render(screenReadGate(ack, null));
     expect(h.markRead).not.toHaveBeenCalled();
     await render(screenReadGate(ack, JSON.stringify(['mac', 'task-1', 1, 6])));
-    expect(h.markRead).not.toHaveBeenCalled(); // A prior ACK snapshot is insufficient.
-    await render(screenReadGate(ack, ack)); // Gap reply has now been applied.
+    expect(h.markRead).not.toHaveBeenCalled();
+    await render(screenReadGate(ack, ack));
     expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 200);
   });
   it.each(['resource', 'link', 'session', 'disconnect'])('preserves unread when opening fails at %s', async (stage) => {
@@ -118,25 +116,45 @@ describe('companion task visibility refresh', () => {
     h.link.invoke.mockRejectedValue(new Error(stage === 'disconnect' ? 'NOT_CONNECTED' : '[NOT_FOUND] missing task'));
     await render(true);
     expect(h.markRead).not.toHaveBeenCalled();
+    expect(h.onCanonicalRedirect).not.toHaveBeenCalled();
   });
   it('waits for the replacement task to enter instead of clearing unread on navigation', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-2' } }], display: { lastReplyAt: 200 } });
     h.link.invoke.mockResolvedValue({ id: 'task-2', source: 'bot' });
     await render(true);
+    expect(h.onCanonicalRedirect).toHaveBeenCalledExactlyOnceWith({ collectionId: 'teammates', kind: 'bot', id: 'bot-1' });
+    expect(h.onCanonicalRedirect).toHaveBeenCalledBefore(h.router.setParams);
     expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
     expect(h.markRead).not.toHaveBeenCalled();
   });
-  it.each([Object.assign(new Error('gone'), { code: 'NOT_FOUND' }), new Error('[NOT_FOUND] resource missing')])('leaves the cached task when the host rejects the resource', async (error) => {
+  it.each([Object.assign(new Error('gone'), { code: 'NOT_FOUND' }), new Error('[NOT_FOUND] resource missing'),
+    Object.assign(new Error('revoked'), { code: 'ACCESS_REVOKED' }), new Error('[PERMISSION_DENIED] resource revoked')])('leaves the cached task when the host rejects the resource', async (error) => {
     h.get.mockRejectedValue(error);
     await render();
     expect(h.router.replace).toHaveBeenCalledWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
+    expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+  });
+  it('keeps the deletion settings mounted until the Host responds', async () => {
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
+    await render();
+    const finish = result.beginDeletion?.();
+    h.get.mockRejectedValue(Object.assign(new Error('[NOT_FOUND] resource missing'), { code: 'IPC_ERROR' }));
+    await act(async () => result.retry());
+    expect(h.router.replace).not.toHaveBeenCalled();
+    expect(result.resource?.display.title).toBe('Test buddy');
+    expect(result.ready).toBe(false);
+    expect(result.canCompose).toBe(false);
+    expect(result.error).toBeNull();
+    await act(async () => finish?.());
+    expect(h.router.replace).toHaveBeenCalledOnce();
   });
   it('retains recovery for a transient connection failure', async () => {
     h.get.mockRejectedValue(new Error('NOT_CONNECTED'));
     await render();
     expect(h.router.replace).not.toHaveBeenCalled();
+    expect(h.forget).not.toHaveBeenCalled();
   });
   it('ignores a visibility rejection belonging to the previous account', async () => {
     let reject!: (error: Error) => void;
@@ -150,7 +168,7 @@ describe('companion task visibility refresh', () => {
   });
 });
 
-it.each(['zh-CN', 'zh-TW', 'en', 'ja', 'ko'])('sends the viewing locale %s and reloads when it changes', async (locale) => {
+it.each(['zh-CN', 'zh-TW', 'en', 'ja', 'ko', "es", "fr", "de", "pt-PT", "pt-BR"])('sends the viewing locale %s and reloads when it changes', async (locale) => {
   h.get.mockImplementation(async () => ({ revision: 'same', links: [], display: { title: h.language } }));
   h.language = locale;
   await render();
@@ -181,9 +199,9 @@ it('shows the clicked identity immediately but waits for resource and session va
   expect(result.ready).toBe(false);
   h.metadataVerified = true; await render(true);
   expect(result.ready).toBe(true);
-  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 42);
+  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 200);
   expect(h.get).toHaveBeenCalledTimes(1);
-  expect(h.link.invoke).not.toHaveBeenCalled(); // Session metadata is the screen's existing read.
+  expect(h.link.invoke).not.toHaveBeenCalled();
 });
 it('does not refetch the profile when history becomes readable', async () => {
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Teammate', lastReplyAt: 12 } });
@@ -248,8 +266,9 @@ it('drops a late response when switching companions and fences a disconnected/re
   await render(true); expect(result.ready).toBe(false);
 });
 
-it.each([false, true].flatMap(ready => [undefined, 'running', 'create-failed'].map(status => ({ ready, status }))))(
-  'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status)', ({ ready, status }) => {
+it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
+  [undefined, 'running', 'create-failed'].map(status => ({ ready, status, cancelling })))))(
+  'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status, cancelling=$cancelling)', ({ ready, status, cancelling }) => {
   const expressions = new Map<string, string>();
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.initializer) expressions.set(node.name.getText(screen), node.initializer.getText(screen));
@@ -258,15 +277,133 @@ it.each([false, true].flatMap(ready => [undefined, 'running', 'create-failed'].m
   visit(screen);
   const names = ['canUseComposer', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
   const code = names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n');
-  const gates = new Function('ready', 'creationTask', `
+  const gates = new Function('ready', 'creationTask', 'cancellingCreation', `
     const companionEntry = { ready, canCompose: true }, sessionOperationLayout = { canUseComposer: true }, sessionResourceCards = { blocked: false };
     const status = 'online', targetAvailableForDispatch = true, isDeviceUnresponsive = false, outboxRecoverySyncHeld = false, loading = false;
     ${code}
     return { canUseComposer, remoteRealtimeControlsUnavailable, outboxConnectionState };
-  `)(ready, status ? { status } : undefined);
-  expect(gates.canUseComposer).toBe(status !== 'create-failed');
+  `)(ready, status ? { status } : undefined, cancelling);
+  expect(gates.canUseComposer).toBe(!cancelling && status !== 'create-failed');
   expect(gates.remoteRealtimeControlsUnavailable).toBe(!ready);
   expect(gates.outboxConnectionState.autoRecoveringError).toBe(!ready);
+});
+
+it.each(['confirming', 'failed'])('keeps new input untouched when send races a restored %s cancellation', async state => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const setSending = vi.fn();
+  const acquireSessionMessageWork = vi.fn(() => { throw new Error('send-handoff-started'); });
+  const record = { deviceId: 'host', item: { sessionId: 'task' }, state, cancelRequested: true, creation: {} };
+  let records = [record];
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  await expect(send({ independentText: 'Keep this input' })).resolves.toBeUndefined();
+  expect(setSending).not.toHaveBeenCalled();
+  expect(acquireSessionMessageWork).not.toHaveBeenCalled();
+  records = [{ ...record, deviceId: 'another-host' }];
+  await expect(send({ independentText: 'Allowed input' })).rejects.toThrow('send-handoff-started');
+  expect(acquireSessionMessageWork).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the composer document when cancellation begins during the native input flush', async () => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  let finishFlush!: (document: object) => void;
+  const input = { flushDocument: vi.fn(() => new Promise<object>(resolve => { finishFlush = resolve; })) };
+  let records: object[] = [];
+  const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
+    holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => handoff,
+    composerInputRef: { current: input }, queueEditingRef: { current: null },
+    params: {}, readRouteParam: () => undefined,
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  const sending = send();
+  expect(input.flushDocument).toHaveBeenCalledOnce();
+  records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
+  finishFlush({ version: 1, nodes: [{ type: 'text', text: 'Keep this input' }] });
+  await expect(sending).resolves.toBeUndefined();
+  expect(releaseBackgroundSend).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(setSending).toHaveBeenLastCalledWith(false);
+  expect(scope.sendInFlightRef.current).toBe(false);
+});
+
+it('does not save or clear a follow-up when cancellation starts during message reference hydration', async () => {
+  let sendNode: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'send') sendNode = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = ts.transpileModule(sendNode!.getText(screen), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const document = { version: 1, nodes: [{ type: 'session-link', messageClientId: 'quoted-message' }] };
+  let finishHydration!: (document: object) => void;
+  const hydrate = vi.fn(() => new Promise<object>(resolve => { finishHydration = resolve; }));
+  let records: object[] = [];
+  const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
+  const scope = {
+    deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
+    sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
+    getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
+    composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null },
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' }, slashCommandsRef: { current: [] },
+    params: {}, readRouteParam: () => undefined,
+    composerDocumentProjectedText: () => 'Keep this quoted follow-up',
+    serializeComposerDocument: () => ({ text: 'Keep this quoted follow-up' }),
+    voiceDictationScope: () => 'scope', voiceDictationMarks: { has: () => false }, canUseComposer: true,
+    attachments: [], pendingUploads: [], currentSession: { id: 'task', permissionMode: 'auto' },
+    status: 'online', holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
+    beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend),
+    outboxConnectionBlockedNow: () => true, invalidateHistoryRecoveryNavigation: vi.fn(),
+    getPendingCompanionReplyQuote: () => null, pendingReplyScope: 'scope', getPendingUploadCount: () => 0,
+    attachmentsRef: { current: [] }, pendingSkillSelectionRef: { current: null },
+    parseMobileLocalSystemCommand: () => null, parseMobileDesktopCommand: () => null, hasPastePlaceholders: () => false,
+    readSessionRowNow: () => null, canConfigureSessionModel: false, commandNeedsRemoteSession: () => false,
+    extractMobileSessionReferences: () => [], outboxDispatchBlockedNow: () => true, runtimeOptions: null,
+    permissionModeOrAsk: () => 'auto', setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() },
+    createOutboxClientId: () => 'follow-up', dismissPromptRecommendation: vi.fn(), taskAutoArchive: { cancelPending: vi.fn() },
+    emptyComposerDocument: () => ({ version: 1, nodes: [] }), hydrateComposerMessageReferenceBodies: hydrate,
+    composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
+    resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
+    requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
+  };
+  const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
+  const sending = send({ documentOverride: document });
+  expect(hydrate).toHaveBeenCalledOnce();
+  records = [{ deviceId: 'host', item: { sessionId: 'task' }, state: 'confirming', cancelRequested: true, creation: {} }];
+  finishHydration(document);
+  await expect(sending).resolves.toBeUndefined();
+  expect(add).not.toHaveBeenCalled();
+  expect(applyComposerDocument).not.toHaveBeenCalled();
+  expect(releaseBackgroundSend).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(scope.sendInFlightRef.current).toBe(false);
 });
 
 it('closes controls immediately on a resource push, keeps the title, and coalesces revalidation', async () => {
@@ -307,8 +444,8 @@ it.each(['failed', 'identity'])('keeps %s invitation history visible without ena
   expect(result.ready).toBe(false);
   expect(h.markRead).not.toHaveBeenCalled();
 
-  // The same invitation still redirects on ordinary entry.
   h.openSearch = '';
+  h.resourceHistorySessionId = '';
   await render(true);
   expect(h.router.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/resources/[collectionId]/[resourceId]' }));
 });
@@ -357,7 +494,6 @@ it('keeps local editing and durable queuing available offline, and reopens only 
   await render();
   expect(h.link.openLink).toHaveBeenCalledExactlyOnceWith('mac');
   expect(result.ready).toBe(true); expect(container.textContent).toBe('Recovered teammate');
-  // No mutation or automatic read receipt merely for opening and reconnecting.
   expect(h.link.invoke).not.toHaveBeenCalled(); expect(h.markRead).not.toHaveBeenCalled();
 });
 
@@ -395,4 +531,73 @@ it.each(['/context', '/learn keep this', '/help', 'keep this message'])('preserv
     expect(consume).toHaveBeenCalledTimes(remote ? 0 : 1);
     expect(error).toHaveBeenCalledTimes(remote ? 1 : 0);
   }
+});
+
+it.each([true, false])('keeps a searched historical transcript read-only after verifying ownership (%s)', async owned => {
+  h.resourceHistorySessionId = 'task-1';
+  h.get.mockResolvedValue({ display: { title: 'Melody' }, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'current-chat' } }] });
+  h.link.invoke.mockResolvedValue({ sessions: [{ id: owned ? 'task-1' : 'unrelated', role: 'history', status: 'archived' }] });
+  await render(true);
+  expect(result.canCompose).toBe(false);
+  expect(result.ready).toBe(false);
+  expect(result.error === null).toBe(owned);
+  expect(h.router.setParams).not.toHaveBeenCalled();
+  expect(h.markRead).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('verifies the exact private-topic binding before enabling replies (%s)', async (matches) => {
+  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
+  h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status: 'active',
+    threadRoot: { rootSessionId: 'task-1', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
+  await render(true);
+  expect(result.ready).toBe(matches);
+  expect(result.canCompose).toBe(matches);
+  expect(h.router.setParams).not.toHaveBeenCalled();
+  expect(h.markRead).not.toHaveBeenCalled();
+  h.link.connectionEpoch += 1;
+  let resolve!: (value: unknown) => void;
+  h.link.invoke.mockReturnValue(new Promise(r => { resolve = r; }));
+  await render(true);
+  expect(result.ready).toBe(false);
+  expect(result.canCompose).toBe(false);
+  await act(async () => resolve({ dmThreadsSupported: false }));
+  expect(result.ready).toBe(false);
+});
+
+describe('reporting reads to the computer', () => {
+  const readRequest = (input: Record<string, unknown>) => [expect.anything(), { deviceId: 'mac', deviceName: 'My Mac' },
+    { collectionId: 'teammates', actionId: 'read', resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, input }, 'en'];
+  it('reports the shown reply once, retries after a failure, and stays quiet for older hosts', async () => {
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 300, lastReadAt: 100 } });
+    h.reportRead.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ effects: [] });
+    container = document.createElement('div'); root = createRoot(container);
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
+    await act(async () => result.markReadThrough(200));
+    expect(h.reportRead).toHaveBeenLastCalledWith(...readRequest({ at: 200 }));
+    await act(async () => result.markReadThrough(200));
+    expect(h.reportRead).toHaveBeenCalledTimes(2);
+    await act(async () => result.markReadThrough(200));
+    await act(async () => result.markReadThrough(50));
+    expect(h.reportRead).toHaveBeenCalledTimes(2);
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 300 } });
+    h.reportRead.mockClear();
+    await act(async () => root!.unmount()); root = undefined; container = document.createElement('div'); root = createRoot(container);
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
+    await act(async () => result.markReadThrough(300));
+    expect(h.markRead).toHaveBeenLastCalledWith('owner', 'mac', 'bot-1', 300);
+    expect(h.reportRead).not.toHaveBeenCalled();
+  });
+  it('reports a topic read with the topic session and keeps the main chat position untouched', async () => {
+    h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 400, lastReadAt: 400 } });
+    h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status: 'active',
+      threadRoot: { rootSessionId: 'task-1', rootClientId: 'root-1' } }] });
+    h.reportRead.mockResolvedValue({ effects: [] });
+    container = document.createElement('div'); root = createRoot(container);
+    await act(async () => root!.render(createElement(Probe, { canMarkRead: true })));
+    await act(async () => result.markReadThrough(250));
+    expect(h.reportRead).toHaveBeenLastCalledWith(...readRequest({ at: 250, threadSessionId: 'topic-1' }));
+    expect(h.markRead).not.toHaveBeenCalled();
+  });
 });

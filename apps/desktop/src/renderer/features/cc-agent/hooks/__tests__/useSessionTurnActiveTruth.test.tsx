@@ -22,7 +22,6 @@ const REMOTE: Props = {
   online: true,
 };
 
-/** 与视图同口径:被控端写下 started > ended,活动镜像尚未回放(控制端刚重启)。 */
 function bannerShown(truth: boolean | null): boolean {
   return resolveSessionInterruptCandidate({
     acked: false,
@@ -63,7 +62,6 @@ it('隧道失败按未确认:不显示横幅;链路恢复在线后重查并显�
   expect(result.current).toBeNull();
   expect(bannerShown(result.current)).toBe(false);
 
-  // 离线期间不查询(必然失败),保持未确认。
   rerender({ ...REMOTE, online: false });
   expect(getSessionTurnActiveOn).toHaveBeenCalledTimes(1);
   expect(result.current).toBeNull();

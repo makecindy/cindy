@@ -1,13 +1,3 @@
-/**
- * staleErrorClearedOnTurnStart.test.ts
- * ---------------------------------------------------------------------------
- * PR #485 review 回归:会话残留终态 error(ErrorBanner)时,后续 direct turn
- * (scheduler / send-to-session 等不走 coordinator、不发 projection 的路径)
- * 启动必须清掉旧 error —— 否则该 turn 成功结束时 running→stopped 判定经
- * hasSessionTerminalError fallback 读到旧值,误发「执行失败」通知。
- * 同时锁定 skipTurnReset(mivo 等 side-channel running 信号)不误清。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/messageService', () => ({
@@ -151,12 +141,10 @@ describe('残留终态 error 在新 turn 启动时清除', () => {
     emitTerminalError();
     expect(makerChatStore.hasSessionTerminalError(SESSION_ID)).toBe(true);
 
-    // direct send(scheduler / send-to-session)只有事件流,无 projection。
     emitStatus({ isRunning: true, status: 'Working' });
     expect(makerChatStore.hasSessionTerminalError(SESSION_ID)).toBe(false);
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
 
-    // 本轮成功结束: running→stopped 判定读到的 error 为空 → done 而非「执行失败」。
     emitStatus({ isRunning: false, status: 'Done', contextTokens: 0, contextWindow: 0 });
     expect(makerChatStore.hasSessionTerminalError(SESSION_ID)).toBe(false);
   });
@@ -166,7 +154,6 @@ describe('残留终态 error 在新 turn 启动时清除', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).error).not.toBeNull();
 
     emitStatus({ isRunning: true, status: 'Mivo …', skipTurnReset: true });
-    // banner(state.error)保留 —— 上一轮真实失败的展示不被侧任务清掉。
     expect(makerChatStore.getSnapshot(SESSION_ID).error).not.toBeNull();
   });
 
@@ -176,18 +163,14 @@ describe('残留终态 error 在新 turn 启动时清除', () => {
     makerChatStore.getRunningSnapshot();
 
     emitStatus({ isRunning: false, status: 'Done', skipTurnReset: true });
-    // transition snapshot 与 fallback 双路豁免: 成功的侧任务不误报「执行失败」,
-    // 且整个 transition 标记 sideTask → done/error 终态通知全跳过。
     const info = makerChatStore.getRunningSnapshot().get(SESSION_ID);
     expect(info?.isRunning).toBe(false);
     expect(info?.hasError).toBe(false);
     expect(info?.sideTask).toBe(true);
     expect(makerChatStore.hasSessionTerminalError(SESSION_ID)).toBe(false);
     expect(makerChatStore.wasLastStopSideTask(SESSION_ID)).toBe(true);
-    // 但 banner 本身保留(仅通知判定豁免)。
     expect(makerChatStore.getSnapshot(SESSION_ID).error).not.toBeNull();
 
-    // 之后真实 turn 起止: 标记复位, 真实失败照常判定。
     emitStatus({ isRunning: true, status: 'Working' });
     emitTerminalError();
     emitStatus({ isRunning: false, status: 'Done', contextTokens: 0, contextWindow: 0 });

@@ -59,7 +59,6 @@ const hashFile = async (file: string) => {
   return hash.digest('hex');
 };
 
-/** Resolve only recorded installer files inside this completion's private output directory. */
 export async function personalArtifactPath(
   userData: string,
   completionId: string,
@@ -98,7 +97,6 @@ export function runPersonalPackageCommand(
   onOutput?: (line: string) => void,
 ): Promise<void> {
   signal.throwIfAborted();
-  // Only the builder's resolved commit may cross the otherwise clean child environment.
   const migrationBase = env.XDT_MIGRATION_BASE_REF;
   if (migrationBase !== undefined && !/^[0-9a-f]{40,64}$/i.test(migrationBase))
     throw personalBuildError('changed');
@@ -136,7 +134,6 @@ export function runPersonalPackageCommand(
       try {
         child.kill();
       } catch {
-        // The process may have exited before cancellation reached it.
       }
     };
     let timedOut = false;
@@ -184,7 +181,6 @@ export async function personalBuildEnvironment(
         continue;
       return { ...result, PATH: directory.replace(/\\/g, '/') + path.delimiter + result.PATH };
     } catch {
-      // A missing candidate does not prevent trying the next Git Bash location.
     }
   }
   throw personalBuildError('missingShell');
@@ -203,7 +199,6 @@ interface BuildDeps {
   ) => () => Promise<void>;
 }
 
-/** Integrate task files first, then build only in the locked cindy-personal checkout. */
 export async function buildCindyPersonal(
   task: (MakeTestWorkspace | { mode: 'personal'; userData: string }) & {
     completionId: string;
@@ -319,7 +314,6 @@ export async function buildCindyPersonal(
               merge,
             );
           } else {
-            // Retained pre-upgrade completions have a file snapshot but no task commit yet.
             await applyContent(git, merge, taskBase, taskTree, true);
           }
           const candidate = await commitLocalFiles(
@@ -338,8 +332,6 @@ export async function buildCindyPersonal(
         await (deps.verify ?? verifyMakeTestWorkspace)(task, environment, signal);
         await assertSource(baselineTree);
         check();
-        // Adopt the local merge commit before checking/packaging in the real personal checkout.
-        // The candidate remains provisional until a verified version is published.
         const adoptGit = (args: string[], cwd: string, indexFile?: string) =>
           (deps.git ?? runSourceGit)(
             { ...environment, ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}) },
@@ -355,16 +347,11 @@ export async function buildCindyPersonal(
         candidateTree = baselineTree;
       }
       const includedFeatures = deps.features?.();
-      // Make's local main follows the selected release, while origin/main may already
-      // contain later migrations. Freeze the official history actually inherited by
-      // this personal version; never bless personal edits by using its own HEAD.
       let officialRef = 'refs/heads/main';
       try {
         await git(['show-ref', '--verify', '--quiet', officialRef]);
       } catch (error) {
         if ((error as { exitCode?: number }).exitCode !== 1) throw error;
-        // Cloning a release tag leaves HEAD detached and creates no local main.
-        // Use its shared history with origin/main, never the newer remote tip itself.
         officialRef = 'refs/remotes/origin/main';
       }
       const migrationBase = (await git(['merge-base', baseline, officialRef])).trim();
@@ -411,7 +398,6 @@ export async function buildCindyPersonal(
         'unversioned',
         process.platform + '-' + process.arch,
       );
-      // This checkout is reused. An old manifest must never make an empty build look successful.
       try {
         if (
           !samePath(
@@ -535,7 +521,6 @@ export async function buildCindyPersonal(
       return artifact;
     } finally {
       let cleanupFailed = false;
-      // Only the merge candidate is disposable. Never remove the source or editing worktree.
       const disposable = async () => {
         try {
           return (
@@ -555,7 +540,6 @@ export async function buildCindyPersonal(
             AbortSignal.timeout(120_000),
           );
         } catch {
-          // A partial Git cleanup can still leave a disposable directory below.
         }
         try {
           if (await disposable())
@@ -623,8 +607,6 @@ export async function buildCindyPersonal(
               source,
             );
           }
-          // Cancellation or a setup failure can happen before the baseline was read.
-          // Already integrated history still belongs to this failed generation.
           if (!rollbackHistory && deps.prepareRollback) {
             await deps.recoverRollback?.(recoveryGit);
             const commit = (await recoveryGit(['rev-parse', 'HEAD'], source)).trim();

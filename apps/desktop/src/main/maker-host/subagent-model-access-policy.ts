@@ -2,7 +2,7 @@ import type {
   AgentCredentialMode,
   ClaudeSubagentModelAccessResult,
 } from '@cindy/maker-core';
-import type { ProviderView } from '@cindy/model-providers';
+import { isSubscriptionDirectModel, type ProviderView } from '@cindy/model-providers';
 
 const CLAUDE_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'] as const;
 
@@ -55,16 +55,17 @@ export function classifyClaudeSubagentModelAccess(input: {
   if (!requested) return { status: 'unknown' };
 
   const providerId = input.providerId?.trim() || null;
+  if (isSubscriptionDirectModel(requested) && input.providers.some((provider) =>
+    provider.connected
+    && !provider.suspended
+    && (provider.models['claude-code'] ?? []).some((model) => !model.disabled && modelMatches(requested, model.id)),
+  )) return { status: 'allowed' };
+
   const usesXdGateway = providerId === 'xd'
     || (!providerId && input.credentialMode === 'gateway-key')
-    // OAuth spawn 有 XD key 时，本地 compat proxy 的默认路由同样换成网关 key。
     || (!providerId && input.gatewayKeyAvailable);
 
   if (usesXdGateway) {
-    // A retained payment tombstone is stronger than snapshot freshness. In
-    // particular, aliases may drift to any matching paid generation, so one
-    // known paid candidate must deny the alias before an older free match can
-    // allow it.
     if (input.xdSnapshot.paymentRequiredModelIds.some(
       (id) => modelMatches(requested, id),
     )) return { status: 'denied' };
@@ -74,8 +75,6 @@ export function classifyClaudeSubagentModelAccess(input: {
       : { status: 'denied' };
   }
 
-  // 非 XD 来源没有统一的权威“负清单”：当前连接来源的正命中可以放行，
-  // 缺席只能说明目录未发现/过期，绝不能据此硬阻断。
   const candidates = providerId
     ? input.providers.filter((provider) => provider.id === providerId)
     : input.providers;

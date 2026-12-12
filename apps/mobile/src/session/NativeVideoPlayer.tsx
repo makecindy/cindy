@@ -1,8 +1,3 @@
-/**
- * 文件预览里的视频播放:系统原生播放器(iOS AVPlayerViewController / Android ExoPlayer)。
- * 控件、全屏、旋转都交给系统,随系统版本自动是当代样式;本组件只补两件事:
- * 缓冲时显示已加载百分比,所在页失活(翻页 / 压栈)时暂停,回到本页不代用户续播。
- */
 import { useEvent } from "expo";
 import { GlassView } from "expo-glass-effect";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -23,7 +18,6 @@ import { transferPercent } from "@/session/transferProgress";
 import { useLiquidGlassAvailable } from "@/session/useLiquidGlassAvailable";
 import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
-/** 每次起播 AVPlayer 都会短暂进入 loading 评估缓冲,短于此时长不打扰。 */
 const BUFFERING_HINT_DELAY_MS = 400;
 const BUFFER_SAMPLE_MS = 500;
 const HINT_SPINNER = "#FFFFFF";
@@ -34,20 +28,37 @@ export function NativeVideoPlayer({
   testID,
   url,
   visible,
+  autoPlay = false,
+  nativeControls = true,
+  onVideoSize,
 }: {
   onError(detail: string): void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   url: string;
-  /** 所在页是否为当前可见页:可见 → 失活沿暂停一次。 */
   visible: boolean;
+  autoPlay?: boolean;
+  nativeControls?: boolean;
+  onVideoSize?: (size: { width: number; height: number }) => void;
 }) {
   const { t } = useTranslation();
   const liquidGlass = useLiquidGlassAvailable();
-  const player = useVideoPlayer(url);
+  const player = useVideoPlayer(url, player => {
+    if (/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{43}$/.test(url))
+      player.bufferOptions = { preferredForwardBufferDuration: 5 };
+  });
+  const pendingPlay = useRef(false);
+  useEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
+  useEffect(() => {
+    if (!visible) pendingPlay.current = false;
+    if (pendingPlay.current && visible && status === 'readyToPlay') {
+      pendingPlay.current = false;
+      player.play();
+    }
+  }, [autoPlay, player, status, visible]);
   const [buffering, setBuffering] = useState(false);
   const [bufferedPercent, setBufferedPercent] = useState<number | null>(null);
 
@@ -77,7 +88,6 @@ export function NativeVideoPlayer({
     return () => clearTimeout(timer);
   }, [status]);
 
-  // 缓冲期间 AVPlayer 不发 timeUpdate(暂停时也不发),主动采样已加载到的位置。
   useEffect(() => {
     if (!buffering) return undefined;
     const sample = () => {
@@ -94,7 +104,6 @@ export function NativeVideoPlayer({
     return () => clearInterval(timer);
   }, [buffering, player]);
 
-  // 与 WebView 播放器共用同一判据:只在「可见 → 失活」沿暂停一次。
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) player.pause();
@@ -110,8 +119,13 @@ export function NativeVideoPlayer({
       <VideoView
         allowsPictureInPicture={false}
         contentFit="contain"
-        fullscreenOptions={{ enable: true, orientation: "default" }}
-        nativeControls
+        fullscreenOptions={{ enable: nativeControls, orientation: "default" }}
+        nativeControls={nativeControls}
+        onFirstFrameRender={() => {
+          const size = player.videoTrack?.size;
+          if (size && Number.isFinite(size.width) && Number.isFinite(size.height)
+            && size.width > 0 && size.height > 0) onVideoSize?.(size);
+        }}
         player={player}
         style={StyleSheet.absoluteFill}
       />
@@ -142,8 +156,6 @@ export function NativeVideoPlayer({
   );
 }
 
-// 视频画布双模式恒深(与图片 lightbox 同一做法):系统播放控件按深底设计,
-// 叠在上面的提示也按恒深配色,不随主题反相。
 const styles = StyleSheet.create({
   stage: { backgroundColor: "#000000", flex: 1, overflow: "hidden" },
   hintAnchor: {

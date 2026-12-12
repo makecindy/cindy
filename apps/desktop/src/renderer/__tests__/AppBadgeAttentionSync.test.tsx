@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentIslandCompanionChatRead, AgentIslandCompanionChatsInput } from '../../shared/agentIsland';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
 const state = vi.hoisted(() => ({
   sessions: ['a', 'b', 'c'].map((id) => ({ id, status: 'active' })) as { id: string; status: string; source?: string }[],
@@ -15,9 +17,12 @@ const state = vi.hoisted(() => ({
   running: new Map<string, { isRunning: boolean }>(),
   starting: new Set<string>(),
   background: new Set<string>(),
+  commandWork: new Set<string>(),
   workers: new Map<string, ReadonlySet<string>>(),
   owner: { dataOwnerId: 'owner-a', generation: 1 },
   isLoading: false,
+  historyLoading: false,
+  historyError: null as Error | null,
   publish: vi.fn().mockResolvedValue(undefined),
 }));
 const botState = vi.hoisted(() => ({
@@ -26,25 +31,34 @@ const botState = vi.hoisted(() => ({
   groups: [] as unknown[],
   unreadGroups: new Set<string>(),
   remote: [] as unknown[],
+  markRead: vi.fn(),
+  markRemoteRead: vi.fn(),
 }));
 vi.mock('@/features/bots/useBotUnreadSync', () => ({ useBotUnreadSync: () => {} }));
-vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => botState.bots, useBotUnreadCounts: () => botState.unread }));
+vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => botState.bots, useBotUnreadCounts: () => botState.unread,
+  canonicalBotSessionId: (bot: { sessions: { id: string; role?: string; kind?: string }[] }) => bot.sessions.find(session => session.role === 'canonical' || session.kind === 'chat')?.id,
+}));
 vi.mock('@/features/bots/botGroupStore', () => ({ useBotGroupList: () => ({ groups: botState.groups }) }));
 vi.mock('@/features/bots/botReadState', () => ({
   isBotGroupUnread: (group: { id: string }) => botState.unreadGroups.has(group.id),
   subscribeBotReadState: () => () => {},
   getBotLastReadAtMap: () => ({}),
+  markBotRead: botState.markRead,
 }));
-vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, useRemoteBots: () => botState.remote }));
+vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, useRemoteBots: () => botState.remote, markRemoteBotRead: botState.markRemoteRead }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => state.owner,
+  subscribeDataOwnerGeneration: () => () => {},
+  isDataOwnerPushCurrent: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
+    stamp.dataOwnerId === state.owner.dataOwnerId && stamp.ownerGeneration === state.owner.generation,
   isDataOwnerGenerationCurrent: (owner: typeof state.owner) =>
     owner.dataOwnerId === state.owner.dataOwnerId && owner.generation === state.owner.generation,
 }));
 vi.mock('@/lib/sessionStartingStore', () => ({ useStartingSessionIds: () => state.starting }));
 vi.mock('@/lib/sessionBackgroundActivityStore', () => ({
   useBackgroundActivitySessionIds: () => state.background,
+  useBackgroundCommandWorkSessionIds: () => state.commandWork,
 }));
 vi.mock('@/features/cc-agent/hooks/useOrcaLeadWorkerMap', () => ({
   useOrcaLeadWorkerMap: (sessions: { id: string }[]) =>
@@ -54,21 +68,27 @@ vi.mock('@/features/cc-agent/hooks/useOrcaLeadWorkerMap', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: (options: { includeArchived: string }) => ({
     sessions:
-      options.includeArchived === 'all' ? (state.history ?? state.sessions) : state.sessions,
-    isLoading: state.isLoading,
-    error: null,
+      options.includeArchived === 'archived' ? (state.history ?? state.sessions) : state.sessions,
+    isLoading: options.includeArchived === 'archived' ? state.historyLoading : state.isLoading,
+    error: options.includeArchived === 'archived' ? state.historyError : null,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     subscribe: () => () => {},
     getMergedRemoteSessions: () => state.remoteSessions,
+    getVisibleMergedRemoteSessions: () => state.remoteSessions,
+    getSessionDeviceId: () => undefined,
   },
 }));
 vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', () => ({
   usePublishedAutomationScheduleSessionIndex: () => state.empty,
 }));
-vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({}));
+vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
+  getRemoteSessionActivity: () => undefined,
+  getRemoteSessionActivityRevision: () => 0,
+  subscribeRemoteSessionActivity: () => () => {},
+}));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => state.running },
 }));
@@ -79,22 +99,30 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivityMap: () => state.empty }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
+}));
 
 import { AppBadgeAttentionSync } from '../components/layout/AppBadgeAttentionSync';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
+import { useNavigationAttention } from '../lib/navigationAttentionStore';
 
 afterEach(() => {
   cleanup();
   botState.bots = []; botState.unread = {}; botState.groups = []; botState.unreadGroups = new Set(); botState.remote = [];
   vi.unstubAllGlobals();
   state.publish.mockClear();
+  botState.markRead.mockClear(); botState.markRemoteRead.mockClear();
   state.isLoading = false;
+  state.historyLoading = false;
+  state.historyError = null;
   state.sessions = ['a', 'b', 'c'].map((id) => ({ id, status: 'active' }));
   state.history = null;
   state.remoteSessions = [];
   state.running = new Map();
   state.starting = new Set();
   state.background = new Set();
+  state.commandWork = new Set();
   state.workers = new Map();
   state.attention = new Map([
     ['a', 'done'],
@@ -104,6 +132,65 @@ afterEach(() => {
 });
 
 describe('app badge projection lifecycle', () => {
+  it('syncs companion unread independently of task loading and applies owner-fenced island reads', () => {
+    const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
+    let read!: (chat: AgentIslandCompanionChatRead, stamp: DataOwnerPushStamp) => void;
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish, agentIsland: {
+      setCompanionChats: set,
+      onCompanionChatRead: (cb: typeof read) => { read = cb; return () => {}; },
+    } });
+    const local = { id: 'bot', name: 'Cindy', avatar: '', avatarColor: 'blue', createdAt: 1,
+      lastMessageAt: 100, lastMessageRole: 'assistant', lastMessagePreview: 'new reply',
+      sessions: [{ id: 'chat', role: 'canonical' }] };
+    botState.bots = [local, { ...local, id: 'hidden', hiddenAt: 1, sessions: [{ id: 'hidden-chat', role: 'canonical' }] }];
+    botState.unread = { bot: 2, hidden: 1 };
+    botState.remote = [{ id: 'remote', sessionId: 'remote-chat', deviceId: 'other-computer', name: 'Remote',
+      avatar: '', avatarColor: 'blue', activityAt: 100, lastReplyAt: 100, readAt: 50, preview: 'remote reply', online: false }];
+    state.isLoading = true;
+    const view = render(<AppBadgeAttentionSync />);
+    const snapshot = set.mock.calls.at(-1)![0];
+    expect(snapshot.chats).toEqual([
+      expect.objectContaining({ sessionId: 'chat', visible: true, unread: true }),
+      expect.objectContaining({ sessionId: 'hidden-chat', visible: false }),
+      expect.objectContaining({ sessionId: 'remote-chat', deviceId: 'other-computer', unread: true }),
+    ]);
+    const stamp = { dataOwnerId: state.owner.dataOwnerId, ownerGeneration: state.owner.generation };
+    read({ ...snapshot.chats[0], readThroughAt: 100 }, stamp);
+    expect(botState.markRead).toHaveBeenCalledWith('bot', 100);
+    read({ ...snapshot.chats[2], readThroughAt: 100 }, stamp);
+    expect(botState.markRemoteRead).toHaveBeenCalledWith('other-computer', 'remote', 100);
+    read({ ...snapshot.chats[0], readThroughAt: 200 }, { ...stamp, ownerGeneration: 0 });
+    expect(botState.markRead).toHaveBeenCalledTimes(1);
+    botState.remote = botState.remote.map(bot => ({ ...(bot as object), online: true }));
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(set).toHaveBeenCalledTimes(2);
+    botState.unread = {};
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(set.mock.calls.at(-1)![0].chats[0].unread).toBe(false);
+  });
+  it('never sends a blank second line to the island card', () => {
+    const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish,
+      agentIsland: { setCompanionChats: set } });
+    const companion = { avatar: '', avatarColor: 'blue', createdAt: 1, lastMessageAt: 100 };
+    botState.bots = [
+      { ...companion, id: 'user-turn', name: 'Waiting', lastMessageRole: 'user',
+        lastMessagePreview: 'my question', description: '', sessions: [{ id: 'user-turn-chat', role: 'canonical' }] },
+      { ...companion, id: 'blank-preview', name: 'Blank', lastMessageRole: 'assistant',
+        lastMessagePreview: '   ', description: 'Delivery steward', sessions: [{ id: 'blank-chat', role: 'canonical' }] },
+    ];
+    botState.remote = [{ id: 'remote', sessionId: 'remote-chat', deviceId: 'other-computer', name: 'Remote',
+      avatar: '', avatarColor: 'blue', activityAt: 100, lastReplyAt: 100, description: '',
+      preview: ' \u200B ', online: false }];
+    render(<AppBadgeAttentionSync />);
+    const chats = set.mock.calls.at(-1)![0].chats;
+    expect(chats.map(chat => [chat.sessionId, chat.preview])).toEqual([
+      ['user-turn-chat', 'bots.list.startChat'],
+      ['blank-chat', 'Delivery steward'],
+      ['remote-chat', 'bots.list.startChat'],
+    ]);
+  });
+
   it.each(['done', 'awaiting', 'error'])('excludes hidden Make tasks with %s attention while retaining notification deduplication IDs', (kind) => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
     state.sessions = [
@@ -134,6 +221,19 @@ describe('app badge projection lifecycle', () => {
     const projection = state.publish.mock.calls.at(-1)?.[0];
     expect(projection.sessionIds).toHaveLength(1003);
     expect(projection.sessionIds).toEqual(expect.arrayContaining(['a', 'b', 'c', 'archived-0']));
+  });
+
+  it('keeps publishing the projection when the archived bucket is still loading or broken', () => {
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
+    state.historyLoading = true;
+    state.historyError = new Error('db busy');
+    const view = render(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({ count: 3, sessionIds: ['a', 'b', 'c'] }),
+    );
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0 }));
   });
 
   it('keeps remote IDs in the projection but excludes remote attention from the badge', () => {
@@ -175,12 +275,13 @@ describe('app badge projection lifecycle', () => {
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
   });
 
-  it.each(['running', 'starting', 'background'] as const)(
+  it.each(['running', 'starting', 'background', 'commandWork'] as const)(
     'promotes %s workers without broadening operation guards',
     (source) => {
       const running = new Set(source === 'running' ? ['worker'] : []);
       state.starting = new Set(source === 'starting' ? ['worker'] : []);
       state.background = new Set(source === 'background' ? ['worker'] : []);
+      state.commandWork = new Set(source === 'commandWork' ? ['worker'] : []);
       state.workers = new Map([['lead', new Set(['worker'])]]);
       const { result } = renderHook(() =>
         useSessionDisplayRunningState(
@@ -256,4 +357,140 @@ it('excludes archived group unread state from the app badge', () => {
   botState.unreadGroups = new Set(['active-group', 'archived-group']);
   render(<AppBadgeAttentionSync />);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+});
+
+it('applies group notification settings to macOS Dock badge and sidebar navigation count', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  let group = {
+    id: 'group',
+    archived: false,
+    notificationMode: 'none' as 'all' | 'mentions' | 'none' | undefined,
+    serverUnread: { count: 2, mentioned: false },
+  };
+  botState.groups = [group];
+  botState.unreadGroups = new Set([group.id]);
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const check = (expected: number) => {
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 + expected }));
+    expect(navigation.result.current).toEqual({ tasks: 3, teammates: expected });
+    expect(botState.markRead).not.toHaveBeenCalled();
+    expect(group.serverUnread.count).toBe(2);
+  };
+
+  check(0);
+  group = { ...group, serverUnread: { count: 2, mentioned: true } };
+  botState.groups = [group];
+  check(0);
+
+  group = { ...group, notificationMode: 'mentions' };
+  botState.groups = [group];
+  check(1);
+  group = { ...group, serverUnread: { count: 2, mentioned: false } };
+  botState.groups = [group];
+  check(0);
+
+  group = { ...group, notificationMode: 'all' };
+  botState.groups = [group];
+  check(1);
+  botState.groups = [{ id: 'group', archived: false }];
+  check(1);
+
+  botState.unreadGroups.clear();
+  botState.groups = [{ id: 'group', archived: false }];
+  check(0);
+});
+
+it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and navigation without replaying alerts on unmute', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
+  const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };
+  botState.groups = [group];
+  botState.unreadGroups = new Set([group.id]);
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+  expect(navigation.result.current.teammates).toBe(1);
+
+  botState.groups = [{ ...group, notificationMode: 'none' }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+  expect(navigation.result.current.teammates).toBe(0);
+
+  state.publish.mockClear();
+  botState.groups = [...botState.groups, { id: 'another-muted-group', notificationMode: 'none' }];
+  botState.unreadGroups.add('another-muted-group');
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(navigation.result.current.teammates).toBe(0);
+  expect(state.publish).not.toHaveBeenCalled();
+
+  botState.groups = [group, botState.groups[1]];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: false,
+  }));
+  expect(navigation.result.current.teammates).toBe(1);
+
+  botState.groups = [{ ...group, notificationMode: 'none' }];
+  botState.unreadGroups.clear();
+  view.rerender(<AppBadgeAttentionSync />);
+
+  botState.groups = [{ ...group, lastReplyAt: 200 }];
+  botState.unreadGroups.add(group.id);
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: false,
+  }));
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+  expect(navigation.result.current.teammates).toBe(0);
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 2, mentioned: true } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: true,
+  }));
+  expect(navigation.result.current.teammates).toBe(1);
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  botState.groups = [{ ...group, notificationMode: 'all', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: false,
+  }));
+});
+
+it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unread group in a mixed refresh', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
+  const restored = { id: 'restored', notificationMode: 'none' };
+  const silenced = { id: 'silenced', notificationMode: 'all' };
+  const arriving = { id: 'arriving', notificationMode: 'all' };
+  const read = { id: 'read', notificationMode: 'all' };
+  botState.groups = [restored, silenced, arriving, read];
+  botState.unreadGroups = new Set([restored.id, silenced.id, read.id]);
+  const view = render(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+
+  state.publish.mockClear();
+  botState.groups = [
+    { ...restored, notificationMode: 'all' },
+    { ...silenced, notificationMode: 'none' },
+    arriving,
+    read,
+  ];
+  botState.unreadGroups = new Set([restored.id, silenced.id, arriving.id]);
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    count: 5,
+    windowsHasNewAttention: true,
+  }));
 });

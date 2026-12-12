@@ -6,7 +6,9 @@ import {
 } from '../../../shared/agentIsland.js';
 import {
   acknowledgeAgentIslandSessionRead,
-  AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS,
+  applyAgentIslandEvent,
+  applyAgentIslandInteractionRequest,
+  AGENT_ISLAND_COMPLETED_RETENTION_MS,
   buildAgentIslandDisplayState,
   buildAllSessionActivitySnapshots,
   createAgentIslandState,
@@ -37,6 +39,41 @@ function remote(
 }
 
 describe('Agent Island device sessions', () => {
+  it.each(['completed', 'error'] as const)('shows remote input after a local %s reminder in the same millisecond', (phase) => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    syncAgentIslandDeviceSessions(state, [remote('running')], 900);
+    applyAgentIslandEvent(state, { sessionId: 'local' }, phase === 'completed'
+      ? { type: 'done', data: {} }
+      : { type: 'error', data: { message: 'Failed' } }, 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_000).compactReminder?.phase).toBe(phase);
+
+    syncAgentIslandDeviceSessions(state, [remote('needs-interaction', { interactionKind: 'permission' })], 1_000);
+    for (const now of [1_001, 3_999]) {
+      expect(buildAgentIslandDisplayState(state, now).compactReminder)
+        .toEqual({ phase: 'needs-interaction', until: 4_000 });
+    }
+    const settled = buildAgentIslandDisplayState(state, 4_000);
+    expect(settled.compactReminder).toBeUndefined();
+    expect(settled.pillSnapshot.attentionCount).toBe(2);
+  });
+
+  it.each(['completed', 'error'] as const)('shows remote %s after local input in the same millisecond', (phase) => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    syncAgentIslandDeviceSessions(state, [remote('running')], 900);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'local' }, {
+      kind: 'ask_user_question', requestId: 'question', questions: [],
+    }, 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_000).compactReminder?.phase).toBe('needs-interaction');
+
+    syncAgentIslandDeviceSessions(state, [remote(phase)], 1_000);
+    for (const now of [1_000, 3_999]) {
+      expect(buildAgentIslandDisplayState(state, now).compactReminder).toEqual({ phase, until: 4_000 });
+    }
+    expect(buildAgentIslandDisplayState(state, 4_000).compactReminder).toBeUndefined();
+  });
+
   it.each(['teammate', undefined] as const)('resolves pending remote completion once without changing task state (%s)', completionNotification => {
     const state = createAgentIslandState();
     syncAgentIslandDeviceSessions(state, [remote('running')], 1_000);
@@ -79,6 +116,19 @@ describe('Agent Island device sessions', () => {
     ]);
   });
 
+  it('preserves remote plugin-engine agentKind instead of coercing acp to claude-code', () => {
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, [remote('running', { agentKind: 'acp' })], 1_000);
+    const display = buildAgentIslandDisplayState(state, 1_000);
+    expect(display.sessions).toEqual([
+      expect.objectContaining({
+        sessionId: 'remote-1',
+        agentKind: 'acp',
+        phase: 'running',
+      }),
+    ]);
+  });
+
   it('lists a first-seen waiting remote task without expanding its card', () => {
     const state = createAgentIslandState();
     syncAgentIslandDeviceSessions(
@@ -104,12 +154,11 @@ describe('Agent Island device sessions', () => {
       2_000,
     );
     expect(waiting.events).toEqual([
-      { sessionId: 'remote-1', title: 'Fix login', deviceName: 'Studio Mac', kind: 'needs-reply' },
+      { sessionId: 'remote-1', deviceId: 'device-a', title: 'Fix login', deviceName: 'Studio Mac', kind: 'needs-reply' },
     ]);
     const waitingDisplay = buildAgentIslandDisplayState(state, 2_000);
     expect(waitingDisplay.mode).toBe('expanded');
     expect(waitingDisplay.displayPolicy).toBe('blocking');
-    // 远程审批不在本机执行,不给允许 / 拒绝按钮。
     expect(waitingDisplay.sessions[0]?.permissionAction).toBeNull();
 
     syncAgentIslandDeviceSessions(state, [remote('running')], 3_000);
@@ -142,7 +191,6 @@ describe('Agent Island device sessions', () => {
 
     const session = buildAgentIslandDisplayState(state, 2_000).sessions[0];
     expect(session?.compactDetail).toBe('Login is fixed and tests pass.');
-    // 摘要不带消息角色,不能冒充助手回复。
     expect(session?.activityLines.map((line) => [line.kind, line.text])).toEqual([
       ['status', 'Login is fixed and tests pass.'],
     ]);
@@ -169,6 +217,26 @@ describe('Agent Island device sessions', () => {
     expect(session?.activityLines.map((line) => [line.kind, line.text])).toEqual([
       ['status', 'Done'],
     ]);
+  });
+
+  it('hides flattened remote component operations during output and completion', () => {
+    const state = createAgentIslandState();
+    const detail = '```cindy-ui {"version":1,"seq":1,"op":"create","id":"device-preview-link","kind":"markdown","props":...';
+    const sync = (phase: 'running' | 'completed', text: string, now: number) =>
+      syncAgentIslandDeviceSessions(state, parseAgentIslandRemoteSessions([remote(phase, { detail: text })])!, now);
+    sync('running', detail, 1_000);
+    const running = buildAgentIslandDisplayState(state, 1_000).sessions[0];
+    expect(running?.detail).toBe('');
+    expect(running?.compactDetail).not.toContain('cindy-ui');
+    sync('completed', detail, 2_000);
+    expect(buildAgentIslandDisplayState(state, 2_000).sessions[0]?.activityLines)
+      .toEqual([expect.objectContaining({ kind: 'status', text: 'Done' })]);
+    sync('completed', '**预览已完成**', 3_000);
+    expect(buildAgentIslandDisplayState(state, 3_000).sessions[0]?.compactDetail).toBe('预览已完成');
+    sync('completed', detail, 4_000);
+    expect(buildAgentIslandDisplayState(state, 4_000).sessions[0]?.compactDetail).toBe('Done');
+    sync('completed', '更新完成 ' + detail, 5_000);
+    expect(buildAgentIslandDisplayState(state, 5_000).sessions[0]?.compactDetail).toBe('更新完成');
   });
 
   it('does not repeat events for an unchanged phase', () => {
@@ -209,7 +277,6 @@ describe('Agent Island device sessions', () => {
 
     expect(result.changed).toBe(true);
     expect(state.sessions.has('remote-2')).toBe(false);
-    // 换设备 = 新条目,不沿用旧设备的状态。
     expect(result.baselineSessionIds).toEqual(['remote-1']);
     expect(
       buildAgentIslandDisplayState(state, 2_000).sessions.map((session) => session.sessionId),
@@ -245,7 +312,7 @@ describe('Agent Island device sessions', () => {
   it('does not prune expired remote tasks or mirror local app-badge attention onto them', () => {
     const state = createAgentIslandState();
     syncAgentIslandDeviceSessions(state, [remote('completed')], 1_000);
-    const later = 1_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1;
+    const later = 1_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 1;
 
     pruneAgentIslandSessions(state, later);
     expect(state.sessions.has('remote-1')).toBe(true);

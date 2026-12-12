@@ -1,7 +1,6 @@
 import { REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import { parseRemoteSkillReceipt, type RemoteSkillReceipt } from '../../shared/remoteSkills';
 
-/** Ordinary Renderer remote invokes cannot authorize a native Skill mutation. */
 export function isRemoteSkillApproval(channel: unknown, args: unknown): boolean {
   if (channel !== REMOTE_RESOURCE_INVOKE_CHANNEL || !Array.isArray(args)) return false;
   return args.some(

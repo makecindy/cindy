@@ -3,7 +3,6 @@ import { vi } from 'vitest';
 import { createWorkingDirectoryRecovery } from '../../workingDirectoryRecovery';
 import { createWorkingDirectoryPreflight, type WorkingDirectoryPreflightDeps } from '../../workingDirectoryPreflight';
 
-/** Real preflight and recovery with in-memory filesystem and main-process adapters. */
 export function createPreflightHarness() {
   const dir = path.resolve('/project');
   const directoryStat = { isDirectory: () => true, dev: 7 };
@@ -22,6 +21,7 @@ export function createPreflightHarness() {
     assertCindyMakeWorkspace: vi.fn(async () => {}),
     getManagedWorktreeBasePath: vi.fn(() => null),
     getManagedWorktreeReadinessForSession: vi.fn(async () => 'gone' as const),
+    ensureAttachedWorktreeReadyForSession: vi.fn(async () => ({ status: 'ready' as const })),
     findSimilarDirOnDisk: vi.fn(async () => null),
     listActiveSessions: () => [],
     emitWorkDirMissingError: emitMissing,

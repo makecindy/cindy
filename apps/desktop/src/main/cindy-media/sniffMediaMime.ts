@@ -1,11 +1,3 @@
-/**
- * sniffMediaMime.ts — 媒体总仓支持类型的保守魔数识别。
- * ---------------------------------------------------------------------------
- * 供主机在媒体入仓前核验外部响应的真实类型；Content-Type 只作为线索，不能
- * 单独决定落仓 MIME。识别范围必须与 blobStore 当前白名单保持一致，识别不出返回 null。
- */
-
-/** ASCII bytes at an exact offset. */
 function asciiAt(bytes: Uint8Array, offset: number, value: string): boolean {
   if (offset < 0 || bytes.byteLength < offset + value.length) return false;
   for (let i = 0; i < value.length; i++) {
@@ -14,14 +6,10 @@ function asciiAt(bytes: Uint8Array, offset: number, value: string): boolean {
   return true;
 }
 
-/** ISO BMFF ftyp brand → the subset accepted by cindy-media. */
 function sniffIsoBmffMime(bytes: Uint8Array): string | null {
   if (bytes.byteLength < 16 || !asciiAt(bytes, 4, 'ftyp')) return null;
   const declaredSize =
     (((bytes[0] << 24) >>> 0) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]);
-  // A normal ftyp box contains size, type, major_brand and minor_version.
-  // Reject short or truncated boxes instead of treating arbitrary bytes as brands.
-  // Compatible brands area must be 4-byte aligned to reject malformed/forged sizes.
   if (declaredSize < 16 || declaredSize > bytes.byteLength || (declaredSize - 16) % 4 !== 0) return null;
   const majorBrand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
   const brands = [majorBrand];
@@ -81,9 +69,6 @@ function looksLikeGlb(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 12 || !asciiAt(bytes, 0, 'glTF')) return false;
   const version = readUint32Le(bytes, 4);
   const length = readUint32Le(bytes, 8);
-  // GLB v2's total length includes this header and is four-byte aligned. The
-  // complete payload may be beyond the 4 KiB sniff probe, so do not require it
-  // to fit in the probe itself.
   return version === 2 && length >= 12 && length % 4 === 0;
 }
 
@@ -129,21 +114,14 @@ function parseId3FrameOffset(bytes: Uint8Array): number | null {
   return 10 + tagSize + footerSize;
 }
 
-/**
- * Upper bound for ID3 tag size we're willing to probe past. Prevents a forged
- * tag from causing us to buffer arbitrarily large data just to reach the first
- * MPEG frame. 2 MiB covers virtually all real-world embedded artwork tags.
- */
 const MAX_ID3_TAG_BYTES = 2 * 1024 * 1024;
 
-/** Return the byte count needed to inspect the first MPEG frame after ID3. */
 export function additionalMp3BytesNeeded(bytes: Uint8Array): number | null {
   const frameOffset = parseId3FrameOffset(bytes);
   if (frameOffset === null || frameOffset > MAX_ID3_TAG_BYTES) return null;
   return frameOffset + 4;
 }
 
-/** Validate an ID3v2 header and require an MPEG frame after the tag. */
 function looksLikeId3v2(bytes: Uint8Array): boolean {
   const frameOffset = parseId3FrameOffset(bytes);
   return frameOffset !== null && frameOffset <= MAX_ID3_TAG_BYTES &&
@@ -151,7 +129,6 @@ function looksLikeId3v2(bytes: Uint8Array): boolean {
     looksLikeMpegAudioFrame(bytes.subarray(frameOffset));
 }
 
-/** Validate enough MPEG audio header fields to avoid accepting any ff-prefixed bytes. */
 function looksLikeMpegAudioFrame(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 4 || bytes[0] !== 0xff || (bytes[1] & 0xe0) !== 0xe0) return false;
   const version = (bytes[1] >> 3) & 0x03;
@@ -168,8 +145,6 @@ function looksLikeWebm(bytes: Uint8Array): boolean {
   ) {
     return false;
   }
-  // EBML is also the Matroska container. Require DocType(id 0x4282) = "webm"
-  // instead of treating the shared four-byte EBML header as sufficient.
   const limit = Math.min(bytes.byteLength - 6, 4096);
   for (let i = 4; i <= limit; i++) {
     if (
@@ -182,10 +157,6 @@ function looksLikeWebm(bytes: Uint8Array): boolean {
   return false;
 }
 
-/**
- * Infer a canonical MIME from bytes without consulting a filename or URL.
- * The returned value is always one of blobStore's currently supported MIME values.
- */
 export function sniffMediaMime(bytes: Uint8Array, declaredMime = ''): string | null {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return null;
 

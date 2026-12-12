@@ -6,10 +6,6 @@ import { BlurBackdrop, FLOATING_CHROME_BLUR_INTENSITY } from '@/session/BlurBack
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/**
- * The composer's "思考中" pill; send progress reuses it so both read as one status line.
- * `live` announces label changes (slow-send phases) without reading the per-second timer beside it.
- */
 export function ComposerActivityPill({ label, live = false, children }: { label: string; live?: boolean; children?: ReactNode }) {
   const styles = useThemedStyles(makeComposerActivityPillStyles);
   const { colors } = useTheme();
@@ -23,8 +19,6 @@ export function ComposerActivityPill({ label, live = false, children }: { label:
   );
 }
 
-// iOS pills share the header/composer edge glass; Android's blur is too weak
-// to carry text alone, so it keeps the translucent surface underneath.
 export function composerActivityPillOverlayColor(colors: ThemeColors): string {
   return Platform.OS === 'ios' ? 'transparent' : colors.surfaceTranslucent;
 }

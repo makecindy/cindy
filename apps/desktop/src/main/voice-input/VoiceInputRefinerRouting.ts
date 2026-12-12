@@ -17,10 +17,6 @@ export type VoiceInputRefinerRoutingReadiness = {
   ok: boolean;
 };
 
-/**
- * Keep the configured auxiliary-model order. Health cooldown may move a recently
- * failed provider behind healthy candidates. Do not reorder by Codex readiness.
- */
 export function orderVoiceInputRefinerChainForRuntime(
   selection: VoiceInputRefinerRoutingSelection,
   _readinessList: readonly VoiceInputRefinerRoutingReadiness[],
@@ -28,17 +24,6 @@ export function orderVoiceInputRefinerChainForRuntime(
   return orderVoiceInputProvidersByHealth('refiner', [...selection.refinerProviderChain]);
 }
 
-/**
- * Distinct transports to warm before a dictation, in chain order.
- *
- * Prewarming only the chain head leaves the fallback transport with a cold
- * connection pool: when the head fails at request time, the rescue attempt
- * pays TLS setup inside the per-attempt idle watchdog and can time out on
- * networks where the handshake alone is slow. Warming every transport that
- * appears in the chain (two today: codex-responses, litellm-chat-completions)
- * keeps the rescue path as warm as the primary at the cost of at most one
- * extra HEAD request per prewarm.
- */
 export function collectRefinerPrewarmTransports(
   profiles: readonly VoiceInputRefinerProfile[],
 ): VoiceInputRefinerTransport[] {

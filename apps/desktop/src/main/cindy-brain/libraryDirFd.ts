@@ -1,12 +1,3 @@
-/**
- * Custom Library first-create: mkdir/open/meta stay on a held parent directory
- * fd. Darwin uses a fixed /usr/bin/perl mkdirat/openat helper (SYS_mkdirat=475,
- * SYS_openat=463 from MacOSX.sdk sys/syscall.h). Linux uses /proc/self/fd.
- * Windows uses the same PowerShell NtCreateFile helper: FILE_OPEN_IF dirs and
- * FILE_CREATE meta from the inherited parent handle. Missing helpers fail
- * closed before any mutation. No path mkdir fallback. Segments are
- * fixed/validated names, never concatenated user paths.
- */
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -205,7 +196,6 @@ function linuxInit(parentFd: number, ghostId: string, metaJson: string): CustomT
       try {
         fs.closeSync(fd);
       } catch {
-        /* always close helper fds */
       }
     }
   }
@@ -341,7 +331,6 @@ function extractJsonValue(source: string, from: number): { json: string; end: nu
   return null;
 }
 
-/** Existing-open helper payload: `OK` + complete JSON value(s), or `MISSING`. Pretty or compact. */
 export function parseExistingStdout(text: string): CustomExistingResult {
   const body = text.replace(/^\uFEFF/, '');
   const trimmed = body.replace(/^\s+/, '');
@@ -471,13 +460,11 @@ function linuxOpenExisting(parentFd: number, ghostId: string): CustomExistingRes
       try {
         fs.closeSync(fd);
       } catch {
-        /* always close */
       }
     }
   }
 }
 
-/** Read an already-initialized custom library from the held parent fd. Never mkdir. */
 export async function openExistingCustomLibrary(req: {
   parentFd: number;
   ghostId: string;
@@ -508,15 +495,9 @@ function windowsPowerShellPath(): string | null {
   }
 }
 
-/** Staging leftovers from atomicWrite (`uuid.tmp`) and streams (`uuid.stream`). Not unique originals. */
 export const PROVABLE_STAGING_NAME =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(tmp|stream)$/i;
 
-/**
- * Age + empty streams Map cannot prove uuid.tmp/.stream are garbage:
- * atomicWrite/stream may have fsynced a complete unique payload before rename.
- * Diagnostic list only. No unlink. P2_tmp UNRESOLVED.
- */
 export function listProvableStagingOnLinux(
   parentFd: number,
   ghostId: string,
@@ -548,7 +529,6 @@ export function listProvableStagingOnLinux(
       try {
         fs.closeSync(fd);
       } catch {
-        /* always close */
       }
     }
   }
@@ -787,7 +767,8 @@ function runWindowsOpenExisting(parentFd: number, ghostId: string): Promise<Cust
   });
 }
 
-const WINDOWS_INIT_SCRIPT = String.raw`
+export function windowsRelativeFileScript(methods: string, invoke: string): string {
+  return String.raw`
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8
 Add-Type -TypeDefinition @'
@@ -797,7 +778,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
-public static class CindyLibraryInit {
+public static class CindyRelativeFiles {
   private const uint FILE_LIST_DIRECTORY = 0x00000001;
   private const uint FILE_ADD_FILE = 0x00000002;
   private const uint FILE_ADD_SUBDIRECTORY = 0x00000004;
@@ -817,6 +798,7 @@ public static class CindyLibraryInit {
   private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
   private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
   private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+  private const uint OBJ_CASE_INSENSITIVE = 0x00000040;
   private const int STATUS_OBJECT_NAME_COLLISION = unchecked((int)0xC0000035);
 
   [StructLayout(LayoutKind.Sequential)]
@@ -871,13 +853,13 @@ public static class CindyLibraryInit {
     return segment.IndexOf('/') < 0 && segment.IndexOf((char)92) < 0 && segment.IndexOf((char)0) < 0 && segment.IndexOf(':') < 0;
   }
 
-  private enum RelativeStatus { Ok, Collision, Reparse, Failed }
+  private enum RelativeStatus { Ok, Collision, Missing, Reparse, Failed }
   private struct RelativeOpen {
     public SafeFileHandle Handle;
     public RelativeStatus Status;
   }
 
-  private static RelativeOpen CreateRelative(IntPtr root, string name, bool directory, uint disposition, uint access) {
+  private static RelativeOpen CreateRelative(IntPtr root, string name, bool directory, uint disposition, uint access, bool caseInsensitive = false) {
     var failed = new RelativeOpen { Handle = null, Status = RelativeStatus.Failed };
     if (!ValidSegment(name)) return failed;
     IntPtr nameBuffer = IntPtr.Zero;
@@ -896,7 +878,7 @@ public static class CindyLibraryInit {
         Length = Marshal.SizeOf(typeof(OBJECT_ATTRIBUTES)),
         RootDirectory = root,
         ObjectName = unicodePointer,
-        Attributes = 0,
+        Attributes = caseInsensitive ? OBJ_CASE_INSENSITIVE : 0u,
         SecurityDescriptor = IntPtr.Zero,
         SecurityQualityOfService = IntPtr.Zero
       };
@@ -910,6 +892,10 @@ public static class CindyLibraryInit {
       if (status == STATUS_OBJECT_NAME_COLLISION) {
         if (opened != null) { opened.Dispose(); opened = null; }
         return new RelativeOpen { Handle = null, Status = RelativeStatus.Collision };
+      }
+      if (status == unchecked((int)0xC0000034) || status == unchecked((int)0xC000003A)) {
+        if (opened != null) opened.Dispose();
+        return new RelativeOpen { Status = RelativeStatus.Missing };
       }
       if (status < 0 || opened == null || opened.IsInvalid) {
         if (opened != null) { opened.Dispose(); opened = null; }
@@ -944,6 +930,14 @@ public static class CindyLibraryInit {
     }
   }
 
+${methods}
+}
+'@
+${invoke}
+`;
+}
+
+const WINDOWS_INIT_SCRIPT = windowsRelativeFileScript(String.raw`
   public static int Run(string ghostId, string metaJson) {
     if (!ValidSegment(ghostId)) return 2;
     if (metaJson == null || !Regex.IsMatch(metaJson, "^\\{\"version\":1,\"ghostId\":\"[A-Za-z0-9._-]{1,128}\",\"createdAt\":[0-9]{1,16}\\}$")) return 2;
@@ -993,17 +987,16 @@ public static class CindyLibraryInit {
       ghost.Handle.Dispose();
     }
   }
-}
-'@
+`, String.raw`
 try {
   $ghost = $env:CINDY_LIBRARY_GHOST_ID
   $meta = $env:CINDY_LIBRARY_META_JSON
-  $code = [CindyLibraryInit]::Run([string]$ghost, [string]$meta)
+  $code = [CindyRelativeFiles]::Run([string]$ghost, [string]$meta)
   exit $code
 } catch {
   exit 1
 }
-`;
+`);
 
 const WINDOWS_INIT_COMMAND = Buffer.from(WINDOWS_INIT_SCRIPT, 'utf16le').toString('base64');
 

@@ -1,17 +1,8 @@
-/**
- * device-link 项目 picker —— 单设备语境下的选项组装(#807 方案 B)。
- *
- * 方案 B 把「设备」提成 pill 上的一级维度,项目 picker 只在当前设备的语境里列项目,
- * 所以这里不再有跨设备分组。仍然要锁住的行为契约:
- *   1. key 带 deviceId —— 同一个 native 路径在两台机器上并存时不能撞 key(否则 React
- *      复用错行,用户看到的项目名跟实际选中的设备不一致)。
- *   2. exists === false → missing 透传 —— 目录被删/移走时行要能置灰提示,而不是等发送才失败。
- *   3. remoteDevice 归属正确 —— 下游 getProjectPickerDisplayName 靠它按设备消歧同名项目。
- */
 import { describe, expect, it } from 'vitest';
 
 import { toDeviceProjectOptions } from '@/hooks/useDeviceLinkProjects';
 import { resolveDeviceLabel } from '@/components/new-chat/DeviceSwitcherPill';
+import { sortDevicesByOnlineAndRecency } from '@/features/device-link/deviceSort';
 import { getProjectPickerDisplayName } from '@/hooks/useProjectPickerOptions';
 
 describe('device-link project picker options', () => {
@@ -63,8 +54,6 @@ describe('device-link project picker options', () => {
     expect(getProjectPickerDisplayName('/work/app', options, 'dev-a')).toBe('studio/app');
   });
 
-  // #807:设备失效(被撤销权限/解除配对)时,pill 绝不能显示成「本机」—— 草稿里还留着那个
-  // deviceId 并会据此走远程创建,显示本机等于谎报目标,用户以为在本机建、实际发去旧设备。
   describe('resolveDeviceLabel', () => {
     const devices = [
       { deviceId: 'dev-a', name: 'Studio Mac', platform: 'darwin', online: true },
@@ -83,6 +72,49 @@ describe('device-link project picker options', () => {
     it('设备已从列表消失 → 显示 deviceId,不得回落成本机文案', () => {
       expect(resolveDeviceLabel(devices, 'dev-gone', '本机')).toBe('dev-gone');
       expect(resolveDeviceLabel([], 'dev-gone', '本机')).toBe('dev-gone');
+    });
+  });
+
+  describe('sortDevicesByOnlineAndRecency', () => {
+    it('在线优先于离线,同组内按最近使用倒序,无记录时按名称升序(再按 deviceId 兜底)', () => {
+      const input = [
+        { deviceId: 'dev-1', name: 'cindy-dash-us-desktop-99be44', online: false },
+        { deviceId: 'dev-2', name: 'dashflow', online: false },
+        { deviceId: 'dev-3', name: 'Dash Macbook Pro', online: false },
+        { deviceId: 'dev-4', name: 'Studio', online: true },
+        { deviceId: 'dev-5', name: 'Mac mini', online: true },
+        { deviceId: 'dev-6', name: 'Alpha', online: true },
+        { deviceId: 'dev-7', name: 'Alpha', online: true },
+      ];
+      const snapshot = input.map((d) => ({ ...d }));
+
+      const sorted = sortDevicesByOnlineAndRecency(input, {
+        'dev-3': 5000,
+        'dev-5': 3000,
+        'dev-4': 1000,
+        'dev-2': Number.NaN,
+        'dev-1': -10,
+      });
+
+      expect(sorted.map((d) => d.deviceId)).toEqual([
+        'dev-5',
+        'dev-4',
+        'dev-6',
+        'dev-7',
+        'dev-3',
+        'dev-1',
+        'dev-2',
+      ]);
+      expect(input).toEqual(snapshot);
+    });
+
+    it('未传使用记录时仍保证在线在前、名称升序', () => {
+      const sorted = sortDevicesByOnlineAndRecency([
+        { deviceId: 'a', name: 'cindy-offline', online: false },
+        { deviceId: 'z', name: 'Mac mini', online: true },
+        { deviceId: 'b', name: 'Alpha Online', online: true },
+      ]);
+      expect(sorted.map((d) => d.deviceId)).toEqual(['b', 'z', 'a']);
     });
   });
 });

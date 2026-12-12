@@ -77,7 +77,6 @@ const HASH = /^[a-f0-9]{40,64}$/i;
 const log = createLogger('cindy-make');
 let running: (id: string) => boolean = () => true;
 let notifyHistoryChanged: () => void = () => {};
-/** Owns a source build, including its ordered history merges, independently of Settings. */
 interface HistoryBuildJob {
   id: string;
   current: () => boolean;
@@ -96,7 +95,6 @@ function chronologicalMessageOrder(a: MakeHistoryCard, b: MakeHistoryCard): numb
   return a.createdAt - b.createdAt || String(a.id).localeCompare(String(b.id));
 }
 
-/** Decode the user-authored text stored in a message's JSON content column. */
 function decodeUserPrompt(raw: string): string | undefined {
   if (!raw) return;
   try {
@@ -139,7 +137,6 @@ export function configureMakeHistory(
 export function stopMakeHistoryBuild(): void {
   buildJob?.abort.abort();
 }
-/** A stale window cannot stop a newer build or one belonging to another owner. */
 export async function cancelHistoryPersonalVersion(
   buildId: unknown,
 ): Promise<CindyMakeHistoryState> {
@@ -202,12 +199,10 @@ async function toolEnvironment(userData: string, signal: AbortSignal, build = fa
   return { tools, env };
 }
 
-/** Hydrate old installations once from their own task facts; ended tasks are deliberately included. */
 export async function getCindyMakeHistory(selectedRunId?: string): Promise<CindyMakeHistoryState> {
   return readCindyMakeHistory(selectedRunId);
 }
 
-/** Only the current build may verify candidates while holding its own build reservation. */
 async function readCindyMakeHistory(
   selectedRunId?: string,
   ownBuild?: HistoryBuildJob,
@@ -265,7 +260,6 @@ async function readCindyMakeHistory(
       report = data?.report;
       if (typeof data?.request === 'string') originalRequest = data.request;
     } catch {
-      /* A damaged legacy card is not invented history. */
     }
     if (report?.runId === runId && report.task?.sessionId === row.id)
       captureMakeHistoryReport(report, h.store, row.createdAt);
@@ -306,7 +300,6 @@ async function readCindyMakeHistory(
                 ? { prompt: record.request }
                 : {}),
           };
-          // A legacy tree was verified against this exact commit; an older card cannot erase it.
           if (!next.tree && next.commit === known?.commit && known?.tree) next.tree = known.tree;
           if (!next.baseTree && next.commit === known?.commit && known?.baseTree)
             next.baseTree = known.baseTree;
@@ -314,7 +307,6 @@ async function readCindyMakeHistory(
             captureMakeHistoryCompletion(h.store, runId, card.clientId, next);
         }
       } catch {
-        /* Invalid legacy metadata cannot authorize an action. */
       }
     }
   }
@@ -390,8 +382,6 @@ async function readCindyMakeHistory(
           completion.personal?.status ?? '',
         ))
     ) {
-      // Reuse the task card's live job lookup and restart recovery. Settings must
-      // never independently guess whether a persisted test is still running.
       try {
         const current = await cindyMakeTestController.act(
           record.sessionId,
@@ -401,8 +391,6 @@ async function readCindyMakeHistory(
         Object.assign(completion, current);
         if (current.continuedAt) completed = false;
       } catch {
-        // A newer user message/clear can invalidate the completion during this read.
-        // Drop its controls; do not fail the entire history or revive an old test.
         completed = false;
       }
       h.check();
@@ -450,9 +438,6 @@ async function readCindyMakeHistory(
           const built = record.completions.find(
             (entry) => entry.personal?.commit === receipt.commit,
           )?.personal;
-          // A legacy integration that is still unbuilt counts as pending just
-          // like a new one: the source carries it, and a failed generation could
-          // still undo it (see `pendingBuild`).
           if (!built)
             recordPendingBuild(makeSourceRoot(h.userData), {
               commit: receipt.commit,
@@ -643,7 +628,6 @@ async function readCindyMakeHistory(
         !operation &&
         !taskBuilding &&
         test?.status !== 'starting' &&
-        // An undone change is restored only by its own Restore action, never by a batch build.
         ['unintegrated', 'changed'].includes(integration),
       canHide: !targetBusy && !['starting', 'ready'].includes(test?.status ?? ''),
     });
@@ -660,7 +644,6 @@ async function readCindyMakeHistory(
   };
 }
 
-/** The same restart reconciliation for local history and portable task cards. */
 export function readCindyMakeBuildState(): CindyMakePersonalBuildState | undefined {
   const h = context();
   let build = h.store.readBuild();
@@ -695,9 +678,6 @@ export async function actCindyMakeHistory(
   const item = state.items.find((entry) => entry.runId === runId);
   const canHide = action === 'hide' && item?.canHide === true;
   if (!item || (!item.actions.includes(action as MakeHistoryAction) && !canHide)) {
-    // The reason may describe another task blocking source operations while
-    // this record is still safe to hide. Use it only after this action is denied;
-    // a stale cleanup button for an occupied task still reports busy.
     if (item?.actionReason === 'busy' && ['end', 'retry-cleanup', 'hide'].includes(action))
       throwIpcError('PRECONDITION_FAILED', 'busy');
     throwIpcError('PRECONDITION_FAILED', 'unavailable');
@@ -734,12 +714,9 @@ export async function actCindyMakeHistory(
         runId,
       );
     }
-    // Source-only retries still retain the originating task as their visible owner.
     return generateHistoryPersonalVersion(undefined, [item.sessionId]);
   }
   if (action === 'hide') {
-    // An ended record has already gone through the canonical task cleanup path.
-    // Active/cleanup records must finish that path before they become dismissible.
     if (item.lifecycle !== 'ended') await manageCindyMakeTask(item.sessionId, 'end');
     h.store.hide(runId);
   } else if (action === 'end' || action === 'retry-cleanup')
@@ -770,7 +747,6 @@ export async function actCindyMakeHistory(
   return getCindyMakeHistory(runId);
 }
 
-/** Shared by single-item actions and batches; retains route and source locks. */
 async function integrateHistoryItem(
   h: ReturnType<typeof context>,
   item: CindyMakeHistoryItem,
@@ -778,8 +754,6 @@ async function integrateHistoryItem(
   ownBuild?: HistoryBuildJob,
 ): Promise<CindyMakeMergeState | undefined> {
   const runId = item.runId;
-  // Shutdown of an earlier resolution task may be queued behind this editing
-  // task. Finish that cleanup before taking the editing task's route lock.
   await finishMakeHistoryCleanup(
     ownBuild?.abort.signal ?? AbortSignal.timeout(120_000),
     async () => {},
@@ -875,7 +849,6 @@ async function integrateHistoryItem(
   });
 }
 
-/** The single-card build owns its reservation before starting or waiting for any merge. */
 export async function integrateCompletionForBuild(
   task: MakeTestContext,
   signal: AbortSignal,
@@ -884,8 +857,6 @@ export async function integrateCompletionForBuild(
   const h = context();
   if (h.store.readBuildRollback().length) await recoverHistoryBuildRollback();
   await finishMakeHistoryCleanup(signal, publish);
-  // Card persistence takes this task's route lock too. Publish before acquiring
-  // it, or the build waits on its own progress write until the lock times out.
   await publish({ status: 'merging' });
   const operation = await withSessionRouteLock(task.sessionId, async () => {
     signal.throwIfAborted();
@@ -941,7 +912,6 @@ export async function integrateCompletionForBuild(
   if (operation) await waitForMakeHistoryMerge(operation, signal, publish);
 }
 
-/** A source build has no synthetic task. It packages the current personal branch under the existing project lock. */
 export async function generateHistoryPersonalVersion(
   rawSelection?: unknown,
   ownerSessionIds: readonly string[] = [],
@@ -989,7 +959,6 @@ export async function generateHistoryPersonalVersion(
     item.completions.at(-1)?.commit === pin.commit &&
     item.completions.at(-1)?.tree === pin.tree;
   if (selection) {
-    // Validate every identity before stopping any selected test. Never substitute a newer round.
     if (
       selection.some(
         (pin) =>
@@ -1033,7 +1002,6 @@ export async function generateHistoryPersonalVersion(
   const syncLatestSource = readCindyMakeSettings().syncLatestBeforeBuild;
   const publish = async (build: CindyMakePersonalBuildState) => {
     h.check();
-    // A late step notification must not erase a requested stop.
     if (job.cancelled && !['ready', 'failed'].includes(build.status)) return;
     h.store.saveBuild(
       appendCindyMakeBuildLog(h.store.readBuild(), { ...build, buildId, startedAt }),
@@ -1090,7 +1058,6 @@ export async function generateHistoryPersonalVersion(
               throw personalBuildError('changed');
             candidates.push(item!);
           }
-          // All candidates are checked before the first merge; each is rechecked under its route lock.
           for (const [index, item] of candidates.entries()) {
             abort.signal.throwIfAborted();
             job.batch = {
@@ -1157,12 +1124,8 @@ export async function generateHistoryPersonalVersion(
         recordHistoryBuild(h.store, artifact);
         await publish({ status: 'ready', ...artifact, generatedAt: Date.now() });
       } catch (error) {
-        // A cancelled/failed batch follows the same unbuilt-prefix recovery as a single build.
-        // Admission failures before the first merge must not undo unrelated earlier work.
         if (!enteredBuilder && canRollback && h.current()) {
           const merge = cindyMakeManager.getState().upstreamMerge;
-          // A live conflict candidate is based on the already merged prefix. Keep that baseline
-          // until its resolution is adopted; rolling it back would invalidate the recovery task.
           const awaitingMerge = selection && merge?.hasWorkspace && merge.status !== 'merged';
           if (!awaitingMerge) {
             try {
@@ -1201,7 +1164,6 @@ export async function generateHistoryPersonalVersion(
   return getCindyMakeHistory();
 }
 
-/** Finish an interrupted cleanup before reintegration, or undo an early build failure. */
 export async function recoverHistoryBuildRollback(rollbackUnbuilt = false): Promise<void> {
   const h = context();
   const source = makeSourceCheckoutPath(h.userData);

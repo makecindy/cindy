@@ -18,8 +18,14 @@ export type PluginDetailStatus =
 export interface PluginDetailModel {
   details?: Array<{ key: string; title: string; value: string }>;
   tools?: Array<{ name: string; description: string }>;
-  permissions?: Array<{ title: string; description: string }>;
+  permissions?: Array<{
+    title: string;
+    description: string;
+    kind?: string;
+    labelKey?: string;
+  }>;
   description?: string;
+  readme?: boolean;
   version?: string;
   status?: PluginDetailStatus;
   statusAction?: "connect" | "retry" | "enable" | "settings" | "reconnect";
@@ -38,7 +44,6 @@ export interface PluginDetailModel {
   configuration?: PluginConfigurationSummary;
 }
 
-/** Presentation only. Every write still uses the existing Host action and authorization checks. */
 export function pluginDetailModel(
   row: HostedRemoteCollectionItem,
   resource: RemoteResource | undefined,
@@ -55,6 +60,7 @@ export function pluginDetailModel(
         tools?: unknown;
         permissions?: unknown;
         details?: unknown;
+        readme?: unknown;
       }
     | undefined;
   const usage = parsePluginUsageSummary(capabilities?.usage);
@@ -99,7 +105,6 @@ export function pluginDetailModel(
               ? "reconnect"
               : "settings"
             : undefined;
-  // Older Hosts have no usage facts; preserve their existing task entry, without claiming readiness.
   const taskUsable = usage?.taskUsable ?? true;
   const tools =
     Array.isArray(capabilities?.tools) &&
@@ -126,6 +131,12 @@ export function pluginDetailModel(
       ? capabilities.permissions.map((permission) => ({
           title: permission.title,
           description: permission.description,
+          kind:
+            typeof permission.kind === "string" ? permission.kind : undefined,
+          labelKey:
+            typeof permission.labelKey === "string"
+              ? permission.labelKey
+              : undefined,
         }))
       : undefined;
   const details =
@@ -149,12 +160,13 @@ export function pluginDetailModel(
     permissions,
     description: resource?.blocks?.find((block) => block.id === "about")
       ?.fallbackMarkdown,
+    readme: capabilities?.readme === true,
     version: resource?.blocks?.find((block) => block.id === "version")
       ?.fallbackMarkdown,
     status,
     statusAction,
     taskUsable,
-    canUseTasks: taskUsable && !status && usage?.runtimeIssue !== "fused",
+    canUseTasks: taskUsable && (!status || status === "setupRequired" || (status === "setupUnknown" && !!usage)) && usage?.runtimeIssue !== "fused",
     canToggle:
       online &&
       !loading &&

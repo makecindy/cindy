@@ -1,16 +1,20 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { AgentEvent } from '@cindy/maker-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectGeneratedFiles } from '../../../renderer/lib/generatedFiles';
 import { resolveToolFilePath } from '../../../renderer/lib/localPathResolver';
+import { localTaskImagePath, taskImageReferences } from '../../cindy-media/taskImageMarkdown';
+import { collectOutboundAttachments } from '../../hook-control/outbound';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
+import { localText, RemoteEventProjection } from '../controller/eventProjection';
 import { createRemoteAgentHandle } from '../controller/proxyHandle';
-import type { RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentRunClient, type RemoteAgentPoller } from '../controller/runClient';
 import { RemoteExecutor } from '../executor/executor';
 import { ExecutorGate } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
@@ -19,15 +23,15 @@ let root: string;
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-event-projection-'))); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-function setup(virtual: string) {
+function setup(virtual: string, callWithId: () => Promise<void> = async () => undefined, client?: RemoteAgentRunClient) {
   const real = path.join(root, '真实 目录');
   fs.mkdirSync(real);
   const workspace = new ExecutorWorkspace({ workingDir: real, aliases: [{ from: virtual, to: real }] });
   workspace.setVirtualRoot(virtual);
   const controller = createRemoteAgentHandle({
-    client: {} as RemoteAgentRunClient,
+    client: client ?? { callWithId } as unknown as RemoteAgentRunClient,
     started: { id: 'sdk-1', agentKind: 'claude-code', model: 'm', shadowDir: virtual, virtualWorkspace: true, methods: [], state: {} },
-    workspace, mapEvent: mapClaudeHostedEvent, recordApproval: () => {}, newId: () => 'request-id', dispose: async () => {},
+    workspace, mapEvent: mapClaudeHostedEvent, recordApproval: () => {}, newId: client ? randomUUID : () => 'request-id', dispose: async () => {},
   });
   return { real, workspace, controller };
 }
@@ -42,9 +46,101 @@ async function eventsFrom(controller: ReturnType<typeof setup>['controller'], in
   return output;
 }
 
+describe('remote terminal error ownership', () => {
+  it('keeps a cancelled preparation undispatched while allowing the next send', async () => {
+    const requests: unknown[] = [];
+    const client = new RemoteAgentRunClient(randomUUID(), {
+      async invoke(args: unknown[]) {
+        requests.push(args[0]);
+        const request = args[0] as { op: string; callId?: string };
+        if (request.op === 'call') client.onData(Buffer.from(`${JSON.stringify({
+          t: 'result', callId: request.callId, ok: true, value: null,
+        })}\n`), false);
+        return {};
+      },
+      unregister() {},
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'callback', value: null }),
+    }, randomUUID);
+    const { controller } = setup('/remote/workspace', undefined, client);
+    const abort = new AbortController();
+    abort.abort();
+    await expect(controller.handle.send({ type: 'user', content: 'x'.repeat(70 * 1024) },
+      { signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests).toEqual([]);
+    expect(client.hasPendingWork).toBe(false);
+    expect(controller.isQuiet()).toBe(true);
+    await expect(controller.handle.send({ type: 'user', content: 'fresh message' })).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    client.abandon('fixture-complete');
+    controller.onClosed('closed');
+  });
+
+  it('leaves a rejected send idle and does not manufacture a restart continuation', async () => {
+    const { controller } = setup('/remote/workspace', async () => { throw new Error('rejected'); });
+    await expect(controller.handle.send({ type: 'user', content: 'work' })).rejects.toThrow('rejected');
+    expect(controller.isQuiet()).toBe(true);
+    controller.onInterrupted({ reason: 'provider-restarting', runId: 'run-before-restart' });
+    expect(await eventsFrom(controller, [])).toEqual([]);
+  });
+
+  it('does not acknowledge an in-flight steer when the supplier disappears', async () => {
+    let interrupt = false;
+    const { controller } = setup('/remote/workspace', async () => {
+      if (!interrupt) return;
+      controller.onInterrupted({ reason: 'provider-restarting', runId: 'run-before-restart' });
+      throw new Error('steer delivery unknown');
+    });
+    await controller.handle.send({ type: 'user', content: 'work' });
+    interrupt = true;
+    await expect(controller.handle.steer!({ type: 'user', content: 'additional instruction' })).rejects.toThrow('delivery unknown');
+    const events = await eventsFrom(controller, []);
+    expect(events.map(event => event.type)).toEqual(['error', 'done']);
+  });
+
+  it.each([true, false])('preserves a terminal error across remote close; paired done=%s', async (done) => {
+    const { controller } = setup('/remote/workspace');
+    const error: AgentEvent = { type: 'error', source: 'claude-code', data: {
+      message: "You've hit your weekly limit · resets 9am (Pacific/Auckland)",
+      sdkError: 'rate_limit', usageResetAt: 1792612800000,
+    } };
+    const start: AgentEvent = { type: 'status', source: 'claude-code', data: {
+      isRunning: true, providerInitiatedTurn: true,
+    } };
+    controller.onEvent(start);
+    controller.onEvent(error);
+    if (done) controller.onEvent({ type: 'done', source: 'claude-code', data: {} });
+    controller.onClosed('missing', '[REMOTE_AGENT_EXPIRED] The task is no longer running on the other computer.');
+    const events: AgentEvent[] = [];
+    for await (const event of controller.handle.events()) events.push(event);
+    expect(events[0]).toEqual(start);
+    expect(events.filter(event => event.type === 'error')).toEqual([error]);
+  });
+
+  it('still reports remote loss after a nonterminal warning', async () => {
+    const { controller } = setup('/remote/workspace');
+    controller.onEvent({ type: 'error', source: 'claude-code', data: { message: 'retrying', isTerminal: false } });
+    controller.onClosed('missing', '[REMOTE_AGENT_EXPIRED] missing');
+    const events: AgentEvent[] = [];
+    for await (const event of controller.handle.events()) events.push(event);
+    expect(events.at(-1)?.data).toMatchObject({ reason: 'remote_agent_closed' });
+  });
+
+  it('does not carry the previous failure into a newly sent turn', async () => {
+    const { controller } = setup('/remote/workspace');
+    controller.onEvent({ type: 'error', source: 'claude-code', data: { message: 'weekly limit', sdkError: 'rate_limit' } });
+    controller.onEvent({ type: 'done', source: 'claude-code', data: {} });
+    await controller.handle.send({ type: 'user', content: 'try again' });
+    controller.onClosed('missing', '[REMOTE_AGENT_EXPIRED] missing');
+    const events: AgentEvent[] = [];
+    for await (const event of controller.handle.events()) events.push(event);
+    expect(events.at(-1)?.data).toMatchObject({ reason: 'remote_agent_closed' });
+  });
+});
+
 function text(event: AgentEvent): string { return (event.data as { text: string }).text; }
 
-/** 正文里还原的路径沿用 Agent 写的分隔符(Markdown 会把 `\.git` 这类反斜杠当转义)；结构化路径字段仍用本机写法。 */
 function written(local: string, virtual = '/'): string { return virtual.startsWith('C:') ? local : local.replace(/\\/g, '/'); }
 
 function remoteFileUrl(value: string): string {
@@ -176,6 +272,132 @@ describe('remote file references on the task computer', () => {
       .toEqual(['child-a', 'child-b'].map((parentUuid) => ({ parentUuid, text: written(path.join(real, parentUuid + '.txt')) })));
     if (boundary === 'done') expect(output.at(-1)?.type).toBe('done');
   });
+
+  describe.each([['完整回复', true], ['逐字流式', false]])('%s', (_delivery, final) => it.each([
+    ['Windows 影子路径', 'C:\\Agent\\workspace', 'intro.mp4', (target: string) => target.replace(/\\/g, '/')],
+    ['编码后的路径', '/Users/a/Application Support/workspace', 'intro (1).mp4', (target: string) => encodeURI(target).replace('(', '%28').replace(')', '%29')],
+    ['带裸空格的路径', '/Users/a/Application Support/workspace', 'intro.mp4', (target: string) => target],
+  ])('delivers a remote video from the xdt-file link written for channels (%s)', async (_name, virtual, file, spell) => {
+    const { real, controller } = setup(virtual);
+    const native = virtual.startsWith('C:') ? path.win32 : path.posix;
+    fs.writeFileSync(path.join(real, file), 'video bytes');
+    const link = '[介绍](xdt-file://' + (virtual.startsWith('C:') ? '/' : '') + spell(native.join(virtual, file)) + ')';
+    const reply = '做好了\n\n' + link;
+    const output = await eventsFrom(controller, final ? [
+      { type: 'text', source: 'codex', data: { text: reply, isFinal: true } },
+    ] : [...reply].map((character) => ({
+      type: 'text', source: 'codex', data: { text: character, isFinal: false, agentMessageId: 'message-1' },
+    })));
+    const warn = vi.fn();
+    const collected = await collectOutboundAttachments(output.map(text).join(''), [], {
+      provider: 'x', allowedFileRoots: [real], resolveImageUrl: () => { throw new Error('unused'); },
+      log: { warn },
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(collected.skipped).toBe(0);
+    expect(collected.text.trim()).toBe('做好了');
+    expect(collected.attachments).toEqual([{
+      name: file, mimeType: 'video/mp4', dataBase64: Buffer.from('video bytes').toString('base64'),
+    }]);
+  }));
+
+  it('restores a hostless xdt-image reference for the channel image importer', async () => {
+    const { real, controller } = setup('C:\\Agent\\workspace');
+    fs.writeFileSync(path.join(real, 'a.png'), 'image bytes');
+    const output = await eventsFrom(controller, [
+      { type: 'text', source: 'codex', data: { text: '![图](xdt-image:///C:/Agent/workspace/a.png)', isFinal: true } },
+    ]);
+    const imagePath = localTaskImagePath(/\((.+)\)/.exec(text(output[0]))![1]);
+    expect(imagePath && path.normalize(imagePath)).toBe(path.join(real, 'a.png'));
+    expect(fs.readFileSync(imagePath!, 'utf8')).toBe('image bytes');
+  });
+
+  it.each(['snapshot', 'deltas'])('delivers encoded workspace paths in Markdown destinations via %s', async (delivery) => {
+    const virtual = '/Users/provider/Library/Application Support/Cindy/workspace';
+    const { real, controller } = setup(virtual);
+    const file = 'screen (1).png';
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kDRsAAAAASUVORK5CYII=', 'base64');
+    fs.writeFileSync(path.join(real, file), png);
+    const dest = encodeURI(virtual + '/' + file);
+    const escapedFile = 'screen (1)).png';
+    fs.writeFileSync(path.join(real, escapedFile), png);
+    const escapedDest = encodeURI(virtual) + '/screen%20\\(1\\)\\).png';
+    const angledFile = 'screen ](1.png';
+    fs.writeFileSync(path.join(real, angledFile), png);
+    const angledDest = (virtual + '/' + angledFile).replaceAll(' ', '%20');
+    const prefix = encodeURI(virtual);
+    const controls = [
+      'https://example.org' + dest, 'cindy-media://blobs/a%20b.png', './a%20b.png', '/unknown/a%20b.png',
+      prefix + '-other/a.png', prefix + '/%2e%2e/out.png', prefix + '/a%2Fb.png', prefix + '/invalid%ZZ.png',
+    ];
+    const tail = controls.map(url => `[keep](${url})`).join('');
+    const reply = `前![a](${dest})![b](<${angledDest}> "图")![c](${escapedDest})[文件](${dest})后${tail}`;
+    const output = await eventsFrom(controller, (delivery === 'snapshot' ? [reply] : [...reply]).map(chunk => ({
+      type: 'text', source: 'codex', data: { text: chunk, isFinal: delivery === 'snapshot' },
+    })));
+    const projected = output.map(text).join('');
+    const images = taskImageReferences(projected);
+    expect(images).toHaveLength(3);
+    for (const [index, image] of images.entries()) {
+      const local = localTaskImagePath(image.url);
+      expect(local && path.normalize(local)).toBe(path.join(real, [file, angledFile, escapedFile][index]!));
+      expect(fs.readFileSync(local!)).toEqual(png);
+    }
+    expect(images[1].title).toBe('图');
+    expect(projected).toBe(`前${images.map(image => image.raw).join('')}[文件](${images[0].url})后${tail}`);
+  });
+
+  it('releases an unrelated streamed Markdown destination before its closing delimiter', () => {
+    const { workspace } = setup('/Users/provider/Library/Application Support/Cindy/workspace');
+    const projection = new RemoteEventProjection(workspace);
+    const partial = '![avatar](</assets/screenshot';
+    const output = [...partial].flatMap(chunk => projection.project({
+      type: 'text', source: 'codex', data: { text: chunk, isFinal: false },
+    }));
+    expect(output.map(text).join('')).toBe(partial);
+  });
+
+  describe.each([['完整回复', true], ['逐字流式', false]])('file:// links with bare spaces (%s)', (_delivery, final) => it.each([
+    ['macOS 影子目录', '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/run-1/fs/workspace'],
+    ['Windows 影子目录', 'C:\\Users\\Agent Name\\Cindy\\workspaces\\run-1\\fs\\workspace'],
+    ['含中文标点影子目录', '/Users/张（测试）/workspace'],
+  ])('restores unencoded file:// links, line anchors, parens and bare URLs at %s', async (_name, virtual) => {
+    const { real, controller } = setup(virtual);
+    const native = virtual.startsWith('C:') ? path.win32 : path.posix;
+    const prefix = 'file://' + (virtual.startsWith('C:') ? '/' : '');
+    const spell = (rel: string) => prefix + native.join(virtual, ...rel.split('/')).replace(/\\/g, '/');
+    const extraSlash = (rel: string) => spell(rel).replace(/^file:\/\//, 'file:///');
+    const fileA = path.join(real, 'Client', 'CursorSystem_InputMode.cs');
+    const fileB = path.join(real, 'Client', 'Gamepad (1).cs');
+    fs.mkdirSync(path.dirname(fileA), { recursive: true });
+    fs.writeFileSync(fileA, 'input-mode');
+    fs.writeFileSync(fileB, 'gamepad');
+    const encodeLink = (local: string, hash = '') =>
+      pathToFileURL(local).href.replace(/\(/g, '%28').replace(/\)/g, '%29') + hash;
+    const unmapped = 'file:///Users/other/Application Support/untouched.cs';
+    const reply = [
+      `1. M1 ([CursorSystem_InputMode.cs](${spell('Client/CursorSystem_InputMode.cs')})、[Gamepad (1).cs](${spell('Client/Gamepad (1).cs')}#L10-L20))`,
+      `标题：[双引号](${spell('Client/CursorSystem_InputMode.cs')} "章节)说明")、[单引号](${spell('Client/CursorSystem_InputMode.cs')} '章节)说明')、[括号](${spell('Client/CursorSystem_InputMode.cs')} (报告标题))、[空白]( ${spell('Client/CursorSystem_InputMode.cs')} )`,
+      `尖括号：[A](<${spell('Client/CursorSystem_InputMode.cs')}#L3>)`,
+      `多一个斜杠：[A](${extraSlash('Client/CursorSystem_InputMode.cs')})、${extraSlash('Client/CursorSystem_InputMode.cs')}`,
+      `裸链接：${spell('Client/CursorSystem_InputMode.cs')}，保持：[原样](${unmapped})`,
+    ].join('\n');
+    const output = await eventsFrom(controller, final ? [
+      { type: 'text', source: 'codex', data: { text: reply, isFinal: true } },
+    ] : [...reply].map((character) => ({
+      type: 'text', source: 'codex', data: { text: character, isFinal: false, agentMessageId: 'message-1' },
+    })));
+    const projected = output.map(text).join('');
+    expect(projected).toBe([
+      `1. M1 ([CursorSystem_InputMode.cs](${encodeLink(fileA)})、[Gamepad (1).cs](${encodeLink(fileB, '#L10-L20')}))`,
+      `标题：[双引号](${encodeLink(fileA)} "章节)说明")、[单引号](${encodeLink(fileA)} '章节)说明')、[括号](${encodeLink(fileA)} (报告标题))、[空白]( ${encodeLink(fileA)} )`,
+      `尖括号：[A](<${pathToFileURL(fileA).href}#L3>)`,
+      `多一个斜杠：[A](${encodeLink(fileA)})、${pathToFileURL(fileA).href}`,
+      `裸链接：${pathToFileURL(fileA).href}，保持：[原样](${unmapped})`,
+    ].join('\n'));
+    expect(fs.readFileSync(fileURLToPath(encodeLink(fileA)), 'utf8')).toBe('input-mode');
+    expect(fs.readFileSync(fileURLToPath(encodeLink(fileB)), 'utf8')).toBe('gamepad');
+  }));
 
   it('restores nested file changes and media file URLs while preserving external URLs, media identities and vendor metadata', async () => {
     const virtual = '/Users/agent/workspace';
@@ -405,13 +627,11 @@ describe('remote file references on the task computer', () => {
     const streamed = output.filter((event) => event.type === 'text' && !(event.data as { isFinal?: boolean }).isFinal).map(text).join('');
     const final = output.find((event) => event.type === 'text' && (event.data as { isFinal?: boolean }).isFinal)!;
     expect(text(final)).toBe('报告在 \x60' + written(local) + '\x60 [打开](<' + pathToFileURL(local).href + '>)');
-    // Claude 的非 isFullText 终态仅在正文仍是其前缀时才会补齐持久消息。
     expect(text(final).startsWith(streamed)).toBe(true);
     expect(streamed).not.toContain('/Users/ag');
   });
 });
 
-// #6412: source-local image paths and Base64 are not workspace path projections.
 it('preserves native image bytes and marks source-local paths across the controller boundary', async () => {
   const { controller } = setup('/linux/agent');
   const input: AgentEvent = { type: 'image', source: 'codex', data: {
@@ -419,4 +639,196 @@ it('preserves native image bytes and marks source-local paths across the control
   } };
   const [output] = await eventsFrom(controller, [input]);
   expect(output.data).toEqual({ ...(input.data as object), pathOrigin: 'remote-agent' });
+});
+
+describe('linear-time URL scanning in remote event projection', () => {
+  const longBase64 = Buffer.from(
+    JSON.stringify({ items: Array.from({ length: 1600 }, (_, index) => ({ id: index, status: 'ok', text: 'receipt-' + index })) }),
+    'utf8',
+  ).toString('base64');
+
+  it.each([
+    ['without URLs', false],
+    ['with URLs and shadow paths alongside Base64', true],
+  ] as const)('projects a 100k single-line Base64 file_change diff linearly (%s)', async (_label, withUrls) => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const receiptVirtual = virtual + '/receipt.json';
+    const receiptLocal = path.join(real, 'receipt.json');
+    const externalUrl = 'https://example.com/a(b)' + virtual + '/untouched.txt';
+    const diff = withUrls
+      ? ['+' + externalUrl, '+' + longBase64, '+' + remoteFileUrl(receiptVirtual), '+' + virtual + '/notes.txt'].join('\n')
+      : '+' + longBase64;
+    const expectedDiff = withUrls
+      ? ['+' + externalUrl, '+' + longBase64, '+' + pathToFileURL(receiptLocal).href, '+' + written(path.join(real, 'notes.txt'))].join('\n')
+      : '+' + longBase64;
+    const event: AgentEvent = {
+      type: 'tool_use',
+      source: 'codex',
+      data: {
+        toolUseId: 'fc-1',
+        toolName: 'file_change',
+        input: { changes: [{ kind: { type: 'add' }, path: receiptVirtual, diff }] },
+      },
+    };
+    const started = performance.now();
+    controller.onEvent(event);
+    const elapsed = performance.now() - started;
+    controller.onClosed('closed');
+    const output: AgentEvent[] = [];
+    for await (const item of controller.handle.events()) output.push(item);
+    expect(output[0]?.data).toMatchObject({
+      toolUseId: 'fc-1',
+      toolName: 'file_change',
+      input: { changes: [{ kind: { type: 'add' }, path: receiptLocal, diff: expectedDiff }] },
+    });
+    expect(elapsed).toBeLessThan(1000);
+  });
+
+  it('preserves URL scheme and punctuation boundaries during linear URL scanning', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, controller } = setup(virtual);
+    const remoteFile = virtual + '/report.txt';
+    const localFileUrl = pathToFileURL(path.join(real, 'report.txt')).href;
+    const remoteUrl = remoteFileUrl(remoteFile);
+    const nestedExternal = 'https://example.com/?u=' + remoteUrl;
+    const parenExternal = 'https://example.com/doc(v1)' + virtual + '/stay.txt';
+    const prefixedScheme = 'afile://' + remoteFile;
+    const reply = [
+      '+' + remoteUrl,
+      '123' + remoteUrl,
+      prefixedScheme,
+      remoteUrl + '，中文',
+      parenExternal,
+      nestedExternal,
+      'file:// ' + remoteUrl,
+    ].join('\n');
+    const [output] = await eventsFrom(controller, [
+      { type: 'text', source: 'codex', data: { text: reply, isFinal: true } },
+    ]);
+    expect(text(output)).toBe([
+      '+' + localFileUrl,
+      '123' + localFileUrl,
+      prefixedScheme,
+      localFileUrl + '，中文',
+      parenExternal,
+      nestedExternal,
+      'file:// ' + localFileUrl,
+    ].join('\n'));
+  });
+
+  it('avoids trailing-space backtracking in Markdown file link target splitting', async () => {
+    const virtual = '/Users/agent/workspace';
+    const { controller } = setup(virtual);
+    const spaces = ' '.repeat(80_000);
+    const reply = `[a](file:///other/path${spaces}x)\n[b](file:///other/path${spaces}))`;
+    const started = performance.now();
+    controller.onEvent({ type: 'text', source: 'codex', data: { text: reply, isFinal: true } });
+    const elapsed = performance.now() - started;
+    controller.onClosed('closed');
+    const output: AgentEvent[] = [];
+    for await (const item of controller.handle.events()) output.push(item);
+    expect(text(output[0]!)).toBe(reply);
+    expect(elapsed).toBeLessThan(1000);
+  });
+});
+
+describe('linear streaming path projection and large JSON payloads', () => {
+  it('projects large streamed chunks, repeated unended prefixes and large JSON linearly', () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, workspace } = setup(virtual);
+    const projection = new RemoteEventProjection(workspace);
+    const localA = path.join(real, 'a.ts');
+    const localUrlA = pathToFileURL(localA).href;
+    const blob200k = 'Ab0+.-'.repeat(33_334).slice(0, 200_000);
+    const streamBody = 'f/h/x/c/Ab0+9Z'.repeat(14_286).slice(0, 200_000);
+    const repeatedUnended = 'https://'.repeat(15_000);
+    const jsonPayload = JSON.stringify({
+      file: `${virtual}/a.ts`,
+      data: blob200k,
+      url: 'https://example.com/path/(v1)[::1]',
+    });
+
+    const started = performance.now();
+    const projectedJson = localText(jsonPayload, workspace);
+    const streamed = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: `${streamBody} [link](   `, isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: 'file:/', isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: `/${virtual}/a.ts) ${repeatedUnended}`, isFinal: false, agentMessageId: 'stream-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const elapsed = performance.now() - started;
+
+    expect(JSON.parse(projectedJson)).toEqual({
+      file: localA,
+      data: blob200k,
+      url: 'https://example.com/path/(v1)[::1]',
+    });
+    expect(streamed).toBe(`${streamBody} [link](   ${localUrlA}) ${repeatedUnended}`);
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it('projects streams with thousands of ended file URLs and Markdown links in linear time', () => {
+    const virtual = '/Users/agent/Application Support/workspace';
+    const { real, workspace } = setup(virtual);
+    const projection = new RemoteEventProjection(workspace);
+    const localUrlA = pathToFileURL(path.join(real, 'a.ts')).href;
+    const repeatedEndedBare = 'file:///tmp/a '.repeat(4_000);
+    const repeatedEndedDelimited = `file://${virtual}/a.ts `.repeat(500);
+    const repeatedEndedMarkdown = '[x](file:///tmp/a) '.repeat(4_000);
+
+    const started = performance.now();
+    const bareOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedBare, isFinal: false, agentMessageId: 'bare-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const delimitedOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedDelimited, isFinal: false, agentMessageId: 'delim-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const markdownOut = [
+      ...projection.project({
+        type: 'text', source: 'claude-code', data: { text: repeatedEndedMarkdown, isFinal: false, agentMessageId: 'md-1' },
+      }),
+      ...projection.flush(),
+    ].map(text).join('');
+    const elapsed = performance.now() - started;
+
+    expect(bareOut).toBe(repeatedEndedBare);
+    expect(delimitedOut).toBe(`${localUrlA} `.repeat(500));
+    expect(markdownOut).toBe(repeatedEndedMarkdown);
+    expect(elapsed).toBeLessThan(4000);
+  });
+
+  it('preserves uppercase, xdt-* and fallback scheme boundaries', () => {
+    const virtual = '/Users/agent/workspace';
+    const { real, workspace } = setup(virtual);
+    const localUrlA = pathToFileURL(path.join(real, 'a.ts')).href;
+    const xdtImageLocal = 'xdt-image:' + pathToFileURL(path.join(real, 'pic.png')).href.slice('file:'.length);
+    const xdtAudioRemote = 'xdt-audio://local/?path=' + encodeURIComponent(`${virtual}/clip.mp3`);
+    const xdtAudioLocal = new URL(xdtAudioRemote);
+    xdtAudioLocal.searchParams.set('path', path.join(real, 'clip.mp3'));
+
+    const cases: Array<[string, string]> = [
+      [`FILE://${virtual}/a.ts）`, `${localUrlA}）`],
+      [`XDT-IMAGE://${virtual}/pic.png。`, `${xdtImageLocal}。`],
+      [`音频：${xdtAudioRemote}；`, `音频：${xdtAudioLocal.href}；`],
+      [`https://[::1]:8080/api(v1)/${virtual}/a.ts`, `https://[::1]:8080/api(v1)/${virtual}/a.ts`],
+      [`file://(${virtual}/a.ts)`, `file://(${virtual}/a.ts)`],
+      [`foo:// bar://baz file://${virtual}/a.ts`, `foo:// bar://baz ${localUrlA}`],
+    ];
+    for (const [input, expected] of cases) {
+      expect(localText(input, workspace)).toBe(expected);
+    }
+  });
 });

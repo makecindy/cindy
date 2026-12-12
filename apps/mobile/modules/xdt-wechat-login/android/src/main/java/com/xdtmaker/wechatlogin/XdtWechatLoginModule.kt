@@ -8,7 +8,6 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
-/** Process-wide pending request resolved by the generated WXEntryActivity. */
 object XdtWechatAuthCoordinator {
   private var pendingPromise: Promise? = null
   private var expectedState: String? = null
@@ -53,7 +52,6 @@ object XdtWechatAuthCoordinator {
   }
 }
 
-/** Minimal Expo wrapper around the official WeChat OpenSDK authorization request. */
 class XdtWechatLoginModule : Module() {
   private var api: IWXAPI? = null
 

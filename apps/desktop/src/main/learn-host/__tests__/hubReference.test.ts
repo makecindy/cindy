@@ -132,8 +132,6 @@ describe('fetchHubSkillReference', () => {
   });
 
   it('caps the omission list itself and summarizes the overflow (huge skill package)', async () => {
-    // 500 个辅助文件:内容取前 40,省略清单逐条列到 40 条为止,
-    // 其余 420 条收敛成一条「+N more」汇总 —— 注入 prompt 的清单尺寸有上界。
     const auxFiles = Array.from({ length: 500 }, (_, i) => ({
       path: `scripts/${i}.py`,
       size: 5,
@@ -158,7 +156,6 @@ describe('fetchHubSkillReference', () => {
     const ref = await fetchHubSkillReference(reader, 'demo-skill');
 
     expect(ref?.files).toHaveLength(40);
-    // 40 条逐文件 + 1 条汇总 = 41,不随包体膨胀
     expect(ref?.omittedFiles).toHaveLength(41);
     expect(ref?.omittedFiles?.at(-1)).toEqual({
       path: '(+420 more files)',

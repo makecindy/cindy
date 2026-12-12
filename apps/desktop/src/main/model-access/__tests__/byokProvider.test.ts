@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { buildRegistry, isModelSelectableForNewRoute, type Catalog } from '@cindy/model-providers';
+import { checkModelRoute, pickEnabledFallbackModel } from '../../maker-host/model-route-guard.js';
+import { buildByokPricing } from '../byokPricing.js';
+import { resolveModelPricePresentation } from '../../../renderer/lib/modelPricePresentation.js';
+import { modelPriceDetailRows, modelPriceDiscountLabelValues } from '../../../renderer/lib/modelPriceFormat.js';
 import { buildByokProvider, byokNativeConfigs, mergeByokNativeConfigs } from '../byokProvider.js';
 
 const credential = {
@@ -60,6 +65,34 @@ describe('buildByokProvider model types', () => {
     expect(byokNativeConfigs([result])[0]?.runtimes.pi?.models.map((model) => model.id)).toEqual([
       'byok-a/chat',
     ]);
+  });
+
+  it('keeps a model-group Auto as the server named it, with its Pi default marker and Pi route', () => {
+    const groupAuto = {
+      id: 'auto/grp_123',
+      name: 'Auto (研发组)',
+      agents: ['pi'] as Array<'pi'>,
+      mode: 'chat' as const,
+      currency: 'CNY' as const,
+      newSessionDefault: ['pi'] as Array<'pi'>,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      perAgent: { pi: { wireProtocol: 'openai-responses' as const } },
+    };
+    const result = buildByokProvider({
+      provider: { id: 'byok-a', name: 'Enterprise', connectionRevision: 1, models: [groupAuto] },
+      credential,
+    });
+    expect(result.models.pi?.[0]).toMatchObject({
+      id: 'auto/grp_123',
+      name: 'Auto (研发组)',
+      newSessionDefault: ['pi'],
+      defaultEnabled: true,
+      piApi: 'openai-responses',
+    });
+    expect(byokNativeConfigs([result])[0]?.runtimes.pi?.models[0]).toMatchObject({
+      id: 'auto/grp_123',
+      name: 'Auto (研发组)',
+    });
   });
 
   it('can project an image-only enterprise Provider without chat engines', () => {
@@ -134,11 +167,8 @@ describe('buildByokProvider model types', () => {
 });
 
 
-it.each([
-  ['openai-responses', ['codex', 'pi']],
-  ['anthropic-messages', ['claude-code', 'pi']],
-  ['openai-completions', ['pi']],
-] as const)('keeps managed model enablement separate from %s compatibility', (nativeApi, enabled) => {
+it.each(['openai-responses', 'anthropic-messages', 'openai-completions'] as const)(
+  'enables every engine door the managed gateway serves for a %s model', (nativeApi) => {
   const model = { ...chatModel, nativeApi, defaultEnabled: true,
     maxOutputTokens: 32000, supportsFastMode: false,
     agents: ['claude-code', 'codex', 'pi'] as Array<'claude-code' | 'codex' | 'pi'>,
@@ -147,8 +177,8 @@ it.each([
   };
   const provider = buildByokProvider({ provider: { id: 'byok-a', name: 'Enterprise',
     connectionRevision: 1, models: [model] }, credential });
-  for (const agent of model.agents)
-    expect(provider.models[agent]?.[0]?.defaultEnabled).toBe((enabled as readonly string[]).includes(agent));
+  expect(Object.fromEntries(model.agents.map(agent => [agent, provider.models[agent]?.[0]?.defaultEnabled])))
+    .toEqual({ 'claude-code': true, codex: true, pi: true });
   expect(byokNativeConfigs([provider])[0]?.runtimes.pi?.models[0]).toMatchObject({
     nativeApi, maxOutputTokens: 32000, supportsFastMode: false,
   });
@@ -179,4 +209,90 @@ it.each(['byok-a/chat', 'gpt-6-sol'])('preserves an explicit per-engine null def
       perAgent: { pi: { wireProtocol: 'openai-completions', defaultEffort: null } } }],
   }, credential });
   expect(provider.models.pi?.[0]).toMatchObject({ efforts: ['low', 'high'], defaultEffort: null });
+});
+
+it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in picker/settings details', (costDiscount) => {
+  const directory = { id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
+    models: [{ ...chatModel, costDiscount, inputCostPerToken: 0.000002, outputCostPerToken: 0.000006,
+      cacheReadInputTokenCost: 0.0000005, cacheCreationInputTokenCost: 0.000001 }] };
+  const projected = buildByokProvider({ provider: directory, credential });
+  expect(projected.models.pi?.[0]).toMatchObject({ currency: 'CNY', costDiscount });
+  const presentation = resolveModelPricePresentation({
+    providerId: directory.id, modelId: chatModel.id, agent: 'pi',
+    providers: [{ ...projected, connected: true }],
+    gatewayPricing: null, referencePricing: buildByokPricing([directory]),
+  });
+  expect(presentation?.kind).toBe('priced');
+  if (presentation?.kind !== 'priced') throw new Error('missing enterprise price');
+  expect(presentation.current.inputPerMtok).toBeCloseTo(2 * (1 - (costDiscount ?? 0)));
+  expect(presentation.current.outputPerMtok).toBeCloseTo(6 * (1 - (costDiscount ?? 0)));
+  if (costDiscount) {
+    expect(presentation.discount).toBeCloseTo(costDiscount);
+    expect(presentation.original?.inputPerMtok).toBe(2);
+    expect(modelPriceDiscountLabelValues(presentation.discount!)).toEqual({
+      percent: costDiscount === 1 ? '100' : '20', rate: costDiscount === 1 ? '0' : '8',
+    });
+    expect(modelPriceDetailRows(presentation.current, presentation.original)).toEqual([
+      { kind: 'input', value: costDiscount === 1 ? '¥0' : '¥1.6', originalValue: '¥2' },
+      { kind: 'output', value: costDiscount === 1 ? '¥0' : '¥4.8', originalValue: '¥6' },
+      { kind: 'cacheRead', value: costDiscount === 1 ? '¥0' : '¥0.4', originalValue: '¥0.5' },
+      { kind: 'cacheCreate', value: costDiscount === 1 ? '¥0' : '¥0.8', originalValue: '¥1' },
+    ]);
+  } else {
+    expect(presentation.original).toBeUndefined();
+    expect(presentation.discount).toBeUndefined();
+  }
+});
+
+it('keeps a supplier that needs an upstream application visible but locked out of routing and defaults', () => {
+  const upstreamAccess = { state: 'requires_application' as const, reason: 'not_listed' as const,
+    applyUrl: 'https://apply.example.test/22' };
+  const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
+    models: [chatModel], upstreamAccess }, credential });
+  const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
+    models: [{ ...chatModel, id: 'byok-b/chat' }] }, credential: { ...credential, providerId: 'byok-b' } });
+  expect(locked.models.pi).toEqual([expect.objectContaining({
+    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess,
+  })]);
+  expect(isModelSelectableForNewRoute(locked.models.pi![0]!)).toBe(false);
+  expect(open.models.pi?.[0]).not.toHaveProperty('upstreamAccess');
+  expect(open.models.pi?.[0]?.availability).toBeUndefined();
+
+  const views = buildRegistry({ providers: [locked, open] } as Catalog, { 'byok-a': true, 'byok-b': true });
+  expect(checkModelRoute(views, 'pi', 'byok-a/chat', 'byok-a')).toEqual({
+    kind: 'reject', reason: 'upstream-application-required',
+  });
+  expect(checkModelRoute(views, 'pi', 'byok-b/chat', 'byok-b')).toEqual({ kind: 'pass' });
+  expect(pickEnabledFallbackModel(views, 'pi')).toEqual({ model: 'byok-b/chat', providerId: 'byok-b' });
+});
+
+it('shows a plugin-only BYOK model’s own directory rates without an engine quote', () => {
+  const pluginOnlyModel = {
+    ...chatModel, id: 'byok-a/plugin-only', agents: [], perAgent: {},
+    pluginEngine: { wireProtocol: 'anthropic-messages' as const },
+    inputCostPerToken: 0.000001, outputCostPerToken: 0.000002,
+  };
+  const free = { ...pluginOnlyModel, id: 'byok-a/free', inputCostPerToken: 0, outputCostPerToken: 0 };
+  const unknown = { ...pluginOnlyModel, id: 'byok-a/unknown', outputCostPerToken: undefined };
+  const directory = {
+    id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
+    pluginEngine: { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    models: [chatModel, pluginOnlyModel, free, unknown],
+  };
+  const projected = buildByokProvider({ provider: directory, credential });
+  const referencePricing = buildByokPricing([directory]);
+  const priceOf = (modelId: string) => resolveModelPricePresentation({
+    providerId: directory.id, modelId, agent: null, providers: [{ ...projected, connected: true }],
+    gatewayPricing: null, referencePricing,
+  });
+
+  const priced = priceOf(pluginOnlyModel.id);
+  expect(priced?.kind).toBe('priced');
+  if (priced?.kind !== 'priced') throw new Error('missing catalog rates for plugin model');
+  expect(modelPriceDetailRows(priced.current)).toEqual([
+    { kind: 'input', value: '¥1' },
+    { kind: 'output', value: '¥2' },
+  ]);
+  expect(priceOf(free.id)).toEqual({ kind: 'free' });
+  expect(priceOf(unknown.id)).toBeNull();
 });

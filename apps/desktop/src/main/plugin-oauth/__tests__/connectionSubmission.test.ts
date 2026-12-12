@@ -289,7 +289,6 @@ describe('authenticated exact-host connection form', () => {
     const h = await harness();
     const observedAt = Date.now();
     let clockTicks = 0;
-    // Consecutive reads can cross a millisecond boundary on any platform.
     vi.spyOn(Date, 'now').mockImplementation(() => observedAt + clockTicks++);
     await expect(h.submit()).resolves.toEqual({ accepted: true });
     await expect(h.ready).resolves.toMatchObject({ ok: true });

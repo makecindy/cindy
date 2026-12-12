@@ -9,10 +9,6 @@ export type WorkLouderCodexActionHandler = InputDeviceActionHandler;
 
 let bridged = false;
 
-/**
- * Codex Micro still owns the preload channel. The subscriber set is shared
- * so a later keyboard can attach another bridge without a second bus.
- */
 export function subscribeWorkLouderCodexAction(handler: InputDeviceActionHandler): () => void {
   ensureCodexMicroBridge();
   return subscribeInputDeviceAction(handler);

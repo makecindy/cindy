@@ -27,7 +27,6 @@ export type SkillhubAgentCallback = (
   context: LiziMcpSessionContext,
 ) => Promise<ControlResult<Record<string, unknown>, string>>;
 
-/** SkillHub uses the existing progressive helper surface; credentials stay in the host. */
 export function registerSkillhubTools(registry: XdtHelperToolRegistry, deps: {
   getSessionContext: () => LiziMcpSessionContext;
   execute: SkillhubAgentCallback;

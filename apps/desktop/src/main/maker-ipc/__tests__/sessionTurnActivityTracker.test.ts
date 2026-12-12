@@ -1,15 +1,7 @@
-/**
- * sessionTurnActivityTracker.test.ts —— 本地「逻辑 turn」视图(anySessionInTurn 关窗 busy 判断 +
- * reconcileTurnIdle 的依赖)。
- *
- * 核心性质:turn 正常结束(terminal 广播)时 isSessionInTurn 必须**立即**翻 false;keepalive grace
- * (只服务 background throttling)绝不能拖住它。
- * 注意:per-session 的 `maker:session-in-turn` 查询**不**依赖本 tracker —— 它以 live
- * `session.isTurnRunning()` 为权威(规避 tracker 在 turn 异常死亡时 stale 为 in-turn),本测只锁 tracker 自身行为。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  collectInTurnSessionIds,
   isSessionTurnDispatchBoundaryBusy,
   SessionTurnActivityTracker,
 } from '../sessionTurnActivityTracker';
@@ -20,7 +12,7 @@ afterEach(() => vi.useRealTimers());
 describe('SessionTurnActivityTracker.isSessionInTurn', () => {
   it('setSessionInTurn 翻起/落下', () => {
     const t = new SessionTurnActivityTracker();
-    expect(t.isSessionInTurn('s')).toBe(false); // 未知 session → false(安全默认)
+    expect(t.isSessionInTurn('s')).toBe(false);
     t.setSessionInTurn('s', true);
     expect(t.isSessionInTurn('s')).toBe(true);
     expect(isSessionTurnDispatchBoundaryBusy(t, 's', null)).toBe(true);
@@ -29,15 +21,32 @@ describe('SessionTurnActivityTracker.isSessionInTurn', () => {
     expect(isSessionTurnDispatchBoundaryBusy(t, 's', null)).toBe(false);
   });
 
+  it('主监听方与额外旁观者都收到 turn 变化;旁观者出错不影响其他人,可取消订阅', () => {
+    const t = new SessionTurnActivityTracker();
+    const main = vi.fn();
+    const observer = vi.fn();
+    t.setSessionTurnChangeListener(main);
+    t.addSessionTurnObserver(() => {
+      throw new Error('observer failure');
+    });
+    const stop = t.addSessionTurnObserver(observer);
+    t.setSessionInTurn('s1', true);
+    t.setSessionInTurn('s1', false);
+    expect(main).toHaveBeenCalledTimes(2);
+    expect(observer).toHaveBeenCalledTimes(2);
+    stop();
+    t.setSessionInTurn('s1', true);
+    expect(main).toHaveBeenCalledTimes(3);
+    expect(observer).toHaveBeenCalledTimes(2);
+  });
+
   it('terminal 广播 → isSessionInTurn 立即 false(keepalive grace 不拖住它)', () => {
     const t = new SessionTurnActivityTracker();
     t.setSessionInTurn('s', true);
     t.scheduleIdleAfterTerminalBroadcast('s');
-    // 关键:不等 grace 计时器,isSessionInTurn 当下就是 false → 看门狗据此安全收尾
     expect(t.isSessionInTurn('s')).toBe(false);
-    // grace 期内 anySessionInTurn 也已为 false(只有 keepalive 还 true,服务 throttling)
     expect(t.anySessionInTurn()).toBe(false);
-    vi.advanceTimersByTime(2000); // grace 过后仍 false
+    vi.advanceTimersByTime(2000);
     expect(t.isSessionInTurn('s')).toBe(false);
     t.deleteSession('s');
   });
@@ -53,7 +62,7 @@ describe('SessionTurnActivityTracker.isSessionInTurn', () => {
     const t = new SessionTurnActivityTracker();
     t.setSessionInTurn('a', true);
     expect(t.isSessionInTurn('a')).toBe(true);
-    expect(t.isSessionInTurn('b')).toBe(false); // per-session,不串
+    expect(t.isSessionInTurn('b')).toBe(false);
   });
 });
 
@@ -91,6 +100,43 @@ describe('isSessionTurnDispatchBoundaryBusy', () => {
     vi.advanceTimersByTime(2000);
     expect(isSessionTurnDispatchBoundaryBusy(t, 's', null)).toBe(false);
   });
+
+  it('notifies dispatch-boundary idle observers only after boundary is released, including status-then-terminal flow', () => {
+    const t = new SessionTurnActivityTracker();
+    const events: Array<{ id: string; inTurn: boolean; boundaryBusy: boolean }> = [];
+    t.addDispatchBoundaryIdleObserver(() => {
+      throw new Error('observer boom');
+    });
+    const stop = t.addDispatchBoundaryIdleObserver((id) => {
+      events.push({
+        id,
+        inTurn: t.isSessionInTurn(id),
+        boundaryBusy: t.isSessionTurnDispatchBoundaryBusy(id),
+      });
+    });
+
+    t.setSessionInTurn('s1', true);
+    t.scheduleIdleAfterStatusBroadcast('s1');
+    expect(events).toEqual([]);
+
+    t.scheduleIdleAfterTerminalBroadcast('s1');
+    expect(events).toEqual([{ id: 's1', inTurn: false, boundaryBusy: false }]);
+
+    t.setSessionInTurn('s2', true);
+    t.setSessionInTurn('s2', false);
+    t.setSessionInTurn('s3', true);
+    t.deleteSession('s3');
+    expect(events).toEqual([
+      { id: 's1', inTurn: false, boundaryBusy: false },
+      { id: 's2', inTurn: false, boundaryBusy: false },
+      { id: 's3', inTurn: false, boundaryBusy: false },
+    ]);
+
+    stop();
+    t.setSessionInTurn('s4', true);
+    t.setSessionInTurn('s4', false);
+    expect(events).toHaveLength(3);
+  });
 });
 
 describe('SessionTurnActivityTracker per-session change listener', () => {
@@ -115,5 +161,19 @@ describe('SessionTurnActivityTracker per-session change listener', () => {
     });
     t.setSessionInTurn('s', true);
     expect(t.isSessionInTurn('s')).toBe(true);
+  });
+});
+
+
+describe('collectInTurnSessionIds', () => {
+  it('includes tracker turns and live turns that are not latched yet, once each', () => {
+    const tracker = new SessionTurnActivityTracker();
+    tracker.setSessionInTurn('tracked', true);
+    tracker.setSessionInTurn('idle', false);
+    expect(collectInTurnSessionIds(tracker, [
+      { id: 'tracked', isTurnRunning: () => true },
+      { id: 'live', isTurnRunning: () => true },
+      { id: 'stopped', isTurnRunning: () => false },
+    ])).toEqual(['tracked', 'live']);
   });
 });

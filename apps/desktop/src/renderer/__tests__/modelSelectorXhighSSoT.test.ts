@@ -1,40 +1,8 @@
-/**
- * modelSelectorXhighSSoT.test.ts
- * ---------------------------------------------------------------------------
- * Regression test for: model-selector-xhigh-ui-stale (2026-04-21)
- *                    + draft-effort-server-coupling (2026-07-17)
- *
- * 一、model-selector-xhigh-ui-stale(2026-04-21):
- * 现象：在 Opus 4.7 上把 thinking 档位切到 xhigh，模型选择器 UI 没有立刻反映新选择，
- *       需切换 session 后再切回来才正确显示。
- * 根因：ChatInput.tsx 内部维护了 local override state，与 props 派生值形成"两条独立的
- *       状态轨道"。
- * 修复：删除 local state，改为直接从 props 派生 active 值；handler 持久化成功后调
- *       onXxxDidChange 上抛，由父组件 merge 精确值让 props 重新流下来——单一可信源。
- *
- * 二、draft-effort-server-coupling(2026-07-17):
- * 现象：登录令牌失效(401)后,草稿(未创建任务)里推理强度点了没反应。
- * 根因：草稿分支 `await updatePreferences(服务端 PATCH)` 成功后才调 onEffortDidChange,
- *       服务端失败被 catch 静默吞掉 → UI 永不刷新。
- * 修复：默认模型/档位偏好全量本地化(newMakerDraft.lastByVendor 按 agent 分槽 +
- *       providerModelMemory 按 (agent, 模型) 全局记忆),handler 不再有任何服务端
- *       偏好写入;草稿分支直接同步上抛 onXxxDidChange。
- *
- * 本测试不依赖 React/jsdom，只验证契约的核心不变量：
- *   1. active 派生函数：activeXxx = initialXxx ?? 本地草稿 lastByVendor 兜底
- *   2. handler 契约：会话态本地 DB 写成功后上抛 onXxxDidChange，失败时不上抛;
- *      草稿态**同步**上抛,全程无任何服务端调用(离线 / 令牌失效不影响)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
-// ---------------------------------------------------------------------------
-// 类型镜像（避免拉真模块的 React/Tiptap 副作用）
-// ---------------------------------------------------------------------------
 type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 type PermissionMode = 'ask' | 'auto' | 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan';
 
-/** 本地草稿 per-vendor 偏好(newMakerDraft.lastByVendor 单槽的最小镜像)。 */
 interface DraftVendorPrefs {
   model: string;
   effort: Effort;
@@ -45,7 +13,6 @@ interface ChatInputDerivedProps {
   initialModel?: string;
   initialEffort?: Effort;
   initialPermissionMode?: PermissionMode;
-  /** getDraft().lastByVendor[vendor] —— localStorage,sanitize 恒有种子值。 */
   localVendorDefaults: DraftVendorPrefs;
 }
 
@@ -55,10 +22,6 @@ interface ChatInputDerived {
   activePermissionMode: PermissionMode;
 }
 
-/**
- * 镜像 ChatInput.tsx 的派生逻辑（SSoT 形态）。
- * 契约：active 值永远来自 props + 本地草稿兜底，**不掺 local state、不读服务端**。
- */
 function deriveActive(p: ChatInputDerivedProps): ChatInputDerived {
   return {
     activeModel: p.initialModel ?? p.localVendorDefaults.model,
@@ -67,12 +30,8 @@ function deriveActive(p: ChatInputDerivedProps): ChatInputDerived {
   };
 }
 
-// ---------------------------------------------------------------------------
-// handler 契约镜像（ChatInput.tsx 的 model / effort handler,2026-07-17 本地化后形态)
-// ---------------------------------------------------------------------------
 interface HandlerDeps {
   sessionId?: string;
-  /** sessionService.update —— 本地 SQLite(经 IPC),不是服务端。 */
   sessionUpdate: (id: string, patch: Record<string, unknown>) => Promise<void>;
   ipcSetEffort?: (id: string, eff: Effort) => Promise<void>;
   ipcSetModel?: (id: string, model: string) => Promise<void>;
@@ -89,10 +48,8 @@ async function handleEffortChange(deps: HandlerDeps, newEffort: Effort): Promise
       return;
     }
 
-    // 草稿态:全本地,同步上抛(无任何 await 的服务端 / 本地 IO 前置)。
     deps.onEffortDidChange?.(newEffort);
   } catch (err) {
-    // swallow — UI stays unchanged because parent never receives signal
     void err;
   }
 }
@@ -112,17 +69,12 @@ async function handleModelChange(
       return;
     }
 
-    // 草稿态:全本地,同步上抛。
     deps.onModelDidChange?.(newModelId);
     deps.onEffortDidChange?.(newEffort);
   } catch (err) {
     void err;
   }
 }
-
-// ===========================================================================
-// 1. SSoT 派生契约
-// ===========================================================================
 
 describe('SSoT derive: activeXxx 永远从 props + 本地草稿兜底派生', () => {
   const baseline: DraftVendorPrefs = {
@@ -176,10 +128,6 @@ describe('SSoT derive: activeXxx 永远从 props + 本地草稿兜底派生', ()
   });
 });
 
-// ===========================================================================
-// 2. handler 契约：本地持久化成功 → 上抛回调；失败 → 静默不抛;全程无服务端调用
-// ===========================================================================
-
 describe('handleEffortChange: 上抛 onEffortDidChange 给父组件同步 SSoT', () => {
   it('会话态 high → xhigh：本地 sessionUpdate 通过 → 上抛精确的 xhigh', async () => {
     const sessionUpdate = vi.fn().mockResolvedValue(undefined);
@@ -216,8 +164,6 @@ describe('handleEffortChange: 上抛 onEffortDidChange 给父组件同步 SSoT',
   });
 
   it('回归守护(2026-07-17)：草稿态上抛不 await 任何异步前置——服务端/网络不可用不能再冻结档位选择', () => {
-    // handler 返回的 promise 尚未 settle 时回调就必须已经发生:
-    // 若未来有人把"先写远端再上抛"的模式加回草稿分支,本断言立刻红。
     const onEffortDidChange = vi.fn();
     void handleEffortChange({ sessionUpdate: vi.fn(), onEffortDidChange }, 'max');
     expect(onEffortDidChange).toHaveBeenCalledWith('max');
@@ -292,10 +238,6 @@ describe('handleModelChange: 同时上抛 onModelDidChange + onEffortDidChange',
   });
 });
 
-// ===========================================================================
-// 3. 端到端的 SSoT 闭环：handler → callback → 父组件 merge → props 流回
-// ===========================================================================
-
 describe('SSoT 闭环：模拟父组件 merge 后，下次 derive 拿到新值', () => {
   it('会话态:Fable 5 + high → 点 xhigh：父收到精确值后 session.effort 立刻变 xhigh', async () => {
     let serverSessionEffort: Effort = 'high';
@@ -327,7 +269,6 @@ describe('SSoT 闭环：模拟父组件 merge 后，下次 derive 拿到新值',
   });
 
   it('草稿态:点档位 → 父组件 patchVendorPrefs 更新 lastByVendor → props 流回新值(全程零网络)', async () => {
-    // 模拟 NewMakerDraftRoute:onEffortDidChange → patchActivePrefs 落 lastByVendor(localStorage)。
     const draftPrefs: DraftVendorPrefs = {
       model: 'claude-fable-5',
       effort: 'medium',
@@ -363,7 +304,6 @@ describe('SSoT 闭环：模拟父组件 merge 后，下次 derive 拿到新值',
       {
         sessionId: 'sess-1',
         sessionUpdate: vi.fn().mockResolvedValue(undefined),
-        // onEffortDidChange 故意未接 — 模拟未来某次重构忘了 wire 的回归风险
       },
       'xhigh',
     );

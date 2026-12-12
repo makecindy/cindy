@@ -1,7 +1,3 @@
-/** Explicit macOS integration test: temporarily mirrors the main desktop, then restores it.
- * Run: node apps/desktop/scripts/viewer-display-native-smoke.mjs
- * No captures or input injection. Not part of the default unit suite.
- */
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';

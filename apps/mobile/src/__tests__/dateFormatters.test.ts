@@ -16,7 +16,7 @@ it('reuses date/time formatters across large histories without caching their out
   expect(constructor).toHaveBeenCalledTimes(2);
   expect(formatPresentationDate(dates[0], 'en')).toBe(new NativeFormatter('en').format(dates[0]));
   expect(constructor).toHaveBeenCalledTimes(3);
-  clearPresentationDateFormatters(); // foreground return after a timezone change
+  clearPresentationDateFormatters();
   formatPresentationDate(dates[0], 'en');
   expect(constructor).toHaveBeenCalledTimes(4);
 });

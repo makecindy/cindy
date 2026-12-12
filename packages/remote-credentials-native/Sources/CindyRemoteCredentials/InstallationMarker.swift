@@ -1,8 +1,6 @@
 import Foundation
 import Darwin
 
-/// Nonsecret marker outside Keychain. It must not migrate with backups: a new
-/// installation must never adopt another controller's keys or saved passwords.
 public enum InstallationMarker {
   public static func loadOrCreate(directory: URL) throws -> UUID {
     do {
@@ -12,8 +10,6 @@ public enum InstallationMarker {
       var values = URLResourceValues(); values.isExcludedFromBackup = true
       try directory.setResourceValues(values)
       let file = directory.appendingPathComponent("installation-id")
-      // Publish only a fully written marker. A crash before link leaves an
-      // unreferenced temporary file, never a partial installation identity.
       let temporary = directory.appendingPathComponent(".installation-id-" + UUID().uuidString)
       let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
       guard descriptor >= 0 else { throw CredentialError.unavailable }
@@ -47,7 +43,6 @@ public enum InstallationMarker {
     } catch { throw CredentialError.unavailable }
   }
 
-  /// Exclusive rename of the already-complete temporary file. Returns false when another writer won.
   private static func publishExclusiveMarker(from temporary: URL, to file: URL) throws -> Bool {
     if renamex_np(temporary.path, file.path, UInt32(RENAME_EXCL)) == 0 { return true }
     guard errno == EEXIST else { throw CredentialError.unavailable }

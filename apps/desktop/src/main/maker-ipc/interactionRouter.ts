@@ -1,12 +1,4 @@
-/**
- * Session-scoped interaction routing.
- *
- * Maker Session exposes a single replaceable interaction listener. Desktop,
- * direct IM and hook-control used to overwrite that listener for each turn and
- * later "restore" the previous surface. The router owns the listener for the
- * lifetime of a Session instance; turn producers only register an active route.
- */
-
+import { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from '@cindy/maker-core';
 import type {
   InteractionDecision,
   InteractionRequest,
@@ -14,11 +6,21 @@ import type {
   TurnPermissionOrigin,
 } from '@cindy/maker-core';
 import { createSharedPermission, type SharedPermission } from './sharedPermission';
+import {
+  isUnattendedTurn,
+  noteUnattendedAsyncQuestionOpened,
+  noteUnattendedPlanReviewDeclined,
+} from '../mcp-integrations/unattendedTurn.js';
 
 export type TurnOrigin = TurnPermissionOrigin;
 
 export type InteractionSurface = 'desktop' | 'channel-card' | 'headless';
 export type InteractionRouteState = 'waiting' | 'resolved' | 'cancelled';
+
+export interface QuestionControls {
+  answer(decision: Extract<InteractionDecision, { kind: 'ask_user_question' }>, channelReply?: AsyncQuestionChannelReply): void;
+  settled: Promise<InteractionDecision>;
+}
 
 export interface InteractionRoute {
   sessionId: string;
@@ -26,14 +28,11 @@ export interface InteractionRoute {
   origin: TurnOrigin;
   interactionSurface: InteractionSurface;
   timeoutMs?: number;
-  /** Main-owned source text, shared by Desktop and channel presentations. */
+  questionTimeoutMs?: number;
   sourceDescription?: string;
-  /**
-   * Main-verified sender of the turn's triggering message. Only 'owner' unlocks
-   * owner-only Host actions; channels that cannot prove it leave it unset.
-   */
   requesterAuthority?: 'owner' | 'guest' | 'unknown';
   onStateChange?(state: InteractionRouteState): void;
+  presentQuestion?(request: Extract<InteractionRequest, { kind: 'ask_user_question' }>, controls: QuestionControls): Promise<void>;
 }
 
 export type InteractionHandler = (
@@ -60,26 +59,22 @@ type RouteRegistration =
   | {
       route: InteractionRoute & { interactionSurface: 'channel-card' | 'headless' };
       handle: InteractionHandler;
-      /** Apply existing channel restrictions before exposing a Desktop mirror. */
       permissionGuard?: (request: Extract<InteractionRequest, { kind: 'permission' }>) => InteractionDecision | null;
-      /**
-       * Return true when the routed surface resolved its own handler promise.
-       * Otherwise the router resolves the request with its kind-correct fallback.
-       */
       onCancel?: (requestId: string, decision: InteractionDecision) => boolean | void;
     };
 
 type ActiveRoute = RouteRegistration & {
   token: symbol;
-  /** Other input was steered into this turn; the triggering sender no longer speaks for it. */
   steered?: boolean;
 };
 
 interface PendingRequest {
   shared?: SharedPermission;
+  desktopQuestion?: boolean;
   routeToken: symbol | null;
   request: InteractionRequest;
   cancel(decision: InteractionDecision): void;
+  allowPage(): void;
 }
 
 export interface InteractionRouteLease {
@@ -100,7 +95,7 @@ function safeDecision(
   reason: string,
 ): InteractionDecision {
   if (request.kind === 'ask_user_question') {
-    return { kind: 'ask_user_question', answers: {} };
+    return { kind: 'ask_user_question', answers: {}, dismissed: true };
   }
   if (request.kind === 'plan_review') {
     return {
@@ -116,6 +111,7 @@ function safeDecision(
 class SessionInteractionRouter {
   private desktopHandler: InteractionHandler | null = null;
   private desktopCancel: ((requestId: string, decision: InteractionDecision) => void) | undefined;
+  private desktopDecide: ((requestId: string, decision: InteractionDecision) => void) | undefined;
   private lifecycleObserver: InteractionLifecycleObserver | null = null;
   private activeRoute: ActiveRoute | null = null;
   private readonly pending = new Map<string, PendingRequest>();
@@ -124,9 +120,10 @@ class SessionInteractionRouter {
     session.setInteractionListener((request, signal) => this.dispatch(request, signal));
   }
 
-  setDesktopHandler(handler: InteractionHandler, cancel?: (requestId: string, decision: InteractionDecision) => void): void {
+  setDesktopHandler(handler: InteractionHandler, cancel?: (requestId: string, decision: InteractionDecision) => void, decide?: (requestId: string, decision: InteractionDecision) => void): void {
     this.desktopHandler = handler;
     this.desktopCancel = cancel;
+    this.desktopDecide = decide;
   }
 
   setLifecycleObserver(observer: InteractionLifecycleObserver | null): void {
@@ -184,6 +181,11 @@ class SessionInteractionRouter {
         for (const [requestId, pending] of this.pending) {
           if (pending.routeToken !== active.token) continue;
           const decision = safeDecision(pending.request, reason);
+          if (pending.desktopQuestion) {
+            callSafely(() => this.desktopCancel?.(requestId, decision));
+            pending.cancel(decision);
+            continue;
+          }
           if (pending.shared) pending.cancel(decision);
           const handledBySurface = callSafely(
             () => active.onCancel?.(requestId, decision) === true,
@@ -194,24 +196,54 @@ class SessionInteractionRouter {
     };
   }
 
+  allowPage(requestId: string): void {
+    const pending = this.pending.get(requestId);
+    if (pending?.request.kind === 'permission' && pending.request.metadata?.mcpApp) pending.allowPage();
+  }
+
   async dispatch(request: InteractionRequest, signal?: AbortSignal): Promise<InteractionDecision> {
     if (signal?.aborted) return safeDecision(request, 'session_aborted');
     if (this.pending.has(request.requestId)) {
       return safeDecision(request, 'duplicate_request_id');
     }
+    const unattended = isUnattendedTurn(this.session.id);
+    if (unattended) {
+      if (request.kind === 'ask_user_question' && request.delivery !== 'async') {
+        return { kind: 'ask_user_question', answers: {}, dismissed: true };
+      }
+      if (request.kind === 'plan_review') {
+        noteUnattendedPlanReviewDeclined(this.session.id);
+        return { kind: 'plan_review', behavior: 'deny', dismissed: true, reason: 'unattended_scheduled_run' };
+      }
+    }
 
-    const active = this.activeRoute;
+    const channelRoute = this.activeRoute;
+    const questionPresentation = request.kind === 'ask_user_question'
+      && this.desktopHandler && channelRoute?.route.presentQuestion;
+    if (questionPresentation && request.kind === 'ask_user_question' && request.questions.length === 0) {
+      return { kind: 'ask_user_question', answers: {} };
+    }
+    const active = questionPresentation && request.kind === 'ask_user_question' && request.delivery === 'async'
+      ? null : channelRoute;
     if (request.kind === 'permission' && active?.route.sourceDescription) {
       request = { ...request,
         metadata: { ...request.metadata, imSourceDescription: active.route.sourceDescription },
         description: [active.route.sourceDescription, request.description].filter(Boolean).join('\n\n'),
       };
     }
-    const handler =
+    const handler = questionPresentation ? this.desktopHandler :
       active?.route.interactionSurface === 'desktop'
         ? this.desktopHandler
         : active?.handle ?? this.desktopHandler;
     if (!handler) return safeDecision(request, 'no_interaction_route');
+    if (
+      unattended &&
+      request.kind === 'ask_user_question' &&
+      request.delivery === 'async' &&
+      (!Array.isArray(request.questions) || request.questions.length > 0)
+    ) {
+      noteUnattendedAsyncQuestionOpened(this.session.id);
+    }
     if (request.kind === 'permission' && active?.route.interactionSurface !== 'desktop' && active && 'permissionGuard' in active) {
       try {
         const blocked = active.permissionGuard?.(request);
@@ -221,8 +253,6 @@ class SessionInteractionRouter {
       }
     }
 
-    // Desktop-only confirmations retain their existing boundary. Every IM
-    // channel using this router automatically shares ordinary tool permissions.
     const shared = request.kind === 'permission' && active?.route.interactionSurface === 'channel-card'
       ? createSharedPermission() : undefined;
 
@@ -237,14 +267,20 @@ class SessionInteractionRouter {
     });
     this.pending.set(request.requestId, {
       shared,
+      desktopQuestion: !!questionPresentation,
       routeToken: active?.token ?? null,
       request,
       cancel,
+      allowPage: () => {
+        const decision: InteractionDecision = { kind: 'permission', behavior: 'allow' };
+        if (shared) { shared.decide(decision); return; }
+        callSafely(() => this.desktopDecide?.(request.requestId, decision));
+      },
     });
     const abort = () => {
       const decision = safeDecision(request, 'session_aborted');
       cancel(decision);
-      if (active?.route.interactionSurface === 'channel-card' || active?.route.interactionSurface === 'headless') {
+      if (!questionPresentation && (active?.route.interactionSurface === 'channel-card' || active?.route.interactionSurface === 'headless')) {
         callSafely(() => active.onCancel?.(request.requestId, decision));
       } else {
         callSafely(() => this.desktopCancel?.(request.requestId, decision));
@@ -253,11 +289,17 @@ class SessionInteractionRouter {
     signal?.addEventListener('abort', abort, { once: true });
     this.notifyLifecycle('onStart', request, active?.route);
     this.notifyState(active?.route, 'waiting');
-    const timeoutMs = active?.route.timeoutMs;
+    const timeoutMs = questionPresentation
+      ? active?.route.questionTimeoutMs ?? active?.route.timeoutMs : active?.route.timeoutMs;
     const timeout =
       timeoutMs && timeoutMs > 0
         ? setTimeout(() => {
             const decision = safeDecision(request, 'interaction_timeout');
+            if (questionPresentation) {
+              callSafely(() => this.desktopCancel?.(request.requestId, decision));
+              cancel(decision);
+              return;
+            }
             if (shared) {
               shared.decide(decision);
               return;
@@ -272,7 +314,6 @@ class SessionInteractionRouter {
     try {
       let handled: Promise<InteractionDecision>;
       if (shared) {
-        // Install the Host pause boundary before a channel can synchronously answer.
         const surfaces = this.desktopHandler ? [this.desktopHandler, handler] : [handler];
         let failed = 0;
         const fail = () => {
@@ -287,7 +328,19 @@ class SessionInteractionRouter {
         handled = handler(request);
       }
       if (signal?.aborted) abort();
-      const decision = await Promise.race([shared?.result ?? handled, cancelled]);
+      const result = Promise.race([shared?.result ?? handled, cancelled]);
+      if (questionPresentation && request.kind === 'ask_user_question') {
+        try {
+          void questionPresentation(request, {
+            answer: (decision, channelReply) => {
+              if (this.pending.has(request.requestId)) this.desktopDecide?.(request.requestId,
+                channelReply ? withAsyncQuestionChannelReply(decision, channelReply) : decision);
+            },
+            settled: result,
+          }).catch(() => undefined);
+        } catch { }
+      }
+      const decision = await result;
       this.notifyState(
         active?.route,
         !cancelledByRouter && this.activeRoute?.token === active?.token
@@ -319,16 +372,15 @@ function routerFor(session: InteractionSession): SessionInteractionRouter {
   return router;
 }
 
-/** Register/update the Desktop fallback without replacing Session's listener. */
 export function installDesktopInteractionHandler(
   session: InteractionSession,
   handler: InteractionHandler,
   cancel?: (requestId: string, decision: InteractionDecision) => void,
+  decide?: (requestId: string, decision: InteractionDecision) => void,
 ): void {
-  routerFor(session).setDesktopHandler(handler, cancel);
+  routerFor(session).setDesktopHandler(handler, cancel, decide);
 }
 
-/** Host permissions use the same UI, remote responses and route lease as Agent permissions. */
 export function requestHostInteraction(
   session: InteractionSession,
   request: InteractionRequest,
@@ -337,15 +389,10 @@ export function requestHostInteraction(
   return routerFor(session).dispatch(request, signal);
 }
 
-/**
- * Read-only view of the live non-Desktop route; null for ordinary Desktop turns.
- * Once other input is steered into the turn, `requesterAuthority` reads 'unknown'.
- */
 export function getActiveInteractionRoute(session: InteractionSession): InteractionRoute | null {
   return routers.get(session as object)?.getActiveRoute() ?? null;
 }
 
-/** Called before a steer reaches the provider; the route stops vouching for the sender. */
 export function noteInteractionRouteSteer(session: InteractionSession): void {
   routers.get(session as object)?.noteSteer();
 }
@@ -357,14 +404,13 @@ export function installInteractionLifecycleObserver(
   routerFor(session).setLifecycleObserver(observer);
 }
 
-/**
- * Activate a non-Desktop route after Session's busy guard has admitted the
- * turn. A second live route is rejected so the provider cannot start with an
- * ambiguous interaction destination.
- */
 export function beginInteractionRoute(
   session: InteractionSession,
   registration: RouteRegistration,
 ): InteractionRouteLease {
   return routerFor(session).begin(registration);
+}
+
+export function allowHostPagePermission(session: InteractionSession, requestId: string): void {
+  routers.get(session as object)?.allowPage(requestId);
 }

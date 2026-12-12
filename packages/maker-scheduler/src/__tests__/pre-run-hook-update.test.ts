@@ -136,7 +136,6 @@ describe('script lifecycle bindings keep hook cwd independent', () => {
     async (executionMode) => {
       const existing = schedule({ executionMode, targetSessionId: 'owner' });
       const resolveSessionWorkDir = vi.fn(async () => '/owner-project');
-      // MCP may omit the hook; the desktop editor resubmits its unchanged value.
       for (const hookPatch of [{}, { preRunHook: existing.preRunHook }]) {
         const result = await stabilizePreRunHookForUpdate(existing, {
           executionMode: 'script', workingDir: '/script-project', ...hookPatch,

@@ -1,6 +1,3 @@
-/** Correct only the remaining displacement of a measured anchor. Native scroll
- * anchoring may already have moved the viewport; adding the height delta again
- * would double-compensate. Signed offsets also preserve space above an item. */
 export function viewportAnchorCorrection(
   containerTop: number,
   anchorTop: number,
@@ -10,7 +7,6 @@ export function viewportAnchorCorrection(
   return Math.abs(delta) < 1 ? 0 : delta;
 }
 
-/** Navigation, paging and direct manipulation own their existing scroll paths. */
 export function canCompensateMessageHeight(state: {
   restoring: boolean;
   nearBottom: boolean;
@@ -24,7 +20,6 @@ export function canCompensateMessageHeight(state: {
   return !Object.values(state).some(Boolean);
 }
 
-/** A remembered size is only an offscreen estimate, never a fixed/minimum height. */
 export function rememberedItemIntrinsicSize(
   height: number | undefined,
   measuredWidth: number | undefined,
@@ -44,7 +39,6 @@ export function rememberedItemIntrinsicSize(
   return `auto ${height}px`;
 }
 
-/** Null-rendering cards do not occupy a DOM index. Match the stable render key. */
 export function findRenderItemElement(
   container: HTMLElement | null | undefined,
   key: string | undefined,
@@ -53,4 +47,46 @@ export function findRenderItemElement(
   return Array.from(container.children).find(
     (element) => element.getAttribute('data-render-item-key') === key,
   ) as HTMLElement | undefined;
+}
+
+export interface RestoredScrollGeometry {
+  anchor: HTMLElement;
+  scrollTop: number;
+  scrollHeight: number;
+  width: number;
+  height: number;
+  anchorTop: number;
+  anchorHeight: number;
+}
+
+export function measureRestoredScrollGeometry(
+  container: HTMLElement,
+  anchor: HTMLElement,
+): RestoredScrollGeometry {
+  const rect = anchor.getBoundingClientRect();
+  return {
+    anchor,
+    scrollTop: container.scrollTop,
+    scrollHeight: container.scrollHeight,
+    width: container.clientWidth,
+    height: container.clientHeight,
+    anchorTop: rect.top - container.getBoundingClientRect().top + container.scrollTop,
+    anchorHeight: rect.height,
+  };
+}
+
+export function isRestoredScrollTakeover(
+  container: HTMLElement,
+  previous: RestoredScrollGeometry | null,
+  settled: boolean,
+  programmatic: boolean,
+): boolean {
+  if (!settled || programmatic || !previous || !container.contains(previous.anchor)) return false;
+  if (Math.abs(container.scrollTop - previous.scrollTop) < 1) return false;
+  const current = measureRestoredScrollGeometry(container, previous.anchor);
+  return current.scrollHeight === previous.scrollHeight
+    && current.width === previous.width
+    && current.height === previous.height
+    && Math.abs(current.anchorTop - previous.anchorTop) < 1
+    && Math.abs(current.anchorHeight - previous.anchorHeight) < 1;
 }

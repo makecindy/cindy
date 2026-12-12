@@ -8,7 +8,7 @@ const source = fs
 
 function forgeInstallBody(): string {
   const start = source.indexOf('export async function installOrUpdateLocalGhostPackageFromForge');
-  const end = source.indexOf('/**\n * Plugin 市场专用装入入口', start);
+  const end = source.indexOf('export interface MarketGhostPackageCommitEvidence', start);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   return source.slice(start, end);
@@ -17,15 +17,14 @@ function forgeInstallBody(): string {
 describe('Forge OIDC install entry wiring', () => {
   it('企业取消在任何 install/update 与 receipt 写入前收口', () => {
     const body = forgeInstallBody();
-    const confirm = body.indexOf(
-      'await ensureForgeOidcInstallConfirmBridge().request(confirmFacts)',
-    );
+    const confirm = body.indexOf('await confirmForgeOidcInstall(');
     const mutation = body.indexOf('return withGhostInstallLock');
     expect(confirm).toBeGreaterThanOrEqual(0);
     expect(mutation).toBeGreaterThan(confirm);
-    expect(body).toContain("throwIpcError('MUTATION_CANCELLED'");
+    expect(body).toContain("if (oidcConfirm === 'cancelled') {\n    throwIpcError('MUTATION_CANCELLED', '用户取消了企业身份插件安装');");
+    expect(body).toContain("if (oidcConfirm === 'unavailable') {\n    throwIpcError('PRECONDITION_FAILED', '当前无法显示企业身份使用确认，请稍后重试');");
     const beforeMutation = body.slice(0, mutation);
-    expect(beforeMutation).not.toContain('installAndDockLocked(');
+    expect(beforeMutation).not.toContain('installAndDock(');
     expect(beforeMutation).not.toContain('updateLocalGhostPackageLocked(');
   });
 
@@ -35,9 +34,18 @@ describe('Forge OIDC install entry wiring', () => {
     expect(body).toContain('const installOrigin = forgeInstallOriginForMembership(membershipKind);');
     expect(body).toContain('...(installOrigin ? { installOrigin } : {})');
     expect(body).toContain(
-      'ghostInstallApprovalToken(installed.approval),\n          installedGhostStoragePart(installed),\n          consent,\n          installOrigin,',
+      'ghostInstallApprovalToken(installed.approval),\n        installedGhostStoragePart(installed),\n        consent,\n        installOrigin,',
     );
     expect(body).not.toContain("installOrigin: 'agent-forge'");
+  });
+
+  it('只有手输确认过的本地开发副本才记下调试身份确认，取消时照常安装', () => {
+    const body = forgeInstallBody();
+    expect(body).toContain("const debugConfirmed = oidcConfirm === 'debug-confirmed';");
+    expect(body).not.toMatch(/debug-declined'\)\s*\{\s*throwIpcError/);
+    expect(body.match(/syncForgeDebugIdentityConfirmation\(ghost, legacyForge \? null : forgeNamespace, debugConfirmed\)/g)).toHaveLength(1);
+    expect(body).toContain('beforeStart: recordDebugConfirmation,');
+    expect(body).toMatch(/updateSource\?\.sourceChanged,\s*undefined,\s*recordDebugConfirmation,\s*legacyForge\?\.packageSha256,\s*\)/);
   });
 
   it('Agent 安装先在锁外求得插件确认，再在锁内交给装入事务复核', () => {
@@ -56,7 +64,7 @@ describe('Forge OIDC install entry wiring', () => {
     expect(body).toContain('mutationOwner: ActiveAppSession');
     expect(body).not.toContain('const mutationOwner = captureGhostMutationOwner();');
     const lock = body.indexOf('return withGhostInstallLock');
-    const lease = body.indexOf('beginGhostMutation(expected.mutationOwner)');
+    const lease = body.lastIndexOf('beginGhostMutation(expected.mutationOwner)');
     expect(lock).toBeGreaterThanOrEqual(0);
     expect(lease).toBeGreaterThan(lock);
   });
@@ -70,7 +78,7 @@ describe('Forge OIDC install entry wiring', () => {
 
   it('wires OIDC confirmation to the registered main App window instead of focused auxiliaries', () => {
     const start = source.indexOf('function ensureForgeOidcInstallConfirmBridge()');
-    const end = source.indexOf('/**\n * 确认弹窗槽单例', start);
+    const end = source.indexOf('export function getGhostConfirmSlot()', start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const wiring = source.slice(start, end);
@@ -82,16 +90,24 @@ describe('Forge OIDC install entry wiring', () => {
     expect(source).not.toContain('function pickTrustedAppWindow');
   });
 
-  it('已知归属按 namespace 解析，旧 Forge 只能通过专用受体核验', () => {
+  it('resolves an explicit target before consent and pins its receiver', () => {
     const body = forgeInstallBody();
     const check = body.indexOf('if (!existingForForge && !isValidNewGhostId(inspected.manifest.id))');
-    const existing = body.indexOf('const forgeTarget = findForgeInstallTarget');
+    const existing = body.indexOf('resolveForgeInstallTarget(');
     expect(existing).toBeGreaterThanOrEqual(0);
     expect(check).toBeGreaterThan(existing);
     expect(body).not.toContain('ghost.manifest.id === inspected.manifest.id');
-    const resolver = source.slice(source.indexOf('function findForgeInstallTarget('), source.indexOf('export async function installOrUpdateLocalGhostPackageFromForge'));
-    expect(resolver).toContain('findInstalledGhostForDeliveryTarget(ghosts, { ghostId: inspected.manifest.id, namespace })');
-    expect(resolver).toContain('manager.pendingLegacyForgeUpdateTarget(inspected.manifest.id)');
+    expect(body).toContain('const existingForForge = target.installed');
+    expect(body).toContain('!== receiverApproval');
+  });
+
+  it('only routes pending legacy Forge receivers through the dedicated in-place check', () => {
+    const body = forgeInstallBody();
+    const legacy = body.indexOf('const legacyForge = resolveLegacyForgeUpdateTarget(manager, inspected.manifest.id, expected, readLegacySource)');
+    expect(legacy).toBeGreaterThanOrEqual(0);
+    expect(legacy).toBeLessThan(body.indexOf('resolveForgeInstallTarget('));
+    expect(body).toContain('legacyForge?.packageSha256');
+    expect(body).toContain("readLocalGhostUpdateSource(manager, ghost, inspected, 'agent-forge')");
   });
 
 });

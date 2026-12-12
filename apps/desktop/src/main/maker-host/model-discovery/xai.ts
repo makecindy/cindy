@@ -1,5 +1,3 @@
-/** xAI SuperGrok account model discovery and owner-scoped last-known-good snapshot. */
-
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -9,8 +7,8 @@ export { parseXaiAccountModels } from './xai-models.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { createLogger, type Logger } from '../../logger.js';
 import { setXaiDiscoveredModels, type XaiDiscoveredModel } from '../active-catalog.js';
-import { getGrokAccessToken, hasGrokOAuthLogin, peekGrokAccessToken } from '../grok-oauth-login.js';
-import { outboundFetch } from '../outbound-fetch.js';
+import { getGrokAccessToken, hasGrokOAuthLogin, peekGrokAccessToken } from '../grok-oauth-login.desktop.js';
+import { outboundFetch } from '../outbound-fetch.desktop.js';
 import { invalidateXaiBridgeAuth } from '../xai-auth-invalidation-host.js';
 import type {
   XaiBridgeAuthFailure,
@@ -18,10 +16,19 @@ import type {
 } from '../xai-bridge-auth-invalidation.js';
 import type { AuthoritativeAccountModelSnapshot } from './connection-source.js';
 import { getNativeProviderAuthSource } from '../nativeProviderAuthBinding.js';
+import {
+  XAI_ACCOUNT_USER_URL,
+  XAI_ACCOUNT_MODELS_URL,
+  XAI_GROK_CLIENT_VERSION,
+  buildXaiCliProxyHeaders,
+} from './xaiHeaders.js';
 
-export const XAI_ACCOUNT_USER_URL = 'https://cli-chat-proxy.grok.com/v1/user?include=subscription';
-export const XAI_ACCOUNT_MODELS_URL = 'https://cli-chat-proxy.grok.com/v1/models';
-export const XAI_GROK_CLIENT_VERSION = '1.0.3';
+export {
+  XAI_ACCOUNT_USER_URL,
+  XAI_ACCOUNT_MODELS_URL,
+  XAI_GROK_CLIENT_VERSION,
+  buildXaiCliProxyHeaders,
+};
 
 function stringField(record: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const key of keys) {
@@ -172,21 +179,6 @@ async function fetchJson(
   }
 }
 
-/** SuperGrok cli-chat-proxy 共用请求头。用量查询与模型发现走同一套。 */
-export function buildXaiCliProxyHeaders(
-  accessToken: string,
-  extras?: { userId?: string },
-): Record<string, string> {
-  return {
-    Authorization: `Bearer ${accessToken}`,
-    Accept: 'application/json',
-    'X-XAI-Token-Auth': 'xai-grok-cli',
-    'x-grok-client-version': XAI_GROK_CLIENT_VERSION,
-    'x-grok-client-mode': 'interactive',
-    ...(extras?.userId ? { 'x-userid': extras.userId } : {}),
-  };
-}
-
 function baseHeaders(accessToken: string): Record<string, string> {
   return buildXaiCliProxyHeaders(accessToken);
 }
@@ -229,10 +221,6 @@ async function runRefresh(
   try {
     token = await deps.getAccessToken();
   } catch (error) {
-    // getGrokAccessToken throws when xAI is not logged in or its token cannot
-    // be refreshed — the bridge turns that into a 502 per request. Discovery
-    // runs from startup/readiness paths that have no catch site, so degrade to
-    // a clean skip instead of surfacing as an unhandled rejection.
     deps.log.warn('xAI account model discovery skipped: no usable access token', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -287,10 +275,6 @@ export async function refreshXaiModelsFromHttp(
 ): Promise<boolean> {
   const deps = { ...DEFAULT_DEPS, ...injected };
   const scopeKey = deps.getScopeKey();
-  // The owner scope remains stable across an xAI account switch. Only reuse a
-  // flight when it belongs to the same currently-bound access token; otherwise
-  // the new account must start its own discovery immediately. The old flight
-  // is still guarded by isCurrent and cannot apply or persist its late result.
   const currentToken = deps.peekAccessToken();
   if (
     refreshInflight &&
@@ -302,10 +286,6 @@ export async function refreshXaiModelsFromHttp(
   }
   let flight!: Promise<boolean>;
   flight = runRefresh(deps, (resolvedToken) => {
-    // getAccessToken may rotate an expired token before the first network request.
-    // Re-key the active flight to that resolved token so a concurrent startup/
-    // readiness refresh joins it instead of duplicating the same account discovery.
-    // A real account switch still has a different current token and starts a new flight.
     if (refreshInflight === flight) refreshInflightToken = resolvedToken;
   }).finally(() => {
     if (refreshInflight === flight) {
@@ -320,12 +300,10 @@ export async function refreshXaiModelsFromHttp(
   return flight;
 }
 
-/** Clear process membership on logout/account switch, but retain the owner's disk LKG. */
 export function clearXaiDiscoveredModels(): void {
   setXaiDiscoveredModels(null);
 }
 
-/** Explicit re-login may replace the SuperGrok account under the same Cindy owner. */
 export async function discardXaiModelsDiskCache(
   injected: Partial<XaiModelDiscoveryDeps> = {},
 ): Promise<void> {

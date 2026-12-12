@@ -1,12 +1,4 @@
-/**
- * Provider import deep links.
- *
- * The external URL may contain credentials, so it is converted immediately into a
- * short-lived Main-process draft. Only the opaque import id and redacted previews
- * are ever sent through Electron IPC to the Renderer.
- */
-
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { validateHeaderName, validateHeaderValue } from 'node:http';
 import {
   isLoopbackProviderUrl,
@@ -39,6 +31,12 @@ import {
   configuredPresetAgents,
 } from '../../shared/piRuntimeInitialization.js';
 import { presetConnectionRuntime } from '../../shared/presetConnectionRuntime.js';
+import type {
+  LocalProviderImportItem,
+  LocalProviderSource,
+  LocalProviderIssue,
+} from '../../shared/localProviderImport.js';
+import type { LocalSourceEntry } from './local/sources.js';
 
 const IMPORT_TTL_MS = 10 * 60_000;
 const MAX_URL_LENGTH = 32 * 1024;
@@ -47,6 +45,9 @@ const MAX_API_KEY_LENGTH = 4 * 1024;
 const MAX_BUILTIN_API_KEY_LENGTH = 1024;
 const MAX_ENDPOINTS = 8;
 const MAX_MODELS_PER_ENDPOINT = 256;
+const MAX_FILE_MODELS_PER_ENDPOINT = 10_000;
+export const MAX_PROVIDER_IMPORT_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_FILE_PROVIDERS = 50;
 const MAX_HEADERS_PER_ENDPOINT = 24;
 const MAX_TEXT_LENGTH = 2 * 1024;
 const MAX_DRAFTS = 128;
@@ -85,7 +86,7 @@ const FORBIDDEN_OAUTH_IMPORT_PARAM_KEYS = new Set(
   ].map(normalizeOAuthParamKey),
 );
 
-type ProviderImportScope = { dataOwnerId: string | null; generation: number };
+export type ProviderImportScope = { dataOwnerId: string | null; generation: number };
 
 export type ProviderImportDraft =
   | { kind: 'builtin'; provider: ProviderSecretId; apiKey: string }
@@ -103,6 +104,15 @@ type DraftRecord = {
   scope?: ProviderImportScope;
   resolution?: ProviderImportResolution;
   confirming: boolean;
+  local?: {
+    source: LocalProviderSource;
+    entry: LocalSourceEntry;
+    original: string;
+    reload: () => Promise<LocalSourceEntry | undefined>;
+    issue?: LocalProviderIssue;
+    completed?: string;
+    needsDestinationConsent?: boolean;
+  };
 };
 
 export interface ProviderImportResolution {
@@ -208,7 +218,6 @@ function assertHttpHeaderValue(value: string, label: string): void {
   try {
     validateHeaderValue('X-Provider-Import', value);
   } catch {
-    // Validator errors must never expose imported credential values.
     fail(`${label} contains an invalid HTTP header value`);
   }
 }
@@ -280,7 +289,6 @@ function parseModel(value: unknown, label: string): ProviderRuntimeModelConfig {
       fail(`${label}.${field} must be a boolean`);
     }
   }
-  // A link selects a model, not compatibility engines. Explicit off remains off.
   if (model.defaultEnabled === false) result.defaultEnabled = false;
   if (typeof model.supportsImageInput === 'boolean')
     result.supportsImageInput = model.supportsImageInput;
@@ -321,7 +329,6 @@ type ParsedEndpoint = {
   apiKey?: string;
 };
 
-/** Discovery uses catalog-sized limits, independently of the compact deep-link payload. */
 export function assertProviderImportModels(
   models: readonly { id: string; name: string; contextWindow?: number }[],
 ): void {
@@ -338,7 +345,7 @@ export function assertProviderImportModels(
   }
 }
 
-function parseEndpoint(value: unknown, index: number): ParsedEndpoint {
+function parseEndpoint(value: unknown, index: number, maxModels: number): ParsedEndpoint {
   const label = `endpoints[${index}]`;
   const endpoint = object(value, label);
   exactFields(
@@ -365,7 +372,7 @@ function parseEndpoint(value: unknown, index: number): ParsedEndpoint {
     if (new Set(targets).size !== targets.length) fail(`${label}.targets contains duplicates`);
   }
   const modelsRaw = endpoint.models ?? [];
-  if (!Array.isArray(modelsRaw) || modelsRaw.length > MAX_MODELS_PER_ENDPOINT) {
+  if (!Array.isArray(modelsRaw) || modelsRaw.length > maxModels) {
     fail(`${label}.models must be a bounded array`);
   }
   const models = modelsRaw.map((model, modelIndex) =>
@@ -529,7 +536,7 @@ function slugFromName(name: string): string {
   return slug || `provider-${randomUUID().slice(0, 8)}`;
 }
 
-function parsePayload(value: unknown): ProviderImportDraft {
+function parsePayload(value: unknown, maxModels: number): ProviderImportDraft {
   const input = object(value, 'data');
   if (input.kind === 'builtin') {
     exactFields(input, ['kind', 'provider', 'apiKey'], 'data');
@@ -600,7 +607,9 @@ function parsePayload(value: unknown): ProviderImportDraft {
   ) {
     fail('data.endpoints must be a bounded non-empty array');
   }
-  const endpoints = input.endpoints.map(parseEndpoint);
+  const endpoints = input.endpoints.map((endpoint, index) =>
+    parseEndpoint(endpoint, index, maxModels),
+  );
   if (
     auth?.method === 'none' &&
     endpoints.some(
@@ -617,9 +626,6 @@ function parsePayload(value: unknown): ProviderImportDraft {
   ) {
     fail('endpoint credentials are only supported with API-key authentication');
   }
-  // OAuth model discovery sends the access token to this URL. A deep link is untrusted input,
-  // so it must not be able to nominate an unrelated collector host. This restriction applies
-  // at the external import boundary and does not change existing manually-authored providers.
   if (auth?.method === 'oauth' && auth.oauth?.modelsDiscoveryUrl) {
     const discoveryOrigin = new URL(auth.oauth.modelsDiscoveryUrl).origin;
     if (!endpoints.some((endpoint) => new URL(endpoint.baseUrl).origin === discoveryOrigin)) {
@@ -628,9 +634,6 @@ function parsePayload(value: unknown): ProviderImportDraft {
   }
   const candidates = new Map<AgentKind, ParsedEndpoint[]>();
   for (const endpoint of endpoints) {
-    // Generic OAuth credentials are held by Cindy's OAuth runner and Pi does not consume them.
-    // Keep the compact vendor format useful by omitting Pi from implicit defaults; an explicit
-    // Pi target remains an error so a vendor cannot accidentally advertise an unusable runtime.
     const targets =
       endpoint.targets ??
       defaultTargets(endpoint.protocol).filter(
@@ -674,7 +677,6 @@ function parsePayload(value: unknown): ProviderImportDraft {
     const key = selected.apiKey ?? sharedApiKey;
     if (auth?.method === 'apiKey' && key) keys[agent] = key;
   }
-  // A vendor slug is a naming hint, never the identity of an existing local account.
   return {
     kind: 'custom',
     config: { id: `${id.slice(0, 24)}-${randomUUID().slice(0, 8)}`, name, auth, runtimes },
@@ -689,16 +691,95 @@ function decodeBase64Url(value: string): string {
   if (canonical !== value.replace(/=+$/, '')) fail('data is not canonical base64url');
   const decoded = bytes.toString('utf8');
   if (Buffer.from(decoded, 'utf8').compare(bytes) !== 0) fail('data is not valid UTF-8');
-  if (decoded.length === 0 || decoded.length > MAX_JSON_LENGTH)
+  if (bytes.length === 0 || bytes.length > MAX_JSON_LENGTH)
     fail('decoded data exceeds the size limit');
   return decoded;
 }
 
 function pruneExpired(now = Date.now()): void {
-  for (const [id, record] of drafts) if (record.expiresAt <= now) drafts.delete(id);
+  for (const [id, record] of drafts)
+    if (!record.confirming && record.expiresAt <= now) drafts.delete(id);
 }
 
-/** Parse the exact `provider/import` path and create a short-lived secret-bearing draft. */
+function createDraft(value: unknown, maxModels: number, scope?: ProviderImportScope): string {
+  const draft = parsePayload(value, maxModels);
+  if (draft.kind === 'custom' && draft.config.auth?.method === 'oauth') {
+    const discovery = draft.config.auth.oauth?.modelsDiscoveryUrl;
+    if (
+      discovery &&
+      Object.values(draft.config.runtimes).some(
+        (runtime) => new URL(runtime!.baseUrl).origin !== new URL(discovery).origin,
+      )
+    )
+      fail('OAuth model discovery must share every runtime origin');
+  }
+  pruneExpired();
+  if (drafts.size >= MAX_DRAFTS) fail('too many pending provider imports');
+  const importId = randomUUID();
+  drafts.set(importId, {
+    draft,
+    expiresAt: Date.now() + IMPORT_TTL_MS,
+    confirming: false,
+    ...(scope ? { scope: { ...scope } } : {}),
+  });
+  return importId;
+}
+
+export function createProviderImportDraftFromFile(
+  bytes: Buffer,
+  scope: ProviderImportScope,
+): string {
+  return createDraft(decodeProviderImportFile(bytes), MAX_FILE_MODELS_PER_ENDPOINT, scope);
+}
+
+function decodeProviderImportFile(bytes: Buffer): unknown {
+  if (!bytes.length || bytes.length > MAX_PROVIDER_IMPORT_FILE_BYTES)
+    fail('provider import file exceeds the size limit');
+  const decoded = bytes.toString('utf8');
+  if (!Buffer.from(decoded, 'utf8').equals(bytes)) fail('provider import file is not UTF-8');
+  return JSON.parse(decoded.replace(/^\uFEFF/, ''));
+}
+
+export function createProviderImportDraftsFromFile(
+  bytes: Buffer,
+  scope: ProviderImportScope,
+): string[] {
+  const input = object(decodeProviderImportFile(bytes), 'data');
+  if (!Object.hasOwn(input, 'providers'))
+    return [createDraft(input, MAX_FILE_MODELS_PER_ENDPOINT, scope)];
+  exactFields(input, ['providers'], 'data');
+  if (
+    !Array.isArray(input.providers) ||
+    !input.providers.length ||
+    input.providers.length > MAX_FILE_PROVIDERS
+  )
+    fail('providers must contain 1 to 50 configurations');
+  const ids: string[] = [];
+  const destinations = new Set<string>();
+  try {
+    for (const value of input.providers) {
+      const id = createDraft(value, MAX_FILE_MODELS_PER_ENDPOINT, scope);
+      ids.push(id);
+      const draft = drafts.get(id)!.draft;
+      const source = object(value, 'provider');
+      const destination =
+        draft.kind === 'builtin'
+          ? `builtin:${draft.provider}`
+          : typeof source.id === 'string'
+            ? `custom:${source.id.trim()}`
+            : undefined;
+      if (destination) {
+        if (destinations.has(destination)) fail('duplicate provider identity in file');
+        destinations.add(destination);
+      }
+    }
+    return ids;
+  } catch (error) {
+    for (const id of ids) drafts.delete(id);
+    throw error;
+  }
+}
+
 export function createProviderImportDraftFromRest(rest: string): string | null {
   if (!rest.startsWith('provider/')) return null;
   if (rest.length > MAX_URL_LENGTH || rest.includes('#')) return null;
@@ -715,21 +796,7 @@ export function createProviderImportDraftFromRest(rest: string): string | null {
   const encoded = params.get('data');
   if (!encoded) return null;
   try {
-    const draft = parsePayload(JSON.parse(decodeBase64Url(encoded)));
-    if (draft.kind === 'custom' && draft.config.auth?.method === 'oauth') {
-      const discovery = draft.config.auth.oauth?.modelsDiscoveryUrl;
-      if (discovery) {
-        const runtimeUrls = Object.values(draft.config.runtimes).map((runtime) => runtime!.baseUrl);
-        if (runtimeUrls.some((baseUrl) => new URL(baseUrl).origin !== new URL(discovery).origin)) {
-          return null;
-        }
-      }
-    }
-    pruneExpired();
-    if (drafts.size >= MAX_DRAFTS) return null;
-    const importId = randomUUID();
-    drafts.set(importId, { draft, expiresAt: Date.now() + IMPORT_TTL_MS, confirming: false });
-    return importId;
+    return createDraft(JSON.parse(decodeBase64Url(encoded)), MAX_MODELS_PER_ENDPOINT);
   } catch {
     return null;
   }
@@ -743,7 +810,6 @@ function normalizedUrl(value: string): string {
   }
 }
 
-/** Only credentials for the same explicitly selected destinations may be replaced. */
 export function importKeysForCurrentConfig(
   draft: ProviderImportDraft,
   current: CustomProviderConfig,
@@ -826,7 +892,6 @@ function resolveDraft(
   return { action: 'create', providerId: draft.config.id };
 }
 
-/** Resolve public catalog IDs locally once, then freeze exactly what the user reviews. */
 function materializePreset(record: DraftRecord, presets: readonly ProviderPreset[]): void {
   const draft = record.draft;
   if (draft.kind !== 'custom' || !draft.presetId) return;
@@ -880,6 +945,8 @@ export function previewProviderImport(
   const record = requireRecord(importId);
   if (record.scope && !sameScope(record.scope, scope)) fail('the active account changed');
   if (record.confirming) fail('provider import confirmation is already running');
+  if (record.local && (record.local.issue || record.local.completed))
+    fail('local import requires input or was completed');
   materializePreset(record, presets);
   const resolution = resolveDraft(record.draft, providers, target);
   record.scope = { ...scope };
@@ -921,10 +988,11 @@ export function previewProviderImport(
     importId: importId as string,
     kind: 'custom',
     name: draft.config.name,
+    ...(record.local ? { localSource: record.local.source } : {}),
     authMethod,
     ...resolution,
     runtimes,
-    updateTargets: providers
+    updateTargets: (record.local ? [] : providers)
       .filter((provider) => canUpdate(draft, provider))
       .map(({ id, name }) => ({ id, name })),
     ...(oauth
@@ -946,7 +1014,7 @@ export function beginProviderImportConfirm(
   scope: ProviderImportScope,
   providers: readonly ProviderView[],
   target?: unknown,
-): { draft: ProviderImportDraft; resolution: ProviderImportResolution } {
+): { draft: ProviderImportDraft; resolution: ProviderImportResolution; destinationToConfirm?: string } {
   const record = requireRecord(importId);
   if (record.scope && !sameScope(record.scope, scope)) fail('the active account changed');
   if (!record.scope || !record.resolution) fail('preview this import again before confirming');
@@ -955,21 +1023,332 @@ export function beginProviderImportConfirm(
   if (JSON.stringify(latest) !== JSON.stringify(record.resolution))
     fail('provider list changed; preview the import again');
   record.confirming = true;
-  return { draft: record.draft, resolution: latest };
+  const destinationToConfirm = record.local?.needsDestinationConsent
+    ? new URL(record.local.entry.endpoints[0].baseUrl).href
+    : undefined;
+  return { draft: record.draft, resolution: latest, destinationToConfirm };
 }
 
 export function finishProviderImportConfirm(importId: string, succeeded: boolean): void {
   const record = drafts.get(importId);
   if (!record) return;
-  if (succeeded) drafts.delete(importId);
+  if (succeeded && record.local && record.draft.kind === 'custom') {
+    const providerId = record.draft.config.id;
+    record.local.completed = providerId;
+    record.local.entry = { ref: '', name: '', endpoints: [] };
+    record.draft = { kind: 'custom', config: { id: providerId, name: '', runtimes: {} }, keys: {} };
+    record.confirming = false;
+  } else if (succeeded) drafts.delete(importId);
   else record.confirming = false;
 }
 
-export function cancelProviderImport(importId: unknown): void {
+export function cancelProviderImport(importId: unknown, scope?: ProviderImportScope): void {
+  const original = typeof importId === 'string' ? drafts.get(importId)?.scope : undefined;
+  if (scope && original && !sameScope(original, scope)) return;
   if (typeof importId === 'string' && !drafts.get(importId)?.confirming) drafts.delete(importId);
 }
 
-/** Test-only reset for deterministic isolation. */
 export function clearProviderImportDraftsForTest(): void {
   drafts.clear();
+}
+
+export function localEntryVersion(entry: LocalSourceEntry): string {
+  return createHash('sha256')
+    .update(JSON.stringify(canonical(entry)))
+    .digest('hex');
+}
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
+  return value;
+}
+function localHasCredential(endpoint: LocalSourceEntry['endpoints'][number]): boolean {
+  return (
+    !!endpoint.apiKey ||
+    Object.entries(endpoint.headers ?? {}).some(
+      ([k, v]) => /^(authorization|x-api-key|api-key|x-goog-api-key)$/i.test(k) && !!v,
+    )
+  );
+}
+function rebuildLocalDraft(record: DraftRecord): void {
+  const local = record.local!;
+  record.resolution = undefined;
+  if (local.entry.issue) {
+    local.issue = local.entry.issue;
+    return;
+  }
+  if (
+    !local.entry.endpoints.length ||
+    local.entry.endpoints.some((e) => !e.baseUrl || !e.protocol || !localHasCredential(e))
+  ) {
+    local.issue = 'needsInput';
+    return;
+  }
+  try {
+    const previousId = record.draft.kind === 'custom' ? record.draft.config.id : '';
+    const draft = parsePayload(
+      {
+        kind: 'custom',
+        name: local.entry.name,
+        auth: { method: 'apiKey' },
+        endpoints: local.entry.endpoints.map(({ agent, ...e }) => ({ ...e, targets: [agent] })),
+      },
+      MAX_FILE_MODELS_PER_ENDPOINT,
+    );
+    if (draft.kind !== 'custom') fail('invalid local draft');
+    draft.config.id = previousId;
+    for (const e of local.entry.endpoints) {
+      for (const model of draft.config.runtimes[e.agent]?.models ?? []) {
+        if (e.models.find((m) => m.id === model.id)?.defaultEnabled === true)
+          model.defaultEnabled = true;
+      }
+    }
+    record.draft = draft;
+    local.issue = undefined;
+  } catch {
+    local.issue = 'invalid';
+  }
+}
+export function createLocalProviderImport(
+  source: LocalProviderSource,
+  entry: LocalSourceEntry,
+  scope: ProviderImportScope,
+  reload: () => Promise<LocalSourceEntry | undefined>,
+): LocalProviderImportItem {
+  pruneExpired();
+  if (drafts.size >= MAX_DRAFTS) fail('too many pending provider imports');
+  const id = randomUUID();
+  const record: DraftRecord = {
+    draft: {
+      kind: 'custom',
+      config: { id: `local-${randomUUID().replaceAll('-', '')}`, name: entry.name, runtimes: {} },
+      keys: {},
+    },
+    scope: { ...scope },
+    expiresAt: Date.now() + IMPORT_TTL_MS,
+    confirming: false,
+    local: { source, entry: structuredClone(entry), original: localEntryVersion(entry), reload },
+  };
+  rebuildLocalDraft(record);
+  drafts.set(id, record);
+  return localProviderImportItem(id, scope);
+}
+export function isLocalProviderImport(id: unknown): boolean {
+  return typeof id === 'string' && !!drafts.get(id)?.local;
+}
+export function needsLocalProviderDestinationConsent(id: unknown): boolean {
+  const local = typeof id === 'string' ? drafts.get(id)?.local : undefined;
+  return local?.needsDestinationConsent === true && !local.completed;
+}
+export function localProviderImportDraft(
+  id: string,
+  scope: ProviderImportScope,
+): ProviderImportDraft {
+  const record = localRecord(id, scope);
+  if (record.local!.issue || record.local!.completed) fail('local import is not ready');
+  return record.draft;
+}
+export function completeEquivalentLocalImport(
+  id: string,
+  providerId: string,
+  scope: ProviderImportScope,
+): void {
+  const record = localRecord(id, scope);
+  if (record.draft.kind !== 'custom') fail('invalid local draft');
+  record.draft.config.id = providerId;
+  finishProviderImportConfirm(id, true);
+}
+function localRecord(id: unknown, scope: ProviderImportScope): DraftRecord {
+  const record = requireRecord(id);
+  if (!record.local || !sameScope(record.scope, scope))
+    fail('local import expired or owner changed');
+  return record;
+}
+export function localProviderImportItem(
+  id: string,
+  scope: ProviderImportScope,
+): LocalProviderImportItem {
+  const record = localRecord(id, scope),
+    local = record.local!;
+  const safeUrl = (raw: string): string => {
+    try {
+      const u = new URL(raw);
+      return /^https?:$/.test(u.protocol) && !u.username && !u.password && !u.search && !u.hash
+        ? u.toString()
+        : '';
+    } catch {
+      return '';
+    }
+  };
+  return {
+    importId: id,
+    source: local.source,
+    name: local.entry.name.slice(0, 60),
+    ...(local.entry.disabled ? { disabled: true } : {}),
+    ...(local.issue ? { issue: local.issue } : {}),
+    endpoints: local.entry.endpoints.map((e) => ({
+      agent: e.agent,
+      protocol: e.protocol,
+      baseUrl: safeUrl(e.baseUrl),
+      hasCredential: localHasCredential(e),
+    })),
+  };
+}
+export function editLocalProviderImport(
+  id: unknown,
+  input: unknown,
+  scope: ProviderImportScope,
+): LocalProviderImportItem {
+  const record = localRecord(id, scope),
+    local = record.local!;
+  if (record.confirming || local.completed || local.entry.issue || local.issue === 'changed')
+    fail('local import cannot be edited');
+  const edit = object(input, 'edit');
+  exactFields(edit, ['name', 'endpoints'], 'edit');
+  const name = boundedString(edit.name, 'name', 60);
+  if (!Array.isArray(edit.endpoints) || edit.endpoints.length !== local.entry.endpoints.length)
+    fail('invalid local endpoints');
+  let needsDestinationConsent = false;
+  const endpoints = edit.endpoints.map((raw, i) => {
+    const e = object(raw, 'endpoint');
+    exactFields(e, ['baseUrl', 'protocol', 'apiKey'], 'endpoint');
+    const baseUrl = httpUrl(e.baseUrl, 'baseUrl', false, true);
+    if (!PROTOCOLS.includes(e.protocol as ProviderWireProtocol)) fail('invalid protocol');
+    const prior = local.entry.endpoints[i];
+    let same = false;
+    try {
+      same =
+        new URL(baseUrl).toString() === new URL(prior.baseUrl).toString() &&
+        e.protocol === prior.protocol;
+    } catch {
+    }
+    const { apiKey: oldKey, headers, modelsUrl, requestPath, ...rest } = prior;
+    const ordinaryHeaders = Object.fromEntries(
+      Object.entries(headers ?? {}).filter(
+        ([k]) => !/^(authorization|x-api-key|api-key|x-goog-api-key)$/i.test(k),
+      ),
+    );
+    const replacement =
+      e.apiKey === undefined
+        ? undefined
+        : e.apiKey === ''
+          ? ''
+          : parseApiKey(e.apiKey, 'apiKey', MAX_API_KEY_LENGTH);
+    const authHeaders = Object.entries(headers ?? {}).filter(([k]) =>
+      /^(authorization|x-api-key|api-key|x-goog-api-key)$/i.test(k),
+    );
+    const completingClaudeHeaderAuth =
+      local.source === 'claude-code' &&
+      prior.baseUrl === '' &&
+      !oldKey &&
+      e.protocol === prior.protocol &&
+      authHeaders.some(([, value]) => !!value);
+    const retainsUnboundHeaders = completingClaudeHeaderAuth && replacement === undefined;
+    needsDestinationConsent ||=
+      retainsUnboundHeaders ||
+      (same &&
+        local.needsDestinationConsent === true &&
+        (replacement === undefined || Object.keys(ordinaryHeaders).length > 0));
+    const headerAuth =
+      !oldKey &&
+      e.protocol === prior.protocol &&
+      authHeaders.length === 1 &&
+      (authHeaders[0][0].toLowerCase() !== 'authorization' || /^Bearer\s+/i.test(authHeaders[0][1]))
+        ? authHeaders[0]
+        : undefined;
+    const replacementHeaders = {
+      ...(same ? ordinaryHeaders : {}),
+      ...(headerAuth && replacement
+        ? {
+            [headerAuth[0]]:
+              headerAuth[0].toLowerCase() === 'authorization'
+                ? `Bearer ${replacement}`
+                : replacement,
+          }
+        : {}),
+    };
+    return {
+      ...rest,
+      baseUrl,
+      protocol: e.protocol as ProviderWireProtocol,
+      ...(same ? { apiKey: oldKey, headers, modelsUrl, requestPath } : {}),
+      ...(retainsUnboundHeaders ? { headers } : {}),
+      ...(replacement !== undefined
+        ? {
+            apiKey: headerAuth ? undefined : replacement || undefined,
+            headers: Object.keys(replacementHeaders).length ? replacementHeaders : undefined,
+          }
+        : {}),
+    };
+  });
+  local.needsDestinationConsent = needsDestinationConsent;
+  local.entry = { ...local.entry, name, endpoints };
+  rebuildLocalDraft(record);
+  return localProviderImportItem(id as string, scope);
+}
+export async function checkLocalProviderImportSource(
+  id: unknown,
+  scope: ProviderImportScope,
+  confirming = false,
+): Promise<string | undefined> {
+  if (!isLocalProviderImport(id)) return;
+  const record = localRecord(id, scope),
+    local = record.local!;
+  if (record.confirming !== confirming) fail('local confirmation state changed');
+  if (local.completed) return local.completed;
+  const current = await local.reload();
+  localRecord(id, scope);
+  if (record.expiresAt <= Date.now()) fail('local import expired');
+  if (!current || localEntryVersion(current) !== local.original) {
+    local.issue = 'changed';
+    record.resolution = undefined;
+    fail('saved source changed; scan again');
+  }
+  if (local.issue) fail('local import requires input');
+}
+export function equivalentLocalProvider(
+  draft: ProviderImportDraft,
+  config: CustomProviderConfig,
+  keys: Partial<Record<AgentKind, string>>,
+): boolean {
+  if (draft.kind !== 'custom' || (config.auth?.method ?? 'apiKey') !== 'apiKey') return false;
+  const incoming = draft.config;
+  if (Object.keys(incoming.runtimes).sort().join() !== Object.keys(config.runtimes).sort().join())
+    return false;
+  for (const agent of AGENTS) {
+    const a = incoming.runtimes[agent],
+      b = config.runtimes[agent];
+    if (!a || !b) {
+      if (a || b) return false;
+      continue;
+    }
+    const { models: ms, ...route } = a;
+    const { models: otherModels, ...otherRoute } = b;
+    if (
+      JSON.stringify(canonical(route)) !== JSON.stringify(canonical(otherRoute)) ||
+      (draft.keys[agent] ?? '') !== (keys[agent] ?? '')
+    )
+      return false;
+    if (
+      ms.length &&
+      (ms.length !== otherModels.length ||
+        ms.some(
+          (m) =>
+            !otherModels.some((other) =>
+              Object.entries(m).every(
+                ([k, v]) =>
+                  JSON.stringify(canonical(v)) ===
+                  JSON.stringify(canonical(other[k as keyof typeof other])),
+              ),
+            ),
+        ))
+    )
+      return false;
+  }
+  return true;
 }

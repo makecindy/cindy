@@ -41,7 +41,6 @@ it.each(['test-plugin', '_ns__' + 'a'.repeat(128) + '__test-plugin'])(
     deviceId: 'desktop',
     membershipId: 'synthetic-member',
   };
-  // Real transport clients and sockets; only relay identity and provider HTTP are synthetic.
   const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>((resolve) => relay.once('listening', resolve));
   const port = (relay.address() as { port: number }).port;
@@ -141,7 +140,6 @@ it.each(['test-plugin', '_ns__' + 'a'.repeat(128) + '__test-plugin'])(
     },
     onAccountConnected: () => {
       connected = true;
-      // Exercises card close/readiness racing with the controller's next status poll.
       bus.emit(ghostId, { source: 'oauth', ref: 'account' });
     },
   });
@@ -177,9 +175,6 @@ it.each(['test-plugin', '_ns__' + 'a'.repeat(128) + '__test-plugin'])(
       const authorize = remote.authorize.bind(remote);
       vi.spyOn(remote, 'authorize').mockImplementation((offer, signal) => {
         redirectUri = offer.callbackUrl;
-        // These hosts represent separate machines. Allocate the controller's
-        // socket at bind time instead of racing to reclaim the cloud's released
-        // port, while retaining the original callback authority and redirect URI.
         callbackSockets = ephemeralCallbackPorts(Number(new URL(offer.callbackUrl).port));
         return authorize(offer, signal);
       });

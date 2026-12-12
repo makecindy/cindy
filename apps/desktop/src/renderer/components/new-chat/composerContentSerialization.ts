@@ -3,6 +3,7 @@ import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state';
 import {
   buildBotReferenceHref,
+  parseTodoReferenceHref,
   parseBrowserTabReferenceHref,
   parseDesktopWindowReferenceHref,
   parsePluginResourceReferenceHref,
@@ -63,7 +64,7 @@ function expandedIndentWidth(text: string): number {
 function literalListContinuationPrefix(text: string): string | null {
   const match =
     text.match(/^([ \t]+)(?:[-+*•]|[1-9]\d{0,8}[.)])([ \t]+)/) ??
-    text.match(/^([ \t]+)[1-9]\d{0,8}、[ \t]*/);
+    text.match(/^([ \t]+)[1-9]\d?、[ \t]*/);
   if (!match) return null;
   return ' '.repeat(expandedIndentWidth(match[0]));
 }
@@ -90,12 +91,6 @@ function bulletListSeparator(node: ProseMirrorNode): string {
     : ' ';
 }
 
-/**
- * Convert the composer's structured document into the Markdown wire format.
- *
- * List markers are editor structure rather than paragraph text, so their
- * serialized width is included when projecting inline reference ranges.
- */
 function serializeComposerDocument(
   doc: ProseMirrorNode,
   decoratedSlashMatches: readonly SlashCommandMatch[],
@@ -106,8 +101,6 @@ function serializeComposerDocument(
   let hasQuotes = false;
 
   const addMention = (attrs: MentionChipAttrs) => {
-    // Slash commands and deep links are represented in the wire text but are
-    // not filesystem resources.
     if (
       attrs.kind === 'slash' ||
       attrs.kind === 'session' ||
@@ -115,6 +108,7 @@ function serializeComposerDocument(
       attrs.kind === 'browser-tab' ||
       attrs.kind === 'desktop-window' ||
       attrs.kind === 'bot' ||
+      attrs.kind === 'todo' ||
       attrs.kind === 'plugin-resource' ||
       attrs.kind === 'plugin-capability'
     )
@@ -178,10 +172,6 @@ function serializeComposerDocument(
           composerQuoteAttrsToChatQuote(child.attrs as ComposerQuoteAttrs),
         );
         if (prefix || continuationIndent) {
-          // A quote chip inside a list item is part of that item. Keeping it
-          // in the current text block preserves the list marker. Put the
-          // encoded quote on its own continuation lines so history parsing
-          // can still recognize the private marker and source metadata.
           const continuationPrefix = continuationIndent || ' '.repeat(expandedIndentWidth(prefix));
           const quoteLines = quoteText.split('\n');
           const hasContinuationLine =
@@ -204,10 +194,6 @@ function serializeComposerDocument(
 
       if (continuationAfterQuote !== null) {
         if (child.type.name === 'hardBreak') {
-          // The quote parser needs a blank-line boundary, while the hard
-          // break itself still needs one indented continuation line. Emit
-          // both together so we do not leave an indentation-only line
-          // between two separately serialized breaks.
           buffer += `\n\n${continuationIndent}`;
           continuationAfterQuote = null;
           return;
@@ -231,6 +217,10 @@ function serializeComposerDocument(
       if (child.type.name === 'mentionChip') {
         const attrs = child.attrs as MentionChipAttrs;
         addMention(attrs);
+        const next = paragraph.childAfter(childOffset + child.nodeSize).node;
+        const punctuationFollows = !!next?.isText && /^\p{P}/u.test(next.text ?? '');
+        const formatInlineMentionRef = (path: string) =>
+          `@${formatMentionRef(path, { forceQuote: punctuationFollows })}`;
         if (attrs.kind === 'slash') {
           buffer += `/${attrs.path} `;
           return;
@@ -325,7 +315,6 @@ function serializeComposerDocument(
           }
           return;
         }
-        // Legacy draft atoms no longer describe executable host capabilities.
         if (attrs.kind === 'plugin-capability') return;
         if (attrs.kind === 'plugin-resource') {
           const label = attrs.label
@@ -369,18 +358,37 @@ function serializeComposerDocument(
           });
           return;
         }
+        if (attrs.kind === 'todo') {
+          const target = parseTodoReferenceHref(attrs.path);
+          const title = attrs.label.replace(/\s+/g, ' ').trim();
+          const wire = `[${title.replace(/([[\]\\])/g, '\\$1') || 'Todo'}](${attrs.path})`;
+          const start = buffer.length;
+          buffer += wire;
+          if (target && title) {
+            bufferAgentReferences.push({
+              kind: 'todo',
+              start,
+              end: buffer.length,
+              href: attrs.path,
+              botId: target.botId,
+              todoId: target.todoId,
+              title,
+            });
+          }
+          return;
+        }
         if (attrs.kind === 'dir') {
-          buffer += `@${formatMentionRef(`${attrs.path}/`)}`;
+          buffer += formatInlineMentionRef(`${attrs.path}/`);
           return;
         }
         if (attrs.kind === 'agent') {
           const path = attrs.path;
           buffer += path.includes('/')
-            ? `@${formatMentionRef(path)}`
-            : `@${formatMentionRef(path.replace(/\.md$/, ''))}`;
+            ? formatInlineMentionRef(path)
+            : formatInlineMentionRef(path.replace(/\.md$/, ''));
           return;
         }
-        buffer += `@${formatMentionRef(attrs.path)}`;
+        buffer += formatInlineMentionRef(attrs.path);
         return;
       }
 
@@ -413,8 +421,6 @@ function serializeComposerDocument(
       }
     });
 
-    // Preserve truly empty paragraphs as line breaks, but do not synthesize an
-    // empty text segment after a quote chip at the end of a paragraph.
     flushText(!emittedInlineSegment);
   };
 
@@ -527,12 +533,6 @@ export function serializeEditorContent(editor: Editor): SerializedComposerConten
   return serializeComposerDocument(editor.state.doc, getDecoratedSlashCommandMatches(editor));
 }
 
-/**
- * Serialize a selected editor fragment for plain-text clipboard consumers.
- * Replacing an empty document with the open slice lets ProseMirror retain
- * surrounding structure; ordered-list context is rebuilt below when an
- * inline-only slice omits it.
- */
 export function serializeEditorSlice(editor: Editor | null, slice: Slice): string {
   if (!editor) {
     return slice.content.textBetween(0, slice.content.size, '\n');
@@ -569,8 +569,6 @@ export function serializeEditorSlice(editor: Editor | null, slice: Slice): strin
     };
     let firstOrderedList = findFirstOrderedList(replaced);
 
-    // A text-only slice from inside a list item loses the enclosing list.
-    // Rebuild the selected source items so plain-text copies keep their marker.
     if (sourceList && sourceIndex !== null && firstOrderedList === null) {
       const itemType = editor.state.schema.nodes.listItem;
       if (itemType?.validContent(replaced.content)) {
@@ -585,8 +583,6 @@ export function serializeEditorSlice(editor: Editor | null, slice: Slice): strin
       }
     }
 
-    // A partial selection keeps the source list's attrs but may omit earlier
-    // siblings. Shift the copied ordered-list start to the selected item.
     const copiedStart =
       sourceList && sourceIndex !== null ? Number(sourceList.attrs.start) + sourceIndex : null;
     if (copiedStart !== null) {

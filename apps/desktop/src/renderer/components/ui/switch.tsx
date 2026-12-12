@@ -1,15 +1,9 @@
-/**
- * Shared Radix Switch. The approved HTML study supplies the subtle thumb motion;
- * Radix still owns checked/defaultChecked, keyboard activation and form events.
- * Colors remain theme tokens; the CINDY dark skin opts into the bright thumb.
- */
 import * as React from 'react';
 import * as SwitchPrimitives from '@radix-ui/react-switch';
 
 import { cn } from '@/lib/utils';
 import './switch.css';
 
-// Rem geometry follows the existing h-4/w-4 thumb and UI scaling.
 const THUMB_SIZE = 16;
 const HOVER_WIDTH = 17;
 const PRESS_WIDTH = 18;
@@ -64,8 +58,6 @@ const Switch = React.forwardRef<
     const suppressGestureClick = (button: HTMLButtonElement) => {
       clearClickSuppression();
       const document = button.ownerDocument;
-      // A cancelled gesture may produce no click. A new interaction, including
-      // one on an associated label, must always be allowed to activate Radix.
       document.addEventListener('pointerdown', clearClickSuppression, {
         capture: true,
         once: true,
@@ -122,8 +114,6 @@ const Switch = React.forwardRef<
           className,
         )}
         onClick={(event) => {
-          // Drag release invokes the ordinary Radix click once. Suppress only the
-          // subsequent native pointer click, never keyboard or label activation.
           if (suppressPointerClick.current && event.detail > 0) {
             clearClickSuppression();
             event.preventDefault();

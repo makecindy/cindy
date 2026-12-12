@@ -2,7 +2,6 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import type { WorkLouderSdkLocation } from './WorkLouderCodexHostClient.js';
 
-/** Host-supplied filesystem and package inventory keep SDK discovery testable. */
 export interface WorkLouderSdkResolverDeps {
   platform: NodeJS.Platform;
   paths: typeof path;
@@ -15,7 +14,6 @@ export interface WorkLouderSdkResolverDeps {
   nativeFallback?: WorkLouderSdkLocation;
 }
 
-/** Resolves the optional SDK without loading native HID modules into main. */
 export function createWorkLouderSdkResolver(
   deps: WorkLouderSdkResolverDeps,
 ): () => WorkLouderSdkLocation | null {
@@ -43,7 +41,6 @@ export function createWorkLouderSdkResolver(
     try {
       return { entry: deps.resolvePackage(), source: 'cindy-package' };
     } catch {
-      // The vendor SDK is optional.
     }
     for (const entry of [...regularDirs, ...storeDirs]) {
       if (deps.exists(paths.join(entry, 'package.json'))) return { entry, source: 'openai-app' };
@@ -56,7 +53,6 @@ export function createWorkLouderSdkResolver(
       void deps
         .queryStoreInstallRoots()
         .then((roots) => {
-          // Store Electron apps nest their payload under app/; retain root layout too.
           storeDirs = roots
             .filter((root) => paths.isAbsolute(root))
             .flatMap((root) => [paths.join(root, 'app', tail), paths.join(root, tail)]);
@@ -64,7 +60,6 @@ export function createWorkLouderSdkResolver(
             deps.onChanged();
         })
         .catch(() => {
-          // Missing Appx tooling or a timeout must not break ordinary installations.
         })
         .finally(() => {
           pending = false;
@@ -74,7 +69,6 @@ export function createWorkLouderSdkResolver(
   };
 }
 
-/** Query only the current user's registered OpenAI packages; never crawl WindowsApps. */
 export function queryWorkLouderStoreInstallRoots(): Promise<string[]> {
   const powershell = path.join(
     process.env.SystemRoot ?? 'C:\\Windows',

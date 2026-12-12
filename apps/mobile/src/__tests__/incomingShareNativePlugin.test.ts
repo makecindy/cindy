@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 const require = createRequire(import.meta.url);
 const {
   patchShareExtension,
+  resolveShareScheme,
 } = require("../../plugins/with-incoming-share-files.js");
 const template = readFileSync(
   join(
@@ -27,8 +28,6 @@ it("runs the generated Swift launch and feedback behavior", ({ skip }) => {
   const result = spawnSync(process.execPath, [script], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
-    // The script bounds compilation at 120s and execution at 10s. Leave room
-    // for Node startup and cleanup. Compilation also checks Swift availability.
     timeout: 150_000,
     killSignal: "SIGKILL",
   });
@@ -36,7 +35,6 @@ it("runs the generated Swift launch and feedback behavior", ({ skip }) => {
     `[share-feedback] END harness (${Math.round(performance.now() - started)}ms, status=${result.status}, error=${(result.error as NodeJS.ErrnoException | undefined)?.code ?? "none"})`,
   );
   if (result.error) throw result.error;
-  // The harness reserves 77 for compile ENOENT, never for a timeout or failure.
   if (result.status === 77) return skip();
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("PASS: generated Swift share feedback");
@@ -90,26 +88,39 @@ describe("incoming share native file ownership", () => {
       "super.viewDidAppear(animated)\n    handleShare()",
     );
     expect(patched).toContain(
-      "guard !shareClosed else { return }\n      if !payload.isEmpty",
+      "guard !shareClosed else {\n        cleanupSharedPayloads(payload)\n        return\n      }\n      if !payload.isEmpty",
     );
-    expect(patched).toContain("override func didSelectCancel()");
-    // Invalid input, an empty parsed payload and a failed persistent write all
-    // report reception failure, not "received" or silent completeRequest.
-    expect(patched.match(/showShareFeedback\(received: false\)/g)).toHaveLength(
+    expect(patched).toContain("func didSelectCancel()");
+    expect(patched.match(/showShareFeedback\(received: false, messageKey:/g)).toHaveLength(
       3,
     );
     expect(patched.match(/completeRequest\(returningItems:/g)).toHaveLength(1);
     expect(patched).toContain(
-      "guard saveToUserDefaults(payload) else {\n          showShareFeedback(received: false)",
+      "guard saveToUserDefaults(payload) else {\n          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false, messageKey: \"storageMessage\")",
     );
+    expect(patched).toContain("NSFileCoordinator().coordinate(readingItemAt: url, options: []");
+    expect(patched).toContain("streamCopyFile(from: resolved, to: destinationURL)");
+    expect(patched).toContain("try? FileManager.default.removeItem(at: directory)");
+  });
+
+  it("resolves Android deep-link scheme from Expo config without hardcoding one region", () => {
+    expect(resolveShareScheme({ scheme: "cindycn" })).toBe("cindycn");
+    expect(resolveShareScheme({ scheme: ["cindydev", "cindy"] })).toBe("cindydev");
+    expect(resolveShareScheme({})).toBe("cindy");
   });
 
   it("embeds complete localized feedback in the extension, without relying on the JS app", () => {
     const strings = require("../../plugins/incoming-share-strings.json");
     expect(Object.keys(strings).sort()).toEqual([
+      "de",
       "en",
+      "es",
+      "fr",
+      "id",
       "ja",
       "ko",
+      "pt-BR",
+      "pt-PT",
       "zh-Hans",
       "zh-Hant",
     ]);
@@ -117,11 +128,17 @@ describe("incoming share native file ownership", () => {
       Record<string, string>
     >) {
       expect(Object.keys(values).sort()).toEqual([
+        "cancel",
         "done",
         "failedMessage",
         "failedTitle",
         "receivedMessage",
         "receivedTitle",
+        "receiving",
+        "storageMessage",
+        "tooManyMessage",
+        "tooManyTitle",
+        "unreadableMessage",
       ]);
       expect(
         Object.values(values).every((value) => value.trim().length > 0),
@@ -141,3 +158,26 @@ describe("incoming share native file ownership", () => {
     ).toThrow("expo-sharing template changed");
   });
 });
+
+it("preserves original exports ahead of previews and copies temporary URLs within callbacks", ({ skip }) => {
+  const script = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/test-incoming-share-formats.mjs");
+  const result = spawnSync(process.execPath, [script], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 150_000, killSignal: "SIGKILL",
+  });
+  if (result.error) throw result.error;
+  if (result.status === 77) return skip();
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("PASS: concrete Markdown/source files and plain text previews");
+  expect(result.stdout).toContain("PASS: original documents/videos beat thumbnails; real images remain images");
+  expect(result.stdout).toContain("PASS: web URL survives its image thumbnail");
+  expect(result.stdout).toContain("PASS: concrete property lists beat previews; Safari preprocessing remains text");
+  expect(result.stdout).toContain("PASS: concrete images beat source URLs; abstract thumbnails remain previews");
+  expect(result.stdout).toContain("PASS: unreadable account-boundary fence survives process restart and recovery");
+  expect(result.stdout).toContain("PASS: failed rejection removal retains retry state until durable recovery");
+  expect(result.stdout).toContain("PASS: Data-encoded file URLs preserve originals within provider callbacks");
+  expect(result.stdout).toContain("PASS: unnamed abstract image bytes preserve concrete extensions and MIME");
+  expect(result.stdout).toContain("PASS: temporary file URL copied inside provider callback");
+  expect(result.stdout).toContain("PASS: unreadable public.file-url falls back to loadFileRepresentation and preserves image type");
+  expect(result.stdout).toContain("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy");
+  expect(result.stdout).toContain("PASS: durable exact-snapshot rejection, retry and replacement");
+}, 180_000);

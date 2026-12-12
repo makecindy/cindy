@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { jsonObjectArg } from './json-object-arg.js';
 
 import type { WechatBotMcpHostDeps } from './types.js';
 
@@ -12,16 +13,9 @@ const MAX_DISPLAY_NAME_CHARS = 180;
 type WechatMcpDeps = WechatBotMcpHostDeps & {
   getPeerId: () => Promise<string | null> | string | null;
   workingDir?: string;
+  getWorkingDir?: () => string | undefined;
 };
 
-/**
- * In-process MCP bridge for proactive personal WeChat messages.
- *
- * The host resolves the receiver from the current WeChat session or the most
- * recent peer seen by the active binding. The model never supplies an
- * arbitrary peer id. File sends are additionally confined to the session
- * working directory after resolving symlinks.
- */
 export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
   const server = new McpServer({ name: 'cindy_wechat', version: '1.0.0' });
 
@@ -43,7 +37,7 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
               {
                 name: 'send_file_to_user',
                 description:
-                  '向当前个人微信联系人发送当前工作目录内不超过 5 MB 的图片或文件。参数：{ absPath: 绝对路径, displayName?: 展示文件名 }。',
+                  '向当前个人微信联系人发送不超过 5 MB 的图片（本机任意路径）或文件（须在当前工作目录内）。参数：{ absPath: 绝对路径, displayName?: 展示文件名 }。',
               },
             ],
           }),
@@ -57,11 +51,12 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
     '调用个人微信工具。先使用 list_tools 获取工具名。',
     {
       name: z.string(),
-      args: z.record(z.string(), z.unknown()).default({}),
+      args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
     async ({ name, args }) => {
-      if (name === 'send_message_to_user') return sendMessageToUser(deps, args);
-      if (name === 'send_file_to_user') return sendFileToUser(deps, args);
+      const inner = args ?? {};
+      if (name === 'send_message_to_user') return sendMessageToUser(deps, inner);
+      if (name === 'send_file_to_user') return sendFileToUser(deps, inner);
       return result({ ok: false, errorCode: 'UNKNOWN_TOOL', error: name }, true);
     },
   );
@@ -108,7 +103,11 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
 
   let safePath: string;
   try {
-    safePath = await resolveFileWithinWorkingDir(parsed.data.absPath, deps.workingDir);
+    const workingDir = deps.getWorkingDir ? deps.getWorkingDir() : deps.workingDir;
+    if (deps.getWorkingDir && workingDir === undefined) {
+      throw new WechatFilePathError('WORKING_DIR_UNAVAILABLE');
+    }
+    safePath = await resolveFileWithinWorkingDir(parsed.data.absPath, workingDir);
   } catch (error) {
     const errorCode =
       error instanceof WechatFilePathError
@@ -152,14 +151,35 @@ async function resolveFileWithinWorkingDir(
   candidate: string,
   workingDir: string | undefined,
 ): Promise<string> {
-  if (!workingDir) throw new WechatFilePathError('WORKING_DIR_UNAVAILABLE');
   if (!path.isAbsolute(candidate)) throw new WechatFilePathError('PATH_MUST_BE_ABSOLUTE');
-  const [root, file] = await Promise.all([fs.realpath(workingDir), fs.realpath(candidate)]);
+  const real = await fs.realpath(candidate);
+  if (await isRegularImageFile(real)) return real;
+  if (!workingDir) throw new WechatFilePathError('WORKING_DIR_UNAVAILABLE');
+  const [root, file] = [await fs.realpath(workingDir), real];
   const relative = path.relative(root, file);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new WechatFilePathError('PATH_OUT_OF_BOUNDS');
   }
   return file;
+}
+
+async function isRegularImageFile(file: string): Promise<boolean> {
+  const handle = await fs.open(file, 'r');
+  try {
+    if (!(await handle.stat()).isFile()) return false;
+    const head = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    const bytes = head.subarray(0, bytesRead);
+    const starts = (sig: number[], at = 0) => sig.every((b, i) => bytes[at + i] === b);
+    return (
+      starts([0x89, 0x50, 0x4e, 0x47]) ||
+      starts([0xff, 0xd8, 0xff]) ||
+      starts([0x47, 0x49, 0x46, 0x38]) ||
+      (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8))
+    );
+  } finally {
+    await handle.close();
+  }
 }
 
 class WechatFilePathError extends Error {

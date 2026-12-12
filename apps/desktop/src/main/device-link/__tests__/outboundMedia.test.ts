@@ -1,28 +1,26 @@
-/**
- * outboundMedia.test.ts — 控制端出方向附件改写:上传 OSS + 替换为引用串。
- * mock mediaTransfer + imageCacheStore,验 scheme 路由 / 双形态(send block / enqueue files)/
- * 失败传播 / 非媒体 channel 与无附件透传。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
 const uploadBuffer = vi.hoisted(() => vi.fn());
-vi.mock('../mediaTransfer', () => ({ uploadLocalFile, uploadBuffer, mimeOf: () => 'text/plain' }));
+const removeRemote = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../mediaTransfer.desktop', () => ({ uploadLocalFile, uploadBuffer, removeRemote, mimeOf: () => 'text/plain' }));
 
 const resolveSafe = vi.hoisted(() => vi.fn());
-vi.mock('../../imageCacheStore', () => ({ resolveSafe }));
+vi.mock('../../imageCacheStore.desktop', () => ({ resolveSafe }));
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
 import { rewriteOutboundMedia, withPeerAttachmentUpload, __testing } from '../outboundMedia';
+import { withSourceFileAccessRecovery } from '../sourceFileAccessRecovery';
 import { buildPeerAttachmentRef, parsePeerAttachmentRef } from '@cindy/device-link';
 import { buildUserMessageAttachmentPayload } from '../../../renderer/lib/messageAttachmentPayload';
+import { stringifyUserContent } from '../../../renderer/lib/imageRef';
 import { REVIEW_START_REQUEST_LIMITS } from '../../maker-ipc/reviewStartHandler';
 
-// Authorization/snapshot behavior has its own filesystem-backed regression suite.
 vi.mock('../../maker-ipc/reviewOutboundInput', () => ({
   withPreparedOutboundReview: (request: unknown, upload: (value: unknown) => unknown) => upload(request),
 }));
@@ -49,6 +47,98 @@ beforeEach(() => {
 });
 
 describe('rewriteOutboundMedia — channel gating', () => {
+  it('confirms the denied original and resumes its upload without changing the draft payload', async () => {
+    const file = '/private/wechat/test.pdf';
+    const args = ['session', { type: 'user', content: [{ type: 'file', path: file }] }];
+    const denied = Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+    uploadLocalFile.mockRejectedValueOnce(denied);
+    const selectFile = vi.fn(async () => file);
+    const result = await withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', args));
+    expect(isAttachmentOssRef((result[1] as { content: Array<{ path: string }> }).content[0].path)).toBe(true);
+    expect(selectFile).toHaveBeenCalledWith(file);
+    expect(uploadLocalFile).toHaveBeenCalledTimes(2);
+    expect((args[1] as { content: Array<{ path: string }> }).content[0].path).toBe(file);
+  });
+
+  it('discards an uploaded object if its owner becomes stale while retaining the sent image', async () => {
+    let current = true;
+    const file = '/private/wechat/test.pdf';
+    const signal = new AbortController().signal;
+    await expect(withSourceFileAccessRecovery({ signal, selectFile: async () => file, assertCurrent: () => { if (!current) throw new Error('stale'); } },
+      () => withPeerAttachmentUpload(async () => null,
+        () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: file }] }]),
+        async () => { current = false; }))).rejects.toThrow('stale');
+    expect(uploadLocalFile).toHaveBeenCalledWith(file, expect.objectContaining({ signal, assertCurrent: expect.any(Function) }));
+    expect(removeRemote).toHaveBeenCalledWith('cindy/device-link/u/x.png');
+  });
+
+  it('discards earlier objects in the same unsent batch when a later file loses its owner', async () => {
+    const controller = new AbortController();
+    let current = true;
+    uploadLocalFile.mockResolvedValueOnce({ key: 'first-object', size: 1, contentType: 'application/octet-stream', sha256: SHA256 });
+    uploadLocalFile.mockImplementationOnce(async () => { current = false; controller.abort(); throw new Error('UPLOAD_CANCELLED'); });
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => { if (!current) throw new Error('stale'); } },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/first' }, { type: 'file', path: '/second' }] }]))).rejects.toThrow('stale');
+    expect(removeRemote).toHaveBeenCalledExactlyOnceWith('first-object');
+  });
+
+  it.each([null, '/private/another.pdf'])('keeps the original unsent when confirmation returns %s', async selected => {
+    const file = '/private/wechat/test.pdf';
+    uploadLocalFile.mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'open', path: file }));
+    await expect(withSourceFileAccessRecovery({ selectFile: async () => selected, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: file }] }]))
+    ).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    expect(uploadLocalFile).toHaveBeenCalledOnce();
+  });
+
+  it('does not read again after the confirmation owner changes', async () => {
+    const file = '/private/wechat/test.pdf';
+    let current = true;
+    uploadLocalFile.mockRejectedValue(Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file }));
+    await expect(withSourceFileAccessRecovery({
+      selectFile: async () => { current = false; return file; },
+      assertCurrent: () => { if (!current) throw new Error('cancelled'); },
+    }, () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: file }] }]))
+    ).rejects.toThrow('cancelled');
+    expect(uploadLocalFile).toHaveBeenCalledOnce();
+  });
+
+  it('asks once per denied file and does not confirm transport failures', async () => {
+    const file = '/private/wechat/test.pdf';
+    const selectFile = vi.fn(async () => file);
+    const run = () => withSourceFileAccessRecovery({ selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: file }] }]));
+    uploadLocalFile.mockRejectedValue(Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file }));
+    await expect(run()).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    expect(selectFile).toHaveBeenCalledOnce();
+    expect(uploadLocalFile).toHaveBeenCalledTimes(2);
+    selectFile.mockClear();
+    uploadLocalFile.mockRejectedValue(new Error('network'));
+    await expect(run()).rejects.toThrow('network');
+    expect(selectFile).not.toHaveBeenCalled();
+  });
+
+  it('isolates a cancelled confirmation from another controller send', async () => {
+    const first = '/private/one.pdf';
+    const second = '/private/two.pdf';
+    const attempted = new Set<string>();
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      if (!attempted.has(file)) {
+        attempted.add(file);
+        throw Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+      }
+      return { key: 'cindy/device-link/u/ok.pdf', size: 10, contentType: 'application/pdf', sha256: SHA256 };
+    });
+    const send = (file: string, selected: string | null) => withSourceFileAccessRecovery({
+      selectFile: async source => { expect(source).toBe(file); return selected; }, assertCurrent: () => {},
+    }, () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: file }] }]));
+    const [cancelled, completed] = await Promise.allSettled([send(first, null), send(second, second)]);
+    expect(cancelled.status).toBe('rejected');
+    expect(completed.status).toBe('fulfilled');
+    if (completed.status === 'fulfilled') expect(isAttachmentOssRef((completed.value[1] as { content: Array<{ path: string }> }).content[0].path)).toBe(true);
+    expect(uploadLocalFile.mock.calls.map(([file]) => file)).toEqual([first, second, second]);
+  });
   it.each([
     ['count', () => Array.from({ length: 21 }, () => ({ name: 'a', path: '/controller/a' }))],
     ['metadata', () => [{ name: 'a', path: '/controller/a' }, { name: 'x'.repeat(4097), path: '/controller/b' }]],
@@ -86,11 +176,66 @@ describe('rewriteOutboundMedia — channel gating', () => {
       sourceSessionId: 'source', attachments: [{ name: 'notes.md', path: '/controller/notes.md' }],
     }])).rejects.toThrow('upload failed');
   });
+  it.each(['EPERM', 'EACCES'])('classifies %s on the source file without exposing its path', async code => {
+    const file = '/private/wechat/temp/drag/inventory.xlsx';
+    uploadLocalFile.mockRejectedValue(Object.assign(new Error(`${code}: open '${file}'`), {
+      code, syscall: 'open', path: file,
+    }));
+    await expect(rewriteOutboundMedia('maker:send', ['session', {
+      type: 'user', content: [{ type: 'file', path: file }],
+    }])).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED',
+      message: '[DEVICE_LINK_MEDIA_ACCESS_DENIED] Cannot read the source attachment. Save a copy to an accessible folder, remove the original attachment, and add the copy again.',
+    });
+  });
+
+  it.each(['open', 'fstat', 'read'])('does not try OSS after the peer source %s is denied', async syscall => {
+    const file = '/private/source.xlsx';
+    const direct = vi.fn().mockRejectedValue(Object.assign(new Error('access denied'), {
+      code: 'EPERM', syscall, path: file,
+    }));
+    await expect(withPeerAttachmentUpload(direct, () => rewriteOutboundMedia('maker:send', ['session', {
+      type: 'user', content: [{ type: 'file', path: file }],
+    }]))).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('does not classify transport or another file permission error as source access denial', async () => {
+    for (const details of [
+      { code: 'EACCES', syscall: 'connect' },
+      { code: 'EPERM', syscall: 'open', path: '/other/cache' },
+      { code: 'EACCES', syscall: 'fstat' },
+      { code: 'EPERM', syscall: 'read' },
+      {},
+    ]) {
+      const error = Object.assign(new Error('upload failed'), details);
+      uploadLocalFile.mockRejectedValue(error);
+      await expect(rewriteOutboundMedia('maker:send', ['session', {
+        type: 'user', content: [{ type: 'file', path: '/source.xlsx' }],
+      }])).rejects.toBe(error);
+    }
+  });
+
+  it('propagates foreground cancellation to peer upload and never falls back to OSS', async () => {
+    const controller = new AbortController();
+    const direct = vi.fn(async (_source: string | Buffer, _mime?: string, signal?: AbortSignal) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      throw new Error('FILE_PEER_CANCELLED');
+    });
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => { controller.signal.throwIfAborted(); } },
+      () => withPeerAttachmentUpload(direct, () => rewriteOutboundMedia('maker:send', ['session', {
+        type: 'user', content: [{ type: 'file', path: '/controller/a.txt' }],
+      }])))).rejects.toThrow();
+    expect(direct).toHaveBeenCalledOnce();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
   it('uses peer staging for exact file bytes, preserves the name and retains OSS fallback', async () => {
     const direct = vi.fn(async () => buildPeerAttachmentRef({ ticket: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', size: 10, sha256: SHA256, mimeType: 'text/plain' }));
     const args = ['session', { type: 'user', content: [{ type: 'file', path: '/controller/a.txt', originalName: 'a.txt' }] }];
     const result = await withPeerAttachmentUpload(direct, () => rewriteOutboundMedia('maker:send', args));
-    const ref = (result[1] as any).content[0].path;
+    const ref = (result[1] as { content: Array<{ path: string }> }).content[0].path;
     expect(parsePeerAttachmentRef(ref)?.originalName).toBe('a.txt');
     expect(uploadLocalFile).not.toHaveBeenCalled();
     await withPeerAttachmentUpload(async () => null, () => rewriteOutboundMedia('maker:send', args));
@@ -152,6 +297,54 @@ describe('rewriteOutboundMedia — channel gating', () => {
 });
 
 describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', () => {
+  it('keeps clipboard images with their original messages when a steer upload finishes before an enqueue', async () => {
+    const first = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAH0lEQVR4nGOQTFEmiN7xSxJEDKMGjRo0atCoQZQZBADzWUiQfHtWjwAAAABJRU5ErkJggg==';
+    const second = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAH0lEQVR4nGM4mKJMEL3jP0gQMYwaNGrQqEGjBlFmEAD1CkSfCcMZTgAAAABJRU5ErkJggg==';
+    const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    const pending = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    uploadBuffer.mockImplementation(async (bytes: Buffer) => {
+      if (uploadBuffer.mock.calls.length === 1) {
+        started.resolve();
+        await pending.promise;
+      }
+      const sha256 = hash(bytes);
+      return { key: `cindy/device-link/u/${sha256}.png`, contentType: 'image/png', size: bytes.length, sha256 };
+    });
+    const send = async (channel: string, task: string, pngs: string[]) => {
+      const attachments = buildUserMessageAttachmentPayload(pngs.map((base64, i) => ({
+        id: `paste-${i}`, name: 'clipboard.png', path: 'clipboard://paste-1',
+        category: 'image', ext: '.png', mimeType: 'image/png', size: Buffer.byteLength(base64, 'base64'), base64,
+        ...(i === 1 ? { url: '' } : {}),
+      })), 'remote-device');
+      const [target, sent] = await rewriteOutboundMedia(channel, [task, {
+        clientId: `message-${task}`, files: attachments.serializedFiles,
+        persistedContent: stringifyUserContent('look', attachments.persistImageRefs),
+      }]);
+      expect(target).toBe(task);
+      const item = sent as { clientId: string; files: Array<{ url: string }>; persistedContent: string };
+      const images = JSON.parse(item.persistedContent).images;
+      expect(item.clientId).toBe(`message-${task}`);
+      expect(images).toHaveLength(pngs.length);
+      pngs.forEach((png, i) => {
+        const bytes = Buffer.from(png, 'base64');
+        const sha256 = hash(bytes);
+        expect(parseAttachmentOssRef(item.files[i].url)?.sha256).toBe(sha256);
+        expect(images[i]).toEqual({ url: item.files[i].url, mimeType: 'image/png', originalName: 'clipboard.png', size: bytes.length, sha256 });
+      });
+      expect(item.persistedContent).not.toContain('clipboard://');
+    };
+    const enqueue = send('maker:input:enqueue', 'first-task', [first, second]);
+    await started.promise;
+    try {
+      await send('maker:input:steer', 'second-task', [second]);
+    } finally {
+      pending.resolve();
+      await enqueue;
+    }
+    expect(uploadBuffer).toHaveBeenCalledTimes(3);
+  });
+
   it('sends a shared Desktop attachment without leaking local optimistic/retry paths', async () => {
     uploadLocalFile.mockResolvedValue({ key: 'cindy/device-link/shared-task/shared/u/file.pdf', size: 10, contentType: 'application/pdf', sha256: SHA256 });
     const file = { name: 'file.pdf', path: '/local/file.pdf', mimeType: 'application/pdf', category: 'file' };
@@ -197,7 +390,6 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       persistedContent: string;
     };
 
-    // 两个附件各只上传一次(persistedContent 复用 refMap,不再额外上传)。
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
 
     const imgRef = out.files[0].url;
@@ -207,7 +399,6 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
     expect(out.files[0]).toMatchObject({ size: 1, sha256: SHA256 });
     expect(out.files[1]).toMatchObject({ size: 1, sha256: SHA256 });
 
-    // persistedContent 用同一批引用(images→url、files→path),与 files[] 对齐。
     const pc = JSON.parse(out.persistedContent) as {
       images: Array<{ url: string; size: number; sha256: string }>;
       files: Array<{ path: string; size: number; sha256: string }>;
@@ -232,7 +423,7 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       persistedContent: string;
     };
     expect(isAttachmentOssRef(out.files[0].url)).toBe(true);
-    expect(out.persistedContent).toBe('not-json{'); // 解析失败原样
+    expect(out.persistedContent).toBe('not-json{');
   });
 });
 
@@ -413,7 +604,6 @@ describe('rewriteOutboundMedia — enqueue files 形态', () => {
     ['absolute PDF path', undefined, 'report.pdf', 'application/pdf'],
     ['media blob', `cindy-media://blobs/${SHA256}.png`, 'picture.png', 'image/png'],
   ])('preserves host-owned %s when sending an existing queue item', async (_label, url, name, mimeType) => {
-    // These POSIX paths describe the remote host, regardless of the test platform.
     const hostPath = `/remote/cache/sess/${name}`;
     const item = {
       clientId: 'already-queued',

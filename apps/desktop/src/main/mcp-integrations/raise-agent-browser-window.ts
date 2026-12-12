@@ -5,13 +5,31 @@ const FOCUS_RETRY_MS = 150;
 
 type RuntimeCall = Pick<BrowserControlRuntime, 'call'>;
 
-/**
- * Bring the headed automation Chrome to the front after `start`.
- *
- * Normal automation starts headed Chrome without a startup window so agent-only
- * reads cannot steal focus. This user-initiated path waits for CDP readiness,
- * creates one foreground tab when needed, and then focuses it.
- */
+type TabEntry = {
+  targetId?: string;
+  suggestedTargetId?: string;
+  type?: string;
+  url?: string;
+};
+
+const NON_PAGE_URL_PREFIXES = [
+  'chrome-extension://',
+  'chrome://',
+  'chrome-untrusted://',
+  'devtools://',
+  'edge://',
+  'brave://',
+  'vivaldi://',
+  'opera://',
+];
+
+function isPageTarget(tab: TabEntry): boolean {
+  const type = tab.type?.trim().toLowerCase();
+  if (type && type !== 'page') return false;
+  const url = (tab.url ?? '').trim().toLowerCase();
+  return !NON_PAGE_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
+}
+
 export async function raiseAgentBrowserWindow(
   runtime: RuntimeCall,
   options?: { sleep?: (ms: number) => Promise<void> },
@@ -20,7 +38,7 @@ export async function raiseAgentBrowserWindow(
   for (let attempt = 0; attempt < FOCUS_ATTEMPTS; attempt += 1) {
     const state = await readTabState(runtime);
     if (state.targetId) {
-      await runtime.call({ action: 'focus', targetId: state.targetId });
+      await focusTarget(runtime, state.targetId);
       return;
     }
     if (state.running) {
@@ -36,12 +54,19 @@ export async function raiseAgentBrowserWindow(
       if (!targetId) {
         throw new Error('Agent browser login tab opened without a target ID');
       }
-      await runtime.call({ action: 'focus', targetId });
+      await focusTarget(runtime, targetId);
       return;
     }
     if (attempt < FOCUS_ATTEMPTS - 1) {
       await sleep(FOCUS_RETRY_MS);
     }
+  }
+}
+
+async function focusTarget(runtime: RuntimeCall, targetId: string): Promise<void> {
+  const focused = await runtime.call({ action: 'focus', targetId });
+  if (!focused.ok) {
+    throw new Error(focused.message ?? 'Failed to focus the Agent browser window');
   }
 }
 
@@ -52,14 +77,19 @@ async function readTabState(
   const data = tabsRes.data as
     | {
         running?: boolean;
-        tabs?: Array<{ targetId?: string; suggestedTargetId?: string }>;
+        tabs?: Array<{
+          targetId?: string;
+          suggestedTargetId?: string;
+          type?: string;
+          url?: string;
+        }>;
       }
     | undefined;
   const tabs = data?.tabs;
-  const first = Array.isArray(tabs) ? tabs[0] : undefined;
+  const page = Array.isArray(tabs) ? tabs.find(isPageTarget) : undefined;
   return {
     running: data?.running === true,
-    targetId: first?.suggestedTargetId ?? first?.targetId,
+    targetId: page?.suggestedTargetId ?? page?.targetId,
   };
 }
 

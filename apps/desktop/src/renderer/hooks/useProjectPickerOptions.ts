@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
-import { extractDisplayName } from '@/features/cc-agent/lib/projectGrouping';
+import { extractDisplayName, normalizeProjectAliases, projectIdentityKey, projectKeyComparisonKey } from '@/features/cc-agent/lib/projectGrouping';
+import { useProjectAliases } from '@/features/cc-agent/hooks/useProjectAliases';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 
 export type ProjectPickerEmptyLabelMode = 'generic' | 'dialogue';
@@ -10,28 +11,27 @@ function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-/**
- * Shared project picker source for creation surfaces.
- *
- * The persistent recent_workdirs table is independent of live sessions, so a
- * project remains selectable after all sessions under it are archived/deleted.
- */
 export function useProjectPickerOptions(): FolderPickerOption[] {
   const { entries } = useRecentWorkdirs();
+  const { aliases } = useProjectAliases();
+  const localPlatform = window.electronAPI.platform;
 
   return useMemo<FolderPickerOption[]>(() => {
+    const projectAliases = normalizeProjectAliases(aliases, localPlatform);
     const posixAll = entries.map((entry) => toPosixPath(entry.path));
     return entries.map((entry, idx) => {
       const posix = posixAll[idx];
       const { name } = extractDisplayName(posix, posixAll);
+      const projectKey = projectIdentityKey('local', entry.path, null);
+      const alias = projectAliases.get(projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey);
       return {
         path: entry.path,
-        name,
+        name: alias ?? name,
         description: posix,
         missing: entry.exists === false,
       };
     });
-  }, [entries]);
+  }, [entries, aliases, localPlatform]);
 }
 
 export function getProjectPickerDisplayName(

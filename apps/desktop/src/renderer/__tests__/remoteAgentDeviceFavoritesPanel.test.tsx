@@ -1,16 +1,8 @@
 // @vitest-environment jsdom
-/**
- * 收藏另一台电脑上的模型(远程 Agent),用起来与本机收藏一样(model-selector-unified §1.5「远程收藏按
- * 被控电脑共享」):
- *   1. 浏览那台电脑的目录时点 ☆:写进任务所在电脑那一份收藏(运行位置编进 providerId),不读写那台
- *      电脑自己的收藏;
- *   2. 回到任务所在电脑的目录,收藏区照样列出它,来源名带那台电脑;选中 = 在那台电脑上运行;
- *   3. 那台的目录读不到时置灰列出;目录里已没有这个模型时不显示,收藏保留;
- *   4. 被控电脑上的任务:收藏读写被控电脑那一份(经设备互联)。
- */
+import type { ModelSelectorContentBaseProps } from '../components/new-chat/ModelSelector';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   agentDeviceFavoriteSource,
   MODEL_FAVORITES_APPLY,
@@ -18,6 +10,8 @@ import {
   type ModelFavoriteMutation,
   type RemoteModelFavorite,
 } from '@cindy/device-link';
+
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -46,6 +40,17 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
+const pluginLocations = vi.hoisted(() => ({ devices: [] as { deviceId: string; name: string }[] }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: ({ leadAgentDeviceId }: { leadAgentDeviceId?: string | null }) => ({
+    devices: pluginLocations.devices,
+    leadAgentDeviceId: leadAgentDeviceId ?? null,
+  }),
+}));
+vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()),
+  useModelPickerAgents: () => ['claude-code'],
+}));
 
 vi.mock('@/hooks/useAgentCapabilities', () => ({
   evictDeviceCapabilities: vi.fn(),
@@ -145,6 +150,8 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 }));
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { PluginModelPickerDialog } from '@/cindy-brain/PluginModelPickerViews';
 import { __resetForTest as resetEnginePrefs } from '@/state/modelEnginePrefs';
 import {
   __resetForTest as resetFavorites,
@@ -160,7 +167,6 @@ import type { ProviderShareCommand } from '../../shared/providerShare';
 const devices = [{ deviceId: 'device-c', name: 'Studio' }];
 const C_SOURCE = agentDeviceFavoriteSource({ deviceId: 'device-c', providerId: 'c-open' });
 
-/** 设备互联:被控电脑 device-b 上的一份收藏(其他电脑的读写都记下来,应当一次都没有)。 */
 let remoteLists: Record<string, RemoteModelFavorite[]>;
 let invoke: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -213,13 +219,13 @@ const rowOf = (scope: HTMLElement, name: string) =>
 
 function renderPanel(
   remoteAgent: Partial<React.ComponentProps<typeof ModelSelectorContent>['remoteAgent']> = {},
-  props: Partial<React.ComponentProps<typeof ModelSelectorContent>> = {},
+  props: Partial<ModelSelectorContentBaseProps> = {},
 ) {
   const onUnifiedSelect = vi.fn(async () => true);
   const onRelocate = vi.fn(async () => true);
   const onProviderChange = vi.fn();
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -232,6 +238,10 @@ function renderPanel(
       ...props,
     }),
   );
+  if (!remoteAgent.selectedDeviceId) {
+    const allTab = document.querySelector<HTMLElement>('[data-rail-item="all"]');
+    if (allTab && allTab.getAttribute('aria-pressed') !== 'true') fireEvent.click(allTab);
+  }
   return { onUnifiedSelect, onRelocate, onProviderChange };
 }
 
@@ -248,7 +258,6 @@ describe('本机任务:收藏另一台电脑上的模型', () => {
     expect(listModelFavorites()).toEqual([
       expect.objectContaining({ providerId: C_SOURCE, modelId: 'c-model', agent: 'cc' }),
     ]);
-    // 那台电脑的视图里照样列出这条收藏(还原成那台的真实 providerId)。
     expect(within(favoritesGroup()).getByText('C Model')).toBeTruthy();
     expect(invoke.mock.calls.some(([deviceId]) => deviceId === 'device-c')).toBe(false);
   });
@@ -259,7 +268,6 @@ describe('本机任务:收藏另一台电脑上的模型', () => {
     const { onUnifiedSelect, onProviderChange } = renderPanel();
     const row = rowOf(favoritesGroup(), 'C Model');
     expect(within(row).getByText('C Open · Studio')).toBeTruthy();
-    // 配置在那台电脑的目录里调,这里不出配置浮层。
     expect(within(row).queryByRole('button', { name: '自定义' })).toBeNull();
     await act(async () => {
       fireEvent.click(row);
@@ -320,7 +328,6 @@ describe('本机任务:收藏另一台电脑上的模型', () => {
         currentProviderId: 'c-open',
       },
     );
-    // 打开时停在那台的目录;切回本机目录(「全部」视图,按本机供应商筛的格不列其他电脑的收藏)。
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '全部' }));
     });
@@ -360,6 +367,162 @@ describe('本机任务:收藏另一台电脑上的模型', () => {
   });
 });
 
+describe('本机这份用不了：可明确选择另一台电脑上的同一供应商', () => {
+  const askDevices = [...devices, { deviceId: 'share:one', name: 'one' }];
+  const copyOf = (local: object) => ({ ...local, connected: true, remoteInvocationEnabled: true });
+  beforeEach(() => {
+    const local = catalogs.local[0] as object;
+    const studio = catalogs.byDevice['device-c'];
+    const shared = catalogs.byDevice['share:one'];
+    catalogs.local[0] = { ...local, connected: false };
+    catalogs.byDevice['device-c'] = [...studio!, copyOf(local)];
+    catalogs.byDevice['share:one'] = [copyOf(local)];
+    onTestFinished(() => {
+      catalogs.local[0] = local;
+      catalogs.byDevice['device-c'] = studio!;
+      if (shared) catalogs.byDevice['share:one'] = shared; else delete catalogs.byDevice['share:one'];
+    });
+  });
+  const renderPicker = () => {
+    const onUnifiedSelect = vi.fn(async (_selection: { agentDevice?: unknown }) => true);
+    render(
+      <ConfirmDialogProvider>
+        <ModelSelectorContent purpose="chat"
+          modelId="a-model" effort="high" onModelChange={vi.fn()} onEffortChange={vi.fn()}
+          currentProviderId="a-local" onProviderChange={vi.fn()} vendorKey="cc"
+          onUnifiedSelect={onUnifiedSelect} remoteAgent={{ devices: askDevices, selectedDeviceId: null }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    return onUnifiedSelect;
+  };
+  const pick = async (rail: string, model: string) => {
+    await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${rail}"]`)!));
+    await act(async () => fireEvent.click(rowOf(list(), model)));
+  };
+
+  it('浏览时显示本机不可用原因，点击直接选择 Studio', async () => {
+    const onUnifiedSelect = renderPicker();
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:device-c:a-local"]')!));
+    const row = rowOf(list(), 'A Model');
+    expect(within(row).getByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeTruthy();
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(row));
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'a-local', modelId: 'a-model', agentDevice: { deviceId: 'device-c', name: 'Studio' },
+    }));
+  });
+
+  it('分享的同一供应商、只有那台电脑才有的供应商：直接用，不问', async () => {
+    const onUnifiedSelect = renderPicker();
+    await pick('remote:share:one:a-local', 'A Model');
+    await pick('remote:device-c:c-open', 'C Model');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(onUnifiedSelect.mock.calls.map(([selection]) => selection.agentDevice)).toEqual([
+      { deviceId: 'share:one', name: 'one' },
+      { deviceId: 'device-c', name: 'Studio' },
+    ]);
+  });
+
+  it('任务所在电脑从未配置的内置占位条目：远程列表行与收藏行均不误报不可用，已配置断连仍提示', async () => {
+    const prevLocal = [...catalogs.local];
+    const prevDeviceB = [...catalogs.byDevice['device-b']!];
+    const prevDeviceC = [...catalogs.byDevice['device-c']!];
+    const unconfiguredAnthropic = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: { 'claude-code': {} },
+      connected: false,
+      models: { 'claude-code': [] },
+    };
+    const remoteAnthropic = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: { 'claude-code': {} },
+      connected: true,
+      remoteInvocationEnabled: true,
+      subscriptionAccountKeys: ['studio-claude'],
+      models: {
+        'claude-code': [{
+          id: 'claude-sonnet-4-6',
+          name: 'Claude Sonnet 4.6',
+          contextWindow: 200000,
+          efforts: ['low', 'high'],
+          defaultEffort: 'high',
+        }],
+      },
+    };
+    onTestFinished(() => {
+      catalogs.local = prevLocal;
+      catalogs.byDevice['device-b'] = prevDeviceB;
+      catalogs.byDevice['device-c'] = prevDeviceC;
+    });
+
+    catalogs.local = [prevLocal[0]!, unconfiguredAnthropic];
+    catalogs.byDevice['device-c'] = [...prevDeviceC, remoteAnthropic];
+    addModelFavorite({
+      providerId: agentDeviceFavoriteSource({ deviceId: 'device-c', providerId: 'anthropic' }),
+      modelId: 'claude-sonnet-4-6',
+      agent: 'cc',
+      effort: 'high',
+    });
+
+    renderPanel();
+    const favRow = rowOf(favoritesGroup(), 'Claude Sonnet 4.6');
+    expect(within(favRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeNull();
+    expect(within(favRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableOn')).toBeNull();
+
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:device-c:anthropic"]')!));
+    const remoteRows = within(list())
+      .getAllByText('Claude Sonnet 4.6')
+      .map((el) => el.closest('[data-unified-anchor]') as HTMLElement);
+    expect(remoteRows.length).toBeGreaterThanOrEqual(2);
+    for (const remoteRow of remoteRows) {
+      expect(within(remoteRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeNull();
+      expect(within(remoteRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableOn')).toBeNull();
+    }
+
+    cleanup();
+    catalogs.byDevice['device-b'] = [...prevDeviceB, unconfiguredAnthropic];
+    remoteLists['device-b'] = [{
+      uid: 'fav-remote-anthropic',
+      providerId: agentDeviceFavoriteSource({ deviceId: 'device-c', providerId: 'anthropic' }),
+      modelId: 'claude-sonnet-4-6',
+      agent: 'cc',
+      effort: 'high',
+    }];
+    renderPanel(
+      { homeDeviceId: 'device-b', homeDeviceName: 'Linux Box' },
+      { deviceId: 'device-b', modelId: 'b-model', currentProviderId: 'b-main' },
+    );
+    await act(async () => {});
+    const homeFavRow = rowOf(favoritesGroup(), 'Claude Sonnet 4.6');
+    expect(within(homeFavRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableOn')).toBeNull();
+    expect(within(homeFavRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeNull();
+
+    cleanup();
+    catalogs.local = [prevLocal[0]!, { ...unconfiguredAnthropic, removed: false }];
+    renderPanel();
+    const retainedFavRow = rowOf(favoritesGroup(), 'Claude Sonnet 4.6');
+    expect(within(retainedFavRow).getByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeTruthy();
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:device-c:anthropic"]')!));
+    const retainedRemoteRows = within(list())
+      .getAllByText('Claude Sonnet 4.6')
+      .map((el) => el.closest('[data-unified-anchor]') as HTMLElement);
+    expect(retainedRemoteRows.length).toBeGreaterThanOrEqual(2);
+    for (const retainedRemoteRow of retainedRemoteRows) {
+      expect(within(retainedRemoteRow).getByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeTruthy();
+    }
+  });
+});
+
 describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
   it('浏览第三台电脑时点 ☆ 经设备互联写进被控电脑的收藏,回到被控电脑目录照样列出', async () => {
     renderPanel(
@@ -380,7 +543,6 @@ describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
       },
     ]);
     expect(invoke.mock.calls.some(([deviceId]) => deviceId === 'device-c')).toBe(false);
-    // 本机自己的收藏不动。
     expect(listModelFavorites()).toEqual([]);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '全部' }));
@@ -393,7 +555,8 @@ describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
       { uid: 'fav-9', providerId: 'b-main', modelId: 'b-model', agent: 'cc' },
     ];
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
+        remoteAgent: undefined,
         modelId: 'b-model',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -410,6 +573,60 @@ describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
   });
 });
 
+describe('插件临时收藏保留执行来源', () => {
+  it.each([
+    { source: 'device', rail: 'all', namesake: true },
+    { source: 'device', rail: 'favorites', namesake: false },
+    { source: 'share', rail: 'all', namesake: true },
+    { source: 'share', rail: 'favorites', namesake: false },
+  ])('$source / $rail / local namesake=$namesake', async ({ source, rail, namesake }) => {
+    setDataOwnerGeneration('recipient', 1);
+    setModelFavoritesOwner('recipient');
+    const share = {
+      shareId: 'temporary', memberId: 'member-temporary', providerId: 'a-local', providerLabel: 'A Local',
+      hostDeviceId: 'host', deviceName: 'Host', status: 'active' as const, hostOnline: true, hostCapable: true,
+      owner: { displayName: 'Shared', avatarUrl: null, region: 'global' as const },
+    };
+    reconcileProviderShareFavorites({
+      received: source === 'share' ? [share] : [], confirmedRegions: ['global'],
+      ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 },
+    });
+    const deviceId = source === 'share' ? 'share:temporary' : 'device-temporary';
+    const modelId = namesake ? 'a-model' : 'remote-only';
+    if (source === 'device') {
+      const local = catalogs.local[0];
+      catalogs.local[0] = { ...(local as object), runLocation: deviceId };
+      onTestFinished(() => { catalogs.local[0] = local; });
+    }
+    pluginLocations.devices = [{ deviceId, name: 'Temporary source' }];
+    catalogs.byDevice[deviceId] = [{
+      ...(catalogs.local[0] as object), remoteInvocationEnabled: true,
+      models: { 'claude-code': [{ id: modelId, name: 'Temporary Remote Model', efforts: ['low', 'high'], defaultEffort: 'high' }] },
+    }];
+    const baseline = listModelFavorites();
+    const onAnswer = vi.fn(async () => ({ handled: true, accepted: true }));
+    const { unmount } = render(<PluginModelPickerDialog request={{
+      requestId: 'temporary-favorite', ghostId: 'plugin', ghostName: 'Plugin', allowRemote: true,
+      expiresAt: Date.now() + 90_000,
+      initial: { agentKind: 'cc', providerId: 'a-local', model: 'a-model', effort: 'high', fastMode: false },
+    }} onAnswer={onAnswer} />);
+    await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="remote:${deviceId}:a-local"]`)!));
+    await act(async () => fireEvent.click(within(rowOf(list(), 'Temporary Remote Model')).getByRole('button', { name: '收藏' })));
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+    if (rail === 'favorites') {
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
+    }
+    await act(async () => fireEvent.click(rowOf(favoritesGroup(), 'Temporary Remote Model')));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.modelPicker.useConfiguration' })));
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentDeviceId: deviceId, providerId: 'a-local', model: modelId, agentKind: 'cc',
+    }));
+    unmount();
+    expect(listModelFavorites()).toEqual(baseline);
+    expect(invoke.mock.calls.some(([, channel]) => channel === MODEL_FAVORITES_APPLY)).toBe(false);
+  });
+});
+
 describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
   const share = (id: string) => ({
     shareId: id, memberId: `member-${id}`, providerId: 'a-local', providerLabel: 'A Local',
@@ -422,7 +639,16 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
     received, confirmedRegions: ['global'], ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 },
   });
   const clickRail = async (key: string) => {
+    if (key === 'favorites') {
+      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
+      return;
+    }
     await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${key}"]`)!));
+    if (key === 'all') {
+      const allSub = document.querySelector('[data-picker-sub-tab=":all"]');
+      if (allSub) await act(async () => fireEvent.click(allSub));
+    }
   };
   const favoriteNames = () => [...favoritesGroup().querySelectorAll('[data-unified-anchor]')]
     .map((row) => row.textContent);
@@ -483,10 +709,10 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
     expect(within(list()).queryByRole('group', { name: '收藏' })).toBeNull();
   });
 
-  it('分享下线或授权变化后，缓存目录不能把旧收藏重新显示出来', async () => {
+  it('分享者电脑暂时离线时收藏保留；授权变化后缓存目录不能把旧收藏重新显示出来', async () => {
     renderPanel({ devices: allDevices });
     await act(async () => publish([{ ...shares[0]!, hostOnline: false }, shares[1]!]));
-    expect(within(favoritesGroup()).queryByText('Shared one')).toBeNull();
+    expect(within(favoritesGroup()).getByText('Shared one')).toBeTruthy();
     expect(listModelFavorites()).toHaveLength(4);
     await act(async () => publish());
     expect(within(favoritesGroup()).getByText('Shared one')).toBeTruthy();
@@ -537,7 +763,6 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
       item: expect.objectContaining({ providerId: source, modelId: 'a-model', agent: 'cc', effort: 'high' }),
     }]);
     expect(remoteLists['device-b']).toEqual([expect.objectContaining({ uid: 'home-share', providerId: source, effort: 'high' })]);
-    // 重读被控电脑的列表后，同一行按新配置显示；控制端收藏不动。
     expect(invoke.mock.calls.filter(([, channel]) => channel === MODEL_FAVORITES_GET).length).toBeGreaterThan(1);
     expect(row().querySelector('[data-unified-triple]')?.textContent).toContain('高');
     expect(listModelFavorites()).toEqual(controllerItems);
@@ -554,7 +779,6 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
     remoteLists['device-b'] = [{ uid: 'home-cn', providerId: providerShareFavoriteSource(cn), modelId: 'a-model', agent: 'cc' }];
     const command = vi.fn(async (request: ProviderShareCommand) => {
       if (request.action !== 'received-snapshot') return shares;
-      // Main 只为线索里的区域加载跨区名单；控制端本机收藏只有 global。
       const withCn = request.favoriteRecovery?.regions.includes('cn') ?? false;
       return {
         ownerStamp: { dataOwnerId: 'recipient', ownerGeneration: 1 },
@@ -580,9 +804,8 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
   });
 });
 
-describe('Cindy AI(xd)来源行：只有本机自己的 Cindy AI 保留简介(#6110)', () => {
+describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显示供应商', () => {
   const DESCRIPTION = '用于内容写作、编程与问题分析。';
-  /** 分享者真实电脑名：界面任何位置都不能出现(provider-sharing.md §6)。 */
   const HOST_DEVICE_NAME = 'Magi-Secret-MacBook-Pro';
   const xdShare = {
     shareId: 'magi', memberId: 'member-magi', providerId: 'xd', providerLabel: 'Cindy AI',
@@ -600,18 +823,41 @@ describe('Cindy AI(xd)来源行：只有本机自己的 Cindy AI 保留简介(#6
   let saved: { local: unknown[]; byDevice: Record<string, unknown[]> };
 
   const clickRail = async (key: string) => {
+    if (key === 'favorites') {
+      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
+      return;
+    }
     await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${key}"]`)!));
+    if (key === 'all') {
+      const allSub = document.querySelector('[data-picker-sub-tab=":all"]');
+      if (allSub) await act(async () => fireEvent.click(allSub));
+    }
   };
   const sourceOf = (row: HTMLElement) => row.querySelector('[data-model-source-details]')?.textContent ?? null;
   const rowsOf = (scope: HTMLElement, name: string) =>
     within(scope).getAllByText(name).map((node) => node.closest('[data-unified-anchor]') as HTMLElement);
-  const expectDescription = (row: HTMLElement) => {
+  const expectSupplier = (row: HTMLElement) => {
     expect(sourceOf(row)).toBeNull();
-    expect(within(row).getByText(DESCRIPTION)).toBeTruthy();
+    const supplier = within(row).getByText('Cindy AI');
+    expect(supplier.getAttribute('title')).toBe('Cindy AI');
+    expect(supplier.className).toContain('truncate');
+    expect(within(row).queryByText(DESCRIPTION)).toBeNull();
   };
   const expectSource = (row: HTMLElement, label: string) => {
     expect(sourceOf(row)).toBe(label);
     expect(within(row).queryByText(DESCRIPTION)).toBeNull();
+  };
+  const expectWidthProbe = (...names: string[]) => {
+    const sizer = document.querySelector('[data-width-sizer]') as HTMLElement;
+    expect(sizer).toBeTruthy();
+    for (const name of names) expect(within(sizer).getAllByText(name).length).toBeGreaterThan(0);
+    expect(sourceOf(sizer)).toBeNull();
+    expect(within(sizer).queryAllByRole('option', { hidden: true })).toEqual([]);
+    expect(within(sizer).queryAllByRole('button', { hidden: true })).toEqual([]);
+    expect(within(sizer).queryByText(DESCRIPTION)).toBeNull();
+    expect(sizer.textContent).not.toContain(HOST_DEVICE_NAME);
+    return sizer;
   };
   const SHARED_LABEL = 'Cindy AI · 来自 Magi 的分享 · 供应商组 · 2 台电脑';
   const REMOTE_LABEL = 'Cindy AI · Studio';
@@ -646,51 +892,50 @@ describe('Cindy AI(xd)来源行：只有本机自己的 Cindy AI 保留简介(#6
     Object.assign(catalogs.byDevice, saved.byDevice);
   });
 
-  it.each(['favorites', 'all'])('「%s」：分享来的与其他电脑上的 Cindy AI 显示来源，本机 Cindy AI 保留简介', async (rail) => {
+  it.each(['favorites', 'all'])('「%s」：分享来的与其他电脑上的 Cindy AI 显示来源，本机 Cindy AI 原描述行显示供应商', async (rail) => {
     renderPanel({ devices: xdDevices });
     await clickRail(rail);
     expectSource(rowOf(favoritesGroup(), SHARED), SHARED_LABEL);
     expectSource(rowOf(favoritesGroup(), REMOTE), REMOTE_LABEL);
-    // 本机 Cindy AI：收藏区与「全部」里的供应商分组都只显示简介。
-    for (const row of rowsOf(list(), LOCAL)) expectDescription(row);
+    for (const row of rowsOf(list(), LOCAL)) expectSupplier(row);
     expect(document.body.textContent).not.toContain(HOST_DEVICE_NAME);
   });
 
-  it('单供应商分栏保持现有简介写法', async () => {
+  it('单供应商分栏复用原描述行显示供应商', async () => {
     renderPanel({ devices: xdDevices });
     await clickRail('remote:share:magi:xd');
-    for (const row of rowsOf(list(), SHARED)) expectDescription(row);
-    await clickRail('remote:device-c:xd');
-    for (const row of rowsOf(list(), REMOTE)) expectDescription(row);
+    for (const row of rowsOf(list(), SHARED)) expectSupplier(row);
+    expect(document.querySelector('[data-rail-item="remote:device-c:xd"]')).not.toBeNull();
     await clickRail('provider:xd');
-    for (const row of rowsOf(list(), LOCAL)) expectDescription(row);
+    for (const row of rowsOf(list(), LOCAL)) expectSupplier(row);
   });
 
-  it('定宽测量行与可见行同一判断', async () => {
+  it('定宽测量保留一个代表模型及供应商文字，省去来源详情与交互节点', async () => {
     renderPanel({ devices: xdDevices });
     await clickRail('favorites');
-    const sizer = document.querySelector('[data-width-sizer]') as HTMLElement;
-    expect(sizer).toBeTruthy();
-    for (const row of rowsOf(sizer, SHARED)) expectSource(row, SHARED_LABEL);
-    for (const row of rowsOf(sizer, REMOTE)) expectSource(row, REMOTE_LABEL);
-    for (const row of rowsOf(sizer, LOCAL)) expectDescription(row);
-    expect(sizer.textContent).not.toContain(HOST_DEVICE_NAME);
+    const sizer = expectWidthProbe();
+    const modelLabels = [SHARED, REMOTE, LOCAL].flatMap(name => within(sizer).queryAllByText(name));
+    expect(modelLabels).toHaveLength(1);
+    expect(within(sizer).getAllByTitle('Cindy AI').length).toBeGreaterThan(0);
   });
 
-  it('浏览分享或其他电脑的目录时，定宽测量行按外来目录带来源', async () => {
+  it('浏览分享或其他电脑目录时，定宽测量仍保留模型文字且不重复渲染来源详情', async () => {
+    const local = catalogs.local.at(-1) as Record<string, unknown>;
+    catalogs.local[catalogs.local.length - 1] = { ...local, runLocation: 'device-c' };
     renderPanel({ devices: xdDevices });
-    const sizer = () => document.querySelector('[data-width-sizer]') as HTMLElement;
     await clickRail('remote:share:magi:xd');
-    for (const row of rowsOf(list(), SHARED)) expectDescription(row);
-    for (const row of rowsOf(sizer(), SHARED)) expectSource(row, SHARED_LABEL);
+    for (const row of rowsOf(list(), SHARED)) expectSupplier(row);
+    expectWidthProbe(SHARED);
     await clickRail('remote:device-c:xd');
-    for (const row of rowsOf(sizer(), REMOTE)) expectSource(row, REMOTE_LABEL);
+    for (const row of rowsOf(list(), REMOTE)) expectSupplier(row);
+    expectWidthProbe(REMOTE);
     expect(document.body.textContent).not.toContain(HOST_DEVICE_NAME);
   });
 
   it('直接打开分享的目录(不经远程 Agent)时，分享的 Cindy AI 同样带来源', async () => {
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
+        remoteAgent: undefined,
         modelId: 'qwen3.8-flash',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -707,10 +952,11 @@ describe('Cindy AI(xd)来源行：只有本机自己的 Cindy AI 保留简介(#6
     expect(document.body.textContent).not.toContain(HOST_DEVICE_NAME);
   });
 
-  it('远程控制被控电脑时，那台自己的 Cindy AI 仍按任务所在电脑的目录显示简介', async () => {
+  it('远程控制被控电脑时，那台自己的 Cindy AI 仍按任务所在电脑的目录显示供应商', async () => {
     catalogs.byDevice['device-b'] = [xdProvider([['glm-5.3-flash', LOCAL]])];
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
+        remoteAgent: undefined,
         modelId: 'glm-5.3-flash',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -722,6 +968,6 @@ describe('Cindy AI(xd)来源行：只有本机自己的 Cindy AI 保留简介(#6
       }),
     );
     await act(async () => {});
-    for (const row of rowsOf(list(), LOCAL)) expectDescription(row);
+    for (const row of rowsOf(list(), LOCAL)) expectSupplier(row);
   });
 });

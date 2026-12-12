@@ -7,7 +7,9 @@ import {
   BotModelSelectionRequiredError,
   duplicateBotProfile,
   getBotProfiles,
+  ensureBotProfilesLoaded,
   removeBotProfile,
+  retryBotInvitation,
   setCanonicalBotSession,
   setBotHidden,
   setBotPinned,
@@ -18,6 +20,9 @@ import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getPersistedVendorModel } from '@/state/newMakerDraft';
 import { readCachedBotWelcomeContext } from '../botWelcomeContext';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { getBotLastReadAt, markBotRead, resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus } from '../botReadState';
+import { botReadStateFixture } from './botReadStateFixture';
 vi.mock('../botWelcomeContext', () => ({ readCachedBotWelcomeContext: vi.fn() }));
 
 vi.mock('@/state/newMakerDraft', async (importOriginal) => ({
@@ -112,12 +117,76 @@ describe('bot profile store', () => {
       vendorKey: 'pi',
     });
     setProviders([
-      piProvider('xd', true, [piModel('z-ai/glm-5.3-flash')]),
+      piProvider('xd', true, [piModel('auto')]),
     ]);
   });
 
   afterEach(() => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
+  });
+
+  it('retries a failed invitation through the dedicated bridge instead of updating the profile', async () => {
+    const retryInvitation = vi.fn(async () => {});
+    const update = vi.fn();
+    vi.stubGlobal('window', { electronAPI: { localDb: { bots: { retryInvitation, update, list: async () => [] } } } });
+    try {
+      await retryBotInvitation('failed-companion');
+      expect(retryInvitation).toHaveBeenCalledExactlyOnceWith('failed-companion');
+      expect(update).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('keeps a newer companion read position when an older profile list finally resolves', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('read-projection-owner');
+    const reads = botReadStateFixture();
+    let finish!: (rows: unknown[]) => void;
+    const list = vi.fn(() => new Promise<unknown[]>(resolve => { finish = resolve; }));
+    const target = new EventTarget();
+    vi.stubGlobal('window', {
+      addEventListener: target.addEventListener.bind(target), removeEventListener: target.removeEventListener.bind(target),
+      electronAPI: { maker: reads.bridge, localDb: { bots: { list } } },
+      localStorage: { getItem: () => null, length: 0, key: () => null },
+    });
+    resetBotReadStateForTests();
+    const stop = startBotReadStateSync();
+    try {
+      await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('ready'));
+      const pending = ensureBotProfilesLoaded(true);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      markBotRead('new-companion', 300);
+      finish([]); await pending;
+      expect(getBotProfiles()).toEqual([]);
+      expect(getBotLastReadAt('new-companion')).toBe(300);
+    } finally {
+      stop(); resetBotReadStateForTests();
+      const owner = getDataOwnerGeneration();
+      await reads.bridge.botReadState({ owner: { ...owner, dataOwnerId: owner.dataOwnerId! }, action: 'snapshot' });
+      reads.dispose(); vi.unstubAllGlobals(); setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  });
+
+  it('keeps unchanged rows and the roster array by identity across refreshes', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('roster-identity-owner');
+    let rows: unknown[] = [{ id: 'a', name: 'A', createdAt: 1, sessions: [] }, { id: 'b', name: 'B', createdAt: 1, sessions: [] }];
+    const list = vi.fn(async () => rows);
+    vi.stubGlobal('window', {
+      electronAPI: { localDb: { bots: { list } } },
+      localStorage: { getItem: () => null, removeItem: () => undefined, length: 0, key: () => null },
+    });
+    try {
+      const first = await ensureBotProfilesLoaded(true);
+      expect(await ensureBotProfilesLoaded(true)).toBe(first);
+      rows = [{ id: 'a', name: 'A', createdAt: 1, sessions: [] }, { id: 'b', name: 'B renamed', createdAt: 1, sessions: [] }];
+      const changed = await ensureBotProfilesLoaded(true);
+      expect(changed).not.toBe(first);
+      expect(changed[0]).toBe(first[0]);
+      expect(changed[1]?.name).toBe('B renamed');
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals(); setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
   });
 
   it('creates a Bot profile without a fake Session projection', () => {
@@ -143,25 +212,25 @@ describe('bot profile store', () => {
 
     expect(bot.capabilities).toMatchObject({
       harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
+      model: 'auto',
       providerId: 'xd',
       effort: 'high',
     });
   });
 
-  it('uses Cindy selected default when it is selectable', () => {
+  it('uses the teammate recommendation independently of the new-task draft', () => {
     const bot = addBotProfile({ name: 'Pi Bot', description: '' });
     createdIds.push(bot.id);
 
     expect(bot.capabilities).toMatchObject({
       harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
+      model: 'auto',
       providerId: 'xd',
       effort: 'high',
     });
   });
 
-  it('does not replace an unavailable Cindy default with another connected model', async () => {
+  it('does not recommend a subscription on an unsupported default harness', async () => {
     setProviders([
       piProvider(
         'openai',
@@ -396,8 +465,6 @@ describe('bot profile store', () => {
       expect(getBotProfiles().find((item) => item.id === bot.id)).toMatchObject({
         identitySource: '# SOUL\nYou are the real Bot identity.',
       });
-      // 新建默认改成 auto 之后,**读**到的 profile 仍以 main 的值为准:
-      // 已存在的伙伴不会因为默认值变了就被悄悄升成信任。
       expect(bot.capabilities.permissions).toBe('ask');
       expect(create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -460,16 +527,6 @@ describe('bot profile store', () => {
   });
 });
 
-/**
- * 保存失败时的回滚边界。
- *
- * 原先 updateBotProfile 的 catch 是 `profiles = previous` —— 拿**整张列表**在
- * 乐观写之前的快照覆盖回去。于是从乐观写到失败之间落地的任何其它写入都被静默
- * 撤销。三个并发写入方是真实存在的(生命周期设置、伙伴设置页、对话界面的模型
- * 回写),其中模型回写是即发即忘、失败无声的,它的回滚会把用户刚在设置页保存的
- * 修改一起抹掉;而伙伴列表只在进入伙伴页时重新投影,所以界面会一直显示被还原的
- * 旧值,直到用户离开再进来。
- */
 describe('保存失败只回滚自己那一行', () => {
   const createdIds: string[] = [];
   let restoreApi: (() => void) | null = null;
@@ -480,15 +537,7 @@ describe('保存失败只回滚自己那一行', () => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
   });
 
-  /**
-   * 让 localDb.bots.update 交出每次调用的 reject,由用例决定何时失败。
-   *
-   * 这个文件跑在 node 环境(没有 window),而 botsApi() 与 persist() 都以
-   * `typeof window !== 'undefined'` 为闸 —— 所以要连 localStorage 一起补齐,
-   * 否则 persist() 会在写入时炸。用例结束后整个 window 移除,回到原状。
-   */
   function stubDeferredUpdates(): (id: string) => (error: unknown) => void {
-    // 同一个伙伴可能有多次写在飞 —— 按调用顺序排队,不能后来的覆盖先来的。
     const rejectors = new Map<string, Array<(error: unknown) => void>>();
     const store = new Map<string, string>();
     const globalScope = globalThis as unknown as { window?: Record<string, unknown> };
@@ -518,7 +567,6 @@ describe('保存失败只回滚自己那一行', () => {
       if (hadWindow) globalScope.window = previousWindow;
       else delete globalScope.window;
     };
-    /** 取该伙伴**最早**那次还没结算的写并让它失败。 */
     return (id: string) =>
       (error: unknown) => {
         const next = rejectors.get(id)?.shift();
@@ -526,6 +574,36 @@ describe('保存失败只回滚自己那一行', () => {
         next(error);
       };
   }
+
+  it('accepts the saved primary through the existing version check without persisting the intent flag', async () => {
+    const bot = addBotProfile({ name: 'Reselect primary', description: '' });
+    bot.currentVersion = 3;
+    createdIds.push(bot.id);
+    stubDeferredUpdates();
+    const update = vi.fn(async (_input: unknown) => ({ ...bot, currentVersion: 4 }));
+    const api = (globalThis as unknown as { window: { electronAPI: { localDb: { bots: { update: unknown } } } } }).window.electronAPI.localDb.bots;
+    api.update = update;
+    await updateBotProfile(bot.id, { acceptModelSelection: true });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: bot.id, acceptSavedModelSelectionVersion: 3 }));
+    expect(update.mock.calls[0]?.[0]).not.toHaveProperty('acceptModelSelection');
+    expect(getBotProfiles().find(item => item.id === bot.id)).not.toHaveProperty('acceptModelSelection');
+  });
+
+  it('rereads the local version after model acceptance conflicts so retry does not repeat the stale version', async () => {
+    const bot = addBotProfile({ name: 'Retry primary', description: '' });
+    bot.currentVersion = 1;
+    createdIds.push(bot.id);
+    stubDeferredUpdates();
+    const update = vi.fn(async (_input: unknown) => ({ ...bot, currentVersion: 3 }))
+      .mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'Profile changed'));
+    const get = vi.fn(async () => ({ ...bot, currentVersion: 2 }));
+    Object.assign(window.electronAPI!.localDb!.bots, { update, get });
+    await expect(updateBotProfile(bot.id, { acceptModelSelection: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(get).toHaveBeenCalledWith(bot.id);
+    expect(getBotProfiles().find(item => item.id === bot.id)?.currentVersion).toBe(2);
+    await updateBotProfile(bot.id, { acceptModelSelection: true });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ acceptSavedModelSelectionVersion: 2 }));
+  });
 
   it('forwards the editing baseline to Main without adding it to optimistic profile state', async () => {
     const bot = addBotProfile({ name: 'Settings merge', description: '' });
@@ -569,7 +647,6 @@ describe('保存失败只回滚自己那一行', () => {
     const pendingFailure = updateBotProfile(failing.id, { description: '这次会失败' }).catch(
       () => undefined,
     );
-    // 在上面那次还在飞的时候,另一个伙伴也写了一笔。
     const pendingOther = updateBotProfile(other.id, { description: '另一个伙伴改的' }).catch(
       () => undefined,
     );
@@ -580,7 +657,6 @@ describe('保存失败只回滚自己那一行', () => {
     expect(getBotProfiles().find((bot) => bot.id === other.id)?.description).toBe(
       '另一个伙伴改的',
     );
-    // 失败的那一行照常回滚。
     expect(getBotProfiles().find((bot) => bot.id === failing.id)?.description).toBe('');
 
     rejectorFor(other.id)(new Error('cleanup'));
@@ -594,10 +670,8 @@ describe('保存失败只回滚自己那一行', () => {
     const rejectorFor = stubDeferredUpdates();
 
     const firstWrite = updateBotProfile(bot.id, { description: '第一次' }).catch(() => undefined);
-    // 第二次写覆盖了同一行,并且代际更新。
     const secondWrite = updateBotProfile(bot.id, { description: '第二次' }).catch(() => undefined);
 
-    // 第一次失败:它已经不是最新那次写,不许把界面拽回「第一次」之前的值。
     rejectorFor(bot.id)(new Error('stale write failed'));
     await firstWrite;
 

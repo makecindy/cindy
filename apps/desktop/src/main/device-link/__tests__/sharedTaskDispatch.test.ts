@@ -1,6 +1,8 @@
 import { authorizeSharedTaskOperation, sharedTaskGuestPeer } from '@cindy/device-link';
+import { HistoryViewController, historyWorkSummaries, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+import type { SharedTaskHost } from '../sharedTaskHost.js';
 
 function capture(): SharedTaskPeerCapture {
   return {
@@ -13,8 +15,20 @@ function capture(): SharedTaskPeerCapture {
     }, { accountId: 'guest', deviceId: 'phone' }, 'task', operation, item).allowed,
   };
 }
-afterEach(() => { setSharedTaskQueueReader(null); setSharedTaskInteractionReader(null); });
+afterEach(() => { setSharedTaskQueueReader(null); setSharedTaskInteractionReader(null); setSharedTaskDispatchHost(null); });
 describe('sharedTask dispatch scope', () => {
+  it('admits only current repository differences for the active shared task', () => {
+    const invoke = (op: string, sessionId: string, source?: string) =>
+      assertSharedTaskInvoke(capture(), { channel: 'git-review:remote-op', args: [{ op, payload: { sessionId, source } }] });
+    expect(() => invoke('get', 'task')).not.toThrow();
+    expect(() => invoke('file-diff', 'task', 'staged')).not.toThrow();
+    expect(() => invoke('file-diff', 'task', 'unstaged')).not.toThrow();
+    expect(() => invoke('get', 'other')).toThrow('PERMISSION_DENIED');
+    expect(() => invoke('file-diff', 'task', 'commit')).toThrow('PERMISSION_DENIED');
+    for (const op of ['stage', 'commits', 'markdown-preview', 'image-preview', 'turn-get']) {
+      expect(() => invoke(op, 'task')).toThrow('PERMISSION_DENIED');
+    }
+  });
   it('reads subagent context only through the shared parent task', () => {
     for (const channel of ['local-db:subagent-runs:list', 'local-db:subagent-runs:detail', 'local-db:subagent-runs:transcript']) {
       const request = { sessionId: 'task', provider: 'pi', runIdOrAlias: 'child' };
@@ -35,18 +49,85 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), payload)).toThrow();
   });
   it('never inherits the full-device allowlist or wildcard subscriptions', () => {
-    for (const channel of ['maker:create-session', 'maker:set-permission-mode', 'device-link:voice:credential-sync', 'local-db:sessions:list', 'maker:remote-resources:list']) {
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:model-catalog:read', args: [{ op: 'locations' }],
+    })).toThrow('PERMISSION_DENIED');
+    for (const channel of ['git-context:pr-refs:manage', 'git-context:pr-refs:list-all', 'maker:usage:codex-reset-auto-use', 'maker:create-session', 'maker:worker:project-context', 'maker:set-permission-mode', 'device-link:voice:credential-sync', 'local-db:sessions:list', 'maker:remote-resources:list']) {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).toThrow('PERMISSION_DENIED');
     }
+    expect(() => assertSharedTaskInvoke(capture(), { channel: 'git-context:pr-refs:list-all', args: [] })).toThrow('PERMISSION_DENIED');
     for (const topics of [['*'], ['sessions'], ['session:other'], ['session:task', 'session:other']]) {
       expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics }] })).toThrow();
     }
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics: ['session:task'] }] })).not.toThrow();
   });
+  it('admits a shared primary page and its own wire transport only', () => {
+    const channel = 'maker:mcp-apps:v1';
+    const open = { op: 'open-session', openId: 'attempt', context: {} };
+    expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task', open] })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task',
+      { op: 'message', viewId: 'page-view', message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }] })).not.toThrow();
+    const readOnly = { ...capture(), authorize: (operation: string) => operation === 'history.read' };
+    const rpc = (method: string) => ({ channel, args: ['task',
+      { op: 'message', viewId: 'page-view', message: { jsonrpc: '2.0', id: 2, method } }] });
+    expect(() => assertSharedTaskInvoke(readOnly, rpc('ui/initialize'))).not.toThrow();
+    expect(() => assertSharedTaskInvoke(readOnly, rpc('tools/call'))).toThrow('PERMISSION_DENIED');
+    for (const args of [
+      ['other', open], ['task', { ...open, deviceId: 'other-host' }],
+      ['task', { op: 'open', clientId: 'legacy-card' }], ['task', { op: 'open-resource', source: { instanceId: 'plugin', viewId: 'editor' } }],
+      ['task', { op: 'mount-remote', document: {} }],
+    ]) expect(() => assertSharedTaskInvoke(capture(), { channel, args })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke({ ...capture(), isCurrent: () => false }, { channel, args: ['task', open] }, undefined, 'result'))
+      .toThrow('PERMISSION_DENIED');
+  });
+
   it('allows shared task history and stopping the Agent, rejecting another task', () => {
     for (const channel of ['local-db:messages:list', 'maker:input:stop']) {
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['task'] })).not.toThrow();
       expect(() => assertSharedTaskInvoke(capture(), { channel, args: ['other'] })).toThrow();
+    }
+  });
+  it.each(['expand', 'locate'] as const)('reads shared work details containing file artifacts through %s', async (mode) => {
+    const rows: HistoryMessageSource[] = [
+      { id: '1', clientId: 'c1', role: 'tool_use', toolUseId: 'command',
+        content: { toolName: 'Bash', input: { command: 'echo done > /work/report.txt' } },
+        createdAt: '2026-10-26T00:00:01Z',
+        historyArtifacts: [{ path: '/work/report.txt', source: 'command', createdAt: '2026-10-26T00:00:01Z' }] },
+      { id: '2', clientId: 'c2', role: 'tool_result', toolUseId: 'command', content: 'done', createdAt: '2026-10-26T00:00:02Z' },
+    ];
+    const items = projectHistoryView(rows, false, true);
+    const summary = historyWorkSummaries(items)[0];
+    const intents: string[][] = [];
+    const queue = { tail: Promise.resolve() };
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: async (ref, after) => {
+        assertSharedTaskInvoke(capture(), { channel: 'local-db:messages:work-details', args: ['task', ref, { after }] });
+        return { version: 1, messages: rows, hasMore: false, nextCursor: null };
+      },
+      expanded: async (refs) => {
+        assertSharedTaskInvoke(capture(), { channel: 'local-db:messages:view-intent', args: ['task', refs] });
+        intents.push(refs.map(ref => ref.key));
+      },
+    }, queue);
+    try {
+      expect(summary.artifacts).toHaveLength(1);
+      await view.refresh();
+      await queue.tail;
+      if (mode === 'expand') {
+        view.setExpanded(summary.key, true);
+        await view.loadDetails(summary);
+        await queue.tail;
+        expect(intents).toContainEqual([summary.key]);
+      } else {
+        expect(await view.locate('c1', rows[0].createdAt)).toEqual(rows[0]);
+        expect(view.getSnapshot().expanded.size).toBe(0);
+      }
+      expect(view.getSnapshot().details.get(summary.key)).toMatchObject({ complete: true, error: null, messages: rows });
+      expect(historyWorkSummaries(view.getSnapshot().items)[0].artifacts).toEqual(summary.artifacts);
+    } finally {
+      view.setActive(false);
+      await queue.tail;
     }
   });
   it.each([
@@ -68,6 +149,17 @@ describe('sharedTask dispatch scope', () => {
       'plan-1': { sessionId: 'task', kind: 'plan_review' },
     };
     setSharedTaskInteractionReader((requestId) => interactions[requestId]);
+    for (const confirmed of [true, false]) {
+      for (const kind of ['issue_confirm', 'ghost_grant_confirm'] as const) {
+        for (const requestId of ['issue-1', 'ghost-grant-1', 'permission-1']) {
+          for (const phase of ['invoke', 'result'] as const) {
+            expect(() => assertSharedTaskInvoke(capture(), {
+              channel: 'maker:resolve-interaction', args: [requestId, { kind, confirmed }],
+            }, undefined, phase)).toThrow('PERMISSION_DENIED');
+          }
+        }
+      }
+    }
     for (const [requestId, decision] of [
       ['permission-1', { kind: 'permission', behavior: 'allow' }],
       ['question-1', { kind: 'ask_user_question', answers: { choice: 'A' } }],
@@ -102,13 +194,19 @@ describe('sharedTask dispatch scope', () => {
       args: ['permission-1', { kind: 'permission', behavior: 'allow', permissionUpdates: [permissionSuggestion] }],
     })).not.toThrow();
   });
-  it.each(['cindy.app.update', 'cindy.app.auto_update'])('keeps the owner-only %s card away from guests', (toolName) => {
+  it.each(['cindy.app.update', 'cindy.app.auto_update', 'ghost_contribution_submit', 'ghost_cancel_plugin_review'])('keeps the owner-only %s card away from guests', (toolName) => {
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName }));
     for (const behavior of ['allow', 'deny']) {
       const args = ['app-update-1', { kind: 'permission', behavior }];
       expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
       expect(() => assertSharedTaskInteractionResolveCurrent(capture(), args)).toThrow('PERMISSION_DENIED');
     }
+  });
+  it('keeps host-owned consent cards away from guests even under a generic tool name', () => {
+    setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName: 'Bash', hostOwnedConfirmation: true }));
+    const args = ['credential-1', { kind: 'permission', behavior: 'allow' }];
+    expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInteractionResolveCurrent(capture(), args)).toThrow('PERMISSION_DENIED');
   });
   it.each([{ command: 'different-command' }, {}, null])('rejects guest replacement input %j at admission and consumption', (updatedInput) => {
     setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName: 'Bash' }));
@@ -234,7 +332,6 @@ describe('sharedTask dispatch scope', () => {
     expect(subscribe(['session:other', 'fs-watch:/host/task'], ['fs-watch:/host/task'])).toThrow('PERMISSION_DENIED');
     expect(subscribe(['fs-watch:/host/task'], ['fs-watch:/host/task'], { ...capture(), authorize: (operation) => operation !== 'file.read' }))
       .toThrow('PERMISSION_DENIED');
-    // Results and unsubscribes carry no file data, so they only re-check access.
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:subscribe', args: [{ topics: ['fs-watch:/host/task'] }] }, undefined, 'result')).not.toThrow();
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'device-link:unsubscribe', args: [{ topics: ['fs-watch:/host/task'] }] })).not.toThrow();
   });
@@ -242,5 +339,95 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke({ ...capture(), isCurrent: () => false }, { channel: 'local-db:messages:list', args: ['task'] })).toThrow();
     expect(captureSharedTaskPush(sharedTaskGuestPeer('m', 'g', 'd'), 'maker:event', { sessionId: 'task' })).toBeNull();
     expect(captureSharedTaskPush('my-phone', 'maker:provider:changed', {})?.()).toBe(true);
+  });
+
+  it('rejects client-forged answeredBy and malformed skippedKeys on ask_user_question resolve', () => {
+    setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'ask_user_question' }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, skippedKeys: ['Q2'] }],
+    })).not.toThrow();
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, answeredBy: { kind: 'owner' } }],
+    })).toThrow('PERMISSION_DENIED');
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, skippedKeys: [123] }],
+    })).toThrow('PERMISSION_DENIED');
+  });
+
+  it('suppresses remote-capable ghost_grant_confirm live pushes while keeping redacted mcp_setup notices aligned', () => {
+    const guest = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
+    setSharedTaskDispatchHost({
+      peerStatus: (source: string) => (source === guest ? 'available' : 'revoked'),
+      capturePeer: (source: string) => (source === guest ? capture() : null),
+    } as unknown as SharedTaskHost);
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-request', {
+        sessionId: 'task',
+        request: {
+          kind: 'ghost_grant_confirm',
+          remoteConfirmSupported: true,
+          requestId: 'ghost-grant-1',
+        },
+      }),
+    ).toBeNull();
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-request', {
+        sessionId: 'task',
+        request: {
+          kind: 'ghost_grant_confirm',
+          requestId: 'ghost-grant-mobile-compacted',
+        },
+      }),
+    ).toBeNull();
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-request', {
+        sessionId: 'task',
+        request: {
+          kind: 'ghost_grant_confirm',
+          requestId: 'desktop-confirm-opaque-mcp',
+        },
+      })?.(),
+    ).toBe(true);
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-dismissed', {
+        sessionId: 'task',
+        requestId: 'ghost-grant-1',
+        reason: 'resolved',
+        resolvedAs: 'allow',
+      }),
+    ).toBeNull();
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-dismissed', {
+        sessionId: 'task',
+        requestId: 'desktop-confirm-opaque-mcp',
+        reason: 'resolved',
+        resolvedAs: 'deny',
+      })?.(),
+    ).toBe(true);
+  });
+
+  it('rejects shared-task guests resolving owner-only cindy_memory confirmation cards', () => {
+    setSharedTaskInteractionReader(() => ({
+      sessionId: 'task',
+      kind: 'permission',
+      toolName: 'mcp__cindy_memory__call_tool',
+    }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['mem-1', { kind: 'permission', behavior: 'allow' }],
+    })).toThrow('PERMISSION_DENIED');
+
+    setSharedTaskInteractionReader(() => ({
+      sessionId: 'task',
+      kind: 'permission',
+      toolName: 'mcp:cindy_memory',
+    }));
+    expect(() => assertSharedTaskInvoke(capture(), {
+      channel: 'maker:resolve-interaction',
+      args: ['mem-2', { kind: 'permission', behavior: 'allow' }],
+    })).toThrow('PERMISSION_DENIED');
   });
 });

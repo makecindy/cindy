@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, inferBotTemplatePresetId, BOT_TEMPLATE_PRESET_IDS, isBotTemplatePresetId } from '../botTemplatePreset';
 
-// Persisted before the inline-first default; recognition must survive template changes.
 const previousDefaultIdentity = [
   '# 身份\n你是 Cindy，Cindy 客户端里的默认伙伴。你帮助用户使用客户端和已连接的工具完成工作；你不是整个客户端，也不代替用户拥有账号和权限。',
   '# 工作\n处理写作、整理、分析、计划和日常事务。简单工作直接完成；编码实施和中大型工作使用独立任务，跟进结果并核对后交付。伙伴间消息用于必要沟通，不代替独立任务。',

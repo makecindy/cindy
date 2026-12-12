@@ -22,7 +22,6 @@ import {
 
 const COMPLETE_MARKER = '.cindy-real-profile-complete';
 
-/** SQLite auth databases that must be copied consistently (online-backup). */
 const AUTH_DB_RELATIVE_PATHS = [
   'Cookies',
   path.join('Network', 'Cookies'),
@@ -38,16 +37,10 @@ const SNAPSHOT_PROFILE_RELATIVE_PATHS = [
 
 const COOKIE_DB_CANDIDATES = ['Cookies', path.join('Network', 'Cookies')] as const;
 
-/** Profile wrapper under the runtime (`browser/Cindy-real`). Cleanup deletes this whole tree. */
 export function realProfileProfileDir(runtimeDir: string): string {
   return path.join(runtimeDir, 'browser', REAL_MANAGED_PROFILE);
 }
 
-/**
- * Chrome `--user-data-dir` for the consented snapshot. The vendored runtime
- * launches `CONFIG_DIR/browser/<profile>/user-data`, so cookies must land here
- * — not in the profile wrapper itself.
- */
 export function realProfileDestDir(runtimeDir: string): string {
   return path.join(realProfileProfileDir(runtimeDir), 'user-data');
 }
@@ -62,7 +55,6 @@ export function lastUsedProfileName(localStateRaw: string): string {
     const lastUsed = parsed.profile?.last_used;
     if (typeof lastUsed === 'string' && lastUsed.trim()) return lastUsed.trim();
   } catch {
-    // Fall through to Default when Local State is missing or malformed.
   }
   return 'Default';
 }
@@ -72,48 +64,30 @@ function asObject(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-/**
- * Copies last_used cookies into dest `Default`. Chrome still honors
- * Local State `profile.last_used`, so a verbatim copy would open the original
- * folder (often an empty `Profile 2`) and look signed-out. Point every
- * selection field at Default and keep only that info_cache entry, taking
- * metadata from the source last_used profile when present. Stamp the chip
- * name to `Cindy` so a copied "Dash" / "Person 1" label never leaks; launch
- * decoration uses the same display name.
- */
 export function rewriteLocalStateForManagedDefault(
   localStateRaw: string,
-  sourceProfile: string,
 ): string {
-  let parsed =
-    asObject(
-      (() => {
-        try {
-          return JSON.parse(localStateRaw) as unknown;
-        } catch {
-          return {};
-        }
-      })(),
-    ) ?? {};
-  const profile = { ...(asObject(parsed.profile) ?? {}) };
-  const infoCache = asObject(profile.info_cache) ?? {};
-  const sourceInfo = {
-    ...(asObject(infoCache[sourceProfile]) ?? asObject(infoCache.Default) ?? {}),
+  const source = parseJsonObject(localStateRaw);
+  const parsed = {
+    ...(source?.os_crypt ? { os_crypt: source.os_crypt } : {}),
+    profile: {
+      last_used: 'Default',
+      last_active_profiles: ['Default'],
+      profiles_order: ['Default'],
+      profiles_created: 1,
+      show_picker_on_startup: false,
+      info_cache: {
+        Default: {
+          name: MANAGED_PROFILE,
+          shortcut_name: MANAGED_PROFILE,
+          user_name: MANAGED_PROFILE,
+        },
+      },
+    },
   };
-  sourceInfo.name = MANAGED_PROFILE;
-  sourceInfo.shortcut_name = MANAGED_PROFILE;
-  sourceInfo.user_name = MANAGED_PROFILE;
-  profile.last_used = 'Default';
-  profile.last_active_profiles = ['Default'];
-  profile.profiles_order = ['Default'];
-  profile.profiles_created = 1;
-  profile.show_picker_on_startup = false;
-  profile.info_cache = { Default: sourceInfo };
-  parsed = { ...parsed, profile };
   return `${JSON.stringify(parsed)}\n`;
 }
 
-/** Chrome user-profile folders that are not dest `Default` leftover from a previous launch. */
 const EXTRA_CHROME_PROFILE_DIR = /^(Profile \d+|Guest Profile)$/;
 
 export function pruneExtraChromeProfiles(userDataDir: string): void {
@@ -130,7 +104,6 @@ export function pruneExtraChromeProfiles(userDataDir: string): void {
   }
 }
 
-/** HTTP / GPU caches that cannot replay a login. Dest Default is otherwise rebuilt. */
 const DISCARDABLE_PROFILE_CACHE_NAMES = new Set([
   'Cache',
   'Code Cache',
@@ -141,25 +114,12 @@ const DISCARDABLE_PROFILE_CACHE_NAMES = new Set([
   'DawnWebGPUCache',
 ]);
 
-/**
- * State of extensions installed inside the agent browser. Never copied from
- * the source profile, so it carries no source credentials; dropping it on every
- * launch would uninstall the user's agent-browser extensions.
- *
- * Chrome names every profile-level extension store with "Extension"
- * (`Extensions`, `Local Extension Settings`, `Extension State`,
- * `DNR Extension Rules`, `Extension Cookies` and its SQLite `-wal` / `-journal`
- * sidecars, ...), so match the word rather than enumerate a list that misses
- * new stores. `Secure Preferences` holds the extension registry and its MACs.
- */
 function isAgentExtensionState(name: string): boolean {
   return name === 'Secure Preferences' || /Extension/.test(name);
 }
 
-/** Per-origin IndexedDB folder owned by an extension (e.g. 1Password's vault). */
 const EXTENSION_INDEXED_DB_ENTRY = /^chrome-extension_/;
 
-/** Throws on enumeration failure so leftover site data blocks the snapshot, like `rmSync` does. */
 function pruneSiteIndexedDb(indexedDbDir: string): void {
   for (const entry of fs.readdirSync(indexedDbDir, { withFileTypes: true })) {
     if (EXTENSION_INDEXED_DB_ENTRY.test(entry.name)) continue;
@@ -167,11 +127,6 @@ function pruneSiteIndexedDb(indexedDbDir: string): void {
   }
 }
 
-/**
- * Drop leftover Local Storage / site IndexedDB / Service Worker / etc. from a
- * previous source profile. Keep this snapshot's auth files, caches, and the
- * agent browser's own extension state.
- */
 export function pruneNonAuthProfileState(destProfileDir: string): void {
   const keep = new Set<string>(DISCARDABLE_PROFILE_CACHE_NAMES);
   for (const relative of SNAPSHOT_PROFILE_RELATIVE_PATHS) {
@@ -196,28 +151,30 @@ function parseJsonObject(raw: string | null): Record<string, unknown> | null {
   }
 }
 
-/**
- * Source `Preferences` refreshed onto dest, except the `extensions` subtree,
- * which belongs to the agent browser (install signature, commands, pins).
- * When the source is missing or not a JSON object (e.g. caught mid-write),
- * keep a valid dest unchanged rather than drop its extension state; return
- * null only when neither side is usable, so the caller falls back to the source
- * file as-is (or to no file).
- */
 export function mergeManagedPreferences(
   sourceRaw: string | null,
   destRaw: string | null,
-): string | null {
+): string {
   const dest = parseJsonObject(destRaw);
   const source = parseJsonObject(sourceRaw);
-  if (!source) return dest ? destRaw : null;
-  const merged = { ...source };
+  const merged = { ...(source ?? dest ?? {}) };
   const destExtensions = dest?.extensions;
   if (destExtensions === undefined) {
     delete merged.extensions;
   } else {
     merged.extensions = destExtensions;
   }
+  for (const key of [
+    'account_info',
+    'account_values',
+    'account_tracker_service_last_update',
+    'google',
+    'gaia_cookie',
+    'sync',
+  ]) {
+    delete merged[key];
+  }
+  merged.signin = { allowed: false, allowed_on_next_startup: false };
   return JSON.stringify(merged);
 }
 
@@ -249,10 +206,6 @@ export function profileIsLocked(options: {
   return false;
 }
 
-/**
- * Chrome 127+ on Windows may encrypt cookies with an app-bound `v20` key.
- * Those values cannot be decrypted from Cindy's separate user-data-dir.
- */
 export function profileUsesAppBoundEncryption(profileDir: string): boolean {
   for (const relative of COOKIE_DB_CANDIDATES) {
     const cookieDb = path.join(profileDir, relative);
@@ -283,7 +236,6 @@ function isPermissionDenied(err: unknown): boolean {
 
 function isDatabaseLocked(err: unknown): boolean {
   const error = err as { code?: string; errcode?: number } | null;
-  // node:sqlite reports ERR_SQLITE_ERROR plus SQLite's numeric (possibly extended) code.
   const primary = typeof error?.errcode === 'number' ? error.errcode & 0xff : undefined;
   return (
     primary === 5 ||
@@ -324,11 +276,6 @@ function tryOpenDir(dirPath: string): 'ok' | 'missing' | 'denied' {
   }
 }
 
-/**
- * Open-only probe of the source Chromium profile. Does not copy cookies.
- * `readable: true` means Full Disk Access is already granted or not the blocker
- * (missing Chrome / missing files). Tests must pass a fake `source`.
- */
 export function probeSourceProfileReadAccess(source: InstalledChromium): { readable: boolean } {
   const userData = tryOpenDir(source.userDataDir);
   if (userData === 'denied') return { readable: false };
@@ -351,7 +298,6 @@ export function probeSourceProfileReadAccess(source: InstalledChromium): { reada
   const profileDir = tryOpenDir(sourceProfileDir);
   if (profileDir === 'denied') return { readable: false };
 
-  // Optional password/autofill access must not prevent cookie reuse.
   for (const relative of COOKIE_DB_CANDIDATES) {
     const result = tryOpenRead(path.join(sourceProfileDir, relative));
     if (result === 'denied') return { readable: false };
@@ -359,7 +305,6 @@ export function probeSourceProfileReadAccess(source: InstalledChromium): { reada
   return { readable: true };
 }
 
-/** Production entry: resolve the OS source browser, then probe. Never returns paths. */
 export function probeOsSourceProfileReadAccess(options?: {
   resolveSource?: () => InstalledChromium;
 }): { readable: boolean } {
@@ -382,7 +327,6 @@ function secureDir(dir: string): void {
   try {
     fs.chmodSync(dir, 0o700);
   } catch {
-    // Windows cannot always chmod; the snapshot still lives under userData.
   }
 }
 
@@ -407,11 +351,6 @@ function publishStagedFile(src: string, dest: string): void {
   }
 }
 
-/**
- * Swap this snapshot's auth files onto dest only after the staging tree is
- * complete. Dest HTTP/GPU caches stay; leftover Cookies vs Network/Cookies,
- * Login Data, and site credential stores from a previous source do not.
- */
 function publishStagedSnapshot(options: {
   stagingDir: string;
   destDir: string;
@@ -438,7 +377,6 @@ function publishStagedSnapshot(options: {
 
   pruneNonAuthProfileState(destProfileDir);
   pruneExtraChromeProfiles(destDir);
-  fs.rmSync(stagingDir, { recursive: true, force: true });
 }
 
 async function copySqliteDatabase(src: string, dest: string, optional: boolean): Promise<void> {
@@ -447,22 +385,26 @@ async function copySqliteDatabase(src: string, dest: string, optional: boolean):
   if (typeof backup !== 'function') {
     throw new Error('sqlite backup API unavailable');
   }
-  // Keep OS permission errors distinguishable from SQLite's generic CANTOPEN.
   const fd = fs.openSync(src, 'r');
   fs.closeSync(fd);
   const source = new DatabaseSync(src, { readOnly: true, timeout: optional ? 0 : 5000 });
   try {
-    // Acquire a read snapshot before async backup: an exclusive Chrome password
-    // lock should fail promptly, not leave backup retrying SQLITE_BUSY indefinitely.
-    // Holding this read transaction also prevents a lock race before backup starts.
     source.exec('BEGIN');
     source.prepare('PRAGMA schema_version').get();
-    // Node 24 / Electron 41: backup is module-level `backup(sourceDb, dest)`.
-    // DatabaseSync#backup does not exist; copyFile + WAL sidecars is not a
-    // consistent snapshot while the source Chrome is open.
     await backup(source, dest);
   } finally {
     source.close();
+  }
+}
+
+function removeCopiedBrowserTokens(webDataPath: string): void {
+  const db = new DatabaseSync(webDataPath);
+  try {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'token_service'").get()) {
+      db.exec('DELETE FROM token_service');
+    }
+  } finally {
+    db.close();
   }
 }
 
@@ -470,6 +412,7 @@ export async function snapshotRealProfile(options: {
   source: InstalledChromium;
   destDir: string;
   platform?: NodeJS.Platform;
+  assertBeforePublish?: () => void;
 }): Promise<SnapshotResult> {
   const platform = options.platform ?? process.platform;
   const destDir = options.destDir;
@@ -551,7 +494,7 @@ export async function snapshotRealProfile(options: {
 
     await fs.promises.writeFile(
       path.join(stagingDir, 'Local State'),
-      rewriteLocalStateForManagedDefault(localStateRaw, sourceProfile),
+      rewriteLocalStateForManagedDefault(localStateRaw),
       'utf8',
     );
     filesCopied.push('Local State');
@@ -563,6 +506,7 @@ export async function snapshotRealProfile(options: {
       const optionalDatabase = OPTIONAL_BROWSER_PROFILE_DATABASES.find((name) => name === relative);
       try {
         await copySqliteDatabase(src, dest, optionalDatabase !== undefined);
+        if (relative === 'Web Data') removeCopiedBrowserTokens(dest);
         filesCopied.push(path.join('Default', relative));
         copiedRelative.add(relative);
         authDbCopied += 1;
@@ -607,23 +551,20 @@ export async function snapshotRealProfile(options: {
         sourceRaw,
         readFileIfExists(path.join(destDir, 'Default', relative)),
       );
-      if (merged === null) {
-        if (sourceRaw === null) continue;
-        await fs.promises.copyFile(src, dest);
-      } else {
-        await fs.promises.writeFile(dest, merged, 'utf8');
-      }
+      await fs.promises.writeFile(dest, merged, 'utf8');
       filesCopied.push(path.join('Default', relative));
       copiedRelative.add(relative);
     }
 
+    const stagedMarker = completeMarkerPath(stagingDir);
+    const marker = completeMarkerPath(destDir);
+    fs.writeFileSync(stagedMarker, JSON.stringify({ sourceProfile, sourceKind: options.source.kind }), 'utf8');
+    options.assertBeforePublish?.();
     publishStagedSnapshot({ stagingDir, destDir, copiedRelative });
-
-    await fs.promises.writeFile(
-      path.join(destDir, COMPLETE_MARKER),
-      JSON.stringify({ sourceProfile, sourceKind: options.source.kind }),
-      'utf8',
-    );
+    fs.renameSync(stagedMarker, marker);
+    const discard = options.assertBeforePublish
+      ? captureSnapshotCleanup(marker, filesCopied.map(relative => path.join(destDir, relative)))
+      : undefined;
 
     return {
       destDir,
@@ -631,11 +572,30 @@ export async function snapshotRealProfile(options: {
       sourceProfile,
       filesCopied,
       ...(warnings.length ? { warnings } : {}),
+      ...(discard ? { discard } : {}),
     };
-  } catch (err) {
+  } finally {
     if (stagingDir) fs.rmSync(stagingDir, { recursive: true, force: true });
-    throw err;
   }
+}
+
+function captureSnapshotCleanup(marker: string, files: readonly string[]): () => void {
+  const identity = (file: string) => {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat?.isFile() ? [stat.dev, stat.ino, stat.birthtimeNs].join(':') : null;
+  };
+  const markerIdentity = identity(marker);
+  const owned = [...files.flatMap(file => [file, ...SQLITE_SIDECARS.map(suffix => file + suffix)]), marker]
+    .flatMap(file => {
+      const publishedIdentity = identity(file);
+      return publishedIdentity ? [{ file, publishedIdentity }] : [];
+    });
+  return () => {
+    for (const { file, publishedIdentity } of owned) {
+      if (markerIdentity === null || identity(marker) !== markerIdentity) break;
+      if (identity(file) === publishedIdentity) fs.rmSync(file, { force: true });
+    }
+  };
 }
 
 function completeMarkerPath(destDir: string): string {
@@ -651,7 +611,6 @@ function isManagedCdpPort(port: unknown): port is number {
   );
 }
 
-/** CDP port last used for Cindy-real, stored on the existing complete marker. */
 export function readCopiedLoginsCdpPort(runtimeDir: string): number | null {
   if (!runtimeDir) return null;
   try {
@@ -691,10 +650,6 @@ export function cleanupRealProfileSnapshots(runtimeDir: string): void {
   });
 }
 
-/**
- * Delete the Cindy-real copy, then run `then`. If delete throws, `then` does
- * not run — Settings must keep consent on so the user can retry.
- */
 export function cleanupCopiedLoginsThen(runtimeDir: string | null, then: () => void): void {
   if (runtimeDir) cleanupRealProfileSnapshots(runtimeDir);
   then();

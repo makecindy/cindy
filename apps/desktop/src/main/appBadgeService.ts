@@ -8,24 +8,19 @@ import {
 import { createLogger } from './logger';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
 import { setWindowsTaskbarBadge } from './windowsTaskbarBadge';
-import { t } from './i18n';
+import { t } from './i18n.desktop';
 import { throwIpcError } from './utils/ipcValidate';
 import { getActiveAppSession } from './appSessionState';
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush';
 
 const log = createLogger('appBadgeService');
-// 普通本地桶各限 1,000；给多设备目录留余量，同时约束单包与跨包累计内存。
 const MAX_SNAPSHOT_SESSION_IDS = 10_000;
 const MAX_SESSION_ID_LENGTH = 512;
 const MAX_RETAINED_SESSION_IDS = 100_000;
 const attentionSessionIds = new Set<string>();
-// 侧栏就绪后目录内任务按当前状态计数；事件集合补齐伙伴等目录外任务，并服务灵动岛。
-// 首份投影前保留事件计数，避免 renderer 尚未挂载时漏掉后台提醒。
 let projectedAttentionCount: number | null = null;
 const projectedSessionIds = new Set<string>();
 
-// channel 常量与 intent 类型的正本在 shared/sessionAttention.ts(preload fan-out /
-// renderer store 同源引用);这里 re-export 维持 main 侧既有引用面。
 export { SESSION_ATTENTION_CLEARED_CHANNEL, type SessionAttentionClearIntent };
 
 let getWindow: (() => BrowserWindow | null) | null = null;
@@ -51,9 +46,10 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
     if (!isDataOwnerPushStamp(snapshot)) {
       throwIpcError('INVALID_PARAMS', 'App attention snapshot requires an owner stamp');
     }
-    const { count, sessionIds } = snapshot as typeof snapshot & {
+    const { count, sessionIds, windowsHasNewAttention } = snapshot as typeof snapshot & {
       count?: unknown;
       sessionIds?: unknown;
+      windowsHasNewAttention?: unknown;
     };
     if (
       typeof count !== 'number' ||
@@ -62,6 +58,9 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
       count > MAX_SNAPSHOT_SESSION_IDS
     ) {
       throwIpcError('INVALID_PARAMS', 'App attention count exceeds the supported inventory range');
+    }
+    if (windowsHasNewAttention !== undefined && typeof windowsHasNewAttention !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Windows new attention must be a boolean');
     }
     if (!Array.isArray(sessionIds) || sessionIds.length > MAX_SNAPSHOT_SESSION_IDS) {
       throwIpcError('INVALID_PARAMS', 'App attention snapshot requires session IDs');
@@ -88,9 +87,12 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
     }
     const previousCount = getAttentionCount();
     projectedAttentionCount = count;
-    // 曾进入普通目录的任务始终归投影管理，删除/断连后不能被旧通知重新计入。
     for (const sessionId of uniqueSessionIds) projectedSessionIds.add(sessionId);
-    if (getAttentionCount() !== previousCount) applyBadge();
+    const supportsTaskbarFlash = process.platform === 'win32' || process.platform === 'linux';
+    const flash = supportsTaskbarFlash && (windowsHasNewAttention ?? count > previousCount);
+    if (count !== previousCount || (count > 0 && flash)) {
+      applyBadge(count === 0 || flash);
+    }
   });
   ipcMain.handle(
     'notification:mark-session-attention',
@@ -128,13 +130,13 @@ export function clearSessionAttention(
   if (
     hadAppBadgeAttention &&
     (projectedAttentionCount === null || !projectedSessionIds.has(sessionId))
-  )
-    applyBadge();
+  ) {
+    applyBadge(getAttentionCount() === 0);
+  }
   onSessionAttentionCleared?.(sessionId, intent);
   broadcastSessionAttentionCleared(sessionId, intent);
 }
 
-/** 把「会话已读」同步给本机所有窗口(远程控制端清除时,本机侧栏红绿点靠这条收敛)。 */
 function broadcastSessionAttentionCleared(
   sessionId: string,
   intent: SessionAttentionClearIntent,
@@ -151,32 +153,69 @@ function broadcastSessionAttentionCleared(
 
 export function clearAllSessionAttention(): void {
   attentionSessionIds.clear();
-  projectedAttentionCount = 0;
+  projectedAttentionCount = null;
   projectedSessionIds.clear();
   applyBadge();
 }
 
 export function getAttentionCount(): number {
   if (projectedAttentionCount === null) return attentionSessionIds.size;
-  let count = projectedAttentionCount;
-  // 伙伴等不在普通目录中的任务沿用逐任务通知；目录内的任务只按投影计数。
-  for (const sessionId of attentionSessionIds) {
-    if (!projectedSessionIds.has(sessionId)) count += 1;
-  }
-  return count;
+  return projectedAttentionCount;
 }
 
 export function hasSessionAttention(sessionId: string): boolean {
   return attentionSessionIds.has(sessionId);
 }
 
-function applyBadge(): void {
+function applyBadge(updateFlash = true): void {
   const count = getAttentionCount();
   if (process.platform === 'win32') {
-    applyWindowsBadge(count);
+    applyWindowsBadge(count, updateFlash);
+    return;
+  }
+  if (process.platform === 'linux') {
+    applyLinuxBadge(count, updateFlash);
     return;
   }
   applyCountBadge(count);
+}
+
+function linuxUrgencyStaysInTaskbar(env: NodeJS.ProcessEnv = process.env): boolean {
+  const desktops = `${env.XDG_CURRENT_DESKTOP ?? ''}:${env.XDG_SESSION_DESKTOP ?? ''}`.toLowerCase();
+  return !desktops.split(/[:;]/).some((name) => name === 'gnome' || name.endsWith('-gnome'));
+}
+
+function applyLinuxBadge(count: number, updateFlash = true): void {
+  try {
+    app.setBadgeCount?.(count);
+  } catch (err) {
+    log.warn('[app-badge] setBadgeCount failed:', err);
+  }
+
+  if (!updateFlash || !linuxUrgencyStaysInTaskbar()) return;
+  const win = getWindow?.();
+  if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
+  try {
+    if (count > 0) {
+      if (typeof win.isFocused === 'function' && win.isFocused()) return;
+      win.flashFrame(true);
+    } else {
+      win.flashFrame(false);
+    }
+  } catch (err) {
+    log.warn('[app-badge] linux flashFrame failed:', err);
+  }
+}
+
+export function clearLinuxAttentionFlash(): void {
+  if (process.platform !== 'linux') return;
+  const win = getWindow?.();
+  if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
+  try {
+    win.flashFrame(false);
+  } catch (err) {
+    log.warn('[app-badge] linux clear flashFrame failed:', err);
+  }
 }
 
 function applyCountBadge(count: number): void {
@@ -194,7 +233,6 @@ function applyCountBadge(count: number): void {
   }
 }
 
-/** 窗口就绪或语言变化时重绘当前角标，不依赖目录投影，也不重新触发闪烁。 */
 export function refreshWindowsAppBadge(): void {
   if (process.platform === 'win32') applyWindowsBadge(getAttentionCount(), false);
 }

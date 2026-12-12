@@ -1,11 +1,7 @@
-/**
- * Standalone OpenAI Images for user connections. The model's sourceAgent owns
- * its endpoint, encrypted key and headers; chat compatibility alone never opts
- * a connection into media. No supplier names or proxy-specific adapters.
- */
 import { type AgentKind, type Provider } from '@cindy/model-providers';
 import { isCustomImageProvider, resolveCustomMediaConnection } from './customMediaConnection.js';
 export { isCustomImageProvider } from './customMediaConnection.js';
+import { resolveImageResultUrl } from '../cindy-media/imageResultUrl.js';
 import { normalizeImageParameters } from '../cindy-media/imageParameters.js';
 import {
   createGatewayImageClient,
@@ -51,10 +47,8 @@ export function createCustomImageChannel(opts: CustomImageChannelOptions): Image
         editPath: '/images/edits',
       },
       brandLabel: opts.getProvider()?.name,
-      // Same complete-response budget as Core's image guide, before JSON/base64 allocation.
       maxResponseBytes: 32 * 1024 * 1024,
       logger: opts.logger,
-      // Custom credential headers must never follow a redirect to another endpoint.
       fetchImplementation: (url, init) => {
         assertOwner();
         return opts.fetchImplementation(url, { ...init, redirect: 'error' });
@@ -81,6 +75,10 @@ export function createCustomImageChannel(opts: CustomImageChannelOptions): Image
         ? await client.editImage({ ...input, imagePaths: params.imagePaths }, params.signal)
         : await client.generateImage(input, params.signal);
     assertOwner();
+    const first = result.data[0];
+    if (typeof first?.url === 'string' && !first.b64_json) {
+      first.url = resolveImageResultUrl(first.url, binding.baseUrl);
+    }
     return result;
   };
 
@@ -94,7 +92,6 @@ export function createCustomImageChannel(opts: CustomImageChannelOptions): Image
   };
 }
 
-/** Synchronize user connections without overwriting built-in or native subscription channels. */
 export function registerCustomImageChannels(
   registry: ImageChannelRegistry,
   providers: readonly Provider[],

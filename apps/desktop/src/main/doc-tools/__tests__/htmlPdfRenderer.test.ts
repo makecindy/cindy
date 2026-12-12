@@ -1,15 +1,3 @@
-/**
- * htmlPdfRenderer 测试:用可控的 electron 桩驱动隐藏渲染窗。
- *
- * 覆盖 electron-security §3 / §3.1 里对这扇窗真正适用的那几条:
- *  - 安全字段全部显式写死、无 preload、不 show;
- *  - 导航与弹窗 fail closed;
- *  - 即用即毁(成功、失败、超时三条路径都销毁窗口);
- *  - 同刻并发 1、其余排队;
- *  - 30s 超时;
- *  - 加载失败 / 渲染进程崩溃只让这次渲染失败,不升级、不自动重建。
- */
-
 import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -85,7 +73,6 @@ class FakeWebContents extends EventEmitter {
 
 class FakeBrowserWindow extends EventEmitter {
   static instances: FakeBrowserWindow[] = [];
-  /** 调用顺序流水,用来断言「加载 → 等字体 → 打印」这条硬顺序。 */
   static calls: string[] = [];
   static pdfResult: () => Promise<Buffer> | Buffer = () => Buffer.from('%PDF-ok');
   static fontsBehavior: () => Promise<unknown> | unknown = () => true;
@@ -278,8 +265,6 @@ describe('渲染窗的安全配置', () => {
       action: 'deny',
     });
 
-    // will-navigate 只对 Renderer 发起的导航触发,首帧 loadFile 不经过它,
-    // 所以这里全拒 —— 包括页面想重新加载自己。
     for (const url of ['https://evil.example', `file://${win.loadedFile}`, 'about:blank']) {
       const event = { preventDefault: vi.fn() };
       win.webContents.emit('will-navigate', event, url);
@@ -367,8 +352,6 @@ describe('渲染主流程', () => {
   });
 });
 
-// Chromium 不会自己等 @font-face —— 字体没加载完就打印会被静默换成系统字体,
-// 而且不报任何错。这组用例把「加载 → 等字体 → 打印」的顺序和超时降级钉死。
 describe('字体就绪等待', () => {
   it('顺序硬约束:加载完成 → 等 document.fonts.ready → 才打印', async () => {
     const { fontsReady } = await renderHtmlToPdf({ ...BASE_INPUT, html: '<p>x</p>' });
@@ -383,7 +366,6 @@ describe('字体就绪等待', () => {
   it('等字体超时时照常出片,但把 fontsReady=false 带回去', async () => {
     FakeBrowserWindow.fontsBehavior = () =>
       new Promise(() => {
-        /* 永不 resolve:字体一直加载不完 */
       });
     const started = Date.now();
     const { buffer, fontsReady } = await renderHtmlToPdf({
@@ -391,7 +373,6 @@ describe('字体就绪等待', () => {
       html: '<p>x</p>',
       fontTimeoutMs: 60,
     });
-    // 关键:字体等不到不能拖满总超时,也不能让整次渲染失败。
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(buffer.toString()).toBe('%PDF-ok');
     expect(fontsReady).toBe(false);
@@ -432,7 +413,6 @@ describe('故障隔离', () => {
     FakeBrowserWindow.loadBehavior = async (win) => {
       win.webContents.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'file:///missing', true);
       await new Promise(() => {
-        /* 永不 resolve —— 真实 loadFile 在失败时也不会正常完成 */
       });
     };
     await expect(renderHtmlToPdf({ ...BASE_INPUT, html: '<p/>' })).rejects.toThrow(/HTML 加载失败/);
@@ -486,7 +466,6 @@ describe('故障隔离', () => {
   });
 
   it('前一次失败不影响排在后面的那次', async () => {
-    // 按调用顺序取行为:两次渲染是排队串行的,不能靠"改一次全局变量"来区分。
     const behaviors: Array<() => Promise<Buffer>> = [
       () => Promise.reject(new Error('boom')),
       () => Promise.resolve(Buffer.from('%PDF-second')),
@@ -503,11 +482,8 @@ describe('故障隔离', () => {
 
 describe('超时与并发', () => {
   it('超过 timeoutMs 直接判超时并销毁窗口', async () => {
-    // 用真实计时器 + 很短的超时:假计时器会让「渲染排队链」这条真实异步链
-    // 卡在半路,测出来的就不是生产行为了。
     FakeBrowserWindow.loadBehavior = async () => {
       await new Promise(() => {
-        /* 卡住不返回,模拟加载不出来的外部资源 */
       });
     };
     await expect(renderHtmlToPdf({ ...BASE_INPUT, html: '<p/>', timeoutMs: 50 })).rejects.toThrow(
@@ -526,7 +502,6 @@ describe('超时与并发', () => {
     const first = renderHtmlToPdf({ ...BASE_INPUT, html: '<p>1</p>' });
     const second = renderHtmlToPdf({ ...BASE_INPUT, html: '<p>2</p>' });
 
-    // 让第一个走到 loadFile
     await vi.waitFor(() => expect(gates).toHaveLength(1));
     expect(FakeBrowserWindow.instances).toHaveLength(1);
     expect(__getActiveRenderCount()).toBe(1);

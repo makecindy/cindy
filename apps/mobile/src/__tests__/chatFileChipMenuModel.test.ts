@@ -5,7 +5,6 @@ import type { ChatFilePathTarget } from '@/session/chatFilePathContext';
 
 const file: ChatFilePathTarget = { kind: 'file', relPath: 'src/App.tsx', absPath: '/w/src/App.tsx', line: 42 };
 const dir: ChatFilePathTarget = { kind: 'directory', relPath: 'src/components', absPath: '/w/src/components' };
-/** workdir 外文件:relPath 为 null,动作走 absPath 通道。 */
 const outsideFile: ChatFilePathTarget = { kind: 'file', relPath: null, absPath: '/tmp/cindy-web-hero.png' };
 
 describe('chatFileChipMenuModel', () => {
@@ -21,7 +20,7 @@ describe('chatFileChipMenuModel', () => {
   });
 
   it('文件动作集:预览 / 文件浏览器查看 / 发送 / 复制 / 分享', () => {
-    expect(chatFileChipMenuRows(file).map((r) => r.key)).toEqual([
+    expect(chatFileChipMenuRows(file, 'ios').map((r) => r.key)).toEqual([
       'open',
       'revealInBrowser',
       'sendToSession',
@@ -31,7 +30,7 @@ describe('chatFileChipMenuModel', () => {
   });
 
   it('目录动作集:无预览/分享,打开即文件浏览器', () => {
-    expect(chatFileChipMenuRows(dir).map((r) => r.key)).toEqual([
+    expect(chatFileChipMenuRows(dir, 'ios').map((r) => r.key)).toEqual([
       'open',
       'sendToSession',
       'copyPath',
@@ -39,11 +38,24 @@ describe('chatFileChipMenuModel', () => {
   });
 
   it('workdir 外文件动作集:无「在文件浏览器中查看」(定位不到外部路径)', () => {
-    expect(chatFileChipMenuRows(outsideFile).map((r) => r.key)).toEqual([
+    expect(chatFileChipMenuRows(outsideFile, 'ios').map((r) => r.key)).toEqual([
       'open',
       'sendToSession',
       'copyPath',
       'share',
     ]);
+  });
+
+  it('Android 的 PDF 提供应用内预览和分享', () => {
+    const pdf: ChatFilePathTarget = { kind: 'file', relPath: 'documents/报告.PDF', absPath: '/w/documents/报告.PDF' };
+    expect(chatFileChipMenuRows(pdf, 'android').map((r) => r.key)).toEqual([
+      'open',
+      'revealInBrowser',
+      'sendToSession',
+      'copyPath',
+      'share',
+    ]);
+    expect(chatFileChipMenuRows(pdf, 'ios')[0]?.key).toBe('open');
+    expect(chatFileChipMenuRows(file, 'android')[0]?.key).toBe('open');
   });
 });

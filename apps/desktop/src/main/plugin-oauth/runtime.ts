@@ -90,7 +90,6 @@ export function initializePluginOauthHost(
   unsubscribe = onOauthCardClosed((id) => host?.cancelRequest(id));
 }
 
-/** Capability projection must not access the keychain or generate a key at startup. */
 export function supportsRemotePluginOauth(): boolean {
   return !!loadKey && !!currentOwner?.() && !!identityTarget();
 }
@@ -101,7 +100,6 @@ export function requestPluginOauth(peer: string, raw: unknown): Promise<unknown>
   if (!authenticated) return Promise.reject(new Error('OAUTH_BRIDGE_UNAVAILABLE'));
   return authenticated.request(peer, raw);
 }
-/** A peer failure cancels only that peer. Shared relay/account teardown cancels all transactions. */
 export function invalidatePluginOauth(peer?: string): void {
   host?.cancelPeer(peer);
   authenticated?.invalidate(peer);

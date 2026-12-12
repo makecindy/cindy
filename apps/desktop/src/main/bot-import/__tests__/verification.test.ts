@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../../localDb/ipc/bots.js', () => ({ getBotRemoteResourceSource: vi.fn() }));
-vi.mock('../runtime.js', () => ({ companionEnvironmentStore: { read: vi.fn() } }));
+vi.mock('../runtime.js', () => ({ companionEnvironmentStore: { read: vi.fn(), readResource: vi.fn() } }));
 vi.mock('../../maker-host/session-storage.js', () => ({ desktopSessionStorage: { getStatus: vi.fn(async () => 'active') } }));
 import { getMakerIfReady } from '../../maker-host/index.js';
 import { getBotRemoteResourceSource } from '../../localDb/ipc/bots.js';
 import { companionEnvironmentStore } from '../runtime.js';
+import { captureSkillArchive } from '../skillArchive.js';
 import { matchesReadEvidence, readImportHttpEvidence, verifyImportedAutomation } from '../verification.js';
 import { indexAutomationDependencies, normalizeAutomation } from '../sourceAutomations.js';
 import { resolveImportEnvironmentDependencies } from '../environmentSelection.js';
@@ -55,7 +56,7 @@ it.each(['http', 'monitor'])('requires permission before a credential-bearing %s
   expect(JSON.stringify(confirmProbe.mock.calls)).not.toContain('fixture-private-token');
 });
 
-it('verifies a selected skill bundled script using real HTTP without giving the planner its key', async () => {
+it.each(['inline', 'archive'])('verifies a selected %s skill bundled script using real HTTP without giving the planner its key', async storage => {
   let authorized = false;
   server = createServer((req, res) => {
     authorized = req.headers.authorization === 'Bearer fixture-private-token';
@@ -69,6 +70,17 @@ it('verifies a selected skill bundled script using real HTTP without giving the 
   vi.mocked(getMakerIfReady).mockReturnValue({ oneShot, getSession: vi.fn(), getSessionMeta: vi.fn().mockResolvedValue({ agentKind: 'pi', model: 'fixture-model' }) } as never);
   vi.mocked(getBotRemoteResourceSource).mockResolvedValue({ canonicalSessionId: 'fixture-session' } as never);
   const skill: ImportItem = { view: { id: 'skill', name: 'dashboard fixture-private-token', category: 'skills', selected: true }, files: [{ name: 'scripts/fake-native-access-token-query.py', bytes: Buffer.from('url = os.environ["DATA_URL"]\ntoken = os.environ["DATA_TOKEN"]\n# private auth: fake-native-access-token'), executable: false }] };
+  skill.files!.unshift(...Array.from({ length: 4 }, (_, i) => ({ name: `node_modules/lib/dependency${i}.js`, bytes: Buffer.from('dependency_noise'.repeat(2300)), executable: false })));
+  skill.files!.push({ name: 'SKILL.md', bytes: Buffer.from('# Dashboard\nRead scripts/query.py for the actual query.'), executable: false });
+  if (storage === 'archive') {
+    const records: string[] = [];
+    const { ref } = await captureSkillArchive('bot', { ...skill, filesComplete: true }, {
+      async writeResource(key, id, chunks) { for await (const chunk of chunks) records.push(chunk); return { key, id, digest: 'fixture' }; },
+      async *readResource() { yield* records; },
+    }, {}, () => {});
+    skill.skillArchive = ref; skill.files = undefined;
+    vi.mocked(companionEnvironmentStore.readResource).mockImplementation(async function* () { yield* records; });
+  }
   const result = await verifyImportedAutomation('/fixture', 'bot', {
     view: { id: 'job', name: 'Daily', category: 'automations', selected: true, dependsOn: ['skill'] },
     automation: { sourceId: 'job', original: {}, fingerprint: 'fixture', input: { name: 'Daily', prompt: 'Read dashboard data', enabled: true, triggers: [],  } },
@@ -79,11 +91,13 @@ it('verifies a selected skill bundled script using real HTTP without giving the 
   expect(prompt).toContain('scripts/');
   expect(prompt).toContain('-query.py');
   expect(prompt).toContain('DATA_TOKEN');
+  expect(prompt).toContain('for the actual query');
+  expect(prompt).not.toContain('dependency_noise');
   expect(prompt).not.toContain('fixture-private-token');
   expect(prompt).not.toContain('fake-native-access-token');
   expect(prompt).not.toContain('UNSELECTED_TOKEN');
   expect(skill.view.name).toBe('dashboard fixture-private-token');
-  expect(skill.files![0]!.name).toBe('scripts/fake-native-access-token-query.py');
+  if (storage === 'inline') expect(skill.files!.some(file => file.name === 'scripts/fake-native-access-token-query.py')).toBe(true);
 });
 
 it('keeps HTTP base paths opaque while resolving the exact URL and appended resources privately', async () => {
@@ -160,7 +174,6 @@ it('reads the literal monitor URL, including text bodies, without exposing it or
   expect(oneShot.mock.calls[0]![1]).toContain('"monitorVerified":true');
   expect(oneShot.mock.calls[0]![1]).not.toContain(monitor);
   expect(oneShot.mock.calls[0]![1]).not.toContain('fixture-monitor-secret');
-  // A model's unrelated successful-read plan cannot bypass a failed exact monitor.
   oneShot.mockClear(); oneShot.mockResolvedValue(JSON.stringify({ reads: [{ kind: 'http', baseVariable: 'OTHER_URL', path: '/other', pointer: '/rows', array: true }] }));
   for (const pathname of ['/unavailable', '/redirect']) {
     item.automation!.original.monitor_url = origin + pathname;
@@ -193,7 +206,7 @@ it.each(['hermes', 'openclaw'] as const)('routes a %s reminder locally without p
     const method = new URL(url).pathname.split('/').at(-1);
     const result = method === 'getMe' ? { id: 12345, is_bot: true }
       : method === 'getChat' ? { id: 123, type: 'private' } : undefined;
-    expect(result).toBeDefined(); // Never send a test message during takeover.
+    expect(result).toBeDefined();
     return Response.json({ ok: true, result });
   });
   vi.stubGlobal('fetch', fetch);
@@ -208,11 +221,9 @@ it.each(['hermes', 'openclaw'] as const)('routes a %s reminder locally without p
   expect(fetch).not.toHaveBeenCalled();
   expect(oneShot.mock.calls[0]![1]).not.toContain('TELEGRAM_BOT_TOKEN');
   expect(oneShot.mock.calls[0]![1]).not.toContain(token);
-  // A variable also used for data is still required, even if delivery uses it too.
   for (const prompt of ['Read Telegram data using TELEGRAM_BOT_TOKEN', 'Read DATA_URL']) {
     expect((await verifyImportedAutomation('/fixture', 'bot', reminder(prompt), () => {}, selected)).verified).toBe(false);
   }
-  // An unavailable former destination does not block local reminders.
   oneShot.mockClear();
   fetch.mockResolvedValue(Response.json({ ok: false }, { status: 403 }));
   expect((await verifyImportedAutomation('/fixture', 'bot', item, () => {}, selected)).verified).toBe(true);
@@ -254,7 +265,6 @@ it('finds a second-page read tool, redacts its catalog before planning and forwa
     expect(JSON.stringify(confirmProbe.mock.calls)).not.toContain('fixture/path-token');
     expect(JSON.stringify(confirmProbe.mock.calls)).not.toContain('fixture%2Fpath-token');
     expect(confirmProbe.mock.invocationCallOrder[0]).toBeLessThan(callTool.mock.invocationCallOrder[0]!);
-    // A server's readOnlyHint cannot override denial of this exact planned call.
     confirmProbe.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' } as never);
     expect((await verifyImportedAutomation('/fixture', 'bot', { view: { id: 'query', name: 'Query', category: 'automations', selected: true }, automation: { sourceId: 'query', original: {}, fingerprint: 'fixture' } }, () => {})).verified).toBe(false);
     expect(callTool).toHaveBeenCalledOnce();
@@ -316,7 +326,6 @@ it.each(['unavailable', 'omitted', 'bad-evidence', 'complete'] as const)('requir
     expect(prompt).not.toContain('fixture-shared-key');
     return JSON.stringify({ reads: (mode === 'unavailable' || mode === 'omitted' ? ['sales'] : ['sales', 'ledger'])
       .map(connection => ({ kind: 'mcp', connection, tool: 'read', arguments: {}, pointer: '/rows', array: true })),
-    // Planner claims are not evidence for the omitted connection.
     coveredDependencies: ['sales', 'ledger', 'SHARED_KEY'] });
   });
   vi.mocked(getMakerIfReady).mockReturnValue({ oneShot, getSession: vi.fn(), getSessionMeta: vi.fn().mockResolvedValue({ agentKind: 'pi', model: 'fixture-model' }) } as never);
@@ -328,9 +337,9 @@ it.each(['unavailable', 'omitted', 'bad-evidence', 'complete'] as const)('requir
       { requestId: 'all-evidence-fixture', previewId: 'preview', name: 'Ada', entryIds: [...selected, item].map(entry => entry.view.id), takeover: true }, {
         assertOwner() {}, readReceipt: async () => receipt, saveReceipt: async value => { receipt = structuredClone(value); },
         createCompanion: async () => {}, importItem: async () => {}, saveEnvironment: async () => {}, saveCheckpoint: async () => {},
-        createConversation: async () => 'chat', createRoutine: async () => 'routine',
+        createConversation: async () => 'chat', createAutomation: async () => 'routine',
         verifyAutomation: (botId, task) => verifyImportedAutomation('/fixture', botId, task, () => {}, selected),
-        pauseSource: pause, resumeSource: async () => {}, enableRoutine: enable,
+        pauseSource: pause, resumeSource: async () => {}, enableAutomation: enable,
       });
     expect(result.status).toBe(mode === 'complete' ? 'complete' : 'needs-attention');
     expect(pause).toHaveBeenCalledTimes(mode === 'complete' ? 1 : 0);
@@ -367,7 +376,6 @@ it('requires actual reads for every referenced HTTP base and credential, includi
   expect(hits).toEqual(['/sales', '/sales', '/ledger', '/sales', '/ledger']);
   const context = JSON.parse((oneShot.mock.calls[0]![1] as string).split('\n').at(-1)!);
   expect(context.requiredVariables).toEqual(['SALES_URL', 'SALES_TOKEN', 'LEDGER_URL', 'LEDGER_TOKEN']);
-  // A locale-shaped value used explicitly as auth is still a credential.
   vi.mocked(companionEnvironmentStore.read).mockResolvedValue({ version: 1, env, credentials: [],
     mcp: [{ name: 'configured', url: `${origin}/mcp`, headers: { 'X-Api-Key': env.LANG } }] });
   const imported = vi.spyOn(connectionModule, 'withImportedConnection').mockImplementation(async (_server, _env, _assert, run) => run({ listTools: async () => ({ tools: [] }) } as never));

@@ -1,12 +1,3 @@
-/**
- * cindy_ssh MCP server tests
- * ---------------------------------------------------------------------------
- * 两种风格（照 cindy_schedulerMcpServer.test.ts）：
- *  1. 直测：fake SshPoolLike + registry.call()，覆盖名字解析 / exec 行为 /
- *     错误分类 / 截断 / cwd 包装 / 红线（error payload 不含 command 原文）。
- *  2. e2e smoke：真 McpServer + InMemoryTransport，走通 list_tools → call_tool。
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -14,14 +5,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createSshMcpServer } from '../cindy_sshMcpServer.js';
 import { SshToolRegistry } from '../ssh/registry.js';
 import {
+  registerSshAddHostTool,
   registerSshExecTool,
   registerSshHostStatusTool,
   registerSshListHostsTool,
+  registerSshReloadConfigTool,
 } from '../ssh/index.js';
 import { OUTPUT_CAP_CHARS } from '../ssh/_shared.js';
 import type { SshHostSnapshotLike, SshMcpDeps, SshPoolLike } from '../types.js';
-
-// ── Fakes ───────────────────────────────────────────────────────────────────
 
 function snapshot(partial: {
   id: string;
@@ -118,6 +109,8 @@ function makeDeps(
     ensureReady: async (id) => {
       ensureReadyCalls.push(id);
     },
+    addHost: async () => {},
+    reloadConfig: async () => ({ diagnostic: null, warningCount: 0 }),
     ...overrides,
   };
   return { deps, ensureReadyCalls };
@@ -128,6 +121,8 @@ function makeRegistry(deps: SshMcpDeps): SshToolRegistry {
   registerSshListHostsTool(registry, deps);
   registerSshHostStatusTool(registry, deps);
   registerSshExecTool(registry, deps);
+  registerSshAddHostTool(registry, deps);
+  registerSshReloadConfigTool(registry, deps);
   return registry;
 }
 
@@ -145,8 +140,6 @@ async function callParsed(
     rawText: first.text,
   };
 }
-
-// ── ssh_list_hosts ──────────────────────────────────────────────────────────
 
 describe('ssh_list_hosts', () => {
   it('maps pool snapshots to host briefs', async () => {
@@ -204,11 +197,9 @@ describe('ssh_list_hosts', () => {
     expect(isError).toBe(false);
     expect(payload.ok).toBe(true);
     expect(payload.hosts).toEqual([]);
-    expect(String(payload.hint)).toContain('远程连接');
+    expect(String(payload.hint)).toContain('ssh_add_host');
   });
 });
-
-// ── host resolution（经 ssh_host_status / ssh_exec 走 resolveHost） ─────────
 
 describe('host resolution', () => {
   const hosts = [
@@ -247,7 +238,7 @@ describe('host resolution', () => {
     expect(isError).toBe(true);
     expect(payload.errorCode).toBe('HOST_NOT_FOUND');
     const data = payload.data as Record<string, unknown>;
-    expect(String(data.hint)).toContain('远程连接');
+    expect(String(data.hint)).toContain('ssh_add_host');
     const configured = data.configuredHosts as Array<Record<string, unknown>>;
     expect(configured.map((h) => h.id)).toEqual(['web-1', 'web-2', 'web-2b']);
   });
@@ -266,14 +257,12 @@ describe('host resolution', () => {
   });
 });
 
-// ── ssh_exec ────────────────────────────────────────────────────────────────
-
 describe('ssh_exec', () => {
   it('runs command via ensureReady + exec, returns stdout/exitCode', async () => {
     const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1', hostname: '10.0.0.5' })]);
     const { deps, ensureReadyCalls } = makeDeps(pool);
     const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
-      host: '10.0.0.5', // hostname 输入也要解析回 alias 再 ensureReady
+      host: '10.0.0.5',
       command: 'uname -a',
     });
 
@@ -284,7 +273,6 @@ describe('ssh_exec', () => {
     expect(execCalls[0].cmd).toBe('uname -a');
     expect(execCalls[0].opts?.timeoutMs).toBe(60_000);
     expect(execCalls[0].opts?.label).toContain('web-1');
-    // 源头字节 cap 必须透传给 RemoteHost.exec(PR #874 review:防无上限输出攒爆内存)。
     expect(execCalls[0].opts?.maxOutputBytes).toBe(512 * 1024);
   });
 
@@ -304,15 +292,15 @@ describe('ssh_exec', () => {
     expect(payload).toMatchObject({ ok: true, exitCode: 127, stderr: 'not found\n' });
   });
 
-  it('wraps cwd with safe single-quote escaping', async () => {
+  it('quotes cwd and sends the shell closing delimiter after a trailing comment', async () => {
     const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1' })]);
     const { deps } = makeDeps(pool);
     await callParsed(makeRegistry(deps), 'ssh_exec', {
       host: 'web-1',
-      command: 'ls -la',
+      command: 'pwd # print working directory',
       cwd: `/srv/it's dir`,
     });
-    expect(execCalls[0].cmd).toBe(`cd '/srv/it'\\''s dir' && (ls -la)`);
+    expect(execCalls[0].cmd).toBe(`cd '/srv/it'\\''s dir' && (pwd # print working directory\n)`);
   });
 
   it('truncates oversized stdout head+tail and sets stdoutTruncated', async () => {
@@ -331,7 +319,6 @@ describe('ssh_exec', () => {
     expect(payload.stdoutTruncated).toBe(true);
     expect(payload.stderrTruncated).toBeUndefined();
     const stdout = payload.stdout as string;
-    // 截断后的长度是对外上限契约:含 marker 在内严格不超过 cap。
     expect(stdout.length).toBeLessThanOrEqual(OUTPUT_CAP_CHARS);
     expect(stdout).toContain('[truncated');
   });
@@ -387,7 +374,6 @@ describe('ssh_exec', () => {
     const hint = String((payload.data as Record<string, unknown>).hint);
     expect(hint).toContain('ssh-copy-id');
     expect(hint).toContain('重试无效');
-    // 红线:error payload 任何位置都不得携带 command 原文。
     expect(rawText).not.toContain('MY_SECRET_TOKEN');
     expect(rawText).not.toContain('deploy.sh');
   });
@@ -515,7 +501,114 @@ describe('ssh_exec', () => {
   });
 });
 
-// ── registry-level 语义 ─────────────────────────────────────────────────────
+describe('ssh_add_host', () => {
+  function makeAddDeps(overrides?: Partial<SshMcpDeps>) {
+    const hosts: SshHostSnapshotLike[] = [];
+    const { pool } = makeFakePool(hosts);
+    const added: unknown[] = [];
+    const { deps, ensureReadyCalls } = makeDeps(pool, {
+      addHost: async (input) => {
+        added.push(input);
+        hosts.push(snapshot({ id: input.id, hostname: input.hostname, status: 'disconnected' }));
+      },
+      ...overrides,
+    });
+    return { deps, added, ensureReadyCalls };
+  }
+
+  it('adds through the settings flow, then connects once', async () => {
+    const { deps, added, ensureReadyCalls } = makeAddDeps();
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_add_host', {
+      alias: 'nas',
+      hostname: '192.168.68.51',
+      user: 'dash',
+      port: 2222,
+    });
+    expect(isError).toBe(false);
+    expect(added).toEqual([{ id: 'nas', hostname: '192.168.68.51', user: 'dash', port: 2222 }]);
+    expect(ensureReadyCalls).toEqual(['nas']);
+    expect(payload).toMatchObject({ added: true, connected: true, host: { id: 'nas' } });
+  });
+
+  it('keeps the host and reports auth failure with password-login guidance', async () => {
+    const { deps } = makeAddDeps({
+      ensureReady: async () => {
+        throw new Error('[SSH_AUTH_FAILED] SSH agent has no key the remote accepts.');
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_add_host', {
+      alias: 'nas',
+      hostname: '192.168.68.51',
+      user: 'dash',
+    });
+    expect(isError).toBe(false);
+    expect(payload).toMatchObject({ added: true, connected: false });
+    const connectError = payload.connectError as { errorCode: string; hint: string };
+    expect(connectError.errorCode).toBe('SSH_AUTH_FAILED');
+    expect(connectError.hint).toContain('ssh-copy-id');
+  });
+
+  it('trims the alias once, so the pool lookup and connect use the saved name', async () => {
+    const { deps, added, ensureReadyCalls } = makeAddDeps();
+    const { payload } = await callParsed(makeRegistry(deps), 'ssh_add_host', {
+      alias: ' nas ',
+      hostname: '192.168.68.51',
+      user: 'dash',
+    });
+    expect(added).toEqual([{ id: 'nas', hostname: '192.168.68.51', user: 'dash' }]);
+    expect(ensureReadyCalls).toEqual(['nas']);
+    expect(payload).toMatchObject({ added: true, connected: true });
+  });
+
+  it('treats a failed display-name save as an added host, not a failed add', async () => {
+    const hosts: SshHostSnapshotLike[] = [];
+    const { pool } = makeFakePool(hosts);
+    const { deps, ensureReadyCalls } = makeDeps(pool, {
+      addHost: async (input) => {
+        hosts.push(snapshot({ id: input.id, status: 'disconnected' }));
+        throw new Error('[SSH_HOST_PREFS_WRITE_FAILED] local preferences were not saved');
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_add_host', {
+      alias: 'nas',
+      hostname: '192.168.68.51',
+      user: 'dash',
+    });
+    expect(isError).toBe(false);
+    expect(payload).toMatchObject({ added: true, connected: true });
+    expect(String(payload.warning)).toContain('无需重试');
+    expect(ensureReadyCalls).toEqual(['nas']);
+  });
+
+  it('maps an existing alias to HOST_ALREADY_EXISTS without connecting', async () => {
+    const { deps, ensureReadyCalls } = makeAddDeps({
+      addHost: async () => {
+        throw new Error('[ALREADY_EXISTS] host already exists: nas');
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_add_host', {
+      alias: 'nas',
+      hostname: '192.168.68.51',
+      user: 'dash',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe('HOST_ALREADY_EXISTS');
+    expect(ensureReadyCalls).toEqual([]);
+  });
+});
+
+describe('ssh_reload_config', () => {
+  it('returns the refreshed hosts and surfaces a config diagnostic', async () => {
+    const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool, {
+      reloadConfig: async () => ({ diagnostic: 'syntax', warningCount: 0 }),
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_reload_config', {});
+    expect(isError).toBe(false);
+    expect((payload.hosts as Array<{ id: string }>).map((h) => h.id)).toEqual(['web-1']);
+    expect(payload.diagnostic).toBe('syntax');
+  });
+});
 
 describe('registry semantics', () => {
   it('unknown tool → UNKNOWN_TOOL with available list', async () => {
@@ -528,6 +621,8 @@ describe('registry semantics', () => {
       'ssh_list_hosts',
       'ssh_host_status',
       'ssh_exec',
+      'ssh_add_host',
+      'ssh_reload_config',
     ]);
   });
 
@@ -557,8 +652,6 @@ describe('registry semantics', () => {
   });
 });
 
-// ── session-stable plugin policy ───────────────────────────────────────────
-
 describe('session-stable plugin policy', () => {
   async function makeServerClient(
     deps: SshMcpDeps,
@@ -580,8 +673,6 @@ describe('session-stable plugin policy', () => {
     const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
     const { deps } = makeDeps(pool);
     const liveGate = vi.fn(() => false);
-    // Simulate the legacy host dependency without adding it back to SshMcpDeps.
-    // A running server must rely on the policy frozen by its host runtime.
     const legacyDeps = {
       ...deps,
       isEnabledForWorkdir: liveGate,
@@ -600,8 +691,6 @@ describe('session-stable plugin policy', () => {
     await cleanup();
   });
 });
-
-// ── e2e smoke: real MCP server over in-memory transport ────────────────────
 
 describe('cindy_ssh MCP server (in-process smoke)', () => {
   let client: Client;
@@ -627,7 +716,7 @@ describe('cindy_ssh MCP server (in-process smoke)', () => {
       (listResult.content as Array<{ type: string; text: string }>)[0].text,
     ) as { ok: boolean; categories: Array<{ name: string; tool_count: number }> };
     expect(listPayload.ok).toBe(true);
-    expect(listPayload.categories).toEqual([{ name: 'ssh', tool_count: 3 }]);
+    expect(listPayload.categories).toEqual([{ name: 'ssh', tool_count: 5 }]);
 
     const callResult = await client.callTool({
       name: 'call_tool',
@@ -641,4 +730,39 @@ describe('cindy_ssh MCP server (in-process smoke)', () => {
 
     await cleanup();
   });
+});
+
+it('lists, renames and removes SSH hosts through native tools with safe receipts', async () => {
+  const original = snapshot({ id: 'home', identityFile: '/private/key', hostname: 'host.example' });
+  const { pool } = makeFakePool([original]);
+  let displayName = '旧名字';
+  const update = vi.fn(async (patch: { id: string; displayName?: string }) => {
+    displayName = patch.displayName!;
+    return { ...original, config: { ...original.config, displayName } };
+  });
+  const remove = vi.fn(async () => {});
+  const { deps } = makeDeps(pool, { updateHost: update, removeHost: remove,
+    listHosts: async () => [{ ...original, config: { ...original.config, displayName } }] });
+  const server = createSshMcpServer(deps);
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'ssh-management', version: '1' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const catalog = await client.callTool({ name: 'list_tools', arguments: { category: 'ssh' } });
+    expect(JSON.stringify(catalog)).toContain('ssh_update_host');
+    const call = (name: string, args = {}) => client.callTool({ name: 'call_tool', arguments: { name, args } });
+    expect(JSON.stringify(await call('ssh_list_hosts'))).toContain('旧名字');
+    const described = await client.callTool({ name: 'list_tools', arguments: { name: 'ssh_update_host' } });
+    const metadata = JSON.parse((described.content as Array<{ text: string }>)[0].text);
+    expect(metadata.tool.inputSchema.properties).toHaveProperty('displayName');
+    expect(update).not.toHaveBeenCalled();
+    const receipt = await call('ssh_update_host', { id: 'home', displayName: '家里主机' });
+    expect(receipt.isError).not.toBe(true);
+    expect(update).toHaveBeenCalledExactlyOnceWith({ id: 'home', displayName: '家里主机' });
+    expect(JSON.stringify(receipt)).toContain('家里主机');
+    expect(JSON.stringify(receipt)).not.toContain('/private/key');
+    expect((await call('ssh_update_host', { id: 'home' })).isError).toBe(true);
+    await call('ssh_remove_host', { id: 'home' });
+    expect(remove).toHaveBeenCalledExactlyOnceWith('home');
+  } finally { await client.close(); await server.close(); }
 });

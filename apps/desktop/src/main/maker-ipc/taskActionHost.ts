@@ -1,0 +1,476 @@
+import { createLogger } from '../logger.js';
+import { and, eq } from 'drizzle-orm';
+import type { ToolCallAuthorizer } from '@cindy/mcps';
+import type { Session } from '@cindy/maker-core';
+import {
+  botProfiles,
+  botSessionLinks,
+  sessions,
+  orcaTeams,
+  orcaWorkers,
+} from '../localDb/schema.js';
+import { tryGetDbClient } from '../localDb/client/current.js';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { watchCredentialGrantRevocation } from '../remote-agent/executor/credentialGrants.js';
+import {
+  admitTaskAction,
+  isolateTaskActionAuthorizer,
+  createTaskActionAuthorizer,
+  tagLocalTaskActionDeliveryGuard,
+  TaskActionAuthorizationError,
+  type LocalTaskActionDeliveryBaseline,
+  type PersistedLocalTaskActionAuth,
+  type TaskActionConfirmation,
+  type TaskActionDeliveryGuard,
+  taskActionFingerprint,
+  type TaskActionScope,
+} from './taskActionAuthorization.js';
+
+const log = createLogger('task-action');
+
+type LocalDeliveryDb = NonNullable<ReturnType<typeof tryGetDbClient>>;
+
+async function verifyLocalTaskActionDelivery(params: {
+  db: LocalDeliveryDb;
+  baseline: LocalTaskActionDeliveryBaseline;
+  targetSessionId?: string;
+  getSenderClearBoundaryMs(sessionId: string): number | null;
+  assertHostOwnerCurrent?: () => void;
+  requireNonGroupRole?: boolean;
+  expired(reason: string): Error;
+  selfRewind?: {
+    permissionMode: string | null | undefined;
+    planModeEnabled: boolean | null | undefined;
+  };
+}): Promise<void> {
+  const {
+    db,
+    baseline,
+    targetSessionId,
+    getSenderClearBoundaryMs,
+    assertHostOwnerCurrent,
+    requireNonGroupRole = false,
+    expired,
+    selfRewind,
+  } = params;
+  const assertSameOwner = (revokedAs: string) => {
+    if (db !== tryGetDbClient()) {
+      throw revokedAs === 'TASK_ACTION_AUTHORIZATION_EXPIRED'
+        ? expired('The active account changed.')
+        : new Error(revokedAs);
+    }
+    if (isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
+    assertHostOwnerCurrent?.();
+  };
+  assertSameOwner('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  const [fresh] = await db.drizzle
+    .select({
+      status: sessions.status,
+      clearedAt: sessions.clearedAt,
+      botId: botSessionLinks.botId,
+      role: botSessionLinks.role,
+      botStatus: botProfiles.status,
+      archivedAt: botSessionLinks.archivedAt,
+      ...(selfRewind ? { permissionMode: sessions.permissionMode, planModeEnabled: sessions.planModeEnabled } : {}),
+    })
+    .from(sessions)
+    .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+    .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+    .where(eq(sessions.id, baseline.senderSessionId))
+    .limit(1);
+  if (!fresh || fresh.status === 'deleted') throw expired('The sending task was deleted.');
+  if (requireNonGroupRole && fresh.role === 'group') {
+    throw expired('The sending task is a group session.');
+  }
+  if ((fresh.clearedAt ?? null) !== baseline.senderClearedAt) {
+    throw expired('The sending task was cleared.');
+  }
+  if (fresh.botId !== undefined) {
+    const liveBotId = fresh.botId ?? null;
+    const expectedBotId = baseline.senderBotId ?? null;
+    if (liveBotId !== expectedBotId) {
+      throw expired('The sending teammate changed.');
+    }
+    if (liveBotId !== null && (fresh.botStatus !== 'active' || fresh.archivedAt !== null)) {
+      throw expired('The sending teammate is inactive.');
+    }
+  } else if (baseline.senderBotId && (fresh.botStatus !== 'active' || fresh.archivedAt !== null)) {
+    throw expired('The sending teammate is inactive.');
+  }
+  if (
+    selfRewind
+    && (fresh.permissionMode !== selfRewind.permissionMode || fresh.planModeEnabled !== selfRewind.planModeEnabled)
+  ) {
+    throw expired('The task permission or plan mode changed.');
+  }
+  const clearedInMemory = getSenderClearBoundaryMs(baseline.senderSessionId);
+  if (
+    clearedInMemory != null
+    && clearedInMemory > Math.max(baseline.senderClearBoundaryMs ?? 0, baseline.senderClearedAt ?? 0)
+  ) {
+    throw expired('The sending task was cleared.');
+  }
+  if (requireNonGroupRole && targetSessionId) {
+    const [targetLink] = await db.drizzle
+      .select({ role: botSessionLinks.role })
+      .from(botSessionLinks)
+      .where(eq(botSessionLinks.sessionId, targetSessionId))
+      .limit(1);
+    if (targetLink?.role === 'group') {
+      throw expired('The target task is a group session.');
+    }
+  }
+  if (baseline.orcaTeam) {
+    const [team] = await db.drizzle
+      .select({ id: orcaTeams.id })
+      .from(orcaTeams)
+      .innerJoin(orcaWorkers, eq(orcaWorkers.teamId, orcaTeams.id))
+      .where(
+        and(
+          eq(orcaTeams.leadSessionId, baseline.senderSessionId),
+          eq(orcaTeams.status, 'active'),
+          eq(orcaWorkers.sessionId, baseline.orcaTeam.workerSessionId),
+        ),
+      )
+      .limit(1);
+    if (team?.id !== baseline.orcaTeam.teamId) throw expired('The team changed.');
+  }
+  assertSameOwner('OWNER_SCOPE_CHANGED');
+}
+
+export function createRestoredLocalTaskActionDeliveryGuard(
+  targetSessionId: string,
+  auth: PersistedLocalTaskActionAuth,
+  deps: {
+    getSenderClearBoundaryMs(sessionId: string): number | null;
+    assertHostOwnerCurrent?: () => void;
+    expectedDb?: unknown;
+  },
+): TaskActionDeliveryGuard {
+  const db = tryGetDbClient();
+  if (deps.expectedDb && db && db !== deps.expectedDb) {
+    throw new Error('OWNER_SCOPE_CHANGED');
+  }
+  if (!db || isAppSessionBoundaryPending()) {
+    throw new Error('HOST_NOT_READY');
+  }
+  const { textDigest: _ignored, ...baseline } = auth;
+  const expired = (reason: string) => {
+    log.info('Restored task action authorization expired', {
+      senderSessionId: baseline.senderSessionId,
+      reason,
+    });
+    return new TaskActionAuthorizationError(reason);
+  };
+  const guard: TaskActionDeliveryGuard = () =>
+    verifyLocalTaskActionDelivery({
+      db,
+      baseline,
+      targetSessionId,
+      getSenderClearBoundaryMs: deps.getSenderClearBoundaryMs,
+      assertHostOwnerCurrent: deps.assertHostOwnerCurrent,
+      requireNonGroupRole: true,
+      expired,
+    });
+  return tagLocalTaskActionDeliveryGuard(guard, baseline);
+}
+
+type TaskActionSession = Pick<Session,
+  'stablePermissionModeState' | 'stablePlanModeState' |
+  'getCurrentTurnOrigin' | 'reviewHostPermissionAction'> & { readonly instanceId?: string };
+
+
+function captureScheduledRuntime(
+  sessionId: string,
+  getSession: (id: string) => TaskActionSession | undefined,
+  expired: (reason: string) => Error,
+) {
+  const session = getSession(sessionId);
+  const origin = session?.getCurrentTurnOrigin();
+  if (!session || origin?.kind !== 'scheduler') return null;
+  const permissionState = session.stablePermissionModeState;
+  const planState = session.stablePlanModeState;
+  if (!permissionState || !planState || planState.enabled || permissionState.mode === 'plan') return null;
+  const permission = { ...permissionState };
+  const plan = { ...planState };
+  const assertCurrent = () => {
+    const currentPermission = session.stablePermissionModeState;
+    const currentPlan = session.stablePlanModeState;
+    if (getSession(sessionId) !== session) throw expired('The task runtime changed.');
+    if (!currentPermission || !currentPlan ||
+      currentPermission.generation !== permission.generation ||
+      currentPermission.mode !== permission.mode || currentPlan.enabled ||
+      currentPlan.generation !== plan.generation) {
+      throw expired('The task permission or plan mode changed.');
+    }
+  };
+  return {
+    session,
+    assertCurrent,
+    assertInputCurrent() {
+      assertCurrent();
+      if (session.getCurrentTurnOrigin() !== origin) {
+        throw expired('The scheduled turn changed.');
+      }
+    },
+  };
+}
+
+export function createDesktopTaskActionAuthorizer(deps: {
+  getUiLocale?: TaskActionScope['getUiLocale'];
+  input(sessionId: string, forSelfRewind?: boolean): {
+    key: string;
+    ownerInput: boolean;
+    automatic?: boolean;
+    orcaSenderSessionId?: string;
+    permission?: {
+      permissionMode: string;
+      planModeEnabled?: boolean;
+      isCurrent?: () => boolean;
+    } | null;
+    boundary: string;
+    clearBoundaryMs?: number | null;
+    rewind?: { generation: number; signal: AbortSignal; locked: boolean; idle: boolean };
+  };
+  getSession(sessionId: string): TaskActionSession | undefined;
+  confirm(sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation): Promise<boolean>;
+}): ToolCallAuthorizer {
+  return isolateTaskActionAuthorizer(async (call) => {
+    let admittedScope: TaskActionScope | null = null;
+    let rejectedDecision: Awaited<ReturnType<ToolCallAuthorizer>> | null = null;
+    const fingerprint = taskActionFingerprint(call);
+    const expired = (reason: string) => {
+      log.info('Task action authorization expired', { sessionId: call.sessionId, tool: call.tool, reason });
+      return new TaskActionAuthorizationError(reason);
+    };
+    const rewindArgs = call.args as { session_id?: string; message_client_id?: string; stop_if_running?: boolean };
+    const selfRewind = call.server === 'cindy_helper' && call.tool === 'rewind_session' &&
+      rewindArgs?.stop_if_running === true && typeof rewindArgs.session_id === 'string' &&
+      rewindArgs.session_id.replace(/^local::/, '') === call.sessionId &&
+      typeof rewindArgs.message_client_id === 'string' && rewindArgs.message_client_id.length > 0;
+    const decision = await createTaskActionAuthorizer({
+      confirm: (sessionId, tool, args) => deps.confirm(sessionId, tool, args, { server: call.server }),
+      capture: async (call) => {
+        if (!call.sessionId) throw new Error('TASK_UNAVAILABLE');
+        const sessionId = call.sessionId;
+        const db = tryGetDbClient();
+        if (!db || isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
+        const [caller] = await db.drizzle
+          .select({
+            source: sessions.source,
+            clearedAt: sessions.clearedAt,
+            botId: botSessionLinks.botId,
+            role: botSessionLinks.role,
+            botStatus: botProfiles.status,
+            archivedAt: botSessionLinks.archivedAt,
+            ...(selfRewind ? { permissionMode: sessions.permissionMode, planModeEnabled: sessions.planModeEnabled } : {}),
+          })
+          .from(sessions)
+          .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+          .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+          .where(eq(sessions.id, sessionId))
+          .limit(1);
+        if (!caller) throw new Error('TASK_UNAVAILABLE');
+        const input = deps.input(sessionId, selfRewind);
+        const scheduled = !caller.botId && caller.source !== 'bot' &&
+          deps.getSession(sessionId)?.getCurrentTurnOrigin()?.kind === 'scheduler';
+        if (
+          !caller.botId &&
+          caller.source !== 'bot' &&
+          caller.source !== 'scheduler' &&
+          !input.automatic && !scheduled
+        )
+          return null;
+        if (caller.botId && (caller.botStatus !== 'active' || caller.archivedAt !== null))
+          throw new Error('BOT_SESSION_INACTIVE');
+        const ownerInput = input.ownerInput;
+        const permission = input.permission;
+        const runtimePermissionApplies = caller.source !== 'shared'
+          && ['bypassPermissions', 'auto', 'ask', 'default', 'acceptEdits'].includes(permission?.permissionMode ?? '')
+          && permission != null
+          && permission.planModeEnabled === false
+          && permission.isCurrent?.() === true;
+        const assertPermissionCurrent = () => {
+          if (runtimePermissionApplies && permission?.isCurrent?.() !== true)
+            throw expired('The task permission changed.');
+        };
+        const useRuntimePermissions = ownerInput || runtimePermissionApplies;
+        const runtime = !useRuntimePermissions && scheduled
+          ? captureScheduledRuntime(sessionId, deps.getSession, expired)
+          : null;
+        const readOrcaTeam = async () => {
+          if (
+            caller.botId ||
+            caller.source === 'bot' ||
+            caller.source === 'scheduler' ||
+            call.server !== 'cindy_orca' ||
+            !input.orcaSenderSessionId
+          )
+            return null;
+          const [team] = await db.drizzle
+            .select({ id: orcaTeams.id })
+            .from(orcaTeams)
+            .innerJoin(orcaWorkers, eq(orcaWorkers.teamId, orcaTeams.id))
+            .where(
+              and(
+                eq(orcaTeams.leadSessionId, sessionId),
+                eq(orcaTeams.status, 'active'),
+                eq(orcaWorkers.sessionId, input.orcaSenderSessionId),
+              ),
+            )
+            .limit(1);
+          return team ?? null;
+        };
+        const orcaTeam = useRuntimePermissions ? null : await readOrcaTeam();
+        const rewindSession = selfRewind && input.rewind ? deps.getSession(sessionId) : undefined;
+        const rewindPermission = rewindSession?.stablePermissionModeState;
+        const rewindPlan = rewindSession?.stablePlanModeState;
+        const canRewind = !!(rewindSession && rewindPermission && rewindPlan && !rewindPlan.enabled &&
+          rewindPermission.mode !== 'plan' && input.rewind);
+        const permissionAtRewind = rewindPermission && { ...rewindPermission };
+        const planAtRewind = rewindPlan && { ...rewindPlan };
+        let rewindPhase: 'input' | 'stopped' | 'closed' = 'input';
+        let rewindSignal = input.rewind?.signal;
+        let idleKey = input.rewind?.idle ? input.key : undefined;
+        let rewindRevoked = false;
+        let rewindFinished = false;
+        let unwatchRewind: (() => void) | undefined;
+        const deliveryBaseline: LocalTaskActionDeliveryBaseline = {
+          senderSessionId: sessionId,
+          senderClearedAt: caller.clearedAt ?? null,
+          senderClearBoundaryMs: input.clearBoundaryMs ?? null,
+          ...(caller.botId ? { senderBotId: caller.botId } : {}),
+          ...(orcaTeam && input.orcaSenderSessionId
+            ? { orcaTeam: { teamId: orcaTeam.id, workerSessionId: input.orcaSenderSessionId } }
+            : {}),
+        };
+        const assertDeliveryCurrent: TaskActionDeliveryGuard = () =>
+          verifyLocalTaskActionDelivery({
+            db,
+            baseline: deliveryBaseline,
+            getSenderClearBoundaryMs: (id) => deps.input(id).clearBoundaryMs ?? null,
+            expired,
+            ...(canRewind
+              ? {
+                  selfRewind: {
+                    permissionMode: caller.permissionMode,
+                    planModeEnabled: caller.planModeEnabled,
+                  },
+                }
+              : {}),
+          });
+        if (!canRewind && caller.role !== 'group') {
+          tagLocalTaskActionDeliveryGuard(assertDeliveryCurrent, deliveryBaseline);
+        }
+        const assertCurrentSync = () => {
+          if (rewindPhase !== 'closed') {
+            if (rewindPhase === 'stopped') runtime?.assertCurrent();
+            else runtime?.assertInputCurrent();
+            assertPermissionCurrent();
+          }
+          const current = deps.input(sessionId, selfRewind);
+          if (
+            isAppSessionBoundaryPending() || db !== tryGetDbClient()
+          ) throw expired('The active account is changing.');
+          if (canRewind) {
+            const boundary = current.rewind;
+            if (fingerprint !== taskActionFingerprint(call) || call.sessionId !== sessionId || call.server !== 'cindy_helper' ||
+              rewindFinished || rewindRevoked || !boundary || boundary.generation !== input.rewind!.generation ||
+              rewindSignal?.aborted || boundary.signal !== rewindSignal)
+              throw expired('The rewind request changed.');
+            if (rewindPhase === 'closed') {
+              if (deps.getSession(sessionId) !== undefined) throw expired('The task runtime changed.');
+            } else {
+              const permission = rewindSession!.stablePermissionModeState, plan = rewindSession!.stablePlanModeState;
+              if (deps.getSession(sessionId) !== rewindSession || !permission || !plan ||
+                permission.generation !== permissionAtRewind!.generation || permission.mode !== permissionAtRewind!.mode ||
+                plan.generation !== planAtRewind!.generation || plan.enabled !== planAtRewind!.enabled)
+                throw expired('The task runtime or permission changed.');
+            }
+            if (rewindPhase !== 'input') {
+              if (!boundary.locked || (idleKey !== undefined ? current.key !== idleKey :
+                !boundary.idle && current.key !== input.key)) throw expired('The rewind state changed.');
+              if (boundary.idle) idleKey = current.key;
+              return;
+            }
+          }
+          if (current.boundary !== input.boundary || current.key !== input.key)
+            throw expired('The active input changed.');
+        };
+        const scope: TaskActionScope = {
+          getUiLocale: deps.getUiLocale,
+          key: input.key,
+          ownerInput,
+          delegated: !!orcaTeam,
+          assertDeliveryCurrent,
+          assertCurrentSync,
+          assertCurrent: async () => {
+            if (fingerprint !== taskActionFingerprint(call) ||
+              (canRewind && (call.sessionId !== sessionId || call.server !== 'cindy_helper')))
+              throw expired('The requested action changed.');
+            await assertDeliveryCurrent();
+            assertCurrentSync();
+          },
+          ...(canRewind ? {
+            rewindTarget: { sessionId, clientId: rewindArgs.message_client_id! },
+            rewindBoundary: async <T>(target: string, clientId: string, phase: 'stop' | 'native-close', operation: () => T | Promise<T>): Promise<T> => {
+              if (target !== sessionId || clientId !== rewindArgs.message_client_id ||
+                fingerprint !== taskActionFingerprint(call) || rewindPhase === 'closed')
+                throw expired('The rewind target changed.');
+              await scope.assertCurrent();
+              assertCurrentSync();
+              if (!deps.input(sessionId, true).rewind?.locked) throw expired('The rewind state changed.');
+              if (phase === 'stop') {
+                if (rewindPhase !== 'input') throw expired('The rewind state changed.');
+                const result = operation();
+                const next = deps.input(sessionId, true).rewind;
+                if (!rewindSignal?.aborted || !next || next.signal === rewindSignal)
+                  throw expired('The rewind state changed.');
+                rewindSignal = next.signal;
+                rewindPhase = 'stopped';
+                await scope.assertCurrent();
+                return await result;
+              }
+              if (!deps.input(sessionId, true).rewind?.idle) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+              const result = await operation();
+              rewindPhase = 'closed';
+              await scope.assertCurrent();
+              return result;
+            },
+            startRewind: () => {
+              unwatchRewind = watchCredentialGrantRevocation(sessionId, () => { rewindRevoked = true; });
+            },
+            finishRewind: () => { rewindFinished = true; unwatchRewind?.(); },
+          } : {}),
+        };
+        if (useRuntimePermissions) {
+          admittedScope = scope;
+          return null;
+        }
+        if (runtime && !scope.delegated) {
+          const review = await runtime.session.reviewHostPermissionAction({
+            kind: 'other',
+            description: JSON.stringify({
+              toolName: `mcp__${call.server}__${call.tool}`,
+              input: structuredClone(call.args),
+              context: { source: 'scheduler', phase: 'triggered-continuation' },
+            }),
+          });
+          const admission = await admitTaskAction(call, scope, fingerprint);
+          if (!admission.ok) {
+            rejectedDecision = admission;
+            return null;
+          }
+          if (review.verdict === 'allow' || (review.verdict === 'ask' &&
+            await deps.confirm(sessionId, call.tool, structuredClone(call.args)))) {
+            admittedScope = scope;
+            return null;
+          }
+        }
+        return scope;
+      },
+    })(call);
+    return rejectedDecision ?? (decision.ok && admittedScope
+      ? admitTaskAction(call, admittedScope, fingerprint) : decision);
+  });
+}

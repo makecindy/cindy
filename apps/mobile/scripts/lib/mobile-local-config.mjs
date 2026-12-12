@@ -6,7 +6,6 @@ import { loadSelfHostRegions } from './self-host-region.mjs';
 
 const defaultMobileDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-/** Parse the path and branch fields needed to rank reusable local configs. */
 export function parseGitWorktreeEntries(text) {
   const entries = [];
   let current = null;
@@ -21,16 +20,10 @@ export function parseGitWorktreeEntries(text) {
   return entries;
 }
 
-/**
- * A Git worktree does not inherit gitignored machine config. Reuse a validated
- * config from another worktree without printing any of its values.
- */
 export function ensureMobileLocalRegionConfig(options = {}) {
   const mobileDir = path.resolve(options.mobileDir ?? defaultMobileDir);
   const worktreeRoot = path.resolve(mobileDir, '../..');
   const configPath = path.join(mobileDir, 'scripts', 'self-host-regions.json');
-  // 本地 Xcode / Simulator 引导用 local 模式:TapDB / Google 等叶子值允许留空,
-  // 外部开发者只填身份字段即可构建;自建发布线仍走默认 release 严格校验。
   const validateConfig = options.validateConfig ?? ((candidate) => loadSelfHostRegions({ filePath: candidate, mode: 'local' }));
 
   if (fs.existsSync(configPath)) {
@@ -62,8 +55,6 @@ export function ensureMobileLocalRegionConfig(options = {}) {
     ? ` Found ${invalidCandidates.length} invalid config candidate(s); values were not copied.`
     : '';
 
-  // 任何 worktree 都没有可用配置时,不再阻断:从空白模板自动创建并打警告。
-  // 空白模板在 local 校验模式下合法——app 身份回落内置默认,统计/Google 登录关闭。
   const examplePath = path.join(mobileDir, 'scripts', 'self-host-regions.json.example');
   if (fs.existsSync(examplePath)) {
     validateConfig(examplePath);
@@ -82,7 +73,6 @@ export function ensureMobileLocalRegionConfig(options = {}) {
   );
 }
 
-/** Publish a complete config atomically; concurrent bootstraps may safely race. */
 function publishValidatedConfig(sourcePath, configPath, validateConfig) {
   const tempPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
   try {

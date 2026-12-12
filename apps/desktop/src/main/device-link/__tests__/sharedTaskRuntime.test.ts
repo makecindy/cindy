@@ -4,6 +4,7 @@ type HostRecord = {
   options: { creationState: unknown; isCurrent(): boolean; revoke(sharedTaskId: string, memberId?: string): void;
     readSession(sessionId: string): Promise<{ id: string; source?: string | null } | null> };
   restore: ReturnType<typeof vi.fn>;
+  needsAuthorityRefresh: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   closeLocallyForBoundary: ReturnType<typeof vi.fn>;
 };
@@ -11,7 +12,7 @@ const state = vi.hoisted(() => ({
   accountId: 'owner', region: 'global', authenticated: true,
   session: { mode: 'cloud', dataOwnerId: 'owner', generation: 1 }, boundary: false,
   db: { client: { query: vi.fn(), exec: vi.fn() }, clientEpoch: 1 },
-  hosts: [] as HostRecord[], dispatch: vi.fn(),
+  hosts: [] as HostRecord[], dispatch: vi.fn(), forgetList: vi.fn(),
   captureClose: vi.fn(), close: vi.fn(), journalClose: vi.fn(), journalPrepare: vi.fn(), journalRollback: vi.fn(), journalFinalize: vi.fn(),
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => state.db }));
@@ -31,13 +32,13 @@ vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device', getActiveAuthRealm: () => state.region,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
-vi.mock('../sharedTaskApi.js', () => ({ sharedTaskApi: {}, captureSharedTaskBoundaryClose: state.captureClose }));
+vi.mock('../sharedTaskApi.js', () => ({ sharedTaskApi: {}, captureSharedTaskBoundaryClose: state.captureClose, forgetSharedTaskList: state.forgetList }));
 vi.mock('../sharedTaskDispatch.js', () => ({ setSharedTaskDispatchHost: state.dispatch }));
 vi.mock('../sharedTaskHost.js', () => ({
   SharedTaskHost: class {
     restore = vi.fn(async () => undefined);
+    needsAuthorityRefresh = vi.fn(() => false);
     closeLocallyForBoundary = vi.fn(async () => ['sharedTask-a', 'sharedTask-b']);
-    // The real Host disposes each existing grant through this callback.
     dispose = vi.fn(async () => { this.options.revoke('sharedTask-a'); });
     constructor(readonly options: HostRecord['options']) { state.hosts.push(this); }
   },
@@ -54,7 +55,9 @@ import {
 } from '../sharedTaskRuntime';
 
 function start() {
-  const client = { hasServerCapability: () => true, getStatus: () => 'online', start: vi.fn(), stop: vi.fn(), revoke: vi.fn() };
+  const client = { hasServerCapability: () => true, getStatus: () => 'online', getConnectionEpoch: () => 1,
+    crossAccountConnection() { return this; },
+    start: vi.fn(), stop: vi.fn(), revoke: vi.fn() };
   startSharedTaskRuntime({ client: client as never, revoke: client.revoke, changed: vi.fn() });
   return client;
 }
@@ -133,6 +136,37 @@ describe('shared runtime stable owner recommit', () => {
     await closeSharedTaskForTask('session', {});
     expect(state.journalClose).toHaveBeenCalledOnce();
   });
+  it('reads the server once per start or reconnect, then only while the host needs authority', async () => {
+    const relay = start();
+    const host = state.hosts[0];
+    const serverReads = () => host.restore.mock.calls.filter(([network]) => network).length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(serverReads()).toBe(1);
+    expect(host.restore).toHaveBeenCalledTimes(13);
+    host.needsAuthorityRefresh.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(serverReads()).toBe(3);
+    host.needsAuthorityRefresh.mockReturnValue(false);
+    relay.getConnectionEpoch = () => 2;
+    host.restore.mockRejectedValueOnce(new Error('offline'));
+    state.forgetList.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(serverReads()).toBe(4);
+    expect(state.forgetList).toHaveBeenCalledOnce();
+    expect(relay.start).not.toHaveBeenCalled();
+    expect(relay.stop).not.toHaveBeenCalled();
+    expect(relay.revoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(serverReads()).toBe(4);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(serverReads()).toBe(5);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(serverReads()).toBe(5);
+    host.needsAuthorityRefresh.mockReturnValue(true);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(serverReads()).toBe(6);
+  });
   it('reconciles profile-local terminal changes while relay is offline', async () => {
     const relay = start();
     relay.getStatus = () => 'connecting';
@@ -160,7 +194,6 @@ describe('shared runtime stable owner recommit', () => {
     const closing = closeSharedTasksBeforeLogout();
     expect(state.captureClose).toHaveBeenCalledExactlyOnceWith('owner', 'global');
     expect(state.close).not.toHaveBeenCalled();
-    // Another binding cannot change which host/journal this cleanup stops.
     finish();
     await closing;
     expect(outgoing.dispose).toHaveBeenCalledOnce();

@@ -22,7 +22,6 @@ function readRecords(prefix: string) {
         records.push({ key, run: { firedAt: snapshot[0], runId: snapshot[1] } });
       }
     } catch {
-      // 非本格式的数据不作为关闭凭据，也不删除。
     }
   }
   return records.sort((a, b) => compareFailedScheduleRuns(b.run, a.run));
@@ -38,11 +37,6 @@ export function readLatestDismissedScheduleFailure(
   }
 }
 
-/**
- * 先写当前快照，再只回收较旧记录，静止后每个 owner/session 只剩一条。
- * 独立 key 避免旧窗口覆盖新窗口；清理只朝旧方向，交错扫描不会删除较新的关闭记录。
- * 写失败不回收，清理失败仍保留新记录，下次关闭时再顺带回收；不增加锁或后台任务。
- */
 export function dismissScheduleFailure(prefix: string, run: FailedScheduleRunSnapshot): void {
   localStorage.setItem(`${prefix}${JSON.stringify([run.firedAt, run.runId])}`, '1');
   const records = readRecords(prefix);

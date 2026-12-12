@@ -1,9 +1,3 @@
-/**
- * ghostCommand.test.ts — 意识发送期展开(纯函数)。
- * 覆盖:$指令命中展开、大小写折叠、沉睡/未知指令不动原文、非开头 $ 不触发、
- * 语言提及不再追加软提示(2026-07-14 移除)、历史消息软提示段仍可解析渲染。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -68,11 +62,11 @@ describe('parseGhostCommandWord', () => {
   });
 
   it('全角变体触发符同权(中文输入法 Shift+4 产出 ￥ 不必切半角)', () => {
-    expect(parseGhostCommandWord('￥画图 一只猫')).toBe('画图'); // U+FFE5 全角人民币
-    expect(parseGhostCommandWord('＄画图 一只猫')).toBe('画图'); // U+FF04 全角美元
-    expect(parseGhostCommandWord('¥draw a cat')).toBe('draw'); // U+00A5 半角 ¥
-    expect(parseGhostCommandWord('价格是 ￥100')).toBeNull(); // 非开头不触发
-    expect(parseGhostCommandWord('￥ 画图')).toBeNull(); // 触发符后不能有空白
+    expect(parseGhostCommandWord('￥画图 一只猫')).toBe('画图');
+    expect(parseGhostCommandWord('＄画图 一只猫')).toBe('画图');
+    expect(parseGhostCommandWord('¥draw a cat')).toBe('draw');
+    expect(parseGhostCommandWord('价格是 ￥100')).toBeNull();
+    expect(parseGhostCommandWord('￥ 画图')).toBeNull();
   });
 });
 
@@ -82,7 +76,6 @@ describe('formatGhostCommandToken', () => {
     expect(formatGhostCommandToken(ghost('draw'))).toBe('draw');
     expect(formatGhostCommandToken(ghost('draw', true, { namespace: null }))).toBe('draw');
     expect(formatGhostCommandInsertion(org, [org, ghost('write', true, { namespace: null })])).toBe('$draw');
-    // A disabled duplicate still counts, so re-enabling it cannot make the token ambiguous.
     const sleepingRoot = ghost('DRAW', false, { namespace: null });
     expect(formatGhostCommandInsertion(org, [org, sleepingRoot])).toBe('$draw/acme');
     expect(expandGhostCommand('$draw a cat', [org])).toContain('namespace: acme');
@@ -234,7 +227,6 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
       name: '画图',
       ghostId: 'art',
     });
-    // raw 与消息尾部逐字节一致(卡片展开区如实展示的承诺)
     expect(out.endsWith(`\n\n${split!.directive.raw}`)).toBe(true);
   });
 
@@ -246,7 +238,6 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
   });
 
   it('历史消息软提示段仍可解析:多段意识、含/不含 command 都还原(功能移除后向后兼容)', () => {
-    // 发送期已不再生成软提示,历史消息尾部固化的追加文本用同源模板手工拼出。
     const roster = [
       { name: '画图', ghostId: 'art', command: '画图' },
       { name: '画图诗人', ghostId: 'poem' },
@@ -267,6 +258,29 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
     expect(splitGhostDirective(`${expanded}\n\n后面还有话`)).toBeNull();
   });
 
+  it('历史软提示 roster 含大量无效标记时在线性时间内返回(不退化为二次扫描)', () => {
+    const template = mentionDirectiveSegments([{ name: 'X', ghostId: 'Y' }])
+      .map((s) => s.text)
+      .join('');
+    const [prefix, suffix] = template.split('「X」(id: Y)');
+    expect(prefix).toBeTruthy();
+    expect(suffix).toBeTruthy();
+
+    const invalidCommas = `${prefix}「a${'」(id: ,'.repeat(32_000)}${suffix}`;
+    const invalidUnclosed = `${prefix}「a${'」(id: x'.repeat(32_000)}${suffix}`;
+    const start = performance.now();
+    expect(splitGhostDirective(`正文\n\n${invalidCommas}`)).toBeNull();
+    expect(splitGhostDirective(`正文\n\n${invalidUnclosed}`)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(500);
+
+    const mixed = `${prefix}「a」(id: ,「b」(id: ok,指令 $go)${suffix}`;
+    const split = splitGhostDirective(`正文\n\n${mixed}`);
+    expect(split?.directive).toMatchObject({
+      kind: 'mention',
+      ghosts: [{ name: 'a」(id: ,「b', ghostId: 'ok', command: 'go' }],
+    });
+  });
+
   it('分段单源不变量:segments 拼接 === 消息尾部固化的指令原文', () => {
     const out = expandGhostCommand('$画图 x', [ghost('画图')]);
     const split = splitGhostDirective(out)!;
@@ -278,7 +292,6 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
       expect(joined).toBe(split.directive.raw);
     }
 
-    // 软提示段(仅历史消息存在):解析出的结构再经分段模板拼接 === raw。
     const appended = mentionDirectiveSegments([{ name: '画图', ghostId: 'art', command: '画图' }])
       .map((s) => s.text)
       .join('');
@@ -332,7 +345,6 @@ describe('硬指令内嵌工具清单(显式点名免 ghost_list,2026-07-16)', (
         },
       ]);
     }
-    // raw 与消息尾逐字节一致 + 分段重建同源(新模板同守旧不变量)。
     expect(out.endsWith(`\n\n${split.directive.raw}`)).toBe(true);
     if (split.directive.kind === 'command') {
       const joined = commandDirectiveSegments(split.directive)
@@ -360,7 +372,6 @@ describe('硬指令内嵌工具清单(显式点名免 ghost_list,2026-07-16)', (
       expect(toolsJson).toBeDefined();
       expect(toolsJson.includes(LS)).toBe(false);
       expect(toolsJson.includes(PS)).toBe(false);
-      // 转义后仍是等价合法 JSON:parse 回来与作者原始声明逐字符相等。
       expect(JSON.parse(toolsJson)).toEqual([{ name: 'gen_image', description: `a${LS}b${PS}c` }]);
     }
   });

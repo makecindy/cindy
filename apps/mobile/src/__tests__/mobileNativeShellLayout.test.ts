@@ -66,7 +66,6 @@ describe('mobileNativeShellLayout', () => {
         safeAreaBottomInset: 34,
         screenHeight: 844,
       });
-      // 真实页面的绝对 bottom + 内层 safe area 是输入区距窗口底的总留白。
       expect(layout.keyboardBottomInset + 34).toBe(Math.max(keyboardHeight, 34));
     },
   );

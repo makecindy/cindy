@@ -1,27 +1,14 @@
 // @vitest-environment jsdom
 
-/**
- * `auto-resume` 卡承载两套彼此无关的自愈，这里锁的是它们不能互相串味：
- *
- *  1. **silent-stop 的「连接中断，已自动继续」**（上游用空回复静默收尾后续跑）——没有中断
- *     原因、没有重试次数。它必须保持原来的分隔条形态，并且用**自己的**
- *     `autoResumeSeparator.label`：本 PR 把 `autoResume.label` 的值改成了「已重新连接」
- *     （重连成功态），复用它就会让这条分隔条显示成语义错误的「重新连接」（copilot review）。
- *  2. **中断重连**——带中断原因 / 次数 / 结果，走三态活动行（✓ / ✗ / 中性）。
- *
- * 另外锁一条无障碍不变量：活动行不设 `aria-label`，否则读屏只念得到结论、听不到
- * 紧跟其后的中断原因摘要 —— 而那句摘要正是这行存在的理由。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({
-  // t 直接回 key:断言落在"用了哪条文案"上,不受具体译文改动影响。
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars ? `${key}(${JSON.stringify(vars)})` : key,
@@ -29,9 +16,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// These fixtures render other SystemCard variants; companion synchronization is tested separately.
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
-// Partner task cards have their own integration suite; isolate this sibling variant.
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
   BotSessionTaskCard: () => null,
   BotSessionTaskMessageTrace: () => null,
@@ -44,25 +29,39 @@ vi.mock('@/features/learn/LearnStatusCard', () => ({
   LearnStatusCard: () => null,
 }));
 
-// This suite exercises only the auto-resume rows. Keep the Review card's
-// Markdown dependency out of the fixture so its i18n/bootstrap imports do not
-// leak into this focused component test.
 vi.mock('@/components/chat/MarkdownRenderer', () => ({
   MarkdownRenderer: () => null,
 }));
 
 import { SystemCard } from '@/components/chat/SystemCard';
+import { foldAutoResumedErrors } from '@/lib/autoResumePresentation';
 
 afterEach(() => {
   cleanup();
+});
+
+describe('SystemCard 压缩分隔条', () => {
+  it.each([
+    { name: '前后都已知', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 },
+      stats: 'chat.systemCard.compact.tokensBeforeAfter({"before":"486.7k","after":"45.2k"})' },
+    { name: '只知道压缩前', data: { trigger: 'auto', preTokens: 486_723 }, stats: null },
+    { name: 'Codex 报 0', data: { trigger: 'auto', preTokens: 0, postTokens: 0, durationMs: 0 }, stats: null },
+    { name: '压缩后没有变小', data: { trigger: 'manual', preTokens: 10_289, postTokens: 11_816 }, stats: null },
+  ])('$name', ({ data, stats }) => {
+    render(<SystemCard cardType="compact" data={data} />);
+    const separator = screen.getByRole('separator', { name: 'chat.systemCard.compact.aria' });
+    expect(separator.textContent).toContain(
+      data.trigger === 'manual' ? 'chat.systemCard.compact.manual' : 'chat.systemCard.compact.auto',
+    );
+    if (stats) expect(separator.textContent).toContain(stats);
+    else expect(separator.textContent).not.toMatch(/tokens|·/);
+  });
 });
 
 describe('SystemCard auto-resume 行', () => {
   it('无中断信息(silent-stop) → 保持分隔条形态,且用它**自己**的文案 key', () => {
     render(<SystemCard cardType="auto-resume" data={{}} />);
     expect(screen.getByRole('separator')).toBeTruthy();
-    // 关键在 key 的归属:`autoResume.label` 的值在本 PR 里已改成重连成功态
-    // 「已重新连接」,分隔条复用它就等于把回归从组件层搬到 i18n 层(copilot review)。
     expect(screen.getByText('chat.systemCard.autoResumeSeparator.label')).toBeTruthy();
     for (const reconnectKey of [
       'chat.systemCard.autoResume.label',
@@ -93,20 +92,20 @@ describe('SystemCard auto-resume 行', () => {
     expect(screen.queryByRole('separator')).toBeNull();
   });
 
-  // 一次中断的"进行中"跨两种载体:退避那几秒是 ephemeral 行,续跑发出后交棒给落库的这一行。
-  // 交棒之后任务确实在跑(只是还没吐出第一个可见字符),此时必须继续显示成重连中 —— 否则用户
-  // 看到一个静止的「重新连接」不知道是不是还在跑(实测截图)。
-  it('未回填 + 正在飞 → 「重新连接中 N/5」,文案与退避那段连续', () => {
+  it.each([
+    { reason: undefined, label: 'chat.systemCard.autoResumePending.labelWithProgress' },
+    { reason: 'codex_reconnect_stalled', label: 'chat.systemCard.autoResumePending.continuingWithProgress' },
+  ])('未回填 + 正在飞 → 显示当前重连或续跑次数 ($reason)', ({ reason, label }) => {
     render(
       <SystemCard
         cardType="auto-resume"
-        data={{ error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5 }}
+        data={{ reason, error: 'Connection timed out.', attempt: 1, maxAttempts: 5 }}
         autoResumeInFlight
       />,
     );
     expect(
       screen.getByText(
-        'chat.systemCard.autoResumePending.labelWithProgress({"attempt":1,"total":5})',
+        `${label}({"attempt":1,"total":5})`,
       ),
     ).toBeTruthy();
     expect(
@@ -185,10 +184,6 @@ describe('SystemCard auto-resume 行', () => {
     expect(screen.getByText('chat.systemCard.autoResume.labelNeutral')).toBeTruthy();
   });
 
-  // 上一条只锁了"用哪个 key"。**光锁 key 不够**:t 在测试里被 mock 成回显 key,
-  // 所以「key 归属对了但那个 key 的值被改成了重连文案」这一层测不到 —— 而本 PR 恰恰
-  // 就是把 autoResume.label 的值改成了「已重新连接」,第一次修的时候只换回了组件、
-  // 没换 key,回归就藏在 i18n 层活了下来。这条直接读四个 locale 的 JSON 补上那一层。
   it('四个 locale 里分隔条文案与重连文案是两条独立的 key(值不得相同)', () => {
     const locales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
     for (const locale of locales) {
@@ -220,7 +215,6 @@ describe('SystemCard auto-resume 行', () => {
     const button = screen.getByRole('button');
     expect(button.className.split(/\s+/)).toContain('group');
     expect(button.getAttribute('aria-label')).toBeNull();
-    // 可见文本 = 结论 + 摘要,读屏据此拼出无障碍名。
     expect(button.textContent).toContain('chat.systemCard.autoResume.label');
     expect(button.textContent).toContain('502 upstream unreachable');
   });
@@ -235,5 +229,97 @@ describe('SystemCard auto-resume 行', () => {
     expect(slot?.className).toContain('h-[18px]');
     expect(slot?.className).toContain('ml-auto');
     expect(slot?.querySelector('svg')).toBeNull();
+  });
+});
+
+describe('SystemCard 自动续跑行按中断原因写', () => {
+  const recovered = (data: Record<string, unknown>) => ({
+    reason: 'network-recovery',
+    attempt: 1,
+    maxAttempts: 3,
+    sessionTotal: 0,
+    outcome: 'succeeded',
+    ...data,
+  });
+  const labelWithAttempt = (key: string) =>
+    `chat.systemCard.autoResume.labelWithAttempt(${JSON.stringify({ label: key, attempt: 1, total: 3 })})`;
+
+  it.each([
+    {
+      name: '上游在回复中途断流',
+      data: { interruptionReason: 'upstream-stream-interrupted', error: 'The request failed during streaming.' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: '旧记录没有原因码时按原始报错认出断流',
+      data: { error: 'stream disconnected before completion: stream closed before response.completed' },
+      key: 'chat.systemCard.autoResume.labelStreamInterrupted',
+    },
+    {
+      name: '长时间没有回复',
+      data: { interruptionReason: 'upstream_response_idle_timeout', error: 'No response from upstream' },
+      key: 'chat.systemCard.autoResume.labelNoResponse',
+    },
+    {
+      name: '服务端出错',
+      data: { interruptionReason: 'upstream-server-error', error: 'Internal server error' },
+      key: 'chat.systemCard.autoResume.labelServerError',
+    },
+    {
+      name: '网络确实断过',
+      data: { error: 'TypeError: fetch failed' },
+      key: 'chat.systemCard.autoResume.labelNetworkRecovered',
+    },
+  ])('$name', ({ data, key }) => {
+    render(<SystemCard cardType="auto-resume" data={recovered(data)} />);
+    const row = screen.getByRole('button');
+    expect(row.textContent).toBe(labelWithAttempt(key));
+  });
+
+  it.each([
+    { cardType: 'auto-resume-pending', role: 'assistant', reason: 'upstream-stream-interrupted',
+      label: 'chat.systemCard.autoResumePending.labelWithProgress({"attempt":1,"total":3})' },
+    { cardType: 'auto-resume', role: 'user', reason: undefined,
+      label: 'chat.systemCard.autoResume.labelNeutral' },
+  ] as const)('$cardType 并入的报错只在展开后可见', ({ cardType, role, reason, label }) => {
+    const error = 'The request failed during streaming.';
+    const [continuation] = foldAutoResumedErrors([
+      { clientId: 'error', role: 'error', content: error, isStreaming: false, errorReason: reason },
+      { clientId: 'resume', role, content: '', isStreaming: false, systemCardType: cardType,
+        systemCardData: { attempt: 1, maxAttempts: 3 } },
+    ]);
+    const onDiagnoseError = vi.fn();
+    render(<SystemCard cardType={cardType} data={continuation?.systemCardData} onDiagnoseError={onDiagnoseError} />);
+
+    const row = screen.getByRole('button', { expanded: false });
+    expect(row.textContent).toBe(label);
+    fireEvent.click(row);
+    expect(screen.getByText(error)).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({ message: label, details: error, reason });
+  });
+
+  it('展开后给出脱敏的原始报错和诊断入口，诊断带上中断原因', () => {
+    const onDiagnoseError = vi.fn();
+    render(
+      <SystemCard
+        cardType="auto-resume"
+        data={recovered({
+          interruptionReason: 'upstream-stream-interrupted',
+          error: 'The request failed during streaming. Authorization: Bearer sk-live-abcdef123456',
+        })}
+        onDiagnoseError={onDiagnoseError}
+      />,
+    );
+    expect(screen.queryByText('chat.errorBanner.diagnose')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    const detail = screen.getByText(/The request failed during streaming\./);
+    expect(detail.textContent).not.toContain('sk-live-abcdef123456');
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({
+      message: labelWithAttempt('chat.systemCard.autoResume.labelStreamInterrupted'),
+      details: detail.textContent,
+      reason: 'upstream-stream-interrupted',
+    });
   });
 });

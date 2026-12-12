@@ -2,7 +2,6 @@ import type { PluginConfigurationItem, PluginConfigurationSummary } from '@cindy
 import type { GhostManifest, GhostSetupAssessment } from '../../shared/ghost.js';
 import { evaluateGhostSetupAssessment, type GhostSetupProbes } from './ghostSetupStatus.js';
 
-/** Project every declared item, including optional items omitted from the use gate. No values leave Host. */
 export function mobilePluginConfiguration(
   manifest: GhostManifest,
   probes?: GhostSetupProbes,
@@ -60,7 +59,7 @@ export function mobilePluginConfiguration(
     add(item);
   }
   for (const secret of manifest.node?.secretBindings ?? []) {
-    if (secret.oauthSecret) continue; // Same network OAuth declaration; no duplicate row.
+    if (secret.oauthSecret) continue;
     add({
       id: `secret:${secret.key}`,
       kind: 'secret',

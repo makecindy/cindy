@@ -1,14 +1,3 @@
-/**
- * useChatRailResize — width state + drag handle for the workdir-browse view's
- * RIGHT-side chat rail.
- *
- * Mirrors `useMetaColumnResize` (skillhub) but inverted: the drag handle sits
- * on the LEFT edge of the rail, so a drag-right shrinks the rail and a
- * drag-left enlarges it.
- *
- * Bounds: default 400 / min 400 / max 1120.
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const STORAGE_KEY = 'cc-agent.workdirBrowse.chatRailWidth.v1';
@@ -26,7 +15,6 @@ function getInitialWidth(): number {
       }
     }
   } catch {
-    // localStorage not available — fall through
   }
   return DEFAULT_WIDTH;
 }
@@ -35,7 +23,6 @@ function persistWidth(width: number): void {
   try {
     localStorage.setItem(STORAGE_KEY, String(width));
   } catch {
-    // silently ignore
   }
 }
 
@@ -50,7 +37,6 @@ export function useChatRailResize() {
 
   const handlePointerMove = useCallback((e: PointerEvent) => {
     if (!isDraggingRef.current) return;
-    // INVERTED: handle is on left edge of right column → drag right = narrower
     const delta = e.clientX - startXRef.current;
     const newWidth = Math.min(
       MAX_WIDTH,

@@ -26,9 +26,6 @@ const invoke = async (args: string[]): Promise<string> => {
   return stdout.trim();
 };
 type Monitor = { name: string; activeWorkspace: { id: number; name: string } };
-/** Host actions never depend on the user's key bindings. A temporary empty
- * workspace preserves window positions; only our still-selected workspace is
- * restored, so local navigation is never undone on disconnect. */
 export class LinuxWindowActions {
   private tail: Promise<unknown> = Promise.resolve();
   private generation = 0;
@@ -64,8 +61,6 @@ export class LinuxWindowActions {
     value: string,
     check: () => Promise<void> = () => this.requireUnlocked(),
   ): Promise<void> {
-    // Hyprland 0.55+ uses typed Lua dispatchers. Probe syntax without changing
-    // configuration; never retry an already-issued action with another syntax.
     this.lua ??= await this.run(['eval', 'assert(type(hl.dsp.focus) == "function")']).then(
       (value) => value === 'ok',
       () => false,
@@ -121,7 +116,6 @@ export class LinuxWindowActions {
           await this.dispatch('focusmonitor', selected.name, check);
           await check();
           if (action === 'omarchyMenu') await this.openMenu();
-          // r includes empty workspaces on this monitor; m skips them.
           else await this.dispatch('workspace', action === 'workspaceLeft' ? 'r-1' : 'r+1', check);
           await check();
           return null;
@@ -176,7 +170,6 @@ export class LinuxWindowActions {
     this.tail = stopped;
     return stopped;
   }
-  /** Retry a lock-deferred workspace restore after the compositor unlocks. */
   unlock(): Promise<void> {
     const restored = this.tail
       .catch(() => {})

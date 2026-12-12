@@ -25,7 +25,6 @@ function attention(card: MakeCard | undefined): CindyMakeAttention | undefined {
   });
 }
 
-/** Called at the shared local/remote message ingress, independently of card mounting. */
 export function applyCindyMakeCardAttention(
   sessionId: string,
   previous: MakeCard | undefined,
@@ -40,7 +39,6 @@ export function applyCindyMakeCardAttention(
     addSessionAttention(sessionId, 'error');
     return;
   }
-  // Only clear a dot owned by this card. An unrelated pending alert keeps priority.
   if (before && (before.kind === 'error' || before.kind === 'done') && current === before.kind)
     clearSessionAttention(sessionId, { intent: 'explicit' });
   if (

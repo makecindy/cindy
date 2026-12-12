@@ -40,7 +40,6 @@ describe('history recovery navigation', () => {
       if (change === 'running') {
         rerender({ ...idle, running: true });
         expect(result.current.begin()).toBeNull();
-        // Returning to idle must not revive the earlier navigation.
         rerender({ ...idle });
       } else if (change === 'turn-between-renders') {
         rerender({ ...idle, startedAt: 200, endedAt: 201 });

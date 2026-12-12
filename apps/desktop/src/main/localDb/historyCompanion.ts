@@ -1,0 +1,24 @@
+import { sql, type SQL } from 'drizzle-orm';
+import type { HistoryCompanion } from '@cindy/mcps';
+
+export function historyCompanionJson(sessionId: SQL): SQL<string | null> {
+  return sql<string | null>`(SELECT json_object('id', hcl.bot_id, 'role', hcl.role, 'routeKey', hcl.route_key,
+      'taskProjectDir', CASE WHEN hcl.role = 'group'
+        THEN (SELECT COALESCE(lane.project_dir, CASE WHEN lane.workspace_kind = 'project' THEN lane.working_dir END) FROM sessions lane WHERE lane.id = hcl.session_id) ELSE NULL END)
+    FROM bot_session_links hcl WHERE hcl.session_id = ${sessionId} LIMIT 1)`;
+}
+
+const ROUTINE_ROUTE_KEY = /^routine:(.+?)(?::[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i;
+
+export function parseHistoryCompanion(value: string | null | undefined): HistoryCompanion | null {
+  if (!value) return null;
+  const row = JSON.parse(value) as { id: string; role: string; routeKey: string | null; taskProjectDir?: string | null };
+  const channel = row.routeKey?.match(/^im:([^:]+):/)?.[1];
+  const routineId = row.role === 'routine' ? row.routeKey?.match(ROUTINE_ROUTE_KEY)?.[1] : undefined;
+  return { id: row.id, role: row.role, ...(row.taskProjectDir ? { taskProjectDir: row.taskProjectDir } : {}), ...(channel ? { channel } : {}), ...(routineId ? { routineId } : {}) };
+}
+
+export function teammateHistoryFilter(sessionId: SQL, teammateId: string): SQL {
+  return sql`EXISTS (SELECT 1 FROM bot_session_links hcf
+    WHERE hcf.session_id = ${sessionId} AND hcf.bot_id = ${teammateId})`;
+}

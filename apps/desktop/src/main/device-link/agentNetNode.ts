@@ -1,0 +1,415 @@
+import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
+import { AgentNetWorkerSocket, type AgentNetAppSocket, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
+import { identityFromSeed, publicBytes, verifyCertificate, type DeviceCertificate, type Identity } from '@cindy/agent-net-relay';
+import { AgentNetClient, acceptEnrollment, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
+import { evaluateTransportStatement } from './agentNetTransportStatement.js';
+import { DirectMediaRouteState, agentNetStunServer, stripTrailingSlashes } from '@cindy/agent-net-protocol';
+import { AgentNetMembership } from '@cindy/agent-net';
+import { normalizeAgentNetReportedName } from '@cindy/device-link';
+import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
+import {
+  getCachedPeerOfficialStunServer,
+  getOfficialAgentNetPeerBase,
+  mergeStunServers,
+  readPeerOfficialStunServer,
+} from './agentNetStunDiscovery.js';
+
+interface StoredIdentity {
+  version: 1;
+  seed: string;
+  agentNet?: { certificate: DeviceCertificate; rootPublicKey: string; signingPrivateKey: string; transportPrivateKey: string };
+}
+
+export interface AgentNetNodePorts {
+  base(): string | null;
+  subject(): string | null;
+  deviceId(): string | null;
+  deviceName(): string;
+  enabled(): boolean;
+  current(): boolean;
+  readSecret(key: string): Promise<string | null>;
+  writeSecret(key: string, value: string): Promise<void>;
+  enroll(base: string, body: unknown): Promise<unknown>;
+  fetch: typeof fetch;
+  createWebSocket(url: string, options: { headers?: Record<string, string> }): Promise<unknown>;
+  workerFile(): string | URL | null;
+  coreModule(): Promise<WebAssembly.Module>;
+  deviceLinkDeviceIds?(): Promise<readonly string[] | null>;
+  directoryCacheFile?(): string | null;
+  bindPort?(): number | undefined;
+  log: { info(message: string): void; warn(message: string): void };
+}
+
+const RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
+
+function slotFor(base: string, subject: string): string {
+  const bytes = createHash('sha256').update(JSON.stringify(['cindy-agent-net/node-identity/1', base, subject])).digest('hex').slice(0, 32);
+  return `agent-net-${bytes}`;
+}
+
+const lastUdpServer = new Map<string, string>();
+
+export function createAgentNetNode(ports: AgentNetNodePorts) {
+  let socket: AgentNetAppSocket | null = null;
+  let client: AgentNetClient | null = null;
+  let sessionConfig: SessionConfig | null = null;
+  let enrolling: Promise<AgentNetClient> | null = null;
+  let rejoining: Promise<AgentNetClient> | null = null;
+  let member: AgentNetClient | null = null;
+  let statement: { identity: Identity; certificate: DeviceCertificate } | null = null;
+  let loading: { slot: string; done: Promise<void> } | null = null;
+  let openAttempt = 0;
+  const connectedAt = new Map<string, number>();
+  const attestationLogAt = new Map<string, number>();
+  const mediaRoutes = new Map<string, DirectMediaRouteState>();
+  const mediaRouteFor = (base: string): DirectMediaRouteState => {
+    const key = `${ports.subject() ?? ''}\0${stripTrailingSlashes(base.trim())}`;
+    const existing = mediaRoutes.get(key);
+    if (existing) return existing;
+    const route = new DirectMediaRouteState();
+    mediaRoutes.set(key, route);
+    return route;
+  };
+  const assertCurrent = () => { if (!ports.current()) throw new Error('AGENT_NET_OWNER_CHANGED'); };
+  let membershipKey: string | null = null;
+  const membership = ports.deviceLinkDeviceIds ? new AgentNetMembership({
+    readDeviceLinkDeviceIds: async () => {
+      const key = membershipKey;
+      const ids = await ports.deviceLinkDeviceIds!();
+      return key === membershipKey && ports.current() ? ids : null;
+    },
+    apply: (rule) => socket?.restrictPeers?.(rule),
+    active: () => socket !== null && ports.current() && ports.enabled(),
+    log: ports.log,
+  }) : null;
+  const currentMembership = (): AgentNetMembership | null => {
+    if (!membership) return null;
+    const key = JSON.stringify([ports.base(), ports.subject(), ports.deviceId()]);
+    if (key !== membershipKey) { membership.reset(); membershipKey = key; }
+    return membership;
+  };
+
+  const read = async (slot: string): Promise<StoredIdentity | null> => {
+    const raw = await ports.readSecret(slot);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as StoredIdentity;
+    if (value?.version !== 1 || typeof value.seed !== 'string') throw new Error('AGENT_NET_IDENTITY_UNREADABLE');
+    return value;
+  };
+  const identity = (slot: string, stored: StoredIdentity): Identity => {
+    const enrolled = stored.agentNet, deviceId = ports.deviceId();
+    if (!deviceId) throw new Error('AGENT_NET_DEVICE_ID_REQUIRED');
+    if (!enrolled) return identityFromSeed(slot, stored.seed, deviceId);
+    const signingPrivateKey = createPrivateKey(enrolled.signingPrivateKey), transportPrivateKey = createPrivateKey(enrolled.transportPrivateKey);
+    const c = enrolled.certificate;
+    if (!verifyCertificate(enrolled.rootPublicKey, c, c.issuedAt) || c.subject !== ports.subject() || c.deviceId !== deviceId
+      || c.signingKey !== publicBytes(signingPrivateKey) || c.transportKey !== publicBytes(transportPrivateKey)) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
+    return { deviceId: c.deviceId, signingPrivateKey, transportPrivateKey, signingKey: c.signingKey, transportKey: c.transportKey };
+  };
+  const toClient = (base: string, slot: string, stored: StoredIdentity): AgentNetClient | null => {
+    const enrolled = stored.agentNet;
+    if (!enrolled || enrolled.certificate.expiresAt <= Date.now()) return null;
+    return new AgentNetClient(base, identity(slot, stored), enrolled.certificate, enrolled.rootPublicKey, undefined, {
+      fetch: ports.fetch, createWebSocket: (url, options) => ports.createWebSocket(url, options) as never,
+      mediaRoute: mediaRouteFor(base) });
+  };
+
+  function ensureClient(options: { rejoin?: boolean } = {}): Promise<AgentNetClient> {
+    const rejoin = options.rejoin === true;
+    const inFlight = rejoining ?? (!rejoin ? enrolling : null);
+    if (inFlight) return inFlight;
+    const pendingRenewal = rejoin ? enrolling : null;
+    const work = (async () => {
+      assertCurrent();
+      const base = ports.base(), subject = ports.subject();
+      if (!base || !subject) throw new Error('AGENT_NET_UNAVAILABLE');
+      const slot = slotFor(base, subject);
+      if (pendingRenewal) {
+        await pendingRenewal.catch(() => undefined);
+        assertCurrent();
+        if (ports.base() !== base || ports.subject() !== subject) throw new Error('AGENT_NET_OWNER_CHANGED');
+      }
+      let stored = await read(slot); assertCurrent();
+      if (!stored) { stored = { version: 1, seed: randomBytes(32).toString('base64url') }; await ports.writeSecret(slot, JSON.stringify(stored)); }
+      const ready = rejoin ? null : toClient(base, slot, stored);
+      if (ready && ready.certificate.expiresAt - Date.now() > RENEWAL_MARGIN_MS) return ready;
+      const keys = identity(slot, stored);
+      const request = createEnrollmentRequest(keys, normalizeAgentNetReportedName(ports.deviceName(), 'Cindy'));
+      let response: unknown;
+      try { response = await ports.enroll(base, rejoin ? { ...request, rejoin: true } : request); }
+      catch (error) { assertCurrent(); if (ready) return ready; throw error; }
+      assertCurrent();
+      const enrolled = acceptEnrollment(keys, response, subject, stored.agentNet?.rootPublicKey);
+      const next: StoredIdentity = { ...stored, agentNet: { ...enrolled,
+        signingPrivateKey: String(keys.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+        transportPrivateKey: String(keys.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })) } };
+      await ports.writeSecret(slot, JSON.stringify(next)); assertCurrent();
+      return toClient(base, slot, next)!;
+    })();
+    if (rejoin) rejoining = work; else enrolling = work;
+    void work.then((api) => { if (ports.current()) member = api; }, () => undefined);
+    void work.finally(() => {
+      if (enrolling === work) enrolling = null;
+      if (rejoining === work) rejoining = null;
+    }).catch(() => undefined);
+    return work;
+  }
+
+  function loadMember(): Promise<void> {
+    const base = ports.base(), subject = ports.subject();
+    if (!base || !subject || !ports.deviceId() || !ports.current()) return Promise.resolve();
+    const slot = slotFor(base, subject);
+    if (loading?.slot === slot) return loading.done;
+    const attempt: { slot: string; done: Promise<void> } = { slot, done: Promise.resolve() };
+    attempt.done = (async () => {
+      try {
+        const stored = await read(slot);
+        const api = stored && ports.current() ? toClient(base, slot, stored) : null;
+        if (api && !member && ports.subject() === subject) member = api;
+        if (stored?.agentNet && ports.current() && ports.subject() === subject)
+          statement = { identity: identity(slot, stored), certificate: stored.agentNet.certificate };
+      } catch {
+        if (loading === attempt) loading = null;
+        ports.log.warn('agent-net identity unavailable for the transport statement');
+      }
+    })();
+    loading = attempt;
+    return attempt.done;
+  }
+
+  let refusedFor: string | null = null;
+  const refusalFor = () => JSON.stringify([ports.base(), ports.subject(), ports.deviceId()]);
+  const identityRefused = () => refusedFor !== null && refusedFor === refusalFor();
+  function noteIdentityRefused(reason: string): void {
+    if (!identityRefused()) ports.log.warn(`agent-net refused this device (${reason}); running on Device Link until the account changes`);
+    refusedFor = refusalFor();
+  }
+  function active(): boolean {
+    return ports.enabled() && ports.current() && !!ports.base() && !!ports.subject() && !!ports.deviceId() && !identityRefused();
+  }
+
+  async function openSocket(userId: string): Promise<AgentNetAppSocket | null> {
+    try { return await openNodeSocket(userId); }
+    catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code !== 'DEVICE_REVOKED' && code !== 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') throw error;
+      noteIdentityRefused(error instanceof Error && error.message ? error.message : code);
+      throw new Error('AGENT_NET_IDENTITY_REFUSED');
+    }
+  }
+  async function openNodeSocket(userId: string): Promise<AgentNetAppSocket | null> {
+    if (!active()) return null;
+    const attempt = ++openAttempt;
+    const assertLatest = () => { assertCurrent(); if (attempt !== openAttempt) throw new Error('AGENT_NET_CONNECTION_SUPERSEDED'); };
+    const api = await ensureClient(); assertLatest();
+    const workerFile = ports.workerFile();
+    if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
+    const members = currentMembership();
+    const openedKey = membershipKey;
+    const liveMembers = () => { const now = currentMembership(); return now && membershipKey === openedKey && ports.current() ? now : null; };
+    const listing = members && !members.hasDeviceList()
+      ? Promise.race([members.prime(), new Promise<void>((resolve) => { (setTimeout(resolve, 3000) as { unref?: () => void }).unref?.(); })]) : null;
+    const peerOfficialBase = getOfficialAgentNetPeerBase(api.base);
+    const peerStunLookup = peerOfficialBase ? readPeerOfficialStunServer(peerOfficialBase, ports.fetch) : null;
+    const module = await ports.coreModule(); assertLatest();
+    const cacheFile = ports.directoryCacheFile?.() ?? null;
+    const cache = cacheFile ? await readAgentNetDirectoryCache(cacheFile, assertLatest) : { devices: [], expiresAt: 0 };
+    if (!cache.devices.some((entry) => entry?.certificate?.deviceId === api.identity.deviceId)) {
+      cache.devices.push({ certificate: api.certificate, name: '', online: false, remoteControlEnabled: false, capabilities: [] });
+    }
+    members?.noteDirectory(cache.devices.filter((view) => view?.certificate?.deviceId).map((view) => ({ deviceId: view.certificate.deviceId, online: false })));
+    let primaryStun: string | null = null;
+    let primaryMode: unknown;
+    let relayUdpServer: string | undefined;
+    let answered = false;
+    try {
+      const response = await ports.fetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(5000) });
+      const info: unknown = response.ok ? await response.json() : null;
+      const server = response.ok ? agentNetStunServer(api.base, info) : null;
+      answered = response.ok;
+      if (answered && info && typeof info === 'object') primaryMode = (info as { mode?: unknown }).mode;
+      if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); }
+      else if (answered) lastUdpServer.delete(api.base);
+    } catch { }
+    assertLatest();
+    const remembered = answered ? undefined : lastUdpServer.get(api.base);
+    if (remembered) { primaryStun = remembered; relayUdpServer = remembered; }
+    if (listing) { await listing; assertLatest(); }
+    const allowPeerStun = peerOfficialBase !== null && primaryMode !== 'self-hosted';
+    const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
+    const stunServers = mergeStunServers(primaryStun, initialPeerStun);
+    const bindPort = ports.bindPort?.();
+    const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: assertLatest, module, userId, stunServers, relayUdpServer,
+      ...(bindPort !== undefined ? { bindPort } : {}),
+      cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt, verifyUpgradeRefusal: true,
+      ...(members ? { peerRule: members.rule() } : {}),
+      onDirectory(directory) {
+        liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
+        if (cacheFile && ports.current()) writeAgentNetDirectoryCache(cacheFile, directory);
+      },
+      log: ports.log, onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
+    try { assertLatest(); } catch (error) { opened.close(); throw error; }
+    const previous = socket; socket = opened; client = api; previous?.close();
+    if (allowPeerStun && peerStunLookup?.pending) {
+      void peerStunLookup.pending.then((peerStun) => {
+        if (socket !== opened) return;
+        try { assertLatest(); } catch { return; }
+        const updated = mergeStunServers(primaryStun, peerStun);
+        if (updated.length !== stunServers.length || updated.some((server, index) => server !== stunServers[index])) {
+          opened.setStunServers?.(updated);
+        }
+      });
+    }
+    const live = liveMembers();
+    if (live) opened.restrictPeers?.(live.rule());
+    if (sessionConfig) opened.useSessions?.(sessionConfig);
+    let renewal: ReturnType<typeof setTimeout> | undefined;
+    const scheduleRenewal = (expiresAt: number, retry = false) => {
+      renewal = setTimeout(() => {
+        if (socket !== opened) return;
+        void ensureClient().then(async (next) => {
+          assertCurrent(); if (socket !== opened) return;
+          if (next.certificate.signature !== client?.certificate.signature) { await opened.replaceClient(next); client = next; }
+          scheduleRenewal(next.certificate.expiresAt);
+        }).catch(() => { if (socket === opened) scheduleRenewal(expiresAt, true); });
+      }, retry ? 60_000 : Math.max(60_000, expiresAt - Date.now() - RENEWAL_MARGIN_MS));
+      (renewal as { unref?: () => void }).unref?.();
+    };
+    scheduleRenewal(api.certificate.expiresAt);
+    opened.once('close', () => { if (renewal) clearTimeout(renewal); if (socket === opened) { socket = null; connectedAt.clear(); } });
+    return opened;
+  }
+
+  return {
+    active,
+    member: (): Promise<AgentNetClient> => ensureClient(),
+    async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
+      const base = ports.base(), subject = ports.subject();
+      if (!base || !subject || !ports.deviceId()) { membership?.reset(); return 'skipped'; }
+      if (options?.force !== true && !ports.enabled() && !(await read(slotFor(base, subject)))?.agentNet) {
+        membership?.reset();
+        return 'skipped';
+      }
+      await ensureClient({ rejoin: true });
+      refusedFor = null;
+      membership?.reset();
+      return 'rejoined';
+    },
+    async removedFromAccount(): Promise<boolean> {
+      const base = ports.base(), subject = ports.subject(), self = ports.deviceId();
+      if (!base || !subject || !self) return false;
+      const listed = await Promise.race([(ports.deviceLinkDeviceIds?.() ?? Promise.resolve(null)).catch(() => null),
+        new Promise<null>((resolve) => { setTimeout(() => resolve(null), 3_000).unref?.(); })]);
+      if (listed && !listed.includes(self)) return true;
+      if (!(await read(slotFor(base, subject)))?.agentNet) return false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          (async () => {
+            try { await (await ensureClient()).directory(AbortSignal.timeout(3_000)); return false; }
+            catch (error) { return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED'; }
+          })(),
+          new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 3_000); (timer as { unref?: () => void }).unref?.(); }),
+        ]);
+      } finally { if (timer) clearTimeout(timer); }
+    },
+    openSocket,
+    useSessions(config: SessionConfig) { sessionConfig = config; socket?.useSessions?.(config); },
+    session(peer: string): SessionHandle | null { return socket?.session?.(peer) ?? null; },
+    connectedAt(peer: string): number | null { return connectedAt.get(peer) ?? null; },
+    agentNetPeer(peer: string): 'online' | 'offline' | null {
+      if (!active() || !socket?.knowsPeer(peer)) return null;
+      return socket.supports(peer) ? 'online' : 'offline';
+    },
+    connect(peer: string): Promise<boolean> { return socket?.connectSession?.(peer) ?? Promise.resolve(false); },
+    route(peer: string) { return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null }; },
+    relayStalled(peer: string): void { socket?.relayStalled?.(peer); },
+    shouldUseLegacyPeer(peer: string): boolean { return socket?.knowsPeer(peer) === false; },
+    shouldProbeLegacyPeer(peer: string): boolean { return !!socket?.knowsPeer(peer) && !socket.supports(peer); },
+    prepareTransportStatement: loadMember,
+    transportAttestation(peer: string, requestId: string): unknown {
+      if (!ports.current()) return undefined;
+      const own = (c: DeviceCertificate) => c.subject === ports.subject() && c.deviceId === ports.deviceId();
+      const api = client ?? member;
+      try {
+        if (api && own(api.certificate) && api.certificate.expiresAt > Date.now())
+          return createTransportModeProof(api.identity, peer, requestId, active());
+        const expired = api && own(api.certificate) ? api : statement && own(statement.certificate) ? statement : null;
+        return expired && !active() ? createTransportModeProof(expired.identity, peer, requestId, false) : undefined;
+      } catch { return undefined; }
+    },
+    verifyTransportAttestation(peer: string, requestId: string, proof: unknown): boolean {
+      if (!socket?.knowsPeer(peer)) return true;
+      const logRejection = (reason: string, hasCert: boolean, offOnly: boolean) => {
+        const now = Date.now();
+        const last = attestationLogAt.get(peer) ?? 0;
+        if (now - last < 30_000) return;
+        attestationLogAt.set(peer, now);
+        ports.log.warn(
+          `agent-net transport attestation rejected peer=${peer.slice(0, 8)} reason=${reason}`
+          + ` hasCert=${hasCert} offOnly=${offOnly} hasProof=${proof != null}`,
+        );
+      };
+      try {
+        const rule = membership?.rule();
+        const accepted = !rule || (!rule.refused.includes(peer) && (rule.allowed === null || rule.allowed.includes(peer)));
+        if (!client) { logRejection('no-client', false, false); return false; }
+        const listed = socket.certificateFor(peer);
+        const offOnly = !listed;
+        const cert = listed ?? socket.lastKnownCertificateFor?.(peer);
+        const result = evaluateTransportStatement(client.rootPublicKey, cert, socket.deviceId, requestId, proof,
+          accepted, offOnly ? { offOnly: true } : undefined);
+        if (result.accepted) { attestationLogAt.delete(peer); return true; }
+        logRejection(result.reason, Boolean(cert), offOnly);
+        return false;
+      } catch {
+        logRejection('exception', false, false);
+        return false;
+      }
+    },
+    noteIdentityRefused,
+    prefersPrimary(payload: unknown): boolean {
+      const value = payload as { capabilities?: string[]; transportAttestation?: { enabled?: unknown } } | null;
+      const mode = value?.transportAttestation?.enabled;
+      return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
+    },
+    async exportEnrolledIdentity(renew = true): Promise<{
+      relayUrl: string;
+      certificate: DeviceCertificate;
+      rootPublicKey: string;
+      signingPrivateKey: string;
+      transportPrivateKey: string;
+    } | null> {
+      if (!active() || !ports.current()) return null;
+      const base = ports.base(), subject = ports.subject();
+      if (!base || !subject) return null;
+      const deviceId = ports.deviceId();
+      const isCurrent = () => active() && base === ports.base() && subject === ports.subject() && deviceId === ports.deviceId();
+      const stored = await read(slotFor(base, subject)).catch(() => null);
+      const enrolled = stored?.agentNet;
+      if (!enrolled || !isCurrent()) return null;
+      if (renew && enrolled.certificate.expiresAt - Date.now() <= RENEWAL_MARGIN_MS) {
+        const renewed = await ensureClient();
+        if (!isCurrent() || renewed.base !== base.replace(/\/+$/, '') || renewed.certificate.subject !== subject ||
+            renewed.certificate.deviceId !== deviceId || renewed.certificate.expiresAt <= Date.now()) return null;
+        return {
+          relayUrl: base,
+          certificate: renewed.certificate,
+          rootPublicKey: renewed.rootPublicKey,
+          signingPrivateKey: String(renewed.identity.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+          transportPrivateKey: String(renewed.identity.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+        };
+      }
+      if (enrolled.certificate.expiresAt <= Date.now()) return null;
+      return {
+        relayUrl: base,
+        certificate: enrolled.certificate,
+        rootPublicKey: enrolled.rootPublicKey,
+        signingPrivateKey: enrolled.signingPrivateKey,
+        transportPrivateKey: enrolled.transportPrivateKey,
+      };
+    },
+    close() { socket?.close(); socket = null; client = null; connectedAt.clear(); attestationLogAt.clear(); membership?.reset(); },
+  };
+}
+export type AgentNetNode = ReturnType<typeof createAgentNetNode>;

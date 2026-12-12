@@ -1,11 +1,3 @@
-/**
- * Product gate for Cindy Make.
- *
- * Cindy Make remains on disk so existing source checkouts, history and personal
- * builds are not removed, but the product surface is currently unavailable to
- * users. Keep this value shared by desktop and mobile so a build cannot expose
- * one client while hiding the other.
- */
 export const CINDY_MAKE_ENABLED = false;
 
 export function isCindyMakeSource(source: string | null | undefined): boolean {
@@ -16,7 +8,7 @@ export type SourceConfirmedSharedTask<Task> = Task & { source: string | null };
 
 type SharedTaskSessionSource = { id: string; source?: string | null };
 
-export async function filterCindyMakeSharedTasks<Task extends { sessionId: string }>(
+export async function filterCindyMakeSharedTasks<Task extends { sessionId: string; sessionSource?: string | null }>(
   tasks: readonly Task[],
   options: {
     knownSession(task: Task): SharedTaskSessionSource | null | undefined;
@@ -43,9 +35,12 @@ export async function filterCindyMakeSharedTasks<Task extends { sessionId: strin
   const confirmed = await Promise.all(tasks.map(async (task): Promise<{ task: Task; source: string | null } | null> => {
     if (!options.isCurrent()) return null;
     const known = options.knownSession(task);
-    if (CINDY_MAKE_ENABLED) return { task, source: known?.source ?? null };
+    if (CINDY_MAKE_ENABLED) return { task, source: known?.source ?? task.sessionSource ?? null };
     if (known?.id === task.sessionId && known.source !== undefined) {
       return isCindyMakeSource(known.source) ? hide(task) : { task, source: known.source };
+    }
+    if (task.sessionSource !== undefined) {
+      return isCindyMakeSource(task.sessionSource) ? hide(task) : { task, source: task.sessionSource };
     }
     let session: SharedTaskSessionSource | null | undefined;
     try {

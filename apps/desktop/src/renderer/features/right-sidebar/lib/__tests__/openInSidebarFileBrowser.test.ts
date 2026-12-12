@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * openInSidebarFileBrowser — 覆盖聊天文件 / 目录 chip 打开 RSB 文件浏览器的
- * 状态写入协议。目录定位只写 revealDirPath;已有 tab 的文件定位只写
- * revealFilePath,由 FileBrowserBody 过 dirty guard 后再选中文件并滚动到文件行。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Bucket = {

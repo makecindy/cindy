@@ -9,7 +9,6 @@ import {
   extractResponseSpeed,
 } from '../claude-fast-mode-log.js';
 
-/** 造一个可捕获 debug 调用、可切换 debug 级别的 ProxyLogger。 */
 function makeLogger(debugEnabled = true) {
   return {
     debug: vi.fn(),
@@ -34,7 +33,6 @@ function observerCtx(overrides: Record<string, unknown> = {}) {
   } as Parameters<ReturnType<typeof createClaudeFastModeResponseObserver>>[0];
 }
 
-/** Anthropic message_start SSE frame，usage.speed 由参数决定。 */
 function messageStartFrame(speed: string): string {
   const data = { type: 'message_start', message: { id: 'msg_1', usage: { input_tokens: 10, speed } } };
   return `event: message_start\ndata: ${JSON.stringify(data)}`;
@@ -116,7 +114,6 @@ describe('createClaudeFastModeResponseObserver (结尾)', () => {
     sink!.onData?.(Buffer.from(frame.slice(0, mid)));
     sink!.onData?.(Buffer.from(frame.slice(mid)));
     sink!.onData?.(Buffer.from('event: message_delta\ndata: {"type":"message_delta","usage":{"speed":"standard"}}\n\n'));
-    // 只在第一帧命中后 emit 一次,后续 message_delta 不再覆盖。
     expect(log.debug).toHaveBeenCalledTimes(1);
     expect(log.debug).toHaveBeenCalledWith(
       'claude fast mode applied (usage.speed observed)',
@@ -160,11 +157,6 @@ describe('createClaudeFastModeResponseObserver (结尾)', () => {
     const sink = createClaudeFastModeResponseObserver(log)(ctx);
     sink!.onData?.(gzipSync(Buffer.from(`${messageStartFrame('fast')}\n\n`)));
     sink!.onEnd?.();
-    // 解压是流式异步的(zlib 回调走 libuv 线程池)。原先用 setImmediate 轮询:它只
-    // 推进 tick、几乎不消耗真实时间,200 个 tick 不到 1ms 就烧完。而 vitest 的
-    // threads 池下多个测试文件共享同一个进程、也就共享同一个默认 4 线程的 libuv
-    // 线程池,回调的墙钟延迟被拉长,tick 预算根本等不到(CI 实测 debug 被调用 0 次)。
-    // 改用 vi.waitFor 按墙钟等,并且等的就是断言本身成立。
     await vi.waitFor(() =>
       expect(log.debug).toHaveBeenCalledWith(
         'claude fast mode applied (usage.speed observed)',

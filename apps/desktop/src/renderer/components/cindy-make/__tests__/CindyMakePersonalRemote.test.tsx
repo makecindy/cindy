@@ -20,7 +20,6 @@ const copy = zhCN.cindyMake.storage;
 
 async function i18nFor(locale: string, resource: object) {
   const i18n = createInstance();
-  // Mirror the app: React escapes rendered text, so i18next must not escape again.
   await i18n.init({
     lng: locale,
     fallbackLng: false,
@@ -65,7 +64,6 @@ describe('CindyMakeStorageRow', () => {
     const { act } = await renderRow(bound);
     expect(screen.getByRole('status').textContent).toContain(copy.status.needsMerge);
     expect(screen.getByRole('status').textContent).toContain(copy.needsMergeHint);
-    // The row has no sync or combine button of its own; Sync above does both.
     expect(screen.queryByRole('button', { name: copy.actions.syncNow })).toBeNull();
     expect(act).not.toHaveBeenCalled();
   });
@@ -152,7 +150,6 @@ describe('CindyMakeStorageRow', () => {
     });
     expect(screen.getByRole('status').textContent).toContain('你的 GitHub · octo/cindy');
     expect(screen.getByRole('status').textContent).toContain(copy.status.synced);
-    // Checking for changes from another computer is the single Sync above, not a row button.
     expect(screen.queryByRole('button', { name: copy.actions.syncNow })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: copy.actions.view }));
     expect(window.electronAPI.openExternal).toHaveBeenCalledWith(
@@ -226,7 +223,6 @@ describe('CindyMakeStorageCard', () => {
       expect(document.body.textContent).toContain(
         strings.card.public.replace('{{repository}}', 'octo/cindy'),
       );
-      // No "not now": the offer only ends by binding or an explicit local-only choice.
       expect(screen.getAllByRole('button')).toHaveLength(2);
       fireEvent.click(screen.getByRole('button', { name: strings.actions.save }));
       fireEvent.click(screen.getByRole('button', { name: strings.actions.keepLocal }));

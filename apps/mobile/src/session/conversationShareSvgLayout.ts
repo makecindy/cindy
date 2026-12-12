@@ -1,3 +1,9 @@
+import { conversationShareRows } from "./conversationShareSequence";
+import { hasRichAnswer } from "@cindy/maker-shared/rich-answer";
+import {
+  conversationShareReadableBody,
+  type ShareVector,
+} from "./conversationShareRichAnswer";
 import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 import { summarizeMessageBubblePresentation } from "@cindy/maker-shared/message-presentation";
 
@@ -14,30 +20,47 @@ import {
   type MobileMarkdownInline,
 } from "@/session/messageMarkdown";
 import {
+  conversationShareBubbleKind,
   CONVERSATION_SHARE_PADDING_X,
   CONVERSATION_SHARE_PADDING_Y,
+  type ConversationShareAvatarPreset,
   type ConversationShareMessage,
   type ConversationShareImage,
   type ConversationShareWebViewColors,
 } from "@/session/conversationShareWebViewHtml";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
-import { spacing } from "@/theme/tokens";
+import { spacing, typeScale, lineHeight } from "@/theme/tokens";
 
 const PADDING_X = CONVERSATION_SHARE_PADDING_X;
 const PADDING_Y = CONVERSATION_SHARE_PADDING_Y;
 const MESSAGE_GAP = spacing.lg;
-const TEXT_FONT_SIZE = 15;
-const TEXT_LINE_HEIGHT = 22;
+const TEXT_FONT_SIZE = typeScale.bodyLarge;
+const TEXT_LINE_HEIGHT = lineHeight.bodyLarge;
 const META_FONT_SIZE = 12;
 const META_LINE_HEIGHT = 18;
+const AVATAR_SIZE = 28;
+const AVATAR_GAP = 10;
+const AUTHOR_NAME_GAP = 4;
 const MAX_OUTPUT_PIXELS = 12_000_000;
 const DEFAULT_EXPORT_SCALE = 2;
+
+export interface ConversationShareSvgAvatar {
+  x: number;
+  y: number;
+  size: number;
+  background: string;
+  textColor: string;
+  text: string;
+  imageUri?: string;
+  preset?: ConversationShareAvatarPreset;
+}
 
 export interface ConversationShareSvgTextBlock {
   bold?: boolean;
   italic?: boolean;
   monospace?: boolean;
   decoration?: "underline" | "line-through";
+  textAnchor?: "start" | "end";
   color: string;
   fontSize: number;
   lineHeight: number;
@@ -47,7 +70,9 @@ export interface ConversationShareSvgTextBlock {
 }
 
 export interface ConversationShareSvgBubble {
+  buddyIcon?: { x: number; y: number; color: string };
   rectangles?: ShareSvgRect[];
+  vectors?: ShareVector[];
   fill?: string;
   height: number;
   stroke?: string;
@@ -58,8 +83,10 @@ export interface ConversationShareSvgBubble {
 }
 
 export interface ConversationShareSvgLayout {
+  avatars: ConversationShareSvgAvatar[];
   images: Array<{
     uri: string;
+    mermaidSource?: string;
     x: number;
     y: number;
     width: number;
@@ -82,10 +109,12 @@ export function conversationShareSvgRenderSize(
   }
   const scale = Math.min(
     DEFAULT_EXPORT_SCALE,
-    // SvgView allocates its bitmap in physical pixels, not React Native points.
     Math.sqrt(
       MAX_OUTPUT_PIXELS /
-        Math.max(1, layout.width * layout.height * Math.max(1, pixelRatio) ** 2),
+        Math.max(
+          1,
+          layout.width * layout.height * Math.max(1, pixelRatio) ** 2,
+        ),
     ),
   );
   return {
@@ -101,51 +130,104 @@ export function buildConversationShareSvgLayout({
   colors,
   messages,
   width,
+  resolveMermaid,
 }: {
   allShareableIds: readonly string[];
   colors: ConversationShareWebViewColors;
   messages: readonly ConversationShareMessage[];
   width: number;
+  resolveMermaid?: (source: string) => ConversationShareImage | undefined;
 }): ConversationShareSvgLayout {
   const canvasWidth = Math.max(280, Math.round(width));
   const contentWidth = canvasWidth - PADDING_X * 2;
   const contentLayout = buildMessageContentLayout({ screenWidth: canvasWidth });
+  const avatars: ConversationShareSvgAvatar[] = [];
   const bubbles: ConversationShareSvgBubble[] = [];
   const images: ConversationShareSvgLayout["images"] = [];
   const gaps: Array<{ color: string; y: number }> = [];
-  const messageIndex = new Map(allShareableIds.map((id, index) => [id, index]));
-  let previousIndex: number | null = null;
-  let cursorY = PADDING_Y;
+  let cursorY: number = PADDING_Y;
 
-  for (const message of messages) {
-    const currentIndex = messageIndex.get(message.clientId) ?? null;
-    if (
-      previousIndex !== null &&
-      currentIndex !== null &&
-      currentIndex - previousIndex > 1
-    ) {
+  for (const { message, hadGap, showAuthor } of conversationShareRows(messages, allShareableIds)) {
+    if (hadGap) {
       gaps.push({ color: colors.textTertiary, y: cursorY + 12 });
       cursorY += 28;
     }
-    const user = message.kind === "user";
-    const bubbleWidth = user ? Math.round(contentWidth * 0.86) : contentWidth;
-    const bubbleX = user ? canvasWidth - PADDING_X - bubbleWidth : PADDING_X;
+    const bubbleKind = conversationShareBubbleKind(message);
+    const user = bubbleKind === "user";
+    const author = message.author;
+    const hasAuthorColumn = Boolean(author);
+    const columnInset = hasAuthorColumn ? AVATAR_SIZE + AVATAR_GAP : 0;
+    const columnLeft = PADDING_X + (!user ? columnInset : 0);
+    const columnRight = canvasWidth - PADDING_X - (user ? columnInset : 0);
+    const availableWidth = Math.max(120, contentWidth - columnInset);
+    const bubbleWidth = user ? Math.round(availableWidth * 0.86) : availableWidth;
+    const bubbleX = user ? columnRight - bubbleWidth : columnLeft;
     const horizontalPadding = user ? spacing.md : 0;
-    // 与聊天气泡一致:短消息上下 8,其余 12;助手回复无框,上下 4。
+    const messageTopY = cursorY;
+    if (showAuthor && author) {
+      const decodedAvatar = author.avatarUri
+        ? message.images?.get(author.avatarUri)
+        : undefined;
+      avatars.push({
+        x: user ? canvasWidth - PADDING_X - AVATAR_SIZE : PADDING_X,
+        y: cursorY,
+        size: AVATAR_SIZE,
+        background: author.avatarBackground ?? colors.surfaceChip,
+        textColor: colors.textPrimary,
+        text: author.avatarText,
+        ...(decodedAvatar ? { imageUri: decodedAvatar.uri } : {}),
+        ...(!decodedAvatar && author.avatarPreset
+          ? { preset: author.avatarPreset }
+          : {}),
+      });
+      const safeName = redactSensitiveText(author.name).trim();
+      if (safeName) {
+        const iconInset = author.isBuddy ? 14 + AUTHOR_NAME_GAP : 0;
+        const nameLines = wrapSvgText(safeName, availableWidth - iconInset, META_FONT_SIZE);
+        const nameHeight = nameLines.length * META_LINE_HEIGHT;
+        bubbles.push({
+          ...(author.isBuddy && { buddyIcon: {
+            x: user ? columnRight - 14 : columnLeft,
+            y: cursorY + (META_LINE_HEIGHT - 14) / 2,
+            color: colors.textSecondary,
+          } }),
+          height: nameHeight,
+          width: availableWidth,
+          x: columnLeft,
+          y: cursorY,
+          textBlocks: [
+            {
+              bold: true,
+              color: colors.textPrimary,
+              fontSize: META_FONT_SIZE,
+              lineHeight: META_LINE_HEIGHT,
+              lines: nameLines,
+              textAnchor: user ? "end" : "start",
+              x: user ? columnRight - iconInset : columnLeft + iconInset,
+              y: cursorY + META_FONT_SIZE,
+            },
+          ],
+        });
+        cursorY += nameHeight + AUTHOR_NAME_GAP;
+      }
+    }
     const compact =
       summarizeMessageBubblePresentation({
         attachmentCount: message.attachments?.length ?? 0,
         body: message.body,
-        kind: message.kind,
+        kind: bubbleKind,
         secondaryBody: message.secondaryBody,
       }).density === "compact";
     const paddingY = user ? (compact ? spacing.sm : spacing.md) : spacing.xs;
     const minBubbleHeight = user ? 20 + paddingY * 2 : 30;
-    const ownBubble = user && message.ownUserBubble ? colors.ownUserBubble : null;
+    const ownBubble =
+      user && message.ownUserBubble ? colors.ownUserBubble : null;
     const bubbleFill = user
       ? (ownBubble?.background ?? colors.surfaceElevated)
       : undefined;
-    const bubbleStroke = user ? (ownBubble?.border ?? colors.border) : undefined;
+    const bubbleStroke = user
+      ? (ownBubble?.border ?? colors.border)
+      : undefined;
     const textWidth = bubbleWidth - horizontalPadding * 2;
     const appendMetadata = (text: string, color: string, gap: number) => {
       const lines = wrapSvgText(
@@ -172,13 +254,14 @@ export function buildConversationShareSvgLayout({
       });
       cursorY += height + gap;
     };
-    // One ordered traversal owns attachments, then body. Failed images replace
-    // their own occurrence rather than moving into the bubble. Share images
-    // carry no message-source labels (automation / device / plugin / author).
     const appendImage = (image: ConversationShareImage) => {
+      const maxImageWidth = Math.min(
+        contentLayout.attachmentImageMaxWidth,
+        availableWidth,
+      );
       const scale = Math.min(
         1,
-        contentLayout.attachmentImageMaxWidth / image.width,
+        maxImageWidth / image.width,
         contentLayout.attachmentImageMaxHeight / image.height,
       );
       const imageWidth = image.width * scale;
@@ -187,7 +270,7 @@ export function buildConversationShareSvgLayout({
         uri: image.uri,
         width: imageWidth,
         height: imageHeight,
-        x: user ? canvasWidth - PADDING_X - imageWidth : PADDING_X,
+        x: user ? columnRight - imageWidth : columnLeft,
         y: cursorY,
       });
       cursorY += imageHeight + MESSAGE_GAP;
@@ -211,15 +294,23 @@ export function buildConversationShareSvgLayout({
     const bodyParts = conversationShareBodyParts(message, () => {
       needsRedaction = true;
     });
-    // Preserve the existing whole-message redaction path for secrets spanning
-    // formatting, paragraphs or images. Never redact isolated styled runs.
-    if (!needsRedaction && bodyParts.length > 0) {
+    const finishMessage = () => {
+      if (showAuthor) {
+        cursorY = Math.max(cursorY, messageTopY + AVATAR_SIZE + MESSAGE_GAP);
+      }
+    };
+    if (
+      !needsRedaction &&
+      (bodyParts.length > 0 ||
+        (message.kind === "assistant" && hasRichAnswer(message.body)))
+    ) {
       const body = layoutConversationShareRichBody(
         message,
         colors,
         bubbleX + horizontalPadding,
         cursorY + paddingY,
         textWidth,
+        resolveMermaid,
       );
       const height = Math.max(minBubbleHeight, body.height + paddingY * 2);
       bubbles.push({
@@ -231,10 +322,11 @@ export function buildConversationShareSvgLayout({
         stroke: bubbleStroke,
         textBlocks: body.textBlocks,
         rectangles: body.rectangles,
+        vectors: body.vectors,
       });
       images.push(...body.images);
       cursorY += height + MESSAGE_GAP;
-      previousIndex = currentIndex;
+      finishMessage();
       continue;
     }
     const blocks: Array<
@@ -278,7 +370,7 @@ export function buildConversationShareSvgLayout({
         innerY += height + 5;
         continue;
       }
-      const lines = wrapSvgText(block.text, textWidth, block.fontSize);
+      const lines = wrapSvgText(block.text, textWidth, block.fontSize, true);
       textBlocks.push({
         color: block.color,
         fontSize: block.fontSize,
@@ -302,11 +394,12 @@ export function buildConversationShareSvgLayout({
         y: cursorY,
       });
     if (blocks.length > 0) cursorY += bubbleHeight + MESSAGE_GAP;
-    previousIndex = currentIndex;
+    finishMessage();
   }
 
   const footerY = cursorY + 36;
   return {
+    avatars,
     bubbles,
     images,
     footerY,
@@ -318,7 +411,6 @@ export function buildConversationShareSvgLayout({
 
 type ShareBodyPart = { text: string } | { image: ConversationShareImage };
 
-/** Traverse occurrences, using the source map only to look up decoded bytes. */
 function conversationShareBodyParts(
   message: ConversationShareMessage,
   onRedaction?: () => void,
@@ -330,7 +422,9 @@ function conversationShareBodyParts(
     else parts.push(part);
   };
   const markdown = (text: string) => {
-    for (const block of parseMobileMarkdown(text)) {
+    for (const block of parseMobileMarkdown(
+      conversationShareReadableBody(message, text),
+    )) {
       for (const part of markdownBlockParts(block, message.images))
         append(part);
       append({ text: "\n" });
@@ -358,8 +452,6 @@ function conversationShareBodyParts(
         sourceOffset += part.text.length;
         continue;
       }
-      // A secret can span an image. Position images against redacted prefixes,
-      // but take ALL output text from the fully redacted message, never a prefix.
       const prefix = redactSensitiveText(fullText.slice(0, sourceOffset));
       let boundary = 0;
       while (
@@ -375,7 +467,8 @@ function conversationShareBodyParts(
   }
   return safeParts.flatMap<ShareBodyPart>((part) => {
     if ("image" in part) return [part];
-    const text = part.text.replace(/\n{3,}/g, "\n\n").trim();
+    const text = part.text.replace(/\n{3,}/g, "\n\n")
+      .replace(/^[^\S\u2003]+/u, "").trimEnd();
     return text ? [{ text }] : [];
   });
 }
@@ -412,7 +505,7 @@ function markdownBlockParts(
           : taskMarker
         : block.marker;
       return [
-        { text: `${marker} ` },
+        { text: `${"\u2003".repeat(block.depth ?? 0)}${marker} ` },
         ...markdownInlineParts(block.inlines, images),
       ];
     }
@@ -426,9 +519,15 @@ function markdownBlockParts(
         ]),
       ]);
     }
+    case "carousel":
+      return block.slides.flatMap((slide, slideIndex) => [
+        ...(slideIndex ? [{ text: "\n" }] : []),
+        ...slide.flatMap((child) => markdownBlockParts(child, images)),
+      ]);
     case "code":
     case "math":
     case "mermaid":
+    case "svg":
       return [{ text: block.text }];
   }
 }
@@ -443,12 +542,11 @@ function markdownInlineParts(
     if (last && "text" in last) last.text += text;
     else parts.push({ text });
   };
-  // 删除线里的链接等会把一段删除线拆成多个 inline:`~~` 只加在连续删除线范围的两端,
-  // 不给每个片段各包一层(否则边界处出现 `~~~~`)。
   let struck = false;
   for (const inline of inlines) {
     const image = inline.type === "image" ? images?.get(inline.url) : undefined;
-    const nextStruck = !image && mobileMarkdownInlineHasMark(inline, "strikethrough");
+    const nextStruck =
+      !image && mobileMarkdownInlineHasMark(inline, "strikethrough");
     if (struck !== nextStruck) {
       appendText("~~");
       struck = nextStruck;
@@ -471,6 +569,7 @@ export function wrapSvgText(
   text: string,
   maxWidth: number,
   fontSize: number,
+  preserveListIndent = false,
 ): string[] {
   const maxUnits = Math.max(1, maxWidth / fontSize);
   const lines: string[] = [];
@@ -481,12 +580,13 @@ export function wrapSvgText(
     }
     let line = "";
     let units = 0;
+    const indent = preserveListIndent ? (paragraph.match(/^\u2003+/u)?.[0] ?? "") : "";
     for (const character of Array.from(paragraph)) {
       const characterUnits = conservativeArialGlyphWidthEm(character);
       if (line && units + characterUnits > maxUnits) {
         lines.push(line.trimEnd());
-        line = "";
-        units = 0;
+        line = indent.slice(0, Math.max(0, Math.floor(maxUnits - characterUnits)));
+        units = line.length;
       }
       line += character;
       units += characterUnits;

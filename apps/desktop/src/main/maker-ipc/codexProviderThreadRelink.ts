@@ -1,9 +1,4 @@
-/**
- * Transfer a local Codex native writer before changing hosts.
- *
- * The caller selects the native fork route. The replacement thread id and the
- * complete target runtime route are then committed by one caller-provided CAS.
- */
+import { landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 
 import { resolveAgentCredentialMode } from '@cindy/maker-core';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -11,7 +6,7 @@ import type { DbClient } from '../localDb/client/DbClient.js';
 import { sessions } from '../localDb/schema.js';
 
 export type CodexThreadTransferSnapshot = Pick<typeof sessions.$inferSelect,
-  'id' | 'sdkSessionId' | 'model' | 'providerId' | 'effort' | 'fastMode' | 'updatedAt'>;
+  'id' | 'sdkSessionId' | 'model' | 'providerId' | 'effort' | 'fastMode' | 'workingDir'>;
 
 export function codexThreadTransferSourcePredicate(source: CodexThreadTransferSnapshot) {
   return and(
@@ -21,7 +16,7 @@ export function codexThreadTransferSourcePredicate(source: CodexThreadTransferSn
     source.model === null ? isNull(sessions.model) : eq(sessions.model, source.model),
     source.providerId === null ? isNull(sessions.providerId) : eq(sessions.providerId, source.providerId),
     eq(sessions.effort, source.effort), eq(sessions.fastMode, source.fastMode),
-    eq(sessions.updatedAt, source.updatedAt),
+    source.workingDir === null ? isNull(sessions.workingDir) : eq(sessions.workingDir, source.workingDir),
   );
 }
 
@@ -30,9 +25,12 @@ export async function commitCodexThreadTransfer(
   source: CodexThreadTransferSnapshot,
   target: Pick<typeof sessions.$inferSelect, 'sdkSessionId' | 'model' | 'providerId' | 'fastMode'> &
     { effort?: typeof sessions.$inferSelect.effort; contextWindow?: number },
+  commit?: SessionModelChoiceCommit,
 ): Promise<boolean> {
-  const result = await db.drizzle.update(sessions).set({ ...target, updatedAt: Date.now() })
-    .where(codexThreadTransferSourcePredicate(source)).run();
+  const result = await db.drizzle.update(sessions).set({
+    ...target, updatedAt: Date.now(), ...(commit ? landedModelChoiceFields(commit) : {}),
+  }).where(and(codexThreadTransferSourcePredicate(source),
+    commit ? sessionChoiceCommitPredicate(source.id, commit) : undefined)).run();
   return result.changes === 1;
 }
 
@@ -40,7 +38,7 @@ export interface CodexProviderThreadRoute {
   model: string;
   providerId: string | null;
   effort: string | null;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
 }
 
 export interface CodexProviderThreadRelinkSource extends CodexProviderThreadRoute {

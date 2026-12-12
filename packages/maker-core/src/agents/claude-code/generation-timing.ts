@@ -1,35 +1,24 @@
-import { TokenSpeedMeter } from '../shared/token-speed.js';
+import {
+  CalibratedTokenSpeedMeter,
+  CLAUDE_SUMMARY_LEAD_TOKENS,
+  CLAUDE_THINKING_SUMMARY_SCALE,
+  CLAUDE_TOOL_CALL_OVERHEAD_TOKENS,
+  type SpeedCalibrationReport,
+} from '../shared/calibrated-token-speed.js';
 
 const CLAUDE_GENERATION_HEARTBEAT_MS = 5_000;
 const CLAUDE_GENERATION_SUSPEND_GAP_MS = 30_000;
 
 export interface ClaudeGenerationState {
-  /** Live tok/s for the main thread (Pi extension algorithm). */
-  tokenSpeed: TokenSpeedMeter;
-  /** Main-thread content block index → tool name, for argument-delta counting. */
+  tokenSpeed: CalibratedTokenSpeedMeter;
   tokenSpeedToolByIndex: Map<number, string>;
   startedAt: number | null;
   durationMs: number;
-  /** Model time sampled with the latest parent output usage. */
   outputDurationMs: number;
   pendingToolIds: Set<string>;
-  /**
-   * Pause ids that already resumed this generation. A later pause of the same
-   * id must not close the current open interval or re-enter pending — the
-   * matching tool_result will not arrive again.
-   */
   settledPauseIds: Set<string>;
   reliable: boolean;
-  /**
-   * True after this turn observed a child assistant/stream (`parent_tool_use_id`).
-   * Live tok/s then uses parent-only streamed output instead of the result
-   * aggregate, which still includes subagent tokens.
-   */
   sawSubagent: boolean;
-  /**
-   * True after a parent assistant closed without streamed output usage.
-   * Subagent live tok/s cannot use that incomplete parent numerator.
-   */
   parentStreamedOutputIncomplete: boolean;
   heartbeatAt: number | null;
   heartbeatTimer: ReturnType<typeof setInterval> | null;
@@ -37,7 +26,7 @@ export interface ClaudeGenerationState {
 
 export function newClaudeGenerationState(): ClaudeGenerationState {
   return {
-    tokenSpeed: new TokenSpeedMeter(),
+    tokenSpeed: new CalibratedTokenSpeedMeter({ summaryLeadTokens: CLAUDE_SUMMARY_LEAD_TOKENS }),
     tokenSpeedToolByIndex: new Map(),
     startedAt: null,
     durationMs: 0,
@@ -113,13 +102,6 @@ export function beginClaudeGeneration(state: ClaudeGenerationState, startedAt = 
   }
 }
 
-/**
- * A new parent request can only be dispatched after every tool_result of the
- * previous message reached the provider, so ids still pending here belong to
- * tools whose results the SDK resolved without echoing (e.g. ToolSearch).
- * Settle them instead of letting one phantom id freeze the clock for the rest
- * of the turn while output keeps accruing (runaway live tok/s).
- */
 export function beginClaudeGenerationAtRequestStart(
   state: ClaudeGenerationState,
   startedAt = Date.now(),
@@ -141,9 +123,6 @@ export function pauseClaudeGeneration(
   if (state.pendingToolIds.has(pauseId)) return;
   if (state.settledPauseIds.has(pauseId)) return;
   if (state.pendingToolIds.size === 0) {
-    // No open generation interval means we never saw message_start (or it was
-    // already closed). Pausing here would resume the clock at tool_result and
-    // still count earlier output tokens, so tok/s would be inflated.
     if (state.startedAt === null) state.reliable = false;
     else closeInterval(state, pausedAt);
   }
@@ -155,8 +134,6 @@ export function resumeClaudeGeneration(
   pauseId: string,
   resumedAt = Date.now(),
 ): void {
-  // A late echo for an already-settled id (internally resolved at the next
-  // request boundary, or a duplicate result) is a no-op, not an imbalance.
   if (state.settledPauseIds.has(pauseId)) return;
   if (!state.pendingToolIds.delete(pauseId)) {
     state.reliable = false;
@@ -192,4 +169,66 @@ export function noteClaudeSubagent(state: ClaudeGenerationState): void {
 
 export function noteClaudeParentStreamedOutputIncomplete(state: ClaudeGenerationState): void {
   state.parentStreamedOutputIncomplete = true;
+}
+
+export interface ClaudeSpeedStreamEvent {
+  type?: string;
+  index?: number;
+  delta?: Record<string, unknown>;
+  content_block?: { type?: string; name?: string };
+  message?: { model?: string };
+}
+
+export function observeClaudeSpeedEvent(
+  state: ClaudeGenerationState,
+  event: ClaudeSpeedStreamEvent,
+  now = Date.now(),
+): boolean {
+  const speed = state.tokenSpeed;
+  const tools = state.tokenSpeedToolByIndex;
+  const index = typeof event.index === 'number' ? event.index : 0;
+  switch (event.type) {
+    case 'message_start': {
+      tools.clear();
+      const isClaudeModel = /claude/i.test(event.message?.model ?? '');
+      speed.assumeThinkingSummaryScale(
+        isClaudeModel ? CLAUDE_THINKING_SUMMARY_SCALE : 1,
+        isClaudeModel,
+      );
+      return false;
+    }
+    case 'content_block_start': {
+      const type = event.content_block?.type;
+      speed.start(now, type === 'thinking' || type === 'redacted_thinking' ? 'thinking' : 'visible');
+      if (type !== 'tool_use') return false;
+      tools.set(index, event.content_block?.name ?? '');
+      return speed.recordTokens(CLAUDE_TOOL_CALL_OVERHEAD_TOKENS, now, 'visible');
+    }
+    case 'content_block_delta': {
+      const delta = event.delta;
+      if (delta?.type === 'thinking_delta') {
+        if (typeof delta.estimated_tokens === 'number') return speed.recordTokens(delta.estimated_tokens, now);
+        return typeof delta.thinking === 'string' ? speed.recordDelta(delta.thinking, now, 'thinking') : false;
+      }
+      const text = delta?.type === 'input_json_delta' ? (tools.has(index) ? delta.partial_json : undefined) : delta?.text;
+      return typeof text === 'string' ? speed.recordDelta(text, now) : false;
+    }
+    case 'content_block_stop':
+      if (tools.has(index)) speed.pause(now);
+      return false;
+    default:
+      return false;
+  }
+}
+
+export function settleClaudeSpeedRequest(
+  state: ClaudeGenerationState,
+  turnOutputTokens: number,
+  usage: { output_tokens?: unknown; output_tokens_details?: unknown } | undefined,
+  now = Date.now(),
+): SpeedCalibrationReport | undefined {
+  if (typeof usage?.output_tokens !== 'number') return undefined;
+  const details = usage?.output_tokens_details as { thinking_tokens?: unknown } | undefined;
+  const thinkingTokens = typeof details?.thinking_tokens === 'number' ? details.thinking_tokens : undefined;
+  return state.tokenSpeed.settle(turnOutputTokens, now, thinkingTokens);
 }

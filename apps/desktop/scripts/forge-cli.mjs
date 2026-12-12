@@ -1,10 +1,5 @@
 #!/usr/bin/env node
 
-// Keep the direct `package` and `build` scripts on the same Forge environment
-// as the release wrapper. The launcher must set NODE_OPTIONS before Node starts
-// Forge; changing process.env from forge.config.ts would be too late for the
-// Forge process that owns the Main/Renderer compilation.
-
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 

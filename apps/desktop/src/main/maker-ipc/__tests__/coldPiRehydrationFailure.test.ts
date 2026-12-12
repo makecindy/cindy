@@ -38,10 +38,8 @@ describe('cold Pi rehydration failure diagnostics (#5508)', () => {
     expect(error.cause).toBe(cause);
     const failure = describeColdPiRehydrationFailure(error);
     expect(failure.category).toBe('bootstrap-failed');
-    // Full reason (main log only) keeps the path and stderr, flattened to one line.
     expect(failure.reason).toContain(LOCAL_PATH);
     expect(failure.reason).not.toContain('\n');
-    // IPC detail is name + code only.
     expect(failure.detail).toBe('Error ENOENT');
   });
 
@@ -81,7 +79,6 @@ describe('cold Pi rehydration failure diagnostics (#5508)', () => {
     expect(redactLocalPaths(`cannot read ${LOCAL_PATH}/settings.json (EACCES)`)).toBe('cannot read <path> (EACCES)');
     expect(redactLocalPaths('cannot read C:\\Users\\alice\\AppData\\Roaming\\Cindy\\x.json')).toBe('cannot read <path>');
     expect(redactLocalPaths('cannot read ~/Library/Caches/Cindy/session.json')).toBe('cannot read <path>');
-    // Segments with spaces are only redacted up to the first space; detail never carries raw messages anyway.
     expect(redactLocalPaths('cannot read ~/Library/Application Support/Cindy')).toBe('cannot read <path> Support/Cindy');
     expect(new ColdPiRehydrationError('bootstrap-failed', 'x', { detail: `pi binary at ${LOCAL_PATH}/pi` }).detail).toBe(
       'pi binary at <path>',
@@ -196,12 +193,10 @@ describe('cold Pi rehydration failure diagnostics (#5508)', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     const [message, fields] = warn.mock.calls[0] as [string, Record<string, unknown>];
     expect(message).toBe(COLD_PI_REHYDRATION_DEGRADED_LOG_MESSAGE);
-    // 降级继续时不能复用“runtime selection unchanged”文案，否则会被读成切模被拒。
     expect(message).not.toContain('runtime selection unchanged');
     expect(fields).toMatchObject({
       detail: 'Error',
     });
-    // 完整原因（含本机路径）只进 Main 日志；没有 IPC 错误出口。
     expect(fields.reason).toContain(LOCAL_PATH);
   });
 });

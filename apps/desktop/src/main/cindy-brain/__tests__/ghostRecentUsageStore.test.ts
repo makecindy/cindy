@@ -1,7 +1,3 @@
-/**
- * Regression coverage for persisted Plugin recent-use ordering normalization.
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { normalizeGhostRecentIds } from '../ghostRecentUsageStore';

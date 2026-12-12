@@ -1,5 +1,6 @@
-/** Phone-local instrumentation only. Never pass session bodies, request payloads or credentials. */
 export type MobileDebugScope =
+  | "auth"
+  | "network"
   | "device-link"
   | "recovery"
   | "lifecycle"
@@ -24,7 +25,6 @@ export function mobileDebugEnabled(): boolean {
   return sink !== undefined;
 }
 
-/** Disabled recording does no serialization or native I/O. Diagnostics must never break the app. */
 export function mobileDebugLog(
   level: MobileDebugLevel,
   scope: MobileDebugScope,
@@ -33,6 +33,5 @@ export function mobileDebugLog(
   try {
     sink?.(level, scope, args);
   } catch {
-    /* best-effort instrumentation */
   }
 }

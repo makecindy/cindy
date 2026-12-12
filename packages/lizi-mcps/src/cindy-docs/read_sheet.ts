@@ -1,13 +1,3 @@
-/**
- * cindy-docs/read_sheet.ts —— 读取本地表格文件(xlsx / csv / tsv)成结构化行。
- *
- * 只读工具,进 READ_ONLY_MCP_TOOLS 免审批 —— 路径已被钳制在会话工作目录内,
- * 不外发内容、无副作用。
- *
- * 截断口径:超出 maxRows 时**明确标注** truncated / totalRows,不静默截断。
- * 模型据此决定是分批再读还是换个思路(例如让 Excel 自己算而不是把全表读进上下文)。
- */
-
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -32,9 +22,7 @@ const DEFAULT_MAX_ROWS = 200;
 const HARD_MAX_ROWS = 5000;
 const DEFAULT_MAX_COLUMNS = 64;
 const HARD_MAX_COLUMNS = 256;
-/** 文本表格的读入上限(字节)。超过就拒读,避免把几百 MB 日志当 csv 塞进内存。 */
 const MAX_TEXT_BYTES = 32 * 1024 * 1024;
-/** xlsx 在 ExcelJS 中会展开 ZIP,压缩包与展开后都设硬上限。 */
 const MAX_XLSX_BYTES = 32 * 1024 * 1024;
 export const MAX_XLSX_ZIP_ENTRIES = 4096;
 const XLSX_READ_TIMEOUT_MS = 15_000;
@@ -183,54 +171,71 @@ function normalizeCell(value) {
 }
 
 (async () => {
-  await assertSafeXlsxArchive(workerData.archive);
-  const workbook = new ExcelJS.Workbook();
-  // 主线程通过受限文件句柄只读取一次；worker 解析同一份已经过大小与 ZIP
-  // 边界校验的字节，不能再按路径重开一个可能已被替换的文件。
-  await workbook.xlsx.load(Buffer.from(workerData.archive));
-  const sheetNames = workbook.worksheets.map((ws) => ws.name);
-  if (sheetNames.length === 0) {
-    return parentPort.postMessage({
-      rows: [],
-      totalRows: 0,
-      totalColumns: 0,
-      startColumn: workerData.startColumn,
-      endColumn: workerData.startColumn - 1,
-      sheetNames,
-    });
-  }
-  let worksheet = workbook.worksheets[0];
-  if (typeof workerData.sheetSelector === 'number') worksheet = workbook.worksheets[workerData.sheetSelector - 1];
-  else if (typeof workerData.sheetSelector === 'string' && workerData.sheetSelector.length > 0) {
-    worksheet = workbook.worksheets.find((ws) => ws.name === workerData.sheetSelector);
-  }
-  if (!worksheet) {
-    const error = new Error('SHEET_NOT_FOUND');
-    error.code = 'SHEET_NOT_FOUND';
-    error.available = sheetNames;
-    throw error;
-  }
-  const totalRows = Math.max(worksheet.rowCount || 0, worksheet.actualRowCount || 0);
-  const totalColumns = Math.max(worksheet.columnCount || 0, worksheet.actualColumnCount || 0);
-  const rows = [];
-  const firstRow = workerData.startRow;
-  const lastRow = Math.min(totalRows, firstRow + workerData.maxRows - 1);
-  const firstColumn = workerData.startColumn;
-  const lastColumn = Math.min(totalColumns, firstColumn + workerData.maxColumns - 1);
-  for (let r = firstRow; r <= lastRow; r += 1) {
-    const row = worksheet.getRow(r);
-    const cells = [];
-    for (let c = firstColumn; c <= lastColumn; c += 1) cells.push(normalizeCell(row.getCell(c).value));
-    rows.push(cells);
-  }
-  parentPort.postMessage({
-    rows,
-    totalRows,
-    totalColumns,
-    startColumn: firstColumn,
-    endColumn: Math.max(firstColumn - 1, lastColumn),
-    sheetName: worksheet.name,
-    sheetNames,
+  parentPort.on('message', async (task) => {
+    try {
+      await assertSafeXlsxArchive(task.archive);
+      const workbook = new ExcelJS.Workbook();
+      // 主线程通过受限文件句柄只读取一次；worker 解析同一份已经过大小与 ZIP
+      // 边界校验的字节，不能再按路径重开一个可能已被替换的文件。
+      // read_sheet 仅读单元格值。跳过输入校验规则，避免 ExcelJS 按范围逐格展开。
+      await workbook.xlsx.load(Buffer.from(task.archive), { ignoreNodes: ['dataValidations'] });
+      const sheetNames = workbook.worksheets.map((ws) => ws.name);
+      if (sheetNames.length === 0) {
+        return parentPort.postMessage({
+          id: task.id,
+          rows: [],
+          totalRows: 0,
+          totalColumns: 0,
+          startColumn: task.startColumn,
+          endColumn: task.startColumn - 1,
+          sheetNames,
+        });
+      }
+      let worksheet = workbook.worksheets[0];
+      if (typeof task.sheetSelector === 'number') worksheet = workbook.worksheets[task.sheetSelector - 1];
+      else if (typeof task.sheetSelector === 'string' && task.sheetSelector.length > 0) {
+        worksheet = workbook.worksheets.find((ws) => ws.name === task.sheetSelector);
+      }
+      if (!worksheet) {
+        const error = new Error('SHEET_NOT_FOUND');
+        error.code = 'SHEET_NOT_FOUND';
+        error.available = sheetNames;
+        throw error;
+      }
+      const totalRows = Math.max(worksheet.rowCount || 0, worksheet.actualRowCount || 0);
+      const totalColumns = Math.max(worksheet.columnCount || 0, worksheet.actualColumnCount || 0);
+      const rows = [];
+      const firstRow = task.startRow;
+      const lastRow = Math.min(totalRows, firstRow + task.maxRows - 1);
+      const firstColumn = task.startColumn;
+      const lastColumn = Math.min(totalColumns, firstColumn + task.maxColumns - 1);
+      for (let r = firstRow; r <= lastRow; r += 1) {
+        const row = worksheet.getRow(r);
+        const cells = [];
+        for (let c = firstColumn; c <= lastColumn; c += 1) cells.push(normalizeCell(row.getCell(c).value));
+        rows.push(cells);
+      }
+      parentPort.postMessage({
+        id: task.id,
+        rows,
+        totalRows,
+        totalColumns,
+        startColumn: firstColumn,
+        endColumn: Math.max(firstColumn - 1, lastColumn),
+        sheetName: worksheet.name,
+        sheetNames,
+      });
+    } catch (error) {
+      parentPort.postMessage({
+        id: task.id,
+        error: {
+          code: error.code,
+          message: String(error.message || error),
+          hint: error.hint,
+          available: error.available,
+        },
+      });
+    }
   });
 })().catch((error) => parentPort.postMessage({ error: {
   code: error.code,
@@ -240,79 +245,154 @@ function normalizeCell(value) {
 } }));
 `;
 
-function readXlsxInWorker(
+const MAX_QUEUED_XLSX_TASKS = 4;
+let queuedXlsxTasks = 0;
+let activeWorker: Worker | null = null;
+let workerIdleTimer: NodeJS.Timeout | undefined;
+let nextTaskId = 0;
+let workerQueue: Promise<unknown> = Promise.resolve();
+
+export const _testHooks = {
+  getActiveWorker: () => activeWorker,
+  terminateActiveWorker: () => terminateActiveWorker(),
+  getWorkerIdleTimer: () => workerIdleTimer,
+  getQueuedXlsxTasks: () => queuedXlsxTasks,
+  setQueuedXlsxTasks: (count: number) => {
+    queuedXlsxTasks = count;
+  },
+  MAX_QUEUED_XLSX_TASKS,
+};
+
+function terminateActiveWorker(): void {
+  if (workerIdleTimer) {
+    clearTimeout(workerIdleTimer);
+    workerIdleTimer = undefined;
+  }
+  if (activeWorker) {
+    void activeWorker.terminate();
+    activeWorker = null;
+  }
+}
+
+function getActiveWorker(): Worker {
+  if (!activeWorker) {
+    const requireFromHere = createRequire(import.meta.url);
+    activeWorker = new Worker(XLSX_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        jszipPath: requireFromHere.resolve(READ_SHEET_RUNTIME_PACKAGES[0]),
+        exceljsPath: requireFromHere.resolve(READ_SHEET_RUNTIME_PACKAGES[1]),
+      },
+      resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
+    });
+    activeWorker.unref();
+  }
+  return activeWorker;
+}
+
+function executeXlsxInWorker(
   archive: Buffer,
   sheetSelector: string | number | undefined,
   startRow: number,
   maxRows: number,
   startColumn: number,
   maxColumns: number,
+  timeoutMs: number,
 ): Promise<SheetRead> {
+  const archiveBuffer = archive.buffer as ArrayBuffer;
+  const archiveView = new Uint8Array(
+    archiveBuffer,
+    archive.byteOffset,
+    archive.byteLength,
+  );
+  const taskId = ++nextTaskId;
+
   return new Promise((resolve, reject) => {
-    // readInputFileWithinLimit 使用独占 ArrayBuffer；转移所有权可避免在主进程
-    // 与 worker 间再复制一份最多 32 MB 的工作簿。
-    const archiveBuffer = archive.buffer as ArrayBuffer;
-    const archiveView = new Uint8Array(
-      archiveBuffer,
-      archive.byteOffset,
-      archive.byteLength,
-    );
-    const worker = new Worker(XLSX_WORKER_SOURCE, {
-      eval: true,
-      workerData: {
+    if (workerIdleTimer) {
+      clearTimeout(workerIdleTimer);
+      workerIdleTimer = undefined;
+    }
+    const worker = getActiveWorker();
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const cleanup = (): void => {
+      if (timer) clearTimeout(timer);
+      worker.off('message', onMessage);
+      worker.off('error', onError);
+      worker.off('exit', onExit);
+    };
+
+    const finish = (fn: () => void, terminate = false): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (terminate) {
+        terminateActiveWorker();
+      } else {
+        if (workerIdleTimer) clearTimeout(workerIdleTimer);
+        workerIdleTimer = setTimeout(() => {
+          terminateActiveWorker();
+        }, 15_000);
+        workerIdleTimer.unref?.();
+      }
+      fn();
+    };
+
+    timer = setTimeout(() => {
+      finish(() => reject(new DocsPathError(
+        'READ_TIMEOUT',
+        `读取工作簿超时(${XLSX_READ_TIMEOUT_MS}ms)`,
+        '这个工作簿解析时间过长,为保护 Cindy 已终止读取。请先拆分或重新保存文件。',
+      )), true);
+    }, timeoutMs);
+
+    const onMessage = (message: { id: number; error?: { code?: string; message?: string; hint?: string; available?: string[] } } & SheetRead) => {
+      if (message.id !== taskId) return;
+      if (message.error) {
+        const isSheetNotFound = message.error.code === 'SHEET_NOT_FOUND';
+        const terminate = !isSheetNotFound;
+        if (isSheetNotFound) {
+          finish(() => reject(new DocsPathError(
+            'SHEET_NOT_FOUND',
+            `找不到工作表: ${String(sheetSelector)}`,
+            `这个文件里的工作表是:${message.error?.available?.join(' / ') || '未知'}。请换一个名称或序号。`,
+          )), terminate);
+        } else if (message.error.code === 'FILE_TOO_LARGE') {
+          finish(() => reject(new DocsPathError(
+            'FILE_TOO_LARGE',
+            message.error?.message || '工作簿资源边界超限',
+            message.error?.hint || '这个工作簿触发了安全边界,请拆分或重新保存为普通 .xlsx 后再试。',
+          )), terminate);
+        } else {
+          finish(() => reject(Object.assign(new Error(message.error?.message || '读取工作簿失败'), { code: message.error?.code })), terminate);
+        }
+        return;
+      }
+      finish(() => resolve(message));
+    };
+
+    const onError = (error: Error) => finish(() => reject(error), true);
+    const onExit = (code: number) => {
+      if (code !== 0) finish(() => reject(new Error(`工作簿解析进程退出(${code})`)), true);
+    };
+
+    worker.on('message', onMessage);
+    worker.on('error', onError);
+    worker.on('exit', onExit);
+
+    worker.postMessage(
+      {
+        id: taskId,
         archive: archiveView,
         sheetSelector,
         startRow,
         maxRows,
         startColumn,
         maxColumns,
-        jszipPath: createRequire(import.meta.url).resolve(READ_SHEET_RUNTIME_PACKAGES[0]),
-        exceljsPath: createRequire(import.meta.url).resolve(READ_SHEET_RUNTIME_PACKAGES[1]),
       },
-      transferList: [archiveBuffer],
-      resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
-    });
-    let settled = false;
-    let timer: NodeJS.Timeout | undefined;
-    const finish = (fn: () => void): void => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      fn();
-      void worker.terminate();
-    };
-    timer = setTimeout(() => {
-      finish(() => reject(new DocsPathError(
-        'READ_TIMEOUT',
-        `读取工作簿超时(${XLSX_READ_TIMEOUT_MS}ms)`,
-        '这个工作簿解析时间过长,为保护 Cindy 已终止读取。请先拆分或重新保存文件。',
-      )));
-    }, XLSX_READ_TIMEOUT_MS);
-    worker.once('message', (message: { error?: { code?: string; message?: string; hint?: string; available?: string[] } } & SheetRead) => {
-      if (message.error) {
-        if (message.error.code === 'SHEET_NOT_FOUND') {
-          finish(() => reject(new DocsPathError(
-            'SHEET_NOT_FOUND',
-            `找不到工作表: ${String(sheetSelector)}`,
-            `这个文件里的工作表是:${message.error?.available?.join(' / ') || '未知'}。请换一个名称或序号。`,
-          )));
-        } else if (message.error.code === 'FILE_TOO_LARGE') {
-          finish(() => reject(new DocsPathError(
-            'FILE_TOO_LARGE',
-            message.error?.message || '工作簿资源边界超限',
-            message.error?.hint || '这个工作簿触发了安全边界,请拆分或重新保存为普通 .xlsx 后再试。',
-          )));
-        } else {
-          finish(() => reject(Object.assign(new Error(message.error?.message || '读取工作簿失败'), { code: message.error?.code })));
-        }
-        return;
-      }
-      finish(() => resolve(message));
-    });
-    worker.once('error', (error) => finish(() => reject(error)));
-    worker.once('exit', (code) => {
-      if (code !== 0) finish(() => reject(new Error(`工作簿解析进程退出(${code})`)));
-    });
+      [archiveBuffer],
+    );
   });
 }
 
@@ -326,14 +406,88 @@ async function readXlsx(
   maxColumns: number,
   readOptions?: ReturnType<typeof docsReadOptions>,
 ): Promise<SheetRead> {
-  const archive = await readInputFileWithinLimit(
-    root,
-    absPath,
-    MAX_XLSX_BYTES,
-    xlsxTooLarge,
-    readOptions,
-  );
-  return readXlsxInWorker(archive, sheetSelector, startRow, maxRows, startColumn, maxColumns);
+  if (queuedXlsxTasks >= MAX_QUEUED_XLSX_TASKS) {
+    throw new DocsPathError(
+      'READ_TIMEOUT',
+      `读取工作簿排队超时(${XLSX_READ_TIMEOUT_MS}ms)`,
+      '当前有过多工作簿正在排队解析，为保护 Cindy 已拒绝新任务。请稍后再试。',
+    );
+  }
+  queuedXlsxTasks++;
+  const startTime = Date.now();
+  let underlyingReadPromise: Promise<void> | undefined;
+
+  const run = async (): Promise<SheetRead> => {
+    const elapsed = Date.now() - startTime;
+    const remainingTimeoutMs = XLSX_READ_TIMEOUT_MS - elapsed;
+    if (remainingTimeoutMs <= 0) {
+      throw new DocsPathError(
+        'READ_TIMEOUT',
+        `读取工作簿超时(${XLSX_READ_TIMEOUT_MS}ms)`,
+        '这个工作簿解析时间过长,为保护 Cindy 已终止读取。请先拆分或重新保存文件。',
+      );
+    }
+
+    const fileReadPromise = readInputFileWithinLimit(
+      root,
+      absPath,
+      MAX_XLSX_BYTES,
+      xlsxTooLarge,
+      readOptions,
+    );
+    underlyingReadPromise = fileReadPromise.then(() => {}, () => {});
+
+    let fileReadTimer: NodeJS.Timeout | undefined;
+    const readTimeoutPromise = new Promise<never>((_, reject) => {
+      fileReadTimer = setTimeout(() => {
+        reject(new DocsPathError(
+          'READ_TIMEOUT',
+          `读取工作簿超时(${XLSX_READ_TIMEOUT_MS}ms)`,
+          '这个工作簿解析时间过长,为保护 Cindy 已终止读取。请先拆分或重新保存文件。',
+        ));
+      }, remainingTimeoutMs);
+    });
+
+    let archive: Buffer;
+    try {
+      archive = await Promise.race([fileReadPromise, readTimeoutPromise]);
+    } finally {
+      if (fileReadTimer) clearTimeout(fileReadTimer);
+    }
+
+    const elapsedAfterRead = Date.now() - startTime;
+    const remainingAfterReadMs = XLSX_READ_TIMEOUT_MS - elapsedAfterRead;
+    if (remainingAfterReadMs <= 0) {
+      throw new DocsPathError(
+        'READ_TIMEOUT',
+        `读取工作簿超时(${XLSX_READ_TIMEOUT_MS}ms)`,
+        '这个工作簿解析时间过长,为保护 Cindy 已终止读取。请先拆分或重新保存文件。',
+      );
+    }
+
+    return executeXlsxInWorker(
+      archive,
+      sheetSelector,
+      startRow,
+      maxRows,
+      startColumn,
+      maxColumns,
+      remainingAfterReadMs,
+    );
+  };
+
+  const queued = workerQueue.then(run, run);
+  workerQueue = queued.then(() => {}, () => {});
+  void queued.catch(() => {}).finally(() => {
+    if (underlyingReadPromise) {
+      void underlyingReadPromise.finally(() => {
+        queuedXlsxTasks--;
+      });
+    } else {
+      queuedXlsxTasks--;
+    }
+  });
+  return queued;
 }
 
 async function readTextTable(

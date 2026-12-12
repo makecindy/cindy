@@ -11,9 +11,9 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { registerRemoteHistoryIpc, type RemoteHistoryIpcDeps } from '../history';
+import { registerRemoteHistoryIpc } from '../history.desktop';
+import type { RemoteHistoryIpcDeps } from '../history';
 
-/** Tests default to "no terminal tail"; individual cases override readTerminal. */
 function register(
   deps: Omit<RemoteHistoryIpcDeps, 'readTerminal'> & Partial<Pick<RemoteHistoryIpcDeps, 'readTerminal'>>,
 ): void {
@@ -344,7 +344,6 @@ describe('local-db:history:messages', () => {
     const handler = handlers.get(DL_HISTORY_MESSAGES_CHANNEL);
     const page = await handler?.({}, { ...request, fromMs: 100 }) as { terminal: unknown };
 
-    // 页面下界是 gte(fromMs),终态探针是 gt(clearedAt)——同一窗口需 fromMs-1。
     expect(readTerminal).toHaveBeenCalledWith('session-1', 99);
     expect(page.terminal).toEqual({ status: 'error', createdAt: 500 });
   });
@@ -362,5 +361,95 @@ describe('local-db:history:messages', () => {
 
     expect(readTerminal).toHaveBeenCalledWith('session-1', null);
     expect(page.terminal).toBeNull();
+  });
+
+  it('accepts the error role on the wire and forwards it to the reader', async () => {
+    const getMessages = vi.fn(async () => ({
+      items: [{
+        id: 'm-error',
+        sessionId: 'session-1',
+        sessionWorkingDir: null,
+        sessionAgentKind: 'cc',
+        sessionTitle: 'Session',
+        role: 'error',
+        content: { message: 'worker terminated without output' },
+        toolUseId: null,
+        agentMeta: null,
+        createdAt: 500,
+        rewindAt: null,
+      }],
+      nextCursor: null,
+      hasMore: false,
+    }));
+    register({
+      sessionExists: vi.fn(async () => true),
+      getMessages,
+    });
+
+    const handler = handlers.get(DL_HISTORY_MESSAGES_CHANNEL);
+    const page = await handler?.({}, { ...request, roles: ['error'] }) as {
+      items: Array<{ role: string }>;
+    };
+
+    expect(getMessages).toHaveBeenCalledWith(expect.objectContaining({ roles: ['error'] }));
+    expect(page.items.map((row) => row.role)).toEqual(['error']);
+  });
+
+  it('redacts sensitive text in error rows before they cross device-link', async () => {
+    const getMessages = vi.fn(async () => ({
+      items: [{
+        id: 'm-error-secret',
+        sessionId: 'session-1',
+        sessionWorkingDir: null,
+        sessionAgentKind: 'cc',
+        sessionTitle: 'Session',
+        role: 'error',
+        content: {
+          message: 'worker terminated without output; last token sk-abc123secret leaked',
+          reason: 'Bearer sk-abc123secret expired',
+          sdkError: 'Authorization: Bearer sk-abc123secret',
+          toolLoop: 'api_key=sk-abc123secret',
+        },
+        toolUseId: null,
+        agentMeta: null,
+        createdAt: 500,
+        rewindAt: null,
+      }],
+      nextCursor: null,
+      hasMore: false,
+    }));
+    register({
+      sessionExists: vi.fn(async () => true),
+      getMessages,
+    });
+
+    const handler = handlers.get(DL_HISTORY_MESSAGES_CHANNEL);
+    const page = await handler?.({}, { ...request, roles: ['error'] }) as {
+      items: Array<{ role: string; content: Record<string, string> }>;
+    };
+
+    const redacted = page.items[0].content;
+    expect(page.items[0].role).toBe('error');
+    expect(JSON.stringify(redacted)).not.toContain('sk-abc123secret');
+    expect(redacted.message).toContain('[REDACTED_KEY]');
+    expect(redacted.message).not.toContain('sk-abc123secret');
+    expect(redacted.reason).toContain('Bearer [REDACTED]');
+    expect(redacted.reason).not.toContain('sk-abc123secret');
+    expect(redacted.sdkError).toBe('Authorization: [REDACTED]');
+    expect(redacted.toolLoop).toBe('api_key=[REDACTED_KEY]');
+  });
+
+  it('still rejects roles outside the allowlist', async () => {
+    const getMessages = vi.fn();
+    register({
+      sessionExists: vi.fn(async () => true),
+      getMessages,
+    });
+
+    const handler = handlers.get(DL_HISTORY_MESSAGES_CHANNEL);
+    await expect(handler?.({}, { ...request, roles: ['nope'] })).rejects.toThrow(
+      '[INVALID_PARAMS]',
+    );
+    expect(getMessages).not.toHaveBeenCalled();
   });
 });

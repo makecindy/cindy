@@ -4,10 +4,18 @@ import {
   hookConnectionNameFromOrigin,
   isHookSchedulerOrigin,
   isRealAutomationOrigin,
+  orcaMessageSender,
   toMessageAutomationOrigin,
 } from '@/lib/messageAutomationOrigin';
 
 describe('toMessageAutomationOrigin', () => {
+  it.each([undefined, 'worker-1'])('keeps batch count without a single-worker link (%s)', senderSessionId => {
+    expect(toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'A', senderSessionId,
+      autoBridge: true, autoBridgeBatchCount: 2 })).toEqual({
+      kind: 'session', orca: true, orcaAutoBridgeBatchCount: 2,
+    });
+  });
+
   it('keeps scheduler origins unchanged', () => {
     const origin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'Nightly', runId: 'r1' };
     expect(toMessageAutomationOrigin(origin)).toBe(origin);
@@ -46,11 +54,23 @@ describe('toMessageAutomationOrigin', () => {
     });
   });
 
+  it('keeps the speaker and group of words passed in from a task card Thread', () => {
+    const groupThread = { groupId: 'g1', groupName: 'Launch', speakerId: 'm1', speakerName: 'Ann' };
+    expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '', displayText: 'hi',
+      senderBotId: 'bot-1', senderBotName: 'Cindy', groupThread })).toEqual({
+      kind: 'session', senderBotId: 'bot-1', senderBotName: 'Cindy', groupThread });
+  });
+
+  it('keeps the group and speaker of a request to the group Cindy', () => {
+    const groupRequest = { groupId: 'g1', groupName: 'Launch', speakerId: 'm1', speakerName: 'Chris' };
+    expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '', displayText: 'hi', groupRequest }))
+      .toEqual({ kind: 'session', groupRequest });
+  });
+
   it('links Orca messages to the sending session and keeps the sender role for the card title', () => {
     expect(
       toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-1' }),
     ).toEqual({ kind: 'session', orca: true, senderSessionId: 'lead-1', orcaSenderLabel: 'Lead' });
-    // 老数据 / 访客视图没有发送方任务：仍保留角色名给卡片标题，但不会出可跳转标签。
     expect(toMessageAutomationOrigin({ kind: 'orca', senderLabel: ' 前端 ' })).toEqual({
       kind: 'session',
       orca: true,
@@ -73,6 +93,56 @@ describe('toMessageAutomationOrigin', () => {
   it('keeps a generic, non-navigable session origin when the host redacted the sender', () => {
     expect(toMessageAutomationOrigin({ kind: 'session' })).toEqual({ kind: 'session' });
     expect(toMessageAutomationOrigin({ kind: 'session', senderSessionId: '  ' })).toEqual({ kind: 'session' });
+    expect(toMessageAutomationOrigin({ kind: 'session', senderMessageClientId: 'secret-turn' })).toEqual({ kind: 'session' });
+  });
+
+  it('preserves sanitized senderMessageClientId on session and Orca origins and forwards it into orcaMessageSender', () => {
+    expect(
+      toMessageAutomationOrigin({
+        kind: 'session',
+        senderSessionId: 'caller',
+        senderMessageClientId: ' turn-42 ',
+      }),
+    ).toEqual({
+      kind: 'session',
+      senderSessionId: 'caller',
+      senderMessageClientId: 'turn-42',
+    });
+
+    const orcaOrigin = toMessageAutomationOrigin({
+      kind: 'orca',
+      senderLabel: 'QA',
+      senderSessionId: 'dev-b::worker-1',
+      senderMessageClientId: 'worker-turn-3',
+    });
+    expect(orcaOrigin).toEqual({
+      kind: 'session',
+      orca: true,
+      senderSessionId: 'dev-b::worker-1',
+      senderMessageClientId: 'worker-turn-3',
+      orcaSenderLabel: 'QA',
+    });
+    expect(orcaMessageSender('worker', orcaOrigin)).toEqual({
+      kind: 'worker',
+      role: 'QA',
+      sessionId: 'worker-1',
+      deviceId: 'dev-b',
+      messageClientId: 'worker-turn-3',
+    });
+
+    expect(
+      toMessageAutomationOrigin({ kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'secret-turn' }),
+    ).toEqual({ kind: 'session', orca: true, orcaSenderLabel: 'QA' });
+    expect(
+      toMessageAutomationOrigin({
+        kind: 'orca',
+        senderLabel: 'QA',
+        senderSessionId: 'worker-1',
+        senderMessageClientId: 'worker-turn-1',
+        autoBridge: true,
+        autoBridgeBatchCount: 2,
+      }),
+    ).toEqual({ kind: 'session', orca: true, orcaAutoBridgeBatchCount: 2 });
   });
 });
 

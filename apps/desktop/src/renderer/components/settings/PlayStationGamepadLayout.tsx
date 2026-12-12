@@ -12,13 +12,11 @@ import type {
 import * as Art from './dualSenseSilhouette';
 import type { EllipseGeom, RectGeom } from './dualSenseSilhouette';
 
-/** Colleague DualSense art, already cropped to the display board. */
 const VIEWBOX = { x: 0, y: 0, w: 1050, h: 660 };
 
 const PRESS_FILL = 'currentColor';
 const PRESS_OPACITY = 0.2;
 const STICK_TRAVEL = 14;
-/** Cap fill so the moving stick occludes the well and the socket behind it. */
 const CARVE = 'var(--settings-theme-card-bg)';
 
 export function PlayStationGamepadLayout({
@@ -298,6 +296,7 @@ function Hit({
   return (
     <Tip text={<KeyHint hint={hint} />} side="top">
       <button
+        data-settings-search-action="Open the key-mapping editor for this gamepad button"
         type="button"
         aria-label={label}
         aria-pressed={pressed}
@@ -308,7 +307,7 @@ function Hit({
         style={boxStyle(box)}
         className={cn(
           'absolute z-[1] border-0 bg-transparent',
-          round ? 'rounded-full' : 'rounded-[8px]',
+          round ? 'rounded-full' : 'rounded-lg',
           !disabled && 'cursor-pointer',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
           disabled && 'cursor-not-allowed opacity-60',

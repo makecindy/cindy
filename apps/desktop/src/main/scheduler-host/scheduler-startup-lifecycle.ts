@@ -6,11 +6,6 @@ interface StartSchedulerLifecycleHooks {
   publish?: (scheduler: Scheduler) => void;
 }
 
-/**
- * Run the asynchronous scheduler startup behind an account-generation fence.
- * The helper is Electron-free so the reset/start race stays deterministic in
- * unit tests.
- */
 export async function runSchedulerStartup(
   startupGeneration: number,
   getGeneration: () => number,

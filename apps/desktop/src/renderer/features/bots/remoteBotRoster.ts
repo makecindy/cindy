@@ -1,5 +1,6 @@
 import { readWorkingPhase, type WorkingPhase } from '../../../shared/workingStatus';
 export interface RemoteBot {
+  templateId?: string;
   id: string;
   deviceId: string;
   deviceName: string;
@@ -12,9 +13,15 @@ export interface RemoteBot {
   sessionId: string | null;
   online: boolean;
   connectionKnown?: boolean;
+  teammateActivity?: { phase: string };
+  hasPendingChoice?: boolean;
+  needsAttention?: boolean;
   generation?: { phase: WorkingPhase; startedAt: number | null };
   lastReplyAt?: number;
   readAt?: number;
+  hostReadAt?: number;
+  followingSessionIds?: string[];
+  delegatedSessionIds?: string[];
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -30,11 +37,31 @@ function text(value: unknown): string {
       : '';
 }
 
-/** Only consume the advertised Bot collection, never infer identity from task titles. */
+export function remoteBotTaskIds(links: unknown, rel: string): string[] {
+  if (!Array.isArray(links)) return [];
+  return [...new Set(links.flatMap((value: unknown) => {
+    const link = record(value);
+    const target = record(link.target);
+    return link.rel === rel && target.kind === 'session'
+      && typeof target.sessionId === 'string' && target.sessionId.length > 0
+      ? [target.sessionId] : [];
+  }))];
+}
+
+export function remoteBotCreatedTaskIds(value: unknown, botId: string): string[] | null {
+  const response = record(value);
+  if (response.ok !== true || !Array.isArray(response.delegations)) return null;
+  return [...new Set(response.delegations.flatMap((value: unknown) => {
+    const row = record(value);
+    return row.requestingBotId === botId && typeof row.childSessionId === 'string' && row.childSessionId
+      ? [row.childSessionId] : [];
+  }))];
+}
+
 export function parseRemoteBots(value: unknown, deviceId: string, deviceName: string): RemoteBot[] {
   const response = record(value);
   if (response.collectionId !== 'teammates' || !Array.isArray(response.items)) {
-    throw new Error('Invalid teammate collection');
+    throw new Error('Invalid buddy collection');
   }
   return response.items.map((value: unknown) => {
     const item = record(value);
@@ -48,7 +75,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       !ref.id ||
       !text(display.title)
     ) {
-      throw new Error('Invalid teammate identity');
+      throw new Error('Invalid buddy identity');
     }
     const link = Array.isArray(item.links)
       ? item.links.find((value: unknown) => {
@@ -69,6 +96,12 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       activityAt: typeof display.timestamp === 'number' ? display.timestamp : 0,
       sessionId: typeof sessionId === 'string' && sessionId ? sessionId : null,
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
+      hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
+      followingSessionIds: remoteBotTaskIds(item.links, 'following'),
+      hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
+      teammateActivity: typeof record(display.teammateActivity).phase === 'string'
+        ? { phase: record(display.teammateActivity).phase as string } : undefined,
+      needsAttention: ['warning', 'critical'].includes(String(record(display.status).tone)),
       online: true,
       connectionKnown: true,
       ...(typeof record(display.generation).phase === 'string' ? { generation: {
@@ -85,4 +118,8 @@ export function remoteBotKey(bot: Pick<RemoteBot, 'deviceId' | 'id'>): string {
 
 export function isRemoteBotUnread(bot: RemoteBot): boolean {
   return bot.lastReplyAt !== undefined && bot.readAt !== undefined && bot.lastReplyAt > bot.readAt;
+}
+
+export function taskBotKey(bot: { id: string; deviceId?: string }): string {
+  return JSON.stringify([bot.deviceId ?? null, bot.id]);
 }

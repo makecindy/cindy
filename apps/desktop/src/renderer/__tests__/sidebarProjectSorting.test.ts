@@ -29,7 +29,6 @@ function session(partial: Partial<Session>): Session {
     fastMode: false,
     clearedAt: null,
     pinnedAt: null,
-    // 显式传 null 时保留 null（测试回落逻辑）；仅在字段缺省时默认到 updatedAt。
     userSendAt: 'userSendAt' in partial ? (partial.userSendAt ?? null) : updatedAt,
     status: partial.status ?? 'active',
     agentKind: partial.agentKind ?? 'cc',
@@ -59,6 +58,30 @@ function project(
 }
 
 describe('sidebar project sorting', () => {
+  it('retains an unchanged project through sidebar and main-list sorting but applies a changed order', () => {
+    const older = session({ id: 'older', updatedAt: '2026-01-01T00:00:00Z' });
+    const newer = session({ id: 'newer', updatedAt: '2026-01-02T00:00:00Z' });
+    const node = project({ workingDir: '/repo', displayName: 'repo', sessions: [newer, older] });
+    const sorted = sortProjectsForSidebar([node], 'recency', []);
+    expect(sorted[0]).toBe(node);
+    const entries = buildMainListEntries({
+      projects: sorted, dialogues: [], unclassified: [], groupBy: 'project',
+      groupDialogue: false, sortBy: 'recency', manualProjectOrder: [],
+    });
+    expect(entries[0].kind).toBe('project');
+    if (entries[0].kind !== 'project') throw new Error('Missing project');
+    expect(entries[0].project).toBe(node);
+    const reversed = { ...node, sessions: [older, newer] };
+    const changed = buildMainListEntries({
+      projects: [reversed], dialogues: [], unclassified: [], groupBy: 'project',
+      groupDialogue: false, sortBy: 'recency', manualProjectOrder: [],
+    });
+    expect(changed[0].kind).toBe('project');
+    if (changed[0].kind !== 'project') throw new Error('Missing project');
+    expect(changed[0].project.sessions).toEqual([newer, older]);
+    expect(reversed.sessions).toEqual([older, newer]);
+  });
+
   it('applies manual project order with unranked projects after ranked projects', () => {
     const sorted = sortProjectsForSidebar(
       [
@@ -89,12 +112,7 @@ describe('sidebar project sorting', () => {
     expect(sorted.map((p) => p.workingDir)).toEqual(['d:/école/beta', 'd:/école/alpha']);
   });
 
-  // 排序时钟 = userSendAt ?? updatedAt(以用户最近一次按下发送为主键)。原先经
-  // sortSessionsForSidebar(…, 'time') 间接验证;'time'(最早优先)2026-08-12 用户
-  // 裁决删除后,直接对时钟函数断言——不变量本身没变,只是不再借道那个档位。
   it('uses userSendAt as the sort clock, ignoring later updatedAt bumps', () => {
-    // laterSend.updatedAt 有意设得比 earlierSend 更新(模拟 agent 回复 / scheduler
-    // fire 只 bump updatedAt),验证这类改动不影响排序时钟。
     const earlierSend = session({
       id: 'earlier-send',
       userSendAt: '2026-01-05T00:00:00.000Z',
@@ -111,7 +129,6 @@ describe('sidebar project sorting', () => {
   });
 
   it('falls back to updatedAt when userSendAt is null', () => {
-    // userSendAt == null（scheduler fire / 从未发送的会话）回落到 updatedAt。
     const noSend = session({
       id: 'no-send',
       userSendAt: null,
@@ -127,7 +144,6 @@ describe('sidebar project sorting', () => {
     expect(sessionActivityMs(noSend)).toBeLessThan(sessionActivityMs(withSend));
   });
 
-  // 时间档位删除后,会话顺序由调用方(mainListModel / 上游查询)决定,本函数不再重排。
   it('keeps the incoming session order for every remaining sort mode', () => {
     const a = session({ id: 'a', userSendAt: '2026-01-10T00:00:00.000Z' });
     const b = session({ id: 'b', userSendAt: '2026-01-05T00:00:00.000Z' });
@@ -171,6 +187,28 @@ it.each(['activity', 'custom'] as const)('keeps collapsed and expanded project o
 function projectKeys(projects: readonly { projectKey: string }[]): string[] {
   return projects.map((item) => item.projectKey);
 }
+
+it('sorts project-panel children by priority without changing manual project order', () => {
+  const idle = session({ id: 'idle', userSendAt: '2026-03-01T00:00:00Z' });
+  const running = session({ id: 'running', userSendAt: '2026-01-01T00:00:00Z' });
+  const waiting = session({ id: 'waiting', userSendAt: '2026-02-01T00:00:00Z' });
+  const first = project({ workingDir: '/first', displayName: 'first', sessions: [idle, running, waiting] });
+  const second = project({ workingDir: '/second', displayName: 'second' });
+  const context: MainListPriorityContext = {
+    runningSessionIds: new Set(['running']),
+    attentionSessionIds: new Set(['waiting']),
+    waitingSessionIds: new Set(['waiting']),
+  };
+  const sorted = sortProjectsForSidebar(
+    [first, second], 'priority', [first.projectKey, second.projectKey], 'custom', '', context,
+  );
+  expect(sorted.map((item) => item.projectKey)).toEqual([first.projectKey, second.projectKey]);
+  expect(sorted[0].sessions.map((item) => item.id)).toEqual(['waiting', 'running', 'idle']);
+  expect(first.sessions.map((item) => item.id)).toEqual(['idle', 'running', 'waiting']);
+  expect(sortProjectsForSidebar(
+    [first], 'priority', [], 'activity', '', { ...context, runningSessionIds: new Set() },
+  )[0].sessions.map((item) => item.id)).toEqual(['waiting', 'idle', 'running']);
+});
 
 function expandedProjectKeys(
   projects: ProjectNode[],

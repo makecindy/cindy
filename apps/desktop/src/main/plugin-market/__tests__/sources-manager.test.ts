@@ -8,6 +8,16 @@ import { MarketSourceManager, marketCloneSlug } from '../sources/index';
 import type { GitExecutor } from '../sources/git';
 import { releaseCachePath, retainCachePath } from '../sources/cacheLease';
 import { MarketSourceStore } from '../sources/store';
+import { createMarketSourceIdOf } from '../sources/sourceId';
+import { marketSourceKey, pluginMarketFetchAddress } from '../../../shared/pluginMarket';
+
+const logged = vi.hoisted(() => [] as unknown[]);
+vi.mock('../../logger.js', () => ({
+  createLogger: () => {
+    const record = (...args: unknown[]) => { logged.push(args); };
+    return { trace: record, debug: record, info: record, warn: record, error: record, fatal: record };
+  },
+}));
 
 const roots: string[] = [];
 
@@ -15,7 +25,6 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-/** 等待推迟清理这类"引用释放后异步执行"的副作用落地。 */
 async function waitFor(predicate: () => boolean, attempts = 100): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
     if (predicate()) return;
@@ -59,7 +68,6 @@ function makeManager(root: string, gitExecutor?: GitExecutor) {
   });
 }
 
-/** Git 假执行器：版本探测通过，clone 时向目标目录写入一个市场夹具。 */
 function fakeGit(marketName: string, plugins: Array<{ rel: string; id: string }>) {
   const calls: string[][] = [];
   const executor: GitExecutor = async (args) => {
@@ -119,13 +127,9 @@ describe('MarketSourceManager local sources', () => {
   });
 
   it('surfaces the submodule-shaped empty market (entries declared, dirs empty) in add and refresh summaries', async () => {
-    // Git submodule 未递归检出的典型形态:清单合法、插件目录存在但没有 ghost.json。
-    // 不触发任何错误码,summary 必须给出 pluginCount 0 + 全额 skippedCount,
-    // renderer 才有依据展示"插件目录为空(submodule)"的专门提示(B3)。
     const root = makeRoot();
     const market = path.join(root, 'my-market');
     writeMarketplace(market, 'local-lib', [{ rel: 'plugins/a', id: 'alpha' }]);
-    // 掏空插件目录:目录保留,ghost.json 与入口都不在(= submodule 空壳)。
     fs.rmSync(path.join(market, 'plugins', 'a', 'ghost.json'));
     fs.rmSync(path.join(market, 'plugins', 'a', 'main.js'));
     const manager = makeManager(root);
@@ -231,7 +235,6 @@ describe('MarketSourceManager git sources', () => {
     );
     const pointer = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
     expect(fs.existsSync(path.join(slot, 'versions', pointer, '.agents', 'plugins', 'marketplace.json'))).toBe(true);
-    // 临时 incoming 目录不残留
     expect(
       fs.readdirSync(path.join(root, 'sources')).filter((name) => name.startsWith('.incoming')),
     ).toEqual([]);
@@ -317,7 +320,6 @@ describe('MarketSourceManager git sources', () => {
         return { stdout: '', stderr: '' };
       }
       if (args[0] === 'pull') {
-        // 快进成功，但新内容删除了 marketplace.json（在 staging 工作目录里破坏）。
         const cwd = String(opts?.cwd ?? '');
         fs.rmSync(`${cwd}/.agents/plugins/marketplace.json`, { force: true });
         return { stdout: '', stderr: '' };
@@ -331,7 +333,6 @@ describe('MarketSourceManager git sources', () => {
     await expect(manager.refreshSource('hub')).rejects.toMatchObject({
       code: 'MARKET_MANIFEST_MISSING',
     });
-    // 旧缓存未被损坏的快进污染：列表仍返回插件计数。
     const listed = await manager.listSources();
     expect(listed[0]?.pluginCount).toBe(1);
     expect(listed[0]?.status).toBe('ok');
@@ -345,7 +346,6 @@ describe('MarketSourceManager git sources', () => {
       if (args[0] === 'clone') {
         const dest = String(args[args.length - 1]);
         if (failFetch) {
-          // 重克隆拿到的远端已损坏：没有 marketplace.json。
           fs.mkdirSync(dest, { recursive: true });
         } else {
           writeMarketplace(dest, 'hub', [{ rel: 'p', id: 'alpha' }]);
@@ -366,7 +366,6 @@ describe('MarketSourceManager git sources', () => {
     await expect(manager.refreshSource('hub')).rejects.toMatchObject({
       code: 'MARKET_MANIFEST_MISSING',
     });
-    // 旧缓存仍然可用：列表照常返回插件计数。
     const listed = await manager.listSources();
     expect(listed[0]?.pluginCount).toBe(1);
   });
@@ -378,7 +377,6 @@ describe('MarketSourceManager git sources', () => {
       url: 'https://github.com/openai/plugins.git',
       sparsePaths: [],
     });
-    // 旧布局:槽目录直接是缓存(含 .agents)。
     const slot = path.join(root, 'sources', slug);
     writeMarketplace(slot, 'hub', [{ rel: 'p', id: 'alpha' }]);
     const store = new MarketSourceStore(path.join(root, 'sources.v1.json'));
@@ -432,7 +430,6 @@ describe('MarketSourceManager git sources', () => {
     );
     const before = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
 
-    // 刷新成功后指针切到新版本,旧版本目录被清理,来源持续可读。
     failFetch = true;
     const refreshed = await manager.refreshSource('hub');
     expect(refreshed.pluginCount).toBe(1);
@@ -472,14 +469,12 @@ describe('MarketSourceManager git sources', () => {
     );
     const before = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
 
-    // 连续两次刷新:无人读取时每次切完指针就清掉非 current 版本。
     failFetch = true;
     await manager.refreshSource('hub');
     const second = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
     expect(second).not.toBe(before);
     await manager.refreshSource('hub');
     const third = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
-    // 历史版本(v1)已被延迟清理,current(v3)完整可读。
     expect(fs.existsSync(path.join(slot, 'versions', before))).toBe(false);
     expect(fs.existsSync(path.join(slot, 'versions', third, '.agents', 'plugins', 'marketplace.json'))).toBe(true);
   });
@@ -515,11 +510,6 @@ describe('MarketSourceManager git sources', () => {
     const held = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
     const heldDir = path.join(slot, 'versions', held);
 
-    // 读取方持有租约期间发生刷新:指针切走,但被持有的版本目录不得被清理,
-    // 逐文件读取(安装打包的实质动作)必须全程可用。
-    //
-    // 刷新刻意走**另一个 manager 实例**:生产里 PluginMarketService 每次操作都
-    // 新建一个 manager,租约注册表若是实例字段,安装持有的租约对刷新不可见。
     const refresher = makeManager(root, executor);
     failFetch = true;
     await manager.withDiscoveredSource('hub', async (discovered) => {
@@ -527,18 +517,15 @@ describe('MarketSourceManager git sources', () => {
       const pluginDir = discovered.result.ok
         ? discovered.result.marketplace.plugins[0]!.dir
         : '';
-      // discover 返回 realpath(macOS 下 /var → /private/var),按 realpath 比对。
       expect(pluginDir.startsWith(await fs.promises.realpath(heldDir))).toBe(true);
 
       await refresher.refreshSource('hub');
       const switched = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
       expect(switched).not.toBe(held);
-      // 指针已切走,旧版本仍在,且包内容仍可逐文件读取。
       expect(fs.existsSync(heldDir)).toBe(true);
       expect(fs.readFileSync(path.join(pluginDir, 'main.js'), 'utf8')).toContain('entry');
     });
 
-    // 最后一个引用释放后,被推迟的清理执行完毕。
     await waitFor(() => !fs.existsSync(heldDir));
     expect(fs.existsSync(heldDir)).toBe(false);
   });
@@ -564,8 +551,6 @@ describe('MarketSourceManager git sources', () => {
         sparsePaths: [],
       }),
     );
-    // 指针已切到新版本后元数据写入失败(磁盘满/只读/文件锁):必须如实报错,
-    // 但绝不能删掉已生效的版本目录——否则指针指向不存在的目录,来源整体消失。
     store.update = () => {
       throw new Error('disk full');
     };
@@ -575,7 +560,6 @@ describe('MarketSourceManager git sources', () => {
     expect(
       fs.existsSync(path.join(slot, 'versions', current, '.agents', 'plugins', 'marketplace.json')),
     ).toBe(true);
-    // 来源仍然可发现(不会因为缓存被回收而变成 market root missing)。
     const discovered = await manager.discoverSource('hub');
     expect(discovered.result.ok).toBe(true);
   });
@@ -596,9 +580,6 @@ describe('MarketSourceManager git sources', () => {
       }),
     );
 
-    // 移除来源会整槽递归删除。并发的详情发现/安装打包可能正持有槽内某个版本
-    // 目录,直接删会让它们读到一半 ENOENT —— 租约守卫必须按"重叠"判定挡住整槽删。
-    // 移除刻意走另一个 manager 实例(与生产一致:每次操作新建 manager)。
     const remover = makeManager(root, executor);
     await manager.withDiscoveredSource('hub', async (discovered) => {
       expect(discovered.result.ok).toBe(true);
@@ -607,12 +588,10 @@ describe('MarketSourceManager git sources', () => {
         : '';
 
       await remover.removeSource('hub');
-      // 配置已移除(来源对用户即刻消失),但被持有的缓存内容仍可逐文件读取。
       expect(remover.getConfig('hub')).toBeNull();
       expect(fs.readFileSync(path.join(pluginDir, 'main.js'), 'utf8')).toContain('entry');
     });
 
-    // 租约释放后,被推迟的整槽删除执行完毕。
     await waitFor(() => !fs.existsSync(slot));
     expect(fs.existsSync(slot)).toBe(false);
   });
@@ -641,20 +620,12 @@ describe('MarketSourceManager git sources', () => {
       }),
     );
 
-    // 读取方持有租约时移除来源 → 整槽删除被推迟;用户随即重新添加同名同源,
-    // 复用同一个槽。旧租约释放后那笔延迟删除若不再核对"槽是否仍被配置占用",
-    // 就会把刚添加成功的缓存连 current 指针一起删掉(配置有效但市场内容不见了)。
-    //
-    // 这里刻意直接写回配置而不是走 addSource:addSource 自己也会排一笔带守卫的
-    // 整槽删除,而推迟队列按路径为键、后写覆盖,那会掩盖 removeSource 这一侧
-    // 是否带了守卫。
     const remover = new MarketSourceManager(deps);
     await manager.withDiscoveredSource('hub', async () => {
       await remover.removeSource('hub');
       store.add(config);
     });
 
-    // 给延迟删除留出执行窗口,然后断言它放弃了删除。
     await new Promise((resolve) => setTimeout(resolve, 30));
     const current = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
     expect(
@@ -689,13 +660,9 @@ describe('MarketSourceManager git sources', () => {
     const held = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
     const heldDir = path.join(slot, 'versions', held);
 
-    // 安装打包仍持有旧版本 → 移除来源时整槽删除只能进 deferred(尚未启动)。
     retainCachePath(heldDir);
     await new MarketSourceManager(deps).removeSource('hub');
 
-    // 精确命中危险窗口:旧租约在"等完在途删除之后、写回配置之前"释放。此刻
-    // slotIsConfigured() 还是 false,那笔 deferred 删除会启动并与落位并发。
-    // 只有整个复用段持有槽租约才挡得住它。
     const realRename = fs.promises.rename;
     const renameSpy = vi
       .spyOn(fs.promises, 'rename')
@@ -750,14 +717,10 @@ describe('MarketSourceManager git sources', () => {
     const v1 = fs.readFileSync(path.join(slot, 'current'), 'utf8').trim();
     const v1Dir = path.join(slot, 'versions', v1);
 
-    // 读者持有 v1 → 刷新切到 v2,v1 的删除进推迟队列(skipIf = 是否为 current)。
     retainCachePath(v1Dir);
     failFetch = true;
     await manager.refreshSource('hub');
 
-    // 并发刷新把指针切回 v1 后,Windows 备份交换失败:主文件缺失,唯一有效指针
-    // 留在 current.bak。skipIf 执行时若裸读主文件,会把"v1 是 current"误判成
-    // "不是",让推迟的删除把当前生效版本删掉。
     fs.writeFileSync(path.join(slot, 'current.bak'), v1);
     fs.rmSync(path.join(slot, 'current'));
 
@@ -781,13 +744,10 @@ describe('MarketSourceManager git sources', () => {
         sparsePaths: [],
       }),
     );
-    // 备份交换连续失败时,唯一有效的指针留在 current.bak。只看主文件会把仍有完整
-    // 版本的缓存判成缺失,整个来源报 market root missing。
     fs.renameSync(path.join(slot, 'current'), path.join(slot, 'current.bak'));
 
     const discovered = await manager.discoverSource('hub');
     expect(discovered.result.ok).toBe(true);
-    // 读取入口顺带把指针恢复回主文件。
     expect(fs.existsSync(path.join(slot, 'current'))).toBe(true);
   });
 
@@ -806,7 +766,6 @@ describe('MarketSourceManager git sources', () => {
         sparsePaths: [],
       }),
     );
-    // 进程在刷新途中被杀会留下 incoming/ 残骸;下次刷新必须清掉,不能无界增长。
     const dead = path.join(slot, 'incoming', 'dead-uuid');
     fs.mkdirSync(dead, { recursive: true });
     fs.writeFileSync(path.join(dead, 'partial'), 'x');
@@ -818,8 +777,6 @@ describe('MarketSourceManager git sources', () => {
 
   it('does not let concurrent refreshes prune each other staging directories', async () => {
     const root = makeRoot();
-    // 两次刷新交错:第一次进入 clone 后挂住,让第二次完整跑完(切指针 + 清理),
-    // 再放行第一次。第二次的清理不得删掉第一次正在写入的暂存目录。
     let gateClone: (() => void) | null = null;
     let holdNextClone = false;
     let stagingMarker = '';
@@ -829,7 +786,6 @@ describe('MarketSourceManager git sources', () => {
         const dest = String(args[args.length - 1]);
         if (holdNextClone) {
           holdNextClone = false;
-          // 真实 clone 会边下边写:先让暂存目录带着内容落盘,再挂住。
           fs.mkdirSync(dest, { recursive: true });
           stagingMarker = path.join(dest, 'partial-clone.txt');
           fs.writeFileSync(stagingMarker, 'in-flight');
@@ -840,7 +796,6 @@ describe('MarketSourceManager git sources', () => {
         writeMarketplace(dest, 'hub', [{ rel: 'p', id: 'alpha' }]);
         return { stdout: '', stderr: '' };
       }
-      // fetch 一律失败,迫使两次刷新都走重克隆路径。
       if (args[0] === 'pull' || args[0] === 'fetch') {
         throw Object.assign(new Error('rejected'), { stderr: 'non-fast-forward' });
       }
@@ -853,16 +808,337 @@ describe('MarketSourceManager git sources', () => {
     holdNextClone = true;
     const slowRefresh = manager.refreshSource('hub');
     await waitFor(() => gateClone !== null);
-    // 第二次刷新走另一个 manager 实例(与生产一致:每次操作新建 manager),
-    // 完整跑完:切指针并清理非 current 版本。
     await makeManager(root, executor).refreshSource('hub');
-    // 关键断言:清理不得碰到第一次正在写入的暂存目录(它还不是 current)。
     expect(fs.existsSync(stagingMarker)).toBe(true);
 
     gateClone!();
-    // 被挂住的那次仍能完成。
     const summary = await slowRefresh;
     expect(summary.pluginCount).toBe(1);
     expect(summary.status).toBe('ok');
+  });
+});
+
+describe('MarketSourceManager source identity', () => {
+  function identityManager(root: string, gitExecutor?: GitExecutor) {
+    return new MarketSourceManager({
+      store: new MarketSourceStore(path.join(root, 'sources.v1.json')),
+      cloneRoot: path.join(root, 'sources'),
+      homeDir: root,
+      sourceIdOf: createMarketSourceIdOf(path.join(root, 'plugin-market', 'source-id')),
+      ...(gitExecutor ? { gitExecutor } : {}),
+    });
+  }
+
+  function rewritingGit(
+    resolve: (cwd?: string, calls?: string[][]) => string | null,
+    upstream: () => string = () => 'abc123',
+    configNames: (cwd?: string) => string | null = () => '',
+  ) {
+    const calls: string[][] = [];
+    const executor: GitExecutor = async (args, options) => {
+      calls.push([...args]);
+      if (args[0] === '--version') return { stdout: 'git version 2.43.0\n', stderr: '' };
+      if (args[0] === 'clone') {
+        const dest = String(args[args.length - 1]);
+        writeMarketplace(dest, 'hub', [{ rel: 'p', id: 'alpha' }]);
+        fs.mkdirSync(path.join(dest, '.git'), { recursive: true });
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'ls-remote') {
+        const url = resolve(options.cwd, calls);
+        if (url === null) throw new Error('fatal: could not read https://ghp_SECRET@github.com/acme/plugins.git');
+        return { stdout: `${url}\n`, stderr: '' };
+      }
+      if (args[0] === 'rev-parse') {
+        return { stdout: `${String(args[args.length - 1]).startsWith('@{u}') ? upstream() : 'abc123'}\n`, stderr: '' };
+      }
+      if (args[0] === 'config' && args.includes('--list')) {
+        const names = configNames(options.cwd);
+        if (names === null) throw new Error('fatal: bad config line 1');
+        return { stdout: names, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+    return { executor, calls, clones: () => calls.filter((call) => call[0] === 'clone').length };
+  }
+  const SOURCE_ID = /^[A-Za-z0-9_-]{22}$/;
+  async function preparedSourceIdOf(keyDir: string) {
+    const sourceIdOf = createMarketSourceIdOf(keyDir);
+    await sourceIdOf.prepare?.();
+    return sourceIdOf;
+  }
+
+  it('gives two local folders different source ids and keeps them stable', async () => {
+    const root = makeRoot();
+    writeMarketplace(path.join(root, 'a'), 'lib-a', [{ rel: 'p', id: 'alpha' }]);
+    writeMarketplace(path.join(root, 'b'), 'lib-b', [{ rel: 'p', id: 'alpha' }]);
+    const manager = identityManager(root);
+    await manager.addSource({ source: path.join(root, 'a') });
+    await manager.addSource({ source: path.join(root, 'b') });
+    const a = (await manager.discoverSource('lib-a')).sourceIdentity;
+    const b = (await manager.discoverSource('lib-b')).sourceIdentity;
+    expect(a).toEqual({ kind: 'local', sourceId: expect.stringMatching(SOURCE_ID) });
+    expect(b?.sourceId).not.toBe(a?.sourceId);
+    expect(JSON.stringify([a, b])).not.toContain(root);
+    expect((await identityManager(root).discoverSource('lib-a')).sourceIdentity).toEqual(a);
+  });
+
+  it('gives two ports of one host different source ids', async () => {
+    const root = makeRoot();
+    const sourceIdOf = await preparedSourceIdOf(path.join(root, 'source-id'));
+    const sourceKey = marketSourceKey({ type: 'git', url: 'https://git.example.test/acme/plugins.git', sparsePaths: [] });
+    const at = (port: number) => sourceIdOf({ kind: 'git', sourceKey,
+      address: pluginMarketFetchAddress(`https://git.example.test:${port}/acme/plugins.git`)! });
+    expect(at(8443)).toMatch(SOURCE_ID);
+    expect(at(8443)).not.toBe(at(9443));
+  });
+
+  it('gives the same relative scp path under two SSH users different source ids', async () => {
+    const root = makeRoot();
+    const sourceIdOf = await preparedSourceIdOf(path.join(root, 'source-id'));
+    const sourceKey = marketSourceKey({ type: 'git', url: 'https://origin.example.test/acme/plugins.git', sparsePaths: [] });
+    const as = (url: string) => sourceIdOf({ kind: 'git', sourceKey, address: pluginMarketFetchAddress(url)! });
+    expect(as('alice@git.example.test:plugins.git')).toMatch(SOURCE_ID);
+    expect(as('alice@git.example.test:plugins.git')).not.toBe(as('bob@git.example.test:plugins.git'));
+    expect(as('ssh://alice@git.example.test/srv/plugins.git')).not.toBe(as('ssh://bob@git.example.test/srv/plugins.git'));
+    expect(as('https://ghp_ONE@git.example.test/acme/plugins.git')).toBe(as('https://ghp_TWO@git.example.test/acme/plugins.git'));
+    expect(as('git@Mirror:acme/plugins.git')).not.toBe(as('git@mirror:acme/plugins.git'));
+    expect(as('ssh://git@Mirror/acme/plugins.git')).not.toBe(as('ssh://git@mirror/acme/plugins.git'));
+  });
+
+  it('keeps an SSH login user out of the fetch record and the identity', async () => {
+    const root = makeRoot();
+    const manager = identityManager(root, rewritingGit(() => 'alice@git.example.test:acme/plugins.git').executor);
+    await manager.addSource({ source: 'https://origin.example.test/acme/plugins.git' });
+    const { sourceIdentity } = await manager.discoverSource('hub');
+    expect(sourceIdentity).toMatchObject({ kind: 'git', repository: 'git.example.test/acme/plugins' });
+    const records = fs.readdirSync(path.join(root, 'sources'), { recursive: true })
+      .map(String).filter((file) => file.endsWith('cindy-fetch-identity.json'))
+      .map((file) => fs.readFileSync(path.join(root, 'sources', file), 'utf8'));
+    expect(records).toHaveLength(1);
+    expect(`${JSON.stringify(sourceIdentity)}${records.join('')}`).not.toContain('alice');
+  });
+
+  it('keeps the key on this computer and publishes a new generation only when missing or damaged', async () => {
+    const root = makeRoot();
+    const keyDir = path.join(root, 'plugin-market', 'source-id');
+    const key = marketSourceKey({ type: 'local', path: path.join(root, 'a') });
+    expect(createMarketSourceIdOf(keyDir)({ kind: 'local', sourceKey: key })).toBeNull();
+    expect(fs.existsSync(keyDir)).toBe(false);
+    const firstOf = await preparedSourceIdOf(keyDir);
+    const first = firstOf({ kind: 'local', sourceKey: key });
+    expect(firstOf.keyId()).toMatch(/^[A-Za-z0-9_-]{12}$/);
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(keyDir, 'v1', 'key')).mode & 0o777).toBe(0o600);
+    fs.rmSync(path.join(keyDir, 'v1', 'key'));
+    const secondOf = await preparedSourceIdOf(keyDir);
+    const second = secondOf({ kind: 'local', sourceKey: key });
+    expect(second).toMatch(SOURCE_ID);
+    expect(second).not.toBe(first);
+    expect(secondOf.keyId()).not.toBe(firstOf.keyId());
+    fs.writeFileSync(path.join(keyDir, 'v2', 'key'), 'damaged');
+    const third = (await preparedSourceIdOf(keyDir))({ kind: 'local', sourceKey: key });
+    expect(third).toMatch(SOURCE_ID);
+    expect(third).not.toBe(second);
+    expect((await preparedSourceIdOf(keyDir))({ kind: 'local', sourceKey: key })).toBe(third);
+    expect(fs.readdirSync(keyDir).sort()).toEqual(['v1', 'v2', 'v3']);
+    const lockedDir = path.join(root, 'locked', 'source-id');
+    fs.mkdirSync(path.dirname(lockedDir), { recursive: true });
+    fs.writeFileSync(lockedDir, 'not a directory');
+    expect((await preparedSourceIdOf(lockedDir))({ kind: 'local', sourceKey: key })).toBeNull();
+    expect(fs.readFileSync(lockedDir, 'utf8')).toBe('not a directory');
+  });
+
+  it.each([
+    ['missing', () => undefined],
+    ['damaged', (keyDir: string) => {
+      fs.mkdirSync(path.join(keyDir, 'v1'), { recursive: true });
+      fs.writeFileSync(path.join(keyDir, 'v1', 'key'), 'damaged');
+    }],
+  ])('publishes one key when two operations find it %s at the same time', async (_label, setup) => {
+    const root = makeRoot();
+    const keyDir = path.join(root, 'plugin-market', 'source-id');
+    setup(keyDir);
+    const realWriteFile = fs.promises.writeFile.bind(fs.promises);
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let releaseFirstRename!: () => void;
+    const firstRename = new Promise<void>((resolve) => { releaseFirstRename = resolve; });
+    let releaseSecondWrite!: () => void;
+    const secondWrite = new Promise<void>((resolve) => { releaseSecondWrite = resolve; });
+    let writes = 0;
+    let renames = 0;
+    const writeSpy = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args: Parameters<typeof fs.promises.writeFile>) => {
+      writes += 1;
+      if (writes === 2) {
+        releaseFirstRename();
+        await secondWrite;
+      }
+      return realWriteFile(...args);
+    });
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (...args: Parameters<typeof fs.promises.rename>) => {
+      renames += 1;
+      if (renames === 1) await firstRename;
+      return realRename(...args);
+    });
+    try {
+      const a = createMarketSourceIdOf(keyDir);
+      const b = createMarketSourceIdOf(keyDir);
+      const preparing = [a.prepare!(), b.prepare!()];
+      await Promise.race(preparing);
+      releaseSecondWrite();
+      await Promise.all(preparing);
+      const later = await preparedSourceIdOf(keyDir);
+      const sourceKey = marketSourceKey({ type: 'local', path: path.join(root, 'market') });
+      expect(a.keyId()).toMatch(/^[A-Za-z0-9_-]{12}$/);
+      expect(b.keyId()).toBe(a.keyId());
+      expect(later.keyId()).toBe(a.keyId());
+      expect(b({ kind: 'local', sourceKey })).toBe(a({ kind: 'local', sourceKey }));
+      expect(writes).toBe(2);
+    } finally {
+      writeSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('treats a fetch record made with an earlier key as unverifiable until the next refresh', async () => {
+    const root = makeRoot();
+    const git = rewritingGit(() => 'https://github.com/acme/plugins.git');
+    await identityManager(root, git.executor).addSource({ source: 'acme/plugins' });
+    const before = (await identityManager(root, git.executor).discoverSource('hub')).sourceIdentity;
+    expect(before).toMatchObject({ kind: 'git', repository: 'github.com/acme/plugins' });
+    fs.writeFileSync(path.join(root, 'plugin-market', 'source-id', 'v1', 'key'), 'damaged');
+    const manager = identityManager(root, git.executor);
+    expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
+    await manager.refreshSource('hub');
+    const after = (await identityManager(root, git.executor).discoverSource('hub')).sourceIdentity;
+    expect(after).toMatchObject({ kind: 'git', repository: 'github.com/acme/plugins' });
+    expect(after?.sourceId).not.toBe(before?.sourceId);
+  });
+
+  it('binds the source id to the actual fetch address: a rewrite to another repository changes it', async () => {
+    const root = makeRoot();
+    let target = 'https://mirror-a.example.test/tenant/plugins.git';
+    const git = rewritingGit(() => target);
+    const manager = identityManager(root, git.executor);
+    await manager.addSource({ source: 'https://origin.example.test/acme/plugins.git' });
+    const a = await manager.discoverSource('hub');
+    expect(a.sourceIdentity).toEqual({ kind: 'git', repository: 'mirror-a.example.test/tenant/plugins', sourceId: expect.stringMatching(SOURCE_ID) });
+    target = 'https://mirror-b.example.test/tenant/plugins.git';
+    await manager.refreshSource('hub');
+    const b = await manager.discoverSource('hub');
+    expect(b.sourceIdentity).toMatchObject({ repository: 'mirror-b.example.test/tenant/plugins' });
+    expect(b.sourceId).not.toBe(a.sourceId);
+    expect(git.clones()).toBe(2);
+  });
+
+  it('keeps the source id when only the credentials injected by a rewrite change', async () => {
+    const root = makeRoot();
+    let token = 'ghp_SECRET_ONE';
+    const git = rewritingGit(() => `https://${token}@github.com/acme/plugins.git`);
+    const manager = identityManager(root, git.executor);
+    await manager.addSource({ source: 'acme/plugins' });
+    const first = await manager.discoverSource('hub');
+    token = 'ghp_SECRET_TWO';
+    await manager.refreshSource('hub');
+    const second = await manager.discoverSource('hub');
+    expect(second.sourceIdentity).toEqual(first.sourceIdentity);
+    expect(first.sourceIdentity).toMatchObject({ kind: 'git', repository: 'github.com/acme/plugins' });
+    const records = fs.readdirSync(path.join(root, 'sources'), { recursive: true })
+      .map(String).filter((file) => file.endsWith('cindy-fetch-identity.json'))
+      .map((file) => fs.readFileSync(path.join(root, 'sources', file), 'utf8'));
+    expect(records.length).toBeGreaterThan(0);
+    expect(`${JSON.stringify([first, second])}${records.join('')}`).not.toMatch(/SECRET|ghp_/);
+  });
+
+  it('collects the fetch address in the repository git fetches in, not only the global context', async () => {
+    const root = makeRoot();
+    const git = rewritingGit((cwd) => cwd ? 'https://mirror.example.test/tenant/plugins.git' : 'https://origin.example.test/acme/plugins.git');
+    const manager = identityManager(root, git.executor);
+    await manager.addSource({ source: 'https://origin.example.test/acme/plugins.git' });
+    expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
+    expect(git.calls.some((call) => call[0] === 'ls-remote')).toBe(true);
+  });
+
+  it('collects the address while the clone is still on its initial branch, not only after detaching', async () => {
+    const root = makeRoot();
+    const git = rewritingGit((cwd, calls) => cwd && !calls?.some((call) => call[0] === 'checkout' && call.includes('--detach'))
+      ? 'https://mirror.example.test/tenant/plugins.git'
+      : 'https://origin.example.test/acme/plugins.git');
+    const manager = identityManager(root, git.executor);
+    await manager.addSource({ source: 'https://origin.example.test/acme/plugins.git', ref: 'v1.0.0' });
+    expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
+  });
+
+  it('does not verify a clone when a branch-conditional include could have applied mid-clone', async () => {
+    const onbranch = 'user.name\nincludeif.onbranch:main.path\n';
+    for (const [label, names, verified] of [
+      ['rule only in the new repository', (cwd?: string) => (cwd ? onbranch : 'user.name\n'), false],
+      ['rule in the global context', () => onbranch, false],
+      ['config unreadable', () => null, false],
+      ['only an unrelated includeIf', () => 'includeif.gitdir:~/work/.path\n', true],
+    ] as const) {
+      const root = makeRoot();
+      const git = rewritingGit(() => 'https://origin.example.test/acme/plugins.git', undefined, names);
+      const manager = identityManager(root, git.executor);
+      await manager.addSource({ source: 'https://origin.example.test/acme/plugins.git' });
+      const { sourceIdentity } = await manager.discoverSource('hub');
+      expect(sourceIdentity === null, label).toBe(!verified);
+    }
+  });
+
+  it.each([
+    ['a trailing space', 'ssh://git@git.example.test/acme/plugins.git '],
+    ['a trailing carriage return', 'ssh://git@git.example.test/acme/plugins.git\r'],
+  ])('does not verify an address that git reports with %s', async (_label, reported) => {
+    const root = makeRoot();
+    const git = rewritingGit(() => reported);
+    const manager = identityManager(root, git.executor);
+    await manager.addSource({ source: 'https://origin.example.test/acme/plugins.git' });
+    expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
+  });
+
+  it('leaves the identity unverified when the fetch address changes around the clone', async () => {
+    const root = makeRoot();
+    let calls = 0;
+    const git = rewritingGit(() =>
+      (calls += 1) === 1 ? 'https://github.com/acme/plugins.git' : 'https://mirror.example.test/tenant/plugins.git');
+    const flipping = identityManager(root, git.executor);
+    await flipping.addSource({ source: 'acme/plugins' });
+    expect((await flipping.discoverSource('hub')).sourceIdentity).toBeNull();
+  });
+
+  it('never records a fast-forward whose HEAD is not the fetched target', async () => {
+    const root = makeRoot();
+    let upstreamAt = 'abc123';
+    const git = rewritingGit(() => 'https://github.com/acme/plugins.git', () => upstreamAt);
+    const manager = identityManager(root, git.executor);
+    await manager.addSource({ source: 'acme/plugins' });
+    expect(git.clones()).toBe(1);
+    upstreamAt = 'ancestor';
+    await expect(manager.refreshSource('hub')).resolves.toMatchObject({ status: 'ok' });
+    expect(git.clones()).toBe(2);
+  });
+
+  it('never lets a refreshed version inherit the previous fetch record', async () => {
+    const root = makeRoot();
+    let resolved: string | null = 'https://github.com/acme/plugins.git';
+    const manager = identityManager(root, rewritingGit(() => resolved).executor);
+    await manager.addSource({ source: 'acme/plugins' });
+    expect((await manager.discoverSource('hub')).sourceIdentity).toMatchObject({ repository: 'github.com/acme/plugins' });
+    resolved = null;
+    await manager.refreshSource('hub');
+    expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
+    resolved = 'https://mirror.example.test/tenant/plugins.git';
+    await manager.refreshSource('hub');
+    expect((await manager.discoverSource('hub')).sourceIdentity).toMatchObject({ repository: 'mirror.example.test/tenant/plugins' });
+  });
+
+  it('keeps a failed address resolution, which may echo an injected token, out of the logs', async () => {
+    const root = makeRoot();
+    logged.splice(0);
+    const manager = identityManager(root, rewritingGit(() => null).executor);
+    await manager.addSource({ source: 'acme/plugins' });
+    await manager.refreshSource('hub');
+    expect((await manager.discoverSource('hub')).sourceIdentity).toBeNull();
+    expect(JSON.stringify(logged)).not.toMatch(/SECRET|ghp_/);
   });
 });

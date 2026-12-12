@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'zh-CN' },
-    // Append the product name so each harness row's actions stay distinguishable.
     t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key),
   }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
 }));
 
 import { AgentVersionsRows } from '../AboutSection';
@@ -17,6 +19,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 const getBinaryVersion = vi.fn();
 const getState = vi.fn();
 const relaunchForHarnessUpdate = vi.fn();
+const prepareHarnessUpdate = vi.fn();
 const anyActivityBlockingRelaunch = vi.fn();
 
 type Online = { latestVersion: string; updateAvailable: boolean } | 'failed' | null;
@@ -36,7 +39,7 @@ function mockOnline(byKind: Partial<Record<'claude-code' | 'codex', Online>>) {
   );
 }
 
-async function openMenu(name: 'Claude Code' | 'Codex') {
+async function openMenu(name: 'Claude Code' | 'Codex' | 'Pi') {
   await waitFor(() => expect(screen.queryByText('settings.about.harnessChecking')).toBeNull());
   fireEvent.keyDown(screen.getByRole('button', { name: `settings.about.harnessManage ${name}` }), { key: 'ArrowDown' });
   await screen.findByRole('menu');
@@ -52,11 +55,13 @@ describe('AboutSection agent binary versions', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    prepareHarnessUpdate.mockResolvedValue({ ready: true });
     getState.mockResolvedValue({ currentVersion: '0.84.4', restartRequired: false, official: { release: null }, upstream: { release: null }, operation: null });
     anyActivityBlockingRelaunch.mockResolvedValue(false);
     HTMLElement.prototype.scrollIntoView = vi.fn();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       relaunchForHarnessUpdate,
+      prepareHarnessUpdate,
       anyActivityBlockingRelaunch,
       maker: {
         piKernel: { getState },
@@ -102,6 +107,37 @@ describe('AboutSection agent binary versions', () => {
     });
   });
 
+  it('reads Host versions without checking for updates until requested and never offers a local update', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true, appDisplayVersion: '7.8.9' });
+    getBinaryVersion.mockImplementation((kind: string, options?: { checkLatest?: boolean }) =>
+      Promise.resolve({ ...versionResult(kind, options, CODEX_UPDATE),
+        version: { 'claude-code': '1.0.1', codex: '1.0.2', pi: '1.0.3' }[kind] }),
+    );
+    renderRows();
+
+    expect(screen.getByText('settings.about.desktopClientVersionLabel')).toBeTruthy();
+    expect(screen.getByText('7.8.9')).toBeTruthy();
+    await screen.findByText('1.0.3');
+    expect(getBinaryVersion.mock.calls).toEqual([['claude-code'], ['codex'], ['pi']]);
+    for (const [name, version] of [['Claude Code', '1.0.1'], ['Codex', '1.0.2'], ['Pi', '1.0.3']]) {
+      expect(screen.getByText(`settings.about.hostVersionLabel ${name}`)).toBeTruthy();
+      expect(screen.getByText(version)).toBeTruthy();
+    }
+    expect(getState).not.toHaveBeenCalled();
+    await openMenu('Pi');
+    const update = screen.getByRole('menuitem', { name: /harnessUpdateButton Pi/ });
+    expect(update.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('settings.about.hostHarnessUpdateUnavailable')).toBeTruthy();
+    fireEvent.click(update);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessCheck' }));
+    expect(getBinaryVersion).toHaveBeenCalledTimes(4);
+    expect(getBinaryVersion).toHaveBeenLastCalledWith('pi', { checkLatest: true });
+    await openMenu('Pi');
+    expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Pi.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
+    expect(prepareHarnessUpdate).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+  });
+
   it('shows the existing not-ready state when Pi is unavailable', async () => {
     getState.mockResolvedValue({ currentVersion: null, restartRequired: false, official: { release: null }, upstream: { release: null }, operation: null });
     mockOnline({});
@@ -124,7 +160,6 @@ describe('AboutSection agent binary versions', () => {
   });
 
   it('keeps Pi-style collapsed rows and marks only the harness Main reports as newer', async () => {
-    // A local build newer than the channel manifest differs but is not an update.
     mockOnline({ 'claude-code': { latestVersion: '0.9.0', updateAvailable: false }, codex: CODEX_UPDATE });
 
     renderRows();
@@ -224,7 +259,7 @@ describe('AboutSection agent binary versions', () => {
   });
 
   it('requires confirmation and relaunches only for the confirmed harness', async () => {
-    mockOnline({ codex: CODEX_UPDATE });
+    mockOnline({ codex: { ...CODEX_UPDATE, latestVersion: 'v1.1.0' } });
     relaunchForHarnessUpdate.mockResolvedValue({ accepted: true });
 
     renderRows();
@@ -233,8 +268,44 @@ describe('AboutSection agent binary versions', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
     await screen.findByText('settings.about.harnessUpdateDescription Codex');
     expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+    expect(prepareHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', 'v1.1.0');
     fireEvent.click(screen.getByRole('button', { name: 'settings.about.harnessUpdateConfirm Codex' }));
-    await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex'));
+    await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', 'v1.1.0'));
+  });
+
+  it('shows preparation before asking to restart and permits a retry after download failure', async () => {
+    mockOnline({ codex: CODEX_UPDATE });
+    const preparation = Promise.withResolvers<{ ready: true }>();
+    prepareHarnessUpdate.mockReturnValueOnce(preparation.promise);
+    renderRows();
+    await openMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await screen.findByText('settings.about.piKernel.download');
+    expect(screen.queryByText('settings.about.harnessUpdateDescription Codex')).toBeNull();
+    expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+    preparation.reject(new Error('download failed'));
+    await waitFor(() => expect(screen.queryByText('settings.about.piKernel.download')).toBeNull());
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+    await openMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await screen.findByText('settings.about.harnessUpdateDescription Codex');
+    expect(prepareHarnessUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not open a restart confirmation after the settings row was unmounted during preparation', async () => {
+    mockOnline({ codex: CODEX_UPDATE });
+    const preparation = Promise.withResolvers<{ ready: true }>();
+    prepareHarnessUpdate.mockReturnValueOnce(preparation.promise);
+    const rendered = renderRows();
+    await openMenu('Codex');
+    fireEvent.click(screen.getByRole('menuitem', { name: /harnessUpdateButton Codex/ }));
+    await screen.findByText('settings.about.piKernel.download');
+    rendered.unmount();
+    preparation.resolve({ ready: true });
+    await preparation.promise;
+    expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
   });
 
   it('asks again before a harness restart would interrupt in-flight work', async () => {
@@ -251,7 +322,7 @@ describe('AboutSection agent binary versions', () => {
     expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.about.harnessUpdateConfirm Codex' }));
-    await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex'));
+    await waitFor(() => expect(relaunchForHarnessUpdate).toHaveBeenCalledExactlyOnceWith('codex', '1.1.0'));
   });
 
   it('does not relaunch when the busy probe fails and the interruption warning is declined', async () => {

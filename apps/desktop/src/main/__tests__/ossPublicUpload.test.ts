@@ -1,9 +1,3 @@
-/**
- * ossPublicUpload.test.ts — OSS 预签名直传单元测试(规则 14:注入内存 fetch)。
- * 覆盖:presign → PUT 的请求组装(Bearer / headers 原样携带)、各阶段失败的
- * 结果映射(未登录 / presign 非 2xx / 响应畸形 / PUT 非 2xx / 网络异常)。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import { uploadPublicAsset, type PublicUploadDeps } from '../ossPublicUpload';
@@ -34,6 +28,30 @@ function makeDeps(fetchImpl: PublicUploadDeps['fetchImpl']): PublicUploadDeps {
 const BODY = new Uint8Array([1, 2, 3]);
 
 describe('uploadPublicAsset', () => {
+  it.each(['presign', 'put'] as const)('logs the original %s failure without leaking signed URLs', async (stage) => {
+    const onError = vi.fn();
+    const deps = makeDeps(async (url) => {
+      if (stage === 'put' && url.endsWith('/api/oss/presign-put')) return jsonResponse(200, PRESIGN_OK);
+      throw new Error(`socket closed: ${url}`);
+    });
+    const result = await uploadPublicAsset({ ...deps, onError }, { scene: 'avatar', contentType: 'image/png', body: BODY });
+    expect(result).toEqual({ ok: false, stage, status: 0 });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(stage, expect.stringContaining('socket closed'));
+    const logged = JSON.stringify(onError.mock.calls);
+    expect(logged).toContain(stage === 'put' ? 'https://bucket.oss.example.invalid' : 'https://oss.example.invalid');
+    expect(logged).not.toContain('/cindy/public/avatar/u1/x.png');
+    expect(logged).not.toContain('?sig=1');
+  });
+
+  it('does not log response excerpts when presign returns malformed JSON', async () => {
+    const onError = vi.fn();
+    const result = await uploadPublicAsset({
+      ...makeDeps(async () => new Response('private display name')), onError,
+    }, { scene: 'avatar', contentType: 'image/png', body: BODY });
+    expect(result).toEqual({ ok: false, stage: 'presign', status: 0 });
+    expect(onError).toHaveBeenCalledExactlyOnceWith('presign', 'SyntaxError');
+  });
+
   it('成功链路:presign 带 Bearer/scene/size,PUT 原样携带返回 headers', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {

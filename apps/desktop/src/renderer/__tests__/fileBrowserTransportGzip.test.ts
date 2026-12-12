@@ -1,14 +1,3 @@
-/**
- * fileBrowserTransport gzip 安全闸单测:控制端"绝不向未确认支持的设备发
- * contentGz"是防静默数据丢失的唯一防线,必须锁住——
- *  - caps 探测:新端命中走 contentGz;老端 unknown op 负信号走明文;探测结果
- *    per-device 缓存(不重复探测)。
- *  - 写后校验自愈:caps 正缓存过期(被控端降级回老版本)时,contentGz 落到
- *    老端会被写成空文件(size=0);控制端必须立刻明文重发同一内容并负缓存。
- *  - 小内容不触发探测/压缩;readFile 的 gzip 返回在 transport 层解回明文。
- * window.electronAPI 用 vi.stubGlobal 注入(node 环境,无 jsdom)。
- */
-
 import { randomBytes } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -27,14 +16,13 @@ type RemotePush = {
   ownerStamp?: { dataOwnerId: string | null; ownerGeneration: number };
 };
 
-const BIG = 'markdown 正文内容\n'.repeat(8000); // ~144K chars,> 64K 压缩阈值
+const BIG = 'markdown 正文内容\n'.repeat(8000);
 const SMALL = 'short content';
 
 let invokeMock: InvokeMock;
 let remotePushHandler: ((push: RemotePush, localOwnerStamp?: unknown) => void) | undefined;
 let transport: typeof import('../lib/fileBrowserTransport');
 
-/** 取第 n 次 remote-op invoke 的 op args(invoke(deviceId, channel, [args])) */
 function opArgs(n: number): Record<string, unknown> {
   return invokeMock.mock.calls[n][2][0] as Record<string, unknown>;
 }
@@ -66,7 +54,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// caps 缓存是模块级 per-deviceId,单测用唯一 deviceId 隔离,不依赖模块重载。
 let seq = 0;
 const freshDevice = () => `dev-${Date.now().toString(36)}-${seq++}`;
 
@@ -82,14 +69,12 @@ describe('fileBrowserTransport gzip write gate', () => {
     const res = await api.writeFile({ workdir: '/w', relPath: 'a.md', content: BIG });
     expect(res).toMatchObject({ ok: true });
 
-    // 第 0 次 caps 探测,第 1 次 writeFile:带 contentGz、不带明文 content。
     expect(opArgs(0).op).toBe('caps');
     const write = opArgs(1);
     expect(write.op).toBe('writeFile');
     expect(write.content).toBeUndefined();
     expect(gunzipSync(Buffer.from(write.contentGz as string, 'base64')).toString('utf8')).toBe(BIG);
 
-    // 第二次大写入:caps 已缓存,不再探测。
     await api.writeFile({ workdir: '/w', relPath: 'a.md', content: BIG });
     const opsAfter = invokeMock.mock.calls.map((c) => (c[2][0] as { op: string }).op);
     expect(opsAfter.filter((o) => o === 'caps')).toHaveLength(1);
@@ -113,9 +98,8 @@ describe('fileBrowserTransport gzip write gate', () => {
   it('self-heals when stale caps hits a downgraded target (size=0 → plaintext resend + negative cache)', async () => {
     const deviceId = freshDevice();
     invokeMock.mockImplementation(async (_d: string, _c: string, [args]: [Record<string, unknown>]) => {
-      if (args.op === 'caps') return { ok: true, gzip: true }; // 陈旧正缓存来源
+      if (args.op === 'caps') return { ok: true, gzip: true };
       if (args.op === 'writeFile') {
-        // 老端:收到 contentGz 时 content 缺失 → 空串写盘,size=0;明文则正常。
         return typeof args.contentGz === 'string'
           ? { ok: true, size: 0, mtimeMs: 1 }
           : { ok: true, size: 144_000, mtimeMs: 2 };
@@ -127,7 +111,6 @@ describe('fileBrowserTransport gzip write gate', () => {
       ok: boolean;
       size: number;
     };
-    // 自愈:最终返回的是明文重发的成功结果,不是 size=0 的空写。
     expect(res.ok).toBe(true);
     expect(res.size).toBe(144_000);
     const ops = invokeMock.mock.calls.map((c) => c[2][0] as Record<string, unknown>);
@@ -136,7 +119,6 @@ describe('fileBrowserTransport gzip write gate', () => {
     expect(typeof writes[0].contentGz).toBe('string');
     expect(writes[1].content).toBe(BIG);
 
-    // 负缓存生效:后续大写入直接明文,不再发 contentGz、不再探测。
     await api.writeFile({ workdir: '/w', relPath: 'a.md', content: BIG });
     const afterOps = invokeMock.mock.calls.map((c) => c[2][0] as Record<string, unknown>);
     const lastWrite = afterOps[afterOps.length - 1];
@@ -147,9 +129,6 @@ describe('fileBrowserTransport gzip write gate', () => {
   });
 
   it('falls back to plaintext when compressed payload exceeds the frame budget', async () => {
-    // base64 随机文本 ≈ 6bit/char 熵,gzip 压不动、再 base64 反而膨胀:
-    // ~1.87M 字符 → gz+b64 ≈ 1.87M > 1.8M 预算 → 必须预检回退明文,
-    // 而不是发出去撞 invoke 层 PAYLOAD_TOO_LARGE。
     const deviceId = freshDevice();
     const incompressible = randomBytes(1_400_000).toString('base64');
     invokeMock.mockImplementation(async (_d: string, _c: string, [args]: [Record<string, unknown>]) => {
@@ -250,14 +229,11 @@ describe('fileBrowserTransport owner fence', () => {
       type: 'change' as const,
       relPath: 'src/a.ts',
     };
-    // Legacy peers remain compatible before this device proves stamp support.
     remotePushHandler?.({
       deviceId: 'device-1',
       channel: 'maker:file-browser:event',
       payload,
     });
-    // Remote generations are process-local. Generation 1 is valid even though
-    // the controller renderer is already at generation 8.
     remotePushHandler?.({
       deviceId: 'device-1',
       channel: 'maker:file-browser:event',
@@ -266,8 +242,6 @@ describe('fileBrowserTransport owner fence', () => {
     });
     expect(cb).toHaveBeenCalledTimes(2);
 
-    // Once stamped, unstamped downgrade frames and generation rollback fail
-    // closed, while a newer remote generation remains valid.
     remotePushHandler?.({
       deviceId: 'device-1',
       channel: 'maker:file-browser:event',

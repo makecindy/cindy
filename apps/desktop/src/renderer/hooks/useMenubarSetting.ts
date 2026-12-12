@@ -2,18 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { MenubarState } from '../../shared/menubarQuota';
 
-/** macOS menu bar quota item toggle; re-reads on focus because the panel can change it too. */
-export function useMenubarSetting() {
+export function useMenubarSetting(active = true) {
   const [state, setState] = useState<MenubarState | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
-  const supported = window.electronAPI?.platform === 'darwin';
+  const platform = window.electronAPI?.platform;
+  const supported = active && (platform === 'darwin' || platform === 'win32' || platform === 'linux');
 
   const refresh = useCallback(async () => {
     const current = ++generation.current;
     try {
-      const next = await window.electronAPI.windowBehavior.getMenubarState();
+      const getMenubarState = window.electronAPI?.windowBehavior?.getMenubarState;
+      if (!getMenubarState) {
+        if (mounted.current && generation.current === current) setState(null);
+        return;
+      }
+      const next = await getMenubarState();
       if (mounted.current && generation.current === current) setState(next);
     } catch {
       if (mounted.current && generation.current === current) setState(null);

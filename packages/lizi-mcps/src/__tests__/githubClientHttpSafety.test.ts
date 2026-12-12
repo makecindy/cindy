@@ -1,14 +1,3 @@
-/**
- * github-client HTTP 安全加固回归测试(2026-07 对外安全评估 P2)。
- *
- * github-client 包本身无测试基建,故在 @cindy/mcps(已有 vitest 且依赖该 client)覆盖:
- *  1. assertSafeBaseUrl:GitHub 侧默认强制 https(非 loopback http 拒绝),
- *     userinfo / 非 http(s) / 不可解析一律拒绝。
- *  2. fetchWithSafeRedirect:非 3xx 原样返回;同源 3xx 带凭据继续跟随;跨源 3xx
- *     fail-closed 抛错且**绝不**把 Authorization token 重放到另一个 host;超跳数抛错。
- *  3. 端到端:GithubClient.request() 遇跨 host 重定向时抛错,且 fetch 只打到原 host。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GithubClient,
@@ -22,11 +11,29 @@ function rawRequest(c: GithubClient): RequestFn {
   return (c as unknown as { request: RequestFn }).request.bind(c);
 }
 
-/** 显式给 fetch mock 签名,让 spy.mock.calls[i] 是 [url, init] 元组(strict tsc)。 */
 type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it('identifies Cindy on each GitHub API transport without changing authentication', async () => {
+  const sent: Headers[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    sent.push(new Headers(init?.headers));
+    return String(url).endsWith('/zip')
+      ? new Response(null, { status: 302, headers: { location: 'https://example.invalid/archive.zip' } })
+      : new Response(JSON.stringify({ data: {}, login: 'fixture' }));
+  };
+  const client = new GithubClient({ token: 'fixture-token', owner: 'fixture', repo: 'fixture', fetchImpl });
+  await client.getUser('fixture');
+  await client.graphql('{ viewer { login } }');
+  await client.getArtifactDownloadUrl(1);
+  expect(sent).toHaveLength(3);
+  for (const headers of sent) {
+    expect(headers.get('user-agent')).toBe('Cindy (+https://cindy.app)');
+    expect(headers.get('authorization')).toBe('Bearer fixture-token');
+  }
 });
 
 describe('assertSafeBaseUrl (github, https enforced)', () => {
@@ -117,8 +124,8 @@ describe('fetchWithSafeRedirect', () => {
     ).catch(e => e);
     expect(err).toBeInstanceOf(GithubApiError);
     expect(err.message).toMatch(/too many redirects/);
-    expect(err.status).toBe(307); // last 3xx status, not 0
-    expect(spy).toHaveBeenCalledTimes(2); // hop 0,1 then bail
+    expect(err.status).toBe(307);
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 
   it('follows HTTP→HTTPS same-host upgrade redirect (loopback GHE dev)', async () => {

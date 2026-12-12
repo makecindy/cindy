@@ -1,4 +1,6 @@
-import { promises as fs } from 'node:fs';
+import { promises as nativeFs } from 'node:fs';
+import { operationFileSystem } from '../utils/operationFileSystem';
+import { operationCheckpoint, operationYield } from '../utils/operationBudget';
 import path from 'node:path';
 
 import { detectSensitivePath } from '../security/sensitivePath';
@@ -6,9 +8,9 @@ import { GitExecError } from '../worktree/gitExec';
 import { isolatedGitExec } from './isolatedGitExec';
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const fs = operationFileSystem(nativeFs);
 const DEFAULT_MAX_CONTENT_SCAN_BYTES = DEFAULT_MAX_FILE_BYTES;
 
-/** Reason a dirty file is excluded from an automatic snapshot commit. */
 export type SnapshotSkippedFileReason =
   | 'large-file'
   | 'ignored-os-metadata'
@@ -19,54 +21,62 @@ export type SnapshotSkippedFileReason =
   | 'scan-failed'
   | 'conflict';
 
-/** A file intentionally left out of a snapshot commit. */
 export interface SnapshotSkippedFile {
   path: string;
   oldPath?: string;
   reason: SnapshotSkippedFileReason;
   sizeBytes?: number;
   detector?: string;
-  /** Literal Git pathspecs. Do not pass raw paths to staging commands. */
   pathsForPathspec?: string[];
 }
 
-/** A file group that can be safely staged and committed. */
 export interface SnapshotIncludedFile {
   path: string;
   oldPath?: string;
-  /** Literal Git pathspecs. Do not pass raw paths to staging commands. */
   pathsForPathspec: string[];
 }
 
-/** Tunable limits for snapshot safety filtering. */
 export interface SnapshotFileFilterOptions {
   maxFileBytes: number;
   maxContentScanBytes: number;
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  deadlineAtMs?: number;
 }
 
-/** A parsed `git status --porcelain=v1 -z` entry. */
+export class SnapshotCaptureBudgetExceededError extends Error {
+  constructor(readonly reason: 'file-count' | 'total-bytes' | 'deadline') {
+    super(`Automatic snapshot capture budget exceeded: ${reason}`);
+    this.name = 'SnapshotCaptureBudgetExceededError';
+  }
+}
+
+export function checkSnapshotCaptureDeadline(deadlineAtMs?: number): void {
+  if (deadlineAtMs !== undefined && performance.now() >= deadlineAtMs) {
+    throw new SnapshotCaptureBudgetExceededError('deadline');
+  }
+}
+
+interface FilePlanScan {
+  gitMarkers: Map<string, boolean>;
+  totalBytes: number;
+}
+
 export interface SnapshotStatusEntry {
   code: string;
   path: string;
   oldPath?: string;
 }
 
-/** The full safe/unsafe plan for the current dirty worktree. */
 export interface SnapshotFilePlan {
   includedFiles: SnapshotIncludedFile[];
   skippedFiles: SnapshotSkippedFile[];
-  /**
-   * `git status` output overflowed the exec buffer: the dirty-file view is
-   * unknown, not empty. Legacy branch-commit snapshots keep their historical
-   * "degrade to no-op" behavior, but shadow savepoint consumers must fail
-   * closed — an empty plan here would record a baseline that silently misses
-   * every dirty file and let readers treat unprotected paths as safe.
-   */
   statusTruncated?: true;
 }
 
 function withDefaults(opts?: Partial<SnapshotFileFilterOptions>): SnapshotFileFilterOptions {
   return {
+    ...opts,
     maxFileBytes: opts?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
     maxContentScanBytes: opts?.maxContentScanBytes ?? DEFAULT_MAX_CONTENT_SCAN_BYTES,
   };
@@ -90,7 +100,6 @@ function toLiteralPathspec(gitPath: string): string {
   return `:(literal)${gitPath}`;
 }
 
-/** Resolves a Git path only when it stays inside the repository root. */
 export function resolveSnapshotGitPath(repoPath: string, gitPath: string): string | null {
   const normalized = normalizeGitPath(gitPath);
   if (!normalized) return null;
@@ -102,7 +111,6 @@ export function resolveSnapshotGitPath(repoPath: string, gitPath: string): strin
   return abs;
 }
 
-/** Returns a detector name when a path is too sensitive for automatic snapshots. */
 export function detectSensitiveSnapshotPath(gitPath: string): string | null {
   return detectSensitivePath(gitPath, { allowEnvTemplates: true });
 }
@@ -128,11 +136,11 @@ function pathspecPathsFor(entry: SnapshotStatusEntry): string[] {
   return [toLiteralPathspec(entry.path)];
 }
 
-/** Parses `git status --porcelain=v1 -z` output into status entries. */
 export function parseStatusPorcelainZ(output: string): SnapshotStatusEntry[] {
   const parts = output.split('\0').filter((part) => part.length > 0);
   const entries: SnapshotStatusEntry[] = [];
   for (let i = 0; i < parts.length; i += 1) {
+    if (i % 256 === 0) operationCheckpoint();
     const part = parts[i];
     if (part.length < 4) continue;
 
@@ -156,11 +164,14 @@ export function parseStatusPorcelainZ(output: string): SnapshotStatusEntry[] {
 
 async function readStatusEntries(
   repoPath: string,
+  deadlineAtMs?: number,
+  repairSafeDirectory?: boolean,
 ): Promise<{ entries: SnapshotStatusEntry[]; truncated: boolean }> {
   try {
     const { stdout } = await isolatedGitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
       repoPath,
+      { deadlineAtMs, repairSafeDirectory, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
     );
     return { entries: parseStatusPorcelainZ(stdout), truncated: false };
   } catch (err) {
@@ -174,14 +185,20 @@ function isGitStatusOutputTooLargeError(err: unknown): boolean {
   return err.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(err.message);
 }
 
-async function hasGitMarker(dir: string): Promise<boolean> {
-  return fs.lstat(path.join(dir, '.git')).then(
+async function hasGitMarker(dir: string, cache: Map<string, boolean>): Promise<boolean> {
+  const cached = cache.get(dir);
+  if (cached !== undefined) return cached;
+  const exists = await fs.lstat(path.join(dir, '.git')).then(
     () => true,
     () => false,
   );
+  cache.set(dir, exists);
+  return exists;
 }
 
-async function isInsideNestedGitRepo(repoPath: string, gitPath: string): Promise<boolean> {
+async function isInsideNestedGitRepo(
+  repoPath: string, gitPath: string, scan: FilePlanScan, opts: SnapshotFileFilterOptions,
+): Promise<boolean> {
   const abs = resolveSnapshotGitPath(repoPath, gitPath);
   if (!abs) return false;
 
@@ -195,9 +212,10 @@ async function isInsideNestedGitRepo(repoPath: string, gitPath: string): Promise
   const repoRoot = path.resolve(repoPath);
   let cur = stat?.isDirectory() ? abs : path.dirname(abs);
   while (path.resolve(cur) !== repoRoot) {
+    checkSnapshotCaptureDeadline(opts.deadlineAtMs);
     const rel = path.relative(repoRoot, cur);
     if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
-    if (await hasGitMarker(cur)) return true;
+    if (await hasGitMarker(cur, scan.gitMarkers)) return true;
 
     const parent = path.dirname(cur);
     if (parent === cur) return false;
@@ -210,6 +228,7 @@ async function scanWorktreeFileSize(
   repoPath: string,
   gitPath: string,
   opts: SnapshotFileFilterOptions,
+  scan: FilePlanScan,
 ): Promise<SnapshotSkippedFile | null> {
   const abs = resolveSnapshotGitPath(repoPath, gitPath);
   if (!abs) {
@@ -229,6 +248,10 @@ async function scanWorktreeFileSize(
   if (stat.size > opts.maxFileBytes) {
     return { path: gitPath, reason: 'large-file', sizeBytes: stat.size };
   }
+  scan.totalBytes += stat.size;
+  if (scan.totalBytes > (opts.maxTotalBytes ?? Infinity)) {
+    throw new SnapshotCaptureBudgetExceededError('total-bytes');
+  }
   return null;
 }
 
@@ -236,6 +259,7 @@ async function classifyEntry(
   repoPath: string,
   entry: SnapshotStatusEntry,
   opts: SnapshotFileFilterOptions,
+  scan: FilePlanScan,
 ): Promise<SnapshotSkippedFile | null> {
   if (hasConflictStatus(entry.code)) return { path: entry.path, reason: 'conflict' };
 
@@ -257,28 +281,35 @@ async function classifyEntry(
   }
 
   for (const gitPath of rawPathsFor(entry)) {
-    if (await isInsideNestedGitRepo(repoPath, gitPath)) {
+    if (await isInsideNestedGitRepo(repoPath, gitPath, scan, opts)) {
       return { path: entry.path, reason: 'nested-git-repo' };
     }
   }
 
-  return scanWorktreeFileSize(repoPath, entry.path, opts);
+  return scanWorktreeFileSize(repoPath, entry.path, opts, scan);
 }
 
-/** Builds a safe/unsafe file plan from already parsed status entries. */
 export async function buildSnapshotFilePlanFromEntries(
   repoPath: string,
   entries: readonly SnapshotStatusEntry[],
   opts?: Partial<SnapshotFileFilterOptions>,
 ): Promise<SnapshotFilePlan> {
   const options = withDefaults(opts);
+  checkSnapshotCaptureDeadline(options.deadlineAtMs);
+  if (entries.length > (options.maxFiles ?? Infinity)) {
+    throw new SnapshotCaptureBudgetExceededError('file-count');
+  }
+  const scan: FilePlanScan = { gitMarkers: new Map(), totalBytes: 0 };
   const includedFiles: SnapshotIncludedFile[] = [];
   const skippedFiles: SnapshotSkippedFile[] = [];
 
+  let scanIndex = 0;
   for (const entry of entries) {
+    await operationYield(scanIndex++);
+    checkSnapshotCaptureDeadline(options.deadlineAtMs);
     const pathsForPathspec = pathspecPathsFor(entry);
     const oldPath = entry.oldPath && entry.code[0] === 'R' ? { oldPath: entry.oldPath } : {};
-    const skip = await classifyEntry(repoPath, entry, options);
+    const skip = await classifyEntry(repoPath, entry, options, scan);
     if (skip) {
       skippedFiles.push({ ...skip, ...oldPath, pathsForPathspec });
       continue;
@@ -287,15 +318,17 @@ export async function buildSnapshotFilePlanFromEntries(
     includedFiles.push({ path: entry.path, ...oldPath, pathsForPathspec });
   }
 
+  checkSnapshotCaptureDeadline(options.deadlineAtMs);
   return { includedFiles, skippedFiles };
 }
 
-/** Builds a conservative safe/unsafe file plan for the current worktree. */
 export async function buildSnapshotFilePlan(
   repoPath: string,
   opts?: Partial<SnapshotFileFilterOptions>,
+  repairSafeDirectory?: boolean,
 ): Promise<SnapshotFilePlan> {
-  const { entries, truncated } = await readStatusEntries(repoPath);
+  checkSnapshotCaptureDeadline(opts?.deadlineAtMs);
+  const { entries, truncated } = await readStatusEntries(repoPath, opts?.deadlineAtMs, repairSafeDirectory);
   const plan = await buildSnapshotFilePlanFromEntries(repoPath, entries, opts);
   return truncated ? { ...plan, statusTruncated: true } : plan;
 }

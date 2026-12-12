@@ -21,7 +21,6 @@ const source = ts.createSourceFile(
   ts.ScriptTarget.ES2022,
   true,
 );
-// Run the production callbacks without starting Electron or a GitHub controller.
 const registrations: string[] = [];
 function visit(node: ts.Node): void {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'ipcMain.handle') {

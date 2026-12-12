@@ -1,16 +1,3 @@
-/**
- * 合并核心的性质测试。
- *
- * 这里刻意不是场景枚举,而是用固定种子的伪随机器把「多设备 × 随机事件 × 随机
- * 同步拓扑 × 丢帧重帧乱序」跑成千上万种组合,断言两类性质:
- *
- *  1. 代数性质:幂等 / 可交换 / 可结合 —— 保证同步链路不需要可靠投递。
- *  2. 守恒性质:任意同步历史之后,词条显示频次**恰好等于**全局真实事件数 ——
- *     直接盯防「词典随同步次数重复增长」这一类 bug。
- *
- * 种子固定,失败可复现;不引入 fast-check 之类新依赖。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -26,7 +13,6 @@ import {
   type VoiceDictionarySyncState,
 } from '../dictionary-sync';
 
-/** mulberry32:小、快、确定性好的种子伪随机器。 */
 function createRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -62,7 +48,6 @@ function createDevice(index: number): Device {
   };
 }
 
-/** 单向投递:把 from 的当前状态合进 to(模拟一帧 push 送达)。 */
 function deliver(to: Device, from: Device, nowMs: number): void {
   const snapshot = from.state;
   to.state = mergeSyncStates(to.state, snapshot);
@@ -72,7 +57,6 @@ function deliver(to: Device, from: Device, nowMs: number): void {
 
 interface SimulationResult {
   devices: Device[];
-  /** termKey → 全局真实学习事件数。 */
   truth: Map<string, number>;
 }
 
@@ -80,7 +64,6 @@ function simulate(seed: number, deviceCount: number, steps: number): SimulationR
   const random = createRandom(seed);
   const devices = Array.from({ length: deviceCount }, (_, index) => createDevice(index));
   const truth = new Map<string, number>();
-  // 送达队列里保留旧快照,用来制造「乱序 + 迟到 + 重复投递」。
   const inFlight: Array<{ to: number; state: VoiceDictionarySyncState }> = [];
   let nowMs = 1_700_000_000_000;
 
@@ -109,14 +92,12 @@ function simulate(seed: number, deviceCount: number, steps: number): SimulationR
     }
 
     if (roll < 0.75) {
-      // 立即投递:模拟设备在线时的即时同步。
       const targetIndex = Math.floor(random() * deviceCount);
       if (targetIndex !== deviceIndex) deliver(devices[targetIndex], device, nowMs);
       continue;
     }
 
     if (roll < 0.9) {
-      // 把当前快照丢进队列,稍后(可能很久之后)再送达,并且可能送多次。
       const targetIndex = Math.floor(random() * deviceCount);
       if (targetIndex !== deviceIndex) inFlight.push({ to: targetIndex, state: device.state });
       continue;
@@ -126,12 +107,10 @@ function simulate(seed: number, deviceCount: number, steps: number): SimulationR
       const pick = Math.floor(random() * inFlight.length);
       const frame = inFlight[pick];
       devices[frame.to].state = mergeSyncStates(devices[frame.to].state, frame.state);
-      // 一半概率留在队列里,制造重复投递;另一半才真正出队(模拟丢帧则是永不出队)。
       if (random() < 0.5) inFlight.splice(pick, 1);
     }
   }
 
-  // 收敛:全部两两同步若干轮,直到任意设备都见过所有状态。
   for (let round = 0; round < deviceCount + 1; round += 1) {
     for (const to of devices) {
       for (const from of devices) {
@@ -242,7 +221,6 @@ describe('dictionary sync — 频次守恒(防重复增长)', () => {
 
     const merged = mergeSyncStates(a.state, b.state);
     expect(materializeDictionary(merged).entries[0].frequency).toBe(6);
-    // 再合并任意多轮仍是 6 —— 幂等,不随同步次数膨胀。
     let repeated = merged;
     for (let round = 0; round < 10; round += 1) {
       repeated = mergeSyncStates(repeated, mergeSyncStates(a.state, b.state));
@@ -251,7 +229,6 @@ describe('dictionary sync — 频次守恒(防重复增长)', () => {
   });
 
   it('候选晋升为正式词条不重复计数', () => {
-    // A 攒两次证据 → 同步给 B → 两端各自晋升一次。真实事件共 4 次。
     let a = { state: createEmptySyncState(), clock: createHlcClock('a', 2_000) };
     for (let index = 0; index < 2; index += 1) {
       const result = recordLearningEvent(a.state, a.clock, {
@@ -284,7 +261,6 @@ describe('dictionary sync — 频次守恒(防重复增长)', () => {
     expect(materialized.entries[0].frequency).toBe(1);
     expect(materialized.entries[0].source).toBe('manual');
 
-    // 手动添加已存在的词条不再 +1。
     const again = addManualEntry(added.state, added.clock, { text: 'cindy', nowMs: 3_010 });
     expect(materializeDictionary(again.state).entries[0].frequency).toBe(1);
   });
@@ -348,13 +324,11 @@ describe('dictionary sync — 远端帧深度校验', () => {
       counters: { n: 1 }, aliases: {}, createdAt: 1, updatedAt: 1,
     };
 
-    // 顶层就不合法
     expect(isValidSyncState(null)).toBe(false);
     expect(isValidSyncState([])).toBe(false);
     expect(isValidSyncState({ ...base, version: 2 })).toBe(false);
     expect(isValidSyncState({ ...base, records: [] })).toBe(false);
 
-    // 顶层通过、嵌套结构坏掉 —— 这些正是会被持久化后才在物化时炸的形状
     expect(isValidSyncState({ ...base, records: { k: {} } })).toBe(false);
     expect(isValidSyncState({
       ...base,

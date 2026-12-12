@@ -7,15 +7,6 @@ import jaCommon from '../i18n/locales/ja/common.json';
 import koCommon from '../i18n/locales/ko/common.json';
 import zhTWCommon from '../i18n/locales/zh-TW/common.json';
 
-/**
- * 内置模板多语言同步测试。
- *
- * 包内 builtin-templates.ts 的中文是唯一正本，renderer 用
- * scheduler.builtinTemplates 覆盖展示文案。这组断言锁两件事：
- * 1. 全部语言块结构完整——每个模板/分类/参数在每种语言都有非空文案；
- * 2. zh-CN 块与包正本逐字一致——防止"改包不改 JSON"或反向的静默漂移。
- */
-
 interface ItemL10n {
   name: string;
   description: string;
@@ -41,8 +32,6 @@ const LOCALES: Record<string, SchedulerL10n> = {
   ko: (koCommon as { scheduler: SchedulerL10n }).scheduler,
 };
 
-// 正则与运行时替换（maker-scheduler engine/template.ts）完全一致：更宽松的写法
-// （如 `{{ topic }}`）会测试通过但运行时不替换。
 function promptPlaceholders(prompt: string): string[] {
   return [...prompt.matchAll(/\{\{([A-Za-z0-9_-]+)\}\}/g)].map((m) => m[1]).sort();
 }

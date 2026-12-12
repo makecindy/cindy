@@ -1,4 +1,6 @@
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
@@ -21,15 +23,32 @@ import { MCP_APPS_EXTENSION } from './protocol.js';
 
 export interface AppServerConfig {
   id: string;
+  name?: string;
   url: string;
-  transport: 'http' | 'sse';
+  transport: 'http' | 'sse' | 'in-process';
+  plugin?: {
+    ghostId?: string;
+    namespace?: string | null;
+    instance: string;
+    revision: string;
+    packageSha256: string;
+    directory: string;
+    title: string;
+    trust: string;
+    installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+    assetPage(uri: string): { file: string; assetRoot: string } | undefined;
+    isLocalOnly?(uri: string): boolean;
+    browserFeatures(uri: string): readonly import('@cindy/plugin-protocol').GhostUiBrowserFeature[] | undefined;
+    domains: string[];
+    assertCurrent(sessionId?: string): void;
+    createTransport(): Transport;
+  };
   headers?: Record<string, string>;
 }
 
-/** Credentials and the MCP client always stay in Main, never in a View. */
 export class AppConnection {
   private createClient(): Client {
-    const capabilities = this.peer?.capabilities() ?? {};
+    const capabilities = this.config.plugin ? {} : this.peer?.capabilities() ?? {};
     const client = new Client(
       { name: 'Cindy', version: '1.0.0' },
       {
@@ -40,9 +59,10 @@ export class AppConnection {
             [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] },
           },
         },
+        jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
       },
     );
-    if (this.peer) {
+    if (this.peer && !this.config.plugin) {
       const peer = this.peer;
       const pending = new Map<RequestId, AbortController>();
       client.fallbackRequestHandler = async (request, extra) => {
@@ -57,8 +77,6 @@ export class AppConnection {
           pending.delete(extra.requestId);
         }
       };
-      // SDK 1.29 ignores cancellation of numeric request ID 0. Main owns these
-      // forwarded handlers, so cancel by exact ID without changing SDK internals.
       client.setNotificationHandler(CancelledNotificationSchema, (message) => {
         const requestId = message.params.requestId;
         if (requestId !== undefined) pending.get(requestId)?.abort(message.params.reason);
@@ -83,25 +101,24 @@ export class AppConnection {
   ) {}
 
   async getClient(signal?: AbortSignal): Promise<Client> {
+    this.config.plugin?.assertCurrent();
     signal?.throwIfAborted();
     if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
     if (!this.connecting) {
       const client = this.createClient();
       this.client = client;
       const requestInit = { headers: this.config.headers };
-      const url = new URL(this.config.url);
+      const url = this.config.plugin ? undefined : new URL(this.config.url);
       const transport =
-        this.config.transport === 'sse'
-          ? new SSEClientTransport(url, {
+        this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
+          ? new SSEClientTransport(url!, {
               requestInit,
               eventSourceInit: {
                 fetch: (input, init) =>
                   fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
               },
             })
-          : new StreamableHTTPClientTransport(url, { requestInit });
-      // A transport loss retires only this attempt. A later independent request
-      // may connect again; requests already sent are never replayed here.
+          : new StreamableHTTPClientTransport(url!, { requestInit });
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
@@ -134,8 +151,6 @@ export class AppConnection {
     }
     if (!signal) return this.connecting;
     const connecting = this.connecting;
-    // Initialization is shared. Cancel only this waiter, leaving peers and the
-    // bounded connection attempt intact; observe late failures after cancellation.
     return new Promise<Client>((resolve, reject) => {
       const abort = () => {
         signal.removeEventListener('abort', abort);
@@ -190,7 +205,6 @@ export class AppConnection {
       return { result };
     let cursor: string | undefined;
     const seen = new Set<string>();
-    // Metadata may live on resources/list. servers without listing still support read.
     try {
       do {
         const page = await client.listResources(cursor ? { cursor } : undefined, { signal });
@@ -202,8 +216,17 @@ export class AppConnection {
         if (cursor) seen.add(cursor);
       } while (cursor);
     } catch {
-      /* Resource reads do not require list support. */
     }
     return { result };
   }
+}
+
+const pluginConnections = new WeakMap<object, Map<string, AppConnection>>();
+export function sharedPluginConnection(config: AppServerConfig, owner: object): AppConnection {
+  let entries = pluginConnections.get(owner);
+  if (!entries) pluginConnections.set(owner, entries = new Map());
+  const key = JSON.stringify([config.id, config.plugin?.revision, config.plugin?.packageSha256, config.plugin?.directory]);
+  let connection = entries.get(key);
+  if (!connection || connection.isClosed) entries.set(key, connection = new AppConnection(config));
+  return connection;
 }

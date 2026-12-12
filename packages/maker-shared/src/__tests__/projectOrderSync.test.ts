@@ -41,6 +41,14 @@ describe('project order key remap', () => {
     expect(remapControllerOrderToHost(deviceId, controller, host)).toEqual(host);
   });
 
+  it('only treats a double leading backslash as a UNC prefix', () => {
+    const deviceId = 'posix-box';
+    const posix = remapHostProjectKeyToController(deviceId, String.raw`local:\Repo\App`);
+    expect(posix).toBe(String.raw`device:posix-box:\Repo\App`);
+    const unc = remapHostProjectKeyToController(deviceId, String.raw`local:\\Server\Share`);
+    expect(unc).toBe(`device:${encodeURIComponent(deviceId)}://server/share`);
+  });
+
   it('folds worktree host paths to the grouping key and restores the host spelling', () => {
     const deviceId = 'dev-1';
     const host = ['local:/repo/.cindy-worktrees/serene-lovelace'];
@@ -53,8 +61,6 @@ describe('project order key remap', () => {
 
   it('keeps a POSIX backslash filename verbatim instead of folding it as Windows', () => {
     const deviceId = 'posix-box';
-    // `foo\bar` 是 POSIX 下的单个合法文件名,不能被当成 Windows 分隔符折叠/小写,
-    // 否则会与 `local:/repo/foo/bar` 生成同一个项目键而错误合并。
     const backslash = remapHostProjectKeyToController(deviceId, 'local:/repo/Foo\\Bar');
     const slash = remapHostProjectKeyToController(deviceId, 'local:/repo/Foo/Bar');
     expect(backslash).toBe(`device:${encodeURIComponent(deviceId)}:/repo/Foo\\Bar`);

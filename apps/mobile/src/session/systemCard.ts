@@ -1,6 +1,6 @@
 import { formatLocalizedDuration, formatLocalizedSeconds } from './sessionDurationFormat';
 import type { MobileSlashCommand } from '@/device-link/mobileMakerTransport';
-import type { InputProjection, RemoteSession } from '@/session/types';
+import type { InputProjection, MobileHandoffCoverage, RemoteSession } from '@/session/types';
 import {
   DEFAULT_LOCAL_SYSTEM_COMMANDS,
   buildSystemCardData,
@@ -17,30 +17,34 @@ import {
 } from '@/session/sessionAgentSwitch';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 
-/**
- * 手机端系统卡类型 = 共享 slash 命令卡 + goal 持久记录卡 + silent-stop 自动续跑卡。
- * goal 两种不来自 slash 命令(桌面 goal-host 落库 agentMeta.goalCompletion /
- * goalNotice,读侧派生),shared 的 formatSystemCard 不认识它们,由本模块特判
- * 格式化。历史上手机端不认这两种卡,/goal 达成与用量恢复记录被渲染成空白
- * assistant 气泡(2026-07 排查发现)。auto-resume 同为读侧派生(user 行
- * agentMeta.autoResume,桌面 silent-stop 守卫落库),历史上被手机渲染成一条
- * 用户没发过的「继续」气泡(2026-07 排查发现)。
- */
 export type MobileSystemCardType =
   | SystemCardType
   | 'goal-complete'
   | 'goal-resumed'
+  | 'plugin-model-route'
   | 'context-rebuild'
   | 'auto-resume'
   | 'learn'
-  // session-agent-switch 边界卡(desktop 落库 role='agent_switch',读侧派生)。
   | 'agent-switch'
-  // 代输入结束留痕(隐藏续接行派生)。
   | 'input-handoff'
+  | 'task-move'
   | 'mcp-app';
-export type MobileSystemCardPresentation = SystemCardPresentation;
+export type MobileSystemCardPresentation = SystemCardPresentation & { handoffNotice?: string };
 
-/** goal 达成记录文案(对齐桌面 GoalCompleteCard 的 goal.complete.record)。 */
+const handoffCoverageKeys = {
+  complete: 'message.renderer.handoffCoverageComplete',
+  condensed: 'message.renderer.handoffCoverageCondensed',
+} as const satisfies Record<MobileHandoffCoverage, string>;
+
+export function handoffCoverageKey(data?: Record<string, unknown>) {
+  const coverage = data?.handoffCoverage;
+  if (data?.resumed === true && data.nativeHistory !== 'fallback') {
+    if (coverage === 'complete') return 'message.renderer.resumedComplete';
+    if (coverage === 'condensed') return 'message.renderer.resumedCondensed';
+  }
+  return coverage === 'complete' || coverage === 'condensed' ? handoffCoverageKeys[coverage] : undefined;
+}
+
 function formatGoalCompleteCard(data: Record<string, unknown> | undefined): SystemCardPresentation {
   const turns = typeof data?.turnsUsed === 'number' ? data.turnsUsed : 0;
   const elapsedMs = typeof data?.elapsedMs === 'number' ? data.elapsedMs : 0;
@@ -62,23 +66,8 @@ export function parseMobileLocalSystemCommand(text: string): MobileSystemCardTyp
   return parseLocalSystemCommand(text, MOBILE_LOCAL_SYSTEM_COMMANDS);
 }
 
-/**
- * 出卡前需要「会话在被控端已存在」的本地命令。
- *
- * /context 要向被控端取上下文用量(maker.getContextUsage);/help /cost /pwd /status
- * 都只是本地 projection 与会话行的视图,合成行上照样出得来,不该挡——挡了反而破坏
- * 新建会话「一切正常」的观感。
- */
 export const MOBILE_REMOTE_BACKED_LOCAL_COMMANDS: ReadonlySet<MobileSystemCardType> = new Set(['context']);
 
-/**
- * 这次发送要执行的命令是否需要远端会话已经存在。
- *
- * desktop 命令一律算:手机端白名单(MOBILE_SUPPORTED_DESKTOP_COMMANDS)只有 /learn,
- * 而它就是打被控端蒸馏管线的。会话还没建成时这类命令必须挡住而不是执行 —— 也不能
- * 排队,outbox 的派发动作是「enqueue 一条消息」,命令原样入队 agent 只会当普通文本
- * 忽略(review P1)。
- */
 export function commandNeedsRemoteSession(
   localCommand: MobileSystemCardType | null,
   desktopCommand: { name: string } | null,
@@ -103,9 +92,7 @@ export function buildMobileSystemCardData(
     session: RemoteSession | null;
   },
 ): Record<string, unknown> {
-  // goal / auto-resume / agent-switch 卡的数据由桌面落库行派生,learn 卡的数据由
-  // 发送侧 buildLearnCardData 直接组装,都不走本地 slash 命令的数据组装。
-  if (type === 'goal-complete' || type === 'goal-resumed' || type === 'context-rebuild' || type === 'auto-resume' || type === 'learn' || type === 'agent-switch' || type === 'input-handoff' || type === 'mcp-app') return {};
+  if (type === 'goal-complete' || type === 'goal-resumed' || type === 'plugin-model-route' || type === 'context-rebuild' || type === 'auto-resume' || type === 'learn' || type === 'agent-switch' || type === 'input-handoff' || type === 'task-move' || type === 'mcp-app') return {};
   return buildSystemCardData(type, {
     ...options,
     localCommands: MOBILE_LOCAL_SYSTEM_COMMANDS,
@@ -119,23 +106,37 @@ export function formatMobileSystemCard(
 ): MobileSystemCardPresentation {
   if (type === 'compact') return formatCompactCard(data);
   if (type === 'context-rebuild') return formatContextRebuildCard(data);
+  if (type === 'task-move') return formatTaskMoveCard(data);
   if (type === 'goal-complete') return formatGoalCompleteCard(data);
-  if (type === 'goal-resumed') {
-    // 两种续跑原因共用这张卡, 但说法必须分开(与桌面 GoalResumedCard 同口径):
-    // 上游过载那条只是干等了 60s、**没有**任何容量探测, 说「用量已恢复」是假信息;
-    // 账号限流那条的重置时刻来自账号额度信息, 有依据(review #844 codex P1)。
-    const isCapacity = data?.kind === 'capacity-resumed';
+  if (type === 'plugin-model-route') {
+    const plugin = typeof data?.pluginName === 'string' ? data.pluginName : '';
+    const modelName = typeof data?.modelName === 'string' ? data.modelName : '';
+    const effort = typeof data?.effort === 'string' && data.effort ? data.effort : '';
+    const model = effort ? `${modelName} · ${i18n.t(`models.options.effortLevels.${effort}`, { defaultValue: effort })}` : modelName;
+    const why = data?.why === 'failed' || data?.why === 'unavailable-route' ? data.why : 'no-opinion';
     return {
-      title: i18n.t(
-        isCapacity ? 'message.systemCard.goalCapacityRetry' : 'message.systemCard.goalResumed',
-      ),
+      title: data?.outcome === 'routed'
+        ? i18n.t('message.systemCard.pluginModelRoute.routed', { plugin, model })
+        : i18n.t(`message.systemCard.pluginModelRoute.kept.${why}`, { plugin, model }),
+      ...(data?.outcome === 'routed' && typeof data.reason === 'string' && data.reason ? { body: data.reason } : {}),
+      rows: [],
+    };
+  }
+  if (type === 'goal-resumed') {
+    const key =
+      data?.kind === 'capacity-resumed'
+        ? 'message.systemCard.goalCapacityRetry'
+        : data?.kind === 'network-resumed'
+          ? 'message.systemCard.goalNetworkResumed'
+          : 'message.systemCard.goalResumed';
+    return {
+      title: i18n.t(key),
       rows: [],
     };
   }
   if (type === 'auto-resume') return formatAutoResumeCard(data);
   if (type === 'agent-switch') return formatAgentSwitchCard(data);
   if (type === 'learn') return formatLearnCard(data);
-  // 代输入留痕由 InputHandoffRecordRow 渲染,不走通用卡片。
   if (type === 'input-handoff' || type === 'mcp-app') return { title: '', rows: [] };
   return formatSystemCard(type, data);
 }
@@ -149,8 +150,11 @@ function formatCompactCard(data: Record<string, unknown> | undefined): SystemCar
   const parts = [i18n.t(data?.trigger === 'manual'
     ? 'message.systemCard.compact.manual'
     : 'message.systemCard.compact.auto')];
-  if (preTokens !== undefined && postTokens !== undefined && preTokens > postTokens) {
-    parts.push(i18n.t('message.systemCard.compact.savedTokens', { tokens: formatCompactTokens(preTokens - postTokens) }));
+  if (preTokens !== undefined && postTokens !== undefined && postTokens > 0 && preTokens > postTokens) {
+    parts.push(i18n.t('message.systemCard.compact.tokensBeforeAfter', {
+      before: formatCompactTokens(preTokens),
+      after: formatCompactTokens(postTokens),
+    }));
   }
   if (durationMs) {
     parts.push(durationMs >= 3_600_000
@@ -160,17 +164,36 @@ function formatCompactCard(data: Record<string, unknown> | undefined): SystemCar
   return { title: parts.join(' · '), rows: [] };
 }
 
-function formatContextRebuildCard(data: Record<string, unknown> | undefined): SystemCardPresentation {
+function formatTaskMoveCard(data: Record<string, unknown> | undefined): MobileSystemCardPresentation {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  const other = i18n.t('message.systemCard.taskMove.anotherComputer');
+  const model = data?.model && typeof data.model === 'object'
+    ? data.model as { from?: unknown; to?: unknown }
+    : null;
+  return {
+    title: i18n.t('message.systemCard.taskMove.moved', {
+      from: text(data?.from) || other,
+      to: text(data?.to) || other,
+    }),
+    rows: [],
+    ...(model && text(model.from) && text(model.to)
+      ? { handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: text(model.from), to: text(model.to) }) }
+      : {}),
+  };
+}
+
+function formatContextRebuildCard(data: Record<string, unknown> | undefined): MobileSystemCardPresentation {
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
+  const coverageKey = handoffCoverageKey(data);
   const titleKey = data?.reason === 'pi-prompt-timeout'
     ? 'labelTimeout'
     : data?.reason === 'codex-history-strip' ? 'labelStrip' : 'labelOverflow';
-  // Same terminal marker as desktop: old Chinese handoffs must not be labelled English.
   const englishSource = handoff.trimEnd().endsWith("; the user's new message follows ==");
   return {
     title: i18n.t(`message.systemCard.contextRebuild.${titleKey}`),
+    ...(coverageKey ? { handoffNotice: i18n.t(coverageKey) } : {}),
     ...(handoff.trim() ? {
-      subtitle: i18n.t(englishSource
+      subtitle: i18n.t(coverageKey ? 'message.renderer.handoffContentTitle' : englishSource
         ? 'message.systemCard.contextRebuild.handoffTitleEnglishSource'
         : 'message.systemCard.contextRebuild.handoffTitle'),
       body: handoff,
@@ -188,7 +211,6 @@ function formatAutoResumeCard(data: Record<string, unknown> | undefined): System
   const outcome = data?.outcome === 'succeeded' || data?.outcome === 'failed' ? data.outcome : undefined;
   const hasInterruptionContext = !!(data?.live === true || error || attempt || maxAttempts || sessionTotal || outcome);
   if (!hasInterruptionContext) return { title: i18n.t('message.systemCard.autoResume.separator'), rows: [] };
-  // 供应商组正在换电脑:错误先不呈现,只写「正在换一台电脑继续」。
   const groupSwitchPending = data?.live === true && !!data.groupSwitchPending && typeof data.groupSwitchPending === 'object';
   const title = data?.live === true
     ? groupSwitchPending
@@ -204,40 +226,36 @@ function formatAutoResumeCard(data: Record<string, unknown> | undefined): System
 
 type AgentSwitchTranslate = (key: string, options?: Record<string, unknown>) => string;
 
-/**
- * 远程 Agent:边界行带 toAgentDeviceId 键 = 这次切换把 Agent 换到了另一台电脑上运行
- * (null = 被控电脑本机),标题改说位置;引擎同时换了再以「 · 目标引擎」带上。没换电脑
- * 返回 null,调用方沿用「已从 X 切换到 Y」。名称是切换时的快照,缺名时按位置给通用说法。
- */
 export function formatAgentSwitchLocationLabel(
   data: Record<string, unknown> | undefined,
   translate: AgentSwitchTranslate,
 ): string | null {
   const location = readAgentSwitchLocationTarget(data);
   if (!location) return null;
-  const label = location.kind === 'named'
+  const place = location.kind === 'named'
     ? translate('message.systemCard.agentSwitchLocation', { device: location.name })
     : translate(location.kind === 'thisComputer'
       ? 'message.systemCard.agentSwitchLocationThisComputer'
       : 'message.systemCard.agentSwitchLocationOtherComputer');
-  const from = mobileAgentLabelFromUnknown(data?.fromAgentKind);
-  const to = mobileAgentLabelFromUnknown(data?.toAgentKind);
-  return from === to ? label : `${label} · ${to}`;
+  const fallback = translate('models.pluginEngines.genericName');
+  const from = mobileAgentLabelFromUnknown(data?.fromAgentKind, data?.fromEngineName, fallback);
+  const to = mobileAgentLabelFromUnknown(data?.toAgentKind, data?.toEngineName, fallback);
+  const label = from === to ? place : `${place} · ${to}`;
+  return data?.switchReason === 'quota-rebalance'
+    ? `${label} · ${translate('message.systemCard.agentSwitchLocationQuotaRebalance')}`
+    : label;
 }
 
-/**
- * session-agent-switch 边界卡的纯数据兜底(标题 + 目标模型行)。
- * 注意:实际渲染已改由 MessageRenderer 的 MobileAgentSwitchCard 直接读 data
- * 走「分隔线 + 药丸 + 可展开交接」1:1 对齐桌面 AgentSwitchCard,不再经过本函数;
- * 这里仅保留为 formatMobileSystemCard 在该 union 分支上的类型完备兜底。
- */
 function formatAgentSwitchCard(data: Record<string, unknown> | undefined): SystemCardPresentation {
-  const from = mobileAgentLabelFromUnknown(data?.fromAgentKind);
-  const to = mobileAgentLabelFromUnknown(data?.toAgentKind);
+  const fallback = i18n.t('models.pluginEngines.genericName');
+  const from = mobileAgentLabelFromUnknown(data?.fromAgentKind, data?.fromEngineName, fallback);
+  const to = mobileAgentLabelFromUnknown(data?.toAgentKind, data?.toEngineName, fallback);
   const toModel = typeof data?.toModel === 'string' ? data.toModel : '';
   const rows = toModel ? [{ label: i18n.t('message.systemCard.modelLabel'), value: toModel }] : [];
-  // Phase 2:resumed = 目标引擎续接了自己的停泊原生会话(增量交接)。
-  if (data?.resumed === true) rows.push({ label: i18n.t('message.systemCard.sessionLabel'), value: i18n.t('message.systemCard.sessionResumed') });
+  const coverageKey = handoffCoverageKey(data);
+  if (coverageKey) rows.push({ label: i18n.t('message.systemCard.sessionLabel'), value: i18n.t(coverageKey) });
+  else if (data?.nativeHistory === 'fallback') rows.push({ label: i18n.t('message.systemCard.sessionLabel'), value: i18n.t('message.renderer.sessionFallbackPill') });
+  else if (data?.resumed === true) rows.push({ label: i18n.t('message.systemCard.sessionLabel'), value: i18n.t('message.systemCard.sessionResumed') });
   return {
     title: formatAgentSwitchLocationLabel(data, (key, options) => i18n.t(key, options))
       ?? i18n.t('message.systemCard.agentSwitch', { from, to }),
@@ -245,10 +263,6 @@ function formatAgentSwitchCard(data: Record<string, unknown> | undefined): Syste
   };
 }
 
-/**
- * /learn 启动反馈卡(移动端本地卡,数据来自 desktopSlashCommands.buildLearnCardData)。
- * 蒸馏与评审全在被控端 learn-host:移动端暂无评审 UI,成功态明确引导回桌面端。
- */
 function formatLearnCard(data: Record<string, unknown> | undefined): SystemCardPresentation {
   const runId = typeof data?.runId === 'string' ? data.runId : '';
   if (runId) {

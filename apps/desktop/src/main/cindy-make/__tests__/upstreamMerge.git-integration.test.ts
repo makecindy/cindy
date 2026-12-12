@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import {
   applyUpstreamMerge,
@@ -19,7 +19,7 @@ import { runSourceGit } from '../sourceGit';
 import type { CindyMakeMergeState } from '../../../shared/cindyMakeMerge';
 
 async function fixture(conflict: boolean) {
-  const userData = await mkdtemp(path.join(os.tmpdir(), 'cindy-upstream-merge-'));
+  const userData = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cindy-upstream-merge-')));
   const source = makeSourceCheckoutPath(userData);
   const remote = path.join(userData, 'official');
   const env = {
@@ -93,7 +93,6 @@ it.each(['ahead', 'diverged'] as const)(
   async (relation) => {
     const h = await fixture(false);
     try {
-      // Ahead reproduces a Dev main accidentally compared with an older release.
       if (relation === 'ahead') {
         await h.git(['fetch', h.remote, h.state.upstreamCommit], h.source);
         await h.git(['branch', '--force', 'main', h.state.upstreamCommit], h.source);
@@ -158,7 +157,6 @@ it.each([false, true])(
       await mkdir(external);
       await writeFile(path.join(external, 'keep.txt'), 'shared data');
       if (residue) {
-        // Reproduce Git removing registration but leaving dependency junctions.
         await h.git(['worktree', 'remove', '--force', worktree], h.source);
         await mkdir(path.join(worktree, 'node_modules'), { recursive: true });
         await symlink(
@@ -269,6 +267,22 @@ it('does not force through a lock on a stopped feature candidate', async () => {
   }
 }, 30_000);
 
+it('accepts a profile directory reached through a symlinked parent', async () => {
+  const h = await fixture(false);
+  const alias = h.userData + '-alias';
+  await symlink(h.userData, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    await writeFile(path.join(h.source, 'feature.txt'), 'base\n');
+    const result = await prepareUpstreamMerge(alias, h.state, h.git, async () => {});
+    expect(result.status).toBe('merged');
+    expect(result.commit).toBe(h.state.upstreamCommit);
+    expect(await readFile(path.join(h.source, 'upstream.txt'), 'utf8')).toBe('upstream fix\n');
+  } finally {
+    await rm(alias, { recursive: true, force: true });
+    await h.clean();
+  }
+}, 30_000);
+
 it('rebases locally committed personal changes onto the latest official main and leaves both checkouts clean', async () => {
   const h = await fixture(false);
   try {
@@ -311,8 +325,6 @@ it('rebases locally committed personal changes onto the latest official main and
 it('records the new official baseline before moving the personal source so an interruption is clamped', async () => {
   const h = await fixture(false);
   try {
-    // The process dies right where the source would move: the baseline write
-    // has already happened and the tip has not.
     const saved: CindyMakeMergeState[] = [];
     const crashOnReset: typeof h.git = async (args, cwd, indexFile) => {
       if (args[0] === 'reset')
@@ -324,20 +336,15 @@ it('records the new official baseline before moving the personal source so an in
         saved.push(state);
       }),
     ).rejects.toThrow('simulated crash');
-    // The new baseline is durably recorded first, while the personal tip is unchanged.
     expect(await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).toBe(
       h.state.upstreamCommit,
     );
-    // Exactly the "old tip + new base" combination the base clamp detects: the
-    // recorded base is not the tip's ancestor, and clamping to the shared
-    // history recovers the base the tip really sits on.
     await expect(
       h.git(['merge-base', '--is-ancestor', h.state.upstreamCommit, 'cindy-personal'], h.source),
     ).rejects.toMatchObject({ code: 'gitFailed' });
     expect(
       (await h.git(['merge-base', 'cindy-personal', PERSONAL_UPSTREAM_REF], h.source)).trim(),
     ).toBe(h.baselineCommit);
-    // The retained operation completes the move the crash interrupted.
     const result = await applyUpstreamMerge(h.userData, saved.at(-1)!, h.git);
     expect(result.status).toBe('merged');
     expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(result.commit);
@@ -553,7 +560,6 @@ it('cancels a conflicting update without merging or losing personal edits and ca
     const worktree = mergeWorktree(h.userData, result.id);
     await writeFile(path.join(h.source, 'new-personal.txt'), 'work added while deciding\n');
     await writeFile(path.join(worktree, 'keep.txt'), 'unexpected work\n');
-    // Ordinary worktree removal must refuse unexpected files, with no force-delete fallback.
     await expect(cancelUpstreamMerge(h.userData, result, h.git)).rejects.toBeTruthy();
     expect(await readFile(path.join(worktree, 'keep.txt'), 'utf8')).toBe('unexpected work\n');
     await rm(path.join(worktree, 'keep.txt'));
@@ -569,7 +575,6 @@ it('cancels a conflicting update without merging or losing personal edits and ca
     expect(
       await h.git(['rev-parse', 'refs/cindy-make/backups/' + result.id + '/personal'], h.source),
     ).toBe(result.baselineCommit);
-    // A retry after a crash between deletion and saving the cancelled state is harmless.
     await cancelUpstreamMerge(h.userData, result, h.git);
     const next = await prepareUpstreamMerge(
       h.userData,
@@ -599,7 +604,6 @@ it('isolates conflicts, preserves personal files, and applies a resolved merge i
     expect(await h.git(['diff', '--name-only', '--diff-filter=U'], worktree)).toContain(
       'feature.txt',
     );
-    // A resolver turn that ended with conflicts left waits for the user's answer in its task.
     await expect(applyUpstreamMerge(h.userData, result, h.git)).resolves.toMatchObject({
       status: 'conflict',
       needsInput: true,
@@ -662,7 +666,6 @@ it.each([false, true])(
   async (pendingMerge) => {
     const h = await fixture(true);
     try {
-      // Represent an existing installation whose personal features already have history.
       await h.commit(h.source, 'legacy personal feature');
       const baselineCommit = await h.git(['rev-parse', 'HEAD'], h.source);
       await h.git(['fetch', '--no-tags', h.remote, h.state.upstreamCommit], h.source);
@@ -706,7 +709,6 @@ it.each([false, true])(
       );
       expect(await applyUpstreamMerge(h.userData, state, h.git)).toEqual(result);
       expect(await h.git(['rev-parse', 'HEAD'], worktree)).not.toBe(result.commit);
-      // A new edit arriving after the cleanup snapshot must not be committed or removed.
       let changed = false;
       const racingGit: typeof h.git = async (args, cwd, indexFile) => {
         if (cwd === worktree && args.at(-1) === 'rebase-merge' && !changed) {

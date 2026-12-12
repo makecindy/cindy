@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText, type ThreadMessage } from '../chatServerThreads.js';
-import { buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
+import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 
 const room = '10000000-0000-4000-8000-000000000001';
 const rootA = '20000000-0000-4000-8000-00000000000a';
@@ -22,41 +22,65 @@ describe('thread previews', () => {
   afterEach(() => vi.useRealTimers());
 
   it('uses the snapshot window for active threads without any extra request', () => {
-    const root = message({ id: rootA, replyCount: 3 });
-    // Newest first, like the server snapshot; a deleted reply never previews.
-    const window = fullWindow([reply('r3', rootA), reply('gone', rootA, { deleted: true }), reply('r2', rootA), reply('r1', rootA)]);
-    expect(projection.previews(room, [root], window).get(rootA)!.map(m => m.id)).toEqual(['r2', 'r3']);
+    const root = message({ id: rootA, replyCount: 4 });
+    const window = fullWindow([reply('r3', rootA, { authorId: 'c' }), reply('gone', rootA, { deleted: true }), reply('r2', rootA, { authorId: 'b' }), reply('r1', rootA, { authorId: 'a' }), reply('r0', rootA)]);
+    expect(projection.previews(room, [root], window).get(rootA)!.replies.map(m => m.id)).toEqual(['r2', 'r3']);
+    expect(projection.previews(room, [root], window).get(rootA)!.responders.map(m => m.authorId)).toEqual(['a', 'b', 'c']);
     expect(io.threadPage).not.toHaveBeenCalled();
+  });
+
+  it.each(['snapshot', 'page'] as const)('keeps distinct responders before truncating %s summaries', async source => {
+    const root = message({ id: rootA, replyCount: 6 });
+    const rows = ['A', 'A', 'A', 'B', 'C', 'D'].map((authorId, index) => reply(`r${6 - index}`, rootA, { authorId }));
+    const snapshot = source === 'snapshot' ? fullWindow(rows) : fullWindow([]);
+    io.threadPage.mockResolvedValue(rows);
+    projection.previews(room, [root], snapshot);
+    await projection.settled();
+    const preview = projection.previews(room, [root], snapshot).get(rootA)!;
+    expect(preview.responders.map(row => row.authorId)).toEqual(['C', 'B', 'A']);
+    expect(preview.replies.map(row => row.id)).toEqual(['r5', 'r6']);
+    expect(io.threadPage).toHaveBeenCalledTimes(source === 'snapshot' ? 0 : 1);
+  });
+
+  it.each(['snapshot', 'page'] as const)('does not fetch a third avatar when %s already supplies two summaries', async source => {
+    const root = message({ id: rootA, replyCount: 5 });
+    const live = [reply('r5', rootA, { authorId: 'A' }), reply('r4', rootA, { authorId: 'B' })];
+    const rows = [...live, ...Array.from({ length: 4 }, (_, i) => reply(`deleted-${i}`, rootA, { deleted: true }))];
+    const snapshot = source === 'snapshot' ? fullWindow(rows) : fullWindow([]);
+    io.threadPage.mockResolvedValueOnce(rows).mockResolvedValue([]);
+    projection.previews(room, [root], snapshot);
+    await projection.settled();
+    expect(io.threadPage).toHaveBeenCalledTimes(source === 'snapshot' ? 0 : 1);
+    const preview = projection.previews(room, [root], snapshot).get(rootA)!;
+    expect(preview.replies.map(row => row.id)).toEqual(['r4', 'r5']);
+    expect(preview.responders.map(row => row.authorId)).toEqual(['B', 'A']);
   });
 
   it('treats a short snapshot as the whole history', () => {
     const root = message({ id: rootA, replyCount: 1 });
-    expect(projection.previews(room, [root], [reply('only', rootA)]).get(rootA)!.map(m => m.id)).toEqual(['only']);
+    expect(projection.previews(room, [root], [reply('only', rootA)]).get(rootA)!.replies.map(m => m.id)).toEqual(['only']);
     expect(io.threadPage).not.toHaveBeenCalled();
   });
 
   it('answers at once and fills quiet threads in the background, then asks for one refresh', async () => {
-    const root = message({ id: rootB, replyCount: 2 });
+    const root = message({ id: rootB, replyCount: 3 });
     const page = deferred<ThreadMessage[]>();
     io.threadPage.mockReturnValue(page.promise);
-    // The room is not held back by the thread read.
     expect(projection.previews(room, [root], fullWindow([])).has(rootB)).toBe(false);
     expect(io.threadPage).toHaveBeenCalledWith(room, rootB, 6, undefined);
-    // A refresh while the read is in flight does not start a second one.
     projection.previews(room, [root], fullWindow([]));
     expect(io.threadPage).toHaveBeenCalledTimes(1);
-    page.resolve([reply('b2', rootB), reply('b1', rootB)]);
+    page.resolve([reply('b3', rootB), reply('b2', rootB), reply('b1', rootB)]);
     await projection.settled();
     expect(io.filled).toHaveBeenCalledExactlyOnceWith(room);
-    expect(projection.previews(room, [root], fullWindow([])).get(rootB)!.map(m => m.id)).toEqual(['b1', 'b2']);
+    expect(projection.previews(room, [root], fullWindow([])).get(rootB)!.replies.map(m => m.id)).toEqual(['b2', 'b3']);
     expect(io.threadPage).toHaveBeenCalledTimes(1);
-    // A new reply changes the count, so the cached page is no longer trusted.
-    projection.previews(room, [{ ...root, replyCount: 3 }], fullWindow([]));
+    projection.previews(room, [{ ...root, replyCount: 4 }], fullWindow([]));
     expect(io.threadPage).toHaveBeenCalledTimes(2);
   });
 
   it('reads further back when deleted replies fill the newest page', async () => {
-    const root = message({ id: rootB, replyCount: 2 });
+    const root = message({ id: rootB, replyCount: 3 });
     const tombstones = Array.from({ length: 5 }, (_, i) => reply(`gone-${i}`, rootB, { deleted: true }));
     const older = reply('old-1', rootB);
     io.threadPage
@@ -67,7 +91,7 @@ describe('thread previews', () => {
     const before = [...tombstones, reply('x', rootB)].reduce((min, m) => Math.min(min, Number(m.seq)), Infinity);
     expect(io.threadPage).toHaveBeenNthCalledWith(2, room, rootB, 6, expect.any(String));
     expect(Number(io.threadPage.mock.calls[1]![3])).toBeLessThanOrEqual(before);
-    expect(projection.previews(room, [root], fullWindow([])).get(rootB)!.map(m => m.id)).toEqual(['old-1', 'newest']);
+    expect(projection.previews(room, [root], fullWindow([])).get(rootB)!.replies.map(m => m.id)).toEqual(['old-1', 'newest']);
   });
 
   it('stops reading back once history ends or after a bounded number of pages', async () => {
@@ -103,10 +127,9 @@ describe('thread previews', () => {
     io.threadPage.mockResolvedValue([reply('b3', rootB), reply('b2', rootB), reply('b1', rootB)]);
     projection.previews(room, [root], fullWindow([]));
     await projection.settled();
-    // An older reply is deleted while b4 arrives: still three replies.
     const newest = reply('b4', rootB);
     const previews = projection.previews(room, [root], fullWindow([newest]));
-    expect(previews.get(rootB)!.map(m => m.id)).toEqual(['b3', 'b4']);
+    expect(previews.get(rootB)!.replies.map(m => m.id)).toEqual(['b3', 'b4']);
     expect(io.threadPage).toHaveBeenCalledTimes(1);
   });
 
@@ -153,7 +176,6 @@ describe('share sources', () => {
     expect(io.message).not.toHaveBeenCalled();
     const other = '40000000-0000-4000-8000-000000000002';
     io.message.mockResolvedValue(reply(other, rootA));
-    // Still being read: absent, so the caller shows a loading state rather than the card text.
     expect(projection.shareSources(room, [share('s2', other), share('s3', other)], []).has(other)).toBe(false);
     projection.shareSources(room, [share('s2', other)], []);
     await projection.settled();
@@ -202,12 +224,11 @@ describe('late reads after a reset or invalidation', () => {
     if (clear === 'reset') projection.reset(); else projection.invalidate(room, 'b1');
     stale.resolve([reply('b1', rootB)]);
     await projection.settled();
-    // The stale copy is dropped, but the reader is still told to look again.
     expect(io.filled).toHaveBeenCalledWith(room);
     projection.previews(room, [root], fullWindow([]));
     await projection.settled();
     expect(io.threadPage).toHaveBeenCalledTimes(2);
-    expect(projection.previews(room, [root], fullWindow([])).get(rootB)![0]!.revision).toBe(2);
+    expect(projection.previews(room, [root], fullWindow([])).get(rootB)!.replies[0]!.revision).toBe(2);
   });
 
   it.each(['reset', 'invalidate'] as const)('does not let a share source read started before %s refill the cache', async (clear) => {
@@ -231,7 +252,6 @@ describe('late reads after a reset or invalidation', () => {
     let fail!: (error: Error) => void;
     io.message.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; })).mockResolvedValue(reply(sourceId, rootA));
     projection.shareSources(room, [share], []);
-    // An unrelated edit: the refresh it causes skips the read still in flight.
     if (clear === 'reset') projection.reset(); else projection.invalidate(room, 'another-message');
     expect(projection.shareSources(room, [share], []).has(sourceId)).toBe(false);
     fail(new Error('offline'));
@@ -258,7 +278,6 @@ describe('late reads after a reset or invalidation', () => {
     await projection.settled();
     expect(io.message).toHaveBeenCalledTimes(1);
     expect(projection.shareSources(room, [share], []).get(sourceId)?.id).toBe(sourceId);
-    // A reset still raises every room.
     const edited = projection.version(otherRoom);
     projection.reset();
     expect(projection.version(room)).toBeGreaterThan(before);
@@ -272,6 +291,10 @@ describe('reply summaries', () => {
     expect(threadPreviewText(files)).toBe('第一行 第二行');
     expect(threadPreviewAttachments(files, block => block.caption!)).toEqual([{ name: 'shot.PNG', category: 'image' }, { name: 'notes.pdf', category: 'file' }]);
     expect(threadPreviewText(reply('long', rootA, { content: [{ type: 'text', text: 'x'.repeat(400) }] }))).toHaveLength(280);
+    const emoji = reply('emoji', rootA, { content: [{ type: 'text', text: `${'x'.repeat(279)}😀 tail` }] });
+    expect(threadPreviewText(emoji)).toBe('x'.repeat(279));
+    expect(buildBotGroupThreadShareCard({ messageId: 'm', threadRootId: rootA, authorName: 'A', text: threadPreviewText(emoji) }).fallback)
+      .not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
     expect(isShareableThreadReply(files)).toBe(true);
     expect(isShareableThreadReply(message({ id: 'root' }))).toBe(false);
     expect(isShareableThreadReply(reply('d', rootA, { deleted: true }))).toBe(false);
@@ -290,7 +313,6 @@ describe('recovering from a failed read in a quiet room', () => {
     const io = makeIo();
     const projection = createThreadProjection(io);
     io.message.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(reply(sourceId, rootA));
-    // The adapter answers `filled` by reading again, like a push would.
     io.filled.mockImplementation(() => { projection.shareSources(room, [share], []); });
     projection.shareSources(room, [share], []);
     await projection.settled();
@@ -315,14 +337,14 @@ describe('recovering from a failed read in a quiet room', () => {
     await projection.settled();
     await vi.advanceTimersByTimeAsync(1_000);
     projection.invalidate(room, sourceId);
-    io.message.mockResolvedValue(null); // The source was deleted.
+    io.message.mockResolvedValue(null);
     io.threadPage.mockResolvedValue([reply(sourceId, rootA, { content: [{ type: 'text', text: 'edited' }] })]);
     read(room); read('other-room');
     await projection.settled();
     const requests = kind === 'source' ? io.message.mock.calls : io.threadPage.mock.calls;
     expect(requests.map(([id]) => id)).toEqual([room, 'other-room', room]);
     if (kind === 'source') expect(read(room).get(sourceId)).toBeNull();
-    else expect(read(room).get(rootA)).toEqual([expect.objectContaining({ content: [{ type: 'text', text: 'edited' }] })]);
+    else expect(read(room).get(rootA)).toMatchObject({ replies: [expect.objectContaining({ content: [{ type: 'text', text: 'edited' }] })] });
     io.filled.mockClear();
     await vi.advanceTimersByTimeAsync(29_000);
     expect(io.filled.mock.calls).toEqual([['other-room']]);
@@ -345,15 +367,13 @@ describe('recovering from a failed read in a quiet room', () => {
       await projection.settled();
       if (io.threadPage.mock.calls.length > before) { gaps.push(Date.now() - last); last = Date.now(); }
     }
-    // 5 automatic retries with doubling gaps, then it waits for a push or a reopen.
     expect(io.threadPage).toHaveBeenCalledTimes(6);
     expect(gaps).toEqual([30_000, 60_000, 120_000, 240_000, 480_000]);
-    // Once it has given up, the next push or reopening reads again at once.
     io.threadPage.mockResolvedValue([reply('r1', rootB)]);
     projection.previews(room, [root], fullWindow([]));
     await projection.settled();
     expect(io.threadPage).toHaveBeenCalledTimes(7);
-    expect(projection.previews(room, [root], fullWindow([])).get(rootB)?.map(item => item.id)).toEqual(['r1']);
+    expect(projection.previews(room, [root], fullWindow([])).get(rootB)?.replies.map(item => item.id)).toEqual(['r1']);
   });
 
   it.each(['dispose', 'reset'] as const)('cancels a pending retry on %s', async (stop) => {
@@ -385,19 +405,18 @@ describe('one wake-up per room with several failed reads', () => {
       return reply(id, rootA);
     });
     io.filled.mockImplementation(() => { projection.shareSources(room, shares, []); });
-    projection.shareSources(room, [shares[0]!], []);       // A fails at t0 → due t30
+    projection.shareSources(room, [shares[0]!], []);
     await projection.settled();
     await vi.advanceTimersByTimeAsync(5_000);
-    projection.shareSources(room, [shares[1]!], []);       // B fails at t5 → due t35
+    projection.shareSources(room, [shares[1]!], []);
     await projection.settled();
-    await vi.advanceTimersByTimeAsync(25_000);             // t30: A retried and recovered; B not yet due
+    await vi.advanceTimersByTimeAsync(25_000);
     await projection.settled();
     expect(projection.shareSources(room, shares, []).get(idA)?.id).toBe(idA);
     expect(projection.shareSources(room, shares, []).has(idB)).toBe(false);
-    await vi.advanceTimersByTimeAsync(5_000);              // t35: nothing else happens in the room
+    await vi.advanceTimersByTimeAsync(5_000);
     await projection.settled();
     expect(projection.shareSources(room, shares, []).get(idB)?.id).toBe(idB);
-    // Both recovered: no further wake-ups.
     io.filled.mockClear();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(io.filled).not.toHaveBeenCalled();
@@ -423,7 +442,6 @@ describe('one wake-up per room with several failed reads', () => {
     expect(reads(idA)).toBe(6);
     expect(reads(idB)).toBe(2);
     expect(projection.shareSources(room, shares, []).get(idB)?.id).toBe(idB);
-    // A gave up and B recovered: the room has nothing left to wake up for.
     io.filled.mockClear();
     await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
     expect(io.filled).not.toHaveBeenCalled();
@@ -441,5 +459,160 @@ describe('one wake-up per room with several failed reads', () => {
     projection[stop]();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(io.filled).not.toHaveBeenCalled();
+  });
+
+  it('strips quote cards and Markdown link URLs from threadPreviewText', () => {
+    const quoted = message({
+      id: 'quoted-root',
+      content: [
+        buildBotGroupQuoteCard({
+          messageId: rootA,
+          authorName: 'Alice',
+          authorKind: 'user',
+          excerpt: 'Original long quote',
+          attachmentCount: 0,
+          attachmentName: null,
+          sequence: 1,
+        }),
+        { type: 'text', text: '已提交 [PR #13080](https://github.com/makecindy/cindy/pull/13080) 供验收' },
+      ],
+    });
+    expect(threadPreviewText(quoted)).toBe('已提交 PR #13080 供验收');
+  });
+});
+
+describe('summaryReplies targeted invalidation and concurrency', () => {
+  it('commits unaffected summaryReplies and sources when an unrelated message is invalidated in flight', async () => {
+    const summaryThreadPage = vi.fn();
+    const io = { ...makeIo(), summaryThreadPage };
+    const projection = createThreadProjection(io);
+    const pageA = deferred<ThreadMessage[]>();
+    const pageB = deferred<ThreadMessage[]>();
+    const rootMsgA = deferred<ThreadMessage | null>();
+    summaryThreadPage.mockImplementation((_r: string, id: string) => (id === rootA ? pageA.promise : pageB.promise));
+    io.message.mockReturnValueOnce(rootMsgA.promise);
+
+    projection.sources(room, [rootA], []);
+    projection.summaryReplies(room, [
+      { rootId: rootA, expectedReplyCount: 1, knownReplies: [] },
+      { rootId: rootB, expectedReplyCount: 1, knownReplies: [] },
+    ], false);
+
+    projection.invalidate(room, 'main-chat-streaming-card');
+    projection.invalidate(room, 'b1');
+
+    rootMsgA.resolve(message({ id: rootA, replyCount: 1 }));
+    pageA.resolve([reply('a1', rootA)]);
+    pageB.resolve([reply('b1', rootB)]);
+    await projection.settled();
+
+    expect(io.threadPage).not.toHaveBeenCalled();
+    expect(summaryThreadPage).toHaveBeenCalledTimes(2);
+    expect(projection.sources(room, [rootA], []).get(rootA)?.id).toBe(rootA);
+    const after = projection.summaryReplies(room, [
+      { rootId: rootA, expectedReplyCount: 1, knownReplies: [] },
+      { rootId: rootB, expectedReplyCount: 1, knownReplies: [] },
+    ], false);
+    expect(after.get(rootA)?.map(item => item.id)).toEqual(['a1']);
+    expect(after.has(rootB)).toBe(false);
+    expect(summaryThreadPage).toHaveBeenCalledTimes(3);
+    expect(io.message).toHaveBeenCalledTimes(1);
+  });
+
+  it('purges one room on forgetRoom and drops its in-flight reads without clearing other rooms', async () => {
+    const otherRoom = '10000000-0000-4000-8000-000000000002';
+    const io = makeIo();
+    const projection = createThreadProjection(io);
+    const inFlightRoot = deferred<ThreadMessage | null>();
+    io.message.mockImplementation((r: string, id: string) => (r === room && id === rootA ? inFlightRoot.promise : Promise.resolve(message({ id, replyCount: 1 }))));
+
+    projection.sources(room, [rootA], []);
+    projection.sources(otherRoom, [rootB], []);
+    await vi.waitFor(() => expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB));
+
+    projection.forgetRoom(room);
+    inFlightRoot.resolve(message({ id: rootA, replyCount: 1 }));
+    await projection.settled();
+
+    expect(projection.sources(room, [rootA], []).has(rootA)).toBe(false);
+    expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB);
+  });
+
+  it('aborts remaining hydration reads on 429 and still notifies filled so syncing clears', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const summaryThreadPage = vi.fn();
+    const io = { ...makeIo(), summaryThreadPage };
+    const projection = createThreadProjection(io);
+    const rateLimited = Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + 45_000 });
+    summaryThreadPage.mockRejectedValue(rateLimited);
+
+    const entries = Array.from({ length: 12 }, (_, i) => ({
+      rootId: `20000000-0000-4000-8000-000000001${String(i).padStart(3, '0')}`,
+      expectedReplyCount: 2,
+      knownReplies: [] as ThreadMessage[],
+    }));
+    projection.summaryReplies(room, entries, false);
+    await projection.settled();
+
+    expect(summaryThreadPage.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(projection.hasPending(room)).toBe(false);
+    expect(io.filled).toHaveBeenCalledWith(room);
+
+    io.message.mockClear();
+    projection.sources(room, [rootA], [], { notifyOnFail: true });
+    expect(io.message).not.toHaveBeenCalled();
+    projection.dispose();
+  });
+
+  it('caps automatic 429 cooldown wakeups across multi-root hydration and resumes after invalidation', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const summaryThreadPage = vi.fn();
+      const io = { ...makeIo(), summaryThreadPage };
+      const projection = createThreadProjection(io);
+      summaryThreadPage.mockImplementation(() => Promise.reject(
+        Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + 60_000 }),
+      ));
+      const entries = Array.from({ length: 12 }, (_, i) => ({
+        rootId: `20000000-0000-4000-8000-000000002${String(i).padStart(3, '0')}`,
+        expectedReplyCount: 2,
+        knownReplies: [] as ThreadMessage[],
+      }));
+      io.filled.mockImplementation(() => {
+        projection.summaryReplies(room, entries, false);
+      });
+
+      projection.summaryReplies(room, entries, false);
+      await projection.settled();
+
+      for (let m = 0; m < 45; m += 1) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await projection.settled();
+      }
+      expect(summaryThreadPage.mock.calls.length).toBe(16);
+
+      summaryThreadPage.mockImplementation(async (_r: string, id: string) => [reply(`ok-${id}`, id)]);
+      projection.invalidate(room, 'push-recovery');
+      projection.summaryReplies(room, entries, false);
+      await projection.settled();
+      expect(projection.summaryReplies(room, entries, false).get(entries[0]!.rootId)?.[0]?.id).toBe(`ok-${entries[0]!.rootId}`);
+      projection.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches fallback previews when caller signals raw snapshot was not short despite filtered length < 100', async () => {
+    const io = makeIo();
+    const projection = createThreadProjection(io);
+    const root = message({ id: rootA, replyCount: 2 });
+    const olderReplies = [reply('r2', rootA), reply('r1', rootA)];
+    const filteredSnapshot = Array.from({ length: 98 }, (_, i) => message({ id: `shown-${i}` }));
+    io.threadPage.mockResolvedValue(olderReplies);
+
+    projection.previews(room, [root], filteredSnapshot, false);
+    await projection.settled();
+    expect(io.threadPage).toHaveBeenCalledTimes(1);
+    expect(projection.previews(room, [root], filteredSnapshot, false).get(rootA)?.replies.map(r => r.id)).toEqual(['r1', 'r2']);
   });
 });

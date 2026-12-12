@@ -1,20 +1,5 @@
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 // @vitest-environment jsdom
-
-/**
- * agentActionRowRendering.test.ts
- * ---------------------------------------------------------------------------
- * issue #450 — AgentActionRow / AgentActionsBlock 的 DOM 级渲染断言(jsdom +
- * testing-library),覆盖源码扫描测试覆盖不到的「实际渲染出什么」:
- *
- *   - Bash 有 description:description 独立成句、动词 label 隐藏、hover
- *     title = 命令原文
- *   - 无 description(codex exec / 模型漏填):动词 + 命令回退
- *   - MCP 行:`server · tool` 人话形态
- *   - 状态图标:running spinner / done 灰勾(经 aria-label);块头 Bot ↔
- *     spinner 切换;settledIds(orca 隐藏结果)按 done 渲染
- *   - 友好命令不重复显示次行，点击后仍可查看命令原文
- *   - Codex file_change 与 Claude 文件编辑共用 diff lightbox
- */
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +14,6 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  // Image delivery uses production translations; other rows retain stable key-based assertions.
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       key.startsWith('chat.imageDelivery.')
@@ -42,8 +26,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
   }),
 }));
 
-// Lightbox 家族与文件 chip 菜单只在交互后出现,渲染测试不涉及 — mock 掉,
-// 避免拖进重型依赖(DiffView / 文稿浏览器)。
 vi.mock('@/components/chat/TextLightbox', () => ({
   formatBytes: (bytes: number) => `${bytes / 1024} KB`,
   TextLightbox: () => null,
@@ -66,12 +48,12 @@ vi.mock('@/lib/localPathResolver', () => ({ toLocalFileUrl: (p: string) => `xdt-
 import { AgentActionRow, humanizeDocumentToolResult } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { AgentActionsBlock } from '@/components/chat/AgentActionsBlock';
+import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
+import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 afterEach(cleanup);
-// useExpandedBlockMemory 是 module-level 内存态,blockId(agent:<clientId>)
-// 相同会让展开状态跨用例泄漏 — 每个用例前清空。
 beforeEach(() => {
   expandMemory.reset();
   ghostFixtures.ghosts = [];
@@ -87,8 +69,29 @@ const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage =
   toolInput,
 });
 
+it('keeps the opened Write snapshot when its chip leaves the running group', () => {
+  const calls = Array.from({ length: 4 }, (_, index) =>
+    mkTool(String(index), 'Write', { file_path: `/repo/file-${index}.ts`, content: `snapshot-${index}` }));
+  const group = (count: number) => createElement(WorkGroupBlock, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    blockId: 'work:preview', isStreaming: true,
+    childItems: [{ kind: 'tools', key: 'tools', toolCalls: calls.slice(0, count),
+      resultMap: new Map(), settledIds: new Set<string>() }],
+  });
+  const stream = (count: number, key = 'task') => createElement(FilePreviewLightboxProvider, { key }, group(count));
+  const view = render(stream(3));
+  const chip = screen.getByText('file-0.ts');
+  fireEvent.click(chip);
+  expect(document.body.textContent).toContain('snapshot-0');
+  view.rerender(stream(4));
+  expect(chip.isConnected).toBe(false);
+  expect(document.body.textContent).toContain('snapshot-0');
+  view.rerender(stream(4, 'next-task'));
+  expect(document.body.textContent).not.toContain('snapshot-0');
+});
+
 it.each(['ContextMenu', 'F10'])('passes the focused tool row to its file menu (%s)', (key) => {
-  render(createElement(AgentActionRow, {
+  render(createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
     message: mkTool('read-file', 'Read', { file_path: '/repo/example.ts' }),
   }));
   const row = screen.getByRole('button');
@@ -112,7 +115,7 @@ describe('AgentActionRow — ghost_call 插件名称', () => {
     const toolInput = namespace === undefined
       ? { ghost_id: ghostId, tool: 'echo' }
       : { ghost_id: ghostId, namespace, tool: 'echo' };
-    render(createElement(AgentActionRow, {
+    render(createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
       message: mkTool('ghost', 'mcp__cindy__ghost_call', toolInput),
     }));
   };
@@ -201,7 +204,7 @@ describe('document tool result presentation', () => {
 describe('AgentActionRow — 行主文案', () => {
   it('Bash 有 description:显示描述、隐藏动词、hover title 为命令原文', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'git status', description: '查看工作区状态' }),
       }),
     );
@@ -210,9 +213,22 @@ describe('AgentActionRow — 行主文案', () => {
     expect(screen.queryByText('chat.agentActionRow.verb.ran')).toBeNull();
   });
 
+  it('ACP 把整条命令当工具名时:标签单行截断但保留完整原文供悬停', () => {
+    const command = "python3 - <<'PY'\nprint('sample')\nPY";
+    render(
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('t1', command, {}),
+      }),
+    );
+    const label = screen.getByText(/python3 - <<'PY'/);
+    expect(label.textContent).toBe(command);
+    expect(label.className).toContain('truncate');
+    expect(label.getAttribute('title')).toBe(command);
+  });
+
   it('工作动作模式:Bash 首行保留 description，命令原文收进点击详情', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'git status', description: '查看工作区状态' }),
         showRawCommand: true,
       }),
@@ -225,7 +241,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('exec 无法分类时回退为动词 + 命令文本', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'exec', { command: 'docker ps' }),
       }),
     );
@@ -235,7 +251,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('工作动作模式:历史 Codex wrapper 无 displayCommand 也会友好化并在详情解包', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'exec', {
           command: "/bin/zsh -lc 'git status --short'",
         }),
@@ -251,7 +267,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('工作动作模式:无法识别的命令仍用第二行原文兜底', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'exec', { command: 'docker ps' }),
         showRawCommand: true,
       }),
@@ -267,7 +283,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('exec 带 codex commandActions:意图动词 + 目标,hover 保留命令原文', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'exec', {
           command: 'rg -n useMemo src/renderer | head -40',
           commandActions: [
@@ -289,18 +305,17 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('exec 无 commandActions 时本地规则解析意图:pnpm test → 运行测试动词', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'exec', { command: 'pnpm --filter desktop test' }),
       }),
     );
     expect(screen.getByText('chat.agentActionRow.verb.ranTests')).toBeTruthy();
-    // 无 target 的意图首行只留完整标题，真实命令由工作过程的次行/详情承载。
     expect(screen.queryByText('pnpm --filter desktop test')).toBeNull();
   });
 
   it('MCP 行:显示 server · tool 人话标签,title 保留原始 toolName', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'mcp__feishu__read_by_url', { url: 'https://f.cn/doc' }),
       }),
     );
@@ -311,7 +326,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('file_change:主行显示文件数与总 diff，点击后直接进入共享 diff lightbox', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'file_change', {
           changes: [
             {
@@ -345,7 +360,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('file_change:单文件重命名直接显示源文件和目标文件', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'file_change', {
           changes: [
             {
@@ -364,7 +379,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('pi bash:小写工具名照样解析出意图动词,不再是「调用 bash」', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'bash', { command: 'git status' }),
       }),
     );
@@ -375,7 +390,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('pi bash:无法分类的命令回退为运行动词 + 命令原文', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'bash', { command: 'docker ps' }),
       }),
     );
@@ -385,7 +400,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('pi read:path 字段渲染成文件 chip 与读取动词', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'read', { path: '/repo/src/app.ts' }),
       }),
     );
@@ -396,14 +411,14 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('pi grep / find:搜索动词 + 搜索目标', () => {
     const { rerender } = render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'grep', { pattern: 'TODO', path: 'src/' }),
       }),
     );
     expect(screen.getByText('chat.agentActionRow.verb.searched')).toBeTruthy();
     expect(screen.getByText('TODO')).toBeTruthy();
     rerender(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'find', { pattern: '**/*.spec.ts' }),
       }),
     );
@@ -413,7 +428,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('pi write:创建动词 + 行内 +N 统计,点击进共享 diff lightbox', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'write', { path: '/repo/src/new.ts', content: 'a\nb' }),
       }),
     );
@@ -427,7 +442,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('pi edit:edits[].oldText/newText 汇成编辑动词与 diff lightbox', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'edit', {
           path: '/repo/src/app.ts',
           edits: [{ oldText: 'old', newText: 'new' }],
@@ -443,11 +458,9 @@ describe('AgentActionRow — 行主文案', () => {
     expect(document.body.textContent).toContain('"newString":"new"');
   });
 
-  // pi 0.83.0 的 edit 同时接受 legacy 顶层单段(LegacyEditToolInput);只认 edits[]
-  // 会让这种事件退化成空 diff 与 +0 -0。
   it('pi edit:legacy 顶层 oldText/newText 也给出真实统计与非空 diff', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'edit', {
           path: '/repo/src/app.ts',
           oldText: 'old A\nold B',
@@ -462,20 +475,19 @@ describe('AgentActionRow — 行主文案', () => {
     fireEvent.click(screen.getByRole('button'));
     expect(document.body.textContent).toContain('"oldString":"old A\\nold B"');
     expect(document.body.textContent).toContain('"newString":"new A"');
-    // 空 diffs 数组会渲染成 "diffs":[] —— 明确断死它没退化。
     expect(document.body.textContent).not.toContain('"diffs":[]');
   });
 
   it('状态图标:running / done 经 aria-label 可达,缺省为 done', () => {
     const { rerender } = render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'ls' }),
         status: 'running',
       }),
     );
     expect(screen.getByLabelText('chat.agentActionRow.status.running')).toBeTruthy();
     rerender(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'ls' }),
       }),
     );
@@ -484,13 +496,12 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('就地展开区:命令原文保留,不再出现 # description 重复行', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'git status', description: '查看工作区状态' }),
         toolResult: 'clean',
       }),
     );
     fireEvent.click(screen.getByRole('button'));
-    // 展开后 <pre> 里是命令原文;description 只在行主文案出现一次,无 "# " 前缀行。
     expect(screen.getByText('git status')).toBeTruthy();
     expect(screen.getAllByText('查看工作区状态')).toHaveLength(1);
     expect(screen.queryByText(/^# /)).toBeNull();
@@ -498,7 +509,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('已精简的工具结果显示释放提示与原始大小', () => {
     render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'git status' }),
         toolResult: JSON.stringify({
           type: 'tool_result_compacted',
@@ -516,7 +527,7 @@ describe('AgentActionRow — 行主文案', () => {
 
   it('exposes the tool clientId as a viewport child anchor', () => {
     const { container } = render(
-      createElement(AgentActionRow, {
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         message: mkTool('t1', 'Bash', { command: 'ls' }),
       }),
     );
@@ -526,13 +537,13 @@ describe('AgentActionRow — 行主文案', () => {
 
 describe('AgentActionsBlock — 状态判定与块头', () => {
   const expandBlock = () => {
-    // 块默认折叠;首个 button 是块头,点击展开行列表。
     fireEvent.click(screen.getAllByRole('button')[0]);
   };
 
   it('streaming 中无 result 的行 running,有 result 的行 done;块头出现 spinner', () => {
     const { container } = render(
       createElement(AgentActionsBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         toolCalls: [
           mkTool('t1', 'Bash', { command: 'ls' }),
           mkTool('t2', 'Bash', { command: 'pwd' }),
@@ -551,6 +562,7 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
   it('settledIds(被隐藏的 orca 空结果)按 done 渲染,不出现永久 spinner', () => {
     const { container } = render(
       createElement(AgentActionsBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         toolCalls: [mkTool('t1', 'mcp__orca_worker_bridge__send_to_lead', { message: 'hi' })],
         resultMap: new Map(),
         settledIds: new Set(['t1']),
@@ -565,6 +577,7 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
   it('非 streaming(历史 / 中断会话)一律 done,即便没有 result', () => {
     const { container } = render(
       createElement(AgentActionsBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
         toolCalls: [mkTool('t1', 'Bash', { command: 'ls' })],
         resultMap: new Map(),
       }),
@@ -573,10 +586,112 @@ describe('AgentActionsBlock — 状态判定与块头', () => {
     expandBlock();
     expect(screen.getByLabelText('chat.agentActionRow.status.done')).toBeTruthy();
   });
+
+  it('formats collab:* control calls without exposing raw JSON or thread UUIDs and collapses consecutive collab:wait rows', () => {
+    const uuid1 = '019d8f44-1111-7222-8333-444444444444';
+    const uuid2 = '019d8f44-2222-7222-8333-444444444444';
+
+    render(
+      createElement(AgentActionRow, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('w1', 'collab:wait', {
+          senderThreadId: uuid1,
+          receiverThreadIds: [],
+          targets: ['scout', 'reviewer'],
+          targetCount: 2,
+        }),
+        toolResult: 'completed',
+      }),
+    );
+    expect(screen.getByText('chat.agentActionRow.collab.wait')).toBeTruthy();
+    expect(screen.getByText('scout, reviewer')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect(document.body.textContent).not.toContain('senderThreadId');
+    expect(document.body.textContent).not.toContain(uuid1);
+    expect(screen.getByText('chat.agentActionRow.collab.targets')).toBeTruthy();
+    expect(screen.getByText('chat.agentActionRow.status.done')).toBeTruthy();
+    cleanup();
+
+    render(
+      createElement(AgentActionRow, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('w-legacy', 'collab:wait', {
+          senderThreadId: uuid1,
+          receiverThreadIds: [uuid1, uuid2],
+        }),
+        toolResult: `${uuid1}: done`,
+      }),
+    );
+    expect(screen.getByText('chat.agentActionRow.collab.waitCount:2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect(document.body.textContent).not.toContain(uuid1);
+    expect(document.body.textContent).not.toContain(uuid2);
+    expect(screen.getByText('chat.agentActionRow.collab.targetCount:2')).toBeTruthy();
+    cleanup();
+
+    render(
+      createElement(AgentActionRow, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('send-1', 'collab:sendInput', {
+          senderThreadId: uuid1,
+          receiverThreadIds: [uuid2],
+          targets: ['scout'],
+          prompt: 'Check the failing test',
+        }),
+      }),
+    );
+    expect(screen.getByText('chat.agentActionRow.collab.sendInput')).toBeTruthy();
+    expect(screen.getByText('scout')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect(document.body.textContent).not.toContain('senderThreadId');
+    expect(document.body.textContent).not.toContain(uuid2);
+    expect(screen.getByText(/chat\.agentActionRow\.collab\.prompt/)).toBeTruthy();
+    cleanup();
+
+    const { container } = render(
+      createElement(AgentActionsBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        toolCalls: [
+          mkTool('wait-1', 'collab:wait', { targets: ['scout'], targetCount: 1 }),
+          mkTool('wait-2', 'collab:wait', { targets: ['scout'], targetCount: 1 }),
+          mkTool('wait-3', 'collab:wait', { targets: ['scout'], targetCount: 1 }),
+        ],
+        resultMap: new Map([
+          ['wait-1', ''],
+          ['wait-2', ''],
+        ]),
+        settledIds: new Set(['wait-1', 'wait-2']),
+        isSessionStreaming: true,
+      }),
+    );
+    expandBlock();
+    expect(screen.getAllByText('chat.agentActionRow.collab.wait')).toHaveLength(1);
+    expect(container.querySelector('[data-agent-action-repeat-count="3"]')?.textContent).toBe('×3');
+    expect(screen.getByLabelText('chat.agentActionRow.status.running')).toBeTruthy();
+    cleanup();
+
+    const distinct = render(
+      createElement(AgentActionsBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        toolCalls: [
+          mkTool('wait-scout', 'collab:wait', { targets: ['scout'], targetCount: 1 }),
+          mkTool('wait-reviewer', 'collab:wait', { targets: ['reviewer'], targetCount: 1 }),
+        ],
+        resultMap: new Map([
+          ['wait-scout', 'scout: completed'],
+          ['wait-reviewer', 'reviewer: completed'],
+        ]),
+        isSessionStreaming: false,
+      }),
+    );
+    expandBlock();
+    expect(screen.getAllByText('chat.agentActionRow.collab.wait')).toHaveLength(2);
+    expect(screen.getByText('scout')).toBeTruthy();
+    expect(screen.getByText('reviewer')).toBeTruthy();
+    expect(distinct.container.querySelector('[data-agent-action-repeat-count]')).toBeNull();
+  });
 });
 
-// #6412 / PR #6420: real locale lookup catches misplaced keys hidden by the previous identity mock.
-// The retry button must display translated text and target the existing artifact on the task host.
 it.each(['local', 'device'] as const)('retries image delivery through the %s task route without sending a model message', async (kind) => {
   const retry = vi.fn(async () => {});
   const invoke = vi.fn(async () => {});
@@ -585,7 +700,7 @@ it.each(['local', 'device'] as const)('retries image delivery through the %s tas
   try {
     render(createElement(ChatSessionFileProvider, { value: {
       sessionId: 'task', workingDir: '/task', origin: kind === 'device' ? { kind, deviceId: 'task-host' } : { kind },
-    }, children: createElement(AgentActionRow, {
+    }, children: createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
       message: mkTool('image', 'imagegen', {}),
       toolResult: JSON.stringify({ kind: 'generation', native_image_delivery: { id: 'a'.repeat(64), state: 'failed' } }),
     }) }));

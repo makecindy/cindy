@@ -1,19 +1,3 @@
-/**
- * 区域代号的跨机制一致性 —— 界面展示(走 i18n)与常量(走 CINDY_REGION_CODE)必须
- * 对同一个区域给出同一个代号,且各条消费链路之间不得互相漂移。
- *
- * 为什么需要专门一测:界面文案与常量走的是不同机制(界面按 DESIGN.md §16.3 要求走
- * i18n,便于日后改判为可译文案;issue 正文直接落常量,因为读者是维护者、不跟随界面
- * 语言)。机制不同就没有编译期约束——改了一边的取值、或新增区域 / 新增消费链路只补了
- * 一边,typecheck 与各自的单测都不会响。issue 链路还额外有「卡片展示的就是最终写进
- * issue 正文的内容」这条契约,漂移会直接骗到用户;侧栏版本行与登录页徽标则会让同一个
- * 构建在不同界面报出不同的区域身份。这一测就是补上那道缺失的信号。
- *
- * 当前覆盖三条消费链路:issue 提交确认卡片、侧栏用户卡片版本行、登录页标题旁区域
- * 徽标。**新增消费链路时把它的 i18n 命名空间加进 CONSUMERS 即可**,不要另写一份平行
- * 断言——漏进表就等于那条链路不受约束(2026-07-29 review 即因此漏掉登录页徽标)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { readFileSync } from 'node:fs';
@@ -38,23 +22,10 @@ const LOCALES: Record<string, Bundle> = {
   ko: ko as Bundle,
 };
 
-/** region → 多数链路的 i18n key 后缀(cn → regionCodeCn)。 */
 function regionCodeKeyFor(region: string): string {
   return `regionCode${region.charAt(0).toUpperCase()}${region.slice(1)}`;
 }
 
-/**
- * 消费区域代号的各条链路:i18n key 所在对象 + 该链路的 key 命名。
- *
- * 登录页徽标的 key 命名与另两条不同(`login.regionPill.cn` 而非 `regionCodeCn`),
- * 所以 keyFor 可按链路覆盖。
- *
- * ⚠️ 本表只覆盖 **i18n bundle 侧**:某个区域在全部语言包里有没有 key、取值对不对。
- * 「组件里有没有真的引用到那个 key」是另一回事,由下面的 SOURCE_CONSUMERS 用源码
- * 字面量扫描覆盖(各组件都把 key 写成字面量分支而非动态拼接,为的是 `pnpm check:i18n`
- * 的静态提取能看到——正好也让这种扫描可行)。两者缺一都留口子:只有 bundle 就防不住
- * 组件漏引用,只有源码扫描就防不住 bundle 缺 key 或取值被译走。
- */
 const CONSUMERS: ReadonlyArray<{
   label: string;
   prefix: string;
@@ -79,19 +50,10 @@ const CONSUMERS: ReadonlyArray<{
   },
 ];
 
-/** 取某条链路上该区域的 i18n key 名。 */
 function keyOf(consumer: (typeof CONSUMERS)[number], region: string): string {
   return (consumer.keyFor ?? regionCodeKeyFor)(region);
 }
 
-/**
- * 各消费点组件源码 + 它引用 i18n key 的完整路径写法。
- *
- * 为什么要扫源码:三条链路的「哪个区域用哪个 key」都由组件自己维护(LoginPage 的
- * REGION_PILL_KEY 映射表、侧栏与 issue 卡片的三元字面量分支)。新增区域时只补了
- * CINDY_REGION_CODE 与多语 bundle、忘了补组件分支,上面的 bundle 断言照样全绿,而
- * 该区域在界面上拿不到文案 —— 这一组断言补的就是那道信号。
- */
 const SOURCE_CONSUMERS: ReadonlyArray<{
   label: string;
   file: string;
@@ -121,7 +83,6 @@ function readConsumerSource(file: string): string {
 describe('区域代号:界面 i18n 与常量一致', () => {
   it('有代号的区域: 每条链路的多语 i18n 值逐字等于常量,且不被翻译', () => {
     const labeled = Object.entries(CINDY_REGION_CODE).filter(([, code]) => code !== null);
-    // 防塌陷:常量或消费链路被清空时下面的循环会变成空跑而全绿。
     expect(labeled.length).toBeGreaterThan(0);
     expect(CONSUMERS.length).toBeGreaterThan(0);
     for (const [region, code] of labeled) {
@@ -197,8 +158,6 @@ describe('区域代号:界面 i18n 与常量一致', () => {
   });
 
   it('未知 region 按不标处理 —— 表里取不到值时不得落进「有代号」分支', () => {
-    // issue 链路的 region 来自 IPC payload,运行期不受 CindyRegion 类型保证。
-    // 旧实现用 `!== null` 判定,undefined !== null 成立 → 未知区域被误判为要标注。
     for (const bogus of ['xx', 'GLOBAL', 'Cn', '', 'production']) {
       expect(
         shouldLabelRegion(bogus as CindyRegion),

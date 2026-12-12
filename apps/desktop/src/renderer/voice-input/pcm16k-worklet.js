@@ -53,9 +53,6 @@ class PCM16kWorklet extends AudioWorkletProcessor {
   }
 
   process(inputs) {
-    // Disconnecting the node does not stop a processor that keeps returning
-    // true. The shared context outlives recordings, so permanent disposal must
-    // explicitly release the processor's active-source lifetime.
     if (this.disposed) return false;
     const input = inputs[0]?.[0];
     if (!input || input.length === 0) return true;
@@ -67,8 +64,6 @@ class PCM16kWorklet extends AudioWorkletProcessor {
       this.pending.push(sample);
     }
 
-    // Deliver the first 10 ms promptly, then return to normal-sized packets.
-    // This changes packet boundaries only, never the retained samples.
     while (true) {
       const count = this.firstFramePending
         ? Math.min(this.chunkSamples, Math.max(1, Math.round(this.targetSampleRate * 0.01)))
@@ -114,8 +109,6 @@ class PCM16kWorklet extends AudioWorkletProcessor {
 
   resample(input, fromRate, toRate) {
     if (input.length === 0) return [];
-    // The caller immediately copies sample values into pending; it does not
-    // retain or mutate the browser's input buffer. No intermediate array needed.
     if (fromRate === toRate) return input;
 
     const ratio = fromRate / toRate;
@@ -126,8 +119,6 @@ class PCM16kWorklet extends AudioWorkletProcessor {
       const left = Math.floor(sourceIndex);
       const right = Math.min(left + 1, input.length - 1);
       const fraction = sourceIndex - left;
-      // carry can be in [-1, 0): this interpolation straddles two input blocks.
-      // Keep the previous block's last sample instead of reading input[-1].
       const leftSample = left < 0 ? this.previousSample : input[left];
       output.push(leftSample + (input[right] - leftSample) * fraction);
       sourceIndex += ratio;

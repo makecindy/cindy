@@ -1,9 +1,3 @@
-/**
- * legacyDeadDirs.test.ts — 历史兼容层死目录清退单测。
- * os.tmpdir 注入根目录(规则 23)。覆盖:名单封闭性(不认识的目录名一律拒)、
- * 30 天资格判定(有新文件即整目录不合格)、clean 前重新核验、空目录壳可清退。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -46,7 +40,7 @@ describe('scanDeadDirs(报数与资格)', () => {
     ]);
     seedDir('mivo-media', [
       { rel: 'old.mp3', old: true },
-      { rel: 'new.mp3', old: false }, // 新文件:说明"零引用"结论过期,拒绝
+      { rel: 'new.mp3', old: false },
     ]);
 
     const statuses = await deadDirs.scanDeadDirs(root);
@@ -74,7 +68,7 @@ describe('scanDeadDirs(报数与资格)', () => {
 describe('cleanDeadDirs(清退与封闭名单)', () => {
   it('只清名单内且复验合格的;名单外目录名一律拒(不给删任意子目录留口)', async () => {
     seedDir('@cindy/image-media', [{ rel: 'a.png', old: true }]);
-    seedDir('feishu-media', [{ rel: 'in-use.png', old: true }]); // 在用目录,不在名单
+    seedDir('feishu-media', [{ rel: 'in-use.png', old: true }]);
 
     const result = await deadDirs.cleanDeadDirs(
       ['@cindy/image-media', 'feishu-media', '../escape'],
@@ -89,7 +83,6 @@ describe('cleanDeadDirs(清退与封闭名单)', () => {
 
   it('报数与确认之间出现新文件 → 复验不合格,拒绝删除', async () => {
     seedDir('mivo-media', [{ rel: 'old.mp3', old: true }]);
-    // 确认前有新写入(理论上不该发生,发生了就说明结论过期)。
     fs.writeFileSync(path.join(root, 'mivo-media', 'fresh.mp3'), 'x');
     const result = await deadDirs.cleanDeadDirs(['mivo-media'], root);
     expect(result.removed).toEqual([]);

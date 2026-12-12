@@ -121,6 +121,26 @@ const TAILWIND_FONT_WEIGHT = {
   "medium": "var(--font-weight-medium)",
   "semibold": "var(--font-weight-semibold)"
 };
+const TAILWIND_Z_INDEX = {
+  "below": "var(--z-below)",
+  "raised": "var(--z-raised)",
+  "page-float": "var(--z-page-float)",
+  "page-overlay": "var(--z-page-overlay)",
+  "page-top": "var(--z-page-top)",
+  "float": "var(--z-float)",
+  "float-top": "var(--z-float-top)",
+  "fullscreen": "var(--z-fullscreen)",
+  "modal": "var(--z-modal)",
+  "modal-raised": "var(--z-modal-raised)",
+  "modal-nested": "var(--z-modal-nested)",
+  "dropdown": "var(--z-dropdown)",
+  "tooltip": "var(--z-tooltip)",
+  "modal-popover-nested": "var(--z-modal-popover-nested)",
+  "modal-blocking": "var(--z-modal-blocking)",
+  "toast": "var(--z-toast)",
+  "toast-top": "var(--z-toast-top)",
+  "blocking-gate": "var(--z-blocking-gate)"
+};
 const MOTION_CSS = {
   "instant": "var(--motion-instant, 80ms)",
   "fast": "var(--motion-fast, 150ms)",
@@ -128,6 +148,7 @@ const MOTION_CSS = {
   "enter": "var(--motion-enter, 250ms)",
   "exit": "var(--motion-exit, 150ms)",
   "spinner-cycle": "var(--motion-spinner-cycle, 1000ms)",
+  "stream-word": "var(--motion-stream-word, 500ms)",
   "sidebar-title-marquee-per-viewport": "var(--motion-sidebar-title-marquee-per-viewport, 2400ms)",
   "ease-out": "var(--motion-ease-out, cubic-bezier(0.16, 1, 0.3, 1))",
   "ease-in": "var(--motion-ease-in, cubic-bezier(0.4, 0, 1, 1))",
@@ -135,82 +156,87 @@ const MOTION_CSS = {
 };
 // END GENERATED DS-8: tailwind
 
+function hslVar(name: string): string {
+  const color = `hsl(var(--${name}))`;
+  const withOpacity = ({ opacityValue }: { opacityValue?: string } = {}) =>
+    opacityValue === undefined || opacityValue.startsWith('var(')
+      ? color
+      : `color-mix(in srgb, ${color} calc(${opacityValue} * 100%), transparent)`;
+  return withOpacity as unknown as string;
+}
+
 const config: Config = {
   darkMode: 'class',
   content: ['./src/renderer/**/*.{ts,tsx,html}'],
   theme: {
     extend: {
       colors: {
-        background: 'hsl(var(--background))',
-        foreground: 'hsl(var(--foreground))',
+        background: hslVar('background'),
+        foreground: hslVar('foreground'),
         muted: {
-          DEFAULT: 'hsl(var(--muted))',
-          foreground: 'hsl(var(--muted-foreground))',
+          DEFAULT: hslVar('muted'),
+          foreground: hslVar('muted-foreground'),
         },
-        border: 'hsl(var(--border))',
-        input: 'hsl(var(--input))',
-        ring: 'hsl(var(--ring))',
+        border: hslVar('border'),
+        input: hslVar('input'),
+        ring: hslVar('ring'),
         primary: {
-          DEFAULT: 'hsl(var(--primary))',
-          foreground: 'hsl(var(--primary-foreground))',
+          DEFAULT: hslVar('primary'),
+          foreground: hslVar('primary-foreground'),
         },
         secondary: {
-          DEFAULT: 'hsl(var(--secondary))',
-          foreground: 'hsl(var(--secondary-foreground))',
+          DEFAULT: hslVar('secondary'),
+          foreground: hslVar('secondary-foreground'),
         },
         accent: {
-          DEFAULT: 'hsl(var(--accent))',
-          foreground: 'hsl(var(--accent-foreground))',
+          DEFAULT: hslVar('accent'),
+          foreground: hslVar('accent-foreground'),
         },
         popover: {
-          DEFAULT: 'hsl(var(--popover))',
-          foreground: 'hsl(var(--popover-foreground))',
+          DEFAULT: hslVar('popover'),
+          foreground: hslVar('popover-foreground'),
         },
         titlebar: {
-          DEFAULT: 'hsl(var(--titlebar))',
-          border: 'hsl(var(--titlebar-border))',
-          icon: 'hsl(var(--titlebar-icon))',
-          'button-hover': 'hsl(var(--titlebar-button-hover))',
-          'control-hover': 'hsl(var(--titlebar-control-hover))',
+          DEFAULT: hslVar('titlebar'),
+          border: hslVar('titlebar-border'),
+          icon: hslVar('titlebar-icon'),
+          'button-hover': hslVar('titlebar-button-hover'),
+          'control-hover': hslVar('titlebar-control-hover'),
         },
         sidebar: {
-          DEFAULT: 'hsl(var(--sidebar))',
-          border: 'hsl(var(--sidebar-border))',
-          'item-hover': 'hsl(var(--sidebar-item-hover))',
-          'item-active': 'hsl(var(--sidebar-item-active))',
-          'search-bg': 'hsl(var(--sidebar-search-bg))',
-          muted: 'hsl(var(--sidebar-muted))',
-          'action-icon': 'hsl(var(--sidebar-action-icon))',
+          DEFAULT: hslVar('sidebar'),
+          border: hslVar('sidebar-border'),
+          'item-hover': hslVar('sidebar-item-hover'),
+          'item-active': hslVar('sidebar-item-active'),
+          'search-bg': hslVar('sidebar-search-bg'),
+          muted: hslVar('sidebar-muted'),
+          'action-icon': hslVar('sidebar-action-icon'),
         },
-        'content-area': 'hsl(var(--content-area))',
-        'welcome-text': 'hsl(var(--welcome-text))',
+        'content-area': hslVar('content-area'),
+        'welcome-text': hslVar('welcome-text'),
         'search-match': {
-          bg: 'hsl(var(--search-match-bg))',
-          fg: 'hsl(var(--search-match-fg))',
+          bg: hslVar('search-match-bg'),
+          fg: hslVar('search-match-fg'),
         },
       },
       fontFamily: {
         mono: ['var(--app-font-code, var(--app-font-code-default))'],
       },
-      // Generated static values; font scaling and user radius remain runtime adapters.
       fontSize: TAILWIND_FONT_SIZE,
       spacing: TAILWIND_SPACING,
       borderRadius: TAILWIND_RADIUS,
       fontWeight: TAILWIND_FONT_WEIGHT,
+      zIndex: TAILWIND_Z_INDEX,
       transitionDuration: { DEFAULT: MOTION_CSS.fast },
       transitionTimingFunction: { DEFAULT: MOTION_CSS['ease-move'] },
       lineClamp: {
         10: '10',
       },
       keyframes: {
-        // 浮层通用入退场(时长/曲线走 globals.css 的 --motion-* token,规范见
-        // DESIGN.md §14.4)。只允许 opacity / transform,保证 compositor-only。
         'float-in': {
           from: { opacity: '0', transform: 'scale(0.97)' },
           to: { opacity: '1', transform: 'scale(1)' },
         },
-        // float-out 故意不写 from:省略时浏览器从属性当前计算值起插,
-        // 入场进行到一半就关闭时不会先跳到 1 再淡出(review 反馈的闪变)。
         'float-out': {
           to: { opacity: '0' },
         },
@@ -226,11 +252,6 @@ const config: Config = {
           from: { opacity: '1' },
           to: { opacity: '0' },
         },
-        // 共享 confirm-content-in/out:存量弹窗仍是 left-1/2 top-1/2 +
-        // -translate-x/y-1/2 的 transform 居中,动画期间 keyframes 的 transform
-        // 会整体覆盖 Tailwind 的 translate —— 不把 translate(-50%, -50%) 烘进
-        // 每一帧,弹窗入退场时会跳到视口左上角(位移一半宽高)。故共享动画
-        // 保持 translate + scale,不得删除。
         'confirm-content-in': {
           from: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.95)' },
           to: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
@@ -239,10 +260,6 @@ const config: Config = {
           from: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
           to: { opacity: '0', transform: 'translate(-50%, -50%) scale(0.95)' },
         },
-        // 布局居中弹窗专用(ConfirmDialog 的 inset-0 + m-auto 方案,confirm-dialog.tsx):
-        // keyframes 里不得再带回 translate —— app-region 命中区不跟随 transform,
-        // 入场/退场期间 translate 会把弹窗甩出 no-drag 挖洞。fade + scale 仍按
-        // DESIGN.md §14.4 的 heavy-overlay 规格(250ms in / 150ms out)。
         'confirm-content-layout-in': {
           from: { opacity: '0', transform: 'scale(0.95)' },
           to: { opacity: '1', transform: 'scale(1)' },
@@ -253,19 +270,13 @@ const config: Config = {
         },
       },
       animation: {
-        // 功能性 loading spinner 使用 DESIGN.md §14.4 明确登记的语义循环 token；
-        // 不复用 Tailwind animate-spin 的硬编码 1s,也不耦合 enter/exit 交互档位。
         spinner: `spin ${MOTION_CSS['spinner-cycle']} linear infinite`,
-        // float-out 需要 forwards:Radix 等 animationend 才卸载,fill 不驻留
-        // 会在动画结束到卸载之间闪回原状。
         'float-in':
           `float-in ${MOTION_CSS['fast']} ${MOTION_CSS['ease-out']}`,
         'float-out':
           `float-out ${MOTION_CSS['instant']} ${MOTION_CSS['ease-in']} forwards`,
         'fade-in':
           `fade-in ${MOTION_CSS['fast']} ${MOTION_CSS['ease-out']}`,
-        // 时长接 motion token(值与原 250/150ms 一致,曲线不变):reduced-motion
-        // 经 token 归零即可覆盖 data-[state=*]: 变体形态的用法。
         'confirm-overlay-in':
           `confirm-overlay-in ${MOTION_CSS['enter']} cubic-bezier(0, 0, 0.2, 1)`,
         'confirm-overlay-out':

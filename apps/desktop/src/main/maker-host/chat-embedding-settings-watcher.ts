@@ -19,11 +19,6 @@ const productionDeps: WatchDeps = {
   unwatchFile: (file, listener) => fs.unwatchFile(file, listener),
 };
 
-/**
- * Watch the active owner's tiny override file so another Cindy process sharing userData can make
- * this process reconcile its enqueue/query runtime. `watchFile` also observes create/delete, which
- * is required because reset removes the override file rather than writing the default.
- */
 export function createChatEmbeddingSettingsWatcher(
   onChange: () => void,
   deps: WatchDeps = productionDeps,

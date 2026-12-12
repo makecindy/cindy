@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,9 +26,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-codex-rewind-', async (dir) 
 
 async function initRepo() {
   const dir = await repoTemplate.createCopy();
-  // 仓库级覆写 core.excludesFile:宿主机全局 gitignore(常见如 *.tmp)会吞掉
-  // 未跟踪文件,让 status 断言在部分开发机上失真。复制后再写绝对路径，
-  // 避免模板仓库路径泄漏进副本配置。
   const excludesOverride = path.join(dir, '.git', 'xdt-test-empty-excludes');
   await fs.writeFile(excludesOverride, '', 'utf8');
   await gitExec(['config', 'core.excludesFile', excludesOverride], dir);
@@ -177,6 +175,7 @@ describe('executeCodexFileRewindPlan', () => {
     const savepoint = await editedSavepoint();
     const rewindPlan = await plan(savepoint);
     let queuedRan = false;
+    let rollbackFinished = false;
     let queuedTask: Promise<void> | undefined;
 
     const result = await executeCodexFileRewindPlanWithThreadRollback(
@@ -185,10 +184,12 @@ describe('executeCodexFileRewindPlan', () => {
       {
         commitThreadRollback: async () => {
           queuedTask = enqueueGitRepoWrite(repoPath, async () => {
+            expect(rollbackFinished).toBe(true);
             queuedRan = true;
           });
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await setImmediate();
           expect(queuedRan).toBe(false);
+          rollbackFinished = true;
           return { sdkSessionId: 'thread-ok' };
         },
       },
@@ -196,7 +197,6 @@ describe('executeCodexFileRewindPlan', () => {
     );
 
     expect(result.threadRollback).toEqual({ sdkSessionId: 'thread-ok' });
-    expect(queuedRan).toBe(false);
     await queuedTask;
     expect(queuedRan).toBe(true);
   }, REAL_GIT_TEST_TIMEOUT_MS);

@@ -1,10 +1,3 @@
-/**
- * Read-only inline atom used for selected-text quotes inside ChatInput.
- *
- * The quote stays compact and immutable while prose remains editable directly
- * before/after it. The chip truncates long text and exposes the full quote on
- * hover; users can select the atom and delete it with Backspace/Delete.
- */
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import {
@@ -79,7 +72,6 @@ export const ComposerQuoteNode = Node.create<Record<string, never>, Record<strin
   parseHTML() {
     return [
       { tag: 'span[data-composer-quote]' },
-      // Compatibility with drafts / clipboard HTML from the first block-card preview.
       { tag: 'div[data-composer-quote]' },
     ];
   },

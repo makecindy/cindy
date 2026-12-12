@@ -204,6 +204,5 @@ function forceKillProcessTree(pid: number): void {
       stdio: 'ignore',
     });
   } catch {
-    // The assertion reports cleanup failure; this is only a best-effort test teardown.
   }
 }

@@ -48,7 +48,6 @@ function searchableText(value: unknown): string {
   }
 }
 
-/** Ordered to match Hermes: auth wins over quota words inside a provider 401 body. */
 export function classifyBotFailureReason(value: unknown): BotFailureReason {
   const exact = typedReason(value);
   if (exact) return exact;
@@ -68,6 +67,9 @@ export function classifyBotFailureReason(value: unknown): BotFailureReason {
   ) return 'provider_server_error';
   if (/context length|context_overflow|maximum context/i.test(text)) return 'context_overflow';
   if (/no llm provider configured|missing config|no access token/i.test(text)) return 'missing_config';
+  if (
+    /cannot serve model .*\(provider absent|provider "[^"]*" is unavailable; select an available provider/i.test(text)
+  ) return 'missing_config';
   if (/model .*(?:not found|does not exist)|model_not_found/i.test(text)) return 'model_unavailable';
   if (/agent (?:is )?blocked|awaiting approval|waiting for approval/i.test(text)) return 'agent_blocked';
   return 'unknown';

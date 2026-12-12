@@ -22,6 +22,7 @@ import type {
   PluginDirectoryRequest,
   PluginNativeIntent as NativeIntent,
   PluginPageFetchResult,
+  PluginModelPickerRequest,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
@@ -42,9 +43,12 @@ import {
 import { invokePlugin, loadPluginPageAssets } from "./pluginClient";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
+import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
+import { softFocusRingColor } from "./pluginFocusRing";
 
 function pageColors(colors: ThemeColors) {
+  const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
     background: colors.surface,
     surface: colors.surface,
@@ -58,6 +62,8 @@ function pageColors(colors: ThemeColors) {
     "border-strong": colors.borderStrong,
     "status-error": colors.statusError,
     "status-done": colors.statusDone,
+    ...(colors.inputCaret ? { "focus-ring": colors.inputCaret } : {}),
+    ...(focusRingSoft ? { "focus-ring-soft": focusRingSoft } : {}),
   };
 }
 
@@ -102,6 +108,8 @@ export function PluginPage({
   const [directoryRequest, setDirectoryRequest] =
     useState<PluginDirectoryRequest>();
   const [confirm, setConfirm] = useState<PluginPageConfirm>();
+  const [modelPicker, setModelPicker] = useState<PluginModelPickerRequest>();
+  const completedModelPickers = useRef(new Set<string>());
   const [answering, setAnswering] = useState(false);
   const [notice, setNotice] = useState("");
   const focusedRef = useRef(focused);
@@ -146,6 +154,7 @@ export function PluginPage({
                   "media:open",
                   "answer",
                   "answer-directory",
+                  "answer-model-picker",
                   "intent:ack",
                   "preview:fetch",
                   "seen",
@@ -168,6 +177,8 @@ export function PluginPage({
     setError(false);
     setConfirm(undefined);
     setDirectoryRequest(undefined);
+    setModelPicker(undefined);
+    completedModelPickers.current.clear();
     setNativeIntent(undefined);
     const poll = async () => {
       if (!visible() || !page || !rendered.current || polling) return;
@@ -190,6 +201,7 @@ export function PluginPage({
         });
         setConfirm(result.confirms[0]);
         setDirectoryRequest(result.directories?.[0]);
+        setModelPicker(result.modelPickers?.find(value => !completedModelPickers.current.has(value.requestId)));
         setNativeIntent(result.intents?.[0]);
         if (result.notifications?.length)
           setNotice(result.notifications.at(-1)!.text);
@@ -203,7 +215,7 @@ export function PluginPage({
     };
     void (async () => {
       try {
-        page = await call<PluginPageDocument>(`open:${surface}`);
+        page = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
         if (!current()) return;
         const assets = await loadPluginPageAssets(
           page,
@@ -214,7 +226,6 @@ export function PluginPage({
         documentRef.current = page;
         setContent({ document: page, assets });
         loadedCallback.current?.();
-        // Polling starts only after ready, so startup events cannot disappear before the WebView mounts.
       } catch {
         if (current()) setError(true);
       } finally {
@@ -239,6 +250,7 @@ export function PluginPage({
       else {
         setConfirm(undefined);
         setDirectoryRequest(undefined);
+        setModelPicker(undefined);
         setNativeIntent(undefined);
         if (page) void call("suspend").catch(() => {});
       }
@@ -463,7 +475,6 @@ export function PluginPage({
         rendered.current &&
         Number.isSafeInteger(message.seenAt)
       ) {
-        // An older frame acknowledgement must not clear a newer mark.
         await call("seen", { seenAt: message.seenAt }).catch(() => {});
       } else if (
         message.type === "events-ack" &&
@@ -605,6 +616,7 @@ export function PluginPage({
           key={nativeIntent.id}
           intent={nativeIntent}
           deviceId={deviceId}
+          pushRefreshActive={focused}
           onClose={() => void closeIntent()}
           readMedia={async (path, offset) => {
             const call = request.current;
@@ -662,10 +674,28 @@ export function PluginPage({
           }}
         />
       ) : null}
+      {modelPicker && focused && !unavailable ? (
+        <PluginModelPicker key={modelPicker.requestId} request={modelPicker} deviceId={deviceId} pushRefreshActive={focused}
+          onAnswer={async route => {
+            const call = request.current;
+            if (!call || !focusedRef.current || AppState.currentState !== 'active')
+              return { handled: false, accepted: false };
+            const result = await call<{ handled: boolean; accepted: boolean }>('answer-model-picker', {
+              requestId: modelPicker.requestId, route,
+            });
+            if (request.current === call && (result.accepted || !result.handled)) {
+              completedModelPickers.current.add(modelPicker.requestId);
+              if (completedModelPickers.current.size > 64) completedModelPickers.current.delete(completedModelPickers.current.values().next().value!);
+              setModelPicker(undefined);
+            }
+            return result;
+          }} />
+      ) : null}
       <Modal
         visible={Boolean(
           confirm &&
           !directoryRequest &&
+          !modelPicker &&
           !nativeIntent &&
           focused &&
           !unavailable,

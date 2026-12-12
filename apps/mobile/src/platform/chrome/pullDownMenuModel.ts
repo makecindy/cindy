@@ -2,16 +2,10 @@ import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu"
 
 export type PullDownMenuSection = {
   key: string;
-  /** UIMenu 内联分组的标题;没有标题的连续条目合成一个无标题分组。 */
   title?: string;
   rows: NativePullDownAction[];
 };
 
-/**
- * 把 UIMenu 形态的 actions 整理成 Cindy 自绘菜单的一页:内联分组(displayInline)成为
- * 带标题的分组,分组之间画分隔线;普通子菜单(subactions 且非内联)保留为一行,点开
- * 进入下一页,与 UIMenu 的层级一致。
- */
 export function buildPullDownMenuSections(
   actions: readonly NativePullDownAction[],
 ): PullDownMenuSection[] {
@@ -42,7 +36,6 @@ export function buildPullDownMenuSections(
   return sections;
 }
 
-/** 按 id 路径逐层找到子菜单;路径失效(actions 已变化)时返回 null,由调用方回到根页。 */
 export function resolvePullDownSubmenu(
   actions: readonly NativePullDownAction[],
   path: readonly string[],

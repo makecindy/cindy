@@ -16,6 +16,8 @@ interface MockSdkOptions {
   };
   onReady?: () => void;
   onError?: (error: Error) => void;
+  onReconnecting?: () => void;
+  onReconnected?: () => void;
 }
 
 type EventHandler = (data: unknown) => Promise<unknown> | unknown;
@@ -24,6 +26,7 @@ const mocks = {
   options: [] as MockSdkOptions[],
   start: vi.fn(async () => undefined),
   close: vi.fn(),
+  connectionStatus: vi.fn(() => ({ state: 'connected' })),
   bindClient: vi.fn(),
   unbindClient: vi.fn(),
   getBoundClient: vi.fn(() => null),
@@ -48,6 +51,7 @@ vi.doMock('@larksuiteoapi/node-sdk', () => ({
   WSClient: class {
     readonly start = mocks.start;
     readonly close = mocks.close;
+    readonly getConnectionStatus = mocks.connectionStatus;
 
     constructor(options: MockSdkOptions) {
       mocks.options.push(options);
@@ -69,6 +73,7 @@ vi.doMock('../outbound.js', () => ({
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,
+  sendDirectText: mocks.sendText,
 }));
 
 vi.doMock('../ownerGuard.js', () => ({
@@ -111,6 +116,7 @@ beforeEach(async () => {
   mocks.options.length = 0;
   mocks.eventHandlers = {};
   vi.clearAllMocks();
+  mocks.connectionStatus.mockReturnValue({ state: 'connected' });
   mocks.firstAllowed.mockReturnValue(null);
   mocks.readOwnerOpenId.mockReturnValue(null);
 });
@@ -132,6 +138,111 @@ afterAll(() => {
 });
 
 describe('Feishu WebSocket conflict handling', () => {
+  it('does not treat an SDK ready log as recovery while its socket is retrying', async () => {
+    vi.useFakeTimers();
+    try {
+      const connecting = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.connectionStatus.mockReturnValue({ state: 'reconnecting' });
+      latestClient().logger.info('[ws]', 'ws client ready');
+      expect(wsClient.getCurrentStatus()).not.toBe('connected');
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect(connecting).resolves.toBe('error');
+    } finally {
+      await wsClient.stop({ announceOffline: false });
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a rejected SDK start even after a later ordinary error', async () => {
+    vi.useFakeTimers();
+    mocks.start.mockRejectedValueOnce(new Error('network down'));
+    try {
+      await expect(wsClient.start(credentials, { announceLifecycle: false })).resolves.toBe('error');
+      latestClient().options.onError?.(new Error('socket closed'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mocks.start).toHaveBeenCalledTimes(2);
+      latestClient().options.onReady?.();
+      expect(wsClient.getCurrentStatus()).toBe('connected');
+    } finally {
+      await wsClient.stop({ announceOffline: false });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['recover', 'stop', 'auth', 'system-busy', 'forbidden'])('handles exhausted SDK retries: %s', async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const connecting = wsClient.start(credentials, { announceLifecycle: false });
+      const client = latestClient();
+      client.options.onError?.(new Error(
+        outcome === 'auth' ? 'pullConnectConfig failed: code=514, msg=invalid credentials'
+          : outcome === 'system-busy' ? 'pullConnectConfig failed: code=1, msg=system busy'
+            : outcome === 'forbidden' ? 'pullConnectConfig failed: code=403, msg=forbidden'
+              : 'WebSocket reconnect exhausted after 3 attempts'));
+      if (outcome === 'recover' || outcome === 'stop') client.options.onError?.(new Error('socket closed'));
+      await connecting;
+      if (outcome === 'stop') await wsClient.stop({ announceOffline: false });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mocks.start).toHaveBeenCalledTimes(['recover', 'system-busy', 'forbidden'].includes(outcome) ? 2 : 1);
+      if (['recover', 'system-busy', 'forbidden'].includes(outcome)) {
+        client.options.onReady?.();
+        expect(wsClient.getCurrentStatus()).toBe('connected');
+      }
+    } finally {
+      await wsClient.stop({ announceOffline: false });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['onReady', 'onReconnected'] as const)(
+    'recovers after startup timeout via %s and ignores callbacks after stop',
+    async (callback) => {
+      vi.useFakeTimers();
+      const onStatus = vi.fn();
+      feishuEvents.on('status', onStatus);
+      try {
+        const connecting = wsClient.start(credentials, {
+          announceLifecycle: false,
+        });
+        const sdkClient = latestClient();
+        await vi.advanceTimersByTimeAsync(8000);
+        await expect(connecting).resolves.toBe('error');
+        expect(wsClient.getCurrentStatus()).toBe('error');
+        expect(wsClient.getCurrentError()).toContain('Timed out');
+
+        sdkClient.options.onReconnecting?.();
+        expect(wsClient.getCurrentStatus()).toBe('reconnecting');
+        sdkClient.options[callback]?.();
+        expect(wsClient.getCurrentStatus()).toBe('connected');
+        expect(wsClient.getCurrentError()).toBeUndefined();
+        expect(onStatus).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            status: 'connected',
+            error: undefined,
+          }),
+        );
+
+        await wsClient.stop({ announceOffline: false });
+        sdkClient.options[callback]?.();
+        expect(wsClient.getCurrentStatus()).toBe('idle');
+      } finally {
+        feishuEvents.off('status', onStatus);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('does not overwrite a ready callback with an earlier failed startup verdict', async () => {
+    const connecting = wsClient.start(credentials, {
+      announceLifecycle: false,
+    });
+    const sdkClient = latestClient();
+    sdkClient.options.onError?.(new Error('connect ETIMEDOUT'));
+    sdkClient.options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    expect(wsClient.getCurrentStatus()).toBe('connected');
+  });
+
   it('maps exceed_conn_limit during initial connection to conflict and closes the socket', async () => {
     const onConflict = vi.fn();
     feishuEvents.on('conflict', onConflict);
@@ -261,6 +372,43 @@ describe('Feishu owner binding updates', () => {
     } finally {
       feishuEvents.off('status', onStatus);
     }
+  });
+
+  it('keeps the active socket and owner when teardown loses its write admission', async () => {
+    mocks.firstAllowed.mockReturnValue('ou_previous_owner');
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const refused = new Error('stale owner generation');
+    const beforeTeardown = vi.fn(() => { throw refused; });
+    const afterTeardown = vi.fn();
+    const stop = wsClient.stop({ clearOwnerBeforeIdle: true, beforeTeardown, afterTeardown });
+    await expect(stop).rejects.toBe(refused);
+    expect(beforeTeardown).toHaveBeenCalledOnce();
+    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.clearOwner).not.toHaveBeenCalled();
+    expect(afterTeardown).not.toHaveBeenCalled();
+    expect(wsClient.getCurrentStatus()).toBe('connected');
+  });
+
+  it('commits guarded teardown without waiting for the lifecycle notice', async () => {
+    mocks.firstAllowed.mockReturnValue('ou_previous_owner');
+    const connecting = wsClient.start(credentials, { announceLifecycle: false });
+    latestClient().options.onReady?.();
+    await expect(connecting).resolves.toBe('connected');
+    const afterTeardown = vi.fn(() => expect(mocks.close).toHaveBeenCalledOnce());
+    const notice = Promise.withResolvers<{ messageId: string }>();
+    mocks.sendText.mockReturnValueOnce(notice.promise);
+    const stop = wsClient.stop({
+      beforeTeardown: () => expect(mocks.close).not.toHaveBeenCalled(),
+      afterTeardown,
+    });
+    expect(afterTeardown).toHaveBeenCalledOnce();
+    await stop;
+    expect(mocks.sendText).toHaveBeenCalledWith('ou_previous_owner', transportMessages.lifecycle.offline);
+    expect(wsClient.getCurrentStatus()).toBe('idle');
+    notice.resolve({ messageId: 'om_offline' });
   });
 
   it('clears the owner before broadcasting the credentials-cleared idle state', async () => {

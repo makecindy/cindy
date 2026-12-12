@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { collectRecoverableBody, recoverInlineAttachments as recover, type RecoveredAttachment } from './oversized-attachments.js';
+import { collectRecoverableBody, recoverInlineAttachments as recover, recoverOversizedMessage, type RecoveredAttachment } from './oversized-attachments.js';
 
 const recoverInlineAttachments = (body: Parameters<typeof recover>[0], limit: number, prepare: (a: RecoveredAttachment) => Promise<string>) =>
   recover(body, limit, { prepare, commit: async () => {} });
@@ -39,7 +39,6 @@ describe('overflow-only attachment recovery', () => {
       { role: 'user', content: [{ type: 'input_text', text: 'Compare these' }, image()] },
     ] };
     const f = await fixture(value);
-    // Backslashes need JSON decoding even when this test runs on a POSIX host.
     const savedPath = path.join(f.dir, 'saved\\nested', 'saved.png');
     await mkdir(path.dirname(savedPath), { recursive: true });
     const saved: Buffer[] = [];
@@ -110,7 +109,6 @@ describe('overflow-only attachment recovery', () => {
   });
 
   it('decodes padding split across read chunks', async () => {
-    // Header + base64 has its two padding bytes on either side of the 64 KiB boundary.
     const header = 'data:image/x-webp;base64,';
     const bytes = Buffer.alloc(98_284, 1);
     const padded = `${header}${bytes.toString('base64')}`;
@@ -169,4 +167,22 @@ it('does not commit staged files when the recovered request still cannot fit', a
   const commit = vi.fn();
   expect(await recover(f.body, 1000, { prepare: async () => '/tmp/kept', commit })).toBeNull();
   expect(commit).not.toHaveBeenCalled();
+});
+
+it('recovers an in-memory message within the target, oldest attachment first, and drops its spool', async () => {
+  const message = Buffer.from(JSON.stringify({ input: [image(), image(), image()] }));
+  const target = message.length - 100_000;
+  let spooled = '';
+  const result = await recoverOversizedMessage(message, target, body => {
+    spooled = body.filePath;
+    return recoverInlineAttachments(body, target, async () => '/tmp/kept.png');
+  }, new AbortController().signal);
+  expect(result!.length).toBeLessThanOrEqual(target);
+  const input = JSON.parse(result!.toString()).input;
+  expect(input[0].type).toBe('input_text');
+  expect(input.slice(1)).toEqual([image(), image()]);
+  await expect(access(spooled)).rejects.toThrow();
+  const unfit = Buffer.from(JSON.stringify({ instructions: 'x'.repeat(100_000), input: [image()] }));
+  expect(await recoverOversizedMessage(unfit, 1000, body => recoverInlineAttachments(body, 1000, async () => '/tmp/kept.png'),
+    new AbortController().signal)).toBeNull();
 });

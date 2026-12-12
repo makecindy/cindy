@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button';
-/** 「资源用量」：单层紧凑进程表，数据与终止授权均由 main 提供。 */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
@@ -42,12 +41,14 @@ const KIND_ICON: Record<ProcessUsageEntry['kind'], LucideIcon> = {
   'agent-claude': Bot,
   'agent-codex': Bot,
   'agent-pi': Bot,
+  'agent-acp': Bot,
 };
 
 const AGENT_NAME: Record<string, string> = {
   'agent-claude': 'Claude Code',
   'agent-codex': 'Codex',
   'agent-pi': 'Pi',
+  'agent-acp': 'ACP',
 };
 
 const UTILITY_LABEL_KEY: Record<string, string> = {
@@ -75,6 +76,7 @@ function entryName(entry: ProcessUsageEntry, t: TFunction): string {
       return t('rightSidebar.resourceUsage.agentRoles.codexService');
     }
   }
+  if (entry.kind === 'agent-acp' && entry.label) return entry.label;
   if (entry.kind.startsWith('agent-')) return AGENT_NAME[entry.kind] ?? 'Agent';
   if (entry.kind === 'utility' && entry.label) {
     const serviceKey = UTILITY_LABEL_KEY[entry.label];
@@ -85,20 +87,22 @@ function entryName(entry: ProcessUsageEntry, t: TFunction): string {
 
 function entryDetails(entry: ProcessUsageEntry, t: TFunction): string | null {
   if (entry.kind.startsWith('agent-')) {
-    // 单根进程是常态，不重复陈述“1 个进程”；只有实际出现子进程时才提示
-    // 进程树规模。CPU / 内存始终是完整树汇总，与此展示取舍无关。
     const processCount = entry.processCount > 1
       ? t('rightSidebar.resourceUsage.processCount', { count: entry.processCount })
       : null;
-    if (entry.agentRole === 'task-host') {
-      const role = t('rightSidebar.resourceUsage.agentRoleDetails.task');
-      return processCount ? `${role} · ${processCount}` : role;
-    }
-    if (entry.agentRole === 'control-plane-service') {
-      const role = t('rightSidebar.resourceUsage.agentRoleDetails.service');
-      return processCount ? `${role} · ${processCount}` : role;
-    }
-    return processCount;
+    const parts = [
+      entry.sessionLabel
+        ? t('rightSidebar.resourceUsage.sessionDetail', { title: entry.sessionLabel })
+        : null,
+      entry.agentRole === 'task-host'
+        ? t('rightSidebar.resourceUsage.agentRoleDetails.task')
+        : null,
+      entry.agentRole === 'control-plane-service'
+        ? t('rightSidebar.resourceUsage.agentRoleDetails.service')
+        : null,
+      processCount,
+    ].filter((part): part is string => part !== null);
+    return parts.length > 0 ? parts.join(' · ') : null;
   }
   return entry.label ? t(`rightSidebar.resourceUsage.kinds.${entry.kind}`) : null;
 }
@@ -195,7 +199,7 @@ function EntryRow({
         <div className="resource-usage-name-copy">
           <div className="resource-usage-name" title={name}>{name}</div>
           {details ? (
-            <div className="resource-usage-details">
+            <div className="resource-usage-details" title={details}>
               <span>{details}</span>
               <span className="resource-usage-pid-inline"> · PID {entry.pid}</span>
             </div>
@@ -436,9 +440,6 @@ export function ResourceUsageBody({
 }) {
   const { t } = useTranslation();
 
-  // processMonitor only samples this Desktop instance. device-link tasks run on
-  // another device, while undefined means ownership is still resolving; both
-  // must fail closed instead of briefly exposing this device's processes.
   const isLocalSession = ctx.remoteHostId === null && ctx.deviceLinkDeviceId === null;
   if (!isLocalSession) {
     return (

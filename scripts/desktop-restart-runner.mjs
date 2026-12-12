@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveDesktopDevStartupConfig } from './shared/desktop-dev-region.mjs';
+
 import { assertSharedDevMigrationPolicy } from './dev-migration-policy.mjs';
 import {
   buildDesktopDevVerdictFromFailure,
@@ -14,11 +16,6 @@ import {
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/**
- * Build the restart pipeline without a shell chain so user-supplied options reach
- * the coordinator as a whole. In particular, --preserve-running must skip the
- * initial kill stage instead of arriving only at the final command.
- */
 export function buildDesktopRestartSteps(argv, root = rootDir) {
   if (argv.includes('--kill-only')) {
     throw new Error('--kill-only is internal to the desktop restart pipeline');
@@ -37,8 +34,6 @@ export function buildDesktopRestartSteps(argv, root = rootDir) {
       label: 'stop existing desktop dev processes',
       progress: 'stopping',
       command: process.execPath,
-      // 用户参数(尤其 --isolated)必须跟进 kill 阶段:userData 冲突门要在
-      // 杀任何进程之前就按目标沙箱判定,不能等到最终启动阶段才发现冲突。
       args: [restartScript, ...modeArgs, ...forwarded, '--kill-only'],
     }]),
     {
@@ -106,6 +101,10 @@ export function runDesktopRestart(
   const normalizedArgv = normalizeDesktopRestartArgv(argv);
   const conflict = desktopRestartArgvConflictMessage(normalizedArgv);
   if (conflict) throw new Error(conflict);
+  resolveDesktopDevStartupConfig({
+    argv: normalizedArgv,
+    mode: normalizedArgv.includes('--local') ? 'local' : 'remote',
+  });
   assertSharedDevMigrationPolicy(root, normalizedArgv);
   for (const step of buildDesktopRestartSteps(normalizedArgv, root)) {
     reportStep(step.progress);

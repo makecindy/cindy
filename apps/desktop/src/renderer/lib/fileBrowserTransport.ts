@@ -1,22 +1,3 @@
-/**
- * fileBrowserTransport —— 文件浏览的 device-link 透明传输层(makerTransport 同款模式)。
- *
- * 让 useFileTree / useFileContent 等 hooks 的文件操作**按会话来源**自动切换:
- *   - 本地 / SSH remote 会话 → 原样走 window.electronAPI.fileBrowser(SSH 由
- *     main 按 remoteHostId 路由,renderer 无感)
- *   - device-link 远程会话(被控设备)→ 走 deviceLink.invoke(deviceId,
- *     'file-browser:remote-op', [{op, ...}]) 隧道,被控端 device-op 执行
- *     (含被控端自己的 SSH 二跳)
- *
- * watch 的 device 分支不走 invoke:控制端订阅 `fs-watch:<workdir>` topic
- * (被控端订阅即启 watch、退订即停;断链重连由 subscriptionRefcount replay
- * 自动恢复),事件经 onRemotePush 以与本地完全同形的 payload 到达。
- *
- * 版本偏差:老被控端没有 remote-op channel,invoke reject
- * DEVICE_LINK_CHANNEL_NOT_ALLOWED —— isDeviceTooOldError 给上层渲染
- * "对方设备版本过旧"占位用。
- */
-
 import { createLogger } from '@/lib/logger';
 import { createDeviceFileOperations } from '@cindy/device-link';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -30,28 +11,10 @@ type LocalFileBrowser = typeof window.electronAPI.fileBrowser;
 const REMOTE_OP_CHANNEL = 'file-browser:remote-op';
 const FILE_BROWSER_EVENT_CHANNEL = 'maker:file-browser:event';
 
-/**
- * writeFile 压缩阈值(UTF-16 码元数,粗粒度启发式:ASCII ≈ 64KB、CJK ≈
- * 192KB UTF-8 字节)。小内容压缩收益抵不过 caps 探测 + 编码开销,走明文。
- */
 const WRITE_GZIP_MIN_CHARS = 64 * 1024;
 
-/**
- * contentGz 上帧预算(base64 纯 ASCII,字符数 = UTF-8 字节数),量纲对齐被控
- * 端读取路径的 DEVICE_READ_MAX_JSON_BYTES(1.8MB,给 2MiB 帧限留 envelope
- * 余量)。不可压缩文本 gzip+base64 会比明文膨胀 ~1.33×,不预检就发会在
- * invoke 层撞 PAYLOAD_TOO_LARGE——超预算(或压了反而不省)直接回退明文,
- * 与读取路径 encodeReadFileResult 的"编码后仍超预算 → 不用编码结果"对齐。
- */
 const WRITE_GZIP_MAX_B64_CHARS = 1_800_000;
 
-/**
- * 被控端 gzip 能力缓存(per deviceId,进程生命周期)。
- * 探测走 remote-op 的 `caps` op:新被控端 resolve `{ok:true,gzip:true}`;
- * 老被控端没有该 op,确定性 resolve `{ok:false,message:'unknown op: caps'}`
- * → 负缓存。网络类 reject 是瞬态,不缓存(本次按不支持处理,下次重探)。
- * 绝不向未确认支持的设备发 contentGz——老端会把缺失的 content 当空串写盘。
- */
 const deviceGzipCaps = new Map<string, Promise<boolean>>();
 
 function deviceSupportsGzip(deviceId: string, workdir: string): Promise<boolean> {
@@ -67,13 +30,66 @@ function deviceSupportsGzip(deviceId: string, workdir: string): Promise<boolean>
   return probe;
 }
 
+let reconnectGeneration = 0;
+let reconnectSubscribed = false;
+
+function ensureReconnectSubscription(): void {
+  if (reconnectSubscribed) return;
+  const api = window.electronAPI?.deviceLink;
+  if (!api?.onPresenceChanged || !api.onStatusChanged) return;
+  reconnectSubscribed = true;
+  const bump = (): void => {
+    reconnectGeneration += 1;
+  };
+  api.onPresenceChanged((snapshot) => {
+    if (snapshot.online) bump();
+  });
+  api.onStatusChanged(({ status }) => {
+    if (status === 'online') bump();
+  });
+}
+
+const deviceRevealCaps = new Map<
+  string,
+  { generation: number; probe: Promise<boolean | null> }
+>();
+
+function evictRevealCapsIfCurrent(deviceId: string, generation: number): void {
+  if (deviceRevealCaps.get(deviceId)?.generation === generation) {
+    deviceRevealCaps.delete(deviceId);
+  }
+}
+
+export function deviceSupportsRevealIgnoredDirs(
+  deviceId: string,
+  workdir: string,
+): Promise<boolean | null> {
+  ensureReconnectSubscription();
+  const cached = deviceRevealCaps.get(deviceId);
+  if (cached && cached.generation === reconnectGeneration) return cached.probe;
+  const probeGeneration = reconnectGeneration;
+  const probe = Promise.resolve()
+    .then(() => invokeOp<{ ok: boolean; showIgnoredDirs?: boolean }>(deviceId, 'caps', { workdir }))
+    .then((r) => {
+      const supported = r?.ok === true && r.showIgnoredDirs === true;
+      if (!supported) evictRevealCapsIfCurrent(deviceId, probeGeneration);
+      return supported;
+    })
+    .catch((err: unknown) => {
+      evictRevealCapsIfCurrent(deviceId, probeGeneration);
+      if (isDeviceTooOldError(err)) return false;
+      return null;
+    });
+  deviceRevealCaps.set(deviceId, { generation: probeGeneration, probe });
+  return probe;
+}
+
 export interface FileTreeEventPayload {
   workdir: string;
   type: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir';
   relPath: string;
 }
 
-/** searchCollect(device 分支的非流式搜索)返回形状。 */
 export interface SearchCollectResult {
   matches: Array<{
     searchId: string;
@@ -93,16 +109,11 @@ function invokeOp<T>(deviceId: string, op: string, params: Record<string, unknow
   ]) as Promise<T>;
 }
 
-/** 老被控端(无 remote-op channel)→ 版本过旧,上层渲染升级提示占位。 */
 export function isDeviceTooOldError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED') || msg.includes('CHANNEL_NOT_ALLOWED');
 }
 
-/**
- * 与 window.electronAPI.fileBrowser 同形的读写子集,按 deviceId 路由。
- * device 分支的返回形状由被控端 device-op 保证与本地 handler 逐字段一致。
- */
 export function fileBrowserApiFor(
   deviceId: string | null | undefined,
 ): Pick<
@@ -125,8 +136,6 @@ export function fileBrowserApiFor(
   return {
     listDir: (p) => files.listDir(p),
     listAllFiles: (p) => invokeOp(deviceId, 'listAllFiles', p),
-    // readFile 恒带 acceptGzip(老被控端忽略未知字段,无害);返回若为 gzip
-    // 编码则在这里解回明文,上层 hooks(useFileContent 等)零感知。
     readFile: async (p) => {
       const res = await files.readFile<Awaited<ReturnType<LocalFileBrowser['readFile']>>>({
         ...p,
@@ -142,8 +151,6 @@ export function fileBrowserApiFor(
       }
       return res;
     },
-    // 大内容且被控端确认支持 gzip → 以 contentGz 发送(明文 content 不再上帧);
-    // 其余情况(小内容 / 老端 / 探测瞬断 / 压缩异常)全部回退现状明文。
     writeFile: async (p) => {
       if (
         p.content.length > WRITE_GZIP_MIN_CHARS &&
@@ -151,9 +158,6 @@ export function fileBrowserApiFor(
       ) {
         try {
           const contentGz = await gzipTextToBase64(p.content);
-          // 预算预检:压缩结果超帧预算(不可压缩内容 gzip+base64 反而膨胀)
-          // 就不发 contentGz,直接走明文——避免 invoke 层 PAYLOAD_TOO_LARGE
-          // 后再兜底重发的浪费。
           if (contentGz.length > WRITE_GZIP_MAX_B64_CHARS) {
             return await invokeOp(deviceId, 'writeFile', p);
           }
@@ -164,11 +168,6 @@ export function fileBrowserApiFor(
             'writeFile',
             rest,
           );
-          // 写后校验(防静默清空):caps 正缓存可能过期——被控端从新版本降级回
-          // 老版本后重连,老端会把缺失的 content 当空串写盘。>64K 明文经新端
-          // 正确写入后返回的 size 必然 >0,所以 ok && size===0 只可能是老端空写:
-          // 立刻负缓存该设备,并用明文重发同一内容自愈,把数据丢失闸死在一次
-          // 保存内(下一轮 dirty 基线也以明文重发结果为准)。
           if (res && res.ok === true && res.size === 0) {
             log.warn(
               'gzip write landed as empty file (stale caps, target downgraded?), resending plaintext',
@@ -182,7 +181,6 @@ export function fileBrowserApiFor(
           }
           return res;
         } catch (err) {
-          // 压缩本身失败是本端环境问题,回退明文保证保存不被阻断。
           log.warn('gzip compress failed, falling back to plaintext write', {
             deviceId,
             relPath: p.relPath,
@@ -200,7 +198,6 @@ export function fileBrowserApiFor(
   };
 }
 
-/** device 分支的非流式内容搜索(useProjectSearch 消费,伪流式回放给 UI)。 */
 export function deviceSearchCollect(
   deviceId: string,
   q: { workdir: string; query: string; caseSensitive: boolean; maxMatches: number },
@@ -208,13 +205,14 @@ export function deviceSearchCollect(
   return invokeOp(deviceId, 'searchCollect', q);
 }
 
-/**
- * watch 启停:本地/SSH 走 fileBrowser IPC;device 走 fs-watch topic 订阅
- * (经 main 的 subscriptionRefcount,多窗口引用计数 + 断链 replay)。
- */
 export async function startWatchFor(
   deviceId: string | null | undefined,
-  params: { workdir: string; remoteHostId?: string | null; hideMetaFiles?: boolean },
+  params: {
+    workdir: string;
+    remoteHostId?: string | null;
+    hideMetaFiles?: boolean;
+    showIgnoredDirs?: boolean;
+  },
 ): Promise<void> {
   if (!deviceId) {
     await window.electronAPI.fileBrowser.startWatch(params);
@@ -234,10 +232,6 @@ export async function stopWatchFor(
   await window.electronAPI.deviceLink.unsubscribe(deviceId, [`fs-watch:${params.workdir}`]);
 }
 
-/**
- * 文件树变更事件订阅:本地/SSH 走 fileBrowser.onEvent;device 过滤
- * onRemotePush(deviceId + channel 匹配)。两条路的回调 payload 完全同形。
- */
 export function onFileTreeEventFor(
   deviceId: string | null | undefined,
   cb: (event: FileTreeEventPayload) => void,

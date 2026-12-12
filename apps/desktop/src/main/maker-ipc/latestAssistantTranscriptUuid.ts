@@ -7,11 +7,6 @@ const messageRowid = sql<number>`rowid`;
 const SCAN_PAGE_SIZE = 50;
 const MAX_SCANNED_ROWS = 1000;
 
-/**
- * 最近一条可见的顶层 assistant 的 SDK uuid（有 uuid、没有 parentUuid，与内存里
- * lastAssistantTranscriptUuid 同口径）。会话关闭会清掉内存值；关闭后再发的第一条用户消息
- * 靠它补回 transcriptParentUuid，让回退锚点不因断线 / 重启而丢失。
- */
 export async function findLatestAssistantTranscriptUuid(sessionId: string): Promise<string | undefined> {
   const db = getDbClient().drizzle;
   const [sessionRow] = await db
@@ -20,7 +15,6 @@ export async function findLatestAssistantTranscriptUuid(sessionId: string): Prom
     .where(eq(sessions.id, sessionId))
     .limit(1);
   const clearedAt = sessionRow?.clearedAt ?? null;
-  // 子 agent 的回复也存成 assistant 行，一次长子任务可能让最近的一整页都不合格，所以分页往前找。
   for (let offset = 0; offset < MAX_SCANNED_ROWS; offset += SCAN_PAGE_SIZE) {
     const rows = await db
       .select({ agentMeta: messages.agentMeta })

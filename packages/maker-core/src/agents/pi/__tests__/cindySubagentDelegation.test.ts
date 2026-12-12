@@ -7,9 +7,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_SUBAGENT_EXTENSION_SOURCE } from '../cindy-subagent-source.js';
 
-// Execute the exact staged extension, including its filesystem mailbox and
-// lifecycle handlers. Export helpers only in this test's in-memory module.
-const compiled = ts.transpileModule(CINDY_SUBAGENT_EXTENSION_SOURCE + '\nexport { parentContextSnapshot, createResultDelivery };', {
+const compiled = ts.transpileModule(CINDY_SUBAGENT_EXTENSION_SOURCE + '\nexport { parentContextSnapshot, createResultDelivery, resolveTaskModelRoutes, normalizeInvocation, modelProviderMap, singleTaskDisplayModel };', {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const nativeRequire = createRequire(import.meta.url);
@@ -48,7 +46,7 @@ async function fixture(fsOverrides: Record<string, unknown> = {}) {
   const ctx = { ui: { input: vi.fn(async (_title: string, _payload: string) => JSON.stringify({ ok: true })) },
     sessionManager: { getBranch: () => [] }, hasPendingMessages: () => false };
   const execute = (params: any, signal = new AbortController().signal) => tool.execute('control-id', params, signal, undefined, ctx);
-  return { root, runId, dir, status, publish, hooks, pi, ctx, execute };
+  return { root, runId, dir, status, publish, hooks, pi, ctx, execute, tool };
 }
 const boundary = { outcome: 'completed', context: { pendingMessages: [] } };
 function restorePending(f: Awaited<ReturnType<typeof fixture>>) {
@@ -105,7 +103,6 @@ describe('Pi delegation behavior', () => {
   it.each([true, false])('reports the actual runner receipt (accepted=%s), preserving child targeting', async accepted => {
     const f = await fixture();
     const operation = f.execute({ action: 'steer', taskId: f.runId, childId: 'child-1', message: 'LATEST_CORRECTION' });
-    // Attach rejection handling before publishing the receipt.
     const outcome = operation.then((value: any) => ({ value }), (error: Error) => ({ error }));
     const files = await readdir(path.join(f.dir, 'controls'));
     const request = JSON.parse(await readFile(path.join(f.dir, 'controls', files[0]!), 'utf8'));
@@ -169,7 +166,6 @@ describe('Pi delegation behavior', () => {
 
   it('explicit get consumes a terminal result and notify:false never holds settlement', async () => {
     const f = await fixture();
-    // Replay a pending native entry into the production tool's own tracker.
     f.hooks.session_start!({}, { sessionManager: { getBranch: () => [{ type: 'custom', customType: 'cindy-subagent-delivery', data: { runId: f.runId, state: 'pending', deadlineAt: Date.now() + 10000 } }] } });
     f.status.state = 'completed';
     f.status.tasks.forEach(task => { task.status = 'completed'; });
@@ -209,7 +205,6 @@ describe('Pi delegation behavior', () => {
       ...f.status, runId: historicalId, state: 'completed',
     }));
     restorePending(f);
-    // Keep the run active for several poll ticks, then simulate user input.
     let polls = 0;
     f.ctx.hasPendingMessages = () => ++polls > 3;
     expect(await f.hooks.agent_before_settle!(boundary, f.ctx)).toBeUndefined();
@@ -300,5 +295,140 @@ describe('Pi delegation behavior', () => {
     f.status.tasks.forEach(task => { task.status = 'completed'; task.output = 'CHILD_RESULT'; });
     await f.publish();
     expect((await operation).entries[0].content).toContain('CHILD_RESULT');
+  });
+});
+
+describe('Pi subagent provider selection', () => {
+  const runtime = {
+    model: 'parent-model',
+    provider: 'parent',
+    modelRoutes: {
+      'parent-model': [{ provider: 'parent', model: 'parent-model' }],
+      'glm-5.3-flash': [
+        { provider: 'opencode-go', model: 'glm-5.3-flash', sourceProviderId: 'opencode-go' },
+        { provider: 'glm-coding-plan', model: 'glm-5.3-flash', sourceProviderId: 'glm-coding-plan' },
+      ],
+      'gateway-model': [
+        { provider: 'cindy', model: 'gateway-model', sourceProviderId: 'cindy-gateway', proxySessionAuth: true },
+        { provider: 'commandcode', model: 'gateway-model', sourceProviderId: 'commandcode' },
+      ],
+      'chatgpt/gpt-5.4': [
+        { provider: 'openai-codex', model: 'gpt-5.4', sourceProviderId: 'openai', proxySessionAuth: true },
+        { provider: 'cindy-byom-openai-codex', model: 'chatgpt/gpt-5.4', sourceProviderId: 'openai-codex' },
+      ],
+      'claude-5-sonnet': [
+        { provider: 'anthropic', model: 'claude-5-sonnet', sourceProviderId: 'anthropic', proxySessionAuth: true },
+        { provider: 'parent', model: 'claude-5-sonnet', sourceProviderId: 'parent' },
+      ],
+    },
+  };
+  const route = (task: { model?: string; provider?: string }) => {
+    const tasks = [task];
+    extension.resolveTaskModelRoutes(tasks, runtime);
+    return tasks[0] as Record<string, unknown>;
+  };
+
+  it('routes a child to the provider the caller names for an ambiguous model', () => {
+    expect(route({ model: 'glm-5.3-flash', provider: 'glm-coding-plan' })).toMatchObject({
+      routeProvider: 'glm-coding-plan',
+      routeModel: 'glm-5.3-flash',
+      routeSourceProviderId: 'glm-coding-plan',
+      routeProxySessionAuth: false,
+    });
+  });
+
+  it('accepts the Cindy source id even when the runtime provider name differs', () => {
+    expect(route({ model: 'gateway-model', provider: 'cindy-gateway' })).toMatchObject({
+      routeProvider: 'cindy',
+      routeProxySessionAuth: true,
+    });
+  });
+
+  it('keeps the parent model when only a provider is given', () => {
+    expect(route({ provider: 'parent' })).toMatchObject({
+      routeProvider: 'parent',
+      routeModel: 'parent-model',
+    });
+  });
+
+  it('reports the child task model on a card frame, never the parent model', () => {
+    const cardModel = (tasks: Array<{ model?: string; provider?: string }>) => {
+      const routed = tasks.map(task => ({ ...task }));
+      extension.resolveTaskModelRoutes(routed, runtime);
+      return extension.singleTaskDisplayModel(routed, runtime);
+    };
+    expect(cardModel([{ model: 'glm-5.3-flash', provider: 'glm-coding-plan' }])).toBe('glm-5.3-flash');
+    expect(cardModel([{}])).toBe('parent-model');
+    expect(cardModel([
+      { model: 'glm-5.3-flash', provider: 'glm-coding-plan' },
+      { model: 'glm-5.3-flash', provider: 'opencode-go' },
+    ])).toBe('glm-5.3-flash');
+    expect(cardModel([
+      { model: 'glm-5.3-flash', provider: 'glm-coding-plan' },
+      { model: 'gateway-model', provider: 'commandcode' },
+    ])).toBeUndefined();
+  });
+
+  it('rejects a provider that does not offer the model and lists the ones that do', () => {
+    expect(() => route({ model: 'glm-5.3-flash', provider: 'commandcode' })).toThrow(
+      'provider "commandcode" does not offer model "glm-5.3-flash" in this session. '
+      + 'Providers for this model: opencode-go, glm-coding-plan.',
+    );
+  });
+
+  it('points an unqualified ambiguous model at the provider knob', () => {
+    expect(() => route({ model: 'glm-5.3-flash' })).toThrow(
+      'is available from multiple providers: opencode-go, glm-coding-plan. Pass provider',
+    );
+  });
+
+  it('rejects a name that is both a runtime provider and another connection source id', () => {
+    expect(() => route({ model: 'chatgpt/gpt-5.4', provider: 'openai-codex' })).toThrow(
+      'provider "openai-codex" matches 2 connections for model "chatgpt/gpt-5.4". '
+      + 'Pass one of: openai, cindy-byom-openai-codex.',
+    );
+  });
+
+  it('sends each colliding name to its own connection', () => {
+    expect(route({ model: 'chatgpt/gpt-5.4', provider: 'openai' })).toMatchObject({
+      routeProvider: 'openai-codex',
+      routeSourceProviderId: 'openai',
+      routeProxySessionAuth: true,
+    });
+    expect(route({ model: 'chatgpt/gpt-5.4', provider: 'cindy-byom-openai-codex' })).toMatchObject({
+      routeProvider: 'cindy-byom-openai-codex',
+      routeSourceProviderId: 'openai-codex',
+    });
+  });
+
+  it('lists only names that resolve to one connection in capabilities', () => {
+    expect(extension.modelProviderMap(runtime)['chatgpt/gpt-5.4'])
+      .toEqual(['openai', 'cindy-byom-openai-codex']);
+  });
+
+  it('keeps the pre-existing prefix-before-parent order when no provider is given', () => {
+    expect(route({ model: 'claude-5-sonnet' })).toMatchObject({
+      routeProvider: 'anthropic',
+      routeSourceProviderId: 'anthropic',
+    });
+    expect(route({ model: 'claude-5-sonnet', provider: 'parent' })).toMatchObject({
+      routeProvider: 'parent',
+      routeSourceProviderId: 'parent',
+    });
+  });
+
+  it('accepts provider at call level and per task, and exposes it in the tool schema', async () => {
+    const callLevel = extension.normalizeInvocation({ agent: 'worker', task: 'x', provider: 'glm-coding-plan' });
+    expect(callLevel.tasks[0].provider).toBe('glm-coding-plan');
+    const perTask = extension.normalizeInvocation({
+      agent: 'worker', task: 'x', provider: 'call-level',
+      tasks: [{ agent: 'worker', task: 'a' }, { agent: 'reviewer', task: 'b', provider: 'task-level' }],
+    });
+    expect(perTask.tasks.map((task: { provider: string }) => task.provider))
+      .toEqual(['call-level', 'task-level']);
+    expect(extension.normalizeInvocation({ agent: 'worker', task: 'x' }).tasks[0].provider).toBe('');
+    const f = await fixture();
+    expect(f.tool.parameters.properties.provider.type).toBe('string');
+    expect(f.tool.parameters.properties.tasks.items.properties.provider.type).toBe('string');
   });
 });

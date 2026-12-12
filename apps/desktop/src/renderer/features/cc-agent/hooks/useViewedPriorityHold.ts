@@ -5,7 +5,6 @@ import {
   type ViewedPriorityHoldState,
 } from '../lib/mainListModel';
 
-/** Only a committed route may release the previously viewed task's priority. */
 export function useViewedPriorityHold(
   state: ViewedPriorityHoldState,
   viewedSessionId: string | undefined,

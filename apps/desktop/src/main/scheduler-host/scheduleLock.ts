@@ -6,9 +6,6 @@ export async function withScheduleLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const prev = inflight.get(scheduleId) ?? Promise.resolve();
-  // Scheduler registers a run before it waits for this per-schedule lock.  A
-  // delete/pause can therefore abort a run while it is waiting here; do not
-  // let that stale callback create a session after it acquires the lock.
   let started = false;
   let rejectQueuedAbort!: (reason: Error) => void;
   const queuedAbort = new Promise<never>((_, reject) => {
@@ -32,9 +29,6 @@ export async function withScheduleLock<T>(
       inflight.delete(scheduleId);
     }
   };
-  // Keep the lock marker until the queued callback has actually settled.  A
-  // caller that aborts while queued may return early, but later fires must not
-  // bypass the still-running predecessor.
   void next.then(cleanup, cleanup);
   const onAbort = (): void => {
     if (!started) {

@@ -5,15 +5,20 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { useSharedTaskConfirmation } from '@/session/useSharedTaskConfirmation';
 
-const h = vi.hoisted(() => ({ native: vi.fn(), result: vi.fn(), close: () => {}, dark: false }));
+const h = vi.hoisted(() => ({ native: vi.fn(), alert: vi.fn(), result: vi.fn(), close: () => {}, dark: false, request: null as any,
+  props: new Map<string, any>() }));
 vi.mock('@/platform/chrome/showActionMenu', () => ({ showConfirm: h.native }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const view = ({ children, testID, style }: { children: ReactNode; testID?: string; style?: object }) => createElement('div', { 'data-testid': testID, style }, children);
+  const view = (props: { children: ReactNode; testID?: string; style?: object }) => {
+    if (props.testID) h.props.set(props.testID, props);
+    const style = Object.assign({}, ...[props.style].flat(3).filter(Boolean));
+    return createElement('div', { 'data-testid': props.testID, style }, props.children);
+  };
   return { Platform: { OS: 'android' }, View: view, ScrollView: view,
     Modal: ({ children, onRequestClose }: { children: ReactNode; onRequestClose(): void }) => { h.close = onRequestClose; return createElement('div', { role: 'dialog' }, children); },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
-    AccessibilityInfo: { setAccessibilityFocus: vi.fn() }, findNodeHandle: () => null,
+    AccessibilityInfo: { setAccessibilityFocus: vi.fn() }, findNodeHandle: () => null, Alert: { alert: h.alert },
   };
 });
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
@@ -22,19 +27,20 @@ vi.mock('@/components/MobilePrimitives', () => ({
 }));
 vi.mock('@/theme', async () => {
   const { lightColors, darkColors } = await import('@/theme/tokens');
-  return { useThemedStyles: (make: (colors: typeof lightColors) => unknown) => make(h.dark ? darkColors : lightColors) };
+  return { useThemedStyles: (make: (colors: typeof lightColors) => unknown) => make(h.dark ? darkColors : lightColors),
+    useTheme: () => ({ colors: h.dark ? darkColors : lightColors }) };
 });
 let root: Root;
 let host: HTMLDivElement;
 const input = { title: 'Leave?', message: 'Access will end.', cancelLabel: 'Stay', confirmLabel: 'Leave', destructive: true };
 function Harness() {
   const confirmation = useSharedTaskConfirmation();
-  return <><button onClick={() => { void confirmation.confirm(input).then(h.result); }}>open</button>{confirmation.dialog}</>;
+  return <><button onClick={() => { void confirmation.confirm(h.request ?? input).then(h.result); }}>open</button>{confirmation.dialog}</>;
 }
 async function click(text: string) { await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === text)!.click()); }
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  vi.clearAllMocks(); Platform.OS = 'android'; h.dark = false;
+  vi.clearAllMocks(); Platform.OS = 'android'; h.dark = false; h.request = null;
   host = document.createElement('div'); root = createRoot(host);
   await act(async () => root.render(<Harness />));
 });
@@ -72,4 +78,70 @@ it('keeps iOS confirmation native without a second custom modal', async () => {
   expect(h.native).toHaveBeenCalledWith(input);
   expect(host.querySelector('[role=dialog]')).toBeNull();
   expect(h.result).toHaveBeenCalledWith(true);
+});
+it('shows a notice with one button only, on Android in the themed card and on iOS as the system alert', async () => {
+  h.request = { title: 'Short title', message: 'The full explanation.', confirmLabel: 'Got it' };
+  await click('open');
+  const actions = [...host.querySelector('[role=dialog]')!.querySelectorAll('button')];
+  expect(actions.map((button) => button.textContent)).toEqual(['Got it']);
+  expect(host.textContent).toContain('Short title');
+  expect(host.textContent).toContain('The full explanation.');
+  await click('Got it');
+  expect(h.result).toHaveBeenLastCalledWith(true);
+  Platform.OS = 'ios';
+  await click('open');
+  expect(h.native).not.toHaveBeenCalled();
+  expect(h.alert).toHaveBeenCalledWith('Short title', 'The full explanation.', [{ text: 'Got it', onPress: expect.any(Function) }], expect.objectContaining({ cancelable: true }));
+});
+it('runs onConfirm in the tap that confirms, before the promise settles', async () => {
+  const order: string[] = [];
+  h.request = { ...input, onConfirm: () => order.push('confirm') };
+  h.result.mockImplementation(() => order.push('settled'));
+  await click('open');
+  await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="sharedTask.confirmAccept"]')!.click(); order.push('tap'); });
+  expect(order).toEqual(['confirm', 'tap', 'settled']);
+});
+
+it('keeps the buttons outside the scrolled text', async () => {
+  h.request = { title: 'Short title', message: 'A long explanation. '.repeat(40), confirmLabel: 'Got it' };
+  await click('open');
+  const card = host.querySelector('[data-testid="sharedTask.confirmDialog"]')!;
+  const [scrolled, actions] = [...card.children];
+  expect(scrolled.textContent).toContain('A long explanation.');
+  expect(scrolled.querySelector('button')).toBeNull();
+  expect(actions.querySelector('[data-testid="sharedTask.confirmAccept"]')).not.toBeNull();
+});
+
+it.each([false, true])('says the text scrolls with a fade and a visible thumb (dark=%s)', async (dark) => {
+  h.dark = dark;
+  await act(async () => root.render(<Harness />));
+  await click('open');
+  const copy = h.props.get('sharedTask.confirmCopy');
+  await act(async () => copy.onLayout({ nativeEvent: { layout: { height: 200 } } }));
+  await act(async () => copy.onContentSizeChange(300, 600));
+  const { lightColors, darkColors } = await import('@/theme/tokens');
+  expect(host.querySelector('[data-testid="sharedTask.confirmFade"]')).not.toBeNull();
+  const thumb = host.querySelector('[data-testid="sharedTask.confirmThumb"]') as HTMLElement;
+  expect(thumb).not.toBeNull();
+  const expected = (dark ? darkColors : lightColors).borderStrong;
+  expect(thumb.style.backgroundColor.replace(/\s/g, '')).toBe(`rgb(${[1, 3, 5].map((i) => parseInt(expected.slice(i, i + 2), 16)).join(',')})`);
+  expect(copy.showsVerticalScrollIndicator).toBe(false);
+  await act(async () => copy.onScroll({ nativeEvent: { contentOffset: { y: 400 }, contentSize: { height: 600 }, layoutMeasurement: { height: 200 } } }));
+  expect(host.querySelector('[data-testid="sharedTask.confirmFade"]')).toBeNull();
+});
+
+it('keeps the scroll thumb off the text', async () => {
+  await act(async () => root.render(<Harness />));
+  await click('open');
+  const flat = (style: any) => Object.assign({}, ...[style].flat(3).filter(Boolean));
+  const copy = () => h.props.get('sharedTask.confirmCopy');
+  await act(async () => copy().onLayout({ nativeEvent: { layout: { height: 200 } } }));
+  await act(async () => copy().onContentSizeChange(300, 150));
+  expect(flat(copy().contentContainerStyle).paddingRight).toBeUndefined();
+  expect(host.querySelector('[data-testid="sharedTask.confirmThumb"]')).toBeNull();
+  expect(host.querySelector('[data-testid="sharedTask.confirmFade"]')).toBeNull();
+  await act(async () => copy().onContentSizeChange(300, 600));
+  const thumb = host.querySelector('[data-testid="sharedTask.confirmThumb"]') as HTMLElement;
+  const right = parseFloat(thumb.style.right), width = parseFloat(thumb.style.width);
+  expect(right + width).toBeLessThan(flat(copy().contentContainerStyle).paddingRight);
 });

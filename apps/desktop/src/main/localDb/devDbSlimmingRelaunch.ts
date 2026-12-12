@@ -4,7 +4,6 @@ import path from 'node:path';
 
 const DEV_RELAUNCH_SIGNAL_ENV = 'XDT_DESKTOP_DEV_RELAUNCH_SIGNAL_FILE';
 
-/** Signals the repository dev runner without launching Electron outside Forge/Vite. */
 export function writeDbSlimmingDevRelaunchSignal(
   requestId: string,
   options: { signalPath?: string; tempDir?: string } = {},

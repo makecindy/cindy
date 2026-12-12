@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   assertReviewMessageContentPaths,
   buildReviewReadGrants,
+  confineReadOnlyMessageContent,
+  readOnlyOmittedAttachmentsNotice,
   resolveReviewReadPath,
 } from "./review-read-scope.js";
 
@@ -26,7 +28,6 @@ afterEach(async () => {
   );
 });
 
-/** 探针创建真实符号链接来检测 OS 能力，不靠平台名猜测（开发者模式 Windows 可以 symlink）。 */
 function canCreateSymlink(): boolean {
   const probe = mkdtempSync(path.join(os.tmpdir(), "cindy-review-scope-symlink-probe-"));
   try {
@@ -156,12 +157,10 @@ describe("review read scope", () => {
     const outsideDir = path.join(root, "outside-dir");
     await fs.mkdir(workspace);
     await fs.mkdir(outsideDir);
-    // 在 worktree 外部目录放一个凭证文件和一个普通文件
     const outsideSecret = path.join(outsideDir, "token.env");
     const outsideDoc = path.join(outsideDir, "notes.txt");
     await fs.writeFile(outsideSecret, "SECRET=value");
     await fs.writeFile(outsideDoc, "public");
-    // 目录链接：Windows junction 无需管理员权限
     const linkDir = path.join(workspace, "linked-dir");
     await fs.symlink(
       outsideDir,
@@ -282,5 +281,92 @@ describe("review read scope", () => {
     await fs.unlink(manifest);
     await fs.symlink(outsideManifest, manifest);
     expect(await resolveReviewReadPath(source, workspace, grants)).toBeNull();
+  });
+
+  describe("read-only group attachments", () => {
+    const blobHash = "ab".repeat(32);
+    const managedUrl = `cindy-media://blobs/${blobHash}.png`;
+
+    async function hostMediaFixture() {
+      const root = await makeTempDir();
+      const workspace = path.join(root, "workspace");
+      const blob = path.join(root, "media", "blobs", blobHash.slice(0, 2), `${blobHash}.png`);
+      const outsideFile = path.join(root, "owner-private.txt");
+      await fs.mkdir(workspace);
+      await fs.mkdir(path.dirname(blob), { recursive: true });
+      await fs.writeFile(path.join(workspace, "notes.md"), "# notes");
+      await fs.writeFile(blob, "png bytes");
+      await fs.writeFile(outsideFile, "private");
+      return { root, workspace, blob, outsideFile };
+    }
+
+    it("keeps Host media and in-scope files while dropping out-of-scope attachments with a notice", async () => {
+      const { workspace, blob, outsideFile } = await hostMediaFixture();
+      const grants = await buildReviewReadGrants(workspace, []);
+
+      const confined = await confineReadOnlyMessageContent(
+        [
+          { type: "text", text: "@Ask Cindy what is wrong here?" },
+          { type: "image", path: blob, managedUrl, mimeType: "image/png", pathOrigin: "desktop-host" },
+          { type: "file", path: path.join(workspace, "notes.md") },
+          { type: "file", path: outsideFile },
+          { type: "image", path: outsideFile, mimeType: "image/png" },
+        ],
+        workspace,
+        grants,
+      );
+
+      expect(confined).toEqual([
+        { type: "text", text: "@Ask Cindy what is wrong here?" },
+        { type: "image", path: await fs.realpath(blob), managedUrl, mimeType: "image/png", pathOrigin: "desktop-host" },
+        { type: "file", path: await fs.realpath(path.join(workspace, "notes.md")) },
+        { type: "text", text: readOnlyOmittedAttachmentsNotice(2) },
+      ]);
+    });
+
+    it("does not let a managed URL vouch for a path that is not its blob", async () => {
+      const { root, workspace, outsideFile } = await hostMediaFixture();
+      const grants = await buildReviewReadGrants(workspace, []);
+      const misnamed = path.join(root, "elsewhere", blobHash.slice(0, 2), "screenshot.png");
+      const credential = path.join(root, ".ssh", blobHash.slice(0, 2), `${blobHash}.png`);
+      await fs.mkdir(path.dirname(misnamed), { recursive: true });
+      await fs.mkdir(path.dirname(credential), { recursive: true });
+      await fs.writeFile(misnamed, "png bytes");
+      await fs.writeFile(credential, "secret");
+
+      for (const candidate of [
+        { type: "image" as const, path: outsideFile, managedUrl },
+        { type: "image" as const, path: misnamed, managedUrl },
+        { type: "image" as const, path: credential, managedUrl },
+        { type: "image" as const, path: outsideFile, managedUrl: "xdt-image://session/owner-private.txt" },
+        { type: "file" as const, path: outsideFile },
+      ]) {
+        expect(await confineReadOnlyMessageContent([candidate], workspace, grants)).toEqual([
+          { type: "text", text: readOnlyOmittedAttachmentsNotice(1) },
+        ]);
+      }
+    });
+
+    it.skipIf(!canLink)("resolves links in the blob position before trusting Host media", async () => {
+      const { root, workspace, outsideFile } = await hostMediaFixture();
+      const grants = await buildReviewReadGrants(workspace, []);
+      const forged = path.join(root, "forged", blobHash.slice(0, 2), `${blobHash}.png`);
+      await fs.mkdir(path.dirname(forged), { recursive: true });
+      await fs.symlink(outsideFile, forged);
+
+      expect(
+        await confineReadOnlyMessageContent([{ type: "image", path: forged, managedUrl }], workspace, grants),
+      ).toEqual([{ type: "text", text: readOnlyOmittedAttachmentsNotice(1) }]);
+    });
+
+    it("leaves plain text untouched and keeps Review strict for the same Host media", async () => {
+      const { workspace, blob } = await hostMediaFixture();
+      const grants = await buildReviewReadGrants(workspace, []);
+
+      expect(await confineReadOnlyMessageContent("hello", workspace, grants)).toBe("hello");
+      await expect(
+        assertReviewMessageContentPaths([{ type: "image", path: blob, managedUrl }], workspace, grants),
+      ).rejects.toThrow(/refused/i);
+    });
   });
 });

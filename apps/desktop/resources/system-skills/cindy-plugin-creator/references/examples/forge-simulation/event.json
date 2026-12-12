@@ -1,0 +1,5 @@
+{
+  "kind": "event",
+  "name": "did-turn-end",
+  "data": { "agent": "codex", "durationMs": 450, "endReason": "completed" }
+}

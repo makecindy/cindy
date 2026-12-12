@@ -1,27 +1,32 @@
-/**
- * 影子目录按你这台的真实路径逐级镜像：上级目录里的说明文件放在对应的上级，个人配置
- * (Claude Code 的 ~/.claude、Codex 的 CODEX_HOME)随任务同步到那台；那台给出的影子路径逐级
- * 映射回你这台的真实路径。
- */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LOCAL_AGENT_CLIENT, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import { providerShareGuestPeer } from '@cindy/device-link';
+import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
 
 import {
   collectAncestorInstructionFiles,
+  collectAncestorMarkers,
   collectInstructionImports,
   collectPersonalConfig,
   collectProjectInstructionFiles,
 } from '../controller/projectFiles';
-import { shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
+import { managedAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
+import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient';
+import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
-import { hostedStartOptions } from '../host/service';
+import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { ExecutorWorkspace } from '../executor/workspace';
-import { MAX_ANCESTOR_LEVELS } from '../wire';
+import { managedSkillDigest } from '../managedSkillDigest';
+import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
 
@@ -39,6 +44,132 @@ function write(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
 }
+
+it('propagates strict standby cleanup failure without an owner usage-ledger entry', async () => {
+  const controller = providerShareGuestPeer('s', 'm', 'G');
+  const purgeControllers = vi.fn(async (match: (peer: string) => boolean, strict?: boolean) => {
+    expect(match(controller)).toBe(true);
+    expect(strict).toBe(true);
+    throw new Error('standby history busy');
+  });
+  const purge = createProviderShareMemberPurger({ userDataDir: root,
+    usage: createProviderShareUsageStore(path.join(root, 'usage.json')),
+    current: { purgeControllers, activeControllers: () => [] }, ownerScope: () => 'owner',
+    ownerDeviceId: () => 'M', isCurrent: () => true, hasAccess: () => false });
+  await expect(purge(peer => peer === controller, true)).rejects.toThrow('standby history busy');
+});
+
+describe('reapproved member cleanup admission', () => {
+  it('cannot fork an old native session after a reused member ID is admitted again', async () => {
+    const ledger = path.join(root, 'usage.json');
+    let usage = createProviderShareUsageStore(ledger);
+    const controller = providerShareGuestPeer('s', 'm', 'G');
+    const identity = { ownerScope: 'owner', ownerDeviceId: 'O', shareId: 's', memberId: 'm' };
+    let joinedAt = 'g1';
+    const snapshot = () => [{ shareId: 's', members: [{ memberId: 'm', joinedAt }] }];
+    const forkHosted = vi.fn(async () => ({ newSdkSessionId: 'native-child', uuidMap: new Map() }));
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
+    let startEntered!: () => void;
+    const starting = new Promise<void>(resolve => { startEntered = resolve; });
+    const makeHost = () => createRemoteAgentHost({
+      isAgentAvailable: () => true, startHosted: async (input) => {
+        startEntered();
+        await startGate;
+        return idleHandle(input);
+      }, forkHosted,
+      isControllerAuthorized: () => usage.memberGenerationReady(identity, joinedAt), controllerTrust: () => 'guest',
+      providerAccess: { resolve: async () => 'shared', isAllowed: () => true },
+      bindGuestProviderRoute: async () => ({ routeToken: 'route-token', modelIds: ['claude-opus'], release() {} }),
+      purgeHostedTranscripts: async () => undefined,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: path.join(root, 'remote-agent'),
+    });
+    await usage.reconcileMemberGenerations('owner', 'O', snapshot());
+    let current = makeHost();
+    const fork = { op: 'fork', sourceSessionId: 'task-1', newSessionId: 'task-2', agentKind: 'claude-code',
+      sourceSdkSessionId: 'sdk-1', model: 'claude-opus', upToMessageId: 'message-1' };
+    const firstHost = current;
+    const runId = randomUUID();
+    const client = new RemoteAgentRunClient(runId,
+      new RemoteAgentPoller(async args => firstHost.handle(controller, args[0])), {
+        onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+        onRequest: async () => ({ type: 'callback', value: undefined }),
+      }, randomUUID);
+    try {
+      const opened = client.open('claude-code', {
+        sessionId: 'task-1', virtualWorkspace: true, options: { model: 'claude-opus' },
+        workspace: { workingDir: '/guest/project', platform: 'darwin', shell: 'zsh' },
+        projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
+      });
+      await starting;
+      const index = path.join(root, 'remote-agent', 'guest-sessions.json');
+      expect(fs.readFileSync(index, 'utf8')).not.toContain('sdk-1');
+      releaseStart();
+      await opened;
+      expect(fs.readFileSync(index, 'utf8')).toContain('sdk-1');
+      await expect(current.handle(controller, fork)).resolves.toMatchObject({ newSdkSessionId: 'native-child' });
+      await client.close('close', 'navigation');
+      current.dispose();
+      usage = createProviderShareUsageStore(ledger);
+      joinedAt = 'g2';
+      await usage.reconcileMemberGenerations('owner', 'O', snapshot());
+      current = makeHost();
+      await expect(current.handle(controller, fork)).rejects.toThrow();
+      const purge = createProviderShareMemberPurger({ userDataDir: root, usage, current,
+        ownerScope: () => 'owner', ownerDeviceId: () => 'O', isCurrent: () => true,
+        hasAccess: () => usage.memberGenerationReady(identity, joinedAt) });
+      await purge(() => true);
+      expect(usage.memberGenerationReady(identity, joinedAt)).toBe(true);
+      await expect(current.handle(controller, fork)).rejects.toThrow('REMOTE_AGENT_INVALID');
+      expect(forkHosted).toHaveBeenCalledTimes(1);
+    } finally { releaseStart(); client.abandon('test-cleanup'); current.dispose(); }
+  });
+
+  it('waits for legacy relay forgets and preserves directory cleanup receipts after an index deletion failure', async () => {
+    const ledger = path.join(root, 'usage.json');
+    let usage = createProviderShareUsageStore(ledger);
+    const controller = providerShareGuestPeer('s', 'm', 'G');
+    const index = path.join(root, 'remote-agent', 'guest-sessions.json');
+    const home = path.join(root, 'remote-agent', 'guest-homes', createHash('sha256').update(controller).digest('hex').slice(0, 16));
+    const member = { ownerScope: 'owner', ownerDeviceId: 'O', shareId: 's', memberId: 'm' };
+    const snapshot = (joinedAt: string) => [{ shareId: 's', members: [{ memberId: 'm', joinedAt }] }];
+    await usage.reconcileMemberGenerations('owner', 'O', snapshot('g1'));
+    write(index, JSON.stringify({ old: { controller, nativeIds: ['old-native'], hostSessionIds: ['old-task'], relayDevices: ['M'] } }));
+    write(path.join(home, 'native-history'), 'private g1 data');
+    usage = createProviderShareUsageStore(ledger);
+    await usage.reconcileMemberGenerations('owner', 'O', snapshot('g2'));
+    const purgeControllers = vi.fn(async (match: (peer: string) => boolean) => {
+      expect(match(controller)).toBe(true);
+      write(index, JSON.stringify({ old: { controller, nativeIds: [], forgetPending: ['M'] } }));
+    });
+    const makePurger = () => createProviderShareMemberPurger({ userDataDir: root, usage,
+      current: { purgeControllers, activeControllers: () => [] }, ownerScope: () => 'owner', ownerDeviceId: () => 'O',
+      isCurrent: () => true, hasAccess: () => usage.memberGenerationReady(member, 'g2') });
+    await expect(makePurger()(() => true)).rejects.toThrow('legacy history cleanup is still pending');
+    expect(usage.memberGenerationReady(member, 'g2')).toBe(false);
+    expect(JSON.parse(fs.readFileSync(index, 'utf8')).old.forgetPending).toEqual(['M']);
+    write(path.join(home, 'native-history'), 'failed legacy directory deletion');
+    purgeControllers.mockImplementation(async () => { fs.rmSync(index); });
+    const originalRm = fsp.rm.bind(fsp);
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+      if (path.resolve(String(target)) === path.resolve(home)) throw new Error('guest home busy');
+      await originalRm(target, options);
+    });
+    await expect(makePurger()(() => true)).rejects.toThrow('guest home busy');
+    rm.mockRestore();
+    usage = createProviderShareUsageStore(ledger);
+    expect(usage.listPendingMemberCleanup('owner', 'O')[0]?.cleanupScopes).toContainEqual({ controller });
+    expect(usage.memberGenerationReady(member, 'g2')).toBe(false);
+    purgeControllers.mockImplementation(async () => undefined);
+    await makePurger()(() => true);
+    expect(fs.existsSync(home)).toBe(false);
+    expect(fs.existsSync(index)).toBe(false);
+    expect(usage.memberGenerationReady(member, 'g2')).toBe(true);
+    const purger = makePurger();
+    purgeControllers.mockImplementation(async (match) => { expect(match(controller)).toBe(false); });
+    await purger(() => true);
+  });
+});
 
 describe('mirrorSegments', () => {
   it('keeps each path level and replaces names the other computer cannot store', () => {
@@ -68,6 +199,26 @@ describe('shadowAliases', () => {
       { from: '/runs/fs/Users/me', to: '/Users/me' },
       { from: '/runs/fs/Users', to: '/Users' },
     ]);
+  });
+
+  it.each(['/runs', 'C:\\runs'])('reads inherited fork paths from %s in the original project without granting parent access', (runs) => {
+    const native = runs.startsWith('C:') ? path.win32 : path.posix;
+    const project = path.join(root, 'project');
+    write(path.join(project, 'src', 'index.ts'), 'original file');
+    const mirrorRoot = native.join(runs, 'child', 'fs');
+    const previousMirrorRoots = ['source', 'parent'].map((id) => native.join(runs, id, 'fs'));
+    const suffix = native.join('workspace', ...Array.from({ length: MAX_ANCESTOR_LEVELS }, () => 'p'));
+    const shadowDir = native.join(mirrorRoot, suffix);
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true, previousMirrorRoots }, project, []));
+    workspace.setVirtualRoot(mirrorRoot);
+    for (const previous of previousMirrorRoots) {
+      const resolved = workspace.resolve(native.join(previous, suffix, 'src', 'index.ts'));
+      expect(workspace.contains(resolved)).toBe(true);
+      expect(fs.readFileSync(resolved, 'utf8')).toBe('original file');
+      expect(workspace.contains(workspace.resolve(native.join(previous, suffix, '..', 'outside.txt')))).toBe(false);
+    }
+    expect(workspace.resolve(workspace.toAgentPath(path.join(project, 'src', 'index.ts')))).toBe(path.join(project, 'src', 'index.ts'));
   });
 
   it('only maps the shadow itself when the other computer did not mirror the path', () => {
@@ -104,13 +255,11 @@ describe('collectAncestorInstructionFiles', () => {
   });
 });
 
-/** 目录链接：Windows 用 junction(不需要管理员权限)。 */
 function linkDir(target: string, link: string): void {
   fs.mkdirSync(path.dirname(link), { recursive: true });
   fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
 }
 
-/** 文件链接：没有权限创建时返回 false(没开开发者模式的 Windows)。 */
 function linkFile(target: string, link: string): boolean {
   try {
     fs.symlinkSync(target, link, 'file');
@@ -213,6 +362,25 @@ describe('what gets synced', () => {
     expect(files['.claude/skills/zz-small/SKILL.md']).toBe('small');
     expect(files['.claude/agents/helper.md']).toBe('helper');
   });
+
+  it('skips disabled project skills including nested namespace skills', async () => {
+    const project = path.join(root, 'proj-disabled-skills');
+    const kept = path.join(project, '.agents', 'skills', 'kept', 'SKILL.md');
+    const disabledTop = path.join(project, '.agents', 'skills', 'off', 'SKILL.md');
+    const disabledNested = path.join(project, '.agents', 'skills', 'team', 'off-nested', 'skill.md');
+    const keptNested = path.join(project, '.agents', 'skills', 'team', 'kept-nested', 'SKILL.md');
+    write(kept, 'kept');
+    write(disabledTop, 'off');
+    write(disabledNested, 'off nested');
+    write(keptNested, 'kept nested');
+    const files = decode(await collectProjectInstructionFiles(project, {
+      disabledSkillPaths: [disabledTop, disabledNested],
+    }));
+    expect(files).toEqual({
+      '.agents/skills/kept/SKILL.md': 'kept',
+      '.agents/skills/team/kept-nested/SKILL.md': 'kept nested',
+    });
+  });
 });
 
 describe('collectPersonalConfig', () => {
@@ -293,6 +461,185 @@ describe('collectPersonalConfig', () => {
       { path: '.agents/skills/review/SKILL.md', data: '' },
     ], { env: {}, home });
     expect(pi.personal.files).toEqual([]);
+  });
+
+  it('syncs repo ancestor .agents/skills up to the git root with precedence, namespace and disabled filtering', async () => {
+    const home = path.join(root, 'home-anc');
+    const repo = path.join(root, 'repo-anc');
+    const sub = path.join(repo, 'apps', 'web');
+    const outside = path.join(root, 'outside-anc');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    write(path.join(sub, '.agents', 'skills', 'shared', 'SKILL.md'), 'subdir copy');
+    write(path.join(sub, '.agents', 'skills', 'team', 'local', 'SKILL.md'), 'local nested');
+    write(path.join(repo, '.agents', 'skills', 'shared', 'SKILL.md'), 'repo copy');
+    write(path.join(repo, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'repo skill');
+    write(path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md'), 'repo disabled');
+    write(path.join(repo, '.agents', 'skills', 'team', 'repo-nested', 'SKILL.md'), 'repo nested');
+    write(path.join(repo, '.agents', 'skills', 'team', 'notes.md'), 'shared team notes');
+    write(path.join(outside, 'escaped', 'SKILL.md'), 'escaped');
+    linkDir(path.join(outside, 'escaped'), path.join(repo, '.agents', 'skills', 'escaped'));
+    write(path.join(home, '.agents', 'skills', 'repo-only', 'SKILL.md'), 'home copy');
+    write(path.join(home, '.agents', 'skills', 'home-only', 'SKILL.md'), 'home skill');
+    write(path.join(home, '.claude', 'skills', 'team', 'demo', 'SKILL.md'), 'claude nested');
+    write(path.join(home, '.claude', 'skills', 'team', 'notes.md'), 'claude shared notes');
+    write(path.join(home, '.claude', 'skills', 'team', 'deep', 'sub', 'ref.md'), 'deep ref');
+
+    const projectFiles = await collectProjectInstructionFiles(sub);
+    const result = await collectPersonalConfig('pi', projectFiles, {
+      env: {},
+      home,
+      workingDir: sub,
+      disabledSkillPaths: [path.join(repo, '.agents', 'skills', 'repo-off', 'SKILL.md')],
+    });
+    expect(decode(result.personal.files)).toEqual({
+      '.agents/skills/repo-only/SKILL.md': 'repo skill',
+      '.agents/skills/team/repo-nested/SKILL.md': 'repo nested',
+      '.agents/skills/team/notes.md': 'shared team notes',
+      '.agents/skills/home-only/SKILL.md': 'home skill',
+    });
+    expect(result.roots.sort((a, b) => a.relative.localeCompare(b.relative))).toEqual([
+      { relative: '.agents/skills/home-only', local: path.join(home, '.agents', 'skills', 'home-only') },
+      { relative: '.agents/skills/repo-only', local: path.join(repo, '.agents', 'skills', 'repo-only') },
+      { relative: '.agents/skills/team/notes.md', local: path.join(repo, '.agents', 'skills', 'team', 'notes.md') },
+      { relative: '.agents/skills/team/repo-nested', local: path.join(repo, '.agents', 'skills', 'team', 'repo-nested') },
+    ]);
+
+    const claudeResult = await collectPersonalConfig('claude-code', [], { env: {}, home });
+    expect(decode(claudeResult.personal.files)).toEqual({
+      '.claude/skills/team/demo/SKILL.md': 'claude nested',
+      '.claude/skills/team/notes.md': 'claude shared notes',
+      '.claude/skills/team/deep/sub/ref.md': 'deep ref',
+    });
+    expect(claudeResult.roots).toEqual([
+      { relative: '.claude/skills/team', local: path.join(home, '.claude', 'skills', 'team') },
+    ]);
+  });
+
+  it('brings managed Skills whole where the agent looks for them and leaves out disabled personal Skills', async () => {
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), 'mine');
+    write(path.join(home, '.claude', 'skills', 'off', 'SKILL.md'), 'off');
+    const pr = path.join(root, 'bundle', 'pr');
+    write(path.join(pr, 'SKILL.md'), 'pr skill');
+    write(path.join(pr, 'scripts', 'run.mjs'), 'run');
+    const big = path.join(root, 'bundle', 'big');
+    write(path.join(big, 'SKILL.md'), 'big');
+    for (let index = 0; index < 600; index += 1) write(path.join(big, 'references', `r${index}.txt`), 'x');
+    const managedSkills = [{ command: 'cindy-plugin-x:big', dir: big }, { command: 'cindy:pr', dir: pr }];
+    const disabledSkillPaths = [path.join(home, '.claude', 'skills', 'off', 'SKILL.md')];
+
+    const claude = await collectPersonalConfig('claude-code', [], { env: {}, home, disabledSkillPaths, managedSkills });
+    expect(decode(claude.personal.files)).toEqual({
+      '.claude/skills/mine/SKILL.md': 'mine',
+      '.claude/skills/cindy-pr/SKILL.md': 'pr skill',
+      '.claude/skills/cindy-pr/scripts/run.mjs': 'run',
+    });
+    expect(claude.personal.managedSkills).toEqual([{ command: 'cindy:pr', dir: '.claude/skills/cindy-pr' }]);
+    expect(claude.roots).toEqual(expect.arrayContaining([
+      { relative: '.claude/skills/cindy-pr', local: pr, managed: true },
+      { relative: '.cindy/managed-skills/cindy/skills/pr', local: pr, managed: true },
+    ]));
+
+    const codex = await collectPersonalConfig('codex', [], { env: {}, home, managedSkills: [] });
+    expect(codex.personal.managedSkills).toEqual([]);
+    const pi = await collectPersonalConfig('pi', [], { env: {}, home, managedSkills });
+    expect(pi.personal.managedSkills).toEqual([{ command: 'cindy:pr', dir: '.agents/skills/cindy-pr' }]);
+    expect(pi.roots).toEqual([{ relative: '.agents/skills/cindy-pr', local: pr, managed: true }]);
+  });
+
+  it('names managed Skills the agent computer already has and sends the rest outside the personal budget', async () => {
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), 'mine');
+    const pr = path.join(root, 'bundle', 'pr');
+    write(path.join(pr, 'SKILL.md'), 'pr skill');
+    const learn = path.join(root, 'bundle', 'learn');
+    write(path.join(learn, 'SKILL.md'), 'learn skill');
+    const digest = await managedSkillDigest(pr);
+    const { personal } = await collectPersonalConfig('claude-code', [], {
+      env: {}, home,
+      managedSkills: [{ command: 'cindy:pr', dir: pr }, { command: 'cindy:learn', dir: learn }],
+      agentDigests: { 'cindy:pr': digest!, 'cindy:learn': '0'.repeat(64) },
+    });
+    expect(personal.managedSkills).toEqual([
+      { command: 'cindy:pr', dir: '.claude/skills/cindy-pr', digest, reuse: true },
+      { command: 'cindy:learn', dir: '.claude/skills/cindy-learn', digest: await managedSkillDigest(learn) },
+    ]);
+    expect(decode(personal.files)).toEqual({ '.claude/skills/mine/SKILL.md': 'mine' });
+    expect(decode(personal.managedFiles ?? [])).toEqual({ '.claude/skills/cindy-learn/SKILL.md': 'learn skill' });
+  });
+
+  it('never sends half a managed Skill and gives commands that flatten alike different directories', async () => {
+    const home = path.join(root, 'home');
+    const make = (name: string, files: Record<string, string>) => {
+      const dir = path.join(root, 'bundle', name);
+      for (const [file, data] of Object.entries(files)) write(path.join(dir, file), data);
+      return dir;
+    };
+    const big = make('big', { 'SKILL.md': 'big', 'references/huge.txt': 'x'.repeat(600 * 1024) });
+    const secret = make('secret', { 'SKILL.md': 'secret', '.env': 'TOKEN=1' });
+    const deep = make('deep', { 'SKILL.md': 'deep', 'a/b/c/d/e/f/g/h/i/leaf.txt': 'leaf' });
+    const a = make('a', { 'SKILL.md': 'a' });
+    const b = make('b', { 'SKILL.md': 'b' });
+    const managedSkills = [
+      { command: 'cindy-plugin-x:big', dir: big }, { command: 'cindy-plugin-x:secret', dir: secret },
+      { command: 'cindy-plugin-x:deep', dir: deep },
+      { command: 'cindy-plugin-foo:bar-baz', dir: a }, { command: 'cindy-plugin-foo-bar:baz', dir: b },
+    ];
+    const shared = await collectPersonalConfig('claude-code', [], { env: {}, home, managedSkills, skipCredentials: true });
+    expect(shared.personal.managedSkills?.map((skill) => skill.command)).toEqual([
+      'cindy-plugin-foo:bar-baz', 'cindy-plugin-foo-bar:baz',
+    ]);
+    const dirs = shared.personal.managedSkills!.map((skill) => skill.dir);
+    expect(new Set(dirs).size).toBe(2);
+    expect(decode(shared.personal.files)).toEqual({ [`${dirs[0]}/SKILL.md`]: 'a', [`${dirs[1]}/SKILL.md`]: 'b' });
+    const own = await collectPersonalConfig('claude-code', [], { env: {}, home, managedSkills: [managedSkills[1]] });
+    expect(Object.keys(decode(own.personal.files)).sort()).toEqual([
+      `${own.personal.managedSkills![0].dir}/.env`, `${own.personal.managedSkills![0].dir}/SKILL.md`,
+    ]);
+  });
+
+  it('replaces managed Skill aliases on reconnect, including ones that went away', () => {
+    const roots = (list: Array<[string, string, boolean]>) => list.map(([relative, local, managed]) => ({ relative, local, ...(managed ? { managed: true as const } : {}) }));
+    const shadow = path.join(root, 'shadow');
+    const project = path.join(root, 'project');
+    const dirs = Object.fromEntries(['pr-v1', 'pr-v2', 'learn', 'mine'].map((name) => [name, path.join(root, name)]));
+    for (const dir of [project, ...Object.values(dirs)]) fs.mkdirSync(dir, { recursive: true });
+    const projection = { shadowDir: shadow, mirrorRoot: path.dirname(shadow) };
+    const first = roots([['.claude/skills/cindy-pr', dirs['pr-v1'], true], ['.claude/skills/cindy-learn', dirs.learn, true], ['.claude/skills/mine', dirs.mine, false]]);
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setAliases(shadowAliases(projection, project, first));
+    workspace.setVirtualRoot(path.dirname(shadow));
+    const previous = managedAliasSources(shadow, first);
+    const second = roots([['.claude/skills/cindy-pr', dirs['pr-v2'], true], ['.claude/skills/mine', dirs.mine, false]]);
+    const current = managedAliasSources(shadow, second);
+    workspace.addAliases(shadowAliases(projection, project, second), new Set([...previous, ...current]));
+    const localOf = (relative: string) => path.normalize(workspace.mapTextFromAgent(`${shadow}/${relative}`));
+    expect(localOf('.claude/skills/cindy-pr/run.mjs')).toBe(path.join(dirs['pr-v2'], 'run.mjs'));
+    expect(localOf('.claude/skills/mine/a.md')).toBe(path.join(dirs.mine, 'a.md'));
+    expect(localOf('.claude/skills/cindy-learn/x.md')).toBe(path.join(project, '.claude/skills/cindy-learn/x.md'));
+  });
+
+  it('keeps a managed Skill next to a personal one with the staging name, and caps the entries', async () => {
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'skills', 'cindy-pr', 'SKILL.md'), 'personal cindy-pr');
+    const pr = path.join(root, 'bundle', 'pr');
+    write(path.join(pr, 'SKILL.md'), 'managed pr');
+    const both = await collectPersonalConfig('claude-code', [], { env: {}, home, managedSkills: [{ command: 'cindy:pr', dir: pr }] });
+    const [managed] = both.personal.managedSkills!;
+    expect(managed.dir).toMatch(/^\.claude\/skills\/cindy-pr-[0-9a-f]{8}$/);
+    expect(decode(both.personal.files)).toEqual({
+      '.claude/skills/cindy-pr/SKILL.md': 'personal cindy-pr',
+      [`${managed.dir}/SKILL.md`]: 'managed pr',
+    });
+    const many = Array.from({ length: MAX_MANAGED_SKILLS + 1 }, (_, index) => {
+      const dir = path.join(root, 'many', `s${index}`);
+      write(path.join(dir, 'SKILL.md'), String(index));
+      return { command: `cindy:s${index}`, dir };
+    });
+    const capped = await collectPersonalConfig('claude-code', [], { env: {}, home: path.join(root, 'nobody'), managedSkills: many, agentDigests: {} });
+    expect(capped.personal.managedSkills).toHaveLength(MAX_MANAGED_SKILLS);
+    expect(decodeOpenPayload({ sessionId: 's1', options: { model: 'm' }, workspace: { workingDir: '/p', platform: 'darwin', shell: 'zsh' }, personal: capped.personal }).personal.managedSkills)
+      .toHaveLength(MAX_MANAGED_SKILLS);
   });
 
   it('leaves credential files in personal Skills for later on a shared provider', async () => {
@@ -391,7 +738,6 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
     async close() {},
     events: () => ({
       async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {
-        // 不产生事件。
       },
     }),
     getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
@@ -459,9 +805,7 @@ describe('shadow on the other computer', () => {
     expect(read(path.join(input.shadowDir, 'CLAUDE.md'))).toBe('project rules');
     expect(read(path.join(path.dirname(input.shadowDir), 'AGENTS.md'))).toBe('team rules');
     expect(read(path.join(path.dirname(path.dirname(input.shadowDir)), 'CLAUDE.md'))).toBe('work rules');
-    // 个人说明放在镜像根之外的任务根目录(对应个人配置，不对应项目的任何上级)。
     expect(read(path.join(path.dirname(input.mirrorRoot), 'CLAUDE.md'))).toBe('personal memory');
-    // 项目里已有的同名文件以项目为准；项目没有的个人文件补上。
     expect(read(path.join(input.shadowDir, '.claude', 'commands', 'go.md'))).toBe('project go');
     expect(read(path.join(input.shadowDir, '.claude', 'agents', 'helper.md'))).toBe('personal helper');
     expect(JSON.parse(read(path.join(input.shadowDir, '.claude', 'settings.local.json')))).toEqual({
@@ -474,6 +818,14 @@ describe('shadow on the other computer', () => {
     expect(input.workspace.homeDir).toBe(os.homedir());
     expect(input.options.userPrompt).toBe(`Please inspect ${path.join(input.shadowDir, 'src', 'index.ts')}.`);
     const opts = hostedStartOptions(input);
+    const application = hostedStartOptions({ ...input,
+      options: { ...input.options, localApplication: { mcpName: 'hhh', hostToolsOnly: true, storageKey: 'a'.repeat(64) } },
+      localApplicationStorage: path.join(root, 'app-runtime'), mcpServers: ['hhh'],
+    });
+    expect(application[LOCAL_AGENT_CLIENT]).toEqual({ url: `${input.tunnel.url}/mcp/hhh`, token: input.tunnel.token,
+      mcpName: 'hhh', hostToolsOnly: true, storageDirectory: path.join(root, 'app-runtime') });
+    expect(application.deviceHosted?.tunnelUrl).toBe(input.tunnel.url);
+    expect(() => hostedStartOptions({ ...input, options: { ...input.options, localApplication: { mcpName: 'hhh', hostToolsOnly: true, storageKey: 'a'.repeat(64) } } })).toThrow('REMOTE_AGENT_INVALID');
     expect(opts.deviceHosted?.workingDir).toBe(input.shadowDir);
     expect(opts.deviceHosted?.pathPlatform).toBe(process.platform);
     expect(opts.deviceHosted?.homeDir).toBeUndefined();
@@ -489,5 +841,136 @@ describe('shadow on the other computer', () => {
 
     await handle.close({ reason: 'navigation' });
     host.dispose();
+  });
+
+  it('answers lookups the task computer cannot map on this computer and forwards the rest', async () => {
+    const project = path.join(root, 'work', 'proj');
+    const external = path.join(root, 'external');
+    fs.mkdirSync(external);
+    write(path.join(project, 'hello.txt'), 'hi');
+    write(path.join(root, 'work', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    write(path.join(root, '.bashrc'), 'export TASK_SHELL_CONFIG=1\n');
+    const pluginMarkers = ['.codex-plugin', '.claude-plugin', '.cursor-plugin'];
+    for (const marker of pluginMarkers) {
+      write(path.join(root, 'work', marker, 'plugin.json'), JSON.stringify({ name: 'qa-plugin' }));
+    }
+    const inputs: HostedStartInput[] = [];
+    let stop!: () => void;
+    const stopped = new Promise<void>((resolve) => { stop = resolve; });
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        inputs.push(input);
+        return {
+          ...idleHandle(input),
+          async close() { stop(); },
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                await stopped;
+                return { done: true, value: undefined };
+              },
+            }),
+          }),
+        };
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: path.join(root, 'host'),
+    });
+    const forwarded = new Set<number>();
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId: 'task-lookups',
+      workingDir: project,
+      extraDirs: [external],
+      model: 'claude-opus',
+      permissionMode: 'default',
+    }, {
+      invoke: async (args) => {
+        const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
+        if (request.op === 'push') return {};
+        const result = JSON.parse(JSON.stringify(await host.handle('controller-1', request) ?? null)) as { runs?: Array<{ data?: string }> } | null;
+        for (const run of request.op === 'poll' ? result?.runs ?? [] : []) {
+          for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+            const item = JSON.parse(line) as { t?: string; kind?: string; data?: string };
+            if (item.t === 'ws' && item.kind === 'message' && item.data) forwarded.add((JSON.parse(item.data) as { id: number }).id);
+          }
+        }
+        return result;
+      },
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      collectAncestorMarkers,
+      isGitRepo: async () => false,
+      newId: randomUUID,
+    });
+    const [input] = inputs;
+    const mapped = new ExecutorWorkspace({ workingDir: project, aliases: shadowAliases(
+      { ...input, virtualWorkspace: true }, project, [], { extraDirs: [external], writableDirs: [] },
+    ) });
+    let top = input.shadowDir;
+    while (mapped.localPathFromAgent(path.dirname(top)) !== null && path.dirname(top) !== top) top = path.dirname(top);
+    const padded = path.dirname(top);
+    expect(padded.startsWith(path.join(input.mirrorRoot, 'workspace'))).toBe(true);
+    const parent = path.dirname(input.shadowDir);
+    const grandparent = path.dirname(parent);
+    const mappedCaseVariants = process.platform === 'win32' ? [
+      path.join(input.mirrorRoot, 'HOME'),
+      path.join(input.mirrorRoot, 'TMP'),
+      path.join(input.mirrorRoot, 'ADDITIONAL', 'dir-0'),
+    ] : [];
+    for (const target of mappedCaseVariants) expect(fs.existsSync(mapped.resolve(target))).toBe(true);
+    const cases = [
+      ...mappedCaseVariants.map((target) => ({ target, local: false })),
+      { target: path.join(input.shadowDir, 'hello.txt'), local: false },
+      { target: path.join(input.shadowDir, '.git'), local: false },
+      { target: path.join(parent, '.git'), local: false },
+      { target: path.join(parent, '.git', 'HEAD'), local: false },
+      ...pluginMarkers.flatMap(marker => [
+        { target: path.join(parent, marker, 'plugin.json'), local: false },
+        { target: path.join(root, 'work', marker, 'plugin.json'), local: false },
+      ]),
+      { target: path.join(top, 'not-a-marker'), local: false },
+      { target: path.join(input.mirrorRoot, 'home', '.agents', 'skills'), local: false },
+      { target: path.join(path.parse(input.mirrorRoot).root, 'not-a-cindy-dir', 'tool'), local: false },
+      { target: path.join(root, '.bashrc'), local: false },
+      { target: path.join(root, 'work', '.git', 'HEAD'), local: false },
+      { target: path.join(root, '.codex-plugin', 'plugin.json'), local: true },
+      { target: path.join(grandparent, '.git'), local: true },
+      { target: path.join(grandparent, '.cursor-plugin', 'plugin.json'), local: true },
+      { target: path.join(padded, '.git'), local: true },
+      { target: path.join(padded, '.codex-plugin', 'plugin.json'), local: true },
+      { target: path.join(input.mirrorRoot, 'workspace', '.agents', 'skills'), local: true },
+      { target: path.join(path.dirname(path.dirname(input.mirrorRoot)), '.claude-plugin', 'plugin.json'), local: false },
+    ];
+    const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
+    const replies = new Map<number, { error?: { code?: number } }>();
+    ws.on('message', (data) => {
+      const message = JSON.parse(String(data)) as { id: number; error?: { code?: number } };
+      replies.set(message.id, message);
+    });
+    await once(ws, 'open');
+    try {
+      cases.forEach(({ target }, index) => ws.send(JSON.stringify({ id: index + 1, method: 'fs/getMetadata', params: { path: pathToFileURL(target).href } })));
+      const localIds = cases.flatMap(({ local }, index) => local ? [index + 1] : []);
+      const forwardedIds = cases.flatMap(({ local }, index) => local ? [] : [index + 1]);
+      await vi.waitFor(() => {
+        expect([...replies.keys()].sort((a, b) => a - b)).toEqual(localIds);
+        expect([...forwarded].sort((a, b) => a - b)).toEqual(forwardedIds);
+      });
+      for (const id of localIds) expect(replies.get(id)?.error?.code).toBe(EXEC_SERVER_NOT_FOUND_CODE);
+      for (const { target } of cases.filter(({ local }) => local)) {
+        const real = mapped.localPathFromAgent(target) ?? target;
+        expect(fs.existsSync(real)).toBe(false);
+      }
+      expect(fs.existsSync(mapped.localPathFromAgent(path.join(parent, '.git', 'HEAD'))!)).toBe(true);
+      expect(fs.readFileSync(path.join(root, '.bashrc'), 'utf8')).toContain('TASK_SHELL_CONFIG');
+    } finally {
+      ws.close();
+      await handle.close({ reason: 'navigation' });
+      host.dispose();
+    }
   });
 });

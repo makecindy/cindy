@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
-import { projectSessionContextWindow, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
+import { projectSessionContextWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
 
 const model: CatalogModel = {
@@ -32,6 +32,24 @@ const session = {
 const catalog: Pick<Catalog, 'providers'> = { providers: [provider('openai')] };
 
 describe('session context read projection', () => {
+  it('shares exact-first alias matching with window bounds and rejects ambiguous routes', () => {
+    const route = provider('local');
+    route.routing['claude-code'] = {
+      upstream: 'https://example.invalid',
+      authStrategy: 'oauth-passthrough',
+      modelIdRewrite: { stripPrefix: 'gateway/' },
+    };
+    const routes = { providers: [route] };
+    const wire = `gateway/${model.id}`;
+    expect(resolveVerifiedContextWindow(routes, 'claude-code', 'local', wire)).toBe(272_000);
+    expect(resolveRouteContextWindowBounds(routes, 'claude-code', 'local', wire)?.maxWindow).toBe(272_000);
+    route.models['claude-code']!.push({ ...model, id: wire, contextWindow: 64_000 });
+    expect(resolveVerifiedContextWindow(routes, 'claude-code', 'local', wire)).toBe(64_000);
+    route.models['claude-code']!.push({ ...model, id: wire });
+    expect(resolveVerifiedContextWindow(routes, 'claude-code', 'local', wire)).toBeNull();
+    expect(resolveVerifiedContextWindow({ providers: [provider('a'), provider('b')] },
+      'claude-code', null, model.id)).toBeNull();
+  });
   it.each(['claude-code', 'codex', 'pi'] as const)('keeps %s history protection bounded when the budget exceeds capacity', (agent) => {
     const routes = { providers: [provider('local', { ...model, contextWindow: 128_000 })] };
     const target = resolveVerifiedContextWindow(routes, agent, 'local', model.id, 1_000_000);
@@ -122,5 +140,56 @@ describe('session context read projection', () => {
     const before = { providers: [provider('openai', { ...model, contextWindow: 1_050_000 })] };
     expect(resolveSessionContextWindow(before, session)).toBe(1_050_000);
     expect(resolveSessionContextWindow(catalog, session)).toBe(272_000);
+  });
+});
+
+describe('route context window bounds', () => {
+  const boundsFor = (row: CatalogModel) =>
+    resolveRouteContextWindowBounds(
+      { providers: [provider('openai', row)] } as unknown as Pick<Catalog, 'providers'>,
+      'claude-code',
+      'openai',
+      row.id,
+    );
+
+  it('uses a verified context window as the physical max', () => {
+    expect(boundsFor({ ...model, contextWindow: 1_000_000 })).toEqual({
+      providerId: 'openai', defaultWindow: 1_000_000, maxWindow: 1_000_000,
+    });
+  });
+
+  it('prefers a declared max over the verified context window', () => {
+    expect(boundsFor({ ...model, contextWindow: 200_000, contextWindowMax: 1_000_000 })).toEqual({
+      providerId: 'openai', defaultWindow: 200_000, maxWindow: 1_000_000,
+    });
+  });
+
+  it('keeps an unverified declared max as the ceiling', () => {
+    expect(boundsFor({
+      ...model, contextWindow: 200_000, contextWindowMax: 400_000, contextWindowVerified: false,
+    })).toEqual({ providerId: 'openai', defaultWindow: 200_000, maxWindow: 400_000 });
+  });
+
+  it('does not promote an unverified fallback context window to a ceiling', () => {
+    expect(boundsFor({ ...model, contextWindow: 200_000, contextWindowVerified: false })).toEqual({
+      providerId: 'openai', defaultWindow: 200_000, maxWindow: null,
+    });
+  });
+
+  it('falls back to a declared max when the route has no context window', () => {
+    expect(boundsFor({
+      ...model, contextWindow: 0, contextWindowMax: 400_000, contextWindowVerified: false,
+    })).toEqual({ providerId: 'openai', defaultWindow: 400_000, maxWindow: 400_000 });
+  });
+
+  it('reports nothing for an ambiguous or empty route', () => {
+    const row = { ...model, contextWindow: 200_000, contextWindowVerified: false };
+    expect(resolveRouteContextWindowBounds(
+      { providers: [provider('a', row), provider('b', row)] } as unknown as Pick<Catalog, 'providers'>,
+      'claude-code',
+      null,
+      row.id,
+    )).toBeNull();
+    expect(boundsFor({ ...model, contextWindow: 0, contextWindowVerified: false })).toBeNull();
   });
 });

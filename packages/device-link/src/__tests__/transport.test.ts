@@ -168,4 +168,31 @@ describe('adaptive retransmit interval', () => {
     for (let i = 0; i < 20; i += 1) updateRetransmitEstimate(estimate, 300);
     expect(retransmitBaseMs(estimate, 2_000)).toBe(2_000);
   });
+
+  it('conservatively learns slow bandwidth from retransmitted deliveries without overestimating fast links', () => {
+    const cold: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
+    updateDeliveryEstimate(cold, 200 * 1024, 40_000, 2);
+    expect(cold.deliveryBytesPerMs).toBeCloseTo((200 * 1024) / 40_000, 5);
+    expect(reliableRetryDelayMs(cold, 2_000, 13, 1, 200 * 1024)).toBe(60_000);
+
+    const slowBaseline = cold.deliveryBytesPerMs!;
+    updateDeliveryEstimate(cold, 200 * 1024, 10_000, 2);
+    expect(cold.deliveryBytesPerMs).toBe(slowBaseline);
+
+    updateDeliveryEstimate(cold, 200 * 1024, 50_000, 0);
+    updateDeliveryEstimate(cold, 200 * 1024, 50_000, Number.NaN);
+    expect(cold.deliveryBytesPerMs).toBe(slowBaseline);
+
+    const degraded: RetransmitEstimate = { srttMs: null, rttVarMs: 0, deliveryBytesPerMs: 100 };
+    updateDeliveryEstimate(degraded, 200 * 1024, 40_000, 2);
+    expect(degraded.deliveryBytesPerMs).toBeLessThan(12);
+    expect(reliableRetryDelayMs(degraded, 2_000, 13, 1, 200 * 1024)).toBeGreaterThan(26_000);
+    const slowed = degraded.deliveryBytesPerMs!;
+    updateDeliveryEstimate(degraded, 200 * 1024, 2_000, 1);
+    expect(degraded.deliveryBytesPerMs).toBeGreaterThan(slowed);
+
+    const outage: RetransmitEstimate = { srttMs: null, rttVarMs: 0 };
+    updateDeliveryEstimate(outage, 64 * 1024, 120_000, 4);
+    expect(outage.deliveryBytesPerMs).toBe(2);
+  });
 });

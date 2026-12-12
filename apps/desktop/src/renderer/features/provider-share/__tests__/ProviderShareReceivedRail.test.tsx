@@ -1,25 +1,32 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderShareReceived } from '@cindy/device-link';
 
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { ProviderShareInsights } from '../../../../shared/providerShareInsights';
+import { ProviderShareInsightsSection } from '../ProviderShareInsightsSection';
 import { toast } from '@/lib/toast';
 
 import { ProviderSharePasteButton } from '../ProviderSharePasteDialog';
 import { ProviderShareReceivedDetail, ProviderShareReceivedRailGroup } from '../ProviderShareReceivedRail';
+import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
+import { ProviderShareSourceContext, type ProviderShareSource } from '../providerShareSource';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && Object.keys(options).length > 0 ? `${key}:${JSON.stringify(options)}` : key,
     i18n: { language: 'en' },
   }),
 }));
+vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 const refreshCatalog = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: refreshCatalog }));
+vi.mock('@/lib/remoteCatalogSnapshot', () => ({ retryProviderShareCatalog: refreshCatalog }));
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: confirmSpy }) }));
 const joinSpy = vi.hoisted(() => vi.fn());
@@ -29,11 +36,17 @@ const catalog = vi.hoisted(() => ({
 }));
 const catalogDeviceIds = vi.hoisted(() => [] as Array<string | undefined>);
 vi.mock('@/hooks/useDeviceProviders', () => ({
+  isSubscriptionShareCatalogStale: () => false,
+  hasDeviceProvidersInterest: () => false,
+  getCachedDeviceProviders: () => null,
   useDeviceProviders: (deviceId?: string) => {
     catalogDeviceIds.push(deviceId);
     return catalog.value;
   },
 }));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => [] }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}) }));
 
 const share: ProviderShareReceived = {
   shareId: 'share-1',
@@ -72,7 +85,7 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('ProviderSharePasteButton', () => {
   it('hands an entered link to the apply dialog', async () => {
@@ -114,6 +127,154 @@ describe('ProviderShareReceivedRailGroup', () => {
 });
 
 describe('ProviderShareReceivedDetail', () => {
+  it('renames only the second share across settings, picker routes, reloads and accounts', async () => {
+    const notes = new Map<string, Record<string, string>>();
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    let notify: ((owner: Stamp) => void) | undefined;
+    const read = vi.fn(async ({ dataOwnerId }: Stamp) => ({ ...notes.get(dataOwnerId!) }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      onReceivedNotesChanged: (fn: (owner: Stamp) => void) => { notify = fn; return () => { notify = undefined; }; },
+      setReceivedNote: async (owner: Stamp, id: string, note: string) => {
+        notes.set(owner.dataOwnerId!, { ...notes.get(owner.dataOwnerId!), [id]: note });
+        notify?.(owner);
+      },
+    });
+    setDataOwnerGeneration('invitee-A');
+    const first = { ...share, status: 'active' as const };
+    const second = { ...first, shareId: 'share-2', memberId: 'mem-2', hostDeviceId: 'host-2', deviceName: 'Private PC' };
+    received = [first, second];
+    const onSelect = vi.fn();
+    const mount = async () => {
+      render(<>
+        <ProviderShareReceivedRailGroup selectedShareId={second.shareId} onSelect={onSelect} />
+        <ProviderShareReceivedDetail share={second} />
+      </>);
+      const picker = renderHook(() => useProviderShareAgentDevices());
+      await waitFor(() => expect(picker.result.current.devices).toHaveLength(2));
+      return picker;
+    };
+    const reopen = async (account: string) => {
+      cleanup();
+      resetProviderShareStoreForTests();
+      setDataOwnerGeneration(account);
+      return mount();
+    };
+    let picker = await mount();
+    const rows = () => screen.getAllByTestId('provider-share-received-row');
+    const detail = () => within(screen.getByTestId('provider-share-received-detail'));
+    const verify = (name: string) => {
+      expect(rows()[1].textContent).toContain(name);
+      expect(detail().getByText(name)).toBeTruthy();
+      expect(picker.result.current.devices[1]).toEqual({ deviceId: 'share:share-2', name });
+      expect(picker.result.current.devices[0].name).toContain('fromOwner');
+      expect(rows()[0].textContent).toContain(picker.result.current.devices[0].name);
+      expect(document.body.textContent).not.toContain(second.deviceName);
+      expect(document.body.textContent).not.toContain(first.deviceName);
+    };
+    const edit = async (action: 'add' | 'edit', value: string) => {
+      fireEvent.click(detail().getByRole('button', { name: 'providerShare.manage.memberNote.' + action }));
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    try {
+      const fallback = picker.result.current.devices[1].name;
+      expect(fallback).toContain('"index":2');
+      read.mockClear();
+      await edit('add', '办公用');
+      expect(read).toHaveBeenCalledTimes(1);
+      verify('办公用');
+      await edit('edit', '夜间测试');
+      picker = await reopen('invitee-A');
+      verify('夜间测试');
+      fireEvent.click(rows()[1]);
+      expect(onSelect).toHaveBeenCalledWith(second.shareId);
+      picker = await reopen('invitee-B');
+      verify(fallback);
+      picker = await reopen('invitee-A');
+      verify('夜间测试');
+      await edit('edit', '');
+      verify(fallback);
+      expect(second.providerLabel).toBe(first.providerLabel);
+      expect(command.mock.calls.flat().some(cmd => JSON.stringify(cmd).includes('夜间测试'))).toBe(false);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it.each(['success', 'failure'] as const)('opens a fresh draft after a saved note is invalidated: %s', async outcome => {
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    setDataOwnerGeneration('invitee-A');
+    let notify!: (owner: Stamp) => void;
+    let resolve!: (notes: Record<string, string>) => void;
+    let reject!: (reason: Error) => void;
+    const read = vi.fn().mockResolvedValueOnce({ [share.shareId]: 'Old' })
+      .mockImplementationOnce(() => new Promise((ok, fail) => { resolve = ok; reject = fail; }))
+      .mockRejectedValue(new Error('Still unavailable'));
+    const save = vi.fn(async (owner: Stamp) => notify(owner));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      setReceivedNote: save,
+      onReceivedNotesChanged: (listener: typeof notify) => { notify = listener; return () => {}; },
+    });
+    try {
+      render(<ProviderShareReceivedDetail share={share} />);
+      const edit = await screen.findByRole('button', { name: 'providerShare.manage.memberNote.edit' });
+      fireEvent.click(edit);
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'New' } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      await act(async () => { fireEvent.click(edit); });
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      if (outcome === 'success') {
+        await act(async () => resolve({ [share.shareId]: 'New' }));
+        expect((await screen.findByRole('textbox') as HTMLInputElement).value).toBe('New');
+      } else {
+        await act(async () => reject(new Error('Unreadable')));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => { fireEvent.click(edit); });
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(toast.error).toHaveBeenCalled();
+      }
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it.each([
+    ['no guest changes', undefined],
+    ['the guest changes the device runs', () => true],
+  ] as const)('offers no note on a read-only page, where the note would land on this computer: %s', async (_, allows) => {
+    const read = vi.fn(async () => ({ [share.shareId]: 'Office' }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read, setReceivedNote: vi.fn(), onReceivedNotesChanged: () => () => undefined,
+    });
+    setDataOwnerGeneration('invitee-A');
+    const readOnly: ProviderShareSource = {
+      received: { received: [share], loaded: true }, command, readOnly: true, ...(allows ? { allows } : {}),
+    };
+    try {
+      await act(async () => {
+        render(<ProviderShareSourceContext.Provider value={readOnly}><ProviderShareReceivedDetail share={share} /></ProviderShareSourceContext.Provider>);
+      });
+      expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /providerShare\.manage\.memberNote\./ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /providerShare\.received\.leaveAria/ }) !== null).toBe(!!allows);
+      const consent = await screen.findByRole('switch', { name: /providerShare\.received\.credentialConsent\.ariaLabel/ });
+      await waitFor(() => expect(consent.hasAttribute('disabled')).toBe(!allows));
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('refreshes an active share whose catalog is empty without an error', async () => {
     await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsEmpty')).toBeTruthy();
@@ -166,7 +327,7 @@ describe('ProviderShareReceivedDetail', () => {
     expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
   });
 
-  it('lists the shared models the owner left visible', () => {
+  it('lists the shared models the owner left visible', async () => {
     catalog.value = {
       providers: [{
         id: 'xd', name: 'Cindy AI', agents: ['claude-code', 'codex'], connected: true, routing: {},
@@ -180,35 +341,80 @@ describe('ProviderShareReceivedDetail', () => {
       error: null,
       unsupported: false,
     } as typeof catalog.value;
-    render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />);
+    await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(catalogDeviceIds).toContain('share:share-1');
     const list = screen.getByTestId('provider-share-received-models');
-    expect(Array.from(list.querySelectorAll('li')).map((item) => item.textContent)).toEqual(['Opus 5.5', 'GPT-5.5']);
+    expect(Array.from(list.querySelectorAll('li')).map((item) => item.textContent)).toEqual(['Opus 5.5opus', 'GPT-5.5gpt']);
     expect(screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' })).toBeTruthy();
   });
 
-  it('says why the models cannot be read and offers a reload', () => {
+  it('says why the models cannot be read and offers a reload', async () => {
     catalog.value = {
       providers: [], loading: false, error: '[DEVICE_LINK_TIMEOUT] timed out', unsupported: false,
     };
-    render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />);
+    await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsFailedWithCode:{"code":"DEVICE_LINK_TIMEOUT"}')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'providerShare.received.retryModels' }));
     expect(refreshCatalog).toHaveBeenCalledWith('share:share-1');
   });
 
-  it('tells a refusal by the owner computer apart from a failed read', () => {
+  it('tells a refusal by the owner computer apart from a failed read', async () => {
     catalog.value = {
       providers: [], loading: false,
       error: 'Error invoking remote method: Error: [REMOTE_AGENT_SHARE_UNAVAILABLE] not available', unsupported: false,
     };
-    render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />);
+    await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsRefused')).toBeTruthy();
   });
 
   const consentSwitch = () =>
     screen.findByRole('switch', { name: 'providerShare.received.credentialConsent.ariaLabel:{"name":"Magi","provider":"Cindy AI"}' });
+
+  it.each([true, false])('keeps a saved trust change when a pre-save refresh returns (initial=%s)', async (initial) => {
+    const staleRead = Promise.withResolvers<{ skip: boolean }>();
+    const reads = vi.fn().mockResolvedValueOnce({ skip: initial }).mockReturnValueOnce(staleRead.promise);
+    command.mockImplementation(async (cmd: { action: string; skip?: boolean }) => {
+      if (cmd.action === 'received') return received;
+      if (cmd.action === 'get-credential-consent') return reads();
+      if (cmd.action === 'set-credential-consent') return { skip: cmd.skip };
+      throw new Error('unexpected ' + cmd.action);
+    });
+    render(<ProviderShareReceivedDetail share={share} />);
+    const toggle = await consentSwitch();
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+
+    fireEvent.focus(window);
+    expect(reads).toHaveBeenCalledTimes(2);
+    await act(async () => { fireEvent.click(toggle); });
+    expect(toggle.getAttribute('aria-checked')).toBe(String(!initial));
+    expect(toggle.hasAttribute('disabled')).toBe(false);
+
+    await act(async () => staleRead.resolve({ skip: initial }));
+    expect(toggle.getAttribute('aria-checked')).toBe(String(!initial));
+  });
+
+  it('ignores older refreshes after a newer read returns', async () => {
+    const staleRead = Promise.withResolvers<{ skip: boolean }>();
+    const reads = vi.fn().mockResolvedValueOnce({ skip: false }).mockReturnValueOnce(staleRead.promise)
+      .mockResolvedValueOnce({ skip: true });
+    command.mockImplementation(async (cmd: { action: string }) => {
+      if (cmd.action === 'received') return received;
+      if (cmd.action === 'get-credential-consent') return reads();
+      throw new Error('unexpected ' + cmd.action);
+    });
+    render(<ProviderShareReceivedDetail share={share} />);
+    const toggle = await consentSwitch();
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+
+    fireEvent.focus(window);
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => staleRead.resolve({ skip: false }));
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
 
   it.each([
     { initial: true, outcome: 'success' },
@@ -233,7 +439,7 @@ describe('ProviderShareReceivedDetail', () => {
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
     expect(toggle.getAttribute('aria-checked')).toBe(String(initial));
 
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     expect(command).toHaveBeenCalledWith({ action: 'set-credential-consent', shareId: 'share-1', skip: !initial });
     expect(toggle.hasAttribute('disabled')).toBe(true);
     expect(toggle.getAttribute('aria-checked')).toBe(String(initial));
@@ -267,7 +473,7 @@ describe('ProviderShareReceivedDetail', () => {
     const view = render(<ProviderShareReceivedDetail share={share} />);
     const toggle = await consentSwitch();
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'set-credential-consent', shareId: 'share-1', skip: false }));
 
     view.rerender(<ProviderShareReceivedDetail share={{ ...share, shareId: 'share-2', memberId: 'mem-2' }} />);
@@ -294,12 +500,12 @@ describe('ProviderShareReceivedDetail', () => {
     const view = render(<ProviderShareReceivedDetail share={share} />);
     const toggle = await consentSwitch();
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(saves.has('share-1')).toBe(true));
 
     view.rerender(<ProviderShareReceivedDetail share={{ ...share, shareId: 'share-2', memberId: 'mem-2' }} />);
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(saves.has('share-2')).toBe(true));
     await act(async () => { saves.get('share-1')!({ skip: false }); });
     expect(toggle.hasAttribute('disabled')).toBe(true);
@@ -321,13 +527,12 @@ describe('ProviderShareReceivedDetail', () => {
     });
     render(<ProviderShareReceivedDetail share={share} />);
     const toggle = await consentSwitch();
-    // 标题写「信任 {分享者}」：信任的是分享给我的人。
     expect(screen.getByText('providerShare.received.credentialConsent.label:{"name":"Magi"}')).toBeTruthy();
     expect(screen.getByText('providerShare.received.credentialConsent.description')).toBeTruthy();
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
 
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'set-credential-consent', shareId: 'share-1', skip: false }));
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
     expect(toast.error).not.toHaveBeenCalled();
@@ -345,8 +550,173 @@ describe('ProviderShareReceivedDetail', () => {
     await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
     expect(toggle.getAttribute('aria-checked')).toBe('false');
 
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('providerShare.received.credentialConsent.writeFailed'));
     expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+});
+
+const insights = (quota = true, usage = true, includeUsage = true): ProviderShareInsights => ({
+  version: 1, capabilities: { quota, usage }, status: { quota: quota ? 'ready' : 'disabled', usage: !usage ? 'disabled' : includeUsage ? 'ready' : 'not-requested' },
+  quota: quota ? { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: null, windows: [], balance: { remaining: 12.34, total: null, currency: 'USD', resetsAt: null, pools: [] } }] } : null,
+  usage: usage && includeUsage ? { todayKey: '2026-10-19', coverageStart: null, parties: [{ key: 'owner', displayName: 'Shared Owner', avatarUrl: null, isYou: false, isOwner: true, isRelay: false, lastUsedAt: null, days: [] }] } : null,
+});
+describe('shared read-only insights', () => {
+  it.each([[false, false], [true, false], [false, true], [true, true]])('renders independent quota=%s usage=%s permissions', async (quota, usage) => {
+    const original = command.getMockImplementation()!;
+    command.mockImplementation((cmd) => cmd.action === 'insights' ? Promise.resolve(insights(quota, usage, cmd.includeUsage)) : original(cmd));
+    await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
+    expect(Boolean(screen.queryByText('$12.34'))).toBe(quota);
+    expect(screen.queryByText('Shared Owner')).toBeNull();
+    if (usage) await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
+    expect(Boolean(screen.queryByText('Shared Owner'))).toBe(usage);
+    expect(screen.queryByText('providerGroup.usage.stack.computer')).toBeNull();
+    expect(screen.queryByTestId('share-member-menu')).toBeNull();
+  });
+  it('clears the previous display when polling observes closed permissions', async () => {
+    vi.useFakeTimers();
+    command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    expect(screen.getByText('$12.34')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
+    expect(screen.getByText('Shared Owner')).toBeTruthy();
+    command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(false, false) : []);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.queryByText('$12.34')).toBeNull(); expect(screen.queryByText('Shared Owner')).toBeNull();
+  });
+  it('keeps usage collapsed by default and preserves explicit toggles across polling', async () => {
+    vi.useFakeTimers();
+    command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    const toggle = screen.getByRole('button', { name: 'providerShare.insights.usageTitle' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Shared Owner')).toBeNull();
+    expect(screen.getByText('$12.34')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => { fireEvent.click(toggle); });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Shared Owner')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => { fireEvent.click(toggle); });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Shared Owner')).toBeNull();
+    expect(screen.getByText('$12.34')).toBeTruthy();
+  });
+  it('keeps quota and the actual usage failure until an explicit retry', async () => {
+    vi.useFakeTimers();
+    let fail = true;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action !== 'insights') return [];
+      const view = insights(true, true, cmd.includeUsage);
+      return cmd.includeUsage && fail ? { ...view, status: { ...view.status, usage: 'unavailable' }, usage: null } : view;
+    });
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    expect(screen.queryByText('providerShare.insights.usageUnavailable')).toBeNull();
+    const toggle = screen.getByRole('button', { name: 'providerShare.insights.usageTitle' });
+    await act(async () => { fireEvent.click(toggle); });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('$12.34')).toBeTruthy();
+    expect(screen.getByText('providerShare.insights.usageUnavailable')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(command.mock.lastCall?.[0].includeUsage).toBe(false);
+    expect(screen.getByText('providerShare.insights.usageUnavailable')).toBeTruthy();
+    fail = false;
+    await act(async () => { fireEvent.click(toggle); });
+    expect(screen.getByText('Shared Owner')).toBeTruthy();
+    expect(screen.queryByText('providerShare.insights.usageUnavailable')).toBeNull();
+  });
+  it.each(['share', 'account'])('resets expanded usage after %s changes', async (change) => {
+    command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
+    expect(screen.getByText('Shared Owner')).toBeTruthy();
+    await act(async () => {
+      if (change === 'account') setDataOwnerGeneration('new-owner');
+      view.rerender(<ProviderShareInsightsSection share={{ ...share, status: 'active', shareId: change === 'share' ? 'new-share' : share.shareId }} />);
+    });
+    expect(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Shared Owner')).toBeNull();
+    expect(command.mock.calls.filter(([cmd]) => cmd.action === 'insights').at(-1)?.[0].includeUsage).toBe(false);
+    setDataOwnerGeneration(null);
+  });
+  it.each([
+    { remaining: 100, total: 100, expected: '100', severity: 'normal' },
+    { remaining: 64.8, total: 100, expected: '65', severity: 'normal' },
+    { remaining: 15, total: 100, expected: '15', severity: 'warn' },
+    { remaining: 10, total: 100, expected: '10', severity: 'crit' },
+    { remaining: 5, total: 100, expected: '5', severity: 'crit' },
+    { remaining: 0, total: 0, expected: '0', severity: 'crit' },
+    { remaining: 25, total: null, expected: null, severity: null },
+  ])('renders known balance progress without inventing unknown totals: %j', async ({ remaining, total, expected, severity }) => {
+    const data = insights(true, false);
+    data.quota!.accounts[0].balance = { remaining, total, currency: 'USD', resetsAt: null, pools: [] };
+    command.mockResolvedValue(data);
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    const bar = screen.queryByRole('progressbar');
+    expect(bar?.getAttribute('aria-valuenow') ?? null).toBe(expected);
+    expect(bar?.getAttribute('data-severity') ?? null).toBe(severity);
+  });
+  it('uses remaining subscription progress without reset or management actions', async () => {
+    const data = insights(true, false);
+    data.quota!.accounts[0].balance = null;
+    data.quota!.accounts[0].windows = [{ kind: 'week', label: null, windowMinutes: 10080, remainingPercent: 72, resetsAt: Date.now() + 86_400_000 }];
+    command.mockResolvedValue(data);
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('72');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText('72%').getAttribute('title')).toBe(
+      'quotaCard.remainingPercent:{"percent":72}',
+    );
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toBe(
+      'quotaCard.remainingPercent:{"percent":72}',
+    );
+  });
+  it.each([
+    ['UNSUPPORTED_CAPABILITY', 'needs-update'],
+    ['DEVICE_LINK_DEVICE_OFFLINE', 'offline'],
+  ])('clears the previous display when polling returns %s', async (code, message) => {
+    vi.useFakeTimers();
+    command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
+    expect(screen.getByText('Shared Owner')).toBeTruthy();
+    command.mockRejectedValue(new Error(`[${code}] unavailable`));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.getByRole('status').textContent).toBe(`providerShare.insights.${message}`);
+    expect(screen.queryByText('$12.34')).toBeNull();
+    expect(screen.queryByText('Shared Owner')).toBeNull();
+  });
+  it('resumes fresh reads after batched pause/resume events without accepting the old response', async () => {
+    vi.useFakeTimers();
+    let finish!: (value: ProviderShareInsights) => void;
+    command.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let listener!: (value: ProviderShareReceived[]) => void;
+    window.electronAPI.providerShare.onReceivedChanged = (next) => { listener = next; return () => {}; };
+    await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    await act(async () => { listener([{ ...share, status: 'paused' }]); listener([{ ...share, status: 'active' }]); finish(insights()); });
+    expect(screen.queryByText('$12.34')).toBeNull();
+    command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.getByText('$12.34')).toBeTruthy();
+  });
+  it.each(['share', 'account', 'removed'])('discards in-flight results after %s changes', async (change) => {
+    let resolve!: (value: ProviderShareInsights) => void;
+    command.mockImplementation(() => new Promise<ProviderShareInsights>((done) => { resolve = done; }));
+    let receivedListener!: (value: ProviderShareReceived[]) => void;
+    window.electronAPI.providerShare.onReceivedChanged = (listener) => { receivedListener = listener; return () => {}; };
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
+    const late = resolve;
+    await act(async () => {
+      if (change === 'share') view.rerender(<ProviderShareInsightsSection share={{ ...share, shareId: 'different', status: 'active' }} />);
+      if (change === 'account') { setDataOwnerGeneration('another-owner'); view.rerender(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); }
+      if (change === 'removed') receivedListener([]);
+      late(insights());
+    });
+    expect(screen.queryByText('$12.34')).toBeNull(); expect(screen.queryByText('Shared Owner')).toBeNull();
+    setDataOwnerGeneration(null);
   });
 });

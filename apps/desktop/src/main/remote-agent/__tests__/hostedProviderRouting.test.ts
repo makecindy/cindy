@@ -1,4 +1,3 @@
-/** 同账号托管任务的来源必须在首个请求前进入 proxy 的查询路径，且随运行实例收尾。 */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,7 +19,8 @@ vi.mock('../../maker-host/claude-fast-mode-log', () => ({
 import { setCustomProviders } from '../../maker-host/active-catalog';
 import { createModelRoutingTransform, setClaudeProxyGatewayKeyReader, setClaudeProxySessionIdResolver } from '../../maker-host/anthropic-compat-proxy-host';
 import { resolveSessionRouteDecision, setCustomProviderKeyReader } from '../../maker-host/provider-route';
-import { bindHostedSessionProvider, clearAllSessionProviders, getSessionProvider, hasSessionProvider } from '../../maker-host/session-provider-store';
+import { bindHostedSessionProvider, clearAllSessionProviders, getSessionProvider, hasSessionProvider, hasHostedSessionModelAccess } from '../../maker-host/session-provider-store';
+import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route-store';
 import { LineSplitter } from '../eventLog';
 import { createRemoteAgentHost, hostSessionIdFor, type HostedStartInput } from '../host/runHost';
 
@@ -55,6 +55,7 @@ beforeEach(() => {
     id, name: id,
     runtimes: {
       codex: { baseUrl: 'https://' + id + '.example.invalid/v1', wireProtocol: 'openai-responses', models: [{ id: MODEL, name: MODEL }] },
+      pi: { baseUrl: 'https://' + id + '.example.invalid/v1', wireProtocol: 'openai-responses', models: [MODEL, CLAUDE_MODEL].map(id => ({ id, name: id })) },
       'claude-code': { baseUrl: 'https://' + id + '.example.invalid/anthropic', wireProtocol: 'anthropic-messages', models: [MODEL, CLAUDE_MODEL].map((model) => ({ id: model, name: model })) },
     },
   })));
@@ -66,8 +67,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const release of releaseGates) release();
   await host?.abortAll();
-  host?.dispose();
-  // dispose 在后台删除工作目录；等它结束，避免与 fixture 清理交错。
+  await host?.dispose();
   await vi.waitFor(() => {
     for (const dir of shadowRoots) expect(fs.existsSync(dir)).toBe(false);
   });
@@ -84,6 +84,7 @@ function setup(hooks: {
   requestSessionId?: (input: HostedStartInput) => string;
   isOwnerCurrent?: () => boolean;
   trust?: 'owner' | 'guest';
+  allowsModel?: (providerId: string, model: string) => boolean;
 } = {}) {
   const starts: HostedStartInput[] = [];
   const routes: unknown[] = [];
@@ -95,14 +96,15 @@ function setup(hooks: {
     controllerTrust: () => hooks.trust ?? 'owner',
     providerAccess: {
       resolve: async (_kind, _model, providerId) => providerId === 'forbidden' ? null : providerId ?? 'fp',
-      isAllowed: (providerId) => providerId !== 'forbidden',
+      isAllowed: (providerId, _controller, model) => providerId !== 'forbidden' && (hooks.allowsModel?.(providerId, model ?? '') ?? true),
     },
     bindOwnerProviderRoute: bindHostedSessionProvider,
+    ownerModelAllowed: (sessionId, providerId, kind, model) => hasHostedSessionModelAccess(sessionId)
+      && hostedProviderOffersModel(sessionId, providerId, kind, model),
     bindGuestProviderRoute: async () => ({ routeToken: 'test-guest-route', modelIds: [MODEL], release() {} }),
     startHosted: async (input) => {
       starts.push(input);
       shadowRoots.add(path.dirname(input.mirrorRoot));
-      // 与 Codex proxy 相同的解析器：核对实际 upstream 与凭证，而不只看传入的 providerId。
       routes.push(await resolveSessionRouteDecision(input.hostSessionId, 'codex', 'unused-gateway-key', MODEL));
       await hooks.start?.(input);
       const end = deferred();
@@ -128,7 +130,6 @@ async function open(providerId: string | null = 'fp', sessionId = 'task-1', cont
     op: 'open', runId, agentKind: kind, payload: { json: {
       sessionId, options: { model: MODEL, providerId },
       ...(virtualWorkspace ? { virtualWorkspace: true } : {}),
-      // 控制端的逻辑 POSIX 路径，与测试宿主平台无关。
       workspace: { workingDir: '/Users/owner/proj', platform: 'darwin', shell: 'zsh' },
       projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
     } },
@@ -142,8 +143,6 @@ async function waitForEvent(runId: string, type: string, callId?: string, contro
     stream = { cursor: 0, splitter: new LineSplitter(1024 * 1024), received: [], done: false };
     eventStreams.set(runId, stream);
   }
-  // 用协议长轮询等事件到达,避免 vi.waitFor 默认 1 秒给磁盘/隧道启动加上额外期限。
-  // 总等待仍受用例超时约束;保留已收事件,避免同批返回的后续 result 被游标确认丢弃。
   for (;;) {
     const found = stream.received.find((event) => event.t === type && (!callId || event.callId === callId));
     if (found) return found;
@@ -169,6 +168,49 @@ async function switchProvider(runId: string, providerId?: string | null) {
 }
 
 describe('same-account hosted provider routing', () => {
+  it('checks owner native requests against the actual provider and current model grant', async () => {
+    const allowedProviders = new Set(['fp', 'other']);
+    const env = setup({ allowsModel: (providerId, model) => allowedProviders.has(providerId) && model === MODEL });
+    const runId = await open('fp', 'owner-native', OWNER, 'pi');
+    await waitForEvent(runId, 'started');
+    const input = env.starts[0];
+    const query = async (providerId?: string, model = MODEL) => {
+      const response = await fetch(input.tunnel.url + '/cindy/model-access', { method: 'POST',
+        headers: { Authorization: 'Bearer ' + input.tunnel.token }, body: JSON.stringify({ model, providerId }) });
+      return (await response.json() as { allowed: boolean }).allowed;
+    };
+    expect(await query('fp')).toBe(true);
+    expect(await query('fp', CLAUDE_MODEL)).toBe(false);
+    expect(await query('other')).toBe(true);
+    expect(await query('forbidden')).toBe(false);
+    expect(await query()).toBe(false);
+    allowedProviders.delete('other');
+    expect(await query('other')).toBe(false);
+    clearAllSessionProviders();
+    expect(await query('fp')).toBe(false);
+  });
+  it('binds live owner model authorization before routing hosted Claude requests', async () => {
+    let allowedModel = MODEL;
+    const sdkSessionId = randomUUID();
+    setup({ requestSessionId: () => sdkSessionId, allowsModel: (_providerId, model) => model === allowedModel });
+    const runId = await open('fp', 'task-1', OWNER, 'claude-code');
+    await waitForEvent(runId, 'started');
+    const request = (model: string) => createModelRoutingTransform()({ model }, {
+      reqId: 1, method: 'POST', url: '/v1/messages', headers: { 'x-claude-code-session-id': sdkSessionId },
+    });
+    const expectDenied = async (model: string) => {
+      const decision = await request(model);
+      let status: number | undefined;
+      await decision?.localHandler?.({ res: { writeHead: (code: number) => { status = code; }, end() {} } } as never);
+      expect(status).toBe(403);
+    };
+    expect(await request(MODEL)).toMatchObject({ upstreamOverride: 'https://fp.example.invalid/anthropic' });
+    await expectDenied(CLAUDE_MODEL);
+    allowedModel = CLAUDE_MODEL;
+    await expectDenied(MODEL);
+    expect(await request(CLAUDE_MODEL)).toMatchObject({ upstreamOverride: 'https://fp.example.invalid/anthropic' });
+  });
+
   it.each([CLAUDE_MODEL, MODEL])('routes Claude SDK-ID requests to the selected provider for %s', async (model) => {
     const sdkSessionId = randomUUID();
     setup({ requestSessionId: () => sdkSessionId });

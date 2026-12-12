@@ -3,15 +3,13 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPa
 import { getDbClient } from '../localDb/client/current.js';
 import { botSessionLinks, botProfiles, sessions } from '../localDb/schema.js';
 import { botEnvironmentSecretIo } from '../secrets/providerSecretStore.js';
-import { createCompanionEnvironmentStore } from './environment.js';
+import { companionEnvironmentKey, createCompanionEnvironmentStore } from './environment.js';
 import { projectEnvironmentDiscovery } from './environmentJson.js';
 import { fingerprint } from './files.js';
 import { CompanionImportError } from './types.js';
 import { removeImportedMemoryMedia } from './memoryMedia.js';
 import { closeInvalidImportedConnections } from './connections.js';
 
-// Bot IDs are not reused. Retain a process-local deletion fence so a delayed DB
-// read or saved runtime scope cannot reopen a deleted companion's connection.
 const deletedCompanions = new Set<string>();
 const companionKey = (root: string, botId: string) => fingerprint([root, botId]);
 
@@ -20,10 +18,14 @@ export const companionEnvironmentStore = createCompanionEnvironmentStore({
   read: (key, assertOwner) => botEnvironmentSecretIo.read(key, assertOwner),
   write: (key, value, assertOwner) => botEnvironmentSecretIo.write(key, value, assertOwner),
   remove: key => botEnvironmentSecretIo.remove(key),
-  removeResources: removeImportedMemoryMedia,
+  writeResource: (key, id, chunks, assertOwner) => botEnvironmentSecretIo.writeResource(key, id, chunks, assertOwner),
+  readResource: (key, id, digest, assertOwner) => botEnvironmentSecretIo.readResource(key, id, digest, assertOwner),
+  async removeResources(botId, assertOwner) {
+    await removeImportedMemoryMedia(botId, assertOwner);
+    await botEnvironmentSecretIo.removeResourceFiles(companionEnvironmentKey(botId), assertOwner);
+  },
 });
 
-/** Called only after profile deletion commits; failed deletions retain access. */
 export async function finishCompanionEnvironmentRemoval(root: string, botId: string, assertOwner: () => void): Promise<void> {
   assertOwner();
   deletedCompanions.add(companionKey(root, botId));
@@ -46,7 +48,6 @@ export async function recoverCompanionEnvironmentRemovals(): Promise<void> {
   });
 }
 
-/** Resolve from the main-owned session link, never from a renderer-supplied Bot ID or path. */
 export async function readCompanionSessionScope(sessionId: string) {
   const owner = activeOwnerScopeKey();
   const userData = ownerScopedUserDataPath();

@@ -1,12 +1,3 @@
-//! One owner for a single physical target-key press.
-//!
-//! Hold-lock and swallow are different jobs:
-//! - any non-idle press stays locked until the real key-up, so auto-repeat
-//!   cannot `start` after other keys are released;
-//! - swallow only happens after Cindy claimed the key-down (`Active` /
-//!   `Canceled`). A rejected press, including its auto-repeats, stays with
-//!   the foreground app.
-
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetPress {

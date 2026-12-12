@@ -8,7 +8,7 @@ import type { XdtHelperHistoryDeps } from "./_history_types.js";
 import { resolveHistoryScope } from "./_history_scope.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
-export type HistoryQueryTool = "list_sessions" | "search_chat_history";
+export type HistoryQueryTool = "list_sessions" | "list_tasks" | "search_chat_history" | "list_teammates";
 export interface HistoryDevice {
   deviceId: string;
   deviceName: string;
@@ -18,6 +18,7 @@ export interface HistoryDevice {
 }
 export interface HistoryRemoteDeps {
   captureAccess(): () => void;
+  getLocalDeviceId?(): string | null;
   listDevices(): Promise<HistoryDevice[]>;
   query(
     deviceId: string,
@@ -51,19 +52,44 @@ export function historyPayload(
   return value as Record<string, unknown>;
 }
 
-/** Qualify only Session identities; source-local cursors and message IDs stay opaque. */
 export function qualifyHistoryPayload(
   value: Record<string, unknown>,
   deviceId: string,
+  sessionUrl?: (sessionId: string) => string,
 ): Record<string, unknown> {
   if (value.ok !== true) return value;
   const qualify = (id: string) => `${deviceId}::${id}`;
+  if (Array.isArray(value.relationships)) return { ...value, relationships: value.relationships.map((link: Record<string, unknown>) => ({
+    ...link, sessionId: qualify(String(link.sessionId)),
+  })) };
+  if (Array.isArray(value.tasks)) {
+    const qualifyTask = (task: Record<string, unknown>) => {
+      const qualifiedId = qualify(String(task.id));
+      return {
+        ...task,
+        id: qualifiedId,
+        ...(sessionUrl ? { sessionUrl: sessionUrl(qualifiedId) } : {}),
+      };
+    };
+    return {
+      ...value,
+      tasks: value.tasks.map((task: Record<string, unknown>) => qualifyTask(task)),
+      ...(Array.isArray(value.recentInView)
+        ? {
+            recentInView: value.recentInView.map((task: Record<string, unknown>) =>
+              qualifyTask(task),
+            ),
+          }
+        : {}),
+    };
+  }
   if (Array.isArray(value.sessions)) {
     return {
       ...value,
       sessions: value.sessions.map((s: Record<string, unknown>) => ({
         ...s,
         id: qualify(String(s.id)),
+        ...(sessionUrl ? { sessionUrl: sessionUrl(qualify(String(s.id))) } : {}),
         ...(typeof s.parentSessionId === "string"
           ? { parentSessionId: qualify(s.parentSessionId) }
           : {}),
@@ -76,7 +102,10 @@ export function qualifyHistoryPayload(
     ...(sessions
       ? {
           sessions: Object.fromEntries(
-            Object.entries(sessions).map(([id, meta]) => [qualify(id), meta]),
+            Object.entries(sessions).map(([id, meta]) => [qualify(id), {
+              ...(meta as Record<string, unknown>),
+              ...(sessionUrl ? { sessionUrl: sessionUrl(qualify(id)) } : {}),
+            }]),
           ),
         }
       : {}),
@@ -143,12 +172,15 @@ export function registerHistoryDevicesTool(
   });
 }
 
-/** Reuses the same local tool handler on both hosts, without a second query/formatting implementation. */
 export async function queryHistoryDevices(
   registry: XdtHelperToolRegistry,
   deps: HistoryDeviceToolDeps,
   tool: HistoryQueryTool,
   args: Record<string, unknown> & { device: string },
+  options?: {
+    prepareRemoteArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
+    projectGroup?: (group: Record<string, unknown>) => Record<string, unknown>;
+  },
 ): Promise<XdtHelperToolResult> {
   const assertCurrent = deps.history.remote?.captureAccess() ?? (() => {});
   const scope = await resolveHistoryScope(
@@ -170,7 +202,6 @@ export async function queryHistoryDevices(
       "INVALID_ARGS",
       "跨设备翻页请使用对应组的 deviceId 和 nextCursor。",
     );
-  // Qualified IDs must be routed to exactly their source. Never search a same-named local ID.
   const requested = args.session_ids as string[] | undefined;
   if (args.device === "all" && requested?.length)
     return errorPayload(
@@ -210,7 +241,6 @@ export async function queryHistoryDevices(
   if (!targets.length)
     return errorPayload("NOT_FOUND", "设备不在当前账号的可访问设备列表中。");
   const groups: Record<string, unknown>[] = [];
-  // Small bounded batches, no persistent state, background retries or new connections outside existing policy.
   for (let start = 0; start < targets.length; start += 3) {
     groups.push(
       ...(await Promise.all(
@@ -242,12 +272,14 @@ export async function queryHistoryDevices(
                   await deps.history.remote!.query(
                     device.deviceId,
                     tool,
-                    queryArgs,
+                    options?.prepareRemoteArgs?.(queryArgs) ?? queryArgs,
                   ),
                   device.deviceId,
+                  deps.history.sessionUrl,
                 );
             assertCurrent();
-            return { ...result, ...device };
+            const group = { ...result, ...device };
+            return options?.projectGroup?.(group) ?? group;
           } catch {
             return { ...device, ok: false, errorCode: "REMOTE_UNAVAILABLE" };
           }

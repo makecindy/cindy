@@ -1,6 +1,11 @@
-export type BrowserBackendKind = 'external' | 'rsb-webview';
+export const BROWSER_BACKEND_KINDS = ['external', 'rsb-webview', 'user-browser'] as const;
 
-/** Optional profile stores; warning payloads never carry paths or native errors. */
+export type BrowserBackendKind = (typeof BROWSER_BACKEND_KINDS)[number];
+
+export function isBrowserBackendKind(value: unknown): value is BrowserBackendKind {
+  return typeof value === 'string' && (BROWSER_BACKEND_KINDS as readonly string[]).includes(value);
+}
+
 export const OPTIONAL_BROWSER_PROFILE_DATABASES = [
   'Login Data',
   'Login Data For Account',
@@ -12,7 +17,6 @@ export interface BrowserProfileCopyWarning {
   reason: 'locked' | 'permission-denied' | 'copy-failed';
 }
 
-/** Only known, non-sensitive fields may cross the runtime / IPC boundary. */
 export function browserProfileCopyWarningsFromData(data: unknown): BrowserProfileCopyWarning[] {
   const raw = (data as { realProfile?: { warnings?: unknown } } | null)?.realProfile?.warnings;
   if (!Array.isArray(raw)) return [];
@@ -26,10 +30,8 @@ export function browserProfileCopyWarningsFromData(data: unknown): BrowserProfil
   });
 }
 
-/** Thrown when start/open would attach to another Cindy instance's Chrome on CDP 18800. */
 export const FOREIGN_AGENT_BROWSER_ERROR = 'FOREIGN_AGENT_BROWSER';
 
-/** Thrown when macOS TCC / file permissions block reading the system Chrome profile. */
 export const REAL_PROFILE_READ_DENIED = 'REAL_PROFILE_READ_DENIED';
 
 export const BROWSER_OPEN_FOR_LOGIN_ERROR_CODES = [
@@ -66,7 +68,6 @@ export function isBrowserOpenForLoginError(err: unknown): err is BrowserOpenForL
   return err instanceof BrowserOpenForLoginError;
 }
 
-/** Read a controlled failure reason without exposing runtime details. */
 export function browserOpenForLoginErrorCodeFromData(
   data: unknown,
 ): BrowserOpenForLoginErrorCode | null {
@@ -76,7 +77,25 @@ export function browserOpenForLoginErrorCodeFromData(
 }
 
 export type BrowserBackendHealthReason =
-  'disposing' | 'host-unavailable' | 'start-failed' | 'status-failed' | 'recovery-failed';
+  | 'disposing'
+  | 'host-unavailable'
+  | 'start-failed'
+  | 'status-failed'
+  | 'recovery-failed'
+  | 'extension-disconnected'
+  | 'plugin-missing'
+  | 'browser-missing'
+  | 'plugin-updating'
+  | 'plugin-selection-required';
+
+export const RECOMMENDED_PAGE_CONTROL_PLUGIN_ID = 'my-browser';
+
+export const RECOMMENDED_PAGE_CONTROL_EXTENSION_STORE_URL =
+  'https://chromewebstore.google.com/detail/cindy/dmbhhhdijpeaibfeocdcjhfefkgpkeef';
+
+export type BrowserExtensionStoreOpenResult =
+  | { ok: true }
+  | { ok: false; error: 'NO_CHROMIUM' | 'OPEN_FAILED' };
 
 export interface BrowserBackendHealth {
   active: BrowserBackendKind;
@@ -91,7 +110,6 @@ export interface BrowserBackendRecoveryResult {
   health: BrowserBackendHealth;
 }
 
-/** Whether the OS Chromium profile can be opened. Never includes paths. */
 export interface BrowserBackendSourceReadAccess {
   readable: boolean;
 }

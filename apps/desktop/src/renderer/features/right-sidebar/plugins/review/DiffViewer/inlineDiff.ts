@@ -22,8 +22,6 @@ interface InlineDiffOptions {
 }
 
 export const INLINE_DIFF_MIN_COMMON_RATIO = 0.3;
-// Inline word diffing is synchronous. Keep it away from medium whole-file
-// rewrites even when an existing task has the legacy word-diff default enabled.
 export const INLINE_DIFF_MAX_PAIR_COUNT = 150;
 export const INLINE_DIFF_MAX_TOTAL_CHARS = 200_000;
 

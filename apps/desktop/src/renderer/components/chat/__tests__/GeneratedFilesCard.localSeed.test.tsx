@@ -95,10 +95,8 @@ describe('local generated files remount', () => {
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
     first.unmount();
 
-    // Prepending older rows of the same open turn changes its key and widens the window.
     renderCard({ renderItemKey: 'genfiles-older', turnStartMs: START - 60_000 });
     expect(screen.getByText('report.md')).toBeTruthy();
-    // The cached conclusion only bridges the paint; the new instance still re-checks.
     await waitFor(() => expect(statPath).toHaveBeenCalledTimes(2));
   });
 
@@ -132,8 +130,6 @@ describe('local generated files remount', () => {
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
     first.unmount();
 
-    // The seeded chip holds the row height, but a stale stat must not make it
-    // clickable: DESIGN.md §14.5 decides local clickability by a real check.
     renderCard({ renderItemKey: 'genfiles-a', turnStartMs: START });
     const seeded = screen.getByText('report.md').closest('button');
     expect(seeded).not.toBeNull();
@@ -171,9 +167,6 @@ describe('local generated files remount', () => {
     await waitFor(() => expect(screen.getByText('pic.png')).toBeTruthy());
     first.unmount();
 
-    // A re-mounted seeded chip is disabled, but DESIGN.md §14.5 also bars
-    // loading the file's content before the recheck lands: a deleted or
-    // replaced image at the same path must not flash through <img src>.
     renderCard({
       renderItemKey: 'genfiles-a',
       files: [picture],
@@ -202,28 +195,19 @@ describe('local generated files remount', () => {
     );
     await waitFor(() => expect(pendingStat).toHaveLength(1));
 
-    // The turn boundary lands mid-check: the in-flight check is cancelled and
-    // a fresh one starts for the same path.
     rerender(
       cardElement({ renderItemKey: 'genfiles-a', turnStartMs: START, turnEndMs: START + 10_000 }),
     );
     await waitFor(() => expect(pendingStat).toHaveLength(2));
 
-    // The fresh check lands first and finds the file gone.
     pendingStat[1]({ kind: 'missing' });
     await waitFor(() => expect(screen.queryByText('report.md')).toBeNull());
 
-    // The stale, already-cancelled check now resolves with a stat that would
-    // wrongly confirm the file. It must not win the race against the fresher
-    // 'missing' verdict already recorded above.
     pendingStat[0]({ kind: 'file', birthtimeMs: START + 5_000, mtimeMs: START + 5_000 });
     await Promise.resolve();
     expect(screen.queryByText('report.md')).toBeNull();
     unmount();
 
-    // A fresh remount under the same turn window must not be seeded from the
-    // stale cached stat; the module cache should still hold the fresher
-    // 'missing' verdict, not the cancelled check's 'file' result.
     render(
       cardElement({ renderItemKey: 'genfiles-b', turnStartMs: START, turnEndMs: START + 10_000 }),
     );
@@ -245,11 +229,6 @@ describe('local generated files remount', () => {
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
     first.unmount();
 
-    // The chip itself is seeded and shown immediately, but it is not a fresh
-    // confirmation: useBotGeneratedFileDeliveries already keeps a prior true
-    // confirmation across a remount on its own, so a bare unconfirmed seed
-    // must not actively assert a *new* true (chatgpt-codex-connector P2,
-    // botConversationPresentation.ts) before this mount's own recheck lands.
     const onVisibilityChange = vi.fn();
     renderCard({ renderItemKey: 'genfiles-a', turnStartMs: START, onVisibilityChange });
     expect(screen.getByText('report.md')).toBeTruthy();
@@ -281,15 +260,11 @@ describe('local generated files remount', () => {
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
     first.unmount();
 
-    // Remount seeds report.md from the stat cache; its re-check hangs mid-turn.
     const second = renderCard({ renderItemKey: 'genfiles-a', turnStartMs: START });
     expect(screen.getByText('report.md')).toBeTruthy();
     await waitFor(() => expect(pending).toHaveLength(2));
-    // notes.md finishes while the seeded re-check is still in flight. The check
-    // fingerprint changes and cancels that run before its verdict can land.
     second.rerender(cardElement({ renderItemKey: 'genfiles-a', turnStartMs: START, files: [report, notes] }));
     await waitFor(() => expect(pending).toHaveLength(3));
-    // The replacement re-check still verifies the seeded path and finds it gone.
     pending[2]({ kind: 'missing' });
     await waitFor(() => expect(screen.queryByText('report.md')).toBeNull());
     expect(screen.getByText('notes.md')).toBeTruthy();
@@ -308,7 +283,6 @@ describe('local generated files remount', () => {
     await waitFor(() => expect(screen.getByText('report.md')).toBeTruthy());
     first.unmount();
 
-    // A later turn that touches the same path must not inherit the earlier turn's file.
     expect(seedLocalGeneratedFilesFromStatCache([report], START + 120_000, null)).toBeNull();
     expect(seedLocalGeneratedFilesFromStatCache([report], START - 60_000, START + 60_000)).toEqual([
       report,

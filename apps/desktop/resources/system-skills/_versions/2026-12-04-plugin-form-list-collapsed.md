@@ -1,0 +1,1 @@
+Note in `cindy-plugin-creator`'s `plugin-form-dialog.md` reference that a plugin form `list` field accepts `collapsed: true` to start with every item collapsed into its summary row, even when there is only one item (older versions ignore it and expand a single item as before).

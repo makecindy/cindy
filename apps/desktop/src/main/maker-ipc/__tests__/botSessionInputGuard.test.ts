@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   botSessionInputBlockReason,
-  isShadowedCompanionCanonical,
+  isShadowedCompanionSession,
 } from '../botSessionInputGuard.js';
 
 describe('Bot task input guard', () => {
@@ -16,6 +16,11 @@ describe('Bot task input guard', () => {
     expect(
       botSessionInputBlockReason({ source: 'bot', role: 'canonical', profileStatus: 'paused' }),
     ).toContain('未启用');
+  });
+
+  it('allows active collaboration but blocks paused desktop companion sessions', () => {
+    expect(botSessionInputBlockReason({ source: 'desktop', role: 'collab', profileStatus: 'active' })).toBeNull();
+    expect(botSessionInputBlockReason({ source: 'desktop', role: 'collab', profileStatus: 'paused' })).toContain('未启用');
   });
 
   it('keeps archived history read-only even after the Bot resumes', () => {
@@ -33,16 +38,16 @@ describe('Bot task input guard', () => {
 
 describe('shadowed companion guard', () => {
   const shadowed = (botId: string) => botId === 'bot_mia';
-  it('blocks only the main task of a demoted copy', () => {
-    expect(isShadowedCompanionCanonical({ role: 'canonical', botId: 'bot_mia' }, shadowed)).toBe(
+  it.each(['canonical', 'routine'])('blocks the %s task of a demoted copy', (role) => {
+    expect(isShadowedCompanionSession({ role, botId: 'bot_mia' }, shadowed)).toBe(
       true,
     );
-    expect(isShadowedCompanionCanonical({ role: 'delegation', botId: 'bot_mia' }, shadowed)).toBe(
+    expect(isShadowedCompanionSession({ role: 'delegation', botId: 'bot_mia' }, shadowed)).toBe(
       false,
     );
-    expect(isShadowedCompanionCanonical({ role: 'canonical', botId: 'bot_other' }, shadowed)).toBe(
+    expect(isShadowedCompanionSession({ role, botId: 'bot_other' }, shadowed)).toBe(
       false,
     );
-    expect(isShadowedCompanionCanonical(null, shadowed)).toBe(false);
+    expect(isShadowedCompanionSession(null, shadowed)).toBe(false);
   });
 });

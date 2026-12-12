@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@LABEL@</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@ROOT@/cindy-host</string>
+		<string>serve</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@ROOT@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>CINDY_HOST_DATA_DIR</key>
+		<string>@STATE@/profile</string>
+		<key>CINDY_HOST_APP_DATA_DIR</key>
+		<string>@STATE@/app-data</string>
+		<key>CINDY_HOST_REGION</key>
+		<string>@REGION@</string>
+		<key>CINDY_HOST_PORT</key>
+		<string>0</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>@STATE@/logs/host.stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>@STATE@/logs/host.stderr.log</string>
+</dict>
+</plist>

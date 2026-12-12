@@ -1,13 +1,3 @@
-/**
- * firstNonEmptyLine — 上一条提问 chip 的预览取首行工具。
- *
- * 关键 case:
- *   - 空 / 全空白 → ''(由调用方过滤,这里兜底)
- *   - 单行直接返回(去前后空白)
- *   - 多行取首条非空
- *   - 长度上限交给 CSS truncate,不在这里截断
- */
-
 import { describe, it, expect } from 'vitest';
 import { firstNonEmptyLine } from '../components/chat/PrevMessageJumpChip';
 import { resolveUserDisplayText } from '../components/chat/userMessageDisplayText';
@@ -32,9 +22,6 @@ describe('firstNonEmptyLine', () => {
   });
 });
 
-// MessageStream 的 previewById 实际链路 = resolveUserDisplayText → firstNonEmptyLine。
-// chip 是导航条缺席/截断时的兜底导航入口,title/aria 与刻度预览同责:hook 消息
-// 的隐藏 prompt/<thread_context>、Orca 行的 JSON 原文不能裸奔(PR #830 review)。
 describe('chip 预览取显示文本(resolveUserDisplayText → firstNonEmptyLine)', () => {
   it('hook 消息(带 userText):预览取干净原文', () => {
     const text = resolveUserDisplayText({

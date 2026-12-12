@@ -1,0 +1,1539 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { AutoReviewDecision, PermissionMode, SendOrigin } from '@cindy/maker-core';
+import { getDesktopMcpToolApprovalPolicy } from '../../maker-host/mcp-tool-approval-policy.js';
+import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
+import { createOrcaMcpServer, createWorkerBatchStore, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/index.js';
+import { createDbTransportError, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../localDb/client/DbTransport.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { SupportedLocale } from '../../../shared/locale.js';
+import {
+  acceptTaskActionRecoveryCopy,
+  admitPluginTaskAction,
+  assertTaskActionCurrent,
+  admitTaskAction,
+  TaskActionAuthorizationError,
+  bindTaskActionInput,
+  copyLocalTaskActionDeliveryBaseline,
+  copyTaskActionDeliveryCallbacks,
+  preserveLocalTaskActionDeliveryGuard,
+  createTaskActionAuthorizer,
+  localTaskActionAuthDigest,
+  readPersistedLocalTaskActionAuth,
+  settleTaskActionInput,
+  notifyRecordedTaskActionDispatchRejected,
+  taskActionInputGuard,
+  taskActionInputEditGuard,
+  hasTaskActionAuthorization,
+  TASK_ACTION_TOOLS,
+  ORCA_TASK_ACTION_TOOLS,
+  captureTaskActionSyncGuard,
+  captureTaskActionGuard,
+  captureTaskActionDeliveryGuard,
+  isTaskActionRevoked,
+  runTaskActionRewindBoundary,
+} from '../taskActionAuthorization.js';
+import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
+
+function fixture(ownerInput = false, delegated = false) {
+  let current = true;
+  const confirm = vi.fn(async () => true);
+  const authorize = createTaskActionAuthorizer({
+    capture: async () => ({
+      key: 'accepted-input',
+      ownerInput,
+      delegated,
+      assertCurrent: async () => {
+        if (!current) throw new Error('revoked');
+      },
+    }),
+    confirm,
+  });
+  return {
+    authorize,
+    confirm,
+    revoke: () => {
+      current = false;
+    },
+  };
+}
+const call = (tool = 'steer_session') => ({
+  sessionId: 'companion',
+  server: 'cindy_helper' as const,
+  tool,
+  args: { task_id: 'task', message: 'Continue the approved work' },
+});
+const input = (): AgentInputQueuedMessage => ({
+  clientId: 'queued',
+  text: 'Approved body',
+  persistedContent: 'Approved body',
+  model: 'model',
+  effort: '',
+  permissionMode: 'bypassPermissions',
+  workingDir: '/tmp/test',
+  chatMessage: { clientId: 'queued', role: 'user', content: 'Approved body' },
+  createOpts: { agentKind: 'codex', workingDir: '/tmp/test', model: 'model' },
+  origin: {
+    kind: 'session',
+    senderSessionId: 'companion',
+    senderBotId: 'bot',
+    displayText: 'Approved body',
+  },
+});
+
+describe('Host task action authorization', () => {
+  it('admits project access once and refuses effects without a valid decision', async () => {
+    const changes = [
+      { ...call('create_project'), args: { repository_url: 'https://gitlab.com/team/private' } },
+      {
+        ...call('update_project_info'),
+        args: { field: 'profile', value: { directories: [{ path: '/private', access: 'write' }] } },
+      },
+    ];
+    for (const request of changes) {
+      const effects = vi.fn(async () => 'saved');
+      const unattended = fixture();
+      expect(await withToolCallAuthority(unattended.authorize, request, effects)).toMatchObject({
+        isError: true,
+      });
+      expect(effects).not.toHaveBeenCalled();
+      const user = fixture(true);
+      const decision = await user.authorize(request);
+      expect(user.confirm).toHaveBeenCalledWith('companion', request.tool, request.args);
+      if (!decision.ok || !decision.run) throw new Error('missing project admission');
+      await expect(decision.run(effects)).resolves.toBe('saved');
+      await expect(decision.run(effects)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+      expect(effects).toHaveBeenCalledTimes(1);
+    }
+  });
+  it('keeps Guide reads/validation read-only and admits saves through the task gate', async () => {
+    const h = fixture();
+    for (const action of ['get', 'validate']) expect(await withToolCallAuthority(h.authorize,
+      { ...call('manage_media_guide'), args: { change: { action } } }, async () => 'read')).toBe('read');
+    const write = vi.fn();
+    expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action: 'save' } } }, write)).toMatchObject({ isError: true });
+    expect(write).not.toHaveBeenCalled();
+  });
+  it('keeps provider settings reads free and admits their writes through the task gate', async () => {
+    const h = fixture();
+    for (const [tool, action] of [['configure_provider_group', 'get'], ['configure_provider_group', 'candidates'], ['configure_provider_policy', 'get']]) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args: { providerId: 'anthropic', change: { action } } },
+        async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const [tool, action] of [['configure_provider_group', 'save'], ['configure_provider_group', 'delete'], ['configure_provider_policy', 'set'], ['configure_provider_policy', 'candidates']]) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args: { providerId: 'anthropic', change: { action } } }, write))
+        .toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+  it('keeps smart route reads free and admits every route write through the task gate', async () => {
+    const h = fixture();
+    for (const action of ['list', 'get']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_custom_routes'), args: { change: { action } } },
+        async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const action of ['create', 'update', 'delete', 'setNote', 'createMerged', 'updateMerged', 'deleteMerged']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_custom_routes'), args: { change: { action } } }, write))
+        .toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+  it('admits workspace relocation mutations while keeping preview and status read-only', async () => {
+    const h = fixture();
+    for (const action of ['preview', 'status']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('teammate_workspace_migration'), args: { action } }, async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const action of ['request', 'cancel']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('teammate_workspace_migration'), args: { action } }, write)).toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+  it('permits observation and notification, but rejects every alternate task-write entrance before effects', async () => {
+    const h = fixture();
+    const queue: string[] = [];
+    let route = 'original';
+    for (const tool of TASK_ACTION_TOOLS) {
+      const result = await withToolCallAuthority(h.authorize, call(tool), async () => {
+        queue.push('unauthorized');
+        route = 'changed';
+        return { ok: true };
+      });
+      expect(result).toMatchObject({ isError: true });
+    }
+    for (const tool of ORCA_TASK_ACTION_TOOLS) {
+      expect(
+        await withToolCallAuthority(
+          h.authorize,
+          { ...call(tool), server: 'cindy_orca' },
+          async () => {
+            queue.push('unauthorized');
+          },
+        ),
+      ).toMatchObject({ isError: true });
+    }
+    expect(queue).toEqual([]);
+    expect(route).toBe('original');
+    expect(h.confirm).not.toHaveBeenCalled();
+    for (const tool of ['get_task_digest', 'schedule_notify_current_run']) {
+      expect(
+        await withToolCallAuthority(h.authorize, call(tool), async () => 'read-or-remind'),
+      ).toBe('read-or-remind');
+    }
+  });
+
+  it('binds a real confirmation to one exact invocation and consumes it once', async () => {
+    const h = fixture(true);
+    const request = call();
+    const decision = await h.authorize(request);
+    expect(h.confirm).toHaveBeenCalledWith('companion', request.tool, request.args);
+    if (!decision.ok || !decision.run) throw new Error('missing Host grant');
+    const operation = vi.fn(async () => 'sent');
+    expect(await decision.run(operation)).toBe('sent');
+    await expect(decision.run(operation)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(operation).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['task_id', 'message'] as const)(
+    'rejects a changed %s after confirmation',
+    async (key) => {
+      const h = fixture(true),
+        request = call();
+      const decision = await h.authorize(request);
+      request.args[key] = 'different';
+      const operation = vi.fn(async () => 'sent');
+      if (!decision.ok || !decision.run) throw new Error('missing Host grant');
+      await expect(decision.run(operation)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+      expect(operation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [new Error('HOST_NOT_READY'), 'HOST_NOT_READY', 'The host is not ready to check this action yet.'],
+    [new TaskActionAuthorizationError('The active input changed.'), 'TASK_ACTION_AUTHORIZATION_EXPIRED', 'The active input changed.'],
+  ] as const)('preserves the host diagnosis when admission fails: %s', async (error, errorCode, message) => {
+    expect(await admitTaskAction(call(), { key: 'input', ownerInput: true, delegated: false,
+      assertCurrent: async () => { throw error; } })).toEqual({ ok: false, errorCode, message });
+  });
+
+  it.each([DB_TRANSPORT_OUTCOME_UNKNOWN, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT])(
+    'reports %s as an unavailable check for helper actions too', async code => {
+      const action = vi.fn(async () => 'changed');
+      const authorize = createTaskActionAuthorizer({ capture: async () => ({
+        key: 'input', ownerInput: true, delegated: true,
+        assertCurrent: async () => { throw createDbTransportError(code, 'database check failed'); },
+      }), confirm: vi.fn() });
+      const result = await withToolCallAuthority(authorize, call(), action);
+      expect(result).toMatchObject({ isError: true });
+      expect(JSON.parse((result as { content: Array<{ text: string }> }).content[0].text)).toMatchObject({
+        ok: false, errorCode: 'HOST_NOT_READY',
+      });
+      expect(action).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error('database timeout'), Object.assign(new Error('query failed'), { code: 'SQLITE_ERROR' })])(
+    'does not promise DB recovery for an unclassified admission failure: %s', async error => {
+      const decision = await admitTaskAction(call(), { key: 'input', ownerInput: true, delegated: false,
+        assertCurrent: async () => { throw error; } });
+      expect(decision).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+    },
+  );
+
+  it('does not let approval racing with revocation execute', async () => {
+    const h = fixture(true);
+    h.confirm.mockImplementation(async () => {
+      h.revoke();
+      return true;
+    });
+    expect(await h.authorize(call())).toMatchObject({
+      ok: false,
+      errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+    });
+  });
+
+  it('reuses an already confirmed scope without another confirmation', async () => {
+    const h = fixture(false, true);
+    expect(
+      await withToolCallAuthority(
+        h.authorize,
+        call('send_to_session'),
+        async () => 'continued',
+      ),
+    ).toBe('continued');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('checks delayed input again, rejects target/content changes and cannot restore authority from JSON', async () => {
+    const h = fixture(true),
+      queued = input();
+    await withToolCallAuthority(h.authorize, call(), async () => {
+      bindTaskActionInput('target', queued);
+    });
+    await expect(taskActionInputGuard('target', queued)!()).resolves.toBeUndefined();
+    await expect(taskActionInputGuard('another', queued)!()).rejects.toThrow(
+      'AUTHORIZATION_EXPIRED',
+    );
+    await expect(
+      taskActionInputGuard('target', { ...queued, text: 'different' })!(),
+    ).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    await expect(
+      taskActionInputGuard('target', JSON.parse(JSON.stringify(queued)))!(),
+    ).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    h.revoke();
+    await expect(taskActionInputGuard('target', queued)!()).rejects.toThrow('revoked');
+  });
+
+  it('holds restored remote queue rows, but delivers local teammate and ordinary user rows', async () => {
+    expect(taskActionInputGuard('target', input())).toBeUndefined();
+    const remote = { ...input(), origin: { ...input().origin!, senderSessionId: 'mac::companion' } } as AgentInputQueuedMessage;
+    await expect(taskActionInputGuard('target', remote)!()).rejects.toThrow('AUTHORIZATION_REQUIRED');
+    expect(taskActionInputGuard('target', { ...input(), origin: undefined })).toBeUndefined();
+  });
+});
+
+const hostFacts = vi.hoisted(() => ({ getDb: vi.fn(), boundaryPending: vi.fn() }));
+vi.mock('../../localDb/client/current.js', () => ({ tryGetDbClient: hostFacts.getDb }));
+vi.mock('../../appSessionState.js', () => ({
+  isAppSessionBoundaryPending: hostFacts.boundaryPending,
+}));
+import { orcaTeams } from '../../localDb/schema.js';
+import {
+  createDesktopTaskActionAuthorizer,
+  createRestoredLocalTaskActionDeliveryGuard,
+} from '../taskActionHost.js';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
+
+const releases: Array<() => void> = [];
+afterEach(() => {
+  releases.splice(0).forEach((release) => release());
+});
+function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale) {
+  const caller = {
+    source: 'bot',
+    role: kind === 'group' ? 'group' : 'canonical',
+    botId: 'bot' as string | null,
+    botStatus: 'active',
+    status: 'active',
+    archivedAt: null,
+    clearedAt: null,
+  };
+  const rows = {
+    team: null as null | { id: string },
+  };
+  const db = {
+    drizzle: {
+      select: () => {
+        let table: unknown;
+        const query = {
+          from: (value: unknown) => {
+            table = value;
+            return query;
+          },
+          leftJoin: () => query,
+          innerJoin: () => query,
+          where: () => query,
+          limit: async () =>
+            table === orcaTeams
+              ? rows.team
+                ? [rows.team]
+                : []
+              : [{ ...caller }],
+        };
+        return query;
+      },
+    },
+  };
+  hostFacts.getDb.mockReturnValue(db);
+  hostFacts.boundaryPending.mockReturnValue(false);
+  const activeInput = {
+    permission: undefined as undefined | {
+      permissionMode: string;
+      planModeEnabled: boolean;
+      isCurrent(): boolean;
+    },
+    orcaSenderSessionId: undefined as string | undefined,
+    key: 'owner-request',
+    ownerInput: kind === 'private',
+    automatic: kind !== 'private',
+    boundary: 'runtime-1',
+    clearBoundaryMs: null as number | null,
+  };
+  const confirm = vi.fn(async () => true);
+  const runtime = {
+    instanceId: 'instance-1',
+    stablePermissionModeState: { mode: 'auto' as PermissionMode, generation: 1 },
+    stablePlanModeState: { enabled: false, generation: 1 },
+    getCurrentTurnOrigin: (): SendOrigin | null => null,
+    reviewHostPermissionAction: vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' })),
+  };
+  const getSession = vi.fn((): typeof runtime | undefined => runtime);
+  const authorize = createDesktopTaskActionAuthorizer({
+    input: () => ({ ...activeInput }), confirm, getSession, getUiLocale,
+  });
+  return { authorize, confirm, activeInput, caller, rows, runtime, getSession };
+}
+const ownerWrites = [
+  ['cindy_helper', 'send_to_session'],
+  ['cindy_helper', 'set_session_runtime'],
+  ['cindy_orca', 'create_worker'],
+  ['cindy_orca', 'send_to_worker'],
+  ['cindy_orca', 'switch_focus'],
+] as const;
+
+describe('self rewind admission across its own Stop', () => {
+  async function selfRewindFixture() {
+    const h = desktopFixture();
+    let running = true;
+    let locked = false;
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async () => { throw new Error('unexpected send'); },
+      steerToAgent: async () => {},
+      abortSession: async () => { running = false; },
+      isTurnRunning: () => running,
+      isLiveTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'sdk',
+      createUserMessage: vi.fn<AgentInputCoordinatorDeps['createUserMessage']>(),
+      touchUserSend: vi.fn<AgentInputCoordinatorDeps['touchUserSend']>(),
+      emitProjection: () => {},
+    });
+    await coordinator.steer('companion', input());
+    Object.defineProperty(h.activeInput, 'key', { get: () => JSON.stringify({
+      input: coordinator.getAcceptedInputProvenance('companion'),
+      executing: !!coordinator.getAcceptedInputProvenance('companion') || running,
+    }) });
+    Object.defineProperty(h.activeInput, 'rewind', { enumerable: true, get: () => ({
+      generation: coordinator.getGeneration('companion'),
+      signal: coordinator.getInputAbortSignal('companion'),
+      locked,
+      idle: !coordinator.getAcceptedInputProvenance('companion') && !running,
+    }) });
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true };
+    expect(coordinator.getAcceptedInputProvenance('companion')).not.toBeNull();
+    const writeHistory = vi.fn(async () => ({ rewound: true }));
+    const request = { sessionId: 'companion', server: 'cindy_helper' as const, tool: 'rewind_session',
+      args: { session_id: 'companion', message_client_id: 'message-1', stop_if_running: true } };
+    const stop = async () => {
+      locked = true;
+      coordinator.setInteractionLock('companion', 'session-rewind', true, { preserveOnStop: true });
+      await runTaskActionRewindBoundary('companion', 'message-1', 'stop', () =>
+        coordinator.stop('companion', { keepQueue: true, pauseQueue: true }));
+      await coordinator.waitForRewindBoundaryIdle('companion', 1_000);
+    };
+    const commit = async () => {
+      await assertTaskActionCurrent();
+      return writeHistory();
+    };
+    return { ...h, coordinator, request, stop, commit, writeHistory };
+  }
+
+  it('retains the exact rewind while the coordinator stops its admitting input', async () => {
+    const h = await selfRewindFixture();
+    await expect(withToolCallAuthority(h.authorize, h.request, async () => {
+      await h.stop();
+      return h.commit();
+    })).resolves.toEqual({ rewound: true });
+    expect(h.writeHistory).toHaveBeenCalledTimes(1);
+  });
+
+  const revocations = ['permission', 'plan', 'owner', 'owner-boundary', 'clear', 'delete', 'paused',
+    'instance', 'target', 'message', 'permission-ABA'] as const;
+  for (const phase of ['before-stop', 'after-stop'] as const) {
+    it.each(revocations)('keeps %s revocation effective ' + phase, async reason => {
+      const h = await selfRewindFixture();
+      await expect(withToolCallAuthority(h.authorize, h.request, async () => {
+        if (phase === 'after-stop') await h.stop();
+        if (reason === 'permission') h.runtime.stablePermissionModeState.generation++;
+        if (reason === 'plan') h.runtime.stablePlanModeState.generation++;
+        if (reason === 'owner') hostFacts.getDb.mockReturnValue({});
+        if (reason === 'owner-boundary') hostFacts.boundaryPending.mockReturnValue(true);
+        if (reason === 'clear') h.coordinator.clearSession('companion');
+        if (reason === 'delete') h.caller.status = 'deleted';
+        if (reason === 'paused') h.caller.botStatus = 'paused';
+        if (reason === 'instance') h.getSession.mockReturnValue({ ...h.runtime });
+        if (reason === 'target') h.request.args.session_id = 'other';
+        if (reason === 'message') h.request.args.message_client_id = 'other';
+        if (reason === 'permission-ABA') {
+          h.runtime.stablePermissionModeState.generation += 2;
+          credentialGrants.forgetCredentialGrants('companion');
+        }
+        if (phase === 'before-stop') await h.stop();
+        return h.commit();
+      })).rejects.toThrow();
+      expect(h.writeHistory).not.toHaveBeenCalled();
+    });
+  }
+
+  it.each(['before', 'after'] as const)('does not adopt an ordinary Stop %s its own Stop', async phase => {
+    const h = await selfRewindFixture();
+    await expect(withToolCallAuthority(h.authorize, h.request, async () => {
+      if (phase === 'after') await h.stop();
+      h.coordinator.stop('companion', { keepQueue: true });
+      await h.coordinator.waitForRewindBoundaryIdle('companion', 1_000);
+      if (phase === 'before') await h.stop();
+      return h.commit();
+    })).rejects.toThrow();
+    expect(h.writeHistory).not.toHaveBeenCalled();
+  });
+
+  it('rejects another accepted input before its own Stop and preserves that input', async () => {
+    const h = await selfRewindFixture();
+    await expect(withToolCallAuthority(h.authorize, h.request, async () => {
+      expect(await h.coordinator.steer('companion', { ...input(), clientId: 'new-input' })).toBe(true);
+      await h.stop();
+      return h.commit();
+    })).rejects.toThrow();
+    expect(h.coordinator.getAcceptedInputProvenance('companion')?.clientId).toBe('new-input');
+    expect(h.writeHistory).not.toHaveBeenCalled();
+  });
+
+  it('keeps a new steer outside the existing rewind input lock', async () => {
+    const h = await selfRewindFixture();
+    await withToolCallAuthority(h.authorize, h.request, async () => {
+      await h.stop();
+      expect(await h.coordinator.steer('companion', { ...input(), clientId: 'new-input' })).toBe(false);
+      await h.commit();
+    });
+    expect(h.writeHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['target', 'message'] as const)('rejects a boundary for a different actual %s before stopping', async field => {
+    const h = await selfRewindFixture();
+    const stop = vi.fn(() => h.coordinator.stop('companion'));
+    await expect(withToolCallAuthority(h.authorize, h.request, () => Promise.resolve(runTaskActionRewindBoundary(
+      field === 'target' ? 'other' : 'companion', field === 'message' ? 'other' : 'message-1', 'stop', stop,
+    )))).rejects.toThrow();
+    expect(stop).not.toHaveBeenCalled();
+    expect(h.writeHistory).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'failure', 'cancel'] as const)('releases the same revocation subscription on %s', async outcome => {
+    const h = await selfRewindFixture();
+    const watch = credentialGrants.watchCredentialGrantRevocation;
+    const notified = vi.fn();
+    const spy = vi.spyOn(credentialGrants, 'watchCredentialGrantRevocation').mockImplementation((id, revoke) =>
+      watch(id, () => { notified(); revoke(); }));
+    let lateGuard: (() => Promise<void>) | undefined;
+    try {
+      const result = withToolCallAuthority(h.authorize, h.request, async () => {
+        await h.stop();
+        lateGuard = captureTaskActionGuard();
+        if (outcome !== 'success') throw Object.assign(new Error(outcome), { name: outcome === 'cancel' ? 'AbortError' : 'Error' });
+        return h.commit();
+      });
+      if (outcome === 'success') await result;
+      else await expect(result).rejects.toThrow(outcome);
+      expect(spy).toHaveBeenCalledTimes(1);
+      credentialGrants.forgetCredentialGrants('companion');
+      expect(notified).not.toHaveBeenCalled();
+      await expect(lateGuard!()).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('Owner-delegated scheduled task actions', () => {
+  function scheduledFixture() {
+    const h = desktopFixture('automatic');
+    h.caller.botId = null;
+    h.caller.source = 'scheduler';
+    const origin: SendOrigin = { kind: 'scheduler', runId: 'run-1' };
+    h.runtime.getCurrentTurnOrigin = () => origin;
+    return h;
+  }
+  const scheduledSend = () => ({
+    ...call('send_to_session'),
+    args: { target_session_id: 'target', message: 'Dispatch the new PR feedback' },
+  });
+
+  it.each(['companion', 'scheduled', 'revoked'] as const)('keeps a %s batch under its original admission', async kind => {
+    const h = kind === 'scheduled' ? scheduledFixture() : desktopFixture('private');
+    let allowed = true;
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => allowed };
+    vi.useFakeTimers();
+    const created: string[] = [];
+    const host: Partial<OrcaMcpDeps> = {
+      authorizeCall: h.authorize, getWorkerBatchStore: createWorkerBatchStore(() => h),
+      requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
+      listWorkers: async () => ({ ok: true, workers: [] }),
+      createWorker: async ({ label }) => {
+        const guard = captureTaskActionGuard();
+        if (!guard) throw new Error('missing batch admission');
+        await guard();
+        await new Promise(resolve => setTimeout(resolve, 20_000));
+        await guard();
+        created.push(label);
+        return { ok: true, workerId: label, workerSessionId: label, dispatched: true };
+      },
+    };
+    const server = createOrcaMcpServer(host as OrcaMcpDeps, { sessionId: 'companion', agentKind: 'codex', workingDir: '/fixture' });
+    const handlers = (server as unknown as {
+      _registeredTools: Record<string, { handler(args: unknown): Promise<{ content: {text: string}[] }> }>;
+    })._registeredTools;
+    let turnEnded = false;
+    try {
+      const response = handlers.create_workers.handler({ workers: ['first', 'second'].map(label => ({
+        label, agent: 'codex', role: 'developer', initial_task: 'Review changes',
+      })) }).then(reply => {
+        turnEnded = true;
+        h.activeInput.key = 'idle';
+        h.runtime.getCurrentTurnOrigin = () => null;
+        return JSON.parse(reply.content[0].text);
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(turnEnded).toBe(false);
+      const progress = await handlers.list_workers.handler({});
+      expect(JSON.parse(progress.content[0].text).creation_batches[0].status).toBe('in_progress');
+      if (kind === 'revoked') allowed = false;
+      await vi.advanceTimersByTimeAsync(25_000);
+      if (kind === 'revoked') {
+        expect(await response).toMatchObject({ ok: false });
+        expect(created).toEqual([]);
+      } else {
+        expect(await response).toMatchObject({ ok: true, success_count: 2 });
+        expect(created).toEqual(['first', 'second']);
+      }
+      expect(turnEnded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
+
+  it('reuses a live scheduled permission flow without invoking the recovery reviewer', async () => {
+    const h = scheduledFixture();
+    h.activeInput.permission = {
+      permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true,
+    };
+    expect(await withToolCallAuthority(h.authorize, scheduledSend(), async () => 'sent')).toBe('sent');
+    expect(h.runtime.reviewHostPermissionAction).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['direct', 'queued', 'bound'] as const)('delivers an approved %s scheduled dispatch without another confirmation', async route => {
+    const h = scheduledFixture();
+    if (route === 'bound') h.caller.source = 'desktop';
+    h.activeInput.automatic = route === 'queued';
+    const request = scheduledSend();
+    const queued = input();
+    const result = await withToolCallAuthority(h.authorize, request, async () => {
+      bindTaskActionInput('target', queued);
+      return 'sent';
+    });
+    expect(result).toBe('sent');
+    h.runtime.getCurrentTurnOrigin = () => null;
+    await expect(taskActionInputGuard('target', queued)!()).resolves.toBeUndefined();
+    expect(h.runtime.reviewHostPermissionAction).toHaveBeenCalledWith({
+      kind: 'other',
+      description: JSON.stringify({
+        toolName: 'mcp__cindy_helper__send_to_session',
+        input: request.args,
+        context: { source: 'scheduler', phase: 'triggered-continuation' },
+      }),
+    });
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['bot', 'forwarded', 'missing-runtime', 'plan'] as const)('does not infer consent from %s scheduled metadata', async source => {
+    const h = scheduledFixture();
+    if (source === 'bot') h.caller.botId = 'bot';
+    if (source === 'forwarded') h.runtime.getCurrentTurnOrigin = () => null;
+    if (source === 'missing-runtime') h.getSession.mockReturnValue(undefined);
+    if (source === 'plan') h.runtime.stablePlanModeState.enabled = true;
+    const effect = vi.fn(async () => 'sent');
+    expect(await withToolCallAuthority(h.authorize, scheduledSend(), effect)).toMatchObject({ isError: true });
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.runtime.reviewHostPermissionAction).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['block', 'ask', 'cancel'] as const)('respects a normal %s permission decision', async verdict => {
+    const h = scheduledFixture();
+    h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: verdict === 'cancel' ? 'ask' : verdict });
+    h.confirm.mockResolvedValue(verdict !== 'cancel');
+    const effect = vi.fn(async () => 'sent');
+    const result = await withToolCallAuthority(h.authorize, scheduledSend(), effect);
+    if (verdict === 'ask') expect(result).toBe('sent');
+    else expect(result).toMatchObject({ isError: true });
+    expect(effect).toHaveBeenCalledTimes(verdict === 'ask' ? 1 : 0);
+    expect(h.confirm).toHaveBeenCalledTimes(verdict === 'block' ? 0 : 1);
+  });
+
+  it.each(['message', 'target_session_id'] as const)('rejects %s rewritten while the permission review is pending', async key => {
+    const h = scheduledFixture();
+    const request = scheduledSend();
+    h.runtime.reviewHostPermissionAction.mockImplementation(async () => {
+      request.args[key] = 'unreviewed';
+      return { verdict: 'allow' };
+    });
+    const effect = vi.fn(async () => 'sent');
+    const result = await withToolCallAuthority(h.authorize, request, effect);
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['permission', 'delivered'],
+    ['plan', 'delivered'],
+    ['instance', 'delivered'],
+    ['input', 'delivered'],
+    ['boundary', 'retryable'],
+    ['owner', 'revoked'],
+  ] as const)('invalidates admission after %s changes; delayed delivery is %s', async (changed, outcome) => {
+    const h = scheduledFixture();
+    const queued = input();
+    const guard = await withToolCallAuthority(h.authorize, scheduledSend(), async () => {
+      bindTaskActionInput('target', queued);
+      return captureTaskActionSyncGuard()!;
+    });
+    if (typeof guard !== 'function') throw new Error('Expected an admitted delivery guard');
+    await expect(taskActionInputGuard('target', queued)!()).resolves.toBeUndefined();
+    expect(() => guard()).not.toThrow();
+    if (changed === 'permission') h.runtime.stablePermissionModeState.generation++;
+    if (changed === 'plan') h.runtime.stablePlanModeState.generation++;
+    if (changed === 'instance') h.getSession.mockReturnValue({ ...h.runtime });
+    if (changed === 'boundary') hostFacts.boundaryPending.mockReturnValue(true);
+    if (changed === 'owner') hostFacts.getDb.mockReturnValue({});
+    if (changed === 'input') h.activeInput.boundary = 'replacement-runtime';
+    expect(() => guard()).toThrow('AUTHORIZATION_EXPIRED');
+    const rejection = await taskActionInputGuard('target', queued)!().then(() => null, (error: unknown) => ({ error }));
+    if (outcome === 'delivered') expect(rejection).toBeNull();
+    else expect(rejection && isTaskActionRevoked(rejection.error)).toBe(outcome === 'revoked');
+  });
+
+  it.each([
+    { name: 'cleared in memory after admission', dbClearedAt: null, memoryAfter: 2_000, expired: true },
+    { name: 'older persisted boundary loaded late', dbClearedAt: 1_000, memoryAfter: 1_000, expired: false },
+  ])('queued delivery when $name (expired=$expired)', async ({ dbClearedAt, memoryAfter, expired }) => {
+    const h = scheduledFixture();
+    Object.assign(h.caller, { clearedAt: dbClearedAt });
+    const queued = input();
+    await withToolCallAuthority(h.authorize, scheduledSend(), async () => bindTaskActionInput('target', queued));
+    h.activeInput.clearBoundaryMs = memoryAfter;
+    const delivery = expect(taskActionInputGuard('target', queued)!());
+    if (expired) await delivery.rejects.toThrow('AUTHORIZATION_EXPIRED');
+    else await delivery.resolves.toBeUndefined();
+  });
+
+  it.each([
+    [new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'), true],
+    [new Error('TASK_ACTION_AUTHORIZATION_REQUIRED'), true],
+    [new Error('OWNER_SCOPE_CHANGED'), true],
+    [Object.assign(new Error('revoked'), { code: 'GROUP_AUTHORIZATION_REQUIRED' }), true],
+    [Object.assign(new Error('transport'), { code: 'GROUP_AUTHORIZATION_UNAVAILABLE' }), false],
+    [new Error('DbClient not ready'), false],
+  ])('classifies %s as revoked=%s', (error, revoked) => {
+    expect(isTaskActionRevoked(error)).toBe(revoked);
+  });
+
+  it.each(['permission', 'account-transition', 'turn'] as const)('does not act or prompt if %s changes during review', async changed => {
+    const h = scheduledFixture();
+    h.runtime.reviewHostPermissionAction.mockImplementation(async () => {
+      if (changed === 'permission') h.runtime.stablePermissionModeState.generation++;
+      if (changed === 'account-transition') hostFacts.boundaryPending.mockReturnValue(true);
+      if (changed === 'turn') h.runtime.getCurrentTurnOrigin = () => ({ kind: 'scheduler', runId: 'run-2' });
+      return { verdict: 'ask' };
+    });
+    const effect = vi.fn(async () => 'sent');
+    const result = await withToolCallAuthority(h.authorize, scheduledSend(), effect);
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain(changed === 'account-transition' ? 'HOST_NOT_READY' : 'TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('Desktop owner input task actions', () => {
+  it.each(['bypassPermissions', 'auto', 'ask', 'default', 'acceptEdits'])(
+    'honors the live %s permission flow for helper and Orca without another confirmation', async permissionMode => {
+      const h = desktopFixture('private');
+      h.activeInput.permission = {
+        permissionMode, planModeEnabled: false, isCurrent: () => true,
+      };
+      for (const [server, tool] of ownerWrites) {
+        expect(getDesktopMcpToolApprovalPolicy({ serverName: server, toolName: tool }))
+          .toBe('prompt-each-time');
+        expect(await withToolCallAuthority(h.authorize, { ...call(tool), server }, async () => {
+          expect(hasTaskActionAuthorization('companion')).toBe(true);
+          const queued = input();
+          bindTaskActionInput('target', queued);
+          await taskActionInputGuard('target', queued)!();
+          return 'changed';
+        })).toBe('changed');
+      }
+      expect(h.confirm).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['unknown', 'plan', 'active-plan', 'stale', 'shared'])(
+    'does not admit a runtime permission decision from %s state', async state => {
+      const h = desktopFixture('automatic');
+      h.activeInput.permission = {
+        permissionMode: ['unknown', 'plan'].includes(state) ? state : 'auto',
+        planModeEnabled: state === 'active-plan', isCurrent: () => state !== 'stale',
+      };
+      if (state === 'shared') h.caller.source = 'shared';
+      const effect = vi.fn(async () => 'changed');
+      expect(await withToolCallAuthority(h.authorize, call('set_session_runtime'), effect))
+        .toMatchObject({ isError: true });
+      expect(effect).not.toHaveBeenCalled();
+      expect(h.confirm).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['bypassPermissions', 'auto', 'ask'])(
+    'revokes the %s admission before execution but keeps its queued message when live permissions change', async permissionMode => {
+      const h = desktopFixture('private');
+      let current = true;
+      h.activeInput.permission = {
+        permissionMode, planModeEnabled: false, isCurrent: () => current,
+      };
+      const queued = input();
+      const decision = await h.authorize(call('set_session_runtime'));
+      const syncGuard = await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+        bindTaskActionInput('target', queued);
+        return captureTaskActionSyncGuard()!;
+      });
+      if (!decision.ok || !decision.run || typeof syncGuard !== 'function') throw new Error('Missing admission');
+      current = false;
+      const effect = vi.fn(async () => 'changed');
+      await expect(decision.run(effect)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+      await expect(taskActionInputGuard('target', queued)!()).resolves.toBeUndefined();
+      expect(() => syncGuard()).toThrow('AUTHORIZATION_EXPIRED');
+      expect(effect).not.toHaveBeenCalled();
+    },
+  );
+
+  function orcaServer(h: ReturnType<typeof desktopFixture>) {
+    const switchFocus = vi.fn(async () => ({ ok: true as const, workerId: 'worker' }));
+    const unused = async (): Promise<never> => { throw new Error('Unexpected Orca operation'); };
+    const sendToWorker = vi.fn<OrcaMcpDeps['sendToWorker']>(unused);
+    const server = createOrcaMcpServer(
+      {
+        authorizeCall: h.authorize, switchFocus,
+        startTeam: unused, createWorker: unused, listWorkers: unused,
+        sendToWorker, interruptWorker: unused, listWorkerQueuedMessages: unused,
+        updateWorkerQueuedMessage: unused, cancelWorkerQueuedMessage: unused,
+        mergeWorkerQueuedMessages: unused, steerWorkerQueuedMessage: unused,
+        moveWorkerQueuedMessage: unused,
+        holdWorkerQueuedMessage: unused, releaseOwnQueueHold: unused,
+        idleWorker: unused, endTeam: unused,
+        archiveWorker: unused, updateWorker: unused, setWorkerRuntime: unused, listAvailableModels: unused,
+        getWorkspaceInfo: unused,
+        getWorkerStatus: unused, readWorker: unused,
+      },
+      { sessionId: 'companion', agentKind: 'codex', workingDir: '/tmp/test' },
+    );
+    const handlers = (server as unknown as {
+      _registeredTools: Record<string, { handler(args: unknown): Promise<{ content: { text: string }[] }> }>;
+    })._registeredTools;
+    return { server, handlers, sendToWorker, switchFocus };
+  }
+
+  it.each([DB_TRANSPORT_OUTCOME_UNKNOWN, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT])(
+    'keeps %s fail-closed across capture, admission and execution on the MCP wire', async code => {
+      for (const phase of [1, 2, 3]) {
+        const h = desktopFixture('private', () => 'zh-CN');
+        const { server, sendToWorker } = orcaServer(h);
+        const db = hostFacts.getDb();
+        const failure = createDbTransportError(code, 'database check unavailable');
+        expect(isTaskActionRevoked(failure)).toBe(false);
+        const select = db.drizzle.select;
+        let reads = 0;
+        db.drizzle.select = () => {
+          const query = select();
+          const limit = query.limit;
+          query.limit = async () => {
+            if (++reads === phase) throw failure;
+            return limit();
+          };
+          return query;
+        };
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'task-admission-regression', version: '1.0' });
+        try {
+          await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+          const result = await client.callTool({ name: 'send_to_worker', arguments: { target_session_id: 'worker', message: 'hello' } });
+          expect(result.isError).toBe(true);
+          const content = result.content as Array<{ type: string; text: string }>;
+          if (phase === 3) {
+            expect(content).toEqual([{ type: 'text', text: failure.message }]);
+          } else {
+            expect(JSON.parse(content[0].text)).toMatchObject({
+              ok: false,
+              errorCode: phase === 1 ? 'CAPABILITY_NOT_AVAILABLE' : 'HOST_NOT_READY',
+              data: { hint: expect.stringMatching(phase === 1 ? /暂时无法确认/ : /未执行.*暂时无法校验权限.*新回合/s) },
+            });
+          }
+          expect(sendToWorker).not.toHaveBeenCalled();
+          expect(h.confirm).not.toHaveBeenCalled();
+          hostFacts.getDb.mockReturnValue(db);
+          h.activeInput.key = 'new-owner-request';
+          sendToWorker.mockResolvedValue({ ok: true, workerId: 'worker', workerSessionId: 'worker-session', agentKind: 'codex', wakeKind: 'queued',
+            targetTitle: null, targetLastUserSendAt: null });
+          const recovered = await client.callTool({ name: 'send_to_worker', arguments: { target_session_id: 'worker', message: 'hello' } });
+          expect(recovered.isError).not.toBe(true);
+          expect(JSON.parse((recovered.content as Array<{ text: string }>)[0].text)).toMatchObject({ ok: true });
+          expect(sendToWorker).toHaveBeenCalledTimes(1);
+        } finally { await client.close(); await server.close(); }
+      }
+    },
+  );
+
+  it.each([
+    [undefined, /not executed.*cannot check.*new turn/is],
+    ['ja', /not executed.*cannot check.*new turn/is],
+    ['zh-CN', /未执行.*暂时无法校验权限.*新回合/s],
+    ['zh-TW', /未執行.*暫時無法校驗權限.*新回合/s],
+    ['zh-Hans-x-lzh', /未执行.*暂时无法校验权限.*新回合/s],
+    ['zh-Hant-x-lzh', /未執行.*暫時無法校驗權限.*新回合/s],
+  ] as const)('localizes a known DB admission failure for %s without exposing DB details', async (locale, hint) => {
+    const h = desktopFixture('private', locale && (() => locale));
+    const { server, handlers, sendToWorker } = orcaServer(h);
+    const db = hostFacts.getDb();
+    hostFacts.getDb.mockReturnValueOnce(db).mockImplementationOnce(() => {
+      throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'private database diagnostic');
+    });
+    try {
+      const result = await handlers.send_to_worker.handler({ target_session_id: 'worker', message: 'hello' });
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        ok: false, errorCode: 'HOST_NOT_READY', data: { hint: expect.stringMatching(hint) },
+      });
+      expect(result.content[0].text).not.toContain('private database diagnostic');
+      expect(sendToWorker).not.toHaveBeenCalled();
+    } finally { await server.close(); }
+  });
+
+  it.each([
+    [undefined, /not sent.*new turn/is],
+    ['ja', /not sent.*new turn/is],
+    ['zh-CN', /未发送.*新回合/s],
+    ['zh-TW', /未送出.*新回合/s],
+    ['zh-Hans-x-lzh', /未发送.*新回合/s],
+    ['zh-Hant-x-lzh', /未送出.*新回合/s],
+  ] as const)(
+    'explains an unadmitted send_to_worker using the host locale %s', async (locale, hint) => {
+      const h = desktopFixture('private', locale && (() => locale));
+      const { server, handlers, sendToWorker } = orcaServer(h);
+      const db = hostFacts.getDb();
+      hostFacts.getDb.mockReturnValueOnce(db).mockImplementationOnce(() => { throw new Error('check unavailable'); });
+      try {
+        const result = await handlers.send_to_worker.handler({ target_session_id: 'worker', message: 'hello' });
+        expect(JSON.parse(result.content[0].text)).toMatchObject({
+          ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', data: { hint: expect.stringMatching(hint) },
+        });
+        expect(sendToWorker).not.toHaveBeenCalled();
+      } finally { await server.close(); }
+    },
+  );
+
+  it('guards switch_focus through the registered Orca entry without adding an owner confirmation', async () => {
+    const h = desktopFixture('automatic');
+    const { server, handlers, switchFocus } = orcaServer(h);
+    const handler = handlers.switch_focus.handler;
+    try {
+      expect(await handler({ worker_id_or_label: 'worker' })).toMatchObject({ isError: true });
+      expect(switchFocus).not.toHaveBeenCalled();
+      h.activeInput.key = 'explicit-owner-request';
+      h.activeInput.ownerInput = true;
+      h.activeInput.automatic = false;
+      expect(await handler({ worker_id_or_label: 'worker' })).not.toMatchObject({ isError: true });
+      expect(switchFocus).toHaveBeenCalledExactlyOnceWith({
+        leadSessionId: 'companion', workerIdOrLabel: 'worker',
+      });
+      expect(h.confirm).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each(['input', 'account'] as const)('invalidates a captured synchronous guard on %s replacement', async change => {
+    const h = desktopFixture('private');
+    const decision = await h.authorize(call('archive_sessions'));
+    if (!decision.ok || !decision.run) throw new Error('Expected owner admission');
+    const guard = await decision.run(async () => captureTaskActionSyncGuard()!);
+    expect(() => guard()).not.toThrow();
+    if (change === 'input') h.activeInput.key = 'replacement';
+    if (change === 'account') hostFacts.boundaryPending.mockReturnValue(true);
+    expect(() => guard()).toThrow();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it(
+    'accepts private owner input without a second confirmation, including downstream authorization',
+    async () => {
+      const h = desktopFixture('private');
+      for (const [server, tool] of ownerWrites) {
+        const result = await withToolCallAuthority(
+          h.authorize,
+          { ...call(tool), server },
+          async () => {
+            expect(hasTaskActionAuthorization('companion')).toBe(true);
+            const queued = input();
+            bindTaskActionInput('target', queued);
+            await expect(taskActionInputGuard('target', queued)!()).resolves.toBeUndefined();
+            return 'accepted';
+          },
+        );
+        expect(result).toBe('accepted');
+      }
+      expect(h.confirm).not.toHaveBeenCalled();
+      expect(hasTaskActionAuthorization('companion')).toBe(false);
+    },
+  );
+
+  it('keeps automatic/forwarded input without a live permission flow restricted', async () => {
+    const h = desktopFixture('automatic');
+    const effect = vi.fn(async () => 'changed');
+    for (const [server, tool] of ownerWrites)
+      expect(
+        await withToolCallAuthority(h.authorize, { ...call(tool), server }, effect),
+      ).toMatchObject({ isError: true });
+    expect(
+      await withToolCallAuthority(h.authorize, call('get_task_digest'), async () => 'observed'),
+    ).toBe('observed');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('Existing execution authority', () => {
+  it.each(['source-only', 'cleared', 'deleted', 'bot-paused', 'archived'] as const)
+  ('retains delivery scope across source-input rollover while rejecting %s revocation', async changed => {
+    const h = desktopFixture('private');
+    const decision = await h.authorize(call('send_to_session'));
+    if (!decision.ok || !decision.run) throw new Error('missing admission');
+    const guards = await decision.run(async () => ({
+      mutation: captureTaskActionGuard()!, delivery: captureTaskActionDeliveryGuard()!,
+    }));
+    h.activeInput.key = 'next-owner-input';
+    await expect(guards.mutation()).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    if (changed === 'cleared') Object.assign(h.caller, { clearedAt: 1 });
+    if (changed === 'deleted') h.caller.status = 'deleted';
+    if (changed === 'bot-paused') h.caller.botStatus = 'paused';
+    if (changed === 'archived') Object.assign(h.caller, { archivedAt: 1 });
+    if (changed === 'source-only') await expect(guards.delivery()).resolves.toBeUndefined();
+    else await expect(guards.delivery()).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('continues an ordinary Lead on a verified Worker report only within its active team', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.orcaSenderSessionId = 'worker-session';
+    h.rows.team = { id: 'owned-active-team' };
+    for (const tool of ['create_worker', 'send_to_worker', 'switch_focus', 'end_team']) {
+      expect(
+        await withToolCallAuthority(
+          h.authorize,
+          { ...call(tool), server: 'cindy_orca' },
+          async () => 'continued',
+        ),
+      ).toBe('continued');
+    }
+    expect(await h.authorize(call('send_to_session'))).toMatchObject({ ok: false });
+    const decision = await h.authorize({ ...call('send_to_worker'), server: 'cindy_orca' });
+    h.rows.team = null;
+    if (!decision.ok || !decision.run) throw new Error('missing scoped admission');
+    const write = vi.fn(async () => 'changed');
+    await expect(decision.run(write)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(await h.authorize({ ...call('create_worker'), server: 'cindy_orca' })).toMatchObject({
+      ok: false,
+    });
+    h.rows.team = { id: 'owned-active-team' };
+    h.activeInput.orcaSenderSessionId = undefined;
+    expect(await h.authorize({ ...call('create_worker'), server: 'cindy_orca' })).toMatchObject({
+      ok: false,
+    });
+    expect(write).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('teammate turn principal', () => {
+  const live = (h: ReturnType<typeof desktopFixture>, permissionMode = 'bypassPermissions') => {
+    h.activeInput.permission = { permissionMode, planModeEnabled: false, isCurrent: () => true };
+  };
+  const helper = (tool: string, args: Record<string, unknown>) => ({
+    sessionId: 'companion', server: 'cindy_helper' as const, tool, args,
+  });
+  const ownerTaskWrites = [
+    helper('send_to_session', { target_session_id: 'owner-task', message: 'Add a requirement' }),
+    helper('steer_session', { session_id: 'owner-task', message: 'Change course' }),
+    helper('stop_session_turn', { session_id: 'owner-task' }),
+    helper('set_session_runtime', { session_id: 'owner-task', model: 'other' }),
+    helper('send_to_session', { message: 'New work' }),
+    helper('archive_sessions', { session_ids: ['owner-task'] }),
+  ];
+
+  it.each(['bypassPermissions', 'auto', 'ask'])('uses ordinary permissions without an extra provenance gate under %s', async mode => {
+    const h = desktopFixture('automatic');
+    live(h, mode);
+    for (const request of [...ownerTaskWrites, { ...call('create_worker'), server: 'cindy_orca' as const }]) {
+      const effect = vi.fn(async () => 'changed');
+      const result = await withToolCallAuthority(h.authorize, request, effect);
+      expect(result).toBe('changed');
+      expect(effect).toHaveBeenCalledTimes(1);
+    }
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('uses normal permissions for Orca writes without a second team allowlist', async () => {
+    const h = desktopFixture('automatic');
+    live(h);
+    h.activeInput.orcaSenderSessionId = 'worker-session';
+    h.rows.team = { id: 'team' };
+    const orca = (tool: string) => ({ ...call(tool), server: 'cindy_orca' as const });
+    expect(await withToolCallAuthority(h.authorize, orca('send_to_worker'), async () => 'changed')).toBe('changed');
+    expect(await withToolCallAuthority(h.authorize, orca('start_team'), async () => 'changed')).toBe('changed');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('admits former teammate-only risks and non-owner IM speakers under ordinary permissions', async () => {
+    const h = desktopFixture('automatic');
+    live(h, 'auto');
+    releases.push(beginChannelToolScope({
+      sessionId: 'companion', sessionInstanceId: 'instance-1',
+      scope: { channel: 'wecom', botId: 'bot', laneUserId: 'user', chatId: 'chat', chatKind: 'group', requesterIsOwner: false, companion: true },
+    }));
+    for (const request of [
+      ownerTaskWrites[0],
+      helper('send_to_session', { message: 'Start a Full Access task' }),
+      { sessionId: 'companion', server: 'cindy_scheduler' as const, tool: 'schedule_resume', args: { id: 'paused' } },
+    ]) expect(await withToolCallAuthority(h.authorize, request, async () => 'changed')).toBe('changed');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('independent Desktop tool invocation', () => {
+  it('rechecks an ordinary call without inheriting stale authorization or forcing its queue', async () => {
+    const outer = fixture(true);
+    const h = desktopFixture('private');
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    await withToolCallAuthority(outer.authorize, call('archive_sessions'), async () => {
+      outer.revoke();
+      const result = await withToolCallAuthority(h.authorize, {
+        ...call('send_to_session'), sessionId: 'ordinary-task',
+      }, async () => {
+        await assertTaskActionCurrent();
+        expect(hasTaskActionAuthorization()).toBe(false);
+        return 'sent';
+      });
+      expect(result).toBe('sent');
+      await expect(assertTaskActionCurrent()).rejects.toThrow('revoked');
+    });
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps concurrent admitted callers separate across awaits', async () => {
+    const h = desktopFixture('private');
+    let release!: () => void;
+    const bothEntered = new Promise<void>((resolve) => { release = resolve; });
+    let entered = 0;
+    await Promise.all(['first-task', 'second-task'].map((sessionId) =>
+      withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId }, async () => {
+        if (++entered === 2) release();
+        await bothEntered;
+        await assertTaskActionCurrent();
+        expect(hasTaskActionAuthorization(sessionId)).toBe(true);
+        expect(hasTaskActionAuthorization(sessionId === 'first-task' ? 'second-task' : 'first-task')).toBe(false);
+      }),
+    ));
+    expect(entered).toBe(2);
+    expect(hasTaskActionAuthorization()).toBe(false);
+  });
+
+  it('does not use a valid outer grant to bypass rejection of the current caller', async () => {
+    const outer = fixture(true);
+    const h = desktopFixture('automatic');
+    const effect = vi.fn(async () => 'sent');
+    await withToolCallAuthority(outer.authorize, call('archive_sessions'), async () => {
+      const result = await withToolCallAuthority(h.authorize, call('send_to_session'), effect);
+      expect(JSON.stringify(result)).toContain('TASK_ACTION_AUTHORIZATION_REQUIRED');
+      expect(effect).not.toHaveBeenCalled();
+      expect(hasTaskActionAuthorization('companion')).toBe(true);
+    });
+  });
+});
+
+describe('restorable local task action delivery authorization', () => {
+  it('captures local baseline for non-group desktop sessions and re-verifies against live DB across restarts', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.caller.clearedAt = 1_700_000_000_000 as unknown as null;
+    h.activeInput.clearBoundaryMs = 1_700_000_000_000;
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-task', displayText: 'Approved body' };
+
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-task' }, async () => {
+      bindTaskActionInput('target-task', queued);
+    });
+
+    const persistedAuth = readPersistedLocalTaskActionAuth('target-task', queued);
+    expect(persistedAuth).toMatchObject({
+      senderSessionId: 'sender-task',
+      senderClearedAt: 1_700_000_000_000,
+      senderClearBoundaryMs: 1_700_000_000_000,
+    });
+    expect(persistedAuth?.textDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(readPersistedLocalTaskActionAuth('other-target', queued)).toBeUndefined();
+    expect(readPersistedLocalTaskActionAuth('target-task', { ...queued, text: 'tampered' })).toBeUndefined();
+
+    const restoredItem = JSON.parse(JSON.stringify(queued)) as AgentInputQueuedMessage;
+    let senderClearBoundaryMs: number | null = 1_700_000_000_000;
+    const restoredGuard = createRestoredLocalTaskActionDeliveryGuard('target-task', persistedAuth!, {
+      getSenderClearBoundaryMs: () => senderClearBoundaryMs,
+    });
+    expect(restoredGuard).toBeDefined();
+    bindTaskActionInput('target-task', restoredItem, restoredGuard);
+    expect(readPersistedLocalTaskActionAuth('target-task', restoredItem)).toEqual(persistedAuth);
+    await expect(taskActionInputGuard('target-task', restoredItem)!()).resolves.toBeUndefined();
+
+    const retryCopy: AgentInputQueuedMessage = {
+      ...restoredItem,
+      clientId: 'retry-copy-id',
+      chatMessage: { ...restoredItem.chatMessage, clientId: 'retry-copy-id' },
+    };
+    const propagated = taskActionInputGuard('target-task', restoredItem);
+    expect(propagated).toBeDefined();
+    bindTaskActionInput('target-task', retryCopy, propagated);
+    const retryAuth = readPersistedLocalTaskActionAuth('target-task', retryCopy);
+    expect(retryAuth?.senderSessionId).toBe('sender-task');
+    expect(retryAuth?.textDigest).not.toBe(persistedAuth?.textDigest);
+
+    const acceptedCopy = acceptTaskActionRecoveryCopy(restoredItem, { ...restoredItem });
+    expect(readPersistedLocalTaskActionAuth('target-task', acceptedCopy)).toBeUndefined();
+
+    senderClearBoundaryMs = 1_700_000_000_001;
+    await expect(taskActionInputGuard('target-task', restoredItem)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it.each(['deleted', 'cleared', 'bot-paused', 'bot-archived', 'bot-unlinked', 'bot-omitted', 'group-role', 'orca-changed', 'owner-changed'] as const)(
+    'revokes restored local task action guard when %s occurs',
+    async (mutation) => {
+      const h = desktopFixture('automatic');
+      h.caller.role = 'canonical';
+      h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+      if (mutation === 'orca-changed') {
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+        h.activeInput.permission = undefined;
+        h.activeInput.orcaSenderSessionId = 'worker-1';
+        h.rows.team = { id: 'team-1' };
+      }
+      if (mutation === 'bot-omitted') {
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+      }
+      const queued = input();
+      await withToolCallAuthority(
+        h.authorize,
+        mutation === 'orca-changed'
+          ? { sessionId: 'lead-task', server: 'cindy_orca' as const, tool: 'send_to_worker', args: { message: 'go' } }
+          : { ...call('send_to_session'), sessionId: 'companion' },
+        async () => {
+          bindTaskActionInput('target', queued);
+        },
+      );
+      const auth = readPersistedLocalTaskActionAuth('target', queued);
+      expect(auth).toBeDefined();
+      const restored = JSON.parse(JSON.stringify(queued)) as AgentInputQueuedMessage;
+      const guard = createRestoredLocalTaskActionDeliveryGuard('target', auth!, { getSenderClearBoundaryMs: () => null });
+      expect(guard).toBeDefined();
+      bindTaskActionInput('target', restored, guard);
+
+      if (mutation === 'deleted') h.caller.status = 'deleted';
+      if (mutation === 'cleared') h.caller.clearedAt = 1_700_000_123_000 as unknown as null;
+      if (mutation === 'bot-paused') h.caller.botStatus = 'paused';
+      if (mutation === 'bot-archived') h.caller.archivedAt = 1_700_000_123_000 as unknown as null;
+      if (mutation === 'bot-unlinked') h.caller.botId = null;
+      if (mutation === 'bot-omitted') {
+        h.caller.botId = 'bot';
+        h.caller.botStatus = 'paused';
+      }
+      if (mutation === 'group-role') h.caller.role = 'group';
+      if (mutation === 'orca-changed') h.rows.team = { id: 'team-2' };
+      if (mutation === 'owner-changed') hostFacts.getDb.mockReturnValue({});
+
+      const err = await taskActionInputGuard('target', restored)!().then(() => null, (error: unknown) => error);
+      expect(err).toBeInstanceOf(TaskActionAuthorizationError);
+      expect(isTaskActionRevoked(err)).toBe(true);
+    },
+  );
+
+  it('keeps transient account boundary pending non-revoking and rejects restore while DB is unavailable or switched', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', queued);
+    });
+    const auth = readPersistedLocalTaskActionAuth('target', queued)!;
+    const restored = JSON.parse(JSON.stringify(queued)) as AgentInputQueuedMessage;
+    const activeDb = hostFacts.getDb();
+    const guard = createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    });
+    bindTaskActionInput('target', restored, guard);
+
+    hostFacts.boundaryPending.mockReturnValue(true);
+    const err = await taskActionInputGuard('target', restored)!().then(() => null, (error: unknown) => error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('HOST_NOT_READY');
+    expect(isTaskActionRevoked(err)).toBe(false);
+    expect(() => createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    })).toThrow('HOST_NOT_READY');
+
+    hostFacts.boundaryPending.mockReturnValue(false);
+    hostFacts.getDb.mockReturnValue(null);
+    expect(() => createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    })).toThrow('HOST_NOT_READY');
+
+    hostFacts.getDb.mockReturnValue({});
+    expect(() => createRestoredLocalTaskActionDeliveryGuard('target', auth, {
+      getSenderClearBoundaryMs: () => null,
+      expectedDb: activeDb,
+    })).toThrow('OWNER_SCOPE_CHANGED');
+  });
+
+  it('rejects digest mismatch when baseline sender or item metadata is altered and excludes botTaskCoordination', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', queued);
+    });
+    const auth = readPersistedLocalTaskActionAuth('target', queued)!;
+    expect(localTaskActionAuthDigest('target', queued, { ...auth, senderSessionId: 'sender-b' })).not.toBe(auth.textDigest);
+    expect(localTaskActionAuthDigest('target', { ...queued, silent: true }, auth)).not.toBe(auth.textDigest);
+    expect(readPersistedLocalTaskActionAuth('target', { ...queued, silent: true })).toBeUndefined();
+    for (const tampered of [
+      { ...queued, persistedContent: 'tampered persisted content' },
+      { ...queued, sessionRefs: [{ sessionId: 'other-task' }] },
+      { ...queued, mentions: [{ type: 'file' as const, name: 'other', path: '/other' }] },
+      { ...queued, chatMessage: { ...queued.chatMessage, content: 'tampered rich content' } },
+      { ...queued, origin: { ...queued.origin, displayText: 'tampered visible text' } },
+    ]) {
+      expect(localTaskActionAuthDigest('target', tampered, auth)).not.toBe(auth.textDigest);
+      expect(readPersistedLocalTaskActionAuth('target', tampered)).toBeUndefined();
+    }
+
+    const withInlineImage: AgentInputQueuedMessage = {
+      ...input(),
+      chatMessage: {
+        ...input().chatMessage,
+        images: [{ base64: 'aW1hZ2U=', mimeType: 'image/png' } as never],
+      },
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+    };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', withInlineImage);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', withInlineImage)).toBeUndefined();
+    await expect(taskActionInputGuard('target', withInlineImage)!()).resolves.toBeUndefined();
+
+    const coordinated: AgentInputQueuedMessage = {
+      ...input(),
+      botTaskCoordination: {
+        kind: 'wake',
+        taskId: 'task-1',
+        botId: 'bot-1',
+        runId: 'run-1',
+        originDeviceId: 'peer',
+      } as unknown as NonNullable<AgentInputQueuedMessage['botTaskCoordination']>,
+      origin: { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' },
+    };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', coordinated);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', coordinated)).toBeUndefined();
+  });
+
+  it('rebinds an edited local item to the full delivery guard instead of a weaker closure', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.clearBoundaryMs = 1_700_000_000_000;
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'sender-task', displayText: 'Approved body' };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-task' }, async () => {
+      bindTaskActionInput('target-task', queued);
+    });
+    const originalAuth = readPersistedLocalTaskActionAuth('target-task', queued)!;
+    const edited = {
+      ...queued,
+      text: 'Edited body',
+      persistedContent: 'Edited body',
+      chatMessage: { ...queued.chatMessage, content: 'Edited body' },
+    };
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const rebind = taskActionInputEditGuard('target-task', edited);
+    expect(rebind).toBeDefined();
+    bindTaskActionInput('target-task', edited, preserveLocalTaskActionDeliveryGuard(async () => {
+      await rebind!();
+    }, Object.assign(rebind!, { onSettled, onRecordedDispatchRejected })));
+    const editedAuth = readPersistedLocalTaskActionAuth('target-task', edited)!;
+    expect(editedAuth.textDigest).not.toBe(originalAuth.textDigest);
+    await expect(taskActionInputGuard('target-task', edited)!()).resolves.toBeUndefined();
+    h.activeInput.clearBoundaryMs = 1_700_000_000_001;
+    await expect(taskActionInputGuard('target-task', edited)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    await settleTaskActionInput(edited);
+    expect(onSettled).toHaveBeenCalledOnce();
+    notifyRecordedTaskActionDispatchRejected(edited);
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('does not rebind an item without a local delivery baseline', () => {
+    const queued = input();
+    queued.origin = { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' };
+    bindTaskActionInput('target-task', queued, async () => {});
+    expect(taskActionInputEditGuard('target-task', { ...queued, text: 'Edited body' })).toBeUndefined();
+  });
+
+  it('preserves delivery callbacks when rebuilding a task-action guard', async () => {
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const queued = input();
+    const guard = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });
+    bindTaskActionInput('target', queued, guard);
+
+    const rebuilt = taskActionInputGuard('target', queued)!;
+    await settleTaskActionInput(queued);
+    notifyRecordedTaskActionDispatchRejected(queued);
+    await rebuilt();
+
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('preserves delivery callbacks when copying a live guard', async () => {
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const source = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });
+    const wrapped = copyTaskActionDeliveryCallbacks(
+      Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected }),
+      source,
+    );
+    await wrapped.onSettled?.();
+    wrapped.onRecordedDispatchRejected?.();
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('preserves local task action baseline across Host controlSession retry only when no external beforeMutation or plugin is present', async () => {
+    const h = desktopFixture('automatic');
+    h.caller.role = 'canonical';
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const capturedGuards: Array<Parameters<typeof bindTaskActionInput>[2]> = [];
+    const control = createSessionControlService({
+      sessionExists: async () => true,
+      getLiveSession: () => null,
+      assertExternalInputAllowed: async () => {},
+      runSessionAction: async ({ beforeDelivery }: { beforeDelivery?: Parameters<typeof bindTaskActionInput>[2] }) => {
+        capturedGuards.push(beforeDelivery);
+        return { ok: true, result: {} };
+      },
+    } as unknown as SessionControlServiceDeps);
+
+    await withToolCallAuthority(h.authorize, { ...call('control_session'), sessionId: 'sender-a' }, async () => {
+      await control.controlSession({
+        targetSessionId: 'target',
+        action: 'retry',
+        beforeMutation: async () => {},
+        preserveLocalTaskActionBaseline: true,
+      });
+      await control.controlSession({
+        targetSessionId: 'target',
+        action: 'retry',
+        beforeMutation: async () => {},
+      });
+    });
+
+    const hostRetryItem = input();
+    const externalRetryItem = input();
+    bindTaskActionInput('target', hostRetryItem, capturedGuards[0]);
+    bindTaskActionInput('target', externalRetryItem, capturedGuards[1]);
+    expect(readPersistedLocalTaskActionAuth('target', hostRetryItem)?.senderSessionId).toBe('sender-a');
+    expect(readPersistedLocalTaskActionAuth('target', externalRetryItem)).toBeUndefined();
+  });
+
+  it('does not emit restorable local auth for group-lane, plugin, remote, or custom-wrapped guards', async () => {
+    const h = desktopFixture('group');
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const groupItem = input();
+    await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', groupItem);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', groupItem)).toBeUndefined();
+
+    const pluginItem = input();
+    const pluginDecision = admitPluginTaskAction(
+      {
+        sessionId: undefined,
+        caller: { kind: 'plugin', pluginId: 'ext-plugin', dataOwnerId: 'owner', ownerGeneration: 1 },
+        server: 'cindy_helper',
+        tool: 'send_to_session',
+        args: {},
+      },
+      () => {},
+    );
+    expect(pluginDecision.ok).toBe(true);
+    if (!pluginDecision.ok || !pluginDecision.run) throw new Error('expected plugin grant');
+    await pluginDecision.run(async () => {
+      bindTaskActionInput('target', pluginItem);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', pluginItem)).toBeUndefined();
+
+    const hLocal = desktopFixture('automatic');
+    hLocal.caller.role = 'canonical';
+    hLocal.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const remoteItem: AgentInputQueuedMessage = {
+      ...input(),
+      clientId: 'remote-task-action:receipt-1',
+      origin: { kind: 'session', senderSessionId: 'peer::sender', displayText: 'Approved body' },
+    };
+    const customWrappedItem = input();
+    await withToolCallAuthority(hLocal.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', remoteItem);
+      const liveGuard = captureTaskActionDeliveryGuard()!;
+      bindTaskActionInput('target', customWrappedItem, async () => { await liveGuard(); });
+    });
+    expect(readPersistedLocalTaskActionAuth('target', remoteItem)).toBeUndefined();
+    expect(readPersistedLocalTaskActionAuth('target', customWrappedItem)).toBeUndefined();
+
+    const reboundItem = input();
+    await withToolCallAuthority(hLocal.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', reboundItem);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeDefined();
+    bindTaskActionInput('target', reboundItem, async () => {});
+    expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeUndefined();
+  });
+});

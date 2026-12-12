@@ -1,4 +1,9 @@
-import type { AgentKind } from '@cindy/maker-core';
+import type { OrcaExecutionDirectory } from './orcaRemoteWorkers.js';
+import type { EngineKind } from '@cindy/maker-core';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import type { WorkerOwnedWorktree } from '../../shared/orca-worker-project';
+import type { OrcaRemoteWorkerRuntime } from './orcaRemoteWorkerRuntime.js';
 
 export interface OrcaDiagnosticTeamSnapshot {
   id: string;
@@ -16,12 +21,11 @@ export interface OrcaDiagnosticWorkerSnapshot {
   idleSince: string | null;
   updatedAt: string;
   session: {
-    agentKind: AgentKind;
+    agentKind: EngineKind;
     model: string;
     effort: string | null;
     workingDir: string;
   };
-  /** 跑在另一台电脑上的 Worker：运行设备投影；本机 Worker 无此字段。 */
   executionDevice?: {
     deviceId: string;
     deviceName?: string;
@@ -30,10 +34,58 @@ export interface OrcaDiagnosticWorkerSnapshot {
   };
 }
 
+export interface OrcaTurnErrorSummary {
+  message: string;
+  reason?: string;
+  sdkError?: string;
+  toolLoop?: string;
+  createdAt: number;
+}
+
+export function projectOrcaTurnErrorSummary(
+  content: unknown,
+  createdAt: number,
+): OrcaTurnErrorSummary | null {
+  if (!content || typeof content !== 'object') return null;
+  const row = content as Record<string, unknown>;
+  const message = typeof row.message === 'string' && row.message
+    ? redactSensitiveText(row.message)
+    : '';
+  if (!message) return null;
+  const toolLoop =
+    typeof row.toolLoop === 'string'
+      ? row.toolLoop
+      : row.toolLoop && typeof row.toolLoop === 'object'
+        ? JSON.stringify(row.toolLoop)
+        : '';
+  return {
+    message,
+    ...(typeof row.reason === 'string' && row.reason
+      ? { reason: redactSensitiveText(row.reason) }
+      : {}),
+    ...(typeof row.sdkError === 'string' && row.sdkError
+      ? { sdkError: redactSensitiveText(row.sdkError) }
+      : {}),
+    ...(toolLoop ? { toolLoop: redactSensitiveText(toolLoop) } : {}),
+    createdAt,
+  };
+}
+
+function redactTurnErrorSummary(summary: OrcaTurnErrorSummary): OrcaTurnErrorSummary {
+  return {
+    ...summary,
+    message: redactSensitiveText(summary.message),
+    ...(summary.reason ? { reason: redactSensitiveText(summary.reason) } : {}),
+    ...(summary.sdkError ? { sdkError: redactSensitiveText(summary.sdkError) } : {}),
+    ...(summary.toolLoop ? { toolLoop: redactSensitiveText(summary.toolLoop) } : {}),
+  };
+}
+
 export interface OrcaDiagnosticsDeps {
   readActiveTeam(leadSessionId: string): Promise<OrcaDiagnosticTeamSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaDiagnosticWorkerSnapshot[]>;
   getSessionStatus(sessionId: string): string;
+  readSessionActivity?(sessionId: string): Promise<Pick<SessionActivitySnapshot, 'phase' | 'interactionKind'> | null>;
   getWorkerFlowStatus(sessionId: string): Promise<{
     isWorking: boolean;
     willQueue: boolean;
@@ -41,6 +93,35 @@ export interface OrcaDiagnosticsDeps {
     queuePaused: boolean;
   }>;
   readLatestAssistantMessage(workerSessionId: string): Promise<string>;
+  readLatestTurnError?(workerSessionId: string): Promise<OrcaTurnErrorSummary | null>;
+  getWorkerWorktree?(sessionId: string): WorkerOwnedWorktree | undefined;
+}
+
+export function withRemoteWorkerDiagnostics(
+  local: OrcaDiagnosticsDeps,
+  remote?: Pick<OrcaRemoteWorkerRuntime, 'isRemote' | 'isReachable' | 'isTurnRunning' | 'latestReply'>,
+): OrcaDiagnosticsDeps {
+  if (!remote) return local;
+  return {
+    ...local,
+    async readSessionActivity(id) {
+      return remote.isRemote(id) ? null : (local.readSessionActivity?.(id) ?? null);
+    },
+    getSessionStatus(id) {
+      if (!remote.isRemote(id)) return local.getSessionStatus(id);
+      if (!remote.isReachable(id)) return 'unreachable';
+      return remote.isTurnRunning(id) ? 'running' : 'idle';
+    },
+    async getWorkerFlowStatus(id) {
+      if (!remote.isRemote(id)) return local.getWorkerFlowStatus(id);
+      const running = remote.isTurnRunning(id);
+      return { isWorking: running, willQueue: running, queuedCount: 0, queuePaused: false };
+    },
+    readLatestAssistantMessage: id => remote.isRemote(id) ? remote.latestReply(id) : local.readLatestAssistantMessage(id),
+    async readLatestTurnError(id) {
+      return remote.isRemote(id) ? null : (local.readLatestTurnError?.(id) ?? null);
+    },
+  };
 }
 
 export type OrcaDiagnosticResult<T extends object> =
@@ -56,13 +137,19 @@ function idleMs(worker: OrcaDiagnosticWorkerSnapshot): number | null {
 }
 
 async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnosticWorkerSnapshot) {
+  const worktree = worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
   const sessionStatus = deps.getSessionStatus(worker.sessionId);
   const flow = await deps.getWorkerFlowStatus(worker.sessionId);
+  const activity = worker.executionDevice ? null : await deps.readSessionActivity?.(worker.sessionId);
+  const waitingForUser = activity ? activity.phase === 'needs-interaction' : null;
   return {
     worker_id: worker.id,
     session_id: worker.sessionId,
     status: worker.status,
     session_status: sessionStatus,
+    activity_phase: activity?.phase ?? null,
+    waiting_for_user: waitingForUser,
+    interaction_kind: waitingForUser ? activity?.interactionKind ?? null : null,
     idle_ms: idleMs(worker),
     restored_from_storage: sessionStatus === 'not_running',
     is_working: flow.isWorking,
@@ -75,8 +162,9 @@ async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnostic
     model: worker.session.model,
     effort: worker.session.effort ?? null,
     focused: worker.focused,
-    // 远端 Worker 的本机代理行没有目录；展示运行设备上的目录。
     working_dir: worker.executionDevice?.workingDir ?? worker.session.workingDir,
+    owns_worktree: !!worktree,
+    ...(worktree ? { worktree } : {}),
     ...(worker.executionDevice
       ? {
           execution_device: {
@@ -99,7 +187,6 @@ async function readDiagnosticWorkers(
   return Promise.all(workers.map((worker) => toWorkerSummary(deps, worker)));
 }
 
-// worker_id 与 session_id 都接受（与 resolveWorkerRef 同语义，只读诊断侧）。
 async function findDiagnosticWorker(
   deps: OrcaDiagnosticsDeps,
   leadSessionId: string,
@@ -112,7 +199,9 @@ async function findDiagnosticWorker(
 export async function getOrcaWorkspaceInfoReadOnly(
   deps: OrcaDiagnosticsDeps,
   leadSessionId: string,
-): Promise<OrcaDiagnosticResult<{
+  listExecutionDirectory?: () => Promise<OrcaExecutionDirectory>,
+): Promise<{
+  ok: true;
   workflow: {
     workflow_id: string;
     lead_session_id: string;
@@ -121,28 +210,31 @@ export async function getOrcaWorkspaceInfoReadOnly(
   ui_capacity: number;
   worker_count: number;
   workers: OrcaWorkerSummary[];
-}>> {
+  executionDirectoryAuthoritative?: true;
+  execution_devices?: Array<{ device_id: string; name: string; platform: string | null; supported: boolean }>;
+}> {
   const active = await deps.readActiveTeam(leadSessionId);
-  if (!active) {
-    return {
-      ok: true,
-      workflow: null,
-      ui_capacity: 1,
-      worker_count: 0,
-      workers: [],
-    };
-  }
-  const workers = await readDiagnosticWorkers(deps, leadSessionId);
+  const workers = active ? await readDiagnosticWorkers(deps, leadSessionId) : [];
+  const directory = listExecutionDirectory
+    ? await listExecutionDirectory().catch(() => ({ devices: [], authoritative: false }))
+    : undefined;
   return {
     ok: true,
-    workflow: {
+    workflow: active ? {
       workflow_id: active.id,
       lead_session_id: active.leadSessionId,
       status: active.status,
-    },
+    } : null,
     ui_capacity: 1,
     worker_count: workers.length,
     workers,
+    ...(directory?.authoritative ? { executionDirectoryAuthoritative: true } : {}),
+    ...(directory ? { execution_devices: directory.devices.map(device => ({
+      device_id: device.deviceId,
+      name: device.name,
+      platform: device.platform,
+      supported: device.supported,
+    })) } : {}),
   };
 }
 
@@ -157,6 +249,9 @@ export async function getOrcaWorkerDiagnosticStatusReadOnly(
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  activity_phase: string | null;
+  waiting_for_user: boolean | null;
+  interaction_kind: string | null;
 }>> {
   const worker = await findDiagnosticWorker(deps, leadSessionId, workerId);
   if (!worker) {
@@ -170,6 +265,9 @@ export async function getOrcaWorkerDiagnosticStatusReadOnly(
     session_status: worker.session_status,
     idle_ms: worker.idle_ms,
     restored_from_storage: worker.restored_from_storage,
+    activity_phase: worker.activity_phase,
+    waiting_for_user: worker.waiting_for_user,
+    interaction_kind: worker.interaction_kind,
   };
 }
 
@@ -184,12 +282,26 @@ export async function readOrcaWorkerOutputReadOnly(
   session_status: string;
   idle_ms: number | null;
   restored_from_storage: boolean;
+  activity_phase: string | null;
+  waiting_for_user: boolean | null;
+  interaction_kind: string | null;
   result: string;
+  turnError: {
+    message: string;
+    reason?: string;
+    sdkError?: string;
+    toolLoop?: string;
+    createdAt: string;
+  } | null;
 }>> {
   const worker = await findDiagnosticWorker(deps, leadSessionId, workerId);
   if (!worker) {
     return { ok: false, errorCode: 'WORKER_NOT_FOUND', message: `worker ${workerId} not found` };
   }
+  const summary = deps.readLatestTurnError
+    ? await deps.readLatestTurnError(worker.session_id)
+    : null;
+  const safe = summary ? redactTurnErrorSummary(summary) : null;
   return {
     ok: true,
     worker_id: worker.worker_id,
@@ -198,6 +310,18 @@ export async function readOrcaWorkerOutputReadOnly(
     session_status: worker.session_status,
     idle_ms: worker.idle_ms,
     restored_from_storage: worker.restored_from_storage,
+    activity_phase: worker.activity_phase,
+    waiting_for_user: worker.waiting_for_user,
+    interaction_kind: worker.interaction_kind,
     result: await deps.readLatestAssistantMessage(worker.session_id),
+    turnError: safe
+      ? {
+          message: safe.message,
+          ...(safe.reason ? { reason: safe.reason } : {}),
+          ...(safe.sdkError ? { sdkError: safe.sdkError } : {}),
+          ...(safe.toolLoop ? { toolLoop: safe.toolLoop } : {}),
+          createdAt: new Date(safe.createdAt).toISOString(),
+        }
+      : null,
   };
 }

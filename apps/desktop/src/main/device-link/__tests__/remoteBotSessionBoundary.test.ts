@@ -5,6 +5,20 @@ import {
 
 afterEach(() => setRemoteBotSessionLookup(null));
 
+it('projects new directory and relationship results with fresh source visibility', async () => {
+  let hidden = false;
+  setRemoteBotSessionLookup(async (_id, kind) => hidden ? 'hidden' : kind === 'bot' ? 'visible' : 'background');
+  const directory = { ok: true, teammates: [{ id: 'teammate', name: 'Companion' }], nextCursor: 'next', hasMore: true };
+  const relationships = { ok: true, teammateId: 'teammate', relationships: [{ sessionId: 'task', role: 'history' }], nextCursor: null, hasMore: false };
+  for (const result of [directory, relationships]) {
+    expect(await projectRemoteSessionResult('local-db:history:query', result)).toEqual(result);
+  }
+  hidden = true;
+  for (const result of [directory, relationships]) {
+    await expect(projectRemoteSessionResult('local-db:history:query', result)).rejects.toThrow('[NOT_FOUND]');
+  }
+});
+
 it.each([false, true])('rechecks parent references on repeated history delivery (batch=%s)', async (useBatch) => {
   let parentAccess: 'visible' | 'hidden' | 'missing' = 'visible';
   const single = vi.fn(async (id: string) => id === 'parent' ? parentAccess : 'ordinary' as const);
@@ -136,6 +150,33 @@ it('filters batch detail reads using the shared fresh visibility lookup', async 
   expect(batch).toHaveBeenCalledTimes(2);
 });
 
+it.each([false, true])('delivers only id and status for currently ordinary tasks (batch=%s)', async (useBatch) => {
+  let access: 'ordinary' | 'visible' | 'background' | 'hidden' | 'missing' = 'ordinary';
+  const single = vi.fn(async () => access);
+  const batch = vi.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, access])));
+  setRemoteBotSessionLookup(single, useBatch ? batch : null);
+  const status = { id: 's', status: 'awaiting' };
+  const row = {
+    ...status,
+    get messagePreview(): never { throw new Error('read message preview'); },
+    get createdBySession(): never { throw new Error('read task origin'); },
+  };
+  const project = () => projectRemoteSessionResult('local-db:sessions:get-many', { sessions: [row] });
+  expect(await project()).toEqual({ sessions: [status] });
+  for (const denied of ['visible', 'background', 'hidden', 'missing'] as const) {
+    access = denied;
+    expect(await project()).toEqual({ sessions: [] });
+  }
+  if (useBatch) {
+    expect(batch).toHaveBeenLastCalledWith(['s'], 'sidebar-status');
+    expect(single).not.toHaveBeenCalled();
+  } else {
+    expect(single).toHaveBeenLastCalledWith('s', 'sidebar-status');
+  }
+  setRemoteBotSessionLookup(null);
+  await expect(project()).rejects.toThrow('HOST_NOT_READY');
+});
+
 it('checks every target of a label batch and filters only task rows in label results', async () => {
   setRemoteBotSessionLookup(async (id) => (id === 'hidden' ? 'hidden' : 'ordinary'));
   await expect(
@@ -203,4 +244,162 @@ it('does not let another computer message a hidden teammate task through session
   await expect(assertRemoteBotInvocationAllowed(request('secret'), 'maker:session:handoff'))
     .rejects.toThrow('[NOT_FOUND] Session does not exist');
   await expect(assertRemoteBotInvocationAllowed(request('normal'), 'maker:session:handoff')).resolves.toBeUndefined();
+});
+
+it('rechecks companion search snippets on queued delivery without hiding ordinary tasks', async () => {
+  let hidden = false;
+  setRemoteBotSessionLookup(async id => id === 'task' ? 'ordinary' : hidden ? 'hidden' : 'background');
+  const ordinary = { session: { id: 'task' } };
+  const personal = { session: { id: 'chat', companion: { id: 'bot' } }, contentHit: { preview: 'private' } };
+  const page = { results: [ordinary, personal] };
+  expect(await projectRemoteSessionResult('local-db:conversations:search', page)).toEqual(page);
+  hidden = true;
+  expect(await projectRemoteSessionResult('local-db:conversations:search', page)).toEqual({ results: [ordinary] });
+});
+
+it.each(['list', 'ensure'])('checks private-topic %s ownership on every delivery', async (op) => {
+  const channel = `local-db:bots:dm-thread:${op}`;
+  const args = [{ botId: 'bot', rootSessionId: 'root', rootClientId: 'opening:1' }];
+  await expect(assertRemoteBotInvocationAllowed(args, channel)).rejects.toThrow('HOST_NOT_READY');
+  let hidden = '';
+  const lookup = vi.fn(async (id: string) => id === hidden ? 'hidden' as const : 'visible' as const);
+  setRemoteBotSessionLookup(lookup);
+  await assertRemoteBotInvocationAllowed(args, channel);
+  expect(lookup).toHaveBeenCalledWith('bot', 'bot');
+  expect(lookup).toHaveBeenCalledWith('root', 'session');
+  for (const id of ['bot', 'root']) {
+    hidden = id;
+    await expect(assertRemoteBotInvocationAllowed(args, channel)).rejects.toThrow('NOT_FOUND');
+  }
+  lookup.mockClear();
+  await expect(assertRemoteBotInvocationAllowed([{ ...args[0], rootSessionId: ['root'] }], channel)).rejects.toThrow('INVALID_PARAMS');
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('lists task PR references only for tasks the remote sidebar can list (batch=%s)', async (useBatch) => {
+  const channel = 'git-context:pr-refs:list-all';
+  const refs = [
+    { id: 'r1', sessionId: 'task', url: 'https://github.com/o/r/pull/1' },
+    { id: 'r2', sessionId: 'companion', url: 'https://github.com/o/r/pull/2' },
+    { id: 'r3', sessionId: 'background', url: 'https://github.com/o/r/pull/3' },
+    { id: 'r4', sessionId: 'private-bot', url: 'https://github.com/o/r/pull/4' },
+    { id: 'r5', sessionId: 'deleted', url: 'https://github.com/o/r/pull/5' },
+    { id: 'r6', sessionId: 'task', url: 'https://github.com/o/r/pull/6' },
+  ];
+  await expect(projectRemoteSessionResult(channel, refs)).rejects.toThrow('HOST_NOT_READY');
+  const access: Record<string, 'ordinary' | 'visible' | 'background' | 'hidden' | 'missing'> = {
+    task: 'ordinary', companion: 'visible', background: 'background', 'private-bot': 'hidden', deleted: 'missing',
+  };
+  const single = vi.fn(async (id: string) => access[id] ?? 'hidden');
+  const batch = vi.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, access[id] ?? 'hidden' as const])));
+  setRemoteBotSessionLookup(single, useBatch ? batch : null);
+  expect(await projectRemoteSessionResult(channel, refs)).toEqual([refs[0], refs[1], refs[5]]);
+  if (useBatch) {
+    expect(batch).toHaveBeenCalledWith(['task', 'companion', 'background', 'private-bot', 'deleted'], 'session');
+    expect(single).not.toHaveBeenCalled();
+  }
+  expect(await projectRemoteSessionResult(channel, null)).toBeNull();
+  expect(await projectRemoteSessionResult(channel, [{ id: 'orphan' }])).toEqual([]);
+});
+
+it('keeps the highest ranked task PR references within the remote reply budget', async () => {
+  setRemoteBotSessionLookup(async () => 'ordinary');
+  const namespace = 'group/'.repeat(80);
+  const refs = Array.from({ length: 3000 }, (_, index) => ({
+    id: `ref-${index}`, sessionId: `task-${index % 50}`, owner: namespace, repo: 'repo', prNumber: index,
+    url: `https://gitlab.example.com/${namespace}repo/-/merge_requests/${index}`,
+  }));
+  const result = await projectRemoteSessionResult('git-context:pr-refs:list-all', refs) as typeof refs;
+  expect(result.length).toBeGreaterThan(0);
+  expect(result.length).toBeLessThan(refs.length);
+  expect(result).toEqual(refs.slice(0, result.length));
+  expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(1024 * 1024);
+});
+
+it('rejects list_tasks history results when any task or recentInView item becomes hidden', async () => {
+  let hiddenId: string | null = null;
+  setRemoteBotSessionLookup(async (id) => (id === hiddenId ? 'hidden' : 'ordinary'));
+  const payload = {
+    ok: true,
+    view: 'inbox',
+    totalMatching: 1,
+    counts: { inbox: 1, working: 0, needsAttention: 0, snoozed: 0 },
+    tasks: [{ id: 'visible-task', title: 'Visible' }],
+    recentInView: [{ id: 'fallback-task', title: 'Fallback' }],
+  };
+  expect(await projectRemoteSessionResult('local-db:history:query', payload)).toEqual(payload);
+
+  hiddenId = 'visible-task';
+  await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
+    '[NOT_FOUND] History page is no longer available',
+  );
+
+  hiddenId = 'fallback-task';
+  await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
+    '[NOT_FOUND] History page is no longer available',
+  );
+});
+
+it('checks task origins and rejects background task rows at the remote boundary', async () => {
+  const lookup = vi.fn(async (id: string) => id === 'background-task' ? 'background' as const : 'ordinary' as const);
+  setRemoteBotSessionLookup(lookup);
+  const query = (origin_session_id: unknown) => [{ tool: 'list_tasks', args: { origin_session_id } }];
+  await expect(assertRemoteBotInvocationAllowed(query('visible-task'), 'local-db:history:query')).resolves.toBeUndefined();
+  await expect(assertRemoteBotInvocationAllowed(query('background-task'), 'local-db:history:query')).rejects.toThrow('[NOT_FOUND]');
+  await expect(assertRemoteBotInvocationAllowed(query(1), 'local-db:history:query')).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(assertRemoteBotInvocationAllowed(query('other-device::background-task'), 'local-db:history:query')).resolves.toBeUndefined();
+  expect(lookup).not.toHaveBeenCalledWith('other-device::background-task', 'session');
+  await expect(projectRemoteSessionResult('local-db:history:query', {
+    ok: true, tasks: [{ id: 'background-task', title: 'Channel task' }],
+  })).rejects.toThrow('[NOT_FOUND]');
+});
+
+it('rejects list_tasks history results when teammate_id targets a hidden bot', async () => {
+  let hiddenBot = false;
+  setRemoteBotSessionLookup(async (id, kind) => {
+    if (kind === 'bot' && id === 'bot-private') return hiddenBot ? 'hidden' : 'visible';
+    return 'ordinary';
+  });
+  const payload = {
+    ok: true,
+    view: 'all',
+    teammate_id: 'bot-private',
+    totalMatching: 1,
+    counts: { inbox: 1, working: 0, needsAttention: 0, snoozed: 0 },
+    tasks: [{ id: 'visible-task', title: 'Visible' }],
+  };
+  const args = [{ tool: 'list_tasks', args: { teammate_id: 'bot-private' } }];
+  await expect(assertRemoteBotInvocationAllowed(args, 'local-db:history:query')).resolves.toBeUndefined();
+  expect(await projectRemoteSessionResult('local-db:history:query', payload)).toEqual(payload);
+
+  hiddenBot = true;
+  await expect(assertRemoteBotInvocationAllowed(args, 'local-db:history:query')).rejects.toThrow('[NOT_FOUND]');
+  await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
+    '[NOT_FOUND] History page is no longer available',
+  );
+});
+
+it('removes hidden task owners and companions from both remote history lists', async () => {
+  setRemoteBotSessionLookup(async (id, kind) => {
+    if (kind === 'bot') return id === 'bot-visible' ? 'visible' : 'hidden';
+    return 'ordinary';
+  });
+  const tasks = [
+    { id: 'ordinary-task', ownerBotId: 'bot-private', companion: { id: 'bot-private', name: 'Private', role: 'collab' } },
+    { id: 'visible-task', ownerBotId: 'bot-visible' },
+  ];
+  const recentInView = [{ id: 'recent-task', ownerBotId: 'bot-private' }];
+  expect(await projectRemoteSessionResult('local-db:history:query', { ok: true, tasks, recentInView })).toEqual({
+    ok: true,
+    tasks: [{ id: 'ordinary-task' }, tasks[1]],
+    recentInView: [{ id: 'recent-task' }],
+  });
+  await expect(projectRemoteSessionResult('local-db:history:query', {
+    ok: true,
+    tasks: [{ ...tasks[0], title: 'Private' }],
+  })).rejects.toThrow('[NOT_FOUND]');
+  await expect(projectRemoteSessionResult('local-db:history:query', {
+    ok: true,
+    tasks: [{ ...tasks[0], title: 'Private channel', companion: { ...tasks[0].companion, role: 'channel' } }],
+  })).rejects.toThrow('[NOT_FOUND]');
 });

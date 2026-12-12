@@ -1,8 +1,3 @@
-// Bundle src/bin/file-service.ts into a self-contained ESM file deployable to
-// remote SSH machines(与 maker-cc-manager/build.mjs 同款管线,含跨平台 EOL
-// 归一 plugin 保证 Win/mac 构建 sha256 一致)。产物 dist/file-service.mjs 由
-// scripts/build-remote-bundles.mjs 在 dev/prepackage 阶段 stage 给 desktop。
-
 import * as esbuild from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
@@ -29,7 +24,7 @@ await esbuild.build({
   banner: { js: '#!/usr/bin/env node' },
   external: [],
   legalComments: 'none',
-  minify: false, // keep stack traces readable in remote stderr logs
+  minify: false,
   sourcemap: false,
   plugins: [normalizeEolPlugin],
 });

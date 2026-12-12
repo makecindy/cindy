@@ -2,7 +2,6 @@ import type { DbClient } from './DbClient.js';
 
 const pending = new WeakMap<DbClient, Set<Promise<void>>>();
 
-/** Keep the outgoing account database alive until an already-paid request is accounted for. */
 export function retainDbClient(client: DbClient): () => void {
   const operations = pending.get(client) ?? new Set<Promise<void>>();
   pending.set(client, operations);

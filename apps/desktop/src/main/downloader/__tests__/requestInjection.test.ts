@@ -6,12 +6,10 @@ import { createHash } from 'node:crypto';
 import { PassThrough, addAbortSignal } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 
-// Callers that inject `request` (plugin downloads use the SSRF-guarded fetch) must never
-// fall back to Electron net.
 const electron = vi.hoisted(() => ({ requestResponse: vi.fn() }));
 vi.mock('../http', () => electron);
 
-import { executeOnce } from '../transport';
+import { executeOnce } from '../transport.desktop';
 import { withRetry } from '../retry';
 import { DownloadError, type DownloadOptions } from '../types';
 import { readMeta, writeMeta } from '../resume';
@@ -22,6 +20,7 @@ const release = vi.fn(async () => {});
 const send = vi.fn();
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   send.mockReset();
   release.mockClear();
@@ -82,7 +81,6 @@ it('routes every hop through the injected request, validating and releasing each
   await expect(execute(opts)).resolves.toMatchObject({ size: BODY.length });
   expect(send.mock.calls.map(([url]) => url)).toEqual([opts.url, 'https://cdn.invalid/file']);
   for (const [, init] of send.mock.calls) expect(init).toMatchObject({ redirect: 'manual' });
-  // The entry URL is checked before the attempt and again at the first hop.
   expect(urls).toEqual([opts.url, opts.url, 'https://cdn.invalid/file']);
   expect(release).toHaveBeenCalledTimes(2);
   expect(fs.readFileSync(opts.targetPath, 'utf8')).toBe(BODY);
@@ -173,6 +171,7 @@ it.each([
   ['cancel', 'ABORTED'],
   ['timeout', 'TIMEOUT'],
 ] as const)('keeps the written prefix after a mid-body %s and resumes from it', async (failure, code) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const abort = new AbortController();
   const opts = options({ signal: abort.signal, timeout: { idleMs: 20 } });
   let pulls = 0;
@@ -181,13 +180,14 @@ it.each([
       new Response(
         new ReadableStream(
           {
-            pull(c) {
+            async pull(c) {
               if (++pulls === 1) return c.enqueue(Buffer.from('abc'));
               if (failure === 'network') return c.error(new Error('connection reset'));
               init.signal!.addEventListener('abort', () => c.error(new Error('aborted')), {
                 once: true,
               });
               if (failure === 'cancel') abort.abort();
+              if (failure === 'timeout') await vi.advanceTimersByTimeAsync(20);
             },
           },
           { highWaterMark: 0 },
@@ -199,7 +199,9 @@ it.each([
   expect(fs.readFileSync(`${opts.targetPath}.part`, 'utf8')).toBe('abc');
   expect(readMeta(opts.targetPath)?.downloadedBytes).toBe(3);
   send.mockResolvedValueOnce(resumed('def'));
-  await expect(execute({ ...opts, signal: undefined })).resolves.toMatchObject({ size: 6 });
+  await expect(execute({ ...opts, signal: undefined, timeout: undefined })).resolves.toMatchObject({
+    size: 6,
+  });
   expect(send.mock.calls[1][1].headers).toMatchObject({ Range: 'bytes=3-', 'If-Range': 'v1' });
   expect(fs.readFileSync(opts.targetPath, 'utf8')).toBe(BODY);
   expect(readMeta(opts.targetPath)).toBeNull();

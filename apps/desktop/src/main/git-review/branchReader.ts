@@ -1,11 +1,3 @@
-/**
- * Read-only branch source for git-review.
- *
- * Branch source compares the current HEAD with a selected base branch at their
- * merge-base. It deliberately ignores uncommitted index/worktree changes so the
- * result matches PR-style committed branch diffs.
- */
-
 import { isSafeBranchBaseRef } from '../../shared/reviewBranchRef.js';
 import { runGit, GitRunError } from './gitRunner.js';
 import { parseGitDiff, parseGitDiffs } from './diffParser.js';
@@ -171,7 +163,6 @@ export async function resolveBranchBaseCommitOid(repoRoot: string, baseRef: stri
       const oid = stdout.trim();
       if (/^[0-9a-f]{40,64}$/i.test(oid)) return oid;
     } catch {
-      // Try the next spelling; remote refs win over same-name tags.
     }
   }
   throw new Error(`base branch is unavailable: ${baseRef}`);
@@ -399,8 +390,6 @@ export async function listBranchBaseCandidates(scope: ReviewScope): Promise<Revi
     await addCandidate(scope.repoRoot, candidates, item);
   }
   await markUpstreamCandidate(scope.repoRoot, candidates, upstream, initDefaultBranchName, remoteDefault);
-  // Record which refs count as this repository's default. `init.defaultBranch`
-  // is only readable here, so consumers cannot re-derive it from a ref name.
   for (const [refName, candidate] of candidates) {
     if (isDefaultBranchCandidateRef(refName, initDefaultBranchName, remoteDefault)) {
       candidates.set(refName, { ...candidate, isDefaultBranch: true });

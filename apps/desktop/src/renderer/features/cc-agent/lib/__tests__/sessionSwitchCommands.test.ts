@@ -17,20 +17,15 @@ describe('pickAdjacentSessionId', () => {
 
   it('treats the new-task row as the stop above the first task', () => {
     expect(pickAdjacentSessionId(list, 'a', 'previous')).toEqual({ kind: 'new-task' });
-    // And from there, stepping down enters the list.
     expect(pickAdjacentSessionId(list, null, 'next')).toEqual(session('a'));
   });
 
   it('stops at both ends instead of wrapping', () => {
-    // Wrapping would jump the user from one end of the list to the other with
-    // no way to feel that the list had ended.
     expect(pickAdjacentSessionId(list, null, 'previous')).toBeNull();
     expect(pickAdjacentSessionId(list, 'c', 'next')).toBeNull();
   });
 
   it('stays put when the active task is filtered out of the visible list', () => {
-    // Search or a status filter can hide the active task; moving relative to
-    // something that is not on screen would be a guess.
     expect(pickAdjacentSessionId(list, 'hidden', 'next')).toBeNull();
     expect(pickAdjacentSessionId(list, 'hidden', 'previous')).toBeNull();
   });

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcut_create_label">Pintasan Cindy</string>
+  <string name="cindy_shortcut_create_title">Pilih Pintasan Cindy</string>
+  <string name="cindy_shortcut_pick_computer">Pilih Komputer</string>
+  <string name="cindy_shortcut_pick_buddy">Pilih Buddy</string>
+  <string name="cindy_shortcut_computer_auto">Otomatis (Online Utama)</string>
+  <string name="cindy_shortcut_buddy_default">Cindy (Default)</string>
+  <string name="cindy_shortcut_voice_new_task_short">Tugas Suara</string>
+  <string name="cindy_shortcut_voice_new_task_long">Tugas Baru Suara</string>
+  <string name="cindy_shortcut_voice_new_task_named">Suara · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">Panggilan Suara</string>
+  <string name="cindy_shortcut_voice_call_long">Panggilan Suara dengan Cindy</string>
+  <string name="cindy_shortcut_call_named">Hubungi %1$s</string>
+  <string name="cindy_shortcut_new_task_short">Tugas Baru</string>
+  <string name="cindy_shortcut_new_task_long">Tugas Baru</string>
+  <string name="cindy_shortcut_new_task_named">Tugas · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">Tugas Tertunda</string>
+  <string name="cindy_shortcut_pending_tasks_long">Buka Tugas Tertunda</string>
+  <string name="cindy_shortcut_remote_desktop_short">Desktop Jarak Jauh</string>
+  <string name="cindy_shortcut_remote_desktop_long">Buka Desktop Jarak Jauh</string>
+  <string name="cindy_shortcut_remote_desktop_named">Desktop · %1$s</string>
+  <string name="cindy_shortcut_usage_short">Penggunaan</string>
+  <string name="cindy_shortcut_usage_long">Penggunaan &amp; Kuota</string>
+  <string name="cindy_shortcut_automations_short">Otomatisasi</string>
+  <string name="cindy_shortcut_automations_long">Buka Otomatisasi</string>
+  <string name="cindy_tile_voice_new_task_label">Suara Cindy</string>
+  <string name="cindy_tile_voice_new_task_subtitle">Tugas Baru</string>
+  <string name="cindy_tile_voice_call_label">Panggil Cindy</string>
+  <string name="cindy_tile_voice_call_subtitle">Panggilan Suara</string>
+  <string name="cindy_tile_pending_tasks_label">Tugas Cindy</string>
+  <string name="cindy_tile_pending_tasks_subtitle">Tertunda</string>
+  <string name="cindy_tile_status_waiting">%1$d menunggu</string>
+  <string name="cindy_tile_status_unread">%1$d belum dibaca</string>
+  <string name="cindy_tile_status_running">%1$d berjalan</string>
+  <string name="cindy_tile_status_all_clear">Semua selesai</string>
+</resources>

@@ -43,8 +43,6 @@ export interface HunkActionAnchor {
   hunk: Hunk;
 }
 
-// Keep medium-sized files off the eager DOM path. Two files just below the old
-// 500-row cutoff could otherwise mount roughly a thousand diff rows at once.
 export const DIFF_ROW_VIRTUAL_THRESHOLD = 200;
 export const FILE_LIST_VIRTUAL_THRESHOLD = 100;
 export const EAGER_EXPANDED_DIFF_ROW_THRESHOLD = 200;
@@ -73,9 +71,6 @@ function isChangedCell(cell: SplitDiffCell | null): boolean {
   return cell !== null && cell.line.type !== 'context';
 }
 
-// split 配对后 delete/add 同行,行序与 unified 行序不一致(如 3删1增时
-// add 配在第一行),锚点必须按 split 行序倒查,不能借道 unified 的
-// lastChangedLineIndex。
 function lastChangedSplitRowIndex(rows: readonly SplitDiffRow[]): number {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i];
@@ -145,7 +140,6 @@ export function buildDiffRows(hunks: readonly Hunk[], mode: DiffViewMode): DiffR
   return mode === 'split' ? buildSplitRows(hunks) : buildUnifiedRows(hunks);
 }
 
-/** Counts rendered rows without allocating the row objects used by the diff viewer. */
 export function countDiffRows(
   hunks: readonly Hunk[],
   mode: DiffViewMode,

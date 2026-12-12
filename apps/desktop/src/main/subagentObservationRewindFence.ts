@@ -101,10 +101,6 @@ function generationForObservation(
   const known = state.taskGenerations.get(key);
   if (known !== undefined) return known;
   if (!state.acceptsNewTasks) return null;
-  // A process can reattach to a native child and receive progress/terminal
-  // without replaying spawn. Treat an unknown identity as current; the Rewind
-  // snapshot below primes every already-visible durable alias, so those old
-  // lifecycles remain on their prior generation after a successful commit.
   state.taskGenerations.set(key, state.generation);
   return state.generation;
 }
@@ -113,11 +109,6 @@ function enqueuePending<T>(pending: PendingObservationWrite<T>): void {
   void pending.enqueue().then(pending.resolve, pending.reject);
 }
 
-/**
- * Start the session-local critical section before Stop / SDK rollback begins.
- * Observations arriving until commit/rollback are held outside the global
- * durable FIFO, so a long Rewind cannot stall unrelated chat/session writes.
- */
 export function beginSubagentRewindFence(sessionId: string): SubagentRewindFence {
   let state = sessionState(sessionId);
   if (state.activeToken && state.clearRequested) {
@@ -132,7 +123,6 @@ export function beginSubagentRewindFence(sessionId: string): SubagentRewindFence
   return { sessionId, token };
 }
 
-/** Add durable identities read after the fence was raised but before commit. */
 export function primeSubagentRewindFence(
   fence: SubagentRewindFence,
   visible: readonly VisibleSubagentIdentity[],
@@ -144,12 +134,6 @@ export function primeSubagentRewindFence(
   }
 }
 
-/**
- * Finish a Rewind fence. Success advances the session generation, migrates
- * identities that remain visible after commit, replays their buffered frames,
- * and discards frames belonging to the withdrawn branch. Failure keeps the
- * generation and replays every buffered write in original arrival order.
- */
 export function finishSubagentRewindFence(
   fence: SubagentRewindFence,
   committed: boolean,
@@ -180,7 +164,6 @@ export function finishSubagentRewindFence(
   }
 }
 
-/** The next provider turn is authoritative permission to accept new task ids. */
 export function noteSubagentObservationTurnStarted(sessionId: string): void {
   let state = sessionState(sessionId);
   if (state.clearRequested) {
@@ -190,13 +173,6 @@ export function noteSubagentObservationTurnStarted(sessionId: string): void {
   state.acceptsNewTasks = true;
 }
 
-/**
- * Persist one marked Subagent observation under the task generation captured
- * at its first spawn. Old-task duplicate/out-of-order frames stay rejected
- * after a successful Rewind, while a new task id after commit joins the new
- * generation normally. This is provider-neutral and leaves native harness
- * creation/control flows untouched.
- */
 export function captureSubagentObservationGeneration(args: {
   sessionId: string;
   data: unknown;

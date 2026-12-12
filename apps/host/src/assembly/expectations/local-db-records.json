@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["local-db:messages:updateAgentMeta", "local-db:recent-workdirs:remove"],
+  "nativeOwnerPush": [{"channel": "local-db:recent-workdirs:changed", "stampedOnly": true}]
+}

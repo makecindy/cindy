@@ -1,9 +1,7 @@
-/** Hidden and archived companions are recoverable through the local Desktop only. */
 export function isBotVisibleRemotely(profile: { hiddenAt: number | null; status: string }): boolean {
   return !profile.hiddenAt && profile.status !== 'archived';
 }
 
-/** Host-owned SQL scope, applied before history ranking, limits and pagination. */
 export function remoteVisibleSessionSql(alias: 'sessions' | 's'): string {
   return `(${alias}.source <> 'bot' OR EXISTS (
     SELECT 1 FROM bot_session_links AS remote_link

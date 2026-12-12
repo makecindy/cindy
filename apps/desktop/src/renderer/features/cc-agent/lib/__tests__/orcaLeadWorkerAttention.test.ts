@@ -1,12 +1,45 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
+import { countAppAttention } from '../appAttentionCount';
+import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import type { WorkersSnapshot } from '../../hooks/workerProjectionStore';
+import { taskInboxSection, taskInboxSignalsFromRank } from '@cindy/maker-shared/live-task-priority';
+import { sessionNaturalPriorityRank } from '../mainListModel';
+import { sidebarPriorityContext } from '../sidebarPriorityContext';
 
 const projection = vi.hoisted(() => ({
   version: 0,
   retained: [] as Array<readonly [string, WorkersSnapshot]>,
   listeners: new Set<() => void>(),
 }));
+
+const chat = vi.hoisted(() => ({
+  statuses: new Map<string, SessionStatusInfo>(),
+  listeners: new Set<() => void>(),
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    getRunningSnapshot: () => chat.statuses,
+    subscribeAll: (listener: () => void) => {
+      chat.listeners.add(listener);
+      return () => chat.listeners.delete(listener);
+    },
+  },
+}));
+function setPending(sessionId: string, pending: Partial<SessionStatusInfo>) {
+  chat.statuses = new Map(chat.statuses).set(sessionId, {
+    isRunning: true,
+    hasError: false,
+    hasPendingAskUser: false,
+    hasPendingPermission: false,
+    hasPendingPlanReview: false,
+    hasPendingPluginSetup: false,
+    ...pending,
+  });
+  for (const listener of chat.listeners) listener();
+}
 
 vi.mock('@/lib/makerTransport', () => ({
   isRemoteSessionSticky: (sessionId: string) => sessionId === 'remote-lead',
@@ -36,6 +69,8 @@ import {
   findOrcaLeadSessionIdForWorker,
   formatOrcaWorkerNotificationTitle,
   getOrcaLeadWorkerAttention,
+  getRemoteOrcaQuestionLeadRows,
+  pendingOrcaWorkerQuestion,
   getSessionAttentionKindsWithOrcaLeads,
   mergeOrcaLeadAttentionKind,
   subscribeOrcaLeadWorkerAttention,
@@ -79,6 +114,7 @@ function kinds(entries: Array<[string, AttentionKind]>): Map<string, AttentionKi
 afterEach(() => {
   clearSessionAttentionMany([...getSessionAttentionKinds().keys()], { intent: 'explicit' });
   setProjections([]);
+  chat.statuses = new Map();
 });
 
 describe('deriveOrcaLeadWorkerAttention', () => {
@@ -94,10 +130,12 @@ describe('deriveOrcaLeadWorkerAttention', () => {
         ['w3', 'awaiting'],
       ]),
     );
-    expect(result).toEqual(new Map([
-      ['lead-a', 'error'],
-      ['lead-b', 'awaiting'],
-    ]));
+    expect(result).toEqual(
+      new Map([
+        ['lead-a', 'error'],
+        ['lead-b', 'awaiting'],
+      ]),
+    );
   });
 
   it('Worker 的完成不汇总;没有 Worker attention 时不出条目', () => {
@@ -106,6 +144,35 @@ describe('deriveOrcaLeadWorkerAttention', () => {
     ).toBe(0);
     expect(deriveOrcaLeadWorkerAttention([['lead', []]], kinds([['lead', 'error']])).size).toBe(0);
   });
+});
+
+it('selects the unanswered Worker and keeps a Lead question in its own pane', () => {
+  setProjections([['lead', snapshot('first', 'second')]]);
+  setPending('second', { hasPendingAskUser: true });
+  expect(pendingOrcaWorkerQuestion('lead')).toEqual({ workerSessionId: 'second', chatSessionId: 'second' });
+  setPending('lead', { hasPendingAskUser: true });
+  expect(pendingOrcaWorkerQuestion('lead')).toBeUndefined();
+  setPending('lead', {});
+  setPending('second', {});
+  expect(pendingOrcaWorkerQuestion('lead')).toBeUndefined();
+});
+
+it('lights and opens a remote Worker from list patches without an Island activity or an open chat', () => {
+  const device = 'question-host';
+  remoteProjectsStore.setDeviceSessions(device, 'Mac', [
+    { id: 'remote-lead', orcaRole: 'lead' },
+    { id: 'child', orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' },
+  ] as Session[]);
+  try {
+    remoteProjectsStore.applyPatch(device, 'child', { orcaHasPendingQuestion: true });
+    expect(getOrcaLeadWorkerAttention().get('remote-lead')).toBe('awaiting');
+    expect(pendingOrcaWorkerQuestion('remote-lead')).toEqual({ workerSessionId: 'child', chatSessionId: 'child' });
+    remoteProjectsStore.applyPatch(device, 'child', { orcaHasPendingQuestion: false });
+    expect(getOrcaLeadWorkerAttention().has('remote-lead')).toBe(false);
+    expect(pendingOrcaWorkerQuestion('remote-lead')).toBeUndefined();
+  } finally {
+    remoteProjectsStore.removeDevice(device);
+  }
 });
 
 describe('mergeOrcaLeadAttentionKind', () => {
@@ -154,9 +221,10 @@ describe('整表合并', () => {
     const notifications = new Set(['a']);
     expect(mergeOrcaLeadAttentionKinds(attention, new Map())).toBe(attention);
     expect(mergeOrcaLeadNotifications(notifications, new Map())).toBe(notifications);
-    // Lead 自身已是更高档:不新建 Map。
     expect(
-      mergeOrcaLeadAttentionKinds(kinds([['lead', 'error']]), new Map([['lead', 'awaiting']])).get('lead'),
+      mergeOrcaLeadAttentionKinds(kinds([['lead', 'error']]), new Map([['lead', 'awaiting']])).get(
+        'lead',
+      ),
     ).toBe('error');
   });
 
@@ -174,6 +242,103 @@ describe('整表合并', () => {
 });
 
 describe('模块级派生快照', () => {
+  it('已有 pending 的 Worker 后加载投影，处理确认后仍通知 Lead 清除提醒', () => {
+    const observed: Array<string | undefined> = [];
+    const unsubscribe = subscribeOrcaLeadWorkerAttention(() => {
+      observed.push(getOrcaLeadWorkerAttention().get('lead'));
+    });
+    try {
+      setPending('worker', { hasPendingAskUser: true });
+      expect(getSessionAttentionKinds().size).toBe(0);
+      setProjections([['lead', snapshot('worker')]]);
+      expect(observed).toEqual(['awaiting']);
+
+      setPending('worker', {});
+      expect(observed).toEqual(['awaiting', undefined]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each([
+    'hasPendingAskUser',
+    'hasPendingPermission',
+    'hasPendingPlanReview',
+    'hasPendingPluginSetup',
+    'hasPendingInputHandoff',
+  ] as const)(
+    '%s 在任务 awaiting 被动清除后仍汇总，确认处理完才消失，且不写回任务提醒',
+    (field) => {
+      setProjections([['lead', snapshot('worker')]]);
+      const listener = vi.fn();
+      const unsubscribe = subscribeOrcaLeadWorkerAttention(listener);
+      try {
+        const dockCount = () => countAppAttention({
+          sessions: [{ id: 'lead', status: 'active' } as Session],
+          attentionKinds: getSessionAttentionKinds(), runningSessionIds: new Set(),
+          localActivities: new Map(), localSchedules: new Map(),
+          orcaLeadWorkerAttention: getOrcaLeadWorkerAttention(),
+        });
+        setPending('worker', { [field]: true });
+        expect(dockCount()).toBe(1);
+        expect(getOrcaLeadWorkerAttention().get('lead')).toBe('awaiting');
+        expect(getSessionAttentionKindsWithOrcaLeads().get('lead')).toBe('awaiting');
+        addSessionAttention('worker', 'awaiting');
+        clearSessionAttentionMany(['worker']);
+        expect(getSessionAttentionKinds().has('worker')).toBe(false);
+        expect(getOrcaLeadWorkerAttention().get('lead')).toBe('awaiting');
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(dockCount()).toBe(1);
+        addSessionAttention('worker', 'error');
+        expect(getOrcaLeadWorkerAttention().get('lead')).toBe('error');
+        clearSessionAttentionMany(['worker'], { intent: 'explicit' });
+        expect(getOrcaLeadWorkerAttention().get('lead')).toBe('awaiting');
+        setPending('worker', {});
+        expect(getOrcaLeadWorkerAttention().size).toBe(0);
+        expect(dockCount()).toBe(0);
+        expect(getSessionAttentionKinds().size).toBe(0);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
+  it('普通任务、运行设备与远程 Lead 的 pending 不汇总；大量输出不通知 Lead 消费方', () => {
+    const remote = snapshot('device-worker');
+    remote.workers[0].executionDevice = {
+      deviceId: 'host',
+      remoteSessionId: 'remote',
+      deviceName: 'Host',
+      reachable: true,
+      workingDir: null,
+    };
+    setProjections([
+      ['lead', snapshot('worker')],
+      ['device-lead', remote],
+      ['remote-lead', snapshot('remote-worker')],
+    ]);
+    const listener = vi.fn();
+    const unsubscribe = subscribeOrcaLeadWorkerAttention(listener);
+    try {
+      for (const id of ['ordinary', 'device-worker', 'remote-worker'])
+        setPending(id, { hasPendingAskUser: true });
+      expect(getOrcaLeadWorkerAttention().size).toBe(0);
+      expect(listener).not.toHaveBeenCalled();
+      setPending('worker', { hasPendingAskUser: true });
+      const before = getOrcaLeadWorkerAttention();
+      listener.mockClear();
+      for (let i = 0; i < 100; i++)
+        setPending('worker', { hasPendingAskUser: true, isRunning: i % 2 === 0 });
+      expect(listener).not.toHaveBeenCalled();
+      expect(getOrcaLeadWorkerAttention()).toBe(before);
+      addSessionAttention('ordinary', 'awaiting');
+      clearSessionAttentionMany(['ordinary']);
+      expect(getSessionAttentionKindsWithOrcaLeads().has('ordinary')).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('跟随 Worker 自己的 attention 出现与消失,且不写回 attention store', () => {
     setProjections([['lead', snapshot('worker')]]);
     expect(getOrcaLeadWorkerAttention().size).toBe(0);
@@ -194,7 +359,6 @@ describe('模块级派生快照', () => {
     setProjections([['lead', snapshot('worker')]]);
     addSessionAttention('worker', 'error');
     const first = getOrcaLeadWorkerAttention();
-    // 无关会话变化:attention 表换了引用,但 Lead 汇总内容不变。
     addSessionAttention('other', 'done');
     expect(getOrcaLeadWorkerAttention()).toBe(first);
 
@@ -249,6 +413,46 @@ describe('Worker 通知', () => {
     expect(formatOrcaWorkerNotificationTitle('Worker · developer', '重构登录')).toBe(
       '重构登录 · Worker · developer',
     );
-    expect(formatOrcaWorkerNotificationTitle('Worker · developer', null)).toBe('Worker · developer');
+    expect(formatOrcaWorkerNotificationTitle('Worker · developer', null)).toBe(
+      'Worker · developer',
+    );
   });
+});
+
+it('tracks actual chat questions and their settle events while retaining the proxy selection', () => {
+  const workers = { ...snapshot('proxy'), leadDeviceId: 'owner' };
+  const lead = { id: 'remote-lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+  for (const device of ['owner', 'other']) remoteProjectsStore.setDeviceSessions(device, device, [lead]);
+  const rows = remoteProjectsStore.getVisibleMergedRemoteSessions().filter(row => row.id === lead.id);
+  const sectionsByDevice = () => {
+    const priority = sidebarPriorityContext({
+      runningSessionIds: new Set(), attentionSessionIds: new Set([lead.id]),
+      remoteWaitingRows: getRemoteOrcaQuestionLeadRows(),
+    }, rows, () => 'running');
+    return Object.fromEntries(rows.map(row => {
+      const rank = sessionNaturalPriorityRank(row, priority);
+      return [row.deviceLinkDeviceId!, taskInboxSection(row, taskInboxSignalsFromRank(rank, rank), 0)];
+    }));
+  };
+  workers.workers[0].executionDevice = { deviceId: 'here', deviceName: 'Here', remoteSessionId: 'actual', reachable: true, workingDir: null };
+  setProjections([['remote-lead', workers]]);
+  const listener = vi.fn();
+  const off = subscribeOrcaLeadWorkerAttention(listener);
+  try {
+    setPending('actual', { hasPendingAskUser: true });
+    expect(listener).toHaveBeenCalled();
+    expect(getOrcaLeadWorkerAttention().get('remote-lead')).toBe('awaiting');
+    expect(pendingOrcaWorkerQuestion('remote-lead')).toEqual({ workerSessionId: 'proxy', chatSessionId: 'actual' });
+    expect(sectionsByDevice()).toEqual({ owner: 'inbox', other: 'working' });
+    listener.mockClear();
+    setPending('actual', {});
+    expect(listener).toHaveBeenCalled();
+    expect(getOrcaLeadWorkerAttention().has('remote-lead')).toBe(false);
+    expect(pendingOrcaWorkerQuestion('remote-lead')).toBeUndefined();
+    expect(sectionsByDevice()).toEqual({ owner: 'working', other: 'working' });
+  } finally {
+    off();
+    remoteProjectsStore.removeDevice('owner');
+    remoteProjectsStore.removeDevice('other');
+  }
 });

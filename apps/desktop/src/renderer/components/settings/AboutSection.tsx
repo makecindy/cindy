@@ -1,37 +1,69 @@
-/**
- * AboutSection — Settings → About tab content.
- *
- * 版本号:
- *   - 应用版本号:仅国内版显示,值由 window.electronAPI.appDisplayVersion 同步注入
- *   - Claude Code / Codex 版本号: spawn 当前应用使用的 binary `--version`,再比较当前通道的
- *     线上版本;菜单样式与 Pi 共用 HarnessVersionMenuRow,更新仍是重启后由启动流程安装
- *   - Pi 版本号与内核更新由 PiKernelVersionRow 管理
- *
- * 卡片样式与 NotificationSection / FeishuBotSection 同级 (rounded-xl / Board border)。
- */
+import { aboutSettings } from './AboutSection.settings-search';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink, Users } from 'lucide-react';
+import {
+  officialCommunityGroupAddress,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
+import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import {
+  buildAutoUpdateWindowOptions,
+  deserializeAutoUpdateWindow,
+  serializeAutoUpdateWindow,
+} from '@/features/device-link/autoUpdateWindowOptions';
+import {
+  SETTINGS_HINT,
+  SettingsBlock,
+  SettingsCard,
+  SettingsField,
+  SettingsRow,
+  SettingsSection,
+} from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
 import { useAutoUpdateSettings } from '@/hooks/useAutoUpdateSettings';
 import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
+import { useStructuredDiagnosticsStatus } from '@/hooks/useStructuredDiagnosticsStatus';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
+import type { AutoUpdateWindow } from '@cindy/device-link';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { PiKernelVersionRow } from './PiKernelVersionRow';
-import { HARNESS_MENU_ITEM_CLASS, HarnessMenuFootnote, HarnessVersionMenuItem, HarnessVersionMenuRow } from './HarnessVersionMenuRow';
-import { DefaultOverrideControls } from './DefaultOverrideControls';
+import {
+  HARNESS_MENU_ITEM_CLASS,
+  HarnessMenuFootnote,
+  HarnessVersionMenuItem,
+  HarnessVersionMenuRow,
+} from './HarnessVersionMenuRow';
+import {
+  DefaultOverrideControls,
+  withDefaultOverride,
+  type DefaultOverrideReset,
+} from './DefaultOverrideControls';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
+import type {
+  AutoDiagnosticsDefaultSource,
+  StructuredDiagnosticsStatusPayload,
+} from '../../../shared/logUpload';
+import {
+  DEFAULT_SCHEDULED_RELAUNCH,
+  formatScheduledRelaunchHour,
+  SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
+  type ScheduledRelaunchSetting,
+} from '../../../shared/scheduledRelaunch';
 
-type UpdatableAgentKind = 'claude-code' | 'codex';
+type AgentKind = 'claude-code' | 'codex' | 'pi';
 
 interface AgentVersionState {
   loading: boolean;
@@ -40,7 +72,6 @@ interface AgentVersionState {
   updateAvailable: boolean;
   checking: boolean;
   checkFailed: boolean;
-  /** Last successful online comparison (renderer clock); a failed check keeps the previous one. */
   checkedAt: number | null;
   error?: string;
 }
@@ -57,12 +88,6 @@ const INITIAL: AgentVersionState = {
 
 const DESKTOP_SOCIAL_LINKS = [
   {
-    id: 'discord',
-    labelKey: 'settings.about.social.discordLabel',
-    descriptionKey: 'settings.about.social.discordDescription',
-    url: 'https://discord.gg/V4yKguac7K',
-  },
-  {
     id: 'x',
     labelKey: 'settings.about.social.xLabel',
     descriptionKey: 'settings.about.social.xDescription',
@@ -76,7 +101,10 @@ const DESKTOP_SOCIAL_LINKS = [
   },
 ] as const;
 
-function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionState; check: () => void } {
+function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
+  state: AgentVersionState;
+  check: () => void;
+} {
   const [state, setState] = useState<AgentVersionState>(INITIAL);
   const mounted = useRef(false);
   const checkPending = useRef(false);
@@ -96,11 +124,6 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
             loading: false,
             version: latest.version,
             error: latest.error,
-            // Keep the last known channel version and check time so the menu
-            // still shows what we last saw. Do not keep Update enabled: a
-            // harness relaunch re-checks the manifest, so a stale
-            // updateAvailable can confirm a version that is not installable
-            // while offline.
             latestVersion: failed ? prev.latestVersion : latest.latestVersion,
             updateAvailable: failed ? false : latest.updateAvailable,
             checkFailed: failed,
@@ -110,7 +133,12 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
         },
         () => {
           if (mounted.current) {
-            setState((prev) => ({ ...prev, checking: false, checkFailed: true, updateAvailable: false }));
+            setState((prev) => ({
+              ...prev,
+              checking: false,
+              checkFailed: true,
+              updateAvailable: false,
+            }));
           }
         },
       )
@@ -122,8 +150,6 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    // Local first so the version shows immediately even offline; the online
-    // comparison follows and only ever adds the update action.
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
@@ -138,13 +164,13 @@ function useAgentBinaryVersion(kind: UpdatableAgentKind): { state: AgentVersionS
         },
       )
       .then(() => {
-        if (!cancelled) check();
+        if (!cancelled && checkOnMount) check();
       });
     return () => {
       cancelled = true;
       mounted.current = false;
     };
-  }, [kind, check]);
+  }, [kind, check, checkOnMount]);
 
   return { state, check };
 }
@@ -164,30 +190,41 @@ function renderVersion(state: AgentVersionState, t: (key: string) => string): st
 
 export function AgentVersionsRows() {
   const { t } = useTranslation();
-  const claudeCode = useAgentBinaryVersion('claude-code');
-  const codex = useAgentBinaryVersion('codex');
-
+  const hostClient = window.electronAPI.hostClientMode === true;
+  const hostLabel = (name: string) => t(aboutSettings.hostVersionLabel.titleKey, { name });
   return (
     <>
-      <AgentVersionRow
-        kind="claude-code"
-        name="Claude Code"
-        label={t('settings.about.claudeCodeVersionLabel')}
-        state={claudeCode.state}
-        onCheck={claudeCode.check}
-      />
-      <Divider />
-      <AgentVersionRow
-        kind="codex"
-        name="Codex"
-        label={t('settings.about.codexVersionLabel')}
-        state={codex.state}
-        onCheck={codex.check}
-      />
-      <Divider />
-      <PiKernelVersionRow />
-      <Divider />
+      {hostClient && (
+        <InfoRow
+          id={aboutSettings.desktopClientVersionLabel.targetId}
+          label={t(aboutSettings.desktopClientVersionLabel.titleKey)}
+          value={window.electronAPI.appDisplayVersion}
+          title={window.electronAPI.appDisplayVersionDetail}
+        />
+      )}
+      <HarnessVersionBlock kind="claude-code" name="Claude Code"
+        id={aboutSettings.hostVersionLabel.targetId}
+        label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')} hostClient={hostClient} />
+      <HarnessVersionBlock kind="codex" name="Codex"
+        label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')} hostClient={hostClient} />
+      {hostClient ? (
+        <HarnessVersionBlock kind="pi" name="Pi" label={hostLabel('Pi')} hostClient />
+      ) : (
+        <SettingsBlock className="p-0"><PiKernelVersionRow /></SettingsBlock>
+      )}
     </>
+  );
+}
+
+function HarnessVersionBlock({ kind, name, id, label, hostClient }: {
+  kind: AgentKind; name: string; id?: string; label: string; hostClient: boolean;
+}) {
+  const { state, check } = useAgentBinaryVersion(kind, !hostClient);
+  return (
+    <SettingsBlock id={id} className="p-0">
+      <AgentVersionRow kind={kind} name={name} label={label}
+        state={state} onCheck={check} hostClient={hostClient} />
+    </SettingsBlock>
   );
 }
 
@@ -197,28 +234,33 @@ function AgentVersionRow({
   label,
   state,
   onCheck,
+  hostClient,
 }: {
-  kind: UpdatableAgentKind;
-  /** Product name for actions and dialogs; `label` is the row label ("<name> version"). */
+  kind: AgentKind;
   name: string;
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
+  hostClient: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const [preparing, setPreparing] = useState(false);
+  const preparingRef = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const stateRef = useRef(state);
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
-  // Main decides with the installer's semver ordering: a newer local build never offers a no-op relaunch.
   const updateAvailable = Boolean(state.updateAvailable && currentVersion && latestVersion);
-  // A later check keeps the last channel version in the menu, but Update must not
-  // confirm a stale result while that check is still in flight.
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
-      !next.checking &&
+      active.current && !next.checking &&
         next.updateAvailable &&
         next.version &&
         next.latestVersion &&
@@ -226,7 +268,9 @@ function AgentVersionRow({
         extractSemver(next.latestVersion),
     );
   };
-  const status = state.checking
+  const status = preparing
+    ? t('settings.about.piKernel.download')
+    : state.checking
     ? t('settings.about.harnessChecking')
     : state.checkFailed
       ? t('settings.about.harnessCheckFailed')
@@ -235,7 +279,22 @@ function AgentVersionRow({
         : '';
 
   const handleUpdate = async () => {
-    if (!canUpdate() || !currentVersion || !latestVersion) return;
+    if (hostClient || kind === 'pi') return;
+    if (preparingRef.current || !canUpdate() || !currentVersion || !latestVersion) return;
+    const targetVersion = stateRef.current.latestVersion;
+    if (!targetVersion) return;
+    preparingRef.current = true;
+    setPreparing(true);
+    try {
+      await window.electronAPI.prepareHarnessUpdate(kind, targetVersion);
+    } catch {
+      toast.error(t('settings.about.harnessUpdateFailed'));
+      return;
+    } finally {
+      preparingRef.current = false;
+      if (active.current) setPreparing(false);
+    }
+    if (!canUpdate() || stateRef.current.latestVersion !== targetVersion) return;
     const confirmed = await confirm({
       title: t('settings.about.harnessUpdateTitle', { name }),
       description: t('settings.about.harnessUpdateDescription', {
@@ -250,10 +309,6 @@ function AgentVersionRow({
     if (!confirmed) return;
     if (!canUpdate()) return;
 
-    // Same gate as the app-update banner and the beta-channel restart: a logical
-    // turn, Claude background activity, or Ghost card action must not be killed
-    // by a generic confirmation. A failed probe means we cannot tell, so fail
-    // closed into the interruption warning instead of relaunching.
     let hasInFlight = true;
     try {
       hasInFlight = await window.electronAPI.anyActivityBlockingRelaunch();
@@ -272,7 +327,7 @@ function AgentVersionRow({
     if (!canUpdate()) return;
 
     try {
-      await window.electronAPI.relaunchForHarnessUpdate(kind);
+      await window.electronAPI.relaunchForHarnessUpdate(kind, targetVersion);
     } catch {
       toast.error(t('settings.about.harnessUpdateFailed'));
     }
@@ -284,21 +339,24 @@ function AgentVersionRow({
       manageLabel={t('settings.about.harnessManage', { name })}
       version={renderVersion(state, t)}
       status={status}
-      pending={state.checking}
+      pending={state.checking || preparing}
     >
       <HarnessVersionMenuItem
         label={t('settings.about.harnessUpdateButton', { name })}
         version={latestVersion}
-        disabled={!updateAvailable || state.checking}
+        disabled={hostClient || !updateAvailable || state.checking || preparing}
         onSelect={() => void handleUpdate()}
       />
+      {hostClient && <HarnessMenuFootnote>{t('settings.about.hostHarnessUpdateUnavailable')}</HarnessMenuFootnote>}
       <DropdownMenuSeparator />
-      <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking} onSelect={onCheck}>
+      <DropdownMenuItem className={HARNESS_MENU_ITEM_CLASS} disabled={state.checking || preparing} onSelect={onCheck}>
         {state.checking ? t('settings.about.harnessChecking') : t('settings.about.harnessCheck')}
       </DropdownMenuItem>
       {state.checkedAt && (
         <HarnessMenuFootnote>
-          {t('settings.about.harnessCheckedAt', { time: new Date(state.checkedAt).toLocaleString(i18n.language) })}
+          {t('settings.about.harnessCheckedAt', {
+            time: new Date(state.checkedAt).toLocaleString(i18n.language),
+          })}
         </HarnessMenuFootnote>
       )}
     </HarnessVersionMenuRow>
@@ -309,57 +367,53 @@ export function AboutSection() {
   const { t } = useTranslation();
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.about.title')}
-        </h2>
-        <p className="text-13 leading-[1.5] text-[var(--settings-section-desc)]">
-          {t('settings.about.description')}
-        </p>
-      </div>
-
-      {/* Info Card */}
-      <div id="settings-search-settings-about-appVersionLabel"
-        className={cn(
-          'flex flex-col rounded-xl',
-          'bg-[var(--settings-theme-card-bg)]',
-          'border border-[var(--settings-theme-card-border)]',
+    <AboutSectionView
+      card={
+        <>
+        {CURRENT_CINDY_REGION === 'cn' && !window.electronAPI.hostClientMode && (
+          <InfoRow
+            label={t(aboutSettings.appVersionLabel.titleKey)}
+            value={window.electronAPI.appDisplayVersion}
+            title={window.electronAPI.appDisplayVersionDetail}
+          />
         )}
-      >
-        {CURRENT_CINDY_REGION === 'cn' && (
-          <>
-            <InfoRow
-              label={t('settings.about.appVersionLabel')}
-              value={window.electronAPI.appDisplayVersion}
-              title={window.electronAPI.appDisplayVersionDetail}
-            />
-            <Divider />
-          </>
-        )}
-        <AutoUpdateToggleRow />
-        <Divider />
+        <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
-        <Divider />
         <AgentVersionsRows />
         <DebugLogToggleRow />
-        <Divider />
-        <div id="settings-search-settings-about-logsDirLabel">
+        <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">
           <OpenLogsRow />
-        </div>
-        <Divider />
+        </SettingsBlock>
         <CrashAutoUploadToggleRow />
-        <Divider />
-        <div id="settings-search-settings-about-logUpload-uploadLabel">
+        <SettingsBlock id={aboutSettings.logUploadUploadLabel.targetId} className="p-0">
           <UploadLogsRow />
-        </div>
-        <Divider />
+        </SettingsBlock>
         <LegalLinksRows />
-      </div>
-
-      {/* 存储空间(媒体总仓占用 / 清理 / 体检) */}
+        </>
+      }
+    >
       <SocialLinksPanel />
-    </div>
+    </AboutSectionView>
+  );
+}
+
+export function AboutSectionView({
+  card,
+  children,
+  headingStatus,
+}: {
+  card: ReactNode;
+  children?: ReactNode;
+  headingStatus?: ReactNode;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <SettingsSection variant="page" title={t('settings.about.title')} description={t('settings.about.description')} action={headingStatus}>
+      <SettingsCard id={aboutSettings.appVersionLabel.targetId}>{card}</SettingsCard>
+
+      {children}
+    </SettingsSection>
   );
 }
 
@@ -372,7 +426,6 @@ export function LegalLinksRows() {
         label={t('settings.about.legal.termsOfServiceLabel')}
         url={LEGAL_LINKS.termsOfService}
       />
-      <Divider />
       <LegalLinkRow
         label={t('settings.about.legal.privacyPolicyLabel')}
         url={LEGAL_LINKS.privacyPolicy}
@@ -396,26 +449,32 @@ function LegalLinkRow({ label, url }: { label: string; url: string }) {
   };
 
   return (
-    <div className="flex items-center justify-between gap-3 px-[18px] py-4">
-      <span className="select-none text-13 text-[var(--settings-section-sublabel)]">{label}</span>
-      <Button
-        variant="secondary"
-        size="lg"
-        aria-label={t('settings.about.legal.viewDocument', { document: label })}
-        className="-mr-1 select-none"
-        onClick={() => void handleOpen()}
-        title={url}
-        type="button"
-      >
-        {t('settings.about.legal.viewDocument', { document: label })}
-        <ExternalLink aria-hidden size={13} strokeWidth={1.7} />
-      </Button>
-    </div>
+    <SettingsRow
+      title={<span className="select-none">{label}</span>}
+      trailing={
+        <Button data-settings-search-action="Open the selected help link or legal document"
+          variant="secondary"
+          size="lg"
+          aria-label={t('settings.about.legal.viewDocument', { document: label })}
+          className="-mr-1 select-none"
+          onClick={() => void handleOpen()}
+          title={url}
+          type="button"
+        >
+          {t('settings.about.legal.viewDocument', { document: label })}
+          <ExternalLink aria-hidden size={13} strokeWidth={1.7} />
+        </Button>
+      }
+    />
   );
 }
 
 function SocialLinksPanel() {
   const { t } = useTranslation();
+  const authUser = useOptionalAuthUser();
+  const canOpenInApp = Boolean(authUser) && !isSecondaryWindow();
+  const officialGroupAddress = officialCommunityGroupAddress(CURRENT_CINDY_REGION);
+  const officialGroupShareUrl = officialCommunityGroupShareUrl(CURRENT_CINDY_REGION);
 
   const handleSocialLinkClick = async (url: string) => {
     try {
@@ -428,22 +487,70 @@ function SocialLinksPanel() {
     }
   };
 
+  const handleOfficialGroupClick = () => {
+    if (canOpenInApp) {
+      requestPublicGroup(officialGroupAddress);
+      return;
+    }
+    void handleSocialLinkClick(officialGroupShareUrl);
+  };
+
+  const cardClassName = cn(
+    'group flex min-h-[68px] min-w-0 select-none items-center gap-3 rounded-full px-6 py-2.5 text-left',
+    'border border-[var(--settings-theme-card-border)]',
+    'bg-[var(--settings-theme-card-bg)]',
+    'transition-colors hover:bg-[var(--surface-hover)] active:scale-[0.98] active:bg-[var(--settings-social-card-pressed-bg)]',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
+  );
+
   return (
-    <div className="mt-5 flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2.5">
       <h3 className="text-13 font-medium text-[var(--settings-section-title)]">
         {t('settings.about.social.title')}
       </h3>
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2.5">
+        <button
+          id={aboutSettings.officialGroup.targetId}
+          data-settings-search-action="Open the selected help link or legal document"
+          className={cardClassName}
+          onClick={handleOfficialGroupClick}
+          title={officialGroupShareUrl}
+          type="button"
+        >
+          <Users
+            aria-hidden
+            className="h-[20px] w-[20px] shrink-0 text-[var(--settings-section-sublabel)]"
+            strokeWidth={1.75}
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-13 font-medium text-[var(--settings-section-title)]">
+              {t('settings.about.social.officialGroupLabel')}
+            </span>
+            <span className="truncate text-12 text-[var(--settings-section-sublabel)]">
+              {t('settings.about.social.officialGroupDescription')}
+            </span>
+          </span>
+          {canOpenInApp ? (
+            <ChevronRight
+              aria-hidden
+              className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast,150ms)] group-hover:text-[var(--settings-section-sublabel)]"
+              size={14}
+              strokeWidth={1.7}
+            />
+          ) : (
+            <ExternalLink
+              aria-hidden
+              className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast,150ms)] group-hover:text-[var(--settings-section-sublabel)]"
+              size={13}
+              strokeWidth={1.7}
+            />
+          )}
+        </button>
+
         {DESKTOP_SOCIAL_LINKS.map((link) => (
-          <button
-            className={cn(
-              'group flex min-h-[68px] min-w-0 select-none items-center gap-3 rounded-full px-6 py-2.5 text-left',
-              'border border-[var(--settings-theme-card-border)]',
-              'bg-[var(--settings-theme-card-bg)]',
-              'transition-colors hover:bg-[var(--surface-hover)] active:scale-[0.98] active:bg-[var(--settings-social-card-pressed-bg)]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
-            )}
+          <button data-settings-search-action="Open the selected help link or legal document"
+            className={cardClassName}
             key={link.id}
             onClick={() => void handleSocialLinkClick(link.url)}
             title={link.url}
@@ -460,7 +567,7 @@ function SocialLinksPanel() {
             </span>
             <ExternalLink
               aria-hidden
-              className="shrink-0 text-[var(--settings-section-sublabel)] opacity-65 transition-opacity duration-[var(--motion-fast,150ms)] group-hover:opacity-100"
+              className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast,150ms)] group-hover:text-[var(--settings-section-sublabel)]"
               size={13}
               strokeWidth={1.7}
             />
@@ -473,14 +580,6 @@ function SocialLinksPanel() {
 
 function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number]['id'] }) {
   const iconClassName = 'h-[20px] w-[20px] shrink-0 text-[var(--settings-section-sublabel)]';
-
-  if (id === 'discord') {
-    return (
-      <svg aria-hidden className={iconClassName} fill="currentColor" viewBox="0 0 24 24">
-        <path d="M19.6361 4.42782C18.212 3.76079 16.6893 3.27603 15.0973 3C14.9018 3.35386 14.6734 3.82981 14.5159 4.20842C12.8236 3.95365 11.1469 3.95365 9.48573 4.20842C9.32828 3.82981 9.09468 3.35386 8.89741 3C7.30374 3.27603 5.77928 3.76257 4.35518 4.43135C1.48276 8.77666 0.70409 13.014 1.09342 17.1912C2.99856 18.6155 4.84487 19.4807 6.66003 20.0468C7.1082 19.4294 7.50791 18.773 7.85225 18.0812C7.19644 17.8317 6.56832 17.5239 5.97482 17.1665C6.13227 17.0497 6.28628 16.9276 6.43508 16.802C10.055 18.497 13.9882 18.497 17.5648 16.802C17.7154 16.9276 17.8694 17.0497 18.0251 17.1665C17.4299 17.5256 16.8 17.8335 16.1442 18.083C16.4886 18.773 16.8865 19.4311 17.3364 20.0486C19.1533 19.4824 21.0014 18.6173 22.9065 17.1912C23.3633 12.3488 22.1261 8.15033 19.6361 4.42782ZM8.34541 14.6223C7.25874 14.6223 6.36759 13.6067 6.36759 12.37C6.36759 11.1333 7.23972 10.116 8.34541 10.116C9.45114 10.116 10.3423 11.1315 10.3232 12.37C10.325 13.6067 9.45114 14.6223 8.34541 14.6223ZM15.6545 14.6223C14.5678 14.6223 13.6767 13.6067 13.6767 12.37C13.6767 11.1333 14.5488 10.116 15.6545 10.116C16.7602 10.116 17.6514 11.1315 17.6323 12.37C17.6323 13.6067 16.7602 14.6223 15.6545 14.6223Z" />
-      </svg>
-    );
-  }
 
   if (id === 'xiaohongshu') {
     return (
@@ -508,24 +607,173 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
   );
 }
 
-export function AutoUpdateToggleRow() {
-  const { t } = useTranslation();
-  const isLinux = window.electronAPI?.platform === 'linux';
-  const { state, setAutoRelaunchOnIdle, reset } = useAutoUpdateSettings();
-  const [saving, setSaving] = useState(false);
+const SCHEDULED_RELAUNCH_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
-  if (isLinux) {
-    return (
-      <div className="flex flex-col gap-1.5 px-[18px] py-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-autoUpdateLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.autoUpdateLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-            {t('settings.about.linuxUpdateDescription')}
+function ScheduledRelaunchWeekdays({
+  weekdays,
+  disabled,
+  onChange,
+}: {
+  weekdays: readonly number[];
+  disabled: boolean;
+  onChange: (weekdays: number[]) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      id={aboutSettings.scheduledRelaunchDaysLabel.targetId}
+      role="group"
+      aria-label={t(aboutSettings.scheduledRelaunchDaysLabel.titleKey)}
+      className="flex flex-wrap items-center gap-1"
+    >
+      {SCHEDULED_RELAUNCH_WEEKDAY_ORDER.map((day) => {
+        const active = weekdays.includes(day);
+        const lastSelected = active && weekdays.length === 1;
+        return (
+          <button
+            key={day}
+            type="button"
+            data-setting-id={aboutSettings.scheduledRelaunchDaysLabel.id}
+            aria-pressed={active}
+            aria-label={t(`scheduler.presentation.weekday.full.${day}`)}
+            disabled={disabled || lastSelected}
+            onClick={() =>
+              onChange(active ? weekdays.filter((item) => item !== day) : [...weekdays, day].sort((a, b) => a - b))
+            }
+            className={cn(
+              'flex h-7 min-w-8 items-center justify-center rounded-full border px-1.5 text-12 transition-colors',
+              'disabled:cursor-default',
+              active
+                ? 'border-transparent bg-[var(--accent-cta-bg)] font-medium text-[var(--surface-on-card)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)]',
+            )}
+          >
+            {t(`scheduler.presentation.weekday.short.${day}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ScheduledRelaunchRows({
+  setting,
+  timeZone,
+  disabled,
+  onSave,
+}: {
+  setting: ScheduledRelaunchSetting | null;
+  timeZone: string | null;
+  disabled: boolean;
+  onSave: (setting: ScheduledRelaunchSetting | null, successKey: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { confirm } = useConfirmDialog();
+
+  const handleToggle = async (next: boolean) => {
+    if (!next) {
+      await onSave(null, 'settings.about.scheduledRelaunchDisabledToast');
+      return;
+    }
+    const confirmed = await confirm({
+      title: t('settings.about.scheduledRelaunchConfirmTitle'),
+      description: t('settings.about.scheduledRelaunchConfirmDescription', {
+        time: formatScheduledRelaunchHour(DEFAULT_SCHEDULED_RELAUNCH.hour),
+      }),
+      confirmText: t('settings.about.scheduledRelaunchConfirm'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed) return;
+    await onSave(
+      { hour: DEFAULT_SCHEDULED_RELAUNCH.hour, weekdays: [...DEFAULT_SCHEDULED_RELAUNCH.weekdays] },
+      'settings.about.scheduledRelaunchEnabledToast',
+    );
+  };
+
+  const handleHourChange = async (value: string) => {
+    const hour = Number(value);
+    if (!setting || !Number.isInteger(hour) || hour < 0 || hour > 23) return;
+    await onSave({ ...setting, hour }, 'settings.about.scheduledRelaunchTimeSavedToast');
+  };
+
+  const handleWeekdaysChange = async (weekdays: number[]) => {
+    if (!setting || weekdays.length === 0) return;
+    await onSave({ ...setting, weekdays }, 'settings.about.scheduledRelaunchDaysSavedToast');
+  };
+
+  const hourOptions = SCHEDULED_RELAUNCH_HOURS.map((option) => ({
+    value: String(option),
+    label: formatScheduledRelaunchHour(option),
+  }));
+
+  return (
+    <SettingsField
+      title={
+        <span id={aboutSettings.scheduledRelaunchLabel.targetId}>
+          {t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        </span>
+      }
+      hint={t(aboutSettings.scheduledRelaunchLabel.descriptionKey)}
+      action={
+        <Switch
+          data-setting-id={aboutSettings.scheduledRelaunchLabel.id}
+          checked={setting !== null}
+          disabled={disabled}
+          onCheckedChange={handleToggle}
+          aria-label={t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        />
+      }
+    >
+      {setting !== null && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <ScheduledRelaunchWeekdays
+              weekdays={setting.weekdays}
+              disabled={disabled}
+              onChange={handleWeekdaysChange}
+            />
+            <div id={aboutSettings.scheduledRelaunchTimeLabel.targetId} className="shrink-0">
+              <Select
+                data-setting-id={aboutSettings.scheduledRelaunchTimeLabel.id}
+                label={t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
+                value={String(setting.hour)}
+                options={hourOptions}
+                onValueChange={handleHourChange}
+                disabled={disabled}
+                size="compact"
+                width="sm"
+              />
+            </div>
+          </div>
+          <p className={SETTINGS_HINT}>
+            {timeZone
+              ? t('settings.about.scheduledRelaunchTimeDescriptionWithTimezone', { timeZone })
+              : t(aboutSettings.scheduledRelaunchTimeLabel.descriptionKey)}
           </p>
         </div>
-      </div>
+      )}
+    </SettingsField>
+  );
+}
+
+export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showScheduledRelaunch?: boolean } = {}) {
+  const { t } = useTranslation();
+  const isLinux = window.electronAPI?.platform === 'linux';
+  const {
+    state,
+    setAutoRelaunchOnIdle,
+    setAutoUpdateWindow,
+    setScheduledRelaunch,
+    reset,
+  } = useAutoUpdateSettings();
+  const [saving, setSaving] = useState(false);
+
+  if (isLinux && state.unattendedInstallSupported !== true) {
+    return (
+      <SettingsRow
+        title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
+        hint={state.unattendedInstallSupported === false ? t('settings.about.linuxUpdateDescription') : undefined}
+      />
     );
   }
 
@@ -545,6 +793,19 @@ export function AutoUpdateToggleRow() {
     }
   };
 
+  const handleWindowChange = async (value: string) => {
+    setSaving(true);
+    try {
+      const nextWindow = deserializeAutoUpdateWindow(value);
+      await setAutoUpdateWindow(nextWindow);
+      toast.success(t('settings.about.autoUpdateWindowSavedToast'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleReset = async () => {
     setSaving(true);
     try {
@@ -557,48 +818,107 @@ export function AutoUpdateToggleRow() {
     }
   };
 
+  const saveScheduledRelaunch = async (setting: ScheduledRelaunchSetting | null, successKey: string) => {
+    setSaving(true);
+    try {
+      await setScheduledRelaunch(setting);
+      toast.success(t(successKey));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const disabled = state.loading || saving;
 
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-autoUpdateLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.autoUpdateLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-            {t('settings.about.autoUpdateDescription')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.isCustomized}
-            disabled={disabled}
-            onReset={handleReset}
-          />
-          <Switch
-            checked={state.autoRelaunchOnIdle}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t('settings.about.autoUpdateLabel')}
-          />
-        </div>
-      </div>
-    </div>
+    <>
+      <AutoUpdatePolicyRowsView
+        enabled={state.autoRelaunchOnIdle}
+        autoUpdateWindow={state.autoUpdateWindow}
+        timeZone={state.timeZone}
+        disabled={disabled}
+        onToggle={(next) => void handleToggle(next)}
+        onWindowChange={(value) => void handleWindowChange(value)}
+        reset={{ customized: state.isCustomized, disabled, onReset: () => void handleReset() }}
+      />
+      {showScheduledRelaunch && (
+        <ScheduledRelaunchRows
+          setting={state.scheduledRelaunch ?? null}
+          timeZone={state.timeZone}
+          disabled={disabled}
+          onSave={saveScheduledRelaunch}
+        />
+      )}
+    </>
   );
 }
 
-/**
- * 使用统计(TapDB)开关。
- *
- * 语义是 opt-out:用户在登录页同意《隐私政策》后默认开启,这里可以随时关掉。
- * 关掉即时生效(main 广播 → tapdbClient 走 SDK optOutTracking,连 autoTrack 的
- * 自动事件也会停),不需要重启。
- *
- * 「恢复默认」只删掉开关这条 override,让它重新跟随版本默认值;同意状态是事实记录、
- * 不是配置项,不会被它清掉(configuration-and-overrides §4)。没有这个入口的话,
- * 用户把开关拨回当前默认值写入的是一个显式 true,此后再也跟不上默认值的变化。
- */
+export function AutoUpdatePolicyRowsView({
+  enabled,
+  autoUpdateWindow,
+  timeZone,
+  disabled,
+  onToggle,
+  onWindowChange,
+  reset,
+}: {
+  enabled: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  timeZone?: string | null;
+  disabled: boolean;
+  onToggle(next: boolean): void;
+  onWindowChange(value: string): void;
+  reset?: DefaultOverrideReset;
+}) {
+  const { t } = useTranslation();
+  const windowOptions = buildAutoUpdateWindowOptions(t, autoUpdateWindow);
+  return (
+    <>
+      <SettingsRow
+        title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
+        hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
+        trailing={withDefaultOverride(
+          <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={onToggle}
+            aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+          />,
+          reset,
+        )}
+      />
+      {enabled && (
+        <SettingsRow
+          title={
+            <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
+              {t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+            </span>
+          }
+          hint={
+            timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone })
+              : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
+          }
+          trailing={
+            <Select
+              data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
+              label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
+              value={serializeAutoUpdateWindow(autoUpdateWindow)}
+              options={windowOptions}
+              onValueChange={onWindowChange}
+              disabled={disabled}
+              size="compact"
+              width="sm"
+            />
+          }
+        />
+      )}
+    </>
+  );
+}
+
 function AnalyticsToggleRow() {
   const { t } = useTranslation();
   const { state, setAnalyticsEnabled, resetAnalyticsEnabled } = useAnalyticsSettings();
@@ -614,9 +934,6 @@ function AnalyticsToggleRow() {
           : t('settings.about.analyticsDisabledToast'),
       );
     } catch {
-      // 不透传 err.message:main 侧的 IPC 错误串是英文技术串(`[INTERNAL] ...`),
-      // 直接 toast 出去会让非中文用户看到不可读的内部信息。错误码只用于分支,
-      // 展示一律走本地化文案。
       toast.error(t('settings.about.analyticsSaveFailed'));
     } finally {
       setSaving(false);
@@ -636,47 +953,54 @@ function AnalyticsToggleRow() {
   };
 
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-analyticsLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.analyticsLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-            {t('settings.about.analyticsDescription')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.analyticsEnabledCustomized}
-            disabled={state.loading || saving}
-            onReset={handleReset}
-          />
-          <Switch
-            checked={state.analyticsEnabled}
-            disabled={state.loading || saving}
-            onCheckedChange={handleToggle}
-            aria-label={t('settings.about.analyticsLabel')}
-          />
-        </div>
-      </div>
-    </div>
+    <AnalyticsToggleView
+      customized={state.analyticsEnabledCustomized}
+      enabled={state.analyticsEnabled}
+      disabled={state.loading || saving}
+      handleReset={handleReset}
+      handleToggle={handleToggle}
+    />
   );
 }
 
-/**
- * Debug 日志开关。
- *
- * 之前挂在 admin-only 的 ExperimentalSection 下，普通用户看不见也用不上;
- * 排查问题时只能让对方手改 localStorage。搬到 About (所有人可见) 后:
- *   - localStorage key 仍是 'experimental.debug-network',已开启的用户无感迁移
- *   - dev 模式下 main 侧硬开 (bootstrap-electron.ts), UI 同步锁死 on+disabled,
- *     避免开发者点了 toggle 看似关掉但日志还在写的诡异体验
- *   - main-side 副作用 (process.env.XDT_CC_DEBUG_NET) 通过 ccSetDebugNet IPC
- *     在 mount 时同步一次,toggle 变化时立即同步
- */
-function DebugLogToggleRow() {
+export function AnalyticsToggleView({
+  customized,
+  enabled,
+  disabled,
+  handleReset,
+  handleToggle,
+}: {
+  customized: boolean;
+  enabled: boolean;
+  disabled: boolean;
+  handleReset: () => Promise<void>;
+  handleToggle: (next: boolean) => Promise<void>;
+}) {
   const { t } = useTranslation();
+  return (
+    <SettingsRow
+      title={<span id={aboutSettings.analyticsLabel.targetId}>{t(aboutSettings.analyticsLabel.titleKey)}</span>}
+      hint={t(aboutSettings.analyticsLabel.descriptionKey)}
+      trailing={
+        <div className="flex shrink-0 items-center gap-2">
+          <DefaultOverrideControls
+            isCustomized={customized}
+            disabled={disabled}
+            onReset={handleReset}
+          />
+          <Switch data-setting-id={aboutSettings.analyticsLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={handleToggle}
+            aria-label={t(aboutSettings.analyticsLabel.titleKey)}
+          />
+        </div>
+      }
+    />
+  );
+}
+
+function DebugLogToggleRow() {
   const { enabled, setEnabled } = useExperimentalFlag('debug-network');
   const lockedOn = import.meta.env.DEV;
   const effectiveEnabled = lockedOn ? true : enabled;
@@ -685,35 +1009,38 @@ function DebugLogToggleRow() {
     void window.electronAPI?.ccSetDebugNet?.(effectiveEnabled);
   }, [effectiveEnabled]);
 
+  return <DebugLogToggleView enabled={effectiveEnabled} disabled={lockedOn} onChange={setEnabled} />;
+}
+
+export function DebugLogToggleView({
+  enabled,
+  disabled,
+  onChange,
+  reset,
+}: {
+  enabled: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+  reset?: DefaultOverrideReset;
+}) {
+  const { t } = useTranslation();
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <span id="settings-search-settings-about-debugLogLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-          {t('settings.about.debugLogLabel')}
-        </span>
-        <Switch
-          checked={effectiveEnabled}
-          disabled={lockedOn}
-          onCheckedChange={setEnabled}
-          aria-label={t('settings.about.debugLogLabel')}
-        />
-      </div>
-      <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70 pr-12">
-        {t('settings.about.debugLogDescription')}
-      </p>
-    </div>
+    <SettingsRow
+      title={<span id={aboutSettings.debugLogLabel.targetId}>{t(aboutSettings.debugLogLabel.titleKey)}</span>}
+      hint={t(aboutSettings.debugLogLabel.descriptionKey)}
+      trailing={withDefaultOverride(
+        <Switch data-setting-id={aboutSettings.debugLogLabel.id}
+          checked={enabled}
+          disabled={disabled}
+          onCheckedChange={onChange}
+          aria-label={t(aboutSettings.debugLogLabel.titleKey)}
+        />,
+        reset,
+      )}
+    />
   );
 }
 
-/**
- * 「崩溃时自动上传日志」开关。**默认关闭**。
- *
- * 语义是 opt-in:必须已同意《隐私政策》**且**用户显式打开,崩溃现场才会被自动送达。
- * 关掉开关会立刻清掉已有的待补传标记(main 侧做),不会在下次启动偷偷补传。
- *
- * 「恢复默认」删掉这条 override 重新跟随版本默认值;因为默认值就是关闭,用户「打开又关掉」
- * 会留痕(main 侧 preserveDefaults),这也是合规问询时能自证的依据。
- */
 function CrashAutoUploadToggleRow() {
   const { t } = useTranslation();
   const { state, setCrashAutoUpload, resetCrashAutoUpload } = useLogUploadSettings();
@@ -729,8 +1056,6 @@ function CrashAutoUploadToggleRow() {
           : t('settings.about.logUpload.crashAutoDisabledToast'),
       );
     } catch {
-      // 不透传 err.message:main 侧的 IPC 错误串是英文技术串,直接 toast 会让非中文用户
-      // 看到不可读的内部信息。
       toast.error(t('settings.about.logUpload.saveFailed'));
     } finally {
       setSaving(false);
@@ -749,74 +1074,198 @@ function CrashAutoUploadToggleRow() {
     }
   };
 
-  // 未配置上报目标 / 未同意隐私政策时开关不可用 —— 打开它也不会有任何效果,
-  // 让它可拨只会造成「我开了却没传」的误解。
   const blocked = !state.targetConfigured || !state.privacyConsentAccepted;
   const disabled = state.loading || saving || blocked;
+  const statusVisible = !state.loading && !blocked && state.crashAutoUploadEnabled;
 
   return (
-    <div className="flex flex-col gap-1.5 px-[18px] py-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span id="settings-search-settings-about-logUpload-crashAutoLabel" className="text-13 text-[var(--settings-section-sublabel)]">
-            {t('settings.about.logUpload.crashAutoLabel')}
-          </span>
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-            {t('settings.about.logUpload.crashAutoDescription')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={state.crashAutoUploadCustomized}
-            disabled={state.loading || saving}
-            onReset={handleReset}
-          />
-          <Switch
-            checked={state.crashAutoUploadEnabled}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t('settings.about.logUpload.crashAutoLabel')}
-          />
-        </div>
-      </div>
+    <CrashAutoUploadToggleView
+      customized={state.crashAutoUploadCustomized}
+      enabled={state.crashAutoUploadEnabled}
+      disabled={disabled}
+      resetting={state.loading || saving}
+      handleReset={handleReset}
+      handleToggle={handleToggle}
+      defaultSource={state.autoDiagnosticsDefaultSource}
+      footer={statusVisible ? <StructuredDiagnosticsStatusBar refreshKey={state.crashAutoUploadEnabled} /> : null}
+    />
+  );
+}
+
+export function CrashAutoUploadToggleView({
+  customized,
+  enabled,
+  disabled,
+  resetting,
+  handleReset,
+  handleToggle,
+  defaultSource,
+  footer,
+}: {
+  customized: boolean;
+  enabled: boolean;
+  disabled: boolean;
+  resetting: boolean;
+  handleReset: () => Promise<void>;
+  handleToggle: (next: boolean) => Promise<void>;
+  defaultSource?: AutoDiagnosticsDefaultSource;
+  footer?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const followsPrereleaseDefault = !customized && defaultSource !== undefined && defaultSource !== 'stable';
+  const title = (
+    <span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>
+  );
+  const hint = followsPrereleaseDefault
+    ? t('settings.about.logUpload.crashAutoPrereleaseDefault')
+    : t('settings.about.logUpload.crashAutoDescription');
+  const trailing = (
+    <div className="flex shrink-0 items-center gap-2">
+      <DefaultOverrideControls
+        isCustomized={customized}
+        disabled={resetting}
+        onReset={handleReset}
+      />
+      <Switch data-setting-id={aboutSettings.logUploadCrashAutoLabel.id}
+        checked={enabled}
+        disabled={disabled}
+        onCheckedChange={handleToggle}
+        aria-label={t(aboutSettings.logUploadCrashAutoLabel.titleKey)}
+      />
+    </div>
+  );
+  if (footer === undefined) {
+    return <SettingsRow title={title} hint={hint} trailing={trailing} />;
+  }
+  return (
+    <SettingsField title={title} hint={hint} action={trailing}>
+      {footer}
+    </SettingsField>
+  );
+}
+
+function formatDiagnosticsTime(timestamp: number, locale: string): string {
+  const date = new Date(timestamp);
+  const sameDay = new Date().toDateString() === date.toDateString();
+  return sameDay
+    ? date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+export function StructuredDiagnosticsStatusSummary({
+  status,
+  locale,
+}: {
+  status: StructuredDiagnosticsStatusPayload;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const parts: string[] = [t('settings.about.logUpload.status.pending', { count: status.pendingCount })];
+  if (status.uploading) {
+    parts.push(t('settings.about.logUpload.status.uploading'));
+  } else if (status.pendingCount > 0 && status.lastError === 'network') {
+    parts.push(t('settings.about.logUpload.status.awaitingNetwork'));
+  }
+  if (status.lastUploadedAt !== null && status.lastBatchId) {
+    parts.push(
+      t('settings.about.logUpload.status.lastUploaded', {
+        time: formatDiagnosticsTime(status.lastUploadedAt, locale),
+        batchId: status.lastBatchId,
+      }),
+    );
+  } else if (!status.uploading) {
+    parts.push(t('settings.about.logUpload.status.noUploads'));
+  }
+  return (
+    <span className="min-w-0 truncate" title={parts.join(' · ')}>
+      {parts.join(' · ')}
+    </span>
+  );
+}
+
+function StructuredDiagnosticsStatusBar({ refreshKey }: { refreshKey: unknown }) {
+  const { t, i18n } = useTranslation();
+  const status = useStructuredDiagnosticsStatus(refreshKey);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+
+  if (!status || !status.targetConfigured) return null;
+
+  const handleSnapshot = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const receipt = await window.electronAPI.sendStructuredDiagnosticsSnapshot();
+      if (receipt.state === 'sent') {
+        toast.success(t('settings.about.logUpload.status.snapshotSent', { batchId: receipt.batchId }));
+      } else if (receipt.state === 'queued') {
+        toast.info(t('settings.about.logUpload.status.snapshotQueued'));
+      } else {
+        toast.error(t('settings.about.logUpload.status.snapshotUnavailable'));
+      }
+    } catch {
+      toast.error(t('settings.about.logUpload.status.snapshotUnavailable'));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      aria-label={t('settings.about.logUpload.status.aria')}
+      className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-[var(--surface-chip)] px-3 py-1.5 text-12 text-[var(--text-secondary)]"
+    >
+      <StructuredDiagnosticsStatusSummary status={status} locale={i18n.language} />
+      <Button
+        type="button"
+        data-settings-search-action="Send a current diagnostics status snapshot"
+        variant="secondary"
+        size="sm"
+        compact
+        className="shrink-0"
+        disabled={sending || status.uploading || !status.enabled}
+        title={t('settings.about.logUpload.status.snapshotTooltip')}
+        onClick={() => void handleSnapshot()}
+      >
+        {sending ? t('settings.about.logUpload.status.uploading') : t('settings.about.logUpload.status.snapshotButton')}
+      </Button>
     </div>
   );
 }
 
-function InfoRow({
+export function InfoRow({
+  id,
   label,
   value,
   title = value,
   dim = false,
 }: {
+  id?: string;
   label: string;
   value: string;
   title?: string;
   dim?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-[18px] py-4" title={title}>
-      <span className="text-13 text-[var(--settings-section-sublabel)]">{label}</span>
-      <span
-        className={cn(
-          'truncate text-13 font-medium',
-          dim
-            ? 'text-[var(--settings-section-sublabel)] opacity-70'
-            : 'text-[var(--settings-section-title)]',
-        )}
-      >
-        {value}
-      </span>
-    </div>
-  );
-}
-
-function Divider() {
-  return (
-    <div
-      aria-hidden
-      className="h-px w-full"
-      style={{ background: 'var(--settings-theme-card-border)' }}
+    <SettingsRow
+      id={id}
+      title={<span title={title}>{label}</span>}
+      trailing={
+        <span
+          title={title}
+          className={cn(
+            'truncate text-13 font-medium',
+            dim
+              ? 'text-[var(--text-secondary)]'
+              : 'text-[var(--settings-section-title)]',
+          )}
+        >
+          {value}
+        </span>
+      }
     />
   );
 }

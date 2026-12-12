@@ -1,0 +1,84 @@
+export function collectTabbables(
+  scope: Document | HTMLElement,
+  additionalCandidate?: (element: HTMLElement) => boolean,
+): HTMLElement[] {
+  const nodes: HTMLElement[] = [];
+  const walkerRoot = scope instanceof Document ? (scope.documentElement ?? scope.body) : scope;
+  if (!walkerRoot) return nodes;
+  const doc = scope instanceof Document ? scope : scope.ownerDocument;
+  const walker = doc.createTreeWalker(walkerRoot, NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (node) => {
+      const element = node as HTMLElement;
+      const isHiddenInput = element instanceof HTMLInputElement && element.type === 'hidden';
+      if (element.hasAttribute('disabled') || element.hidden || isHiddenInput || element.closest('[inert]')) {
+        return NodeFilter.FILTER_SKIP;
+      }
+      return element.tabIndex >= 0 || additionalCandidate?.(element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
+  });
+  while (walker.nextNode()) nodes.push(walker.currentNode as HTMLElement);
+  const hiddenCache = new Map<Element, boolean>();
+  return nodes.filter((element) => !isHiddenForFocus(element, hiddenCache));
+}
+
+function isHiddenForFocus(node: HTMLElement, hiddenCache: Map<Element, boolean>): boolean {
+  const cached = hiddenCache.get(node);
+  if (cached !== undefined) return cached;
+  const view = node.ownerDocument.defaultView;
+  const path: HTMLElement[] = [];
+  let hidden = view?.getComputedStyle(node).visibility === 'hidden';
+  let cursor: HTMLElement | null = node;
+  while (!hidden && cursor) {
+    path.push(cursor);
+    hidden = view?.getComputedStyle(cursor).display === 'none';
+    const parent: HTMLElement | null = cursor.parentElement;
+    if (!hidden && parent) {
+      const parentCached = hiddenCache.get(parent);
+      if (parentCached !== undefined) { hidden = parentCached; break; }
+    }
+    cursor = parent;
+  }
+  for (const element of path) hiddenCache.set(element, hidden);
+  return hidden;
+}
+
+export function handOffTabFromCard(
+  cardRoot: HTMLElement,
+  event: { shiftKey: boolean },
+): boolean {
+  const active = cardRoot.ownerDocument.activeElement;
+  if (!(active instanceof HTMLElement) || !cardRoot.contains(active)) return false;
+
+  const inside = collectTabbables(cardRoot);
+  if (inside.length === 0) return false;
+  const atLastEdge = !event.shiftKey && active === inside[inside.length - 1];
+  const atFirstEdge = event.shiftKey && active === inside[0]!;
+  if (!atLastEdge && !atFirstEdge) return false;
+
+  const tabbables = collectTabbables(cardRoot.ownerDocument);
+  if (tabbables.length === 0) return false;
+  const activeIndex = tabbables.indexOf(active);
+  if (activeIndex === -1) return false;
+  const lastInside = (() => {
+    for (let i = tabbables.length - 1; i >= 0; i -= 1) {
+      if (cardRoot.contains(tabbables[i]!)) return i;
+    }
+    return -1;
+  })();
+  const firstInside = tabbables.findIndex((element) => cardRoot.contains(element));
+  if (lastInside === -1 || firstInside === -1) return false;
+
+  if (!event.shiftKey && active === tabbables[lastInside]!) {
+    const next = tabbables[lastInside + 1];
+    if (!next) return false;
+    next.focus();
+    return true;
+  }
+  if (event.shiftKey && active === tabbables[firstInside]!) {
+    const previous = firstInside > 0 ? tabbables[firstInside - 1]! : null;
+    if (!previous) return false;
+    previous.focus();
+    return true;
+  }
+  return false;
+}

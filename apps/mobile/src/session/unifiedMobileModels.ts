@@ -1,4 +1,5 @@
-import { unifiedModelEntries, type UnifiedModelEntry } from '@cindy/model-providers';
+import { withEffectiveModelContextWindows } from '@cindy/model-providers/remote-models';
+import { unifiedModelEntries, type UnifiedModelEntry } from '@cindy/model-providers/unified-selection';
 import { isModelVisible } from '@cindy/model-providers/sections';
 import type { AgentKind } from '@cindy/model-providers/types';
 import type { ProviderView } from '@cindy/model-providers/registry';
@@ -9,7 +10,7 @@ export interface MobileModelConfiguration {
   modelId: string;
   agent: AgentKind;
   effort: string;
-  fast: boolean;
+  fast: boolean | 'ultrafast';
 }
 export interface MobileModelFavorite extends MobileModelConfiguration { uid: string }
 export interface MobileModelPreferences {
@@ -20,12 +21,29 @@ export const modelKey = (providerId: string, modelId: string) => JSON.stringify(
 export function matchesEntry(entry: UnifiedModelEntry, modelId: string) {
   return entry.modelId === modelId || Object.values(entry.capabilities).some(c => c?.wireModelId === modelId);
 }
-export function mobileUnifiedEntries(providers: readonly ProviderView[], agents: readonly AgentKind[], visibility: Record<string, boolean> | undefined, existing: boolean, keepModel?: {providerId: string | null; modelId: string; agent: AgentKind}) {
-  return unifiedModelEntries({ providers, agents, scope: existing ? 'session' : 'draft', keepModel,
-    isVisible: (providerId, model, agent) => visibility === undefined || isModelVisible(visibility[`${agent}:${providerId}:${model.id}`], model.defaultEnabled),
+export function mobileUnifiedEntries(
+  providers: readonly ProviderView[],
+  agents: readonly AgentKind[],
+  visibility: Record<string, boolean> | undefined,
+  existing: boolean,
+  keepModel?: { providerId: string | null; modelId: string; agent: AgentKind },
+  isVisibleOverride?: (providerId: string, model: { id: string; defaultEnabled?: boolean }, agent: AgentKind) => boolean | null,
+) {
+  return unifiedModelEntries({ providers: providers.map(withEffectiveModelContextWindows), agents, scope: existing ? 'session' : 'draft', keepModel,
+    isVisible: (providerId, model, agent) => {
+      const overridden = isVisibleOverride?.(providerId, model, agent);
+      if (overridden !== null && overridden !== undefined) return overridden;
+      return visibility === undefined || isModelVisible(visibility[`${agent}:${providerId}:${model.id}`], model.defaultEnabled);
+    },
+    includeHiddenProviders: true,
   });
 }
-/** Same precedence as Desktop resolveUnifiedRowConfig: live > explicit > safe session pin > catalog. */
+export function listedMobileEntries(entries: readonly UnifiedModelEntry[], providers: readonly ProviderView[], current: {providerId: string | null; modelId: string} | null): UnifiedModelEntry[] {
+  const hidden = new Set(providers.filter(provider => provider.hidden === true).map(provider => provider.id));
+  if (hidden.size === 0) return [...entries];
+  return entries.filter(entry => !hidden.has(entry.providerId)
+    || (current !== null && current.providerId === entry.providerId && matchesEntry(entry, current.modelId)));
+}
 export function resolveMobileModelConfig(entry: UnifiedModelEntry, args: {
   live?: MobileModelConfiguration; pinned?: AgentKind; override?: AgentKind;
   memory?: MobileModelMemoryAccessors; favorite?: MobileModelFavorite;
@@ -41,7 +59,8 @@ export function resolveMobileModelConfig(entry: UnifiedModelEntry, args: {
   const fast = args.favorite?.fast ?? args.live?.fast ?? args.memory?.getFast(agent, entry.providerId, cap.wireModelId) ?? false;
   return { providerId: entry.providerId, modelId: cap.wireModelId, agent,
     effort: effort && levels.includes(effort) ? effort : cap.defaultEffort ?? levels[0] ?? '',
-    fast: fast && cap.supportsFastMode && args.fastCapable(agent),
+    fast: cap.supportsFastMode && args.fastCapable(agent) &&
+      (fast !== 'ultrafast' || cap.supportsUltrafastMode === true) ? fast : false,
   };
 }
 export function sameConfiguration(a: MobileModelConfiguration, b: MobileModelConfiguration) {

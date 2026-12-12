@@ -1,11 +1,3 @@
-/**
- * ghostContentTree.test.ts —— 插件内容目录判据(唯一实现)的单测。
- *
- * 这个模块存在的理由就是"同一判据别再散落多处",所以判据本身的回归点集中钉在
- * 这里:类型判定一律 lstat、路径逐段解析、点开头与非普通条目的策略组合。
- * 规则 23:全部路径在 os.tmpdir 下,收尾清理。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +25,6 @@ afterEach(async () => {
   await fs.promises.rm(workDir, { recursive: true, force: true });
 });
 
-/** 建目录链接;该环境无权限时返回 false 让用例跳过(判定逻辑与其他平台同源)。 */
 async function tryLinkDir(target: string, linkPath: string): Promise<boolean> {
   try {
     await fs.promises.symlink(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
@@ -43,7 +34,6 @@ async function tryLinkDir(target: string, linkPath: string): Promise<boolean> {
   }
 }
 
-/** 建文件链接；Windows 无权限时返回 false。 */
 async function tryLinkFile(target: string, linkPath: string): Promise<boolean> {
   try {
     await fs.promises.symlink(target, linkPath, 'file');
@@ -57,7 +47,6 @@ async function mockStaleLeafPathStatAfterMutation(file: string): Promise<{
   markMutated: () => void;
   restore: () => void;
 }> {
-  // GitHub Windows runner 上，句柄关闭后按路径 lstat 仍可能短暂返回 mutation 前的状态。
   const initialStat = await fs.promises.lstat(file, { bigint: true });
   const realLstat = fs.promises.lstat;
   let mutated = false;
@@ -113,7 +102,6 @@ describe('classifyGhostDirEntry', () => {
     expect(classifyGhostDirEntrySync(dir)).toBe('directory');
 
     if (!(await tryLinkDir(dir, link))) return;
-    // 关键:链接指向真目录,但判据看 lstat,所以是 link 而不是 directory。
     expect(await classifyGhostDirEntry(link)).toBe('link');
     expect(classifyGhostDirEntrySync(link)).toBe('link');
   });
@@ -121,8 +109,6 @@ describe('classifyGhostDirEntry', () => {
 
 describe('resolveGhostContentPath', () => {
   it('rejects a link in an intermediate segment instead of silently reading outside', async () => {
-    // 回归点:只 lstat 最终段是不够的 —— 中间段被换成链接时 OS 会静默穿透,对最终段
-    // lstat 报的是"真目录、非链接",于是字节从插件目录之外取。
     const base = path.join(workDir, 'plugin');
     const outside = path.join(workDir, 'outside');
     await fs.promises.mkdir(path.join(base, 'skills', 'demo'), { recursive: true });
@@ -191,7 +177,6 @@ describe('collectGhostContentFiles', () => {
       nonRegular: 'throw',
       label: 'approved skill',
     });
-    // 技能目录里的点开头文件同样算内容:技能指令可以引用它。
     expect(tree.files).toEqual(['.helper', 'SKILL.md', 'refs/a.md']);
     expect(tree.hasNonRegularEntry).toBe(false);
 
@@ -206,8 +191,6 @@ describe('collectGhostContentFiles', () => {
   });
 
   it('keeps dot entries out of the content hash but still type-checks them', async () => {
-    // 回归点:上一版对点开头条目直接 continue,于是名为 `.x` 的链接既不进指纹、
-    // 也不翻状态位 —— 安装目录被塞进链接却判成"与种子逐字节相同"。
     const dir = path.join(workDir, 'installed');
     await fs.promises.mkdir(dir, { recursive: true });
     await fs.promises.writeFile(path.join(dir, 'main.js'), '// brain');
@@ -229,7 +212,6 @@ describe('collectGhostContentFiles', () => {
     });
     expect(after.files).toEqual(['main.js']);
     expect(after.hasNonRegularEntry).toBe(true);
-    // 内容哈希不受影响(链接没有内容),判定靠独立的类型状态位。
     expect(await hashGhostContentFiles(dir, after.files)).toBe(
       await hashGhostContentFiles(dir, before.files),
     );
@@ -583,7 +565,6 @@ describe('hashGhostContentBuffers', () => {
         Object.entries(tree).map(([p2, c]) => ({ path: p2, bytes: Buffer.from(c) })),
       );
       expect(fromMemory).toBe(fromDisk);
-      // 内容差一个字节即不同。
       const drifted = hashGhostContentBuffers(
         Object.entries({ ...tree, 'SKILL.md': tree['SKILL.md'] + '!' }).map(([p2, c]) => ({
           path: p2,

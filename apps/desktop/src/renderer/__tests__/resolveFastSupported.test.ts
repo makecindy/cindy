@@ -1,19 +1,12 @@
-/**
- * resolveFastSupported —— device-link fast 可用判定收敛的唯一渲染层入口的单测。
- *
- * 锁住三件事:
- *  1. per-provider 分叉:同一 model id 在不同来源 supportsFastMode 不同时,结果跟 providerId 走;
- *  2. **旧被控端回退(no-break 硬约束)**:device 模式 + deviceProviders 空 → 回退拍平 capabilities;
- *  3. agent 级 hasFastMode / agentKind 空 / 模型缺失等边界。
- */
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 
-import { buildRegistry, type Catalog, type ProviderView } from '@cindy/model-providers';
+import { buildRegistry, composeAtomicModelSelection, type Catalog, type ProviderView } from '@cindy/model-providers';
 
 import { resolveFastSupported } from '@/lib/providerModels';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 
-/** 合成目录:同 id `opus` 在 official(fast=true)与 xd(fast=false)分叉;均 cc。 */
 const DIVERGENT: Catalog = {
   version: '1',
   providers: [
@@ -48,7 +41,40 @@ const DIVERGENT: Catalog = {
 
 const localViews: ProviderView[] = buildRegistry(DIVERGENT, { official: true, xd: true });
 
-/** 最小 AgentCapabilities 工厂(helper 只读 hasFastMode + availableModels)。 */
+const composerSource = readFileSync(new URL('../components/new-chat/ChatInput.tsx', import.meta.url), 'utf8');
+const restorationSource = composerSource.slice(
+  composerSource.indexOf('  const modelFastSupported = useCallback('),
+  composerSource.indexOf('  const syncSessionDraftModelPrefs = useCallback('),
+);
+const restorationJs = ts.transpileModule(restorationSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const createRestorer = new Function('resolveFastSupported', 'env', `
+  const {catalogDeviceId, remoteProviders, providers, currentModelAgentKind,
+    ccCaps, codexCaps, piCaps, modelMemory} = env;
+  const useCallback = fn => fn;
+  ${restorationJs}
+  return resolveFast;
+`);
+
+const switchFastStart = composerSource.indexOf(
+  '        const requestedFast = overrides?.fastMode ?? (',
+);
+const switchFastSource = composerSource.slice(
+  switchFastStart,
+  composerSource.indexOf('        const switchApi = deviceLinkDeviceId', switchFastStart),
+);
+const switchFastJs = ts.transpileModule(switchFastSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const resolveSwitchFast = new Function('resolveFastSupported', 'env', `
+  const {deviceLinkDeviceId, remoteProviders, providers, targetAgentKind,
+    ccCaps, codexCaps, piCaps, providerId, newModelId, modelMemory,
+    overrides, fromOtherCatalog} = env;
+  ${switchFastJs}
+  return targetFast;
+`);
+
 function caps(hasFastMode: boolean, flatFast: boolean | undefined): AgentCapabilities {
   return {
     availableModels: [
@@ -76,12 +102,10 @@ describe('resolveFastSupported', () => {
   });
 
   it('local: providerId=null → 走 nativeDefault(cc 默认 xd)→ false', () => {
-    // cc 的 nativeDefaultSourceId 优先 xd;xd 的 opus.supportsFastMode=false。
     expect(resolveFastSupported({ ...base, providerId: null })).toBe(false);
   });
 
   it('device 现代被控端:用 deviceProviders 的 per-provider,忽略 localProviders', () => {
-    // localProviders 故意置空以证明走的是 deviceProviders。
     expect(
       resolveFastSupported({
         ...base,
@@ -128,4 +152,95 @@ describe('resolveFastSupported', () => {
   it('capabilities=null → false(无 hasFastMode)', () => {
     expect(resolveFastSupported({ ...base, capabilities: null, providerId: 'official' })).toBe(false);
   });
+});
+
+it.each([undefined, 'remote-host'])('composer restores speed by the target account after revocation (%s)', deviceId => {
+  const account = (id: string, supportsUltrafastMode: boolean): ProviderView => ({
+    ...localViews[0],
+    id,
+    agents: ['codex'],
+    routing: { codex: localViews[0].routing['claude-code'] },
+    models: { codex: [{
+      ...localViews[0].models['claude-code']![0],
+      supportsFastMode: true,
+      supportsUltrafastMode,
+    }] },
+  });
+  const eligible = account('eligible', true);
+  const standard = account('standard', false);
+  const executionProviders = [eligible, standard];
+  const remoteProviders = { providers: deviceId ? executionProviders : [] as ProviderView[] };
+  let remembered: boolean | 'ultrafast' = 'ultrafast';
+  const capability = { capabilities: caps(true, true) };
+  const restore = createRestorer(resolveFastSupported, {
+    catalogDeviceId: deviceId,
+    remoteProviders,
+    providers: deviceId ? [account('eligible', true), account('standard', true)] : executionProviders,
+    currentModelAgentKind: 'codex',
+    ccCaps: capability, codexCaps: capability, piCaps: capability,
+    modelMemory: { getFast: () => remembered },
+  }) as (modelId: string, providerId: string) => boolean | 'ultrafast';
+  const selection = (providerId: string) => composeAtomicModelSelection({
+    efforts: ['high'], effort: 'high', fastSupported: true,
+    requestedFast: restore('opus', providerId),
+  });
+  expect(selection('eligible').fastMode).toBe('ultrafast');
+  expect(selection('standard').fastMode).toBe(false);
+  expect(selection('eligible').fastMode).toBe('ultrafast');
+  eligible.models.codex![0].supportsUltrafastMode = false;
+  expect(selection('eligible').fastMode).toBe(false);
+  eligible.models.codex![0].supportsUltrafastMode = true;
+  expect(selection('eligible').fastMode).toBe('ultrafast');
+  if (deviceId) {
+    remoteProviders.providers = [];
+    expect(selection('eligible').fastMode).toBe(false);
+  }
+  remembered = true;
+  expect(selection('standard').fastMode).toBe(true);
+  remembered = false;
+  expect(selection('eligible').fastMode).toBe(false);
+});
+
+it.each([undefined, 'remote-host'])('agent switch constrains restored and override speed by the target account (%s)', deviceId => {
+  const account = (id: string, supportsUltrafastMode: boolean): ProviderView => ({
+    ...localViews[0], id, agents: ['codex'],
+    routing: { codex: localViews[0].routing['claude-code'] },
+    models: { codex: [{ ...localViews[0].models['claude-code']![0],
+      supportsFastMode: true, supportsUltrafastMode }] },
+  });
+  const eligible = account('eligible', true);
+  const executionProviders = [eligible, account('standard', false)];
+  let remembered: boolean | 'ultrafast' = 'ultrafast';
+  const capability = { capabilities: caps(true, true) };
+  const env = {
+    deviceLinkDeviceId: deviceId,
+    remoteProviders: { providers: deviceId ? executionProviders : [] as ProviderView[] },
+    providers: deviceId ? [account('eligible', true), account('standard', true)] : executionProviders,
+    targetAgentKind: 'codex',
+    ccCaps: { capabilities: caps(false, false) }, codexCaps: capability, piCaps: capability,
+    newModelId: 'opus', modelMemory: { getFast: () => remembered },
+    fromOtherCatalog: false,
+  };
+  const speed = (providerId: string, overrides?: { fastMode: boolean | 'ultrafast' }) =>
+    resolveSwitchFast(resolveFastSupported, { ...env, providerId, overrides });
+  for (const overrides of [undefined, { fastMode: 'ultrafast' as const }]) {
+    expect(speed('eligible', overrides)).toBe('ultrafast');
+    expect(speed('standard', overrides)).toBe(false);
+    expect(speed('eligible', overrides)).toBe('ultrafast');
+    eligible.models.codex![0].supportsUltrafastMode = false;
+    expect(speed('eligible', overrides)).toBe(false);
+    eligible.models.codex![0].supportsUltrafastMode = true;
+  }
+  if (deviceId) {
+    env.remoteProviders.providers = [];
+    expect(speed('eligible')).toBe(false);
+    expect(speed('eligible', { fastMode: 'ultrafast' })).toBe(false);
+  }
+  remembered = true;
+  expect(speed('standard')).toBe(true);
+  expect(speed('standard', { fastMode: false })).toBe(false);
+  expect(resolveSwitchFast(resolveFastSupported, {
+    ...env, providerId: 'standard', fromOtherCatalog: true,
+    overrides: { fastMode: 'ultrafast' },
+  })).toBe('ultrafast');
 });

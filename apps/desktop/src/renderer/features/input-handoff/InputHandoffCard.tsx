@@ -1,19 +1,6 @@
-/**
- * InputHandoffCard (代输入)
- * ---------------------------------------------------------------------------
- * A strip above the composer says where the computer needs the owner; 填写
- * (or 扫码) opens the dialog with just what the owner fills in. The Host reads
- * one screen of the target UI and shows it as standard fields. Values the
- * owner types stay in the form's local state and leave only through
- * makerTransport.submitInputHandoff — never the store, the transcript or the
- * model. Each new screen remounts the form, so a stale draft can never be
- * applied to a different screen.
- *
- * Password fields are plain `type="password"` + `autocomplete` hints so the
- * platform password manager (1Password, Passwords) can fill them.
- */
+import { deviceDisplayName } from '@/lib/deviceName';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type {
@@ -49,7 +36,6 @@ import {
 export interface InputHandoffCardProps {
   sessionId: string;
   snapshot: InputHandoffSnapshot;
-  /** The task runs on another computer (values go through the signed relay). */
   remote?: boolean;
 }
 
@@ -59,17 +45,19 @@ interface StripAction {
   label: string;
   primary?: boolean;
   onClick: () => void;
+  element?: ReactNode;
 }
 
 export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCardProps) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Stays wanted across steps: after Continue the dialog hides while the
-  // computer types and comes back by itself for the next screen to fill.
   const [dialogWanted, setDialogWanted] = useState(false);
+  useEffect(() => {
+    if (snapshot.accountVerification) setDialogWanted(true);
+  }, [snapshot.requestId, snapshot.accountVerification]);
+  const [formFor, setFormFor] = useState<string | null>(null);
 
-  // A new screen clears any message about the previous one.
   const stepKey = inputHandoffStepKey(snapshot);
   useEffect(() => {
     setError(null);
@@ -124,8 +112,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
     [sessionId, snapshot, t],
   );
 
-  // Starting to type on an unheld screen takes the handoff quietly, so other
-  // devices show "being handled on …". It never blocks the field being typed in.
   const claimQuietly = useCallback(() => {
     if (snapshot.holder) return;
     void makerApiForSticky(sessionId)
@@ -145,6 +131,11 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
   );
   const liveView = liveViewDevice(sessionId, snapshot);
   const dialogContent = inputHandoffDialogHasContent(snapshot, heldElsewhere);
+  const onThisComputer = !getStickySessionDeviceId(sessionId);
+  const canUseForm = snapshot.controls.length > 0 || snapshot.picture === true;
+  const directSignIn = snapshot.directSignIn === true
+    && (onThisComputer || (!!liveView && snapshot.preferRemoteForm !== true))
+    && formFor !== snapshot.requestId;
   const qrScan = snapshot.qr === 'scan' && snapshot.picture === true;
 
   const skip: StripAction = { label: t('inputHandoff.action.skip'), onClick: () => void decide('cancel') };
@@ -176,10 +167,29 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
       },
     ];
   } else if (snapshot.phase === 'ready' && snapshot.qr === 'scanned') {
-    // The code was scanned; the sign-in finishes on the phone that scanned it.
     spinner = true;
     status = t('inputHandoff.qr.scanned');
     actions = [skip, handBack];
+  } else if (snapshot.phase === 'ready' && directSignIn) {
+    status = t('inputHandoff.directSignIn.hint');
+    actions = [
+      skip,
+      {
+        label: t(!onThisComputer ? 'inputHandoff.action.openRemoteDesktop' : 'inputHandoff.action.openWindow'),
+        primary: true,
+        onClick: () => {
+          setError(null);
+          claimQuietly();
+          void window.electronAPI.maker
+            .raiseInputHandoff(snapshot.requestId)
+            .then((raised) => {
+              if (!raised) setError(t('inputHandoff.error.raise'));
+            })
+            .catch(() => setError(t('inputHandoff.error.raise')));
+        },
+        ...(liveView ? { element: <LiveViewButton deviceId={liveView} requestId={snapshot.requestId} onBeforeOpen={claimQuietly} /> } : {}),
+      },
+    ];
   } else if (snapshot.phase === 'ready' && dialogContent) {
     actions = [
       skip,
@@ -190,7 +200,6 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
       },
     ];
   } else if (snapshot.phase === 'ready') {
-    // Nothing left to type here (the owner stayed on, or an action did not take).
     status = snapshot.failure ? t(`inputHandoff.failure.${snapshot.failure}`) : t('inputHandoff.nothingLeft');
     actions = [skip, handBack];
   } else if (snapshot.phase === 'finishing') {
@@ -210,12 +219,12 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
       aria-label={snapshot.purpose}
       data-testid="input-handoff-strip"
       className={cn(
-        'w-full max-w-[914px] rounded-[12px] border px-3 py-2.5',
+        'w-full max-w-[914px] rounded-xl border px-3 py-2.5',
         'border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-primary)]',
       )}
     >
       <div className="flex min-w-0 items-center gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--surface-chip)] text-[var(--text-primary)]">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)]">
           <Icon size={18} aria-hidden />
         </span>
         <div className="min-w-0 flex-1">
@@ -224,18 +233,22 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
         </div>
         {actions.length > 0 && (
           <div className="flex shrink-0 items-center gap-2">
-            {actions.map((action) => (
-              <Button
-                key={action.label}
-                size="sm"
-                variant={action.primary ? 'primary' : 'secondary'}
-                tone={action.primary ? 'default' : 'quiet'}
-                disabled={busy}
-                onClick={action.onClick}
-              >
-                {action.label}
-              </Button>
-            ))}
+            {actions.map((action) =>
+              action.element ? (
+                <Fragment key={action.label}>{action.element}</Fragment>
+              ) : (
+                <Button
+                  key={action.label}
+                  size="sm"
+                  variant={action.primary ? 'primary' : 'secondary'}
+                  tone={action.primary ? 'default' : 'quiet'}
+                  disabled={busy}
+                  onClick={action.onClick}
+                >
+                  {action.label}
+                </Button>
+              ),
+            )}
           </div>
         )}
       </div>
@@ -250,7 +263,12 @@ export function InputHandoffCard({ sessionId, snapshot, remote }: InputHandoffCa
           {error}
         </p>
       )}
-      {liveView && !dialogContent && (
+      {directSignIn && canUseForm && snapshot.directSignIn === true && (
+        <div className="mt-1 pl-12">
+          <QuietLink onClick={() => setFormFor(snapshot.requestId)}>{t('inputHandoff.action.useForm')}</QuietLink>
+        </div>
+      )}
+      {liveView && !dialogContent && !directSignIn && (
         <div className="mt-1 pl-12">
           <LiveViewLink deviceId={liveView} requestId={snapshot.requestId} />
         </div>
@@ -295,7 +313,6 @@ function InputHandoffStepDialog({
   busy: boolean;
   inputBlocked: boolean;
   error: string | null;
-  /** The computer running the task, when it offers a live view of the window. */
   liveView: string | null;
   onError: (message: string | null) => void;
   onDecide: (action: Decision) => void;
@@ -306,8 +323,6 @@ function InputHandoffStepDialog({
   const { t } = useTranslation();
   const mode = inputHandoffDialogMode(snapshot);
   const formId = `input-handoff-${snapshot.requestId}`;
-  // One picture or code per revision: remount so it is fetched afresh, and never claim
-  // quietly there (that bumps the revision).
   const revisionKey = `${snapshot.requestId}:${snapshot.revision}`;
   let body: ReactNode;
   let footer: ReactNode = null;
@@ -322,6 +337,27 @@ function InputHandoffStepDialog({
         onError={onError}
       />
     );
+    if (snapshot.accountVerification) {
+      footer = (
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="secondary" disabled={busy} onClick={() => onDecide('refresh')}>
+            {t('antigravityVerification.refresh')}
+          </Button>
+          <Button variant="secondary" disabled={busy} onClick={() => onDecide('cancel')}>{t('inputHandoff.action.close')}</Button>
+        </div>
+      );
+    } else if (snapshot.agentPicture) {
+      footer = (
+        <div className="flex flex-col gap-2">
+          <Button size="lg" variant="cta" palette="confirmation" disabled={busy} onClick={() => onDecide('done')}>
+            {t('inputHandoff.action.done')}
+          </Button>
+          <Button size="lg" variant="secondary" palette="confirmation" onClick={onClose}>
+            {t('inputHandoff.action.close')}
+          </Button>
+        </div>
+      );
+    }
   } else if (mode === 'picture') {
     body = (
       <InputHandoffPictureStep
@@ -380,8 +416,7 @@ function InputHandoffStepDialog({
       </div>
     );
   }
-  // A terminal prompt has no screen to look at; a picture step already is one, except a QR code cut out of it.
-  const canPicture = !snapshot.command && mode !== 'picture';
+  const canPicture = !snapshot.accountVerification && !snapshot.command && mode !== 'picture' && !snapshot.agentPicture;
   const links =
     canPicture || liveView ? (
       <>
@@ -429,44 +464,53 @@ function QuietLink({
   );
 }
 
-/**
- * The host offers a live view of just the target window (remote desktop is on
- * there). Navigation only: the host picks the window from the request id and
- * keeps input inside it; this device never names a window.
- */
 function liveViewDevice(sessionId: string, snapshot: InputHandoffSnapshot): string | null {
   const deviceId = getStickySessionDeviceId(sessionId);
   return deviceId && snapshot.liveView && !snapshot.terminal ? deviceId : null;
 }
 
-function LiveViewLink({ deviceId, requestId }: { deviceId: string; requestId: string }) {
+function useLiveViewOpener(deviceId: string | null, requestId: string): () => void {
   const { t } = useTranslation();
   const devices = useDeviceLinkDeviceList();
-  const [opening, setOpening] = useState(false);
-  const mounted = useRef(true);
-  useEffect(
-    () => () => {
-      mounted.current = false;
-    },
-    [],
-  );
-  const name = devices?.find((device) => device.deviceId === deviceId)?.name || deviceId;
+  return () => {
+    if (!deviceId) return;
+    const name = deviceDisplayName(deviceId, undefined, devices ?? []);
+    void window.electronAPI
+      .openRemoteDesktop({ deviceId, name, handoff: requestId })
+      .catch(() => toast.error(t('remoteDesktop.connectionError')));
+  };
+}
+
+function LiveViewButton({
+  deviceId,
+  requestId,
+  onBeforeOpen,
+}: {
+  deviceId: string;
+  requestId: string;
+  onBeforeOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  const open = useLiveViewOpener(deviceId, requestId);
   return (
-    <QuietLink
-      disabled={opening}
+    <Button
+      size="sm"
+      variant="primary"
+      tone="default"
       onClick={() => {
-        setOpening(true);
-        void window.electronAPI
-          .openRemoteDesktop({ deviceId, name, handoff: requestId })
-          .catch(() => toast.error(t('remoteDesktop.connectionError')))
-          .finally(() => {
-            if (mounted.current) setOpening(false);
-          });
+        onBeforeOpen();
+        open();
       }}
     >
-      {t('inputHandoff.action.liveView')}
-    </QuietLink>
+      {t('inputHandoff.action.openRemoteDesktop')}
+    </Button>
   );
+}
+
+function LiveViewLink({ deviceId, requestId }: { deviceId: string; requestId: string }) {
+  const { t } = useTranslation();
+  const open = useLiveViewOpener(deviceId, requestId);
+  return <QuietLink onClick={open}>{t('inputHandoff.action.liveView')}</QuietLink>;
 }
 
 function holderLabel(snapshot: InputHandoffSnapshot, t: (key: string) => string): string {

@@ -6,6 +6,9 @@ export const DESKTOP_DEV_VERDICT_PREFIX = 'DESKTOP_DEV_VERDICT';
 export const WORKTREE_ISOLATED_ARG = '--isolated=@worktree';
 export const SHARED_USERDATA_ARG = '--shared';
 export const DEFAULT_ISOLATED_ARG = '--isolated=dev';
+export const UI_MOCK_ARG = '--mock';
+export const UI_MOCK_ISOLATED_ARG = '--isolated=ui-mock';
+export const MOCK_KEYCHAIN_ARG = '--use-mock-keychain';
 const WORKTREE_NAME_DIGEST_LEN = 6;
 
 const VERDICT_FIELDS = Object.freeze([
@@ -92,10 +95,6 @@ export function resolveIsolatedArg(isolatedArg, rootDir, options) {
   return isolatedArg;
 }
 
-/**
- * Dev restart defaults to one stable isolated sandbox shared by every
- * checkout. The legacy official profile remains opt-in via --shared.
- */
 export function normalizeDesktopRestartArgv(argv = [], env = process.env) {
   if (argv.some((arg) => arg === '--isolated' || arg.startsWith('--isolated='))) {
     return argv;
@@ -104,10 +103,21 @@ export function normalizeDesktopRestartArgv(argv = [], env = process.env) {
   if (argv.includes(SHARED_USERDATA_ARG) || argv.includes('--preserve-running')) {
     return argv;
   }
-  return [...argv, DEFAULT_ISOLATED_ARG];
+  return [...argv, argv.includes(UI_MOCK_ARG) ? UI_MOCK_ISOLATED_ARG : DEFAULT_ISOLATED_ARG];
 }
 
 export function desktopRestartArgvConflictMessage(argv = [], env = process.env) {
+  if (argv.includes('--detach-terminal') && argv.includes('--reuse-terminal')) {
+    return '--detach-terminal cannot be combined with --reuse-terminal';
+  }
+  if (argv.includes(UI_MOCK_ARG)
+    && (argv.includes(SHARED_USERDATA_ARG) || argv.includes('--preserve-running'))) {
+    return '--mock writes demo tasks and only runs in an isolated sandbox; drop --shared / --preserve-running';
+  }
+  if (argv.includes(MOCK_KEYCHAIN_ARG)
+    && (argv.includes(SHARED_USERDATA_ARG) || argv.includes('--preserve-running'))) {
+    return '--use-mock-keychain only runs in an isolated sandbox; drop --shared / --preserve-running';
+  }
   if (!argv.includes(SHARED_USERDATA_ARG)) return null;
   if (
     argv.some((arg) => arg === '--isolated' || arg.startsWith('--isolated='))
@@ -159,8 +169,6 @@ export function printDesktopDevVerdict(verdict, writer = console.log) {
 }
 
 function isolatedNextIfNeeded(context, code) {
-  // 默认 dev 沙箱跨 checkout 共用：被另一个 worktree 的实例占着时，换成本 worktree
-  // 自己的沙箱就能并行启动，不必停掉别人的实例。
   return code === 'USERDATA_IN_USE' || shouldSuggestIsolatedNext({ isolated: context.isolated, code })
     ? { next: isolatedRestartNextCommand(context) }
     : {};
@@ -190,6 +198,17 @@ export function buildDesktopDevVerdictFromWhoami(report, context = {}) {
   }
 
   const code = 'WHOAMI_MISMATCH';
+  if (report?.processScan?.ok === false) {
+    return {
+      state: 'failed',
+      code: 'WHOAMI_UNAVAILABLE',
+      message: `Could not read the process table (${report.processScan.code ?? 'unknown'}: ${report.processScan.message ?? 'no detail'}); desktop dev readiness for this checkout is unknown.`,
+      mode: context.isolated ? 'isolated' : 'shared',
+      ...(context.sandbox ? { sandbox: context.sandbox } : {}),
+      root: expectedRoot,
+      commit: expectedCommit,
+    };
+  }
   return {
     state: 'failed',
     code,

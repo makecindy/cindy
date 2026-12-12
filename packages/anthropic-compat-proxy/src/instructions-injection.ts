@@ -1,11 +1,3 @@
-/**
- * Codex system prompt injection helpers.
- *
- * This module is intentionally host-agnostic: it only maps a request thread id
- * to a pre-composed instructions blob and appends that blob to the Responses
- * top-level `instructions` field.
- */
-
 import type { ProxyLogger, RequestTransform } from './types.js';
 
 export interface InstructionsRegistry {
@@ -75,11 +67,6 @@ function findHeader(
 
 const INJECTION_LOG_DEDUPE_LIMIT = 512;
 
-/**
- * 每笔 /responses POST 都会走一次注入判定;同一线程的判定通常每轮相同(实测与 POST
- * 数同量)。只在某线程的判定结果(命中/追加/已存在/前后字节数)变化时记 debug,
- * 首次出现与变化仍可排查;失败另走 error 日志,不受去重影响。
- */
 function createInjectionLogger(logger: ProxyLogger | undefined): (ctx: InjectionLogContext) => void {
   const lastSignatureByThread = new Map<string, string>();
   return (ctx) => {
@@ -104,10 +91,6 @@ function createInjectionLogger(logger: ProxyLogger | undefined): (ctx: Injection
   };
 }
 
-/**
- * Create an isolated registry. The desktop host owns the singleton instance;
- * the package only exposes this factory to avoid cross-host shared state.
- */
 export function createInstructionsRegistry(): InstructionsRegistry {
   const map = new Map<string, string>();
   return {
@@ -126,11 +109,6 @@ export function createInstructionsRegistry(): InstructionsRegistry {
   };
 }
 
-/**
- * Build the structured debug-log context for a single injection decision.
- * Every branch logs the same field set; only a few values differ — keeping the
- * shape in one place avoids the 5 copy-pasted literals drifting apart.
- */
 function buildInjectionLog(params: {
   selected: { name: string; value: string } | null;
   registryHit: boolean;
@@ -172,8 +150,6 @@ export function createInstructionsInjectionTransform(
     const beforeBytes = textBytes(before);
     const selected = findHeader(ctx.headers, headerNames);
 
-    // No usable thread-id header → can't key the registry. Never fall back to a
-    // "last/only" entry (that would cross-contaminate sessions); just skip.
     if (!selected) {
       logInjection(buildInjectionLog({
         selected: null, registryHit: false, beforeBytes, afterBytes: beforeBytes,
@@ -182,8 +158,6 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    // Registry miss → this thread has no product prompt registered (non-product
-    // session, or not yet registered). Skip, no fallback.
     const productInstructions = opts.registry.get(selected.value);
     if (productInstructions === undefined) {
       logInjection(buildInjectionLog({
@@ -193,9 +167,6 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    // Registry hit. A hit-then-failure is a P0 signal, so emit a structured
-    // error (never a silent passthrough) and skip — the proxy server layer is
-    // the ultimate crash net for anything unexpected.
     const emitInjectionError = (err: string): void => {
       const logCtx = buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
@@ -217,7 +188,6 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    // Idempotent: never append twice.
     if (before.includes(productInstructions)) {
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
@@ -226,7 +196,6 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    // Append after the existing codex base instructions — never replace.
     const nextInstructions = before ? `${before}\n\n${productInstructions}` : productInstructions;
     logInjection(buildInjectionLog({
       selected, registryHit: true, beforeBytes, afterBytes: textBytes(nextInstructions),

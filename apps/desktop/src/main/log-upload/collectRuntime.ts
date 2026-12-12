@@ -1,10 +1,3 @@
-/**
- * 日志采集的本机文件适配层。
- *
- * 采集、来源白名单和脱敏规则仍由 collectLogs 统一负责；本模块只提供 main 侧的
- * 只读文件句柄和运行期路径，供日志上报与 issue 反馈共用同一条安全管道。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

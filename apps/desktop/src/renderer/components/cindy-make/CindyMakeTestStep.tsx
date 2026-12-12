@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { CindyMakeTestState } from '../../../shared/cindyMakeSession';
 
-/** Task and Settings display the same persisted startup step and failure location. */
 export function CindyMakeTestStep({ test }: { test?: CindyMakeTestState }) {
   const { t } = useTranslation();
   const starting = test?.status === 'starting';

@@ -1,11 +1,15 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// Phone-local override. The default is off; closing the floating window is not
-// a preference change. Serialize writes across navigation/remounts.
-const key = "cindy.mobile.remote-desktop.picture-in-picture.v1";
+const keys = {
+  desktop: "cindy.mobile.remote-desktop.picture-in-picture.v1",
+  liveScreen: "cindy.mobile.live-screen.picture-in-picture.v1",
+} as const;
 let writes: Promise<void> = Promise.resolve();
-export function usePictureInPicturePreference() {
+export function usePictureInPicturePreference(
+  scope: keyof typeof keys = "desktop",
+) {
+  const key = keys[scope];
   const [enabled, setEnabled] = useState(false);
   const edited = useRef(false);
   useEffect(() => {
@@ -19,13 +23,16 @@ export function usePictureInPicturePreference() {
     return () => {
       current = false;
     };
-  }, []);
-  const update = useCallback((value: boolean) => {
-    edited.current = true;
-    setEnabled(value);
-    writes = writes
-      .then(() => AsyncStorage.setItem(key, String(value)))
-      .catch(() => {});
-  }, []);
+  }, [key]);
+  const update = useCallback(
+    (value: boolean) => {
+      edited.current = true;
+      setEnabled(value);
+      writes = writes
+        .then(() => AsyncStorage.setItem(key, String(value)))
+        .catch(() => {});
+    },
+    [key],
+  );
   return [enabled, update] as const;
 }

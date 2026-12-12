@@ -11,7 +11,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-// Electron surface boundaries only: Body, Chrome, comment lifecycle, Tip and Radix are real.
 vi.mock('../../../hooks/useBrowserWebview', () => ({ useBrowserWebview: () => browser }));
 vi.mock('../../../hooks/useNativePopupSurface', () => ({
   useNativePopupSurface: () => ({ ...browser, wrapper: null, closed: false }),
@@ -66,7 +65,6 @@ describe('BrowserTabBody resource tooltip lifecycle', () => {
         expect(tip.textContent).toBe('rightSidebar.browser.resourceAlert.dismiss');
         expect(view.container.contains(tip)).toBe(false);
       }
-      // Real Body visibility props, without synthetic blur or pointerleave.
       view.rerender(createElement(BrowserTabBody, {
         ...props, ...(boundary === 'task switch' ? { active: false } : { shellVisible: false }),
       }));

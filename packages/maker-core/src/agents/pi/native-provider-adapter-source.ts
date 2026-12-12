@@ -1,21 +1,35 @@
-/** Preserve Pi's provider-specific serializers for independently named Cindy connections. */
 export function nativeProviderAdapterAliases(
-  nativeProviders: Array<{ id: string; name: string; adapterProvider?: string; apiKeyEnvVar?: string }>,
-): Array<{ id: string; name: string; provider: string; keyEnv?: string }> {
-  return nativeProviders.flatMap((provider) =>
-    provider.adapterProvider
-      ? [{
-          id: provider.id,
-          name: provider.name,
-          provider: provider.adapterProvider,
-          ...(provider.apiKeyEnvVar ? { keyEnv: provider.apiKeyEnvVar } : {}),
-        }]
-      : [],
-  );
+  nativeProviders: Array<{ id: string; name: string; adapterProvider?: string; apiKeyEnvVar?: string;
+    sourceProviderId?: string; api?: string; headers?: Record<string, string>;
+    models?: Array<{ id: string; wireId?: string; api?: string }>; modelIdAliases?: Record<string, string> }>,
+  guestModelIds?: readonly string[],
+  hosted = false,
+): Array<{ id: string; name: string; provider: string; keyEnv?: string; cachedCodex?: boolean; remoteProviderId?: string; models?: Array<{ id: string; grant: string }> }> {
+  return nativeProviders.flatMap((provider) => {
+    const cachedCodex = !hosted && !guestModelIds && Boolean(provider.headers?.['x-cindy-pi-provider-id'])
+      && (provider.api === 'openai-codex-responses' || provider.models?.some(model => model.api === 'openai-codex-responses'));
+    const adapter = provider.adapterProvider ?? (hosted || guestModelIds || cachedCodex ? provider.id : undefined);
+    const source = provider.sourceProviderId ?? provider.id;
+    const models = guestModelIds ? (provider.models ?? []).flatMap(model => {
+      const grant = guestModelIds.find(id => id === model.id || provider.modelIdAliases?.[id] === model.id
+        || id === `${source === 'openai' ? 'chatgpt' : source}/${model.id}`);
+      return grant ? [...new Set([model.id, model.wireId ?? model.id])].map(id => ({ id, grant })) : [];
+    }) : undefined;
+    return adapter ? [{
+      id: provider.id,
+      name: provider.name,
+      provider: adapter,
+      ...(cachedCodex ? { cachedCodex: true } : {}),
+      ...(hosted && !guestModelIds ? { remoteProviderId: source } : {}),
+      ...(provider.apiKeyEnvVar ? { keyEnv: provider.apiKeyEnvVar } : {}),
+      ...(models ? { models } : {}),
+    }]
+      : [];
+  });
 }
 
 export const PI_NATIVE_PROVIDER_ADAPTER_SOURCE = String.raw`
-type CindyAdapterAlias = { id: string; name: string; provider: string; keyEnv?: string };
+type CindyAdapterAlias = { id: string; name: string; provider: string; keyEnv?: string; cachedCodex?: boolean; remoteProviderId?: string; models?: Array<{ id: string; grant: string }> };
 type CindyProviderRefreshSnapshot = {
   nonce: string;
   env: Record<string, string>;
@@ -53,25 +67,34 @@ function parseCindyProviderRefreshSnapshot(raw: unknown, nonce: string): CindyPr
     if (typeof alias.id !== 'string' || !alias.id || seen.has(alias.id)) return undefined;
     if (typeof alias.name !== 'string') return undefined;
     if (typeof alias.provider !== 'string' || !alias.provider) return undefined;
+    if (alias.cachedCodex !== undefined && typeof alias.cachedCodex !== 'boolean') return undefined;
+    if (alias.remoteProviderId !== undefined && (typeof alias.remoteProviderId !== 'string' || !alias.remoteProviderId)) return undefined;
     if (alias.keyEnv !== undefined && (
       typeof alias.keyEnv !== 'string'
       || !cindyRefreshEnvAllowed(alias.keyEnv)
       || !Object.hasOwn(env, alias.keyEnv)
     )) return undefined;
+    if (alias.models !== undefined && (!Array.isArray(alias.models) || alias.models.some((model: any) =>
+      !model || typeof model.id !== 'string' || !model.id || typeof model.grant !== 'string' || !model.grant))) return undefined;
     seen.add(alias.id);
     aliases.push({ id: alias.id, name: alias.name, provider: alias.provider,
-      ...(alias.keyEnv ? { keyEnv: alias.keyEnv } : {}) });
+      ...(alias.cachedCodex === true ? { cachedCodex: true } : {}),
+      ...(alias.remoteProviderId ? { remoteProviderId: alias.remoteProviderId } : {}),
+      ...(alias.keyEnv ? { keyEnv: alias.keyEnv } : {}),
+      ...(alias.models ? { models: alias.models.map((model: any) => ({ id: model.id, grant: model.grant })) } : {}) });
   }
   return { nonce, env, aliases };
 }
 
-async function registerCindyNativeProviderAdapters(pi: any) {
+async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any) {
   let aliases: CindyAdapterAlias[] = [];
   try {
     const initial = JSON.parse(process.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS ?? '[]');
     if (Array.isArray(initial)) aliases = initial;
   } catch { /* A malformed startup hint cannot affect other Pi extensions. */ }
   const registered = new Set<string>();
+  let cacheRuntime: any;
+  let wrappedPrepare: any;
   let apis: { lazyStream: any; envApiKeyAuth: any; getApiProvider: any } | undefined;
   async function loadApis() {
     if (!apis) {
@@ -83,29 +106,103 @@ async function registerCindyNativeProviderAdapters(pi: any) {
     }
     return apis;
   }
-  function registerAliases(models: any[], currentAliases: CindyAdapterAlias[]) {
+  // Inspect only the PNG signature and IHDR in the request copy. Pi keeps
+  // the original image for replay with a different model.
+  function grokImageContext(model: any, context: any) {
+    if (model.api !== 'openai-responses' || !['grok-4.7', 'xai/grok-4.7'].includes(model.id)) return context;
+    const account = model.headers?.['x-cindy-pi-provider-id'];
+    if (model.provider !== 'xai' && !(account && model.provider === 'xai-' + account)
+      && !/^https:\/\/api\.x\.ai\/v1\/?$/.test(model.baseUrl)) return context;
+    let changed = false;
+    const messages = context.messages.map((message: any) => {
+      if (!['toolResult', 'user'].includes(message.role) || !Array.isArray(message.content)) return message;
+      let replaced = false;
+      const content = message.content.map((block: any) => {
+        if (block?.type !== 'image' || block.mimeType !== 'image/png' || typeof block.data !== 'string') return block;
+        const header = Buffer.from(block.data.slice(0, 32), 'base64');
+        if (header.length !== 24 || header.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452') return block;
+        const width = header.readUInt32BE(16);
+        const height = header.readUInt32BE(20);
+        if (!width || !height || width * height >= 512) return block;
+        replaced = true;
+        changed = true;
+        return { type: 'text', text: '[PNG omitted: ' + width + ' × ' + height + ' pixels, below the 512-pixel minimum for Grok 4.7.]' };
+      });
+      return replaced ? { ...message, content } : message;
+    });
+    return changed ? { ...context, messages } : context;
+  }
+  function responsesOptions(model: any, options: any) {
+    if (model.api !== 'openai-responses') return options;
+    const functionCalls = new Set<unknown>();
+    return { ...options, onProviderStreamEvent: async (event: any, requestModel: any) => {
+      // Pi awaits this native hook before normalizing the event. Diagnose the
+      // actual field here, without guessing from an unrelated parser TypeError
+      // or repairing arguments that could then execute a different tool call.
+      if (event?.type === 'response.output_item.added') {
+        if (event.item?.type === 'function_call') functionCalls.add(event.output_index);
+        else if (['message', 'reasoning', 'custom_tool_call'].includes(event.item?.type)) functionCalls.delete(event.output_index);
+      }
+      if (event?.type === 'response.function_call_arguments.done'
+        && functionCalls.has(event.output_index) && typeof event.arguments !== 'string') {
+        throw new Error('Invalid OpenAI Responses event response.function_call_arguments.done: arguments must be a string');
+      }
+      if (event?.type === 'response.output_item.done') functionCalls.delete(event.output_index);
+      await options?.onProviderStreamEvent?.(event, requestModel);
+    } };
+  }
+  function registerAliases(models: any[], currentAliases: CindyAdapterAlias[], ctx: any) {
     if (!apis) throw new Error('Native provider adapter is unavailable');
     const { lazyStream, envApiKeyAuth, getApiProvider } = apis;
     for (const alias of currentAliases) {
-      const providerModels = models.filter((model: any) => model.provider === alias.id);
-      if (providerModels.length === 0) continue;
+      const providerModels = models.filter((model: any) => model.provider === alias.id
+        && (!alias.models || alias.models.some(allowed => allowed.id === model.id)));
+      if (providerModels.length === 0 && !alias.models) continue;
       const stream = (model: any, context: any, options: any, simple: boolean) => lazyStream(model, async () => {
+        if (alias.models || alias.remoteProviderId) {
+          const grant = alias.models ? alias.models.find(allowed => allowed.id === model.id)?.grant : model.id;
+          if (!grant || !CINDY_HOSTED || (CINDY_HOSTED.guest && !alias.models)) throw new Error('The model is not authorized for this remote task');
+          const signal = options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000);
+          const response = await fetch(CINDY_HOSTED.url + '/cindy/model-access', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + CINDY_HOSTED.token, 'content-type': 'application/json' },
+            body: JSON.stringify({ model: grant, ...(alias.remoteProviderId ? { providerId: alias.remoteProviderId } : {}) }), signal,
+          });
+          const decision = response.ok ? await response.json() : null;
+          if (decision?.allowed !== true) {
+            if (decision?.code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED')
+              throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
+            throw new Error('The model is not authorized for this remote task');
+          }
+        }
         const api = getApiProvider(model.api);
         if (!api) throw new Error('The selected native provider API is unavailable');
         const nativeModel = { ...model, provider: alias.provider };
-        const nativeContext = { ...context, messages: context.messages.map((message: any) =>
+        const nativeContext = grokImageContext(nativeModel, { ...context, messages: context.messages.map((message: any) =>
           message.role === 'assistant' && message.provider === alias.id
-            ? { ...message, provider: alias.provider } : message) };
+            ? { ...message, provider: alias.provider } : message) });
         const token = typeof options?.apiKey === 'string' ? options.apiKey.trim() : '';
         const placeholderKey = !token || ['pi-native-keyless', 'cindy-pi-provider-auth-placeholder', 'cindy-local-provider'].includes(token);
         const gatewayKey = token && !placeholderKey
           ? 'Bearer ' + token : options?.headers?.['cf-aig-authorization'];
-        const nativeOptions = alias.provider === 'cloudflare-ai-gateway'
+        let nativeOptions = alias.provider === 'cloudflare-ai-gateway'
           ? { ...options, apiKey: undefined, headers: { ...options?.headers,
               ...(gatewayKey ? { 'cf-aig-authorization': gatewayKey } : {}),
               Authorization: null, 'x-api-key': null } }
           : options;
-        const events = simple ? api.streamSimple(nativeModel, nativeContext, nativeOptions) : api.stream(nativeModel, nativeContext, nativeOptions);
+        if (alias.cachedCodex && model.api === 'openai-codex-responses') {
+          nativeOptions = { ...nativeOptions, transport: 'websocket-cached',
+            onPayload: async (payload: any, requestModel: any) => {
+              const next = await options?.onPayload?.(payload, requestModel);
+              const body = next === undefined ? payload : next;
+              return typeof body?.model === 'string' && body.model.endsWith('[1m]')
+                ? { ...body, model: body.model.slice(0, -4) } : body;
+            },
+          };
+        }
+        const invoke = (requestOptions: any) => simple
+          ? api.streamSimple(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions))
+          : api.stream(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions));
+        const events = cacheRecovery ? cacheRecovery.wrap(model, nativeOptions, invoke, nativeModel.provider) : invoke(nativeOptions);
         return (async function* () {
           for await (const event of events) yield { ...event,
             ...(event.partial ? { partial: { ...event.partial, provider: alias.id } } : {}),
@@ -115,7 +212,8 @@ async function registerCindyNativeProviderAdapters(pi: any) {
         })();
       });
       pi.registerProvider({ id: alias.id, name: alias.name,
-        ...(alias.keyEnv ? { auth: { apiKey: envApiKeyAuth('API key', [alias.keyEnv]) } } : {}),
+        // Pi's native Provider contract requires auth even when Cindy's proxy handles OAuth.
+        auth: alias.keyEnv ? { apiKey: envApiKeyAuth('API key', [alias.keyEnv]) } : {},
         getModels: () => providerModels,
         stream: (model: any, context: any, options: any) => stream(model, context, options, false),
         streamSimple: (model: any, context: any, options: any) => stream(model, context, options, true),
@@ -123,9 +221,92 @@ async function registerCindyNativeProviderAdapters(pi: any) {
       registered.add(alias.id);
     }
   }
+  function observeResponsesRequest(model: any, options: any, invoke: (next: any) => any, ctx: any) {
+    const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
+    if (!token || CINDY_HOSTED || process.env.CINDY_PI_REVIEW_ONLY === '1' || model.api !== 'openai-responses'
+      || !/^https:\/\/api\.openai\.com\/v1\/?$/.test(model.baseUrl)
+      || !options?.sessionId || options.sessionId !== ctx.sessionManager?.getSessionId?.()) return invoke(options);
+    let fingerprint: string | undefined;
+    const originalFetch = options.fetch ?? globalThis.fetch;
+    const stream = invoke({ ...options, fetch: async (input: any, init: any) => {
+      // Preserve the native transport and its retries. Observe the actual SDK
+      // request, after all auth/header overrides, without reading either body.
+      fingerprint = undefined;
+      const response = await originalFetch(input, init);
+      try {
+        const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        if (url !== 'https://api.openai.com/v1/responses' || response.url !== url
+          || response.redirected || !response.ok || (init?.method ?? input.method) !== 'POST') return response;
+        const headers = new Headers(init?.headers ?? input.headers);
+        const bearer = headers.get('authorization');
+        if (!bearer?.startsWith('Bearer ') || bearer.length <= 7) return response;
+        const key = createHash('sha256').update(bearer.slice(7)).digest('hex');
+        const project = headers.get('openai-project');
+        const organization = headers.get('openai-organization');
+        fingerprint = project || organization
+          ? createHash('sha256').update(JSON.stringify([key, project, organization])).digest('hex') : key;
+      } catch { /* An unverifiable request is not recovery evidence. */ }
+      return response;
+    }});
+    if (typeof stream?.result !== 'function') return stream;
+    void stream.result().then((message: any) => {
+      if (!fingerprint || options.signal?.aborted || !completedPiResponsesMessage(message)) return;
+      const proof = createHmac('sha256', token)
+        .update(JSON.stringify([model.provider, model.id, message.responseId, fingerprint])).digest('hex');
+      // Only an instance-bound, per-response proof crosses local stdio. The
+      // host consumes it before generic extension UI or event forwarding.
+      ctx.ui.notify(CINDY_PI_RESPONSES_COMPLETION_PREFIX + token + ':' + proof, 'info');
+    }).catch(() => {});
+    return stream;
+  }
+  function installCacheRequests(ctx: any) {
+    // Pi 1.x exposes a registry facade, while its own requests use this runtime.
+    // Wrap only the prepared request: registering a composed Provider would
+    // erase config registrations and their request-time model headers.
+    const registry = ctx.modelRegistry;
+    const runtime = registry?.runtime;
+    if (typeof runtime?.prepareRequest !== 'function'
+      || typeof registry.getProvider !== 'function' || typeof registry.getRegisteredNativeProvider !== 'function') return;
+    if (cacheRuntime === runtime && runtime.prepareRequest === wrappedPrepare) return;
+    const prepare = runtime.prepareRequest;
+    wrappedPrepare = async function(this: any, ...args: any[]) {
+      const prepared = await prepare.apply(this, args);
+      const wrapCache = cacheRecovery?.accepts(prepared.model)
+        && !aliases.some(alias => alias.id === prepared.model.provider);
+      const validateResponses = prepared.model.api === 'openai-responses';
+      const observeResponses = process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED
+        && prepared.model.api === 'openai-responses'
+        && /^https:\/\/api\.openai\.com\/v1\/?$/.test(prepared.model.baseUrl);
+      if (!wrapCache && !observeResponses && !validateResponses) return prepared;
+      const original = prepared.provider;
+      if (typeof original?.stream !== 'function' || typeof original.streamSimple !== 'function') return prepared;
+      const provider = new Proxy({}, { get(_target, property) {
+        if (property === 'stream' || property === 'streamSimple') {
+          return (model: any, context: any, options: any) => {
+            const invoke = (next: any) => original[property].call(original, model, grokImageContext(model, context), responsesOptions(model, next));
+            const request = (next: any) => observeResponses ? observeResponsesRequest(model, next, invoke, ctx) : invoke(next);
+            return wrapCache ? apis!.lazyStream(model, async () =>
+              cacheRecovery.wrap(model, options, request, original.id)) : request(options);
+          };
+        }
+        const value = Reflect.get(original, property, original);
+        return typeof value === 'function' ? value.bind(original) : value;
+      } });
+      return { ...prepared, provider };
+    };
+    runtime.prepareRequest = wrappedPrepare;
+    cacheRuntime = runtime;
+    cacheRecovery?.ownRegistry(registry);
+  }
   if (aliases.length) await loadApis();
-  pi.on('session_start', (_event: any, ctx: any) => {
-    if (aliases.length) registerAliases(ctx.modelRegistry.getAll(), aliases);
+  pi.on('session_start', async (_event: any, ctx: any) => {
+    const models = ctx.modelRegistry.getAll();
+    if (aliases.length || models.some((model: any) => cacheRecovery?.accepts(model)
+      || model.api === 'openai-responses')) {
+      if (!apis) await loadApis();
+      registerAliases(models, aliases, ctx);
+      installCacheRequests(ctx);
+    }
   });
   return {
     async refresh(snapshot: CindyProviderRefreshSnapshot, ctx: any, secretEnvNames: Set<string>) {
@@ -147,11 +328,16 @@ async function registerCindyNativeProviderAdapters(pi: any) {
       const result = await ctx.modelRegistry.refresh({ allowNetwork: false });
       if (result?.aborted || result?.errors?.size) throw new Error('Native provider catalog refresh failed');
       aliases = snapshot.aliases;
-      if (aliases.length) registerAliases(ctx.modelRegistry.getAll(), aliases);
+      cacheRecovery?.refreshRules?.();
+      if (aliases.length || cacheRecovery) {
+        await loadApis();
+        registerAliases(ctx.modelRegistry.getAll(), aliases, ctx);
+      }
       // Registering providers schedules an internal refresh in Pi. Await one
       // public refresh so the receipt reflects the final provider snapshot.
       const final = await ctx.modelRegistry.refresh({ allowNetwork: false });
       if (final?.aborted || final?.errors?.size) throw new Error('Native provider adapter refresh failed');
+      installCacheRequests(ctx);
     },
   };
 }

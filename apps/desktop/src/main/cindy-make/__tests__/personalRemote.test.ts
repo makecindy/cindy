@@ -97,7 +97,6 @@ describe('parsePersonalRemoteRecord', () => {
         JSON.stringify({ schema: 1, unverifiedRemote: [OTHER, OTHER, 'zz', 3] }),
       ),
     ).toEqual({ schema: 1, unverifiedRemote: [OTHER] });
-    // Rewrite lineage survives a disconnect (no binding in the record any more).
     expect(
       parsePersonalRemoteRecord(
         JSON.stringify({
@@ -138,8 +137,6 @@ describe('parsePersonalRemoteTrust', () => {
   });
 
   it('refuses to prove trust from corrupt content or an unknown schema', () => {
-    // A tip taken over before the file was corrupted must never read as "no
-    // unverified content": the guarded install path has to stay in place.
     for (const raw of [
       '{truncated',
       'null',
@@ -197,7 +194,6 @@ describe('persisted personal remote trust', () => {
   it('rechecks the stored trust before a local-only choice can overwrite it', () => {
     const store = storedRecord(JSON.stringify({ schema: 1, choice: 'local' }));
     const h = harness({ store });
-    // Damage can appear after construction; checking only startup is insufficient.
     const raw = JSON.stringify({ schema: 1, rewrites: 'damaged' });
     store.replaceRaw(raw);
     expect(() => h.controller.keepLocal()).toThrow('unprovable content trust');
@@ -261,7 +257,6 @@ describe('githubAuthEnv', () => {
     expect(env.GIT_CONFIG_VALUE_1).toBe(
       `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`,
     );
-    // The token only appears inside the header value, never in a key or URL.
     const keys = Object.entries(env)
       .filter(([key]) => key !== 'GIT_CONFIG_VALUE_1')
       .map(([key, value]) => key + '=' + value)
@@ -390,8 +385,6 @@ describe('ensureOfficialFork', () => {
   });
 
   it('reuses the account existing fork when a fork cannot be created again', async () => {
-    // A repeated fork request that cannot create anything answers 422 instead of
-    // the repository; the account's own fork is then accepted on the same checks.
     const fetchFn = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse(422, {}))
@@ -443,7 +436,6 @@ describe('ensureOfficialFork', () => {
   });
 });
 
-/** In-memory model of the managed checkout and the fork, driven by the exact Git commands. */
 function harness(
   options: {
     record?: PersonalRemoteRecord;
@@ -469,18 +461,12 @@ function harness(
     settled?: boolean;
     existing?: string;
     forkPoint?: string;
-    /** Answer the plumbing that combines this computer's change onto the fork. */
     replay?: boolean;
     replayConflict?: boolean;
-    /** Commits that no longer exist locally (for example after clearing the source). */
     missing?: string[];
-    /** Never answer this exact Git command, until the test releases it. */
     hangOn?: string;
-    /** The source is reserved by Sync: busy for everyone except Sync's own run. */
     reservedBySync?: boolean;
-    /** Another local operation moves the personal branch while the upload runs. */
     movedDuringPush?: string;
-    /** What GitHub says about the bound repository. */
     health?: PersonalForkHealth | Error;
     assertTrust?: () => void;
   } = {},
@@ -505,8 +491,6 @@ function harness(
         if (released) resolve(localTip);
         else pendingHang.push(() => resolve(localTip));
       });
-    // Fixture history and strict tree-proof answers. Real positional preservation
-    // is covered by the repeated-block Git journeys.
     const changes = (options.cherry ?? '')
       .split('\n')
       .filter((line) => /^[+-] /.test(line))
@@ -533,7 +517,6 @@ function harness(
       if (args[0] === 'rev-list' && args[1] === '--reverse') return LOCAL;
       if (args[0] === 'rev-list' && args[1] === '--count') return '1';
       if (args[0] === 'merge-tree') {
-        // Git exits 1 when both sides changed the same lines.
         if (options.replayConflict) throw Object.assign(new Error('conflict'), { exitCode: 1 });
         return MERGED_TREE;
       }
@@ -766,7 +749,6 @@ describe('inspectPersonalFork', () => {
     await expect(
       inspectPersonalFork(renamed as unknown as typeof fetch, identity, 'octo/cindy'),
     ).resolves.toMatchObject({ repository: 'octo/my-cindy' });
-    // Never creates a fork, and never follows a redirect elsewhere with the credential.
     expect(renamed.mock.calls.map(([url]) => url)).toEqual([
       'https://api.github.com/repos/octo/cindy',
       'https://api.github.com/repositories/1',
@@ -781,8 +763,6 @@ describe('inspectPersonalFork', () => {
   });
 
   it('reports a stale binding when the saved name is no longer the official fork', async () => {
-    // The fork was deleted and an unrelated repository now answers under the name:
-    // the managed branches must never be pushed into it.
     const unrelated = vi.fn(async () =>
       reply(200, {
         full_name: 'octo/cindy',
@@ -818,7 +798,6 @@ describe('PersonalRemoteController', () => {
     expect((await harness({ identity: 'missing' }).controller.refresh()).offerMigration).toBe(
       false,
     );
-    // Without a prepared source the offer stays; saving prepares the source first.
     expect(await harness({ sourceExists: false }).controller.refresh()).toMatchObject({
       offerMigration: true,
       sourceReady: false,
@@ -867,7 +846,6 @@ describe('PersonalRemoteController', () => {
         `${LOCAL}:refs/heads/cindy-personal`,
       ],
     ]);
-    // Only network commands carry the credential.
     for (const call of h.calls)
       expect(call.auth).toBe(['ls-remote', 'fetch', 'push'].includes(call.args[0]));
     expect(h.record().syncedCommit).toBe(LOCAL);
@@ -916,7 +894,6 @@ describe('PersonalRemoteController', () => {
     h.controller.save();
     await h.controller.settled();
     expect(h.record()).toEqual({ schema: 1, error: 'forkUnavailable' });
-    // The offer stays, now carrying the reason, so saving again is the retry.
     expect(h.controller.state()).toMatchObject({ offerMigration: true, error: 'forkUnavailable' });
   });
 
@@ -942,7 +919,6 @@ describe('PersonalRemoteController', () => {
     expect(h.localTip()).toBe(NEWER);
     expect(h.record()).toMatchObject({ sync: 'retrieved', syncedCommit: NEWER });
     expect(h.sourceChanged).toHaveBeenCalledOnce();
-    // Still not generated: a later check keeps saying so.
     h.controller.sync();
     await h.controller.settled();
     expect(h.record().sync).toBe('retrieved');
@@ -959,7 +935,6 @@ describe('PersonalRemoteController', () => {
     h.controller.sync();
     await h.controller.settled();
     expect(h.localTip()).toBe(LOCAL);
-    // Reported as busy, so Sync says to try again rather than offering to replace anything.
     expect(h.record().sync).toBe('pending');
   });
 
@@ -978,7 +953,6 @@ describe('PersonalRemoteController', () => {
     expect(h.record()).toMatchObject({
       repository: 'octo/cindy',
       sync: 'retrieved',
-      // The taken-over fork tip is content this computer has not verified yet.
       unverifiedRemote: [NEWER],
     });
   });
@@ -1014,7 +988,6 @@ describe('PersonalRemoteController', () => {
     h.controller.sync();
     const started = Date.now();
     await h.controller.syncBeforeTask(25);
-    // The new task is not held hostage by the slow earlier operation.
     expect(Date.now() - started).toBeLessThan(2_000);
     h.releaseHang();
     await h.controller.settled();
@@ -1029,12 +1002,8 @@ describe('PersonalRemoteController', () => {
     h.controller.recordUnverifiedRemote(OTHER);
     h.controller.recordUnverifiedRemote('not-a-commit');
     expect(h.record().unverifiedRemote).toEqual([OTHER]);
-    // An adopted rewrite carries the unverified content under its new commit:
-    // the tip list follows the content, however often history is rewritten.
     h.controller.recordRewrite([LOCAL], NEWER);
     expect(h.record().unverifiedRemote).toEqual([OTHER, NEWER]);
-    // Old entries are never evicted by new ones: a live source stays listed until
-    // a generated personal version covers it (see `remoteContentScriptsUnverified`).
     for (let i = 0; i < 20; i += 1) h.controller.recordUnverifiedRemote(String(i).padStart(40, 'a'));
     expect(h.record().unverifiedRemote).toContain(OTHER);
     expect(h.record().unverifiedRemote).toHaveLength(22);
@@ -1216,7 +1185,6 @@ describe('PersonalRemoteController', () => {
   });
 
   const BASE = 'f'.repeat(40);
-  /** The fork and this computer each added a change on the same published official base. */
   const bothChanged = {
     remote: OTHER,
     remoteBase: BASE,
@@ -1246,7 +1214,6 @@ describe('PersonalRemoteController', () => {
     expect(commands).toContain(
       `update-ref refs/cindy-make/backups/personal-remote-local/${LOCAL} ${LOCAL}`,
     );
-    // The raw commit keeps its author, date and exact message; signatures are not copied.
     expect(h.replayed).toEqual([
       {
         identity: { name: 'Ada Lovelace', email: 'ada@example.com', date: '1700000000 +0800' },
@@ -1273,24 +1240,18 @@ describe('PersonalRemoteController', () => {
     await h.controller.settled();
     expect(h.localTip()).toBe(NEWER);
     expect(h.commands().some((command) => command.startsWith('reset'))).toBe(false);
-    // The fork holds what this computer uploaded, so a later sync may build on it.
     expect(h.record()).toMatchObject({ sync: 'pending', syncedCommit: COMBINED });
   });
 
   it.each([
-    // An isolated rebase still works with an older Git; the user starts it.
     ['Git cannot combine without a checkout', { gitVersion: 'git version 2.39.2' }, 'needsMerge'],
-    // Official lines that do not follow each other cannot be combined safely.
     ['the fork is on an unrelated official version', { remoteBase: NEWER }, 'diverged'],
-    // Without a published base the fork may already contain a newer official version.
     ['the fork publishes no official base', { remoteBase: undefined }, 'diverged'],
-    // Temporary: combined once the source is idle again.
     ['a generation is still running', { settled: false }, 'pending'],
   ])('reports both sides instead of combining them when %s', async (_case, extra, sync) => {
     const h = harness({ ...bothChanged, ...extra });
     h.controller.save();
     await h.controller.settled();
-    // Read-only preservation checks may run, but no replay commit may be created.
     expect(h.commands().some((command) => command.startsWith('commit-tree'))).toBe(false);
     expect(h.pushes()).toEqual([]);
     expect(h.localTip()).toBe(LOCAL);
@@ -1301,7 +1262,6 @@ describe('PersonalRemoteController', () => {
     const h = harness({ ...bothChanged, replayConflict: true });
     h.controller.save();
     await h.controller.settled();
-    // The automatic replay hits a conflict: nothing moves, the user decides.
     expect(h.pushes()).toEqual([]);
     expect(h.localTip()).toBe(LOCAL);
     expect(h.record().sync).toBe('needsMerge');
@@ -1321,7 +1281,6 @@ describe('PersonalRemoteController', () => {
     });
     await expect(h.controller.syncNow()).resolves.toBe('needsMerge');
     await expect(h.controller.fetchedTips()).resolves.toEqual({ commit: OTHER, base: BASE });
-    // Sync combined and adopted it: the upload says the other computer's changes need generating.
     h.controller.recordRewrite([LOCAL, OTHER], COMBINED);
     h.setLocal(COMBINED);
     h.addAncestor(OTHER, COMBINED);
@@ -1341,7 +1300,6 @@ describe('PersonalRemoteController', () => {
     });
     await expect(h.controller.syncNow()).rejects.toMatchObject({ code: error });
     expect(h.pushes()).toEqual([]);
-    // The binding stays, so the row can offer the right fix.
     expect(h.record().repository).toBe('octo/cindy');
   });
 
@@ -1365,7 +1323,6 @@ describe('PersonalRemoteController', () => {
   });
 
   it('takes another computer’s rewrite of the version this computer last synced', async () => {
-    // Nothing new here since the last sync: the newer GitHub version is used as it is.
     const h = harness({
       ...bothChanged,
       record: {
@@ -1444,11 +1401,9 @@ describe('PersonalRemoteController', () => {
       ...bothChanged,
       record: { schema: 1, choice: 'github', login: 'octo', repository: 'octo/cindy' },
     });
-    // An automatic run started before Sync reserved the source.
     h.controller.autoSync();
     const synced = h.controller.syncNow();
     await expect(synced).resolves.toBeDefined();
-    // Two runs: the automatic one and Sync's own.
     expect(h.calls.filter((call) => call.args[0] === 'ls-remote')).toHaveLength(2);
   });
 
@@ -1461,9 +1416,7 @@ describe('PersonalRemoteController', () => {
   });
 
   it.each([
-    // An official update whose conflict resolution changed this computer's patches.
     ['an official update rewrote this computer’s upload', [[OLDER], COMBINED], OLDER],
-    // This computer was on the newer official version; GitHub's changes went onto it.
     ['a combine carried GitHub’s version into this one', [[OLDER, OTHER], COMBINED], OTHER],
   ] as const)('replaces the fork when %s', async (_case, [from, to], remote) => {
     const h = harness({
@@ -1489,7 +1442,6 @@ describe('PersonalRemoteController', () => {
 
   it('never lets old lineage replace the fork with a freshly prepared source', async () => {
     const BASE = 'f'.repeat(40);
-    // The source was cleared and prepared again: only official commits, no personal ones.
     const h = harness({
       remote: COMBINED,
       local: BASE,
@@ -1526,12 +1478,10 @@ describe('PersonalRemoteController', () => {
   });
 
   it('does not count Sync’s own source reservation as busy', async () => {
-    // Automatic syncs see the reserved source as busy and wait.
     const automatic = harness({ ...bothChanged, replayConflict: true, reservedBySync: true });
     automatic.controller.save();
     await automatic.controller.settled();
     expect(automatic.record().sync).toBe('pending');
-    // Sync's own run can still combine.
     const own = harness({
       ...bothChanged,
       replayConflict: true,
@@ -1558,11 +1508,9 @@ describe('PersonalRemoteController', () => {
         rewrites: [{ from: [GONE], to: GONE }],
       },
     });
-    // The stale record must not break Sync: GitHub's version is retrieved as usual.
     await expect(h.controller.syncNow()).resolves.toBe('retrieved');
     expect(h.localTip()).toBe(COMBINED);
 
-    // Also where the replace check consults the lineage: it proves nothing, nothing breaks.
     const other = harness({
       remote: COMBINED,
       local: NEWER,

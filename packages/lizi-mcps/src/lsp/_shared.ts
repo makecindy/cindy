@@ -15,14 +15,8 @@ import type {
 
 export const LANGUAGE = 'typescript';
 
-// Mirror @anthropic-ai/claude-agent-sdk cli.js: 10MB hard ceiling for didOpen.
-// tsserver chokes on huge generated files and never recovers, so we refuse
-// before opening rather than killing the LSP host's project graph.
 export const FILE_SIZE_LIMIT_BYTES = 10 * 1024 * 1024;
 
-// Mirror Anthropic's per-tool result cap; keeps single tool call comfortably
-// below Claude Code's inline display threshold so the LLM parses it directly
-// instead of falling back to grep on an offloaded tool-results file.
 export const MAX_OUTPUT_CHARS = 100_000;
 
 const SYMBOL_KIND_NAMES: Record<number, string> = {
@@ -96,23 +90,12 @@ export function toLspPosition(line: number, character: number): Position {
   return { line: line - 1, character: character - 1 };
 }
 
-/**
- * Mirror Anthropic's i58: workdir-relative forward-slash path, fallback to the
- * decoded absolute path when the URI is outside the workdir (so out-of-tree
- * results from references / goto-definition still render legibly).
- */
 export function relativeFilePath(uri: string, workdir: string): string {
   if (!uri) return '<unknown location>';
   let abs = uri.replace(/^file:\/\//, '');
-  // Decode BEFORE stripping the leading `/` — Windows file URIs come as
-  // `file:///d%3A/foo`, where the drive-letter colon is percent-encoded.
-  // If we test the regex before decoding, `/d%3A/foo` won't match `/<letter>:`
-  // and the leading slash sticks around, turning relative paths into absolute
-  // ones (caught by bench-lsp.ts on first end-to-end run).
   try {
     abs = decodeURIComponent(abs);
   } catch {
-    // keep encoded form on decode error rather than dropping the path entirely
   }
   if (/^\/[A-Za-z]:/.test(abs)) abs = abs.slice(1);
   if (workdir) {
@@ -139,10 +122,6 @@ export function formatCallHierarchyItemText(item: CallHierarchyItem, workdir: st
   return out;
 }
 
-/**
- * Recursive document symbol formatter; indents by depth, matches Anthropic's
- * IGK output ("name (Kind) [detail] - Line N").
- */
 export function formatDocumentSymbolHierarchical(symbol: DocumentSymbol, depth = 0): string[] {
   const indent = '  '.repeat(depth);
   const kind = symbolKindName(symbol.kind);
@@ -206,11 +185,6 @@ export function isDocumentSymbol(symbol: DocumentSymbol | SymbolInformation): sy
   return 'selectionRange' in symbol;
 }
 
-/**
- * gitignore filter — mirrors Anthropic's oGK. Reused by goto_definition /
- * find_references / workspace_symbol so refs landing in build outputs or
- * generated code don't drown the real results.
- */
 export async function filterGitIgnoredUris(workdir: string, uris: string[]): Promise<Set<string>> {
   if (uris.length === 0) return new Set();
   const uriToAbs = new Map<string, string>();
@@ -259,9 +233,6 @@ function runGitCheckIgnore(workdir: string, batch: string[]): Promise<string[]> 
   });
 }
 
-// Compatibility re-export: typescript-launcher and external callers still
-// reference fileToUri / pathToFileURL semantics. Kept thin so the v3 surface
-// stays Anthropic-aligned without breaking consumers that bypass tools.
 export function fileToUri(workdir: string, file: string): string {
   return pathToFileURL(resolveFileInWorkdir(workdir, file)).toString();
 }

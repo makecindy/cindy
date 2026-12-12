@@ -9,10 +9,6 @@ function isManagedImageUrl(value: string): boolean {
   return value.startsWith('xdt-image://') || value.startsWith('cindy-media://blobs/');
 }
 
-/**
- * Project Host-managed image identities into per-turn user content without
- * changing the native vision payload or granting any plugin access by itself.
- */
 export function formatManagedImageReferences(content: UserMessage['content']): string {
   if (typeof content === 'string') return '';
 

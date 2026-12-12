@@ -14,7 +14,7 @@ import {
   width,
   testID as nativeTestID,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { Fragment, isValidElement, useState, type ComponentProps } from "react";
+import { Fragment, isValidElement, useEffect, useState, type ComponentProps } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -26,13 +26,19 @@ import {
   buildPullDownMenuSections,
   resolvePullDownSubmenu,
 } from "./pullDownMenuModel";
-import { fontWeight, lineHeight, spacing, typeScale, useTheme } from "@/theme";
+import {
+  fontWeight,
+  iconSize,
+  iconStroke,
+  lineHeight,
+  spacing,
+  typeScale,
+  useTheme,
+} from "@/theme";
 import { Text as AppText } from "@/components/AppText";
+import { FilterReminderDot } from "@/components/FilterReminderDot";
 import type { NativePullDownAction } from "./NativePullDownMenu";
 
-/** Compose's exported modifiers lack a tri-state semantic setter. Keep one RN
- * accessible row inside the native popup, rather than exposing a decorative
- * checkmark (or adding a second clickable checkbox beside the menu action). */
 function CheckedMenuItem({
   action,
   onPress,
@@ -107,6 +113,7 @@ function CheckedMenuItem({
               </AppText>
             ) : null}
           </View>
+          {action.filterReminder ? <FilterReminderDot /> : null}
           {action.subactions?.length || action.state !== "off" ? (
             <AppText
               style={{
@@ -128,36 +135,48 @@ function CheckedMenuItem({
   );
 }
 
-/** Material owns popup placement, scrolling, focus and enter/exit animations. */
 export function AnchoredPullDownMenu({
   actions,
   children,
+  disabled = false,
   longPress,
   onAction,
+  onPress,
   style,
   testID,
   accessibilityLabel,
+  open: controlledOpen,
+  onOpenChange,
 }: ComponentProps<typeof CompatibleMenu>) {
   const { colors, mode } = useTheme();
-  const [open, setOpen] = useState(false);
-  // Lazily create the Compose tree, then reuse it for this trigger's lifetime.
-  // Removing it on every close adds Fabric mount work to the next input frame
-  // and cuts off Material's exit animation. The popup itself still closes.
+  const controlled = controlledOpen !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlled ? controlledOpen : uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (controlled) onOpenChange?.(next);
+    else setUncontrolledOpen(next);
+  };
   const [mounted, setMounted] = useState(false);
   const [path, setPath] = useState<string[]>([]);
+  useEffect(() => {
+    if (!controlled || !controlledOpen) return;
+    setMounted(true);
+    setPath([]);
+  }, [controlled, controlledOpen]);
   const child = isValidElement(children)
     ? (children.props as AccessibilityProps)
     : {};
   const submenu = resolvePullDownSubmenu(actions, path);
   const sections = buildPullDownMenuSections(submenu?.subactions ?? actions);
   const show = () => {
+    if (disabled) return;
     setMounted(true);
     setPath([]);
     setOpen(true);
   };
   const back = () => setPath((current) => current.slice(0, -1));
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       setPath((current) => [...current, action.id]);
       return;
@@ -167,13 +186,17 @@ export function AnchoredPullDownMenu({
   };
   return (
     <View style={style}>
+      {controlled ? (
+        <View collapsable={false} testID={testID}>{children}</View>
+      ) : (
       <Pressable
         accessibilityLabel={accessibilityLabel ?? child.accessibilityLabel}
         accessibilityHint={child.accessibilityHint}
         accessibilityValue={child.accessibilityValue}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
-        onPress={longPress ? undefined : show}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
+        disabled={disabled}
+        onPress={longPress ? onPress : show}
         onLongPress={longPress ? show : undefined}
         testID={testID}
       >
@@ -184,9 +207,8 @@ export function AnchoredPullDownMenu({
           {children}
         </View>
       </Pressable>
-      {mounted ? (
-        // The anchor has no input of its own. RN must exclude the Host from
-        // hit testing; Compose's popup receives input in its separate window.
+      )}
+      {mounted || (controlled && open) ? (
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Host
             colorScheme={mode}
@@ -270,6 +292,27 @@ export function AnchoredPullDownMenu({
                           }}
                           onClick={() => choose(action)}
                         >
+                          {action.icon || action.filterReminder ? (
+                            <DropdownMenuItem.LeadingIcon>
+                              <RNHostView matchContents>
+                                <View>
+                                  {action.filterReminder ? (
+                                    <FilterReminderDot />
+                                  ) : action.icon ? (
+                                    <action.icon
+                                      color={action.disabled
+                                        ? colors.textTertiary
+                                        : action.destructive
+                                          ? colors.destructive
+                                          : colors.textPrimary}
+                                      size={iconSize.md}
+                                      strokeWidth={iconStroke.regular}
+                                    />
+                                  ) : null}
+                                </View>
+                              </RNHostView>
+                            </DropdownMenuItem.LeadingIcon>
+                          ) : null}
                           <DropdownMenuItem.Text>
                             <Column>
                               <Text

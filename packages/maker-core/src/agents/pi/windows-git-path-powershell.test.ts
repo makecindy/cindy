@@ -15,7 +15,6 @@ import {
   warnWindowsGitPathProbeFailure,
 } from './windows-git-path-powershell.js';
 
-// Test-only startup/teardown headroom around the unchanged 10s coordinator.
 const PATH_PROBE_TEST_PROCESS_TIMEOUT_MS = 30_000;
 
 describe('Windows Git PATH PowerShell probes', () => {
@@ -140,8 +139,6 @@ describe('Windows Git PATH PowerShell probes', () => {
           { paths: [validCmd, validGit] },
         ];
         const runProbe = (script: string, childDelayMs = delayMs) => {
-          // Inject latency in the real nested command, without adding a production
-          // delay hook. This deterministically exercises the old 1250ms cutoff.
           const encoded = script.match(/\$probeCommand = '([^']+)'/)?.[1];
           if (!encoded) throw new Error('Missing nested probe command');
           const delayedCommand = Buffer.from(
@@ -173,8 +170,6 @@ describe('Windows Git PATH PowerShell probes', () => {
           }
         };
         if (delayMs > 0) {
-          // Outlive even the outer deadline, so scheduler pauses cannot make the
-          // negative case complete before the coordinator observes expiry.
           const expired = runProbe(
             buildWindowsPathKindProbeScript(4, 10_000, 2),
             PATH_PROBE_TEST_PROCESS_TIMEOUT_MS * 2,
@@ -183,8 +178,6 @@ describe('Windows Git PATH PowerShell probes', () => {
           expect(expired).not.toContain(`F\t${Buffer.from(validGit, 'utf16le').toString('base64')}`);
         }
 
-        // Correctness needs startup headroom at BOTH timeout layers. Production
-        // callers retain their default 1250ms child budget and 3000ms outer budget.
         const output = runProbe(buildWindowsPathKindProbeScript(4, 10_000, 2, { operationTimeoutMs: 10_000 }));
 
         expect(output).toContain(`D\t${Buffer.from(validCmd, 'utf16le').toString('base64')}`);
@@ -198,10 +191,6 @@ describe('Windows Git PATH PowerShell probes', () => {
     PATH_PROBE_TEST_PROCESS_TIMEOUT_MS * 2 + 10_000,
   );
 
-  // Regression: #6117 CI left a real child alive when the separate CIM cleanup
-  // timed out. Exercise the production coordinator and keep the OS liveness
-  // assertion; source-contract tests above cannot validate a Windows Job Object.
-  // Tier: existing native Windows unit probe; macOS/Linux explicitly skip it.
   it.runIf(process.platform === 'win32').each(['terminated', 'exited'] as const)(
     'reaps live probe descendants when the coordinator is %s',
     async (exitMode) => {
@@ -212,8 +201,6 @@ describe('Windows Git PATH PowerShell probes', () => {
       const encoded = productionScript.match(/\$probeCommand = '([^']+)'/)?.[1];
       if (!encoded) throw new Error('Missing nested probe command');
       const sleepingCommand = Buffer.from('Start-Sleep -Seconds 120', 'utf16le').toString('base64');
-      // Instrument the existing spawn boundary, never a production delay hook.
-      // Publish the real child PID before terminating/exiting the coordinator.
       const script = productionScript.replace(encoded, sleepingCommand).replace(
         '[void]$process.Start()',
         [
@@ -248,8 +235,6 @@ describe('Windows Git PATH PowerShell probes', () => {
         if (exitMode === 'terminated') expect(coordinator.kill()).toBe(true);
         await coordinatorExit;
 
-        // Probe the actual OS process directly, without another cold PowerShell
-        // startup. Only ESRCH proves absence; permission or other errors fail.
         await vi.waitFor(() => {
           let exists = true;
           try {
@@ -262,8 +247,6 @@ describe('Windows Git PATH PowerShell probes', () => {
         }, { timeout: 8_000, interval: 50 });
         childGone = true;
       } finally {
-        // Only this fixture's live coordinator is owned. A completed PID can
-        // already be reused; do not send taskkill to it after a successful exit.
         if (coordinator && coordinator.exitCode === null && coordinator.signalCode === null) coordinator.kill();
         if (childPid && !childGone) {
           spawnSync('taskkill.exe', ['/PID', String(childPid), '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5_000 });

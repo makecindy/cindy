@@ -1,11 +1,3 @@
-/**
- * 正式 profile 上的 dev writer 不得应用 pending migration。
- *
- * 2026-08-16：含 0091 的 checkout 以 writer 打开正式 Cindy 目录，把安装版
- * 0.1.50（只到 0090）打挂。`assertSharedDevMigrationPolicy` 只拦「未合入
- * origin/main」的产物；已合入主干、但安装包还没带上的 migration 照样会写进
- * 共享库。这一层看真实 profile + pending，不看 isolated 旗标。
- */
 export function shouldRefuseOfficialProfileWriterMigration(input: {
   isPackaged: boolean;
   officialSharedProfile: boolean;

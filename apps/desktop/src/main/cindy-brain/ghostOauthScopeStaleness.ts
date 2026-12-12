@@ -6,7 +6,6 @@ import type {
 } from '../../shared/ghost.js';
 import { oauthConnectActionId, requirementRef } from './ghostSetupStatus.js';
 
-/** 从清单顺序中挑首个陈旧 OAuth 凭证槽，生成有界且不含凭证明文的建议。 */
 export function findGhostOauthReauthSuggest(
   manifest: GhostManifest,
   resolveMissingScopes: (secretKey: string, decl: GhostSecretOauthDecl) => readonly string[],
@@ -35,7 +34,6 @@ export function findGhostOauthReauthSuggest(
   return undefined;
 }
 
-/** required 保持原样；只有整体 ready 时才附加非阻塞建议。 */
 export function appendReadyGhostOauthReauthSuggest(
   assessment: GhostSetupAssessment,
   suggest: GhostSetupReauthSuggest | undefined,

@@ -13,7 +13,6 @@ describe('inactive session list subscriptions', () => {
       expect(screen).toContain('const screenFocused = useIsFocused();');
       expect(screen).toContain('<RemoteSessionStoreSubscriptionGate enabled={screenFocused}>');
     }
-    // Home mirrors feed the task badge from the teammate pane; list presentation remains hidden.
     expect(source('src/session/HomeSurface.tsx')).toContain('<ResidentHomeList focused={screenFocused && active}');
   });
 

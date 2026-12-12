@@ -1,13 +1,35 @@
-/**
- * inspectPdfPages 的真文件测试:手搓最小 PDF → 真 pdfjs 解析 → 断言结构判定。
- *
- * 用手写 PDF 而不是二进制 fixture,是为了让「这份 PDF 里到底有什么」在测试里
- * 一眼可读 —— 第 2 页确实一个绘制指令都没有,所以它必须被判成 blank。
- * 这条判定是 cindy_docs 产出自检的地基:整页空白的 PDF 字节数完全正常,
- * 除了回读结构没有别的办法发现。
- */
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { describe, expect, it } from 'vitest';
+const textContentFailurePages = vi.hoisted(() => new Set<number>());
+
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('pdfjs-dist/legacy/build/pdf.mjs')>();
+  return {
+    ...actual,
+    getDocument: (...args: Parameters<typeof actual.getDocument>) => {
+      const task = actual.getDocument(...args);
+      task.promise
+        .then((document) => {
+          const getPage = document.getPage.bind(document);
+          document.getPage = async (pageNumber: number) => {
+            const page = await getPage(pageNumber);
+            if (textContentFailurePages.has(pageNumber)) {
+              page.getTextContent = async () => {
+                throw new TypeError('text content unavailable');
+              };
+            }
+            return page;
+          };
+        })
+        .catch(() => undefined);
+      return task;
+    },
+  };
+});
+
+afterEach(() => {
+  textContentFailurePages.clear();
+});
 
 import {
   inspectPdfPages,
@@ -15,10 +37,6 @@ import {
   selectPdfPageNumbers,
 } from '../reviewPdfUtilityProcess.js';
 
-/**
- * 生成一份合法的最小 PDF。
- * pageSpecs 里每项要么是一段文字(该页画这段文字),要么 null(完全空白页)。
- */
 function buildPdf(
   pageSpecs: Array<string | null | { raw: string }>,
   mediaBox = '[0 0 595.28 841.89]',
@@ -26,12 +44,11 @@ function buildPdf(
   const objs: string[] = [];
   const push = (body: string): number => {
     objs.push(body);
-    return objs.length; // 1-based object number
+    return objs.length;
   };
 
   const pageNums: number[] = [];
 
-  // 先占掉 1(Catalog)与 2(Pages),内容最后回填 —— 它们要引用后面对象的编号。
   push('');
   push('');
   const font = push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
@@ -97,7 +114,6 @@ describe('inspectPdfPages', () => {
     expect(first!.textPreview).toContain('Hello Cindy Docs');
     expect(first!.blank).toBe(false);
 
-    // 第 2 页没有 Contents,任何绘制指令都没有 —— 这就是「打开是白的」那种页。
     expect(second!.textChars).toBe(0);
     expect(second!.drawOps).toBe(0);
     expect(second!.imageOps).toBe(0);
@@ -108,7 +124,6 @@ describe('inspectPdfPages', () => {
     const pdf = buildPdf(['one', 'two', 'three']);
     const result = await inspectPdfPages(pdf, [3, 1, 99], 10, 400);
     expect(result.numPages).toBe(3);
-    // 去重 + 升序,越界的 99 被丢弃
     expect(result.pages.map((p) => p.page)).toEqual([1, 3]);
     expect(result.pages[1]!.textPreview).toContain('three');
   });
@@ -137,7 +152,6 @@ describe('inspectPdfPages', () => {
     const pdf = buildPdf(['abcdefghijklmnop']);
     const result = await inspectPdfPages(pdf, [], 10, 5);
     expect(result.pages[0]!.textPreview).toHaveLength(5);
-    // 截断的是预览,字符总数仍然是真实值
     expect(result.pages[0]!.textChars).toBe(16);
   });
 
@@ -146,6 +160,22 @@ describe('inspectPdfPages', () => {
     const result = await inspectPdfPages(pdf, [], 10, 100);
     expect(Math.round(result.pages[0]!.width)).toBe(612);
     expect(Math.round(result.pages[0]!.height)).toBe(792);
+  });
+
+  it('单页文字提取失败只把该页标为未验证,其余页照常检查', async () => {
+    textContentFailurePages.add(2);
+    const pdf = buildPdf(['before', 'mark', 'after']);
+    const result = await inspectPdfPages(pdf, [], 10, 100);
+    expect(result.pages.map((p) => p.page)).toEqual([1, 2, 3]);
+    expect(result.pages[0]).toMatchObject({ textPreview: 'before', visibilityUnverified: false });
+    expect(result.pages[1]).toMatchObject({
+      textChars: 0,
+      blank: false,
+      visibilityUnverified: true,
+    });
+    expect(result.pages[1]!.textError).toContain('text content unavailable');
+    expect(result.pages[1]!.drawOps).toBeGreaterThan(0);
+    expect(result.pages[2]).toMatchObject({ textPreview: 'after', visibilityUnverified: false });
   });
 
   it('损坏的 PDF 抛错而不是返回一份"看起来正常"的空结果', async () => {

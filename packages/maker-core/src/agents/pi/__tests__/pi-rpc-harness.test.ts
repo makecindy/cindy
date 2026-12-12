@@ -20,7 +20,6 @@ function createFixture(prefix: string) {
   const configHome = path.join(root, 'config-home');
   const workingDir = path.join(root, 'project');
   const sessionDir = path.join(root, 'sessions');
-  // Lifecycle probes only need isolated paths, not a Git repository or Pi resources.
   for (const dir of [configHome, workingDir, sessionDir]) mkdirSync(dir, { recursive: true });
   return { root, configHome, workingDir, sessionDir };
 }

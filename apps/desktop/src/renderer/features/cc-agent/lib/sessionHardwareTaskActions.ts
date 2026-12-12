@@ -1,15 +1,17 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useConfirmTaskArchive } from '../hooks/useConfirmTaskArchive';
+import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import * as sessionService from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
+import { archivesWithoutWorktreeNotice, resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 
 import { useSessionLifecycleActions } from '../hooks/useSessionLifecycleActions';
+import { readBindingActionState } from './sessionBindingAction';
 
 const log = createLogger('sessionHardwareTaskActions');
 
@@ -28,12 +30,13 @@ export function useSessionHardwareTaskActions({
   archive: () => Promise<void>;
 } {
   const { t } = useTranslation();
-  const { confirm: confirmDialog } = useConfirmDialog();
+  const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction } = useSessionLifecycleActions();
   const { runningSessionIds } = useSessionRunningStatus(session?.id);
   const sessionId = session?.id ?? null;
   const pinnedAt = session?.pinnedAt ?? null;
   const deviceLinkDeviceId = session?.deviceLinkDeviceId;
+  const orcaRole = session?.orcaRole;
 
   const togglePin = useCallback(async () => {
     if (!sessionId) return;
@@ -66,39 +69,36 @@ export function useSessionHardwareTaskActions({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
-    const attached = await window.electronAPI.binding
-      .resolveSession(sessionId)
-      .then((binding) => binding.attached)
-      .catch(() => false);
-    if (attached) {
-      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-      return;
-    }
-    // 预检与确认期间保留当前任务，确定归档后再隐藏并跳离。
-    const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
-    if (preflight !== 'clean') {
-      const ok = await confirmDialog({
-        title: t('ccAgent.sidebar.confirmArchive.title'),
-        description:
-          t('ccAgent.sidebar.confirmArchive.description') +
-          (preflight === 'dirty'
-            ? ' ' + t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-            : ''),
-        confirmText: t('ccAgent.sidebar.confirmArchive.confirm'),
-        cancelText: t('ccAgent.sidebar.confirmArchive.cancel'),
-      });
-      if (!ok) {
-        return;
-      }
-    }
-    await runSessionAction(sessionId, 'archive', { activeSessionId: sessionId });
+    await runSessionAction(sessionId, 'archive', {
+      activeSessionId: sessionId,
+      prepareArchive: async (isCurrent) => {
+        const binding = await readBindingActionState(sessionId, session ?? undefined);
+        if (binding !== 'unbound') {
+          toast.warning(t(binding === 'attached'
+            ? 'ccAgent.sidebar.archiveBlocked.attached'
+            : 'newChat.takeoverMask.bindingUnavailable'));
+          return false;
+        }
+        const boundSchedules =
+          (await loadActiveBoundSchedules([
+            { id: sessionId, deviceLinkDeviceId, orcaRole },
+          ])).get(sessionId) ?? [];
+        const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
+        if (!isCurrent()) return false;
+        return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
+          ? true
+          : confirmTaskArchive(preflight, boundSchedules);
+      },
+    });
   }, [
-    confirmDialog,
+    confirmTaskArchive,
     deviceLinkDeviceId,
     onRemoteWriteBlocked,
+    orcaRole,
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
+    session,
     sessionId,
     t,
   ]);

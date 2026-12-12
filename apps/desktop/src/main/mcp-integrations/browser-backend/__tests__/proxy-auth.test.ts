@@ -9,7 +9,12 @@ import { resetBrowserProxyDnsVerdictCache } from '@cindy/browser-control-runtime
 import {
   BrowserProxyAuthCoordinator,
   closeAdoptedManagedBrowser,
+  commandLineHasArgumentValue,
   commandLineHasExactArgument,
+  readWindowsProcessCommandLine,
+  terminateManagedChromePortOwner,
+  waitForCdpPortFree,
+  type ManagedChromeCommandRunner,
 } from '../proxy-auth.js';
 
 interface CdpCommand {
@@ -40,6 +45,11 @@ async function createFakeCdp(options: {
   failAttachToTarget?: boolean;
   failFetchEnable?: boolean;
   failFetchEnableForSession?: string;
+  failCloseTarget?: boolean;
+  closeTargetNotFound?: boolean;
+  listWorkerAfterStart?: string;
+  rejectRepeatCloseTarget?: boolean;
+  emitWorkerAutoAttach?: boolean;
   failBrowserClose?: boolean;
   closeOnBrowserClose?: boolean;
   emitAutoAttach?: boolean;
@@ -48,6 +58,7 @@ async function createFakeCdp(options: {
   startupTargets?: Array<{ targetId: string; type: string }>;
 } = {}) {
   const commands: CdpCommand[] = [];
+  const closedTargets = new Set<string>();
   let browserSocket: WebSocket | undefined;
   let getTargetsCalls = 0;
   const wsServer = new WebSocketServer({ noServer: true });
@@ -57,7 +68,16 @@ async function createFakeCdp(options: {
     socket.on('message', (raw) => {
       const command = JSON.parse(raw.toString()) as CdpCommand;
       commands.push(command);
-      if (command.method === 'Target.setAutoAttach' && options.emitAutoAttach) {
+      if (command.method === 'Target.setAutoAttach' && options.emitWorkerAutoAttach && !command.sessionId) {
+        socket.send(JSON.stringify({
+          method: 'Target.attachedToTarget',
+          params: {
+            sessionId: 'session-for-worker-1',
+            targetInfo: { targetId: 'worker-1', type: 'worker' },
+          },
+        }));
+        socket.send(JSON.stringify({ id: command.id, result: {} }));
+      } else if (command.method === 'Target.setAutoAttach' && options.emitAutoAttach) {
         socket.send(JSON.stringify({
           method: 'Target.attachedToTarget',
           params: {
@@ -80,7 +100,13 @@ async function createFakeCdp(options: {
         socket.send(JSON.stringify({
           id: command.id,
           result: {
-            targetInfos: options.startupTargets ?? [{ targetId: 'page-1', type: 'page' }],
+            targetInfos: [
+              ...(options.startupTargets ?? [{ targetId: 'page-1', type: 'page' }])
+                .filter(({ targetId }) => !closedTargets.has(targetId)),
+              ...(options.listWorkerAfterStart && getTargetsCalls > 2
+                ? [{ targetId: options.listWorkerAfterStart, type: 'worker' }]
+                : []),
+            ],
           },
         }));
       } else if (command.method === 'Target.attachToTarget') {
@@ -100,6 +126,16 @@ async function createFakeCdp(options: {
         || command.sessionId === options.failFetchEnableForSession
       )) {
         socket.send(JSON.stringify({ id: command.id, error: { message: 'dummy secret must not escape' } }));
+      } else if (command.method === 'Target.closeTarget' && options.rejectRepeatCloseTarget) {
+        const id = (command.params as { targetId?: string } | undefined)?.targetId ?? '';
+        socket.send(JSON.stringify(closedTargets.has(id)
+          ? { id: command.id, error: { message: 'No target with given id' } }
+          : { id: command.id, result: {} }));
+        closedTargets.add(id);
+      } else if (command.method === 'Target.closeTarget' && options.closeTargetNotFound) {
+        socket.send(JSON.stringify({ id: command.id, error: { message: 'No target with given id' } }));
+      } else if (command.method === 'Target.closeTarget' && options.failCloseTarget) {
+        socket.send(JSON.stringify({ id: command.id, error: { message: 'close target failed' } }));
       } else if (command.method === 'Browser.close') {
         if (options.failBrowserClose) {
           socket.send(JSON.stringify({ id: command.id, error: { message: 'close failed' } }));
@@ -155,16 +191,12 @@ async function createFakeCdp(options: {
   };
 }
 
-// The request gate verifies DNS answers, so tests must supply a resolver:
-// the `.example` hosts they use do not resolve. Public answer by default.
 const publicLookup = (async () => [{ address: '93.184.216.34', family: 4 }]) as never;
 
 describe('commandLineHasExactArgument', () => {
   const dir = '/Users/me/Library/Application Support/Cindy/browser/Cindy';
 
   it('rejects a value the expected one is merely a prefix of', () => {
-    // The reason this cannot be `includes`: the result feeds a process kill, so
-    // matching `<dir>-backup` would terminate an unrelated browser and its tree.
     expect(commandLineHasExactArgument(
       `chrome --user-data-dir=${dir}-backup --remote-debugging-port=18800`,
       `--user-data-dir=${dir}`,
@@ -186,10 +218,157 @@ describe('commandLineHasExactArgument', () => {
   });
 });
 
+describe('commandLineHasArgumentValue', () => {
+  const dir = 'C:\\Users\\me\\AppData\\Roaming\\Cindy\\browser-runtime\\browser\\Cindy\\user-data';
+
+  it('matches a Windows value that the shell quoted', () => {
+    expect(commandLineHasArgumentValue(
+      `"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --remote-debugging-port=18800 --user-data-dir="${dir}" --no-startup-window`,
+      '--user-data-dir',
+      dir,
+    )).toBe(true);
+    expect(commandLineHasArgumentValue(
+      `--remote-debugging-port=18800 --user-data-dir="${dir}"`,
+      '--remote-debugging-port',
+      '18800',
+    )).toBe(true);
+  });
+
+  it('matches an unquoted POSIX value', () => {
+    expect(commandLineHasArgumentValue(
+      'chrome --user-data-dir=/Users/me/Cindy/user-data --remote-debugging-port=18800',
+      '--user-data-dir',
+      '/Users/me/Cindy/user-data',
+    )).toBe(true);
+  });
+
+  it('rejects a value that is merely a prefix of the expected one', () => {
+    expect(commandLineHasArgumentValue(
+      `chrome --user-data-dir="${dir}-backup"`,
+      '--user-data-dir',
+      dir,
+    )).toBe(false);
+    expect(commandLineHasArgumentValue(
+      'chrome --remote-debugging-port=188000',
+      '--remote-debugging-port',
+      '18800',
+    )).toBe(false);
+  });
+
+  it('rejects a quoted value that carries a suffix after the closing quote', () => {
+    expect(commandLineHasArgumentValue(
+      `chrome --user-data-dir="${dir}"-backup`,
+      '--user-data-dir',
+      dir,
+    )).toBe(false);
+    expect(commandLineHasArgumentValue(
+      `chrome --user-data-dir='${dir}'-backup`,
+      '--user-data-dir',
+      dir,
+    )).toBe(false);
+    expect(commandLineHasArgumentValue(
+      `chrome --remote-debugging-port="18800"0`,
+      '--remote-debugging-port',
+      '18800',
+    )).toBe(false);
+  });
+
+  it('rejects a missing option', () => {
+    expect(commandLineHasArgumentValue('chrome --headless', '--user-data-dir', dir)).toBe(false);
+  });
+
+  it('matches a Unicode profile path, quoted or bare, as its own value', () => {
+    const unicodeDir = 'C:\\用户\\Cindy 数据\\user-data';
+    expect(commandLineHasArgumentValue(
+      `chrome --user-data-dir="${unicodeDir}" --remote-debugging-port=18800`,
+      '--user-data-dir',
+      unicodeDir,
+    )).toBe(true);
+    expect(commandLineHasArgumentValue(
+      `chrome --user-data-dir=${unicodeDir} --remote-debugging-port=18800`,
+      '--user-data-dir',
+      unicodeDir,
+    )).toBe(true);
+    expect(commandLineHasArgumentValue(
+      `chrome --user-data-dir="${unicodeDir}-backup"`,
+      '--user-data-dir',
+      unicodeDir,
+    )).toBe(false);
+  });
+});
+
+describe('readWindowsProcessCommandLine', () => {
+  it('pins the PowerShell console to UTF-8 so Unicode profile paths survive identity matching', async () => {
+    const unicodeDir = 'C:\\用户\\Cindy 数据\\user-data';
+    const runCommand = vi.fn<ManagedChromeCommandRunner>(async () => ({
+      stdout: `chrome.exe --user-data-dir="${unicodeDir}" --remote-debugging-port=18800\r\n`,
+    }));
+    const commandLine = await readWindowsProcessCommandLine(4321, runCommand);
+    expect(commandLine).toContain(unicodeDir);
+    const script = runCommand.mock.calls[0]?.[1].join(' ') ?? '';
+    expect(script).toContain('[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)');
+    expect(commandLineHasArgumentValue(
+      commandLine!,
+      '--user-data-dir',
+      unicodeDir,
+    )).toBe(true);
+    expect(commandLineHasArgumentValue(
+      commandLine!,
+      '--remote-debugging-port',
+      '18800',
+    )).toBe(true);
+  });
+
+  it('returns null when the query fails so callers never signal an unproven pid', async () => {
+    const runCommand = vi.fn<ManagedChromeCommandRunner>(async () => {
+      throw new Error('query failed');
+    });
+    await expect(readWindowsProcessCommandLine(4321, runCommand)).resolves.toBeNull();
+  });
+});
+
+describe('waitForCdpPortFree', () => {
+  it('keeps probing until the port is released instead of trusting the first answer', async () => {
+    let probes = 0;
+    const probe = vi.fn(async () => {
+      probes += 1;
+      return probes < 3;
+    });
+    const sleep = vi.fn(async () => {});
+
+    await expect(waitForCdpPortFree('http://127.0.0.1:45999', {
+      probe,
+      sleep,
+      deadlineMs: 1_000,
+    })).resolves.toBe(true);
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up when the port stays taken for the whole window', async () => {
+    const probe = vi.fn(async () => true);
+    const sleep = vi.fn(async () => {});
+
+    await expect(waitForCdpPortFree('http://127.0.0.1:45998', {
+      probe,
+      sleep,
+      deadlineMs: 0,
+    })).resolves.toBe(false);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('terminateManagedChromePortOwner', () => {
+  it('reports the port free when nothing holds it', async () => {
+    await expect(terminateManagedChromePortOwner({
+      cdpHttpUrl: 'http://127.0.0.1:1',
+      cdpPort: 1,
+      userDataDir: '/managed/browser/Cindy/user-data',
+    })).resolves.toBe(true);
+  });
+});
+
 describe('BrowserProxyAuthCoordinator', () => {
   beforeEach(() => {
-    // DNS verdicts are cached per hostname across coordinators, so one test's
-    // resolver would otherwise decide the next test's verdict for the same host.
     resetBrowserProxyDnsVerdictCache();
   });
 
@@ -252,7 +431,6 @@ describe('BrowserProxyAuthCoordinator', () => {
       server: 'http://proxy.test:8080',
       allowedHostnames: ['allowed.example', '*.wild.example'],
     }, { warn: vi.fn() }, () => {}, publicLookup);
-    // No credentials: the guard must still attach for the browser lifetime.
     await coordinator.start(cdp.cdpUrl);
 
     const cases: Array<{ requestId: string; url: string; allowed: boolean }> = [
@@ -294,8 +472,6 @@ describe('BrowserProxyAuthCoordinator', () => {
   });
 
   it('blocks an allowlisted host whose DNS answer points into the private network', async () => {
-    // The allowlist is textual, so `allowed.example` matches — only resolution
-    // reveals the inward target (the `127.0.0.1.nip.io` / rebinding class).
     const cdp = await createFakeCdp();
     const coordinator = new BrowserProxyAuthCoordinator({
       mode: 'proxied',
@@ -321,11 +497,6 @@ describe('BrowserProxyAuthCoordinator', () => {
   });
 
   it('enables auto-attach recursively on each attached target session', async () => {
-    // Auto-attach only covers targets related to the session it was set on, so
-    // the browser-level call does not reach a page's own dedicated/shared
-    // workers. Without recursing per session such a worker never raises
-    // attachedToTarget, never gets Fetch, and its requests skip the gate —
-    // leaving only the hostname-only PAC. (Playwright recurses the same way.)
     const cdp = await createFakeCdp({
       startupTargets: [
         { targetId: 'page-1', type: 'page' },
@@ -342,14 +513,11 @@ describe('BrowserProxyAuthCoordinator', () => {
     const autoAttachSessions = cdp.commands
       .filter(({ method }) => method === 'Target.setAutoAttach')
       .map(({ sessionId }) => sessionId);
-    // Browser level (no sessionId) plus one per attached network-capable target.
     expect(autoAttachSessions).toContain(undefined);
     for (const targetId of ['page-1', 'sw-1']) {
       expect(autoAttachSessions, targetId).toContain(`session-for-${targetId}`);
     }
 
-    // A target paused at start must not be resumed before its own children
-    // will be caught, so the recursion has to precede the resume.
     const order = cdp.commands.filter(({ method, sessionId }) =>
       sessionId === 'session-for-page-1'
       && (method === 'Target.setAutoAttach' || method === 'Runtime.runIfWaitingForDebugger'));
@@ -384,10 +552,8 @@ describe('BrowserProxyAuthCoordinator', () => {
     for (const targetId of ['page-1', 'sw-1', 'worker-1', 'shared-1', 'frame-1']) {
       expect(gatedSessions, targetId).toContain(`session-for-${targetId}`);
     }
-    // A non-network target is resumed but never gets its own Fetch gate.
     expect(gatedSessions).not.toContain('session-for-other-1');
 
-    // A worker request is enforced on its own session, like a page request.
     cdp.sendEvent({
       method: 'Fetch.requestPaused',
       sessionId: 'session-for-sw-1',
@@ -533,6 +699,150 @@ describe('BrowserProxyAuthCoordinator', () => {
     await coordinator.dispose();
   });
 
+  it('closes only a worker whose setup fails and keeps the browser alive', async () => {
+    const cdp = await createFakeCdp({ failFetchEnableForSession: 'session-worker' });
+    const onFailure = vi.fn();
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'user',
+      password: 'password',
+    }, { warn: vi.fn() }, onFailure);
+    await coordinator.start(cdp.cdpUrl);
+
+    cdp.sendEvent({
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: 'session-worker',
+        targetInfo: { targetId: 'worker-9', type: 'worker' },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(cdp.commands).toContainEqual(expect.objectContaining({
+        method: 'Target.closeTarget',
+        params: { targetId: 'worker-9' },
+      }));
+    });
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({
+      method: 'Runtime.runIfWaitingForDebugger',
+      sessionId: 'session-worker',
+    }));
+    expect(onFailure).not.toHaveBeenCalled();
+    await coordinator.dispose();
+  });
+
+  it('starts when an already-running worker cannot be prepared, closing only that worker', async () => {
+    const cdp = await createFakeCdp({
+      startupTargets: [
+        { targetId: 'page-1', type: 'page' },
+        { targetId: 'worker-1', type: 'worker' },
+      ],
+      failFetchEnableForSession: 'session-for-worker-1',
+    });
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'user',
+      password: 'password',
+    }, { warn: vi.fn() });
+
+    await expect(coordinator.start(cdp.cdpUrl)).resolves.toBeUndefined();
+    expect(cdp.commands).toContainEqual(expect.objectContaining({
+      method: 'Target.closeTarget',
+      params: { targetId: 'worker-1' },
+    }));
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    await coordinator.dispose();
+  });
+
+  it('keeps the browser when startup discovery and auto-attach both close the same failing worker', async () => {
+    const cdp = await createFakeCdp({
+      startupTargets: [
+        { targetId: 'page-1', type: 'page' },
+        { targetId: 'worker-1', type: 'worker' },
+      ],
+      failFetchEnableForSession: 'session-for-worker-1',
+      emitWorkerAutoAttach: true,
+      rejectRepeatCloseTarget: true,
+    });
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'user',
+      password: 'password',
+    }, { warn: vi.fn() });
+
+    await expect(coordinator.start(cdp.cdpUrl)).resolves.toBeUndefined();
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    await coordinator.dispose();
+  });
+
+  it('treats a worker that already exited as closed and forgets it afterwards', async () => {
+    const cdp = await createFakeCdp({
+      failFetchEnableForSession: 'session-worker',
+      closeTargetNotFound: true,
+    });
+    const onFailure = vi.fn();
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'user',
+      password: 'password',
+    }, { warn: vi.fn() }, onFailure);
+    await coordinator.start(cdp.cdpUrl);
+    const attachWorker = () => cdp.sendEvent({
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: 'session-worker',
+        targetInfo: { targetId: 'worker-9', type: 'worker' },
+      },
+    });
+
+    attachWorker();
+    await vi.waitFor(() => {
+      expect(cdp.commands.filter(({ method }) => method === 'Target.closeTarget')).toHaveLength(1);
+    });
+    attachWorker();
+    await vi.waitFor(() => {
+      expect(cdp.commands.filter(({ method }) => method === 'Target.closeTarget')).toHaveLength(2);
+    });
+    expect(cdp.commands).not.toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    expect(onFailure).not.toHaveBeenCalled();
+    await coordinator.dispose();
+  });
+
+  it('still tears the browser down when a failed worker cannot be closed', async () => {
+    const cdp = await createFakeCdp({
+      failFetchEnableForSession: 'session-worker',
+      failCloseTarget: true,
+      listWorkerAfterStart: 'worker-9',
+    });
+    const onFailure = vi.fn();
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+      username: 'user',
+      password: 'password',
+    }, { warn: vi.fn() }, onFailure);
+    await coordinator.start(cdp.cdpUrl);
+
+    cdp.sendEvent({
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId: 'session-worker',
+        targetInfo: { targetId: 'worker-9', type: 'worker' },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(cdp.commands).toContainEqual(expect.objectContaining({ method: 'Browser.close' }));
+    });
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    await coordinator.dispose();
+  });
+
   it('blocks the route when the proxy-auth CDP channel disconnects unexpectedly', async () => {
     const cdp = await createFakeCdp();
     const onFailure = vi.fn();
@@ -551,13 +861,8 @@ describe('BrowserProxyAuthCoordinator', () => {
   });
 
   it('terminates the browser over a fresh connection when its own channel is dead', async () => {
-    // Blocking the host only stops future host calls. Pages and workers already
-    // running keep their network access, and the request gate died with the
-    // socket — leaving the hostname-only PAC. Browser.close over the dead
-    // channel is a no-op (command() rejects when the socket is not OPEN), so
-    // teardown must dial the endpoint again.
     const userDataDir = '/managed/browser/Cindy/user-data';
-    const cdp = await createFakeCdp({ reportedUserDataDir: userDataDir });
+    const cdp = await createFakeCdp({ closeOnBrowserClose: true, reportedUserDataDir: userDataDir });
     const coordinator = new BrowserProxyAuthCoordinator({
       mode: 'proxied',
       server: 'http://proxy.test:8080',
@@ -568,12 +873,12 @@ describe('BrowserProxyAuthCoordinator', () => {
 
     cdp.disconnect();
 
-    // The close arrives on a NEW socket, after the coordinator's own is gone.
     await vi.waitFor(() => {
       const after = cdp.commands.filter(({ method }) => method === 'Browser.close').length;
       expect(after).toBeGreaterThan(before);
     }, { timeout: 10_000 });
     await coordinator.dispose();
+    expect(await waitForCdpPortFree(cdp.cdpUrl, { deadlineMs: 0 })).toBe(true);
   }, 20_000);
 
   it('closes and verifies an adopted managed browser through loopback CDP', async () => {
@@ -595,7 +900,6 @@ describe('BrowserProxyAuthCoordinator', () => {
     await coordinator.start(cdp.cdpUrl);
 
     const attempts = (coordinator as unknown as { authAttempts: Map<string, number> }).authAttempts;
-    // Far more unique challenges than a page could have in flight at once.
     for (let i = 0; i < 700; i += 1) {
       cdp.sendEvent({
         method: 'Fetch.authRequired',
@@ -610,8 +914,6 @@ describe('BrowserProxyAuthCoordinator', () => {
     });
 
     expect(attempts.size).toBeLessThanOrEqual(512);
-    // A challenge still in flight keeps its counter, so a repeat challenge is
-    // still recognized as a retry and cancelled rather than re-credentialed.
     cdp.sendEvent({
       method: 'Fetch.authRequired',
       sessionId: 'session-1',
@@ -630,8 +932,6 @@ describe('BrowserProxyAuthCoordinator', () => {
   }, 20_000);
 
   it('does not treat a transient CDP outage as a stopped browser', async () => {
-    // The HTTP endpoint refuses connections for a while (busy/stalled Chrome)
-    // and then recovers — a still-live browser, not an exited one.
     let refuseUntil = Date.now() + 600;
     const server = createServer((req, res) => {
       if (Date.now() < refuseUntil) {
@@ -650,16 +950,11 @@ describe('BrowserProxyAuthCoordinator', () => {
     });
     const port = await listen(server);
 
-    // The websocket handshake fails while the endpoint is refusing, so this
-    // takes the "cannot connect" path — which must NOT report success once the
-    // endpoint proves reachable again.
     await expect(closeAdoptedManagedBrowser(
       `http://127.0.0.1:${port}`,
       '/managed/browser/Cindy/user-data',
     )).resolves.toBe(false);
     expect(refuseUntil).toBeLessThan(Date.now());
-    // Runs the full quiescence deadline rather than returning early on the
-    // first failed probe — that is the point of the check.
   }, 20_000);
 
   it('refuses to close an adopted CDP browser with a different profile identity', async () => {

@@ -1,4 +1,8 @@
+import { richAnswerText, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { markdownTextPreview, streamingMarkdownPreviewText } from '../../shared/markdownPreviewText.js';
+
 export const AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH = 280;
+const ACTIVITY_SOURCE_MAX_LENGTH = 4_096;
 
 type ActivityTextStreamMode = 'pending' | 'plain' | 'structured' | 'structured-extracted';
 
@@ -7,13 +11,14 @@ export interface ActivityTextStreamState {
   rawChunks: string[];
   rawPreview: string;
   rawPreviewHasPendingWhitespace: boolean;
+  rawPreviewHasPendingNewline: boolean;
+  rawPreviewPendingLink: boolean;
   jsonClosingStack: Array<'}' | ']'>;
   jsonInString: boolean;
   jsonEscapePending: boolean;
-  structuredDisplayText: string;
+  displayText: string;
 }
 
-/** Deterministic work counters used by the performance regression test. */
 export interface ActivityTextStreamMetrics {
   classificationCodeUnits: number;
   normalizationCodeUnits: number;
@@ -27,10 +32,12 @@ export function createActivityTextStreamState(): ActivityTextStreamState {
     rawChunks: [],
     rawPreview: '',
     rawPreviewHasPendingWhitespace: false,
+    rawPreviewHasPendingNewline: false,
+    rawPreviewPendingLink: false,
     jsonClosingStack: [],
     jsonInString: false,
     jsonEscapePending: false,
-    structuredDisplayText: '',
+    displayText: '',
   };
 }
 
@@ -49,15 +56,20 @@ export function appendActivityTextStream(
   chunk: string,
   metrics?: ActivityTextStreamMetrics,
 ): string {
+  const previousPreview = state.rawPreview;
+  const previousNewline = state.rawPreviewHasPendingNewline;
   appendRawPreview(state, chunk, metrics);
+  const destinationOnly = state.rawPreviewPendingLink && !/[\s\\()[\]<>`"']/.test(chunk);
+  const previewChanged = (state.rawPreview !== previousPreview || state.rawPreviewHasPendingNewline !== previousNewline)
+    && !destinationOnly;
 
   if (state.mode === 'plain') {
-    return rawPreviewText(state);
+    return rawPreviewText(state, previewChanged);
   }
 
   if (state.mode === 'structured-extracted') {
     if (firstNonWhitespaceIndex(chunk, metrics) < 0) {
-      return state.structuredDisplayText;
+      return state.displayText;
     }
     switchToPlain(state);
     return rawPreviewText(state);
@@ -66,27 +78,27 @@ export function appendActivityTextStream(
   if (state.mode === 'pending') {
     appendRetainedRawChunk(state, chunk);
     const firstContentIndex = firstNonWhitespaceIndex(chunk, metrics);
-    if (firstContentIndex < 0) return rawPreviewText(state);
+    if (firstContentIndex < 0) return rawPreviewText(state, previewChanged);
 
     const firstContent = chunk[firstContentIndex];
     if (firstContent !== '{' && firstContent !== '[') {
       switchToPlain(state);
-      return rawPreviewText(state);
+      return rawPreviewText(state, previewChanged);
     }
 
     state.mode = 'structured';
     state.jsonClosingStack.push(firstContent === '{' ? '}' : ']');
     if (!scanStructuredChunk(state, chunk, firstContentIndex + 1, metrics)) {
-      return rawPreviewText(state);
+      return rawPreviewText(state, previewChanged);
     }
   } else {
     appendRetainedRawChunk(state, chunk);
     if (!scanStructuredChunk(state, chunk, 0, metrics)) {
-      return rawPreviewText(state);
+      return rawPreviewText(state, previewChanged);
     }
   }
 
-  if (state.jsonClosingStack.length > 0) return rawPreviewText(state);
+  if (state.jsonClosingStack.length > 0) return rawPreviewText(state, previewChanged);
 
   const rawText = state.rawChunks.join('');
   if (metrics) metrics.jsonParseCodeUnits += rawText.length;
@@ -96,26 +108,21 @@ export function appendActivityTextStream(
     if (extracted) {
       state.mode = 'structured-extracted';
       if (metrics) metrics.normalizationCodeUnits += extracted.length;
-      state.structuredDisplayText = normalizePlainActivityText(extracted);
+      state.displayText = normalizePlainActivityText(richAnswerText(extracted));
       releaseStructuredParserState(state);
-      return state.structuredDisplayText;
+      return state.displayText;
     }
   } catch {
-    // Once the outer object/array has closed, a parse failure cannot be repaired
-    // by appending another delta. Keep showing the existing raw-text fallback.
   }
 
   switchToPlain(state);
-  return rawPreviewText(state);
+  return rawPreviewText(state, previewChanged);
 }
 
 function appendRetainedRawChunk(state: ActivityTextStreamState, chunk: string): void {
   if (!chunk) return;
   state.rawChunks.push(chunk);
 
-  // Keep older chunks geometrically larger than newer ones. This preserves the
-  // exact JSON input and ordering while preventing one retained string object
-  // per tiny delta when a structured stream stays incomplete for a long time.
   while (state.rawChunks.length >= 2) {
     const newest = state.rawChunks.at(-1) ?? '';
     const previous = state.rawChunks.at(-2) ?? '';
@@ -127,7 +134,23 @@ function appendRetainedRawChunk(state: ActivityTextStreamState, chunk: string): 
 }
 
 export function normalizeActivityText(text: string): string {
-  return normalizePlainActivityText(extractActivityDisplayText(text));
+  return normalizePlainActivityText(richAnswerText(extractActivityDisplayText(text)));
+}
+
+export function normalizeRemoteActivityText(text: string, summaryFormat?: 'plain-text'): string {
+  if (summaryFormat === 'plain-text') return boundActivityText(text);
+  const collapsedRich = /(^|\s)(`{3,}|~{3,})cindy-ui[ \t]+\{\s*"(?:version|seq|op)"\s*:/g;
+  for (const match of text.matchAll(collapsedRich)) {
+    const start = match.index! + match[1].length;
+    const prefix = text.slice(0, start);
+    const boundary = prefix && !prefix.endsWith('\n') ? '\n' : '';
+    const key = prefix.length + boundary.length;
+    const candidate = prefix + boundary + match[2] + 'cindy-ui\n';
+    if (splitRichAnswer(candidate).some(part => part.kind === 'rich' && part.key === key)) {
+      return normalizeActivityText(prefix);
+    }
+  }
+  return normalizeActivityText(text);
 }
 
 function appendRawPreview(
@@ -135,24 +158,29 @@ function appendRawPreview(
   chunk: string,
   metrics?: ActivityTextStreamMetrics,
 ): void {
-  if (state.rawPreview.length >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH) return;
+  if (state.displayText.length >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH && !state.rawPreviewPendingLink) return;
+  if (state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH) return;
 
   for (let index = 0; index < chunk.length; index += 1) {
     if (metrics) metrics.normalizationCodeUnits += 1;
     const codeUnit = chunk[index] ?? '';
     if (/\s/.test(codeUnit)) {
-      if (state.rawPreview) state.rawPreviewHasPendingWhitespace = true;
+      if (state.rawPreview) {
+        state.rawPreviewHasPendingWhitespace = true;
+        if (codeUnit === '\n' || codeUnit === '\r') state.rawPreviewHasPendingNewline = true;
+      }
       continue;
     }
 
     if (state.rawPreviewHasPendingWhitespace) {
-      state.rawPreview += ' ';
+      state.rawPreview += state.rawPreviewHasPendingNewline ? '\n' : ' ';
       state.rawPreviewHasPendingWhitespace = false;
-      if (state.rawPreview.length >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH) return;
+      state.rawPreviewHasPendingNewline = false;
+      if (state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH) return;
     }
 
     state.rawPreview += codeUnit;
-    if (state.rawPreview.length >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH) return;
+    if (state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH) return;
   }
 }
 
@@ -218,7 +246,6 @@ function scanStructuredChunk(
 
 function switchToPlain(state: ActivityTextStreamState): void {
   state.mode = 'plain';
-  state.structuredDisplayText = '';
   releaseStructuredParserState(state);
 }
 
@@ -229,11 +256,34 @@ function releaseStructuredParserState(state: ActivityTextStreamState): void {
   state.jsonEscapePending = false;
 }
 
-function rawPreviewText(state: ActivityTextStreamState): string {
-  return state.rawPreview.trim();
+function rawPreviewText(state: ActivityTextStreamState, changed = true): string {
+  if (!changed) return state.displayText;
+  let source = state.rawPreview + (state.rawPreviewHasPendingNewline ? '\n' : '');
+  const tail = source.match(/(^|\n)(`+|~+)([^\n]*)$/);
+  if (tail && 'cindy-ui'.startsWith(tail[3].trim())) {
+    const start = tail.index! + tail[1].length;
+    const opening = tail[2][0].repeat(Math.max(3, tail[2].length)) + 'cindy-ui\n';
+    const candidate = source.slice(0, start) + opening;
+    if ((tail[3].trim() || start === 0)
+      && splitRichAnswer(candidate).some(part => part.kind === 'rich' && part.key === start)) {
+      source = source.slice(0, start);
+    }
+  }
+  const readable = richAnswerText(source);
+  const projection = /[*_`~<>!#|&\n\r]|\](?:\(|\[)|^\s*(?:[-+] |\d+[.)] )/.test(readable)
+    ? streamingMarkdownPreviewText(readable)
+    : { text: readable, pendingLink: false };
+  state.rawPreviewPendingLink = projection.pendingLink;
+  state.displayText = boundActivityText(projection.text);
+  return state.displayText;
 }
 
 function normalizePlainActivityText(text: string): string {
+  const plain = /[*_`~<>!#|&\n\r]|\](?:\(|\[)|^\s*(?:[-+] |\d+[.)] )/.test(text) ? markdownTextPreview(text) : text;
+  return boundActivityText(plain);
+}
+
+function boundActivityText(text: string): string {
   return text
     .split('\n')
     .map((line) => line.trim())

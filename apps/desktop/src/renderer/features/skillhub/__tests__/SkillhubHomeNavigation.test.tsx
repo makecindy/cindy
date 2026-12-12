@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { transferableAbortController } from 'node:util';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useRef } from 'react';
+import { createHashRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  router: null as ReturnType<typeof createHashRouter> | null,
   user: null as { membershipKind: 'org' } | null,
   dataOwnerId: 'owner-a',
   t: (key: string) => key,
+  refresh: vi.fn(),
   store: {
+    loading: false,
     skills: [] as SkillhubSkill[],
+    sources: [] as SkillhubSourceReport[],
+    error: null as string | null,
     projects: [],
     bootstrapped: true,
     learnSkillEnabled: false,
@@ -22,11 +29,12 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@/router', () => ({ get router() { return mocks.router; } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: mocks.user, dataOwnerId: mocks.dataOwnerId, mode: 'cloud' }),
 }));
-vi.mock('../hooks/useSkillhub', () => ({ useSkillhub: () => mocks.store, refresh: vi.fn() }));
+vi.mock('../hooks/useSkillhub', () => ({ useSkillhub: () => mocks.store, refresh: mocks.refresh }));
 vi.mock('../hooks/useMarketList', () => ({
   MARKET_PAGE_SIZE: 24,
   useMarketList: () => mocks.market,
@@ -41,6 +49,12 @@ vi.mock('../SkillhubMarketPreviewPanel', () => ({ SkillhubMarketPreviewPanel: ()
 import { SkillhubHomeView } from '../SkillhubHomeView';
 import { SkillhubLocalLayout } from '../SkillhubLocalLayout';
 import { useSkillhubHomeNavigation } from '../hooks/useSkillhubHomeNavigation';
+import { useSettingsEscape } from '@/components/settings/useSettingsEscape';
+import { checklistRoute } from '@/features/setup-migration/checklistTargets';
+import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
+import { SetupMigrationWalkthroughBar } from '@/features/setup-migration/SetupMigrationWalkthroughBar';
+import { stopSetupMigrationWalkthrough } from '@/features/setup-migration/setupMigrationStore';
+import type { SetupMigrationChecklistItem } from '../../../../shared/setupMigration';
 
 function NavigationControls() {
   const location = useLocation();
@@ -56,7 +70,6 @@ function NavigationControls() {
   );
 }
 
-// Exercise production rename/return navigation after a simulated scanner refresh, without file IPC.
 function DetailNavigation() {
   const navigate = useNavigate();
   const { backToCatalog, replaceLocalSkill } = useSkillhubHomeNavigation();
@@ -80,6 +93,13 @@ function DetailNavigation() {
   );
 }
 
+function SettingsCatalog() {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const navigate = useNavigate();
+  useSettingsEscape(rootRef, true, () => navigate('/away'));
+  return <div ref={rootRef}><SkillhubHomeView embedded /></div>;
+}
+
 function CatalogHarness({ entry = '/skillhub/local' }: {
   entry?: string | { pathname: string; state: unknown };
 }) {
@@ -96,7 +116,7 @@ function CatalogHarness({ entry = '/skillhub/local' }: {
           <Route path=":kind/project/:hash/:name" element={<DetailNavigation />} />
           </Route>
         </Route>
-        <Route path="/settings" element={<SkillhubHomeView embedded />} />
+        <Route path="/settings" element={<SettingsCatalog />} />
         <Route path="*" element={null} />
       </Routes>
     </MemoryRouter>
@@ -122,6 +142,10 @@ function selectLocalAndSearch() {
 beforeEach(() => {
   mocks.user = null;
   mocks.dataOwnerId = 'owner-a';
+  mocks.store.sources = [];
+  mocks.store.error = null;
+  mocks.store.loading = false;
+  mocks.refresh.mockReset();
   mocks.store.skills = ['calendar-tools', 'design-tools'].map((name) => ({
     id: name, urlKey: `skill/global/${name}`, name, engine: 'claude-code',
     kind: 'skill', scope: 'global', linkedEngines: [],
@@ -132,9 +156,107 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Skill home navigation', () => {
+  it.each(['overall', 'partial'] as const)('offers recovery from a %s scan failure', (failure) => {
+    if (failure === 'overall') mocks.store.error = 'temporary scan preparation failure';
+    else mocks.store.sources = [{ kind: 'skill', scope: 'project', projectRoot: '/denied', path: '/denied',
+      status: { state: 'error', message: 'projectRoot is not owned' } }];
+    const view = renderCatalog('/skillhub/local?tab=local');
+    const retry = screen.getByRole('button', { name: 'skillhub.unifiedDetail.retry' });
+    mocks.refresh.mockImplementation(() => { mocks.store.loading = true; return Promise.resolve([]); });
+    fireEvent.click(retry);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    view.rerender(<CatalogHarness entry="/skillhub/local?tab=local" />);
+    expect((screen.getByRole('button', { name: 'skillhub.unifiedDetail.retry' }) as HTMLButtonElement).disabled).toBe(true);
+    mocks.store.loading = false;
+    mocks.store.error = null;
+    mocks.store.sources = [];
+    view.rerender(<CatalogHarness entry="/skillhub/local?tab=local" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('calendar-tools')).toBeTruthy();
+  });
+
+  it('shows partial scan diagnostics without removing available skill cards', () => {
+    mocks.store.sources = [{ kind: 'skill', scope: 'project', projectRoot: '/denied', path: '/denied',
+      status: { state: 'error', message: 'projectRoot is not owned' } }];
+    renderCatalog('/skillhub/local?tab=local');
+    expect(screen.getByRole('alert').textContent).toContain('skillhub.home.scanIncomplete');
+    expect(screen.getByText('calendar-tools')).toBeTruthy();
+    expect(screen.queryByText('projectRoot is not owned')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText(/projectRoot is not owned/).textContent).toContain('/denied');
+  });
+
   it('still opens a fresh catalog on Public', () => {
     renderCatalog();
     expectTab('public');
+  });
+
+  it('opens the manual skill migration destination on Local with file import available', () => {
+    mocks.store.skills = [];
+    renderCatalog(checklistRoute({
+      id: 'skill-manual:notes', kind: 'skill-manual', label: 'notes', ref: 'notes',
+    }));
+
+    expectTab('local');
+    expect(screen.getByRole('button', { name: 'skillhub.home.importAria' }).hasAttribute('disabled'))
+      .toBe(false);
+  });
+
+  it('reopens Local and clears stale search when opening or advancing a manual skill at the same URL', async () => {
+    const nativeAbortController = transferableAbortController();
+    vi.stubGlobal('AbortController', nativeAbortController.constructor);
+    vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
+    const previousUrl = window.location.href;
+    const previousState = window.history.state;
+    const previousApi = window.electronAPI;
+    let checklist: SetupMigrationChecklistItem[] = ['one', 'two', 'three'].map((name) => ({
+      id: `skill-manual:${name}`, kind: 'skill-manual', label: name, ref: name,
+    }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      ...previousApi,
+      setupMigration: {
+        state: async () => ({ lastRun: { sourceName: 'Source', checklist } }),
+        dismiss: async ({ id }: { id: string }) => {
+          checklist = checklist.map((item) => item.id === id ? { ...item, done: true } : item);
+        },
+      },
+    } });
+    window.history.replaceState(null, '', '#/settings');
+    const router = createHashRouter([{
+      element: <><NavigationControls /><Outlet /></>,
+      children: [
+        { path: '/settings', element: <SetupMigrationSection /> },
+        { element: <SkillhubLocalLayout />, children: [{ path: '/skillhub/local', element: null }] },
+      ],
+    }]);
+    mocks.router = router;
+    try {
+      render(<><SetupMigrationWalkthroughBar /><RouterProvider router={router} /></>);
+      fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.checklist.startAll' }));
+      await waitFor(() => expectTab('local'));
+      const destination = window.location.hash;
+
+      for (const action of ['open', 'skip', 'next']) {
+        fireEvent.change(screen.getByRole('textbox', { name: 'skillhub.home.search' }), { target: { value: 'notes' } });
+        fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.catalogFilter.public' }));
+        expectTab('public');
+        expect(window.location.hash).toBe(destination);
+        fireEvent.click(screen.getByRole('button', { name: `setupMigration.walkthrough.${action}` }));
+        await waitFor(() => expectTab('local'));
+        expect((screen.getByRole('textbox', { name: 'skillhub.home.search' }) as HTMLInputElement).value).toBe('');
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: 'Browser Back' }));
+      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/settings'));
+    } finally {
+      act(() => stopSetupMigrationWalkthrough());
+      cleanup();
+      router.dispose();
+      mocks.router = null;
+      window.history.replaceState(previousState, '', previousUrl);
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previousApi });
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([
@@ -177,6 +299,48 @@ describe('Skill home navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Browser Back' }));
     expect(screen.getByTestId('location').textContent).toBe('/before');
   });
+
+  it.each([
+    ['/skillhub/local', true], ['/skillhub/local', false],
+    ['/settings?tab=ghosts#catalog', true], ['/settings?tab=ghosts#catalog', false],
+  ] as const)(
+    'commits Chinese search only after composition ends in %s (native IME flag: %s)',
+    (entry, isComposing) => {
+      mocks.store.skills[0].name = '中文技能';
+      renderCatalog(entry);
+      fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+      const input = screen.getByRole('textbox', { name: 'skillhub.home.search' }) as HTMLInputElement;
+      const initialState = screen.getByTestId('navigation-state').textContent;
+      input.focus();
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: 'zhong' } });
+      expect(input.value).toBe('zhong');
+      expect(screen.getByTestId('navigation-state').textContent).toBe(initialState);
+      expect(screen.getByRole('button', { name: /design-tools/ })).toBeTruthy();
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape', isComposing, bubbles: true, cancelable: true,
+      });
+      fireEvent(input, escape);
+      expect(escape.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe('zhong');
+
+      fireEvent.change(input, { target: { value: '中文' } });
+      fireEvent.compositionEnd(input, { data: '中文' });
+      expect(screen.getByRole('textbox', { name: 'skillhub.home.search' })).toBe(input);
+      expect(input.value).toBe('中文');
+      expect(document.activeElement).toBe(input);
+      expect(JSON.parse(screen.getByTestId('navigation-state').textContent!).skillhubHome.query)
+        .toBe('中文');
+      expect(screen.getByRole('button', { name: /中文技能/ })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /design-tools/ })).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: /中文技能/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Detail Back' }));
+      expect((screen.getByRole('textbox', { name: 'skillhub.home.search' }) as HTMLInputElement).value)
+        .toBe('中文');
+    },
+  );
 
   it.each([
     ['global', 'Detail Back'], ['global', 'Browser Back'],

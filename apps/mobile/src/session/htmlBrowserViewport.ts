@@ -1,4 +1,3 @@
-/** Geometry only: the page receives no native callback, path, token or capability. */
 export interface BrowserInsets { top: number; right: number; bottom: number; left: number }
 export interface BrowserFrame { x: number; y: number; width: number; height: number }
 export interface BrowserViewport {
@@ -10,7 +9,6 @@ export interface BrowserViewport {
   availableHeight: number;
 }
 
-/** All inputs are native window points; insets are relative to the measured WebView. */
 export function browserViewport(frame: BrowserFrame, controls: BrowserInsets, keyboard: BrowserFrame | null): BrowserViewport {
   const clamp = (value: number, max: number) => Math.max(0, Math.min(max, value));
   const bounded = {
@@ -20,8 +18,6 @@ export function browserViewport(frame: BrowserFrame, controls: BrowserInsets, ke
   const overlaps = keyboard && keyboard.width > 0 && keyboard.height > 0
     && keyboard.x < frame.x + frame.width && keyboard.x + keyboard.width > frame.x
     && keyboard.y < frame.y + frame.height && keyboard.y + keyboard.height > frame.y;
-  // A floating keyboard conservatively reserves everything below its top edge.
-  // If Android already resized this view above the keyboard, overlap is zero.
   const bottom = Math.max(bounded.bottom, overlaps ? clamp(frame.y + frame.height - keyboard.y, frame.height) : 0);
   const insets = { ...bounded, bottom };
   return {
@@ -31,7 +27,6 @@ export function browserViewport(frame: BrowserFrame, controls: BrowserInsets, ke
   };
 }
 
-/** Reinstalled for each document and native update; old page listeners are removed. */
 export function browserViewportScript(viewport: BrowserViewport): string {
   return `(() => {
     const native = ${JSON.stringify(viewport)};
@@ -116,7 +111,6 @@ export function browserViewportScript(viewport: BrowserViewport): string {
   })(); true;`;
 }
 
-/** UIKit offset includes the negative initial contentInset; window.scrollY does not. */
 export function browserViewportScrollScript(x: number, y: number): string {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return 'true;';
   return `window[Symbol.for('cindy.browserViewport.offset')] = ${JSON.stringify({ x, y })};

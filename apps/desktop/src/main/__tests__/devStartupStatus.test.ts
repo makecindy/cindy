@@ -12,8 +12,11 @@ import {
   recordDesktopDevAuthStartupResult,
   recordDesktopDevLocalDbStartupResult,
   observeDesktopStartupResult,
+  enableDesktopDevQuitRequests,
 } from '../devStartupStatus.js';
 import { withLocalProfileMigrationStartupBarrier } from '../localProfileDataMigration.js';
+import { desktopRuntimeKind } from '../hostDelegationEnv.js';
+import { findConcurrentLiveInstancePids } from '../concurrentInstanceScan.js';
 
 const readIdentity = vi.hoisted(() => vi.fn());
 vi.mock('../desktopProcessIdentity.js', () => ({ readDesktopProcessIdentity: readIdentity }));
@@ -35,6 +38,44 @@ describe('devStartupStatus', () => {
     cleanup?.();
     delete process.env.XDT_DESKTOP_DEV_STARTUP_STATUS_FILE;
     fs.rmSync(tempDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('consumes only a live quit request for this instance, once, and cleans up its watcher', async () => {
+    cleanup = await beginDesktopDevInstance({ userDataDir: tempDir, dbFilePrefix: 'cindy',
+      rootDir: tempDir, passive: false, isolated: true, pid: 4242 });
+    const recordPath = path.join(tempDir, '.dev-instances', '4242.json');
+    const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+    expect(record.quitRequestProtocol).toBeUndefined();
+    let changed!: () => void;
+    vi.spyOn(fs, 'watchFile').mockImplementation(((_file: unknown, _options: unknown, listener: () => void) => {
+      changed = listener;
+    }) as typeof fs.watchFile);
+    const unwatch = vi.spyOn(fs, 'unwatchFile').mockImplementation(() => {});
+    const quit = vi.fn();
+    const stop = enableDesktopDevQuitRequests(quit);
+    const requestPath = path.join(tempDir, '.dev-instances', `${record.pid}-${record.instanceId}.quit`);
+    try {
+      markDesktopDevWindowReady();
+      markDesktopDevReady();
+      expect(JSON.parse(fs.readFileSync(recordPath, 'utf8')).quitRequestProtocol).toBe(1);
+      const request = { action: 'quit', pid: record.pid, instanceId: record.instanceId, expiresAt: Date.now() + 20_000 };
+      for (const invalid of [
+        { ...request, instanceId: 'old-instance' }, { ...request, pid: 999 },
+        { ...request, expiresAt: Date.now() - 1 }, { ...request, expiresAt: Date.now() + 60_000 },
+        { ...request, action: 'other' },
+      ]) {
+        fs.writeFileSync(requestPath, JSON.stringify(invalid));
+        changed();
+      }
+      expect(quit).not.toHaveBeenCalled();
+      fs.writeFileSync(requestPath, JSON.stringify(request));
+      changed();
+      changed();
+      expect(quit).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+    expect(unwatch).toHaveBeenCalledWith(requestPath, changed);
+    expect(fs.existsSync(requestPath)).toBe(false);
   });
 
   it('marks startup ready only after both the window and application are ready', async () => {
@@ -102,6 +143,24 @@ describe('devStartupStatus', () => {
     ).toMatchObject({ processIdentity: identity, startedAtMs: 100, state: 'ready' });
   });
 
+  it.each([
+    [{ CINDY_HOST_API: 'http://127.0.0.1:4100' }, 'client'],
+    [{ CINDY_HOST_API: '   ' }, 'embedded'],
+    [{}, 'embedded'],
+  ] as const)('records the runtime a Node Host reads (%o: %s), and the registry scan still sees it', async (env, runtime) => {
+    cleanup = await beginDesktopDevInstance({ userDataDir: tempDir, dbFilePrefix: 'cindy', rootDir: tempDir,
+      passive: false, isolated: false, pid: 4242, runtime: desktopRuntimeKind(env) });
+    const record = JSON.parse(fs.readFileSync(path.join(tempDir, '.dev-instances', '4242.json'), 'utf8'));
+    expect(record.runtime).toBe(runtime);
+    expect(record.schemaVersion).toBe(1);
+    const live = await findConcurrentLiveInstancePids({
+      readdir: (dir) => fs.promises.readdir(dir), readFile: (file) => fs.promises.readFile(file, 'utf8'),
+      readlink: (file) => fs.promises.readlink(file), lstat: (file) => fs.promises.lstat(file),
+      selfPid: () => -1, isPidAlive: (pid) => pid === 4242, readProcessIdentity: () => null,
+    }, tempDir);
+    expect(live).toEqual([4242]);
+  });
+
   it('does not delay bootstrap for OS identity and preserves readiness on late enrichment', async () => {
     const identity = { startedAtMs: 50, executablePath: path.join(tempDir, 'Cindy') };
     let resolveIdentity!: (value: typeof identity) => void;
@@ -109,8 +168,6 @@ describe('devStartupStatus', () => {
       resolveIdentity = resolve;
     });
     readIdentity.mockReturnValue(pending);
-    // Must settle while the OS query is still pending, before bootstrap can
-    // register its pre-ready protocols. Awaiting the probe here would deadlock.
     cleanup = await beginDesktopDevInstance({
       userDataDir: tempDir,
       dbFilePrefix: 'cindy',
@@ -263,8 +320,6 @@ describe('devStartupStatus', () => {
     });
     markDesktopDevWindowReady();
 
-    // The stale background flow resolves as logged out after authStateEpoch changes,
-    // while authManager's live state already contains the manually logged-in user.
     const pendingAuth = Promise.resolve({ isAuthenticated: false, user: null });
     recordDesktopDevAuthStartupResult({ isAuthenticated: false, user: null }, pendingAuth, () => ({
       isAuthenticated: true,

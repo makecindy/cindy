@@ -1,3 +1,4 @@
+import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import { i18n } from '@/i18n';
@@ -23,7 +24,6 @@ import {
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { serializeComposerDocument } from '@/session/composerDocument';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -118,7 +118,6 @@ describe('hasActiveOutboxHandoff', () => {
     expect(hasActiveOutboxHandoff([record({ suspended: true }), later], target, online, none)).toBe(false);
     expect(hasActiveOutboxHandoff([record({ cancelRequested: true }), later], target, online, none)).toBe(false);
     expect(hasActiveOutboxHandoff([record({ state: 'confirming', error: '待确认' }), later], target, online, none)).toBe(false);
-    // 已移交被控端的记录不挡队首,下一条正常推进照样算。
     expect(hasActiveOutboxHandoff([
       record({ state: 'host-owned', retrySafe: true, cancelRequested: true }),
       later,
@@ -132,7 +131,6 @@ describe('hasActiveOutboxHandoff', () => {
 
   it('已进被控端队列或已回流进历史的条目不算交接', () => {
     expect(hasActiveOutboxHandoff([record({ state: 'host-owned', retrySafe: true })], target, online, new Set(['client-1']))).toBe(false);
-    // 历史已确认的 clientId 同样走这个集合:快速 turn 结束后不必等 outbox 对账。
     expect(hasActiveOutboxHandoff([
       record({ state: 'host-owned', retrySafe: true }),
       record({ state: 'host-owned', retrySafe: true, item: { sessionId: 'session-1', clientId: 'client-2' } as ReturnType<typeof record>['item'] }),
@@ -385,7 +383,6 @@ describe('outboxItemWithUpload / outboxItemWithUploadFailure', () => {
       ],
     });
     expect(outboxItemReady(item)).toBe(false);
-    // 后入队的先完成:槽序不受完成顺序影响。
     const late = attachmentFor('late.jpg');
     const early = attachmentFor('early.jpg');
     item = outboxItemWithUpload(item, 'u-2', late);
@@ -474,6 +471,23 @@ describe('outboxDisplayItem', () => {
     expect(enqueueFailed.errorText).toBe('RPC boom');
   });
 
+  it('发件箱整条失败时只在投递记下的那张图上标失败,其余图不再转圈;入队失败不标图片', () => {
+    const base = buildOutboxItem({
+      clientId: 'c-1', sessionId: 's-1', text: 'hi', permissionModeAtSend: 'ask', readyAttachments: [],
+      claimedUploads: [
+        { localId: 'u-a', failed: false, kind: 'image', previewUri: 'file:///tmp/a.jpg' },
+        { localId: 'u-b', failed: false, kind: 'image', previewUri: 'file:///tmp/b.jpg' },
+      ],
+    });
+    const failed = { ...base, phase: 'failed' as const, enqueueError: 'upload failed', failedUploadSlot: 1 };
+    expect(outboxDisplayItem(failed).thumbnails.map(({ key, uploading, failed: bad }) => ({ key, uploading, failed: bad }))).toEqual([
+      { key: 'c-1-slot-0', uploading: false, failed: undefined },
+      { key: 'c-1-slot-1', uploading: false, failed: true },
+    ]);
+    const enqueueFailed = { ...base, phase: 'failed' as const, enqueueError: 'RPC boom' };
+    expect(outboxDisplayItem(enqueueFailed).thumbnails.some((thumb) => thumb.failed)).toBe(false);
+  });
+
   it('图片槽出缩略格(本地预览 / 落定 ossRef / 上传中态),文件槽走计数行', () => {
     let item = buildOutboxItem({
       clientId: 'c-1',
@@ -488,7 +502,6 @@ describe('outboxDisplayItem', () => {
       ],
     });
     let display = outboxDisplayItem(item);
-    // 就绪图:本地预览 + ossRef 双源;上传中图:仅本地预览,uploading 真;pdf 不进缩略条。
     expect(display.thumbnails).toEqual([
       {
         key: 'c-1-slot-0',
@@ -500,7 +513,6 @@ describe('outboxDisplayItem', () => {
     ]);
     expect(display.fileCount).toBe(1);
     expect(display.fileNames).toEqual(['scan.pdf']);
-    // 上传落定后:uploading 归零,ossRef 补上,本地预览保留(第一帧到落定零跳变)。
     item = outboxItemWithUpload(item, 'u-img', attachmentFor('landed.jpg'));
     display = outboxDisplayItem(item);
     expect(display.thumbnails[1]).toEqual({
@@ -548,4 +560,19 @@ describe('outboxWithUploadResult / outboxOwnsUpload / replaceOutboxItem', () => 
     const replaced = replaceOutboxItem(items, { ...item, text: 'changed' });
     expect(replaced[0]?.text).toBe('changed');
   });
+});
+
+it('preserves external share order across completed and pending durable slots', () => {
+  const later = attachmentFor('second.pdf');
+  const item = itemWith({
+    readyAttachments: [later], readyPreviews: ['file:///stage/second'],
+    claimedUploads: [{ localId: 'first', failed: false, kind: 'file', name: 'first.pdf', previewUri: 'file:///share/first' }],
+    attachmentOrder: incomingShareSlotOrder([{ batchId: 'batch', index: 1 }, { batchId: 'batch', index: 0 }]),
+  });
+  expect(item.attachmentSlots).toEqual([null, later]);
+  expect(item.slotByLocalId.first).toBe(0);
+  expect(item.slotMeta.map(meta => meta.name)).toEqual(['first.pdf', 'second.pdf']);
+  expect(item.slotMeta.map(meta => meta.previewUri)).toEqual(['file:///share/first', 'file:///stage/second']);
+  const complete = outboxItemWithUpload(item, 'first', attachmentFor('first.pdf'));
+  expect(outboxItemAttachments(complete).map(attachment => attachment.name)).toEqual(['first.pdf', 'second.pdf']);
 });

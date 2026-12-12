@@ -1,19 +1,3 @@
-/**
- * cindy-docs/inspect_pdf.ts —— 回读一份 PDF 的结构,做产出自检。
- *
- * 为什么需要它:生成 PDF 最常见、也最难自查的翻车是「文件生成了,打开是白的」——
- * 字节数完全正常(PDF 结构、字体、元数据都在),光看 bytes 判断不出来。模型不回读
- * 就交付,用户打开才发现,这是最坏的顺序。
- *
- * 本工具给的是**确定性证据**而不是猜测:某页 textChars=0 且 drawOps=0 且
- * imageOps=0,那它就是白的;12 页而不是预期的 2 页,说明分页样式没生效;
- * 页面尺寸不是 A4,说明 pageSize 传错了。
- *
- * 【不产出图片】本工具返回结构与文本,不做位图渲染 —— 见 README/PR 说明:
- * 把 PDF 栅格成 PNG 在 Node 侧需要引入原生 canvas 绑定(打包链路改造 + 每平台
- * 二进制),代价与收益不匹配。空白/串页/尺寸错这几类真实翻车,结构证据已经能定死。
- */
-
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -30,17 +14,12 @@ import {
 import { errorPayload, okPayload } from './_payload.js';
 import type { DocsMcpSessionCtx, InspectPdfFn } from './types.js';
 
-/** 解析超时。结构读取比渲染轻得多,15 秒足够;卡住通常意味着文件损坏。 */
 export const INSPECT_PDF_TIMEOUT_MS = 15_000;
-/** 单次最多检查多少页 —— 页数越多算子表解析越贵,而自检并不需要通读全文。 */
 const DEFAULT_MAX_PAGES = 10;
 const HARD_MAX_PAGES = 50;
-/** 每页文本预览字符数。够判断"这页装的是不是我以为的内容",又不撑爆上下文。 */
 const PREVIEW_CHARS = 400;
-/** 输入上限:超大 PDF 解析会顶满 utility process 的内存预算。 */
 const MAX_INPUT_BYTES = 64 * 1024 * 1024;
 
-/** 常见纸张(pt),用于把裸数字翻译成人能对照的名字。允许 2pt 误差。 */
 const PAPER_SIZES: ReadonlyArray<{ name: string; w: number; h: number }> = [
   { name: 'A3', w: 841.89, h: 1190.55 },
   { name: 'A4', w: 595.28, h: 841.89 },
@@ -56,7 +35,6 @@ function describePaper(width: number, height: number): string {
     if (near(width, paper.w) && near(height, paper.h)) return paper.name;
     if (near(width, paper.h) && near(height, paper.w)) return `${paper.name} landscape`;
   }
-  // 非标准尺寸直接报英寸,比报 pt 更容易被人对照。
   return `${(width / 72).toFixed(2)}×${(height / 72).toFixed(2)} in`;
 }
 
@@ -71,7 +49,8 @@ const DESCRIPTION = [
   '',
   '【怎么判读】',
   '- blankPages 非空 → 那几页是结构上确定为空的,大概率 CSS 把内容藏了或外部资源没加载上,重做;',
-  '- visibilityUnverified=true → 某页算子解析未完成,未做位图级可见性确认,结构检查证据不完整;请重试或人工打开确认,不要把 verdict 当作视觉验收;',
+  '- visibilityUnverified=true → 某页算子或文字解析未完成,未做位图级可见性确认,结构检查证据不完整;请重试或人工打开确认,不要把 verdict 当作视觉验收;',
+  '- textError 非空 → 解析器读不出该页文字,textChars=0 不代表没有文字;常见于引用了原文件的页,用其他阅读器打开该页确认,不要仅凭此判定生成失败;',
   '- numPages 远超预期 → 分页样式没生效(检查 page-break / break-inside);',
   '- paper 不是你要的尺寸 → render_pdf 的 pageSize 传错了;',
   '- textPreview 和你写的内容对不上 → 装错了内容或页序错乱。',
@@ -220,15 +199,15 @@ export function registerInspectPdfTool(
         const visibilityUnverifiedPages = decorated
           .filter((p) => p.visibilityUnverified)
           .map((p) => p.page);
+        const textErrorPages = decorated
+          .filter((p) => p.textError !== undefined)
+          .map((p) => p.page);
         const inspectedPageNumbers = new Set(decorated.map((page) => page.page));
         let accumulatedThrough = Math.min(inspectedThrough, inspection.numPages);
         while (inspectedPageNumbers.has(accumulatedThrough + 1)) accumulatedThrough += 1;
         const partial = accumulatedThrough < inspection.numPages;
         const nextPages: number[] = [];
         if (partial) {
-          // numPages is untrusted PDF metadata. Never allocate an array sized by
-          // that declaration. Advance only through pages proven contiguous with
-          // the caller's previous cursor, then generate one bounded next batch.
           for (
             let page = accumulatedThrough + 1;
             page <= inspection.numPages && nextPages.length < maxPages;
@@ -263,7 +242,7 @@ export function registerInspectPdfTool(
             : accumulatedVisibilityUnverified
               ? {
                   verdict: 'warning',
-                  warning: `${visibilityUnverifiedPages.length > 0 ? `第 ${visibilityUnverifiedPages.join('、')} 页的结构算子解析未完成` : '此前批次存在结构算子解析未完成的页面'},未做位图级可见性确认,检查证据不完整。请重试并在必要时打开 PDF 确认。${coverageWarning ? ` ${coverageWarning}` : ''}`,
+                  warning: `${visibilityUnverifiedPages.length > 0 ? `第 ${visibilityUnverifiedPages.join('、')} 页的结构算子解析未完成` : '此前批次存在结构算子解析未完成的页面'},未做位图级可见性确认,检查证据不完整。${textErrorPages.length > 0 ? `其中第 ${textErrorPages.join('、')} 页是解析器读不出文字(见 textError),可能是解析器兼容性问题而非文件损坏。` : ''}请重试并在必要时打开 PDF 确认。${coverageWarning ? ` ${coverageWarning}` : ''}`,
                 }
               : partial
                 ? { verdict: 'incomplete', warning: coverageWarning! }
@@ -292,7 +271,7 @@ export function registerInspectPdfTool(
           timedOut ? 'INSPECT_TIMEOUT' : 'INSPECT_FAILED',
           timedOut
             ? `解析超过 ${INSPECT_PDF_TIMEOUT_MS / 1000} 秒被中止,文件可能损坏或过于复杂。`
-            : `读取 PDF 失败:${message}。如果这是刚生成的文件,说明生成环节就出了问题,请重做而不是交付。`,
+            : `读取 PDF 失败:${message}。可能是文件损坏,也可能是解析器兼容性问题;先用其他阅读器打开确认。打不开或内容缺失就重做,不要交付。`,
           { message },
         );
       }

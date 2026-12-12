@@ -1,22 +1,30 @@
 import WebSocket from 'ws';
 import type { ClientRequest, IncomingMessage } from 'node:http';
-import type { AsrEvent, AsrProvider, AudioTrace } from '@cindy/voice-input-core';
+import {
+  buildElevenLabsScribeKeyterms,
+  type AsrEvent,
+  type AsrProvider,
+  type AsrRecognitionHints,
+  type AudioTrace,
+} from '@cindy/voice-input-core';
+import { SCRIBE_REALTIME_MODEL } from '../../shared/voiceInputAsrProfiles.js';
 import { createLogger } from '../logger.js';
-import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.js';
+import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
 import { elevenLabsLanguageCode } from './language.js';
 import { mergeRecoveredTranscript } from './transcriptMerge.js';
 
 type ElevenLabsScribeProviderOptions = {
+  model?: string;
   apiKey?: string;
   proxyApiKey?: string;
   baseUrl?: string;
   sourceLanguage?: string;
+  recognitionHints?: AsrRecognitionHints;
   vadSilenceThresholdSecs?: number;
   connectTimeoutMs?: number;
 };
 
 const ELEVENLABS_REALTIME_BASE_URL = 'https://api.elevenlabs.io';
-const SCRIBE_REALTIME_MODEL = 'scribe_v2_realtime';
 const FLUSH_SEND_TIMEOUT_MS = 1_500;
 const FLUSH_STABLE_TIMEOUT_MS = 2_000;
 const STOP_DRAIN_TIMEOUT_MS = 1_000;
@@ -35,18 +43,13 @@ type ReplayAudioChunk = {
   addedAt: number;
 };
 
-/**
- * Main-process ElevenLabs Scribe realtime provider.
- *
- * The provider treats Scribe `partial_transcript` messages as mutable snapshots
- * of the current uncommitted segment, then exposes one provider-neutral draft:
- * committed prefix plus the latest partial snapshot.
- */
 export class ElevenLabsScribeProvider implements AsrProvider {
   private readonly apiKey?: string;
   private readonly proxyApiKey?: string;
+  private readonly model: string;
   private readonly baseUrl: string;
   private readonly sourceLanguage: string;
+  private readonly recognitionHints?: AsrRecognitionHints;
   private readonly vadSilenceThresholdSecs: number;
   private readonly connectTimeoutMs: number;
   private socket?: WebSocket;
@@ -69,10 +72,20 @@ export class ElevenLabsScribeProvider implements AsrProvider {
   constructor(options: ElevenLabsScribeProviderOptions) {
     this.apiKey = options.apiKey;
     this.proxyApiKey = options.proxyApiKey;
+    this.model = options.model ?? SCRIBE_REALTIME_MODEL;
     this.baseUrl = options.baseUrl ?? ELEVENLABS_REALTIME_BASE_URL;
     this.sourceLanguage = options.sourceLanguage ?? 'auto';
+    this.recognitionHints = options.recognitionHints;
     this.vadSilenceThresholdSecs = options.vadSilenceThresholdSecs ?? 1.5;
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+  }
+
+  readonly endpointing = 'acoustic' as const;
+
+  private segmentCallback?: (segment: import('@cindy/voice-input-core').AsrSegment) => void;
+
+  onSegment(callback: (segment: import('@cindy/voice-input-core').AsrSegment) => void): void {
+    this.segmentCallback = callback;
   }
 
   onEvent(callback: (event: AsrEvent) => void): void {
@@ -96,11 +109,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
       credential: this.apiKey ? 'elevenlabs-api-key' : 'proxy-api-key',
     });
 
-    // agent:`ws` 不吃系统代理,境外 wss 上游在「系统代理」模式下连不上;
-    // 直连时为 undefined,行为与不传一致(见 maker-host/outbound-fetch)。
     const agent = await createOutboundHttpAgent(url);
-    // 代理解析是一次异步往返,期间用户可能已经松手停录(stop 只置标志、看不到还没
-    // 建出来的 socket)。停了就别再建连,否则留下一条没人回收的 socket。
     if (this.stopRequested) return;
     const socket = new WebSocket(url, {
       headers: this.buildHeaders(),
@@ -147,9 +156,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
         }
         reject(error);
       };
-      // Match the other realtime ASR providers: startup must either reach the
-      // provider's ready barrier or fail with a concrete network/handshake
-      // reason before renderer falls back to its generic start watchdog.
       const connectTimer = setTimeout(() => {
         log.warn('elevenlabs scribe connection timed out before ready', {
           timeoutMs: this.connectTimeoutMs,
@@ -259,7 +265,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     try {
       await settleWithin(this.sendTail, STOP_DRAIN_TIMEOUT_MS);
     } catch {
-      // sendTail errors are already reported through the ASR event callback.
     }
     this.sendTail = Promise.resolve();
     this.teardownSocketForReconnect();
@@ -289,9 +294,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     this.teardownSocketForReconnect();
     this.sendTail = Promise.resolve();
     this.recoveryPartialPrefix = partialPrefix;
-    // openSocket() owns the provider startup boundary, including connect
-    // timeout and handshake failure. Reusing that single boundary here keeps
-    // recovery failure logs consistent with first-start failures.
     await this.openSocket();
     if (this.stopRequested) {
       this.teardownSocketForReconnect();
@@ -323,9 +325,11 @@ export class ElevenLabsScribeProvider implements AsrProvider {
 
   private buildUrl(): string {
     return buildElevenLabsScribeRealtimeUrl({
+      model: this.model,
       baseUrl: this.baseUrl,
       sourceLanguage: this.sourceLanguage,
       vadSilenceThresholdSecs: this.vadSilenceThresholdSecs,
+      recognitionHints: this.recognitionHints,
     });
   }
 
@@ -421,6 +425,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
       changedFromPrevious: previous !== partial,
       draftChars: draft.length,
     });
+    this.segmentCallback?.({ id: String(this.committedSegments.length), text: partial, final: false });
     this.callback({ type: 'partial', text: draft, at: Date.now() });
   }
 
@@ -428,6 +433,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     const committed = mergeRecoveredTranscript(this.recoveryPartialPrefix, text);
     if (!hasSpeechContent(committed) || this.isDuplicateStable(committed)) return;
 
+    this.segmentCallback?.({ id: String(this.committedSegments.length), text: committed, final: true });
     this.committedSegments.push(committed);
     this.currentPartial = '';
     this.recoveryPartialPrefix = '';
@@ -510,12 +516,15 @@ export class ElevenLabsScribeProvider implements AsrProvider {
 
 export function buildElevenLabsScribeRealtimeUrl(input: {
   baseUrl: string;
+  model?: string;
   sourceLanguage?: string;
   vadSilenceThresholdSecs?: number;
+  keyterms?: readonly string[];
+  recognitionHints?: AsrRecognitionHints;
 }): string {
   const url = new URL(joinProxyPath(input.baseUrl, '/v1/speech-to-text/realtime'));
   url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
-  url.searchParams.set('model_id', SCRIBE_REALTIME_MODEL);
+  url.searchParams.set('model_id', input.model ?? SCRIBE_REALTIME_MODEL);
   url.searchParams.set('audio_format', 'pcm_16000');
   url.searchParams.set('commit_strategy', 'vad');
   url.searchParams.set('include_timestamps', 'false');
@@ -524,6 +533,10 @@ export function buildElevenLabsScribeRealtimeUrl(input: {
 
   const language = elevenLabsLanguageCode(input.sourceLanguage ?? 'auto');
   if (language) url.searchParams.set('language_code', language);
+  const keyterms = input.keyterms ?? buildElevenLabsScribeKeyterms(input.recognitionHints);
+  for (const term of keyterms) {
+    url.searchParams.append('keyterms', term);
+  }
   return url.toString();
 }
 

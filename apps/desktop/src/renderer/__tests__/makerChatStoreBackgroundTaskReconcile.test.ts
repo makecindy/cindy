@@ -1,16 +1,7 @@
-/**
- * makerChatStoreBackgroundTaskReconcile.test.ts
- * ---------------------------------------------------------------------------
- * 后台任务 stale running 对账自愈(终态 agent_task_update 丢失后的收口):
- *   - seedBackgroundTaskSnapshots + staleRunningCandidates:候选集内、仍
- *     running、不在快照中的 claude-code 条目收口为 stopped;快照命中 / 非候选 /
- *     非 claude-code / 已终态条目一律不动;收口后迟到的真实事件仍能覆盖。
- *   - captureRunningClaudeTaskIds:候选集捕获口径。
- *   - initGlobalListeners 的活动熄灭触发:active:false → 延迟拉快照对账;
- *     active:true 取消;远程会话豁免;无 running 条目不发 IPC。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+const logMocks = vi.hoisted(() => ({ warn: vi.fn() }));
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
@@ -48,7 +39,7 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: logMocks.warn,
     error: vi.fn(),
   }),
 }));
@@ -69,8 +60,6 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
-// 远程判定按 id 前缀 + 可动态标记的集合,便于测「远程会话豁免对账」以及
-// 「调度后、触发前才识别为远程」的粘滞复查分支。
 const transportMocks = vi.hoisted(() => ({ dynamicRemoteIds: new Set<string>() }));
 const isMockRemote = (sessionId: string): boolean =>
   sessionId.startsWith('remote-') || transportMocks.dynamicRemoteIds.has(sessionId);
@@ -122,7 +111,6 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
       const tasks = makerChatStore.getSnapshot(sid).taskUpdates;
       expect(tasks?.get('t-stale')?.status).toBe('stopped');
       expect(tasks?.get('tu-stale')?.status).toBe('stopped');
-      // 别名键共享同一新对象(isSameAgentTaskAlias 语义不被破坏)
       expect(tasks?.get('t-stale')).toBe(tasks?.get('tu-stale'));
     } finally {
       makerChatStore.purgeSession(sid);
@@ -145,7 +133,6 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
         sid,
         [
           { taskId: 't-alive' },
-          // main 侧快照以 toolUseId 报同一任务(别名命中同样算存活)
           { taskId: 't-alias-renamed', toolUseId: 'tu-alias' },
         ],
         { staleRunningCandidates: candidates },
@@ -164,11 +151,8 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
     try {
       applyTask(sid, { taskId: 't-old', status: 'running', taskType: 'local_agent' });
       const candidates = makerChatStore.captureRunningClaudeTaskIds(sid);
-      // 候选捕获之后才启动的任务(模拟请求在飞窗口)
       applyTask(sid, { taskId: 't-fresh', status: 'running', taskType: 'local_agent' });
-      // 已终态条目
       applyTask(sid, { taskId: 't-done', status: 'completed', taskType: 'local_agent' });
-      // codex 任务:快照通道只覆盖 claude-code,空快照对它没有含义
       makerChatStore.__applyStreamEventForTest(sid, {
         sessionId: sid,
         type: 'agent_task_update',
@@ -201,9 +185,7 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
       });
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t-late')?.status).toBe('stopped');
 
-      // 迟到的 task_notification 终态:stopped → completed(真实结局胜出)
       applyTask(sid, { taskId: 't-late', status: 'completed' });
-      // 迟到的 task_progress:任务实际存活,翻回 running(自愈,不误杀)
       applyTask(sid, { taskId: 't-back', status: 'running' });
 
       const tasks = makerChatStore.getSnapshot(sid).taskUpdates;
@@ -259,12 +241,12 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
   });
 });
 
-// ── 活动熄灭触发的延迟自动对账(initGlobalListeners)─────────────────────────
-
-type FanOutCb = (data: unknown) => void;
+type FanOutCb = (data: unknown, ownerStamp?: unknown) => void;
 
 function makeElectronApiStub(listTasks: ReturnType<typeof vi.fn>) {
   let activityCb: FanOutCb | null = null;
+  let messageCb: FanOutCb | null = null;
+  let remoteCb: FanOutCb | null = null;
   const fanOut = () => () => () => {};
   const stub = {
     maker: {
@@ -284,11 +266,176 @@ function makeElectronApiStub(listTasks: ReturnType<typeof vi.fn>) {
         getProjection: vi.fn(async () => Promise.reject(new Error('n/a in test'))),
       },
     },
-    localDb: { messages: { onCreated: fanOut() } },
-    deviceLink: { onRemotePush: fanOut() },
+    localDb: {
+      messages: {
+        onCreated: vi.fn((cb: FanOutCb) => {
+          messageCb = cb;
+          return () => {
+            messageCb = null;
+          };
+        }),
+      },
+    },
+    deviceLink: {
+      onRemotePush: vi.fn((cb: FanOutCb) => {
+        remoteCb = cb;
+        return () => {
+          remoteCb = null;
+        };
+      }),
+    },
   };
-  return { stub, emitActivity: (payload: unknown) => activityCb?.(payload) };
+  return {
+    stub,
+    emitActivity: (payload: unknown) => activityCb?.(payload),
+    emitMessage: (payload: unknown) => messageCb?.(payload),
+    emitRemote: (payload: unknown) => remoteCb?.(payload),
+  };
 }
+
+const optionalSubscriptions = [
+  ['usage', 'onUsageMessageTurnCost', 'usage-message-turn-cost'],
+  ['usage', 'onUsageMessageModelMismatch', 'usage-message-model-mismatch'],
+  ['ghosts', 'onUserMessageBlocked', 'ghosts-user-message-blocked'],
+  ['ghosts', 'onUserMessageRewritten', 'ghosts-user-message-rewritten'],
+  ['ghosts', 'onAssistantMessageRewritten', 'ghosts-assistant-message-rewritten'],
+  ['ghosts', 'onAssistantMessagePending', 'ghosts-assistant-message-pending'],
+  ['ghosts', 'onHookFused', 'ghosts-hook-fused'],
+  ['ghosts', 'onNotify', 'ghosts-notify'],
+  ['ghosts', 'onPreviewOpen', 'ghosts-preview-open'],
+  ['maker', 'onSessionBackgroundActivityChanged', 'session-background-activity-reconcile'],
+] as const;
+
+describe('optional IPC subscription lifecycle (#4655)', () => {
+  const sid = 'optional-ipc-subscriptions';
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    logMocks.warn.mockClear();
+    setDataOwnerGeneration('ipc-owner', 1);
+  });
+
+  afterEach(() => {
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.purgeSession(sid);
+    setDataOwnerGeneration(null, 0);
+    delete (globalThis as { window?: unknown }).window;
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it.each([false, true])(
+    'silently skips absent optional APIs (ghost namespace present: %s)',
+    (hasGhosts) => {
+      const made = makeElectronApiStub(vi.fn());
+      Reflect.deleteProperty(made.stub.maker, 'onSessionBackgroundActivityChanged');
+      Reflect.deleteProperty(made.stub.maker, 'onEvent');
+      const api = { ...made.stub, ...(hasGhosts ? { ghosts: {} } : {}) };
+      (globalThis as { window?: unknown }).window = { electronAPI: api };
+
+      makerChatStore.initGlobalListeners();
+
+      const warnings = logMocks.warn.mock.calls.map(([message]) => message);
+      for (const [, , label] of optionalSubscriptions) {
+        expect(warnings.filter((message) => message.startsWith(`${label}:`))).toEqual([]);
+      }
+      expect(warnings).toContain('maker-event: subscribe is not available; teardown will no-op');
+      expect(api.localDb.messages.onCreated).toHaveBeenCalledTimes(1);
+      expect(api.deviceLink.onRemotePush).toHaveBeenCalledTimes(1);
+      const message = (id: string) => ({
+        id,
+        clientId: id,
+        sessionId: sid,
+        role: 'user',
+        content: id,
+        createdAt: '2026-10-21T00:00:00.000Z',
+      });
+      made.emitMessage({ sessionId: sid, message: message('local-message') });
+      made.emitRemote({
+        channel: 'local-db:messages:created',
+        payload: { sessionId: sid, message: message('remote-message') },
+      });
+      expect(makerChatStore.getSnapshot(sid).messages.map((m) => m.content)).toEqual([
+        'local-message',
+        'remote-message',
+      ]);
+    },
+  );
+
+  it('preserves receivers, event consumption and owner stamps, and unsubscribes exactly once', () => {
+    const made = makeElectronApiStub(vi.fn());
+    const api = { ...made.stub, ghosts: {} };
+    const callbacks = new Map<string, FanOutCb>();
+    const subscriptions = optionalSubscriptions.map(([domain, key, label]) => {
+      const receiver = domain === 'usage' ? api : api[domain];
+      const unsubscribe = vi.fn();
+      const subscribe = vi.fn(function (this: unknown, cb: FanOutCb) {
+        expect(this).toBe(receiver);
+        callbacks.set(label, cb);
+        return unsubscribe;
+      });
+      Object.assign(receiver, { [key]: subscribe });
+      return { subscribe, unsubscribe };
+    });
+    (globalThis as { window?: unknown }).window = { electronAPI: api };
+    makerChatStore.initGlobalListeners();
+    makerChatStore.initGlobalListeners();
+
+    const payload = {
+      sessionId: sid,
+      clientId: 'blocked',
+      ghostId: 'test-ghost',
+      text: 'original',
+    };
+    const stamp = { dataOwnerId: 'ipc-owner', ownerGeneration: 1 };
+    callbacks.get('ghosts-user-message-blocked')?.(payload, { ...stamp, ownerGeneration: 0 });
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    callbacks.get('ghosts-user-message-blocked')?.(payload, stamp);
+    expect(makerChatStore.getSnapshot(sid).messages[0]?.blockedByGhost?.ghostId).toBe('test-ghost');
+    callbacks.get('usage-message-turn-cost')?.({ ...payload, turnCostUsd: 0.25 }, stamp);
+    expect(makerChatStore.getSnapshot(sid).messages[0]?.turnCostUsd).toBe(0.25);
+    callbacks.get('usage-message-turn-cost')?.(
+      { ...payload, turnCostUsd: 9 },
+      { ...stamp, ownerGeneration: 0 },
+    );
+    expect(makerChatStore.getSnapshot(sid).messages[0]?.turnCostUsd).toBe(0.25);
+
+    makerChatStore.__teardownGlobalListeners();
+    makerChatStore.__teardownGlobalListeners();
+    for (const { subscribe, unsubscribe } of subscriptions) {
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    }
+    for (const [, , label] of optionalSubscriptions) {
+      expect(logMocks.warn).not.toHaveBeenCalledWith(expect.stringContaining(`${label}:`));
+    }
+  });
+
+  it.each([undefined, 42])(
+    'warns for every supported API returning %s instead of unsubscribe',
+    (result) => {
+      const made = makeElectronApiStub(vi.fn());
+      const api = { ...made.stub, ghosts: {} };
+      const subscriptions = optionalSubscriptions.map(([domain, key, label]) => {
+        const subscribe = vi.fn(() => result);
+        Object.assign(domain === 'usage' ? api : api[domain], { [key]: subscribe });
+        return { subscribe, label };
+      });
+      (globalThis as { window?: unknown }).window = { electronAPI: api };
+
+      makerChatStore.initGlobalListeners();
+      makerChatStore.__teardownGlobalListeners();
+      for (const { subscribe, label } of subscriptions) {
+        expect(subscribe).toHaveBeenCalledTimes(1);
+        expect(
+          logMocks.warn.mock.calls.filter(
+            ([message]) => message === `${label}: unsubscribe not returned; teardown will no-op`,
+          ),
+        ).toHaveLength(1);
+      }
+    },
+  );
+});
 
 describe('活动熄灭触发的 stale running 对账', () => {
   let emitActivity: (payload: unknown) => void;
@@ -320,7 +467,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
       expect(listTasks).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).toHaveBeenCalledWith(sid);
-      // list promise → seed 的微任务落地
       await vi.advanceTimersByTimeAsync(0);
 
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t1')?.status).toBe('stopped');
@@ -346,8 +492,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
         'running',
       );
 
-      // The bounded retry covers the window in which Bash exits after the first
-      // snapshot but its terminal event is lost.
       await vi.advanceTimersByTimeAsync(3000);
       await vi.advanceTimersByTimeAsync(0);
 
@@ -356,7 +500,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
         'stopped',
       );
 
-      // A task that remains alive after the retry is not polled forever.
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).toHaveBeenCalledTimes(2);
     } finally {
@@ -431,7 +574,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
       expect(listTasks).not.toHaveBeenCalled();
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t1')?.status).toBe('running');
 
-      // 再次熄灭:这次快照证明任务仍在(main 表有它)→ 保持 running
       listTasks.mockResolvedValueOnce({ tasks: [{ taskId: 't1' }] });
       emitActivity({ sessionId: sid, active: false });
       await vi.advanceTimersByTimeAsync(3000);
@@ -447,13 +589,10 @@ describe('活动熄灭触发的 stale running 对账', () => {
     try {
       applyTask(sid, { taskId: 't1', status: 'running', taskType: 'local_agent' });
 
-      // 调度沿:此刻远程注册表尚未水合,会话被当成本机 → 定时器挂上
       emitActivity({ sessionId: sid, active: false });
-      // 触发前:注册表水合,会话被识别为远程
       transportMocks.dynamicRemoteIds.add(sid);
       await vi.advanceTimersByTimeAsync(3000);
 
-      // 触发沿粘滞复查必须拦下:不发本机 IPC,镜像里的 running 不被空快照错误收口
       expect(listTasks).not.toHaveBeenCalled();
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t1')?.status).toBe('running');
     } finally {
@@ -473,11 +612,9 @@ describe('活动熄灭触发的 stale running 对账', () => {
       );
 
       emitActivity({ sessionId: sid, active: false });
-      // timer 到点:粘滞复查通过(此刻仍判本机)、候选捕获、请求发出
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).toHaveBeenCalledWith(sid);
 
-      // 请求在飞期间远程注册表完成会话水合,随后本机空表才落地
       transportMocks.dynamicRemoteIds.add(sid);
       resolveList({ tasks: [] });
       await vi.advanceTimersByTimeAsync(0);
@@ -500,16 +637,11 @@ describe('活动熄灭触发的 stale running 对账', () => {
         'running',
       );
 
-      // 本机会话但没有 running 条目、也没有唤醒桥接(非 wake 型终态不置位):
-      // 调度前粗筛直接跳过。
       applyTask(idleSid, { taskId: 't2', status: 'completed', taskType: 'local_bash' });
       emitActivity({ sessionId: idleSid, active: false });
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).not.toHaveBeenCalled();
 
-      // wake 型终态会置位唤醒桥接(pendingTaskWake):即便没有 running 条目,
-      // 粗筛也要放行对账 —— 迟到 / 误投终态泄漏的桥接正是靠这次权威对账收口
-      // (收口条件与代际语义见 lib/__tests__/pendingTaskWakeBridgeReconcile.test.ts)。
       applyTask(idleSid, { taskId: 't3', status: 'completed', taskType: 'local_agent' });
       emitActivity({ sessionId: idleSid, active: false });
       await vi.advanceTimersByTimeAsync(3000);

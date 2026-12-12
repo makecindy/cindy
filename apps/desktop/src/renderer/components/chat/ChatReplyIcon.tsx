@@ -1,6 +1,5 @@
 import { createLucideIcon } from 'lucide-react';
 
-/** A wide, rounded chat bubble with a short lower tail. */
 export const ChatReplyIcon = createLucideIcon('ChatReply', [
   [
     'path',

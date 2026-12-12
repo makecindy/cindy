@@ -7,7 +7,6 @@ describe('ProductTurnWallClockTracker', () => {
     const tracker = new ProductTurnWallClockTracker();
     expect(tracker.start('session-1', 1_000)).toBe(true);
 
-    // Temporary idle/running boundaries do not consume or restart the clock.
     tracker.preserveForContinuation('session-1');
     expect(tracker.start('session-1', 6_000)).toBe(false);
     expect(tracker.finish('other-session', 6_000)).toBeUndefined();

@@ -1,12 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceInputController } from "../VoiceInputController";
 import { VoiceTimelineLogger } from "../VoiceTimelineLogger";
-import { hasAdditionalSentence } from "../pauseRefinement";
+import {
+  endsWithSentenceBoundary,
+  extractRecentRefinedContext,
+  hasAdditionalSentence,
+  LEGACY_MANAGED_REFINE_REQUEST_LIMIT,
+  resolveManagedRefineRequestLimit,
+} from "../pauseRefinement";
 import type {
   AsrEvent,
   AsrProvider,
+  RefineRequestBudget,
   RefinementResult,
   SpeechSegment,
+  VoiceTimelineEvent,
 } from "../types";
 
 beforeEach(() => vi.useFakeTimers());
@@ -15,7 +23,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function setup(enabled = true) {
+function setup(
+  enabled = true,
+  options: { refineRequestBudget?: () => RefineRequestBudget | undefined } = {},
+) {
   let event: (value: AsrEvent) => void = () => {};
   const asr: AsrProvider = {
     start: vi.fn(async () => {}),
@@ -28,13 +39,19 @@ function setup(enabled = true) {
   };
   const requests: Array<{
     text: string;
+    precedingRefinedText?: string;
     resolve: (result: RefinementResult) => void;
     reject: (error: Error) => void;
   }> = [];
   const refine = vi.fn(
-    (input: { text: string }) =>
+    (input: { text: string; precedingRefinedText?: string }) =>
       new Promise<RefinementResult>((resolve, reject) => {
-        requests.push({ text: input.text, resolve, reject });
+        requests.push({
+          text: input.text,
+          precedingRefinedText: input.precedingRefinedText,
+          resolve,
+          reject,
+        });
       }),
   );
   const drafts = vi.fn();
@@ -46,11 +63,13 @@ function setup(enabled = true) {
     userTouched: false,
   }));
   const applied = vi.fn(() => true);
+  const events: VoiceTimelineEvent[] = [];
   const controller = new VoiceInputController({
     asr,
     refiner: { refine },
-    logger: new VoiceTimelineLogger(),
+    logger: new VoiceTimelineLogger((timelineEvent) => events.push(timelineEvent)),
     pauseRefinementEnabled: enabled,
+    refineRequestBudget: options.refineRequestBudget,
     callbacks: {
       onDraftChanged: drafts,
       onSubmitted: submitted,
@@ -77,6 +96,7 @@ function setup(enabled = true) {
     drafts,
     submitted,
     applied,
+    events,
     say,
     finish,
   };
@@ -96,6 +116,24 @@ describe("sentence growth", () => {
     expect(hasAdditionalSentence("Use 3.14.", "Use 3.14. Next sentence.")).toBe(
       true,
     );
+  });
+});
+
+describe("long dictation sentence boundaries", () => {
+  it("recognizes terminal punctuation before closing quotes without backtracking", () => {
+    expect(endsWithSentenceBoundary(`内容${"!".repeat(10_000)}”`)).toBe(true);
+    expect(endsWithSentenceBoundary(`内容${"!".repeat(10_000)}”尾`)).toBe(false);
+    expect(endsWithSentenceBoundary(`内容.${"'".repeat(10_000)}`)).toBe(true);
+  });
+
+  it("keeps only the recent sentences across long spaces, punctuation and newlines", () => {
+    const spaces = " ".repeat(10_000);
+    const punctuation = "!".repeat(10_000);
+    const context = extractRecentRefinedContext(`旧句。${spaces}第二句${punctuation}\n第三句。`);
+    expect(context.length).toBe(240);
+    expect(context.endsWith(" 第三句。")).toBe(true);
+    expect(context).not.toContain("旧句");
+    expect(extractRecentRefinedContext("首句。第二句！\n第三句。", 2)).toBe("第二句！ 第三句。");
   });
 });
 
@@ -135,7 +173,7 @@ describe("pause refinement", () => {
     await h.controller.cancel();
   });
 
-  it("supports multiple pauses with at least a sentence added, without overlapping requests", async () => {
+  it("supports multiple pauses incrementally by freezing refined prefixes without overlapping requests", async () => {
     const h = setup();
     await h.controller.start();
     h.say("第一句。");
@@ -151,11 +189,19 @@ describe("pause refinement", () => {
     );
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.refine).toHaveBeenCalledTimes(2);
-    await h.finish(1, "第一句话。第二句话。");
+    expect(h.requests[1].text).toBe("第二句。");
+    expect(h.requests[1].precedingRefinedText).toBe("第一句话。");
+    await h.finish(1, "第二句话。");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二句话。",
+      expect.objectContaining({ basedOnText: "第一句。第二句。" }),
+      "refinement",
+    );
     h.say("第一句。第二句。第三句。");
     await vi.advanceTimersByTimeAsync(2000);
     expect(h.refine).toHaveBeenCalledTimes(3);
-    expect(h.requests[2].text).toBe("第一句。第二句。第三句。");
+    expect(h.requests[2].text).toBe("第三句。");
+    expect(h.requests[2].precedingRefinedText).toBe("第一句话。 第二句话。");
     await h.controller.cancel();
   });
 
@@ -304,11 +350,13 @@ describe("pause refinement", () => {
     await vi.advanceTimersByTimeAsync(500);
     await stopping;
     expect(h.submitted).toHaveBeenCalledWith(
-      "第一句。还有新的尾句",
-      expect.anything(),
+      "第一句话。还有新的尾句",
+      expect.objectContaining({ basedOnText: "第一句。还有新的尾句" }),
     );
-    expect(h.requests[1].text).toBe("第一句。还有新的尾句");
-    await h.finish(1, "第一句话。还有新的尾句。");
+    expect(h.requests[1].text).toBe("还有新的尾句");
+    expect(h.requests[1].precedingRefinedText).toBe("第一句话。");
+    await h.finish(1, "还有新的尾句。");
+    expect(h.applied).toHaveBeenCalledWith(expect.anything(), "第一句话。还有新的尾句。");
     expect(h.controller.currentState).toBe("done");
   });
 
@@ -335,5 +383,216 @@ describe("pause refinement", () => {
     await vi.advanceTimersByTimeAsync(10000);
     expect(h.refine).not.toHaveBeenCalled();
     await h.controller.cancel();
+  });
+});
+
+describe("refine request limit", () => {
+  const pauseSkips = (events: VoiceTimelineEvent[]) =>
+    events.filter((event) => event.type === "speculative_refine_skipped");
+  const budget = (limit: number, sessionKey = "session-1") => () => ({ sessionKey, limit });
+
+  async function speakThreeSentencesWithPauses(h: ReturnType<typeof setup>) {
+    const sentences = ["第一句。", "第一句。第二句。", "第一句。第二句。第三句。"];
+    for (const text of sentences) {
+      const before = h.requests.length;
+      h.say(text);
+      await vi.advanceTimersByTimeAsync(2000);
+      if (h.requests.length > before) {
+        const last = h.requests.length - 1;
+        await h.finish(last, `${h.requests[last].text}✓`);
+      }
+    }
+  }
+
+  it("keeps the last server allowance for the final text (legacy limit of 2)", async () => {
+    const h = setup(true, { refineRequestBudget: budget(2) });
+    await h.controller.start();
+    await speakThreeSentencesWithPauses(h);
+    expect(h.requests.map((r) => r.text)).toEqual(["第一句。"]);
+    expect(pauseSkips(h.events)).toEqual([
+      expect.objectContaining({
+        stage: "pause",
+        reason: "final_request_reserved",
+        requestLimit: 2,
+        requestsStarted: 1,
+      }),
+    ]);
+
+    await h.controller.stop();
+    expect(h.requests.map((r) => r.text)).toEqual([
+      "第一句。",
+      "第二句。第三句。",
+    ]);
+    await h.finish(1, "完整尾段。");
+    expect(h.applied).toHaveBeenCalledExactlyOnceWith(expect.anything(), "第一句。✓完整尾段。");
+  });
+
+  it("uses every allowance but one for pauses when the server reports more", async () => {
+    const h = setup(true, { refineRequestBudget: budget(3) });
+    await h.controller.start();
+    await speakThreeSentencesWithPauses(h);
+    expect(h.requests).toHaveLength(2);
+    expect(pauseSkips(h.events)).toHaveLength(1);
+    await h.controller.stop();
+    expect(h.requests).toHaveLength(3);
+    expect(h.requests[2].text).toBe("第三句。");
+  });
+
+  it("reads the limit when a pause request is due, after the session reported it", async () => {
+    let limit = LEGACY_MANAGED_REFINE_REQUEST_LIMIT;
+    const h = setup(true, { refineRequestBudget: () => ({ sessionKey: "session-1", limit }) });
+    await h.controller.start();
+    limit = 8;
+    await speakThreeSentencesWithPauses(h);
+    expect(h.requests).toHaveLength(3);
+    expect(pauseSkips(h.events)).toHaveLength(0);
+    await h.controller.cancel();
+  });
+
+  it("starts every recording with a fresh allowance", async () => {
+    const h = setup(true, { refineRequestBudget: budget(2) });
+    await h.controller.start();
+    await speakThreeSentencesWithPauses(h);
+    await h.controller.cancel();
+    await h.controller.start();
+    h.say("新录音。");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests.at(-1)?.text).toBe("新录音。");
+    await h.controller.cancel();
+  });
+
+  it("starts a fresh count when a reconnect switches to a new session", async () => {
+    let sessionKey = "session-1";
+    const h = setup(true, { refineRequestBudget: () => ({ sessionKey, limit: 2 }) });
+    await h.controller.start();
+    h.say("第一句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    await h.finish(0, "第一句话。");
+    h.say("第一句。第二句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests).toHaveLength(1);
+
+    sessionKey = "session-2";
+    h.say("第一句。第二句。第三句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests.map((r) => r.text)).toEqual([
+      "第一句。",
+      "第二句。第三句。",
+    ]);
+    await h.finish(1, "二三句。");
+    h.say("第一句。第二句。第三句。第四句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests).toHaveLength(2);
+    await h.controller.stop();
+    expect(h.requests).toHaveLength(3);
+    expect(h.requests[2].text).toBe("第四句。");
+  });
+
+  it("keeps the stop-time speculative request within the budget", async () => {
+    const h = setup(true, { refineRequestBudget: budget(1) });
+    await h.controller.start();
+    h.say("第一句。");
+    h.asr.flushAudio = async () => {
+      h.say("修正的第一句。");
+    };
+    await h.controller.stop();
+    expect(h.requests.map((r) => r.text)).toEqual(["修正的第一句。"]);
+    expect(pauseSkips(h.events)).toEqual([
+      expect.objectContaining({ stage: "stop", requestLimit: 1, requestsStarted: 0 }),
+    ]);
+    await h.finish(0, "修正后的第一句。");
+    expect(h.applied).toHaveBeenCalledExactlyOnceWith(expect.anything(), "修正后的第一句。");
+  });
+
+  it("still speculates at stop when the budget leaves room for the final request", async () => {
+    const h = setup(true, { refineRequestBudget: budget(2) });
+    await h.controller.start();
+    h.say("第一句。");
+    h.asr.flushAudio = async () => {
+      h.say("修正的第一句。");
+    };
+    await h.controller.stop();
+    expect(h.requests.map((r) => r.text)).toEqual(["第一句。", "修正的第一句。"]);
+  });
+
+  it("does not limit refiners without a reported limit", async () => {
+    const h = setup();
+    await h.controller.start();
+    await speakThreeSentencesWithPauses(h);
+    expect(h.requests).toHaveLength(3);
+    await h.controller.cancel();
+  });
+
+  it("falls back to the legacy limit when the server does not report a usable one", () => {
+    expect(resolveManagedRefineRequestLimit(8)).toBe(8);
+    expect(resolveManagedRefineRequestLimit(undefined)).toBe(2);
+    expect(resolveManagedRefineRequestLimit(0)).toBe(2);
+    expect(resolveManagedRefineRequestLimit(2.5)).toBe(2);
+    expect(resolveManagedRefineRequestLimit("8")).toBe(2);
+  });
+
+  it("unwinds frozen refined prefix when ASR backtracks an earlier sentence", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.say("今天去上海。");
+    await vi.advanceTimersByTimeAsync(2000);
+    await h.finish(0, "今天去上海。");
+
+    h.say("今天去上海。明天开会。");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests[1].text).toBe("明天开会。");
+    expect(h.requests[1].precedingRefinedText).toBe("今天去上海。");
+    await h.finish(1, "明天开会。");
+
+    h.say("今天去上海。后天评审。");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests[2].text).toBe("后天评审。");
+    expect(h.requests[2].precedingRefinedText).toBe("今天去上海。");
+    await h.finish(2, "后天评审。");
+
+    await h.controller.stop();
+    expect(h.applied).toHaveBeenCalledWith(expect.anything(), "今天去上海。后天评审。");
+  });
+
+  it("chunks ultra-long unrefined tail at stop time while preserving full raw basedOnText", async () => {
+    const longRaw = Array.from(
+      { length: 32 },
+      (_, i) => `第${i + 1}条用于验证超长语音分段润色切分边界的完整测试句子。`,
+    ).join("");
+    const h = setup(true, { refineRequestBudget: budget(5) });
+    await h.controller.start();
+    h.say(longRaw);
+
+    await h.controller.stop();
+    expect(h.requests).toHaveLength(1);
+    expect(h.requests[0].text.length).toBeLessThanOrEqual(600);
+    expect(h.requests[0].text.endsWith("。")).toBe(true);
+    const refinedChunk1 = h.requests[0].text.replace(/测试/g, "校验");
+    await h.finish(0, refinedChunk1);
+
+    expect(h.requests).toHaveLength(2);
+    expect(h.requests[1].precedingRefinedText).toBeTruthy();
+    expect(h.requests[0].text + h.requests[1].text).toBe(longRaw);
+    const refinedChunk2 = h.requests[1].text.replace(/测试/g, "校验");
+    await h.finish(1, refinedChunk2);
+
+    expect(h.submitted).toHaveBeenCalledTimes(1);
+    expect(h.submitted.mock.calls[0][1].basedOnText ?? h.submitted.mock.calls[0][0]).toBe(longRaw);
+    expect(h.applied).toHaveBeenCalledWith(expect.anything(), refinedChunk1 + refinedChunk2);
+  });
+
+  it("keeps the unrefined tail when only one bounded request remains", async () => {
+    const raw = Array.from({ length: 40 }, (_, i) => `第${i}句超长口述需要保持未处理尾段原样。`).join("");
+    const h = setup(true, { refineRequestBudget: budget(1) });
+    await h.controller.start();
+    h.say(raw);
+    await h.controller.stop();
+    expect(h.requests).toHaveLength(1);
+    expect(h.requests[0].text.length).toBeLessThanOrEqual(600);
+    const tail = raw.slice(h.requests[0].text.length);
+    await h.finish(0, h.requests[0].text.replace("超长", "长"));
+    expect(h.requests).toHaveLength(1);
+    expect(h.submitted.mock.calls[0][1].basedOnText ?? h.submitted.mock.calls[0][0]).toBe(raw);
+    expect(h.applied).toHaveBeenCalledWith(expect.anything(), h.requests[0].text.replace("超长", "长") + tail);
   });
 });

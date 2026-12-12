@@ -1,14 +1,5 @@
-/**
- * watcher.test.ts — WatcherManager 的 stop 宽限期 / 串行化 / 事件过滤回归。
- *
- * 背景:2026-07-07 Release 崩溃定位到快速切 session 时同一 workdir 的
- * unsubscribe→紧接 re-subscribe(renderer useFileTree refCount 归零瞬间
- * stopWatch,React 先卸载旧面板再挂载新面板)。本测试锁死新语义:
- *   - stop 进入宽限期,期内 start 同 key 直接复活,native 层零操作
- *   - 宽限过后才真正 unsubscribe
- *   - 宽限期定时器已入队的 stop 被复活后作废(状态守卫)
- */
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -20,25 +11,29 @@ const h = vi.hoisted(() => ({
   matcherIgnores: vi.fn((_rel: string, _isDir: boolean) => false),
 }));
 
-vi.mock('@cindy/file-browser-core', () => ({
-  XDT_TMP_SUFFIX: '.xdt-tmp',
-  loadIgnoreMatcher: vi.fn(async () => ({ ignores: h.matcherIgnores })),
-}));
+vi.mock('@cindy/file-browser-core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@cindy/file-browser-core')>();
+  return {
+    XDT_TMP_SUFFIX: actual.XDT_TMP_SUFFIX,
+    WATCH_ALWAYS_IGNORE: actual.WATCH_ALWAYS_IGNORE,
+    loadIgnoreMatcher: vi.fn(async () => ({ ignores: h.matcherIgnores })),
+  };
+});
 
 import { WatcherManager, type WatcherSubscribeFn } from '../watcher';
 import type { WatchedFsEvent } from '../../watcher-host/protocol';
 
 function makeWindow(id = 1): BrowserWindow {
-  return {
+  return Object.assign(new EventEmitter(), {
     id,
     isDestroyed: () => false,
-    once: vi.fn(),
-  } as unknown as BrowserWindow;
+  }) as unknown as BrowserWindow;
 }
 
 function setup() {
   const unsubscribe = vi.fn(async () => undefined);
-  const calls: Array<{ dir: string; ignore: string[]; onEvents: (e: WatchedFsEvent[]) => void }> = [];
+  const calls: Array<{ dir: string; ignore: string[]; onEvents: (e: WatchedFsEvent[]) => void }> =
+    [];
   const subscribeFn: WatcherSubscribeFn = vi.fn(async (dir, ignore, onEvents) => {
     calls.push({ dir, ignore, onEvents });
     return { unsubscribe };
@@ -62,23 +57,32 @@ describe('WatcherManager stop 宽限期', () => {
     const win = makeWindow();
     await manager.start(win, 'D:/repo', {}, vi.fn());
     await manager.stop(win.id, 'D:/repo');
-    // 旧日志实测 stop→start 间隔 ~10ms
     await vi.advanceTimersByTimeAsync(10);
     await manager.start(win, 'D:/repo', {}, vi.fn());
     await vi.advanceTimersByTimeAsync(60_000);
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
+    expect(win.listenerCount('closed')).toBe(1);
   });
 
   it('stop 宽限过后真正 unsubscribe;再 start 重新 subscribe', async () => {
-    const { manager, subscribeFn, unsubscribe } = setup();
+    const { manager, subscribeFn, unsubscribe, calls } = setup();
     const win = makeWindow();
-    await manager.start(win, 'D:/repo', {}, vi.fn());
-    await manager.stop(win.id, 'D:/repo');
-    await vi.advanceTimersByTimeAsync(2_000); // > STOP_GRACE_MS(1500)
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-    await manager.start(win, 'D:/repo', {}, vi.fn());
-    expect(subscribeFn).toHaveBeenCalledTimes(2);
+    win.on('closed', vi.fn());
+    const onEvent = vi.fn();
+    for (let cycle = 0; cycle < 20; cycle++) {
+      await manager.start(win, 'D:/repo', {}, onEvent);
+      await manager.stop(win.id, 'D:/repo');
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(win.listenerCount('closed')).toBe(1);
+    await manager.start(win, 'D:/repo', {}, onEvent);
+    calls[20].onEvents([{ type: 'create', path: 'D:/repo/a.txt' }]);
+    expect(onEvent).toHaveBeenCalledOnce();
+    win.emit('closed');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unsubscribe).toHaveBeenCalledTimes(21);
+    expect(subscribeFn).toHaveBeenCalledTimes(21);
   });
 
   it('宽限定时器触发后再 start → 先停旧订阅再重新 subscribe', async () => {
@@ -86,7 +90,6 @@ describe('WatcherManager stop 宽限期', () => {
     const win = makeWindow();
     await manager.start(win, 'D:/repo', {}, vi.fn());
     await manager.stop(win.id, 'D:/repo');
-    // 定时器已触发意味着 1.5s 宽限已经结束；后续 start 应排在真实 stop 后重建。
     vi.advanceTimersByTime(1_500);
     await manager.start(win, 'D:/repo', {}, vi.fn());
     await vi.advanceTimersByTimeAsync(10_000);
@@ -124,9 +127,10 @@ describe('WatcherManager stop 宽限期', () => {
     const unsubscribe = vi.fn(async () => undefined);
     let resolveSubscribe!: (handle: { unsubscribe: () => Promise<void> }) => void;
     const subscribeFn: WatcherSubscribeFn = vi.fn(
-      () => new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
-        resolveSubscribe = resolve;
-      }),
+      () =>
+        new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
+          resolveSubscribe = resolve;
+        }),
     );
     const manager = new WatcherManager(subscribeFn);
     const win = makeWindow();
@@ -145,13 +149,104 @@ describe('WatcherManager stop 宽限期', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it('窗口在订阅启动期间关闭，立即释放迟到的句柄', async () => {
+    const win = makeWindow();
+    const unsubscribe = vi.fn(async () => undefined);
+    const manager = new WatcherManager(async () => {
+      vi.spyOn(win, 'isDestroyed').mockReturnValue(true);
+      win.emit('closed');
+      return { unsubscribe };
+    });
+
+    await manager.start(win, 'D:/repo', {}, vi.fn());
+
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(win.listenerCount('closed')).toBe(0);
+    await manager.stop(win.id, 'D:/repo');
+    await vi.runAllTimersAsync();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('hideMetaFiles 变化触发完整重建(先拆后建,不吃宽限复用)', async () => {
     const { manager, subscribeFn, unsubscribe } = setup();
     const win = makeWindow();
     await manager.start(win, 'D:/repo', { hideMetaFiles: true }, vi.fn());
     await manager.start(win, 'D:/repo', { hideMetaFiles: false }, vi.fn());
+    expect(win.listenerCount('closed')).toBe(1);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(subscribeFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('showIgnoredDirs 变化同样触发重建,相同则复用', async () => {
+    const { manager, subscribeFn, unsubscribe } = setup();
+    const win = makeWindow();
+    await manager.start(win, 'D:/repo', { showIgnoredDirs: false }, vi.fn());
+    await manager.start(win, 'D:/repo', { showIgnoredDirs: false }, vi.fn());
+    expect(subscribeFn).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).not.toHaveBeenCalled();
+
+    await manager.start(win, 'D:/repo', { showIgnoredDirs: true }, vi.fn());
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(subscribeFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('ALWAYS 目录当前不存在也进 ignore 名单(开关打开时)', async () => {
+    const { manager, calls } = setup();
+    const workdir = path.join(path.sep, 'no-such-workdir-reveal');
+    await manager.start(makeWindow(), workdir, { showIgnoredDirs: true }, vi.fn());
+    expect(calls[0].ignore).toEqual(
+      expect.arrayContaining([
+        '**/[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]/*',
+        '**/[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]/**/*',
+        '**/[lL][iI][bB][rR][aA][rR][yY]/*',
+        '**/[lL][iI][bB][rR][aA][rR][yY]/**/*',
+        '**/.[gG][iI][tT]/*',
+        '**/.[gG][iI][tT]/**/*',
+      ]),
+    );
+    expect(calls[0].ignore).not.toContain('**/[dD][iI][sS][tT]/*');
+  });
+
+  it('开关关闭时同样无条件带上 ALWAYS(目录稍后才出现也不漏)', async () => {
+    const { manager, calls } = setup();
+    const workdir = path.join(path.sep, 'no-such-workdir-hidden');
+    await manager.start(makeWindow(), workdir, { showIgnoredDirs: false }, vi.fn());
+    expect(calls[0].ignore).toEqual(
+      expect.arrayContaining([
+        '**/[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]/*',
+        '**/[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]/**/*',
+        '**/[lL][iI][bB][rR][aA][rR][yY]/*',
+        '**/[lL][iI][bB][rR][aA][rR][yY]/**/*',
+        '**/[dD][iI][sS][tT]/*',
+        '**/[dD][iI][sS][tT]/**/*',
+      ]),
+    );
+  });
+
+  it('预过滤用 glob 覆盖任意层级,且不吞目录自身事件', async () => {
+    const { manager, calls } = setup();
+    await manager.start(makeWindow(), 'D:/repo', { showIgnoredDirs: false }, vi.fn());
+    expect(calls[0].ignore).toContain('**/[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]/*');
+    expect(calls[0].ignore).toContain('**/[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]/**/*');
+    expect(calls[0].ignore).toContain('**/[lL][iI][bB][rR][aA][rR][yY]/*');
+    expect(calls[0].ignore).toContain('**/[lL][iI][bB][rR][aA][rR][yY]/**/*');
+    expect(calls[0].ignore).not.toContain('**/node_modules/**');
+    expect(calls[0].ignore).not.toContain(path.join('D:/repo', 'node_modules'));
+  });
+
+  it('预过滤 glob 折叠大小写:变体目录名同样命中', async () => {
+    const { manager, calls } = setup();
+    await manager.start(makeWindow(), 'D:/repo', { showIgnoredDirs: true }, vi.fn());
+    const ignore = calls[0].ignore;
+    for (const name of [
+      '[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]',
+      '[lL][iI][bB][rR][aA][rR][yY]',
+    ]) {
+      expect(ignore).toContain(`**/${name}/*`);
+      expect(ignore).toContain(`**/${name}/**/*`);
+    }
+    expect(ignore).not.toContain('**/node_modules/*');
+    expect(ignore).not.toContain('**/Library/*');
   });
 
   it('不同 window 同 workdir 互不干扰(key 维度 window×workdir)', async () => {

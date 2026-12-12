@@ -1,9 +1,3 @@
-// Verifies the main → renderer tab-op bridge:
-//  - successful round-trip via `tab-op-result` ipcMain handler
-//  - timeout when renderer never answers
-//  - host webContents missing → reject without leaking pending map entry
-//  - late result after timeout is dropped (no late resolve)
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => {
@@ -53,9 +47,6 @@ function getRegisteredHandler(channel: string) {
 beforeEach(() => {
   _resetRendererBridgeForTests();
   (ipcMain as unknown as { __handlers: Map<string, unknown> }).__handlers.clear();
-  // Clear cross-test call counts on the ipcMain.handle mock — same vi.fn is
-  // re-used across testcases (module is loaded once), so without this each
-  // registerTabOpResultHandler call accumulates from prior tests.
   (ipcMain.handle as ReturnType<typeof vi.fn>).mockClear();
 });
 
@@ -78,13 +69,11 @@ describe('dispatchTabOp — happy path', () => {
       opts,
     );
 
-    // The first send call carries a reqId we'll need to echo back.
     expect(wc.send).toHaveBeenCalledTimes(1);
     const sent = wc.send.mock.calls[0][1] as { reqId: string; op: string };
     expect(sent.op).toBe('open');
     expect(typeof sent.reqId).toBe('string');
 
-    // Simulate renderer answering.
     const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
     handler?.(null, { reqId: sent.reqId, ok: true, tabId: 't-fresh' });
 
@@ -173,7 +162,6 @@ describe('dispatchTabOp — failure paths', () => {
       vi.advanceTimersByTime(40);
       await expect(pending).rejects.toThrow(/timed out/);
 
-      // Now the late answer arrives. Handler must log + ack ok, NOT throw.
       const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
       const ack = handler?.(null, { reqId: sent.reqId, ok: true, tabId: 'late' });
       expect(ack).toEqual({ ok: true });
@@ -275,7 +263,6 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
         }),
     );
     const opts: RendererBridgeOptions = {
-      // ensureHost 完成前 host 不可用 —— 模拟"子窗口还没开"
       getHostWebContents: () => (hostReady ? (wc as unknown as Electron.WebContents) : null),
       ensureHost,
       logger: logger(),
@@ -289,7 +276,7 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
     expect(wc.send).not.toHaveBeenCalled();
 
     releaseEnsure();
-    await Promise.resolve(); // 让 dispatchTabOp 里的 await 续跑
+    await Promise.resolve();
     expect(wc.send).toHaveBeenCalledTimes(1);
 
     const sent = wc.send.mock.calls[0][1] as { reqId: string };
@@ -311,6 +298,44 @@ describe('dispatchTabOp — ensureHost(detached 侧边栏子窗口)', () => {
       dispatchTabOp({ op: 'focus', sessionId: 's1', tabId: 't1' }, opts),
     ).rejects.toThrow(/ready timeout/);
     expect(wc.send).not.toHaveBeenCalled();
+  });
+
+  it('dispatchOptions.targetWebContents sends directly to the specified renderer without calling getHostWebContents or ensureHost', async () => {
+    const primaryWc = fakeWc();
+    const popoutWc = fakeWc();
+    const getHostWebContents = vi.fn(() => primaryWc as unknown as Electron.WebContents);
+    const ensureHost = vi.fn(() => Promise.resolve());
+    const opts: RendererBridgeOptions = {
+      getHostWebContents,
+      ensureHost,
+      logger: logger(),
+      timeoutMs: 1000,
+    };
+    registerTabOpResultHandler(opts);
+
+    const pending = dispatchTabOp(
+      { op: 'list', sessionId: 's1' },
+      opts,
+      undefined,
+      { ensureHost: false, targetWebContents: popoutWc as unknown as Electron.WebContents },
+    );
+
+    expect(ensureHost).not.toHaveBeenCalled();
+    expect(getHostWebContents).not.toHaveBeenCalled();
+    expect(primaryWc.send).not.toHaveBeenCalled();
+    expect(popoutWc.send).toHaveBeenCalledTimes(1);
+
+    const sent = popoutWc.send.mock.calls[0][1] as { reqId: string };
+    const handler = getRegisteredHandler('rsb-browser-bridge:tab-op-result');
+    handler?.(null, {
+      reqId: sent.reqId,
+      ok: true,
+      tabs: [{ tabId: 't-pop', url: 'https://pop.example', title: 'Pop' }],
+    });
+    await expect(pending).resolves.toMatchObject({
+      ok: true,
+      tabs: [{ tabId: 't-pop', url: 'https://pop.example', title: 'Pop' }],
+    });
   });
 });
 

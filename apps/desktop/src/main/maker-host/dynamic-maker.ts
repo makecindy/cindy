@@ -1,12 +1,5 @@
 import type { Maker } from '@cindy/maker-core';
 
-/**
- * Stable Maker facade for process-lifetime IPC registrations.
- *
- * IPC handlers are installed once, while the concrete Maker is replaced when
- * the active data owner changes. Every property read and method call therefore
- * resolves the current instance instead of retaining the startup owner.
- */
 export function createDynamicMaker(resolve: () => Maker): Maker {
   const methodCache = new Map<PropertyKey, (...args: unknown[]) => unknown>();
 

@@ -1,67 +1,26 @@
-/**
- * idleManager.ts
- * ---------------------------------------------------------------------------
- * Aligned with Claude Desktop's IdleManager (V0t class).
- *
- * Tracks per-session idle state. When a session's turn completes and the
- * session is not visible (user switched to another tab/session), an idle
- * timer starts. After `idleTimeoutMs` of inactivity the `onDisconnect`
- * callback fires (which pauses the session — teardown query but keep
- * metadata). When the session becomes visible again, `onWarmUp` fires
- * (which rebuilds the query with `resume`).
- *
- * Key constants (aligned with Desktop):
- *   - Default idle timeout: 15 minutes (900_000 ms)
- *   - Activity during idle window extends the timer by the remaining time
- */
-
 import { createLogger } from './logger';
 
 const log = createLogger('idleManager');
 
-// We intentionally do NOT log onActivity (called on every stderr line, would
-// flood the log). Coverage targets visibility / lifecycle events that matter
-// when a session "looks paused" but you can't tell why. devLog uses
-// `log.debug` — packaged (default info) stays quiet, dev (trace) sees it.
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
 interface IdleSessionState {
   sessionId: string;
-  /** Whether this session's tab/view is currently visible to the user. */
   isTabVisible: boolean;
-  /** True once a turn completes and we're waiting before pausing. */
   hasPendingResult: boolean;
-  /** Timestamp of the last turn completion. */
   lastResultTime: number | null;
-  /** Timestamp of any activity (message sent, stderr, etc.) during idle window. */
   lastActivityTime: number | null;
-  /** Handle for the idle timeout timer. */
   idleTimeoutId: ReturnType<typeof setTimeout> | null;
-  /** True while warmSession is in progress (prevents double warm). */
   isWarmingUp: boolean;
 }
 
 export interface IdleManagerConfig {
-  /** Display name for logging. */
   name?: string;
-  /** How long a session can be idle (hidden + no activity) before pausing. Default: 15 min. */
   idleTimeoutMs?: number;
-  /** Called when a session should be paused (teardown query). */
   onDisconnect: (sessionId: string) => Promise<void> | void;
-  /** Called when a paused session should be warmed (rebuild query with resume). */
   onWarmUp: (sessionId: string) => Promise<void>;
-  /** Returns true if the session currently has an active query. */
   hasActiveQuery: (sessionId: string) => boolean;
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 900_000; // 15 minutes
-
-// ---------------------------------------------------------------------------
-// IdleManager
-// ---------------------------------------------------------------------------
+const DEFAULT_IDLE_TIMEOUT_MS = 900_000;
 
 export class IdleManager {
   private sessions = new Map<string, IdleSessionState>();
@@ -81,11 +40,6 @@ export class IdleManager {
     log.info(`${this.tag} Initialized with ${this.config.idleTimeoutMs / 1000}s timeout`);
   }
 
-  /**
-   * Session-scoped trace. Same prefix shape as agentManager.devLog so a mixed
-   * grep of `[IdleManager` + `[agentManager dev]` shows the full pause/warm
-   * story interleaved with the SDK message stream.
-   */
   private devLog(action: string, sessionId?: string, detail?: unknown): void {
     const sid = sessionId ? ` [${sessionId.slice(0, 8)}]` : '';
     if (detail !== undefined) {
@@ -94,8 +48,6 @@ export class IdleManager {
       log.debug(`${this.tag} dev${sid} ${action}`);
     }
   }
-
-  // ── Registration ──
 
   registerSession(sessionId: string): void {
     if (!this.sessions.has(sessionId)) {
@@ -123,22 +75,17 @@ export class IdleManager {
     this.sessions.delete(sessionId);
   }
 
-  // ── Activity signals ──
-
-  /** Called when a turn completes (result message received). */
   onTurnComplete(sessionId: string): void {
     const state = this.sessions.get(sessionId);
     if (!state) return;
     state.hasPendingResult = true;
     state.lastResultTime = Date.now();
     this.devLog(`onTurnComplete (visible=${state.isTabVisible}${state.isTabVisible ? ', skipping idle timer' : ', will start idle timer'})`, sessionId);
-    // Only start idle timeout if session is not visible
     if (!state.isTabVisible) {
       this.startIdleTimeout(sessionId);
     }
   }
 
-  /** Called when any activity happens (stderr, message processing, etc.). */
   onActivity(sessionId: string): void {
     const state = this.sessions.get(sessionId);
     if (state) {
@@ -146,7 +93,6 @@ export class IdleManager {
     }
   }
 
-  /** Called when the user sends a message. Cancels any pending idle timeout. */
   onMessageSent(sessionId: string): void {
     const state = this.sessions.get(sessionId);
     if (!state) return;
@@ -158,11 +104,6 @@ export class IdleManager {
     state.lastResultTime = null;
   }
 
-  /**
-   * Called when the user switches to/from this session.
-   * - visible=true → cancel idle timeout, warm if needed
-   * - visible=false → start idle timeout if turn already completed
-   */
   onVisibilityChange(sessionId: string, visible: boolean): void {
     const state = this.sessions.get(sessionId);
     if (!state) return;
@@ -175,7 +116,6 @@ export class IdleManager {
     }
 
     if (visible && !wasVisible) {
-      // Session became visible → cancel idle timeout, warm if paused
       this.clearIdleTimeout(sessionId);
       const hasQuery = this.config.hasActiveQuery(sessionId);
       if (!hasQuery && !state.isWarmingUp) {
@@ -192,7 +132,6 @@ export class IdleManager {
         this.devLog(`became visible (hasQuery=${hasQuery}, isWarmingUp=${state.isWarmingUp}, no warm needed)`, sessionId);
       }
     } else if (!visible && wasVisible) {
-      // Session became hidden → start idle timer if turn already completed
       if (state.hasPendingResult) {
         this.devLog(`became hidden with pending result -> start idle timer`, sessionId);
         this.startIdleTimeout(sessionId);
@@ -202,8 +141,6 @@ export class IdleManager {
     }
   }
 
-  // ── Queries ──
-
   getState(sessionId: string): IdleSessionState | undefined {
     return this.sessions.get(sessionId);
   }
@@ -211,8 +148,6 @@ export class IdleManager {
   getTimeoutMs(): number {
     return this.config.idleTimeoutMs;
   }
-
-  // ── Cleanup ──
 
   destroy(): void {
     for (const [, state] of this.sessions) {
@@ -222,15 +157,13 @@ export class IdleManager {
     log.info(`${this.tag} Destroyed`);
   }
 
-  // ── Internal ──
-
   private startIdleTimeout(sessionId: string): void {
     const state = this.sessions.get(sessionId);
     if (!state) return;
 
     this.clearIdleTimeout(sessionId);
 
-    if (!this.config.hasActiveQuery(sessionId)) return; // already disconnected
+    if (!this.config.hasActiveQuery(sessionId)) return;
 
     const ms = this.config.idleTimeoutMs;
     log.debug(`${this.tag} Starting idle timeout for ${sessionId}: ${ms / 1000}s`);
@@ -245,19 +178,16 @@ export class IdleManager {
     state.idleTimeoutId = setTimeout(async () => {
       state.idleTimeoutId = null;
 
-      // Tab became visible in the meantime → abort
       if (state.isTabVisible) {
         this.devLog(`idle timer fired but tab now visible -> abort`, sessionId);
         return;
       }
 
-      // Already disconnected → no-op
       if (!this.config.hasActiveQuery(sessionId)) {
         this.devLog(`idle timer fired but no active query -> no-op`, sessionId);
         return;
       }
 
-      // Activity happened during the idle window → reschedule with remaining time
       if (state.lastActivityTime !== null) {
         const remaining = this.config.idleTimeoutMs - (Date.now() - state.lastActivityTime);
         state.lastActivityTime = null;
@@ -268,7 +198,6 @@ export class IdleManager {
         }
       }
 
-      // Idle timeout reached — disconnect
       log.debug(`${this.tag} Idle timeout reached, disconnecting ${sessionId}`);
       this.devLog(`disconnecting (calling onDisconnect → pauseSession)`, sessionId);
       try {

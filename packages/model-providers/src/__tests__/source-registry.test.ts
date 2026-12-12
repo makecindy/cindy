@@ -1,11 +1,3 @@
-/**
- * source（目录加载/兜底/合并）与 registry（可见性/来源/路由解析）的纯逻辑测试。
- *
- * 2026-07-19 统一重构后:bundled 的 anthropic/openai/xd 是动态清单供应商(零静态模型),
- * registry / resolveRoute 的行为测试统一在「运行时注入后的目录」fixture 上进行
- * (与生产一致:active-catalog 把 SDK 发现 / codex 注册表 / 网关下发注入后再 buildRegistry)。
- */
-
 import { describe, it, expect, vi } from "vitest";
 import { modelRegistryCanonicalJson } from "../modelRegistryCanonical.js";
 
@@ -73,7 +65,6 @@ function model(id: string, extra: Partial<CatalogModel> = {}): CatalogModel {
   };
 }
 
-/** 模拟生产形态:动态清单注入后的目录(active-catalog 合并结果的等价物)。 */
 function runtimeCatalog(): Catalog {
   const clone = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as Catalog;
   for (const p of clone.providers) {
@@ -116,7 +107,8 @@ describe("resolveCatalogUrl", () => {
       region: "cn",
       registryMedia: "1",
       registryLocalRuntimes: "1",
-      registrySchemaVersion: "5",
+      registryRecommendedAgents: "1",
+      registrySchemaVersion: "6",
     });
   });
 
@@ -125,7 +117,7 @@ describe("resolveCatalogUrl", () => {
     const readCache = vi.fn().mockResolvedValue(null);
     const writeCache = vi.fn();
     await loadCatalog(cfg, {
-      fetchText: vi.fn().mockResolvedValue(JSON.stringify(MINIMAL)),
+      fetchText: vi.fn().mockResolvedValue(JSON.stringify({ ...MINIMAL, modelRegistry: BUNDLED_CATALOG.modelRegistry })),
       readCache,
       writeCache,
     });
@@ -135,7 +127,7 @@ describe("resolveCatalogUrl", () => {
       expect.any(String),
     );
     expect(readCache).not.toHaveBeenCalledWith(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=5",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6",
     );
   });
   it("prefers explicit url", () => {
@@ -147,7 +139,7 @@ describe("resolveCatalogUrl", () => {
     expect(
       resolveCatalogUrl({ baseUrl: "https://model-access.example.com/" }),
     ).toBe(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=5&registryMedia=1&registryLocalRuntimes=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
     );
   });
   it("builds the migration OSS fallback URL", () => {
@@ -169,7 +161,6 @@ describe("mergeWithBundled", () => {
     expect(ids).toContain("anthropic");
     expect(ids).toContain("openai");
     expect(ids).toContain("xd");
-    // primary's anthropic wins (only 1 cc model in MINIMAL)
     expect(
       merged.providers.find((p) => p.id === "anthropic")!.models["claude-code"]!
         .length,
@@ -256,7 +247,6 @@ describe("mergeWithBundled", () => {
       "xd",
       "gemini",
     ]);
-    // 远端独有的新供应商追加在 bundled 之后。
     const withExtra: Catalog = {
       version: "2",
       providers: [
@@ -463,10 +453,6 @@ describe("mergeWithBundled", () => {
   });
 
   it("旧远端未声明向量清单时继承 bundled;显式空清单仍是停用语义", () => {
-    // 与 xai 图像清单同一个道理(PR #1707 review):向量清单是客户端新增的 bundled
-    // 元数据,远端 / 本地目录里同 id 的 xd 可能还是升级前的结构。primary 整体优先
-    // 会让旧结构把新字段整段遮掉 → 目录派生空清单 → 设置页"无可用模型"、所有
-    // embed_text 直接 NO_CANDIDATE,能力等于没上线。
     const bundledXd = BUNDLED_CATALOG.providers.find((p) => p.id === "xd")!;
     const oldRemoteXd = JSON.parse(JSON.stringify(bundledXd)) as Provider;
     delete oldRemoteXd.embeddingModels;
@@ -479,7 +465,6 @@ describe("mergeWithBundled", () => {
     expect(inheritedXd?.embeddingModels).toEqual(bundledXd.embeddingModels);
     expect(inheritedXd?.embeddingDefaults).toEqual(bundledXd.embeddingDefaults);
 
-    // 显式 `[]` = "这个供应商不提供向量",不能被 bundled 顶回来。
     const explicitlyDisabled = mergeWithBundled({
       version: "2",
       providers: [{ ...oldRemoteXd, embeddingModels: [] }],
@@ -942,7 +927,6 @@ describe("loadCatalog", () => {
       ...MINIMAL,
       modelRegistry: { ...registry, updatedAt },
     };
-    // 同 updatedAt、内容被悄悄改写 = 非法重发(纠错必须 forward-fix 抬 updatedAt)。
     const mutatedRemote: Catalog = {
       ...MINIMAL,
       modelRegistry: {
@@ -1074,7 +1058,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=5&registryMedia=1&registryLocalRuntimes=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1134,7 +1118,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=5&registryMedia=1&registryLocalRuntimes=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1192,7 +1176,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenNthCalledWith(
       1,
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=5&registryMedia=1&registryLocalRuntimes=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
       15_000,
     );
     expect(fetchText).toHaveBeenNthCalledWith(
@@ -1221,7 +1205,7 @@ describe("loadCatalog", () => {
     );
     expect(fetchText).toHaveBeenCalledTimes(1);
     expect(fetchText).toHaveBeenCalledWith(
-      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=5&registryMedia=1&registryLocalRuntimes=1",
+      "https://model-access.example.com/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1&registryRecommendedAgents=1",
       15_000,
     );
     expect(cat.version).toBe(BUNDLED_CATALOG.version);
@@ -1355,6 +1339,17 @@ describe("registry visibility & sources(运行时注入 fixture)", () => {
     expect(connectedProvidersForAgent(views, "codex").map((p) => p.id)).toEqual(
       ["xd"],
     );
+  });
+
+  it("keeps imported connection IDs available to saved-route validators", () => {
+    const connected = buildRegistry(runtimeCatalog(), { openai: true });
+    const original = connected.find(provider => provider.id === "openai")!;
+    const alias = { ...original, id: "openai-old", subscriptionPoolAlias: true as const };
+    const upgraded = [...connected, alias];
+    expect(connectedProvidersForAgent(upgraded, "codex").map(provider => provider.id)).toEqual(["openai", "openai-old"]);
+    expect(connectedProvidersForAgent(upgraded, "codex", { includeSuspended: true }).map(provider => provider.id))
+      .toEqual(["openai", "openai-old"]);
+    expect(sourcesForModel(upgraded, "gpt-5.5", "codex").some(provider => provider.id === "openai-old")).toBe(true);
   });
 
   it("agent selectors and model sources exclude disabled runtimes", () => {
@@ -1522,18 +1517,13 @@ describe("registry visibility & sources(运行时注入 fixture)", () => {
       ],
     };
     const views = buildRegistry(mixedModeCatalog, { xd: true, openai: true });
-    // 显式指定的来源不是聊天来源时拒绝，不改用另一个账号。
     expect(
       effectiveSourceIdForModel(views, "xd", "shared-id", "claude-code"),
     ).toBeNull();
-    // 未显式指定 providerId 时,默认来源同样只能是聊天来源。
     expect(
       effectiveSourceIdForModel(views, null, "shared-id", "claude-code"),
     ).toBe("openai");
 
-    // chatEligibleSourcesForModel 是这份过滤的共享底层——直接断言它自己的输出,
-    // 保证 UI 侧的"有没有可发送来源"判断(ChatInput/useConnectedSource/
-    // isSelectedSourceDisconnected)与路由解析用的是同一份口径,不会互相打架。
     expect(
       chatEligibleSourcesForModel(views, "shared-id", "claude-code").map(
         (p) => p.id,
@@ -1542,10 +1532,6 @@ describe("registry visibility & sources(运行时注入 fixture)", () => {
   });
 
   it("chatEligibleSourcesForModel 不误杀用户自定义供应商显式配置的模型(2026-07 review 第 25 轮)", () => {
-    // flux-image-x 的 id 撞上 /image/ 启发式,但它来自 source:'user' 的自定义供应商且
-    // group 是未知的 custom:*——isAgentSelectableModel 的 userProvider 例外有意放行
-    // (用户显式配置的就是聊天模型)。裸 isChatEligible 会把它从路由/发送门禁里删掉,
-    // 用户配好的模型 UI 显示"没有已连接的来源"、请求发不出去。
     const userProviderCatalog: Catalog = {
       version: "test",
       providers: [
@@ -1593,7 +1579,6 @@ describe("resolveRoute(运行时注入 fixture)", () => {
     openai: true,
     xai: true,
   });
-  // xd 网关地址以内置身份卡(builtin.ts,端点单点)为准;门禁校验其与权威源一致
   const xdRouting = BUNDLED_CATALOG.providers.find(
     (prov) => prov.id === "xd",
   )?.routing;
@@ -1740,4 +1725,45 @@ describe("server-delivered local models", () => {
       snapshot.modelRegistry.localModels,
     );
   });
+});
+
+describe('V6 negotiation', () => {
+  it('retries a frozen unknown-version response as V5 once and caches the actual variant', async () => {
+    const old = { ...MINIMAL, modelRegistry: { schemaVersion: 5, updatedAt: '2099-01-01T00:00:00.000Z', models: [] } };
+    let clock = 0;
+    const fetchText = vi.fn(async (url: string) => { clock += 7; return JSON.stringify(url.includes('Version=6') ? MINIMAL : old); });
+    const writeCache = vi.fn(async () => {});
+    const result = await loadCatalogWithSource({ baseUrl: 'https://models.example', now: () => clock, remoteBudgetMs: 100 }, { fetchText, writeCache });
+    expect(fetchText).toHaveBeenCalledTimes(2);
+    expect(fetchText).toHaveBeenNthCalledWith(2, expect.stringContaining('registrySchemaVersion=5'), 93);
+    expect(result.catalog.modelRegistry?.schemaVersion).toBe(5);
+    expect(writeCache).toHaveBeenCalledWith(expect.stringContaining('registrySchemaVersion=5'), expect.any(String));
+  });
+});
+
+it('keeps the accepted complete V6 snapshot when an old server answers with its V5 projection', async () => {
+  const { projectRegistryV5 } = await import('../modelInterfaceContract.js');
+  const current = { ...MINIMAL, modelRegistry: structuredClone(BUNDLED_CATALOG.modelRegistry!) };
+  current.modelRegistry.updatedAt = '2099-01-01T00:00:00.000Z';
+  const legacy = { ...current, modelRegistry: projectRegistryV5(current.modelRegistry) };
+  const writeCache = vi.fn(async () => {});
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => JSON.stringify(legacy),
+    readCache: async url => url.includes('Version=6') ? JSON.stringify(current) : null,
+    writeCache,
+  });
+  expect(result.catalog.modelRegistry).toEqual(current.modelRegistry);
+  expect(result.capabilityEvidence).toBe('fallback');
+  expect(writeCache).toHaveBeenCalledWith(expect.stringContaining('Version=6'), expect.any(String));
+});
+
+it('falls back offline to the V6 snapshot cached before the recommendation capability', async () => {
+  const cached = { ...MINIMAL, modelRegistry: { ...structuredClone(BUNDLED_CATALOG.modelRegistry!), updatedAt: '2099-02-01T00:00:00.000Z' } };
+  const previous = 'https://models.example/api/model-catalog/catalog?registrySchemaVersion=6&registryMedia=1&registryLocalRuntimes=1';
+  const result = await loadCatalogWithSource({ baseUrl: 'https://models.example' }, {
+    fetchText: async () => { throw new Error('offline'); },
+    readCache: async url => url === previous ? JSON.stringify(cached) : null,
+  });
+  expect(result.source).toBe('cache');
+  expect(result.catalog.modelRegistry?.updatedAt).toBe('2099-02-01T00:00:00.000Z');
 });

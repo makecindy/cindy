@@ -1,0 +1,204 @@
+.rcv2-tile {
+  background-color: var(--surface-chip);
+  border-color: transparent;
+  color: var(--text-secondary);
+  transition:
+    border-color var(--motion-enter) linear,
+    color var(--motion-enter) linear,
+    box-shadow var(--motion-enter) linear,
+    opacity var(--motion-enter) linear;
+}
+/* design: intrinsic-geometry —— 手机是竖着的窄条,顶上一道「灵动岛」,一眼和电脑方块区分开(用户要求 2026-11-06)。 */
+.rcv2-tile[data-form='phone'] {
+  border-radius: 7px;
+}
+.rcv2-island {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 8px;
+  height: 2px;
+  border-radius: var(--radius-full);
+  background-color: currentColor;
+  opacity: 0.45;
+  transform: translateX(-50%);
+}
+.rcv2-tile[data-linked='true'] {
+  border-color: var(--rcv2-ok);
+  color: var(--rcv2-ok);
+}
+.rcv2-tile[data-live='true'] {
+  border-color: var(--rcv2-live);
+  color: var(--rcv2-live);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--rcv2-live) 30%, transparent),
+    0 4px 18px color-mix(in srgb, var(--rcv2-live) 22%, transparent);
+}
+.rcv2-tile[data-error='true'] {
+  border-color: var(--rcv2-error);
+  color: var(--rcv2-error);
+}
+.rcv2-tile[data-dim='true'] {
+  opacity: 0.5;
+}
+.rcv2-busy {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background-color: var(--warning-accent);
+  box-shadow: 0 0 0 2px var(--settings-theme-card-bg);
+}
+.rcv2-hit {
+  display: block;
+  padding: 0;
+  background: transparent;
+}
+.rcv2-hit:hover .rcv2-tile:not([data-live='true']):not([data-linked='true']):not([data-error='true']),
+.rcv2-hit[data-state='open'] .rcv2-tile:not([data-live='true']):not([data-linked='true']):not([data-error='true']) {
+  border-color: var(--text-tertiary);
+  color: var(--text-primary);
+}
+.rcv2-hit:focus-visible,
+.rcv2-hub:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* design: intrinsic-geometry —— 这台电脑是圆盘 + 一圈细环,是图的中心而不是一张卡。 */
+.rcv2-hub {
+  background-color: var(--surface-chip);
+  border-color: transparent;
+  color: var(--text-primary);
+  transition: border-color var(--motion-instant) var(--motion-ease-out);
+}
+.rcv2-hub:hover,
+.rcv2-hub[data-state='open'] {
+  border-color: var(--text-tertiary);
+}
+
+/* design: intrinsic-geometry —— 中转站是线上的一个路过点:小圆、只有描边,和设备图块区分开;它是连着的一段,用绿色。 */
+.rcv2-relay {
+  background-color: var(--settings-theme-card-bg);
+  border-color: var(--rcv2-ok);
+  color: var(--rcv2-ok);
+  transition:
+    border-color var(--motion-enter) linear,
+    color var(--motion-enter) linear;
+}
+
+.rcv2-gap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 5px;
+  height: 3px;
+  background-color: var(--settings-theme-card-bg);
+  opacity: 0;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+
+.rcv2-prov-card {
+  background-color: var(--surface-chip);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  transition:
+    border-color var(--motion-enter) linear,
+    background-color var(--motion-instant) var(--motion-ease-out),
+    opacity var(--motion-enter) linear;
+}
+.rcv2-prov-card:hover,
+.rcv2-prov-card[data-state='open'] {
+  border-color: var(--text-tertiary);
+}
+.rcv2-prov-card[data-live='true'] {
+  border-color: color-mix(in srgb, var(--rcv2-live) 52%, transparent);
+}
+.rcv2-prov-card[data-error='true'] {
+  border-color: color-mix(in srgb, var(--rcv2-error) 55%, transparent);
+}
+.rcv2-prov-card[data-dim='true'] {
+  opacity: 0.45;
+}
+
+.rcv2-prov-relay {
+  background-color: var(--settings-theme-card-bg);
+  border: 1px solid var(--rcv2-ok);
+  border-radius: 12px;
+  transition:
+    border-color var(--motion-enter) linear,
+    box-shadow var(--motion-enter) linear,
+    opacity var(--motion-enter) linear;
+}
+.rcv2-prov-relay[data-live='true'] {
+  border-color: var(--rcv2-live);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--rcv2-live) 20%, transparent);
+}
+.rcv2-prov-relay[data-error='true'] {
+  border-color: var(--rcv2-error);
+}
+.rcv2-prov-relay[data-dim='true'] {
+  opacity: 0.45;
+}
+
+.rcv2-prov-direct-pill {
+  background-color: var(--settings-theme-card-bg);
+  border: 1px solid color-mix(in srgb, var(--rcv2-ok) 48%, transparent);
+  color: var(--text-secondary);
+  border-radius: var(--radius-full);
+  transition:
+    border-color var(--motion-enter) linear,
+    color var(--motion-enter) linear,
+    opacity var(--motion-enter) linear;
+}
+.rcv2-prov-direct-pill[data-live='true'] {
+  border-color: color-mix(in srgb, var(--rcv2-live) 52%, transparent);
+  color: var(--rcv2-live);
+}
+.rcv2-prov-direct-pill[data-error='true'] {
+  border-color: color-mix(in srgb, var(--rcv2-error) 52%, transparent);
+  color: var(--rcv2-error);
+}
+.rcv2-prov-direct-pill[data-dim='true'] {
+  opacity: 0.4;
+}
+
+.rcv2-prov-group-frame {
+  background-color: color-mix(in srgb, var(--surface-chip) 46%, transparent);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+}
+
+.rcv2-prov-rtt-pill {
+  background-color: var(--settings-theme-card-bg);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+}
+
+.rcv2-prov-task-row {
+  border-radius: 8px;
+  background-color: var(--surface-chip);
+  transition: background-color var(--motion-instant) var(--motion-ease-out);
+}
+.rcv2-prov-task-row:hover {
+  background-color: var(--surface-hover);
+}
+
+.rcv2-prov-host-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  background-color: var(--settings-theme-card-bg);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  box-shadow: 0 0 0 1.5px var(--settings-theme-card-bg);
+}
+
+

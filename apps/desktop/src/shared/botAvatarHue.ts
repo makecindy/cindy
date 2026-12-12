@@ -1,11 +1,3 @@
-/**
- * Bot avatar hue and initial — the asset-free half of BotAvatar, shared so the
- * main process can paint the same identity mark outside the renderer (the macOS
- * Agent Island). Colors stay with their consumers: the renderer resolves the
- * registered `--bot-avatar-*-bg` tokens, the native island its own dark palette.
- */
-
-/** Registered hue family. Order is stable — hash assignment depends on it. */
 export const BOT_AVATAR_HUES = [
   'red',
   'orange',
@@ -20,7 +12,6 @@ export const BOT_AVATAR_HUES = [
 
 export type BotAvatarHue = (typeof BOT_AVATAR_HUES)[number];
 
-/** FNV-1a over UTF-16 code units: stable across runs, platforms and locales. */
 function hashSeed(seed: string): number {
   let hash = 0x811c9dc5;
   for (let index = 0; index < seed.length; index += 1) {
@@ -37,14 +28,10 @@ export function botAvatarHueForSeed(seed: string): BotAvatarHue {
 export function normalizeBotAvatarHue(value: string | null | undefined): BotAvatarHue {
   const candidate = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if ((BOT_AVATAR_HUES as readonly string[]).includes(candidate)) return candidate as BotAvatarHue;
-  // Historical rows only ever stored the four names above, all of which are
-  // family members. Keep unknown values deterministic rather than defaulting
-  // every one of them to a single hue.
   if (!candidate) return 'violet';
   return botAvatarHueForSeed(candidate);
 }
 
-/** First grapheme of the name, uppercased — the fallback when avatar is empty. */
 export function botAvatarInitial(name: string | null | undefined): string {
   const trimmed = (name ?? '').trim();
   if (!trimmed) return '?';

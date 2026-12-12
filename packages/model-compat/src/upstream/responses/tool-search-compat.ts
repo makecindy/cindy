@@ -14,8 +14,6 @@ export function toolSearchDescription(tool: unknown): string {
 
 export function toolSearchParameters(tool: unknown): Record<string, unknown> {
   if (isPlainObject(tool) && isPlainObject(tool.parameters)) return tool.parameters;
-  // Fresh per parse/build: downstream normalizers are allowed to clone or extend schemas, and a
-  // shared mutable default would couple otherwise unrelated requests.
   return {
     type: "object",
     properties: {
@@ -112,7 +110,6 @@ function toolChoiceAllowsPrivateSearch(choice: unknown): boolean {
   if (choice.type === "allowed_tools" && Array.isArray(choice.tools)) {
     return choice.tools.some(tool => isPlainObject(tool) && tool.type === "tool_search");
   }
-  // A forced ordinary function named `tool_search` is distinct from the private tool kind.
   return false;
 }
 
@@ -167,11 +164,6 @@ function rewriteHistoryItem(item: Record<string, unknown>, wireName: string): Re
   return item;
 }
 
-/**
- * Third-party Responses gateways generally implement the public function-tool schema, not Codex's
- * private client-executed `tool_search` declaration. Lower only request catalogs sent to a
- * noncanonical upstream; the caller-facing response is restored separately.
- */
 export function rewriteRoutedToolSearchForUpstream(body: unknown): {
   body: unknown;
   names: Set<string>;
@@ -215,11 +207,6 @@ export function rewriteRoutedToolSearchForUpstream(body: unknown): {
     });
   }
 
-  // A turn can replay `tool_search_call` history WITHOUT re-declaring the tool — Codex normally
-  // sends the declaration, but a history-only body is legal. The history is lowered to
-  // `function_call` either way, so restoration has to be armed on that too: leaving `names`
-  // empty there would hand the client a public `function_call` for what it issued as a private
-  // search call, and the round trip would silently stop matching.
   if ((declarationChanged || historyLowered) && toolChoiceAllowsPrivateSearch(body.tool_choice)) {
     names.add(wireName);
   }

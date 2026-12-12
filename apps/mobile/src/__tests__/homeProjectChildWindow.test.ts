@@ -25,7 +25,7 @@ describe('home project child window', () => {
     let react!: (next: number | null, previous: number | null) => void;
     let layout: { pageY: number } | null = { pageY: -3000 };
     let anchor = -1;
-    const scrollY = { value: 0 }; // JS has not received the latest scroll yet.
+    const scrollY = { value: 0 };
     new Function('useAnimatedReaction', 'measure', 'runOnJS', 'resolveHomeProjectChildAnchor',
       'PROJECT_CHILD_WINDOW_SHIFT', `${compiled}; return HomeProjectWindowAnchorTracker;`)(
       (p: typeof prepare, r: typeof react) => { prepare = p; react = r; },
@@ -38,15 +38,15 @@ describe('home project child window', () => {
     });
     react(prepare(), null);
     expect(anchor).toBe(36);
-    scrollY.value = 4000; // A late event must not be added to native pageY.
+    scrollY.value = 4000;
     expect(prepare()).toBe(36);
     layout = null;
     react(prepare(), 36);
     expect(anchor).toBe(36);
-    layout = { pageY: -3956 }; // The entire child area has actually left the screen.
+    layout = { pageY: -3956 };
     react(prepare(), null);
     expect(anchor).toBe(36);
-    layout = { pageY: -3800 }; // Reverse scrolling brings the final rows back.
+    layout = { pageY: -3800 };
     react(prepare(), -1);
     expect(anchor).toBe(48);
   });
@@ -132,8 +132,6 @@ describe('home project child window', () => {
     const evaluate = new Function('shouldWindowHomeProjectChildren', 'collapsed', 'visibleSessions',
       'homeScrollY', 'projectLayoutReady', 'PROJECT_CHILD_WINDOW_THRESHOLD',
       'return (' + initializer.getText(file) + ');');
-    // Execute the real first-render gate before native layout exists. The old
-    // readiness dependency mounted the full 200-row tree before windowing began.
     expect(evaluate(shouldWindowHomeProjectChildren, false, Array(200), {}, false, 20)).toBe(true);
     expect(evaluate(shouldWindowHomeProjectChildren, true, Array(200), {}, false, 20)).toBe(false);
   });
@@ -159,8 +157,6 @@ describe('home project child window', () => {
     const childOffsets = buildHomeProjectChildOffsets(Array.from({ length: 169 }, () => 78));
     const contentTop = 420;
     const total = childOffsets.at(-1)!;
-    // The project header is far above the screen; its final rows still occupy
-    // 240px. Compare screen coordinates with the equivalent content viewport.
     for (const remaining of [800, 400, 240, 1, 0, 1, 240, 800]) {
       const scrollOffset = contentTop + 56 + total - remaining;
       const input = { childOffsets, projectHeaderHeight: 56, shift: 4, viewportHeight: 800 };

@@ -1,24 +1,10 @@
 // @vitest-environment jsdom
 
-/**
- * MorphPopover(脱身上浮容器形变原语)交互契约。
- *
- * 2026-07-22 用户定稿:脱身上浮取代 origin/main 的「原位取代 + ghost 幽灵层」方案。
- * 故本文件按新语义重写(取代旧 ghost/left-定位/focus-first-action/scroll-close 契约):
- *   - 打开聚焦 [data-morph-autofocus] → 首个 input → 面板容器(不抢焦到首个按钮,§14.2)
- *   - 关闭仅键盘(Esc)归还 trigger 焦点;鼠标关闭(选项/outside)不回焦(防误弹 trigger tooltip)
- *   - 传了 restoreFocusTarget 时,指针关闭立刻回该目标(选完模型能接着打字);
- *     Esc 仍回 trigger(§14.2);其它控件已接走则不抢
- *   - outside pointerdown 关闭,但嵌套 Radix portal(data-radix-popper-content-wrapper)内不算 outside
- *   - trigger chip 全程可见(不隐藏),再点即关(toggle)
- *   - 无 ghost 幽灵层
- * jsdom 无布局引擎(rect 全 0),几何/丝滑度靠 DESIGN.md §14.4 实测兜底,不在此测。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MorphPopover } from '../components/ui/morph-popover';
+import { MORPH_CONTENT_RESIZE_EVENT, MorphPopover } from '../components/ui/morph-popover';
 
 function setReducedMotion(reduced: boolean): void {
   Object.defineProperty(window, 'matchMedia', {
@@ -60,8 +46,24 @@ function Harness({ children }: { children?: ReactNode }) {
   );
 }
 
+function captureFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    frames.set(++nextFrame, callback);
+    return nextFrame;
+  });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+    frames.delete(id);
+  });
+  return () => act(() => {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const callback of pending) callback(16);
+  });
+}
+
 beforeEach(() => {
-  // reduced-motion 直切:开场 focus 与收合卸载都无动画延时,断言稳定
   setReducedMotion(true);
 });
 
@@ -72,6 +74,32 @@ afterEach(() => {
 });
 
 describe('MorphPopover interaction contract', () => {
+  it.each([false, true])('reveals without an extra invisible frame (reduced motion: %s)', (reduced) => {
+    setReducedMotion(reduced);
+    const flushFrame = captureFrames();
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = screen.getByRole('group', { name: 'Morph panel' });
+    if (!reduced) {
+      expect(panel.style.opacity).toBe('0');
+      flushFrame();
+    }
+    expect(panel.style.opacity).toBe('1');
+  });
+
+  it('cancels the pending reveal when closed before its first frame', () => {
+    setReducedMotion(false);
+    const flushFrame = captureFrames();
+    render(<Harness />);
+    const trigger = screen.getByRole('button', { name: 'Toggle' });
+    fireEvent.click(trigger);
+    const panel = screen.getByRole('group', { name: 'Morph panel' });
+    fireEvent.click(trigger);
+    flushFrame();
+    expect(panel.dataset.state).toBe('closed');
+    expect(panel.style.opacity).toBe('0');
+  });
+
   it('keeps the portaled panel outside Electron window drag regions', async () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
@@ -88,12 +116,10 @@ describe('MorphPopover interaction contract', () => {
 
     fireEvent.click(trigger);
     const firstAction = await screen.findByRole('button', { name: 'First action' });
-    // 无 autofocus/input 时落到首个可交互项(键盘可直接操作),不停在 role=group 容器
     await waitFor(() => expect(document.activeElement).toBe(firstAction));
 
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Morph panel' })).toBeNull());
-    // 键盘关闭:焦点归还 trigger(§14.2 无障碍)
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -102,7 +128,6 @@ describe('MorphPopover interaction contract', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
     await screen.findByRole('group', { name: 'Morph panel' });
 
-    // 焦点移到面板/trigger 之外的控件 → 关闭
     act(() => screen.getByRole('button', { name: 'Outside' }).focus());
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Morph panel' })).toBeNull());
   });
@@ -142,7 +167,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => expect(document.activeElement).toBe(composer));
     expect(panel).toBeTruthy();
 
-    // autoFocusTarget 属于当前交互层:点击编辑器调整光标时不能被 outside pointerdown 收起。
     fireEvent.pointerDown(composer);
     expect(screen.getByRole('group', { name: 'External focus panel' })).toBeTruthy();
 
@@ -170,7 +194,6 @@ describe('MorphPopover interaction contract', () => {
             <button
               type="button"
               onClick={() => {
-                // 真实交接:动作显式把焦点移到目标面,再关闭
                 destinationRef.current?.focus();
                 setOpen(false);
               }}
@@ -193,7 +216,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Continue elsewhere' })).toBeNull(),
     );
-    // 焦点已被动作交接到 Destination(面板外)→ 收合不抢回 trigger,焦点留在目标面
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Destination' }));
   });
 
@@ -403,7 +425,6 @@ describe('MorphPopover interaction contract', () => {
               type="button"
               onClick={() => {
                 setOpen(false);
-                // Radix Dialog 会在菜单开始收合后才 autofocus 新弹层。
                 window.setTimeout(() => destinationRef.current?.focus(), 10);
               }}
             >
@@ -455,7 +476,6 @@ describe('MorphPopover interaction contract', () => {
               <button
                 type="button"
                 aria-expanded={agentOpen}
-                // AgentSelect 为保持 composer focus-within 视觉会阻止鼠标默认聚焦。
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setAgentOpen(true)}
               >
@@ -477,8 +497,6 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => expect(document.activeElement).toBe(search));
 
     const agentTrigger = screen.getByRole('button', { name: 'Agent' });
-    // 真实点击从 pointerdown 到 click 有按压时长。旧层从 pointerdown 起计 240ms 收合，
-    // 新层到 click 才开始 220ms autofocus；按压超过 20ms 时旧层会先走到回焦终点。
     fireEvent.pointerDown(agentTrigger);
     fireEvent.mouseDown(agentTrigger);
     await act(async () => {
@@ -500,11 +518,9 @@ describe('MorphPopover interaction contract', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
     await screen.findByRole('group', { name: 'Morph panel' });
 
-    // 嵌套 portal(如模型行 effort 子面板)内点击:面板保持打开
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Nested portal action' }));
     expect(screen.getByRole('group', { name: 'Morph panel' })).toBeTruthy();
 
-    // 面板外点击:关闭
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Outside' }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Morph panel' })).toBeNull());
   });
@@ -517,7 +533,6 @@ describe('MorphPopover interaction contract', () => {
 
     fireEvent.click(trigger);
     await screen.findByRole('group', { name: 'Morph panel' });
-    // chip 不隐藏(区别于已废弃的原位取代方案)
     expect(wrap.style.visibility).not.toBe('hidden');
 
     fireEvent.click(trigger);
@@ -540,5 +555,406 @@ describe('MorphPopover interaction contract', () => {
     await waitFor(() => {
       expect(content.style.overflowX).toBe('hidden');
     });
+  });
+
+  it('子面板声明内滚时，外壳 settle 后仍保持 overflow hidden', async () => {
+    render(
+      <Harness>
+        <div data-morph-scroll="inner">inner list</div>
+      </Harness>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    const content = panel.firstElementChild as HTMLElement;
+    await waitFor(() => {
+      expect(content.style.overflowY).toBe('hidden');
+    });
+  });
+
+  it('没有内滚标记时，外壳 settle 后恢复 overflow auto', async () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    const content = panel.firstElementChild as HTMLElement;
+    await waitFor(() => {
+      expect(content.style.overflowY).toBe('auto');
+    });
+  });
+
+  it('往返切页后按当前内容重新判定外壳是否滚动', async () => {
+    function Page({
+      kind,
+      onCommit,
+    }: {
+      kind: 'inner' | 'main';
+      onCommit: () => void;
+    }) {
+      useLayoutEffect(() => {
+        onCommit();
+      }, [onCommit]);
+      return kind === 'inner' ? (
+        <div data-morph-scroll="inner">directory list</div>
+      ) : (
+        <div>main list</div>
+      );
+    }
+    function Host() {
+      const [open, setOpen] = useState(false);
+      const [page, setPage] = useState<'inner' | 'main'>('inner');
+      const notify = () => {
+        document
+          .querySelector('[aria-label="Morph panel"] > div')
+          ?.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT));
+      };
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Toggle
+          </button>
+          <button type="button" onClick={() => setPage('main')}>
+            Show main
+          </button>
+          <button type="button" onClick={() => setPage('inner')}>
+            Show inner
+          </button>
+          <MorphPopover
+            open={open}
+            onOpenChange={setOpen}
+            panelAriaLabel="Morph panel"
+            trigger={<span />}
+          >
+            <Page kind={page} onCommit={notify} />
+          </MorphPopover>
+        </>
+      );
+    }
+    render(<Host />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    const content = panel.firstElementChild as HTMLElement;
+    await waitFor(() => {
+      expect(content.style.overflowY).toBe('hidden');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show main' }));
+    expect(content.querySelector('[data-morph-scroll="inner"]')).toBeNull();
+    expect(content.style.overflowY).toBe('auto');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show inner' }));
+    expect(content.querySelector('[data-morph-scroll="inner"]')).toBeTruthy();
+    expect(content.style.overflowY).toBe('hidden');
+  });
+
+  it('内滚页接过外壳的确定高度，返回主面板后外壳恢复滚动', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'group' ? 400 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    function Host() {
+      const [open, setOpen] = useState(false);
+      const [page, setPage] = useState<'inner' | 'main'>('inner');
+      const notify = () => {
+        document
+          .querySelector('[aria-label="Morph panel"] > div')
+          ?.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT));
+      };
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Toggle
+          </button>
+          <button type="button" onClick={() => setPage('main')}>
+            Show main
+          </button>
+          <MorphPopover
+            open={open}
+            onOpenChange={setOpen}
+            panelWidth={480}
+            maxContentHeight={240}
+            panelAriaLabel="Morph panel"
+            trigger={<span />}
+          >
+            <PinnedPage kind={page} onCommit={notify} />
+          </MorphPopover>
+        </>
+      );
+    }
+    function PinnedPage({
+      kind,
+      onCommit,
+    }: {
+      kind: 'inner' | 'main';
+      onCommit: () => void;
+    }) {
+      useLayoutEffect(() => {
+        onCommit();
+      }, [onCommit]);
+      return kind === 'inner' ? (
+        <div data-morph-scroll="inner">directory list</div>
+      ) : (
+        <div>main list</div>
+      );
+    }
+
+    render(<Host />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    const content = panel.firstElementChild as HTMLElement;
+    await waitFor(() => {
+      expect(panel.style.height).toBe('240px');
+      expect(content.style.overflowY).toBe('hidden');
+    });
+    const inner = content.querySelector('[data-morph-scroll="inner"]') as HTMLElement;
+    expect(inner.style.height).toBe('240px');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show main' }));
+    expect(content.querySelector('[data-morph-scroll="inner"]')).toBeNull();
+    expect(content.style.overflowY).toBe('auto');
+  });
+
+  it('搜索后结果变少时外壳高度跟着收缩，且不超过内容高度上限', async () => {
+    const contentHeight = { current: 400 };
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'group' ? contentHeight.current : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    function Host() {
+      const [open, setOpen] = useState(false);
+      const [lines, setLines] = useState(8);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Toggle
+          </button>
+          <button type="button" onClick={() => setLines(1)}>
+            Filter
+          </button>
+          <MorphPopover
+            open={open}
+            onOpenChange={setOpen}
+            panelWidth={480}
+            maxContentHeight={240}
+            panelAriaLabel="Morph panel"
+            trigger={<span />}
+          >
+            <div>
+              {Array.from({ length: lines }, (_, index) => (
+                <div key={index}>row {index}</div>
+              ))}
+            </div>
+          </MorphPopover>
+        </>
+      );
+    }
+
+    render(<Host />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    await waitFor(() => {
+      expect(panel.style.height).toBe('240px');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/^row /)).toHaveLength(1);
+    });
+    contentHeight.current = 80;
+    const content = panel.firstElementChild as HTMLElement;
+    content.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
+    expect(panel.style.height).toBe('80px');
+  });
+
+  it('内滚层的定高不会被当成内容高度叠回外壳', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') !== 'group') return 0;
+      const inner = this.querySelector('[data-morph-scroll="inner"]') as HTMLElement | null;
+      const pinned = inner ? Number.parseFloat(inner.style.height) || 0 : 0;
+      return Math.max(200, pinned + (pinned > 0 ? 2 : 0));
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    function Host() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Toggle
+          </button>
+          <MorphPopover
+            open={open}
+            onOpenChange={setOpen}
+            panelWidth={480}
+            maxContentHeight={240}
+            panelAriaLabel="Morph panel"
+            trigger={<span />}
+          >
+            <div data-morph-scroll="inner">short list</div>
+          </MorphPopover>
+        </>
+      );
+    }
+
+    render(<Host />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    await waitFor(() => {
+      expect(panel.style.height).toBe('200px');
+    });
+    const content = panel.firstElementChild as HTMLElement;
+    const inner = panel.querySelector('[data-morph-scroll="inner"]') as HTMLElement;
+    expect(inner.style.height).toBe('200px');
+
+    for (let round = 0; round < 3; round += 1) {
+      content.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
+    }
+    expect(panel.style.height).toBe('200px');
+    expect(inner.style.height).toBe('200px');
+  });
+
+  it('重新量高时保留内滚列表的滚动位置', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') !== 'group') return 0;
+      const inner = this.querySelector('[data-morph-scroll="inner"]') as HTMLElement | null;
+      if (inner && inner.style.height === '') inner.scrollTop = 0;
+      return 400;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    function Host() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Toggle
+          </button>
+          <MorphPopover
+            open={open}
+            onOpenChange={setOpen}
+            panelWidth={480}
+            maxContentHeight={240}
+            panelAriaLabel="Morph panel"
+            trigger={<span />}
+          >
+            <div data-morph-scroll="inner">long list</div>
+          </MorphPopover>
+        </>
+      );
+    }
+
+    render(<Host />);
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    await waitFor(() => {
+      expect(panel.style.height).toBe('240px');
+    });
+    const content = panel.firstElementChild as HTMLElement;
+    const inner = panel.querySelector('[data-morph-scroll="inner"]') as HTMLElement;
+    expect(inner.style.height).toBe('240px');
+
+    inner.scrollTop = 120;
+    content.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
+    expect(inner.scrollTop).toBe(120);
+  });
+
+  it('开场期间派发重测不改变面板高度，settle 后补跑一次并应用新高度', () => {
+    setReducedMotion(false);
+    vi.useFakeTimers();
+    const flushFrame = captureFrames();
+    const contentHeight = { current: 120 };
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'group' ? contentHeight.current : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    render(
+      <Harness>
+        <div>rows</div>
+      </Harness>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = screen.getByRole('group', { name: 'Morph panel' });
+    flushFrame();
+    expect(panel.style.height).toBe('120px');
+
+    contentHeight.current = 400;
+    const content = panel.firstElementChild as HTMLElement;
+    content.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
+    expect(panel.style.height).toBe('120px');
+
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(panel.style.height).toBe('400px');
+    vi.useRealTimers();
+  });
+
+  it('内容能完整放下时，写入的高度包含上下边框，外壳不自滚', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'group' ? 100 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    render(
+      <Harness>
+        <div>one row</div>
+      </Harness>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+    const panel = await screen.findByRole('group', { name: 'Morph panel' });
+    await waitFor(() => {
+      expect(panel.style.height).toBe('100px');
+    });
+    panel.style.borderTopWidth = '1px';
+    panel.style.borderBottomWidth = '1px';
+    panel.style.borderStyle = 'solid';
+    const content = panel.firstElementChild as HTMLElement;
+    content.dispatchEvent(new CustomEvent(MORPH_CONTENT_RESIZE_EVENT, { bubbles: true }));
+    expect(panel.style.height).toBe('102px');
+    expect(content.style.overflowY).toBe('auto');
+    expect(content.querySelector('[data-morph-scroll="inner"]')).toBeNull();
   });
 });

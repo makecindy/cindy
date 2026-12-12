@@ -93,8 +93,6 @@ describe('custom provider runtime fill', () => {
       'wireProtocol',
     ]);
 
-    // The apply guard also expands a partial caller selection, so a future UI cannot
-    // accidentally retain /responses while switching to Anthropic Messages.
     expect(
       applyRuntimeFillFields(target, source, ['requestPath'], {
         sourceAgent: 'claude-code',

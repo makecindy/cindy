@@ -13,13 +13,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
-import { Maker, type CreateSessionOptions, type SessionStartFailureContext } from './maker.js';
+import { Maker, SessionCreationCleanupPendingError, type CreateSessionOptions, type SessionStartFailureContext } from './maker.js';
 import { Session } from './session.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
 import {
   AgentNotAuthenticatedError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  AgentStartupResourcesReleasedError,
+  LOCAL_AGENT_CLIENT,
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   BaseAgent,
@@ -29,9 +31,8 @@ import type { AgentKind, PermissionMode } from './types/common.js';
 import type { AgentEvent } from './types/events.js';
 import { fingerprintPiProjectSkillEntrypoint } from './agents/pi/project-resource-assembly.js';
 
-/** A generator that never completes — simulates a live session handle. */
 async function* neverEndingIterator(): AsyncGenerator<AgentEvent> {
-  await new Promise<never>(() => {}); // never resolves
+  await new Promise<never>(() => {});
   yield undefined as never;
 }
 
@@ -84,6 +85,28 @@ function createLogger() {
   return logger;
 }
 
+describe('Maker atomic idle close', () => {
+  it('records runtime refresh only after an idle close is accepted', async () => {
+    let busy = true;
+    const handle = createHandle({ id: 'idle-thread' });
+    handle.hasPendingHostOperation = () => busy;
+    const close = vi.spyOn(handle, 'close');
+    const maker = new Maker({ agents: { codex: createAgent(async () => handle) },
+      storage: createStorage(), logger: createLogger() });
+    const session = await maker.createSession({ id: 'idle-task', agentKind: 'codex', workingDir: '/repo', model: 'm' });
+    const closed = vi.fn();
+    maker.on(event => { if (event.type === 'session:closed') closed(event); });
+    try {
+      expect(await maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true })).toBeUndefined();
+      expect(close).not.toHaveBeenCalled();
+      expect(maker.getSessionCloseReason(session)).toBe('unexpected');
+      busy = false;
+      expect(await maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true })).toBe('closed');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ session, reason: 'runtime-refresh' }));
+    } finally { await maker.shutdown(); }
+  });
+});
+
 describe('Maker agent status', () => {
   it('represents an optional unregistered runtime as binary-missing', async () => {
     const maker = new Maker({
@@ -98,6 +121,39 @@ describe('Maker agent status', () => {
     });
   });
 
+  it('reports a registered agent whose lazy runtime is not installed as binary-missing', async () => {
+    const agent = createAgent(async () => undefined, 'claude-code');
+    Object.assign(agent, {
+      getBinaryPath: () => { throw new Error('Claude Code is not installed'); },
+      getAuthState: async () => ({ authenticated: true }),
+    });
+    const maker = new Maker({ agents: { 'claude-code': agent }, storage: createStorage(), logger: createLogger() });
+    await expect(maker.getAgentStatus('claude-code')).resolves.toEqual({
+      binaryReady: false,
+      binaryPath: null,
+      authReady: true,
+      identity: undefined,
+    });
+  });
+
+  it('skips agent.getAuthState when binaryOnly is requested', async () => {
+    const getAuthState = vi.fn(async () => {
+      throw new Error('auth probe should not run');
+    });
+    const agent = createAgent(async () => undefined, 'claude-code');
+    Object.assign(agent, {
+      getBinaryPath: () => '/usr/local/bin/claude',
+      getAuthState,
+    });
+    const maker = new Maker({ agents: { 'claude-code': agent }, storage: createStorage(), logger: createLogger() });
+    await expect(maker.getAgentStatus('claude-code', { binaryOnly: true })).resolves.toEqual({
+      binaryReady: true,
+      binaryPath: '/usr/local/bin/claude',
+      authReady: false,
+    });
+    expect(getAuthState).not.toHaveBeenCalled();
+  });
+
   it('registers an optional agent after construction idempotently', () => {
     const maker = new Maker({
       agents: {},
@@ -108,6 +164,13 @@ describe('Maker agent status', () => {
 
     expect(maker.registerAgent('pi', pi)).toBe(true);
     expect(maker.registerAgent('pi', pi)).toBe(false);
+    expect(maker.listAvailableAgents()).toEqual(['pi']);
+  });
+
+  it('keeps a registered plugin engine out of the built-in engine roster', () => {
+    const maker = new Maker({ agents: {}, storage: createStorage(), logger: createLogger() });
+    maker.registerAgent('pi', createAgent(async () => undefined, 'pi'));
+    expect(maker.registerAgent('acp', { ...createAgent(async () => undefined), kind: 'acp' } as BaseAgent)).toBe(true);
     expect(maker.listAvailableAgents()).toEqual(['pi']);
   });
 });
@@ -138,6 +201,27 @@ function createAgent(
 }
 
 describe('Maker Pi managed-package skill boundary', () => {
+  it('uses async activation facts for previews, but preserves live and SSH filtering', async () => {
+    const source = '/fixture/disabled-skill';
+    const fallback = vi.fn(() => { throw new Error('blocking fallback'); });
+    const readDisabled = vi.fn(async () => [source]);
+    const agent = createAgent(async (opts) => ({ ...createHandle({ id: opts.sessionId! }), disabledSkillPaths: [] }));
+    agent.listAgentSkills = vi.fn(async () => ({ skills: [{ kind: 'agent-skill' as const,
+      name: 'demo', source: 'skill' as const, path: source }] }));
+    agent.filterActiveSkillCommands = (result, remote, snapshot, current) => BaseAgent.prototype.filterActiveSkillCommands.call(
+      { deps: { getDisabledSkillPaths: fallback } } as unknown as BaseAgent, result, remote, snapshot, current,
+    );
+    const maker = new Maker({ agents: { codex: agent }, storage: createStorage(), logger: createLogger() });
+    try {
+      expect((await maker.listAgentSkills('codex', { workingDir: '/repo' }, readDisabled)).skills).toEqual([]);
+      expect(readDisabled).toHaveBeenCalledTimes(1);
+      await maker.createSession({ id: 'live', agentKind: 'codex', workingDir: '/repo', model: 'm' });
+      expect((await maker.listAgentSkills('codex', { workingDir: '/repo', sessionId: 'live' }, readDisabled)).skills).toHaveLength(1);
+      expect((await maker.listAgentSkills('codex', { workingDir: '/repo', remoteHostId: 'ssh' }, readDisabled)).skills).toHaveLength(1);
+      expect(readDisabled).toHaveBeenCalledTimes(1);
+      expect(fallback).not.toHaveBeenCalled();
+    } finally { await maker.shutdown(); }
+  });
   it('uses the runtime Skill view for host authorization checks', async () => {
     const agent = createAgent(async () => {
       throw new Error('not used');
@@ -248,6 +332,37 @@ describe('Maker Pi managed-package skill boundary', () => {
       options.includeManagedPiPackages
     ))).toEqual([true, true, false, false]);
   });
+
+  it('lists plugin-engine skills via fallback when no local acp engine is registered, honoring disabled paths and remoteHostId', async () => {
+    const storage = createStorage();
+    const fallback = vi.fn(async () => [
+      { name: 'poteto-mode', description: 'Workflow', path: '/skills/poteto-mode/SKILL.md', scope: 'user' as const },
+      { name: 'muted', path: '/skills/muted/SKILL.md', scope: 'repo' as const },
+      { name: 'no-path' },
+    ]);
+    const maker = new Maker({
+      agents: {},
+      storage,
+      logger: createLogger(),
+      listFallbackPluginEngineSkills: fallback,
+    });
+    const res = await maker.listAgentSkills('acp', { workingDir: '/repo' }, async () => ['/skills/muted/SKILL.md']);
+    expect(res).toEqual({
+      skills: [{
+        kind: 'agent-skill',
+        name: 'poteto-mode',
+        description: 'Workflow',
+        source: 'skill',
+        path: '/skills/poteto-mode/SKILL.md',
+        scope: 'user',
+        enabled: true,
+      }],
+    });
+    expect(await maker.listAgentSkills('acp', { workingDir: '/repo', remoteHostId: 'ssh-host' })).toEqual({ skills: [] });
+
+    const withoutFallback = new Maker({ agents: {}, storage, logger: createLogger() });
+    await expect(withoutFallback.listAgentSkills('acp', { workingDir: '/repo' })).rejects.toThrow();
+  });
 });
 
 function createHandle(args: {
@@ -281,6 +396,115 @@ function createDeferred<T = void>(): {
   });
   return { promise, resolve };
 }
+
+describe('application-owned session lifecycle', () => {
+  it.each(['device-one', 'share:one'])('creates a visible application task on %s without a local engine', async deviceId => {
+    const storage = createStorage(), handle = createHandle({ id: 'remote-visible' });
+    handle.send = vi.fn(async () => {});
+    handle.close = vi.fn(async () => {});
+    const startDeviceAgentSession = vi.fn(async () => handle);
+    const maker = new Maker({ agents: {}, storage, logger: createLogger(), startDeviceAgentSession });
+    try {
+      const session = await maker.createSession({ id: 'visible-client', agentKind: 'codex', workingDir: '/repo',
+        model: 'm', providerId: 'openai', agentDeviceId: deviceId,
+        [LOCAL_AGENT_CLIENT]: { agentDeviceId: deviceId, url: 'http://127.0.0.1:1/mcp/client',
+          token: 'fixture', hostToolsOnly: true } });
+      expect(session.sdkSessionId).toBe('remote-visible');
+      expect(await storage.get('visible-client')).toMatchObject({ agentDeviceId: deviceId, agentKind: 'codex' });
+      await session.send('hello');
+      expect(handle.send).toHaveBeenCalledOnce();
+      expect(startDeviceAgentSession).toHaveBeenCalledOnce();
+      await expect(maker.createSession({ id: 'local-client', agentKind: 'codex', workingDir: '/repo', model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1/mcp/client', token: 'fixture', hostToolsOnly: true },
+      })).rejects.toThrow('not registered');
+    } finally { await maker.shutdown(); }
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+  it('does not start an agent on another computer when preparation sets hard read-only access', async () => {
+    const startDeviceAgentSession = vi.fn(async () => createHandle({ id: 'must-not-launch' }));
+    const maker = new Maker({
+      agents: {},
+      storage: createStorage(),
+      logger: createLogger(),
+      startDeviceAgentSession,
+      lifecycleHooks: { prepareStartOptions: (_, opts) => { opts.readOnlyTools = true; } },
+    });
+    try {
+      await expect(maker.createSession({
+        id: 'group-readonly', agentKind: 'codex', model: 'm', workingDir: '/repo', agentDeviceId: 'device-one',
+      })).rejects.toThrow('Read-only project access requires a supported local engine');
+      expect(startDeviceAgentSession).not.toHaveBeenCalled();
+    } finally {
+      await maker.shutdown();
+    }
+  });
+  it('routes an application session to its selected device without requiring a local engine', async () => {
+    const storage = createStorage(), handle = createHandle({ id: 'remote-native' });
+    const startDeviceAgentSession = vi.fn(async () => handle);
+    const maker = new Maker({ agents: {}, storage, logger: createLogger(), startDeviceAgentSession });
+    const opts = { sessionId: 'remote-client', workingDir: '/repo', model: 'm', providerId: 'openai',
+      [LOCAL_AGENT_CLIENT]: { agentDeviceId: 'share:one', url: 'http://127.0.0.1:1/mcp/client', token: 'fixture', hostToolsOnly: true } };
+    const session = await maker.startLocalAgentSession('codex', opts);
+    expect(startDeviceAgentSession).toHaveBeenCalledWith({ agentKind: 'codex', deviceId: 'share:one', options: opts });
+    expect(session.sdkSessionId).toBe('remote-native');
+    expect(await storage.list()).toEqual([]);
+    await maker.shutdown();
+  });
+  it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
+    const storage = createStorage();
+    const create = vi.spyOn(storage, 'create');
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'app-thread' })) },
+      storage, logger: createLogger() });
+    try {
+      const session = await maker.createSession({ id: 'visible', agentKind: 'codex', workingDir: '/repo',
+        permissionMode: 'bypassPermissions', model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: true } });
+      expect(session.permissionModeState.mode).toBe('bypassPermissions');
+      expect(create.mock.calls[0][0].permissionMode).toBe('ask');
+      expect((await storage.get('visible'))?.permissionMode).toBe('ask');
+    } finally {
+      await maker.shutdown();
+    }
+  });
+
+  it('uses normal continuation settlement without storing an application transcript in Cindy tasks', async () => {
+    const storage = createStorage(), queue = createAsyncQueue<AgentEvent>();
+    const handle = createHandle({ id: 'native-client' });
+    handle.events = () => queue;
+    handle.close = vi.fn(async () => { queue.end(); });
+    handle.beginTurnContinuationWait = id => id === 7 ? 'active' : null;
+    const maker = new Maker({ agents: { codex: createAgent(async () => handle) }, storage, logger: createLogger() });
+    const session = await maker.startLocalAgentSession('codex', { sessionId: 'client', workingDir: '/repo', model: 'm',
+      [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: false } });
+    const observed: string[] = [];
+    session.onEvent(event => { if (event.type === 'done') observed.push(session.getObservedCurrentTurnTerminal().kind); });
+    await session.send('hello');
+    queue.push({ type: 'done', turnContinuationId: 7, data: { status: 'completed' } });
+    await vi.waitFor(() => expect(observed).toEqual(['none']));
+    queue.push({ type: 'done', data: { status: 'completed' } });
+    await vi.waitFor(() => expect(observed).toEqual(['none', 'done']));
+    expect(session.sdkSessionId).toBe('native-client');
+    expect(await storage.list()).toEqual([]);
+    expect(maker.listActiveSessions()).toEqual([]);
+    await maker.shutdown({ reason: 'account-boundary' });
+    expect(handle.close).toHaveBeenCalledWith({ reason: 'account-boundary' });
+  });
+
+  it('closes an application handle that finishes starting after shutdown instead of publishing it', async () => {
+    const ready = createDeferred<AgentSessionHandle>(), storage = createStorage();
+    const handle = createHandle({ id: 'late-client' });
+    handle.close = vi.fn(async () => {});
+    const maker = new Maker({ agents: { codex: createAgent(() => ready.promise) }, storage, logger: createLogger() });
+    const opening = maker.startLocalAgentSession('codex', { workingDir: '/repo', model: 'm',
+      [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: true } });
+    const rejected = expect(opening).rejects.toThrow('stopped');
+    const stopping = maker.shutdown({ reason: 'account-boundary' });
+    ready.resolve(handle);
+    await stopping; await rejected;
+    expect(handle.close).toHaveBeenCalledWith({ reason: 'account-boundary' });
+    expect(await storage.list()).toEqual([]);
+  });
+});
 
 describe('Maker local Pi package generation fence', () => {
   it.each(['disable', 'remove', 'update'])(
@@ -562,6 +786,16 @@ describe('Maker local Pi package generation fence', () => {
 });
 
 describe('Maker initial plan persistence', () => {
+  it.each(['xd', null, undefined])('stores initial provider %s with the new task', async (providerId) => {
+    const storage = createStorage();
+    const handle = createHandle({ id: 'provider-handle' });
+    const maker = new Maker({ agents: { codex: createAgent(async () => handle) }, storage, logger: createLogger() });
+    try {
+      const session = await maker.createSession({ agentKind: 'codex', workingDir: '/repo', model: 'm', providerId });
+      expect(await storage.get(session.id)).toMatchObject({ providerId });
+    } finally { await maker.shutdown(); }
+  });
+
   it.each([true, false, undefined])('stores initial plan mode %s with the new task', async (planMode) => {
     const storage = createStorage();
     const create = vi.spyOn(storage, 'create');
@@ -595,7 +829,7 @@ describe('Maker initial plan persistence', () => {
         .mockRejectedValueOnce(new Error('storage unavailable'))
         .mockImplementation(create);
       const maker = new Maker({ agents: { [agentKind]: createAgent(start, agentKind) }, storage, logger: createLogger() });
-      const opts: CreateSessionOptions = { agentKind, workingDir: '/repo', model: 'm', planMode: true };
+      const opts: CreateSessionOptions = { agentKind, workingDir: '/repo', model: 'm', planMode: true, providerId: 'xd' };
       try {
         await expect(maker.createSession(opts)).rejects.toThrow('storage unavailable');
         expect(insert.mock.calls[0][0].planMode).toBe(true);
@@ -603,7 +837,7 @@ describe('Maker initial plan persistence', () => {
         expect(maker.listActiveSessions()).toEqual([]);
         expect(await storage.list()).toEqual([]);
         const session = await maker.createSession(opts);
-        expect(await storage.list()).toEqual([expect.objectContaining({ id: session.id, planMode: true })]);
+        expect(await storage.list()).toEqual([expect.objectContaining({ id: session.id, planMode: true, providerId: 'xd' })]);
         expect(maker.listActiveSessions()).toHaveLength(1);
       } finally {
         await maker.shutdown();
@@ -738,8 +972,6 @@ describe('Maker session creation singleflight', () => {
     expect(startSession).toHaveBeenCalledTimes(2);
   });
 
-  // 轮 40-w4-t5 CRITICAL:agent-agnostic 回滚 —— startSession 成功后 storage 写
-  // 失败时, PI(无 codexThreadClaim)的 handle 也必须 close, 否则远端残留。
   it('closes the agent handle when session storage fails (non-Codex/PI path)', async () => {
     const closeSpy = vi.fn(async () => undefined);
     const startSession = vi.fn(async () => {
@@ -765,7 +997,6 @@ describe('Maker session creation singleflight', () => {
     };
 
     await expect(maker.createSession(options)).rejects.toThrow('db lock');
-    // handle 被 close(agent-agnostic 回滚) —— 即使没有 codexThreadClaim。
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(startSession).toHaveBeenCalledTimes(1);
     void origCreate;
@@ -801,7 +1032,9 @@ describe('Maker session creation singleflight', () => {
     };
 
     await expect(maker.createSession(options)).rejects.toThrow('db lock');
-    await expect(maker.createSession(options)).rejects.toThrow('termination unconfirmed');
+    const pendingCleanup = await maker.createSession(options).catch(error => error);
+    expect(pendingCleanup).toBeInstanceOf(SessionCreationCleanupPendingError);
+    expect(pendingCleanup.cause).toMatchObject({ message: 'termination unconfirmed' });
     expect(startSession).toHaveBeenCalledTimes(1);
 
     cleanupCanSucceed = true;
@@ -913,11 +1146,6 @@ describe('Maker session creation singleflight', () => {
   });
 
   it('reports which sessions failed to detach instead of resolving as if none did', async () => {
-    // The caller that matters is the account boundary: it hands the runtime to
-    // a different owner right after this resolves. A PI session whose detach
-    // threw may still have a live process owning durable children that hold
-    // credentials the outgoing account cannot revoke, so "shutdown resolved"
-    // was never the same statement as "nothing survived".
     const failing = createHandle({ id: 'stuck-pi-thread', agentKind: 'pi' });
     failing.close = vi.fn(async () => { throw new Error('termination unconfirmed'); });
     const clean = createHandle({ id: 'clean-claude-thread', agentKind: 'claude-code' });
@@ -1309,6 +1537,47 @@ describe('Maker session close events', () => {
     queue.end();
   });
 
+  it.each(['none', 'task', 'continuation', 'unavailable'] as const)('recycles drifted pi runtimes after background %s settles', async (kind) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const handle = createHandle({ id: 'drifted', agentKind: 'pi' });
+    handle.hasProjectResourceDrift = () => true;
+    let busy = kind !== 'none';
+    handle.listBackgroundTasks = () => {
+      if (busy && kind === 'unavailable') throw new Error('snapshot unavailable');
+      return busy && kind === 'task' ? [{ taskId: 'subagent', taskType: 'local_agent' }] : [];
+    };
+    handle.countPendingWakeContinuations = () => busy && kind === 'continuation' ? 1 : 0;
+    handle.events = () => queue;
+    const start = vi.fn().mockResolvedValue(handle);
+    const maker = new Maker({ agents: { pi: createAgent(start, 'pi') }, storage: createStorage(), logger: createLogger() });
+    const session = await maker.createSession({ id: 'drifted', agentKind: 'pi' as const, workingDir: '/repo', model: 'm' });
+    try {
+      if (busy) {
+        expect(await maker.recyclePiRuntimeIfResourcesDrifted(session)).toBe(false);
+        expect(maker.getSession(session.id)).toBe(session);
+        expect(session.hasStartedClosing()).toBe(false);
+      }
+      busy = false;
+      expect(await maker.recyclePiRuntimeIfResourcesDrifted(session)).toBe(true);
+      expect(maker.getSessionCloseReason(session)).toBe('runtime-refresh');
+      expect(maker.getSession(session.id)).toBeUndefined();
+    } finally {
+      queue.end();
+      await session.close();
+    }
+  });
+
+  it('recycle is a no-op when project resources have not drifted', async () => {
+    const handle = createHandle({ id: 'fresh', agentKind: 'pi' });
+    handle.hasProjectResourceDrift = () => false;
+    const start = vi.fn().mockResolvedValue(handle);
+    const maker = new Maker({ agents: { pi: createAgent(start, 'pi') }, storage: createStorage(), logger: createLogger() });
+    const session = await maker.createSession({ id: 'fresh', agentKind: 'pi' as const, workingDir: '/repo', model: 'm' });
+    expect(await maker.recyclePiRuntimeIfResourcesDrifted(session)).toBe(false);
+    expect(maker.getSession(session.id)).toBe(session);
+    await session.close();
+  });
+
   it.each([
     { initial: 'runtime-refresh', begun: false, next: 'agent-switch', expected: 'agent-switch' },
     { initial: 'runtime-refresh', begun: false, next: 'requested', expected: 'requested' },
@@ -1382,6 +1651,34 @@ describe('Maker session close events', () => {
       sessionId: 'session-1',
       session,
       reason: 'agent-switch',
+    });
+  });
+
+  it('hands the close facts sampled at close request to onClose, not a post-close query', async () => {
+    const hookGate = createDeferred();
+    const onClose = vi.fn(async () => { await hookGate.promise; });
+    const transientSamples: boolean[] = [];
+    let transient = true;
+    const maker = new Maker({
+      agents: { pi: createAgent(async () => createHandle({ id: 'transient-thread', agentKind: 'pi' }), 'pi') },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: {
+        isTransientCloseRequest: () => { transientSamples.push(transient); return transient; },
+        onClose,
+      },
+    });
+    const session = await maker.createSession({ id: 'transient-thread', agentKind: 'pi', workingDir: '/repo', model: 'm' });
+
+    await maker.closeSession(session.id, 'runtime-refresh');
+    expect(transientSamples).toEqual([true]);
+    transient = false;
+    hookGate.resolve();
+
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onClose).toHaveBeenCalledWith(session.id, expect.anything(), {
+      reason: 'runtime-refresh',
+      transient: true,
     });
   });
 
@@ -1502,7 +1799,10 @@ describe('Maker before-start lifecycle hook', () => {
       agents: { codex: createAgent(startSession) },
       storage: createStorage(),
       logger: createLogger(),
-      lifecycleHooks: { onBeforeStart },
+      lifecycleHooks: {
+        prepareStartOptions: (_id, options) => { options.workingDir = '/prepared'; },
+        onBeforeStart,
+      },
     });
 
     await maker.createSession({
@@ -1515,7 +1815,7 @@ describe('Maker before-start lifecycle hook', () => {
     expect(order).toEqual(['prepare', 'start']);
     expect(onBeforeStart).toHaveBeenCalledWith({
       agentKind: 'codex',
-      workingDir: '/repo',
+      workingDir: '/prepared',
     });
   });
 
@@ -1795,6 +2095,39 @@ describe('Maker start-option lifecycle hooks', () => {
     await vi.waitFor(() => expect(leased.size).toBe(0));
   });
 
+  it('retries unpublished adapter cleanup before reopening a guarded task', async () => {
+    const stopped = createDeferred();
+    let guarded = false;
+    const retryCleanup = vi.fn().mockRejectedValueOnce(new Error('still unconfirmed'))
+      .mockImplementation(async () => { stopped.resolve(); });
+    const pending = new AgentStartupCleanupPendingError('startup cleanup pending', {
+      cause: new Error('native unsubscribe failed'), whenStopped: stopped.promise, retryCleanup,
+    });
+    const startSession = vi.fn().mockRejectedValueOnce(pending)
+      .mockResolvedValueOnce(createHandle({ id: 'reopened-thread' }));
+    const onStartCleanupSucceeded = vi.fn(async () => { guarded = false; });
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession) }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: () => { if (guarded) throw new Error('workdir still guarded'); },
+        onStartFailed: ({ runtimeMayBeAlive }) => { guarded = runtimeMayBeAlive === true; },
+        onStartCleanupSucceeded,
+      },
+    });
+    const options: CreateSessionOptions = { id: 'guarded-reopen', agentKind: 'codex', workingDir: '/repo', model: 'gpt-5.4' };
+    await expect(maker.createSession(options)).rejects.toBe(pending);
+    expect(guarded).toBe(true);
+    await expect(maker.createSession(options)).rejects.toThrow('Previous session startup cleanup is still pending');
+    expect(guarded).toBe(true);
+    expect(startSession).toHaveBeenCalledOnce();
+    const reopened = await maker.createSession(options);
+    expect(retryCleanup).toHaveBeenCalledTimes(2);
+    expect(onStartCleanupSucceeded).toHaveBeenCalledOnce();
+    expect(guarded).toBe(false);
+    expect(startSession).toHaveBeenCalledTimes(2);
+    await reopened.close();
+  });
+
   it('does not release adapter startup resources when exit confirmation fails', async () => {
     let rejectStopped!: (error: unknown) => void;
     const whenStopped = new Promise<void>((_resolve, reject) => { rejectStopped = reject; });
@@ -1820,17 +2153,21 @@ describe('Maker start-option lifecycle hooks', () => {
     expect(onStartCleanupSucceeded).not.toHaveBeenCalled();
   });
 
-  it.each((['codex', 'claude-code', 'pi'] as const).flatMap((kind) =>
-    [new TypeError('startup RPC failed'), 'non-Error startup failure'].map((error) => ({ kind, error }))))(
-    'releases only the confirmed-stopped $kind startup and permits a fresh task: $error', async ({ kind, error: startupError }) => {
+  it.each([
+    ...(['codex', 'claude-code', 'pi'] as const).flatMap((kind) =>
+      [new TypeError('startup RPC failed'), 'non-Error startup failure'].map((error) => ({ kind, error, preserve: false }))),
+    ...[new TypeError('startup RPC failed'), 'non-Error startup failure'].map(error => ({ kind: 'codex' as const, error, preserve: true })),
+  ])(
+    'releases only the confirmed-stopped $kind startup and permits a fresh task (preserve: $preserve): $error', async ({ kind, error: startupError, preserve }) => {
       const otherStartup = {} as CreateSessionOptions;
       const leased = new Set<CreateSessionOptions>([otherStartup]);
       const onStartFailed = vi.fn(({ options, runtimeMayBeAlive }: SessionStartFailureContext) => {
         if (!runtimeMayBeAlive) leased.delete(options);
       });
       const onStartCleanupSucceeded = vi.fn();
+      const stoppedError = new AgentStartupStoppedError(startupError);
       const startSession = vi.fn()
-        .mockRejectedValueOnce(new AgentStartupStoppedError(startupError))
+        .mockRejectedValueOnce(stoppedError)
         .mockResolvedValueOnce(createHandle({ id: 'fresh-sdk-session' }));
       const maker = new Maker({
         agents: { [kind]: createAgent(startSession, kind) },
@@ -1842,7 +2179,9 @@ describe('Maker start-option lifecycle hooks', () => {
       });
       await expect(maker.createSession({
         id: 'confirmed-exit', agentKind: kind, workingDir: '/repo', model: 'test-model',
-      })).rejects.toBe(startupError);
+        preserveStartupStoppedError: preserve,
+      })).rejects.toBe(preserve ? stoppedError : startupError);
+      expect(startSession.mock.calls[0]![0]).not.toHaveProperty('preserveStartupStoppedError');
       expect(onStartFailed).toHaveBeenCalledOnce();
       expect(onStartFailed).toHaveBeenCalledWith(expect.objectContaining({
         stage: 'agent-start', error: startupError, runtimeMayBeAlive: false,
@@ -1877,6 +2216,17 @@ describe('Maker start-option lifecycle hooks', () => {
       sessionId: 'unknown-startup-exit', stage: 'agent-start', runtimeMayBeAlive: true,
     }));
     expect(onStartCleanupSucceeded).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('releases task resources without claiming shared-process exit (preserve: %s)', async preserve => {
+    const cause = new Error('post-resume startup failed');
+    const onStartFailed = vi.fn();
+    const agent = createAgent(vi.fn().mockRejectedValue(new AgentStartupResourcesReleasedError(cause)));
+    const maker = new Maker({ agents: { codex: agent }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: { onStartFailed } });
+    await expect(maker.createSession({ id: 'released-thread', agentKind: 'codex', workingDir: '/repo',
+      model: 'gpt-5.4', preserveStartupStoppedError: preserve })).rejects.toBe(cause);
+    expect(onStartFailed).toHaveBeenCalledWith(expect.objectContaining({ runtimeMayBeAlive: false, error: cause }));
   });
 
   it('does not run the success hook when agent startup fails', async () => {
@@ -2196,7 +2546,10 @@ describe('Maker Pi runtime skill status', () => {
         generation: 1,
         status: 'loaded',
         source: 'pi:get_commands',
-        commands: [],
+        commands: [{
+          name: 'skill:poteto-mode', source: 'skill',
+          sourceInfo: { path: '/pstack/skills/poteto-mode/SKILL.md', scope: 'user', origin: 'package' },
+        }],
         managedPackageSkills: [
           {
             sourcePath: managedPath,
@@ -2264,6 +2617,9 @@ describe('Maker Pi runtime skill status', () => {
         name: 'unproven-at-launch',
         runtimeStatus: 'unknown',
         origin: 'package',
+      }),
+      expect.objectContaining({
+        name: 'poteto-mode', runtimeCommandName: 'skill:poteto-mode', runtimeStatus: 'loaded',
       }),
     ]);
     expect(active.skills.some((skill) => skill.name === 'installed-after-start')).toBe(false);
@@ -2838,8 +3194,6 @@ describe('Session turn send guard', () => {
       expect(session.isTurnRunning()).toBe(false);
       expect(session.getStatus()).toBe('active');
 
-      // A pure validateSendOptions failure happens before origin installation,
-      // so it must not arm the 250 ms terminal-drain fence or close the Session.
       await vi.advanceTimersByTimeAsync(300);
       await expect(send()).rejects.toBe(preflightError);
 
@@ -3221,8 +3575,25 @@ describe('Session turn send guard', () => {
       releaseAccepted = resolve;
     });
     const events = createAsyncQueue<AgentEvent>();
+    let terminalEventConsumed!: () => void;
+    const terminalEventObserved = new Promise<void>((resolve) => {
+      terminalEventConsumed = resolve;
+    });
     const handle = createHandle({ id: 'thread-1' });
-    handle.events = () => events;
+    handle.events = () => ({
+      [Symbol.asyncIterator]() {
+        const inner = events[Symbol.asyncIterator]();
+        let yieldedCount = 0;
+        return {
+          async next() {
+            if (yieldedCount === 1) terminalEventConsumed();
+            const result = await inner.next();
+            if (!result.done) yieldedCount += 1;
+            return result;
+          },
+        };
+      },
+    });
     handle.send = vi.fn(async () => undefined);
     const session = new Session({
       id: 'session-1',
@@ -3232,11 +3603,9 @@ describe('Session turn send guard', () => {
       capabilities: createAgent(async () => handle).capabilities,
       logger: createLogger(),
     });
-    const terminalEventObserved = new Promise<void>((resolve) => {
-      const unsubscribe = session.onEvent(() => {
-        unsubscribe();
-        resolve();
-      });
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
     });
 
     const firstSend = session.send('first', { onAccepted: () => acceptedReady });
@@ -3244,6 +3613,7 @@ describe('Session turn send guard', () => {
     events.push({ type: 'status', data: { isRunning: false }, source: 'codex' });
     await terminalEventObserved;
 
+    expect(seen).toEqual([]);
     await expect(session.send('second')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
     expect(handle.send).not.toHaveBeenCalled();
 
@@ -3285,7 +3655,9 @@ describe('Session turn send guard', () => {
   });
 
   it('emits a terminal error and closes the session after the event iterator crashes', async () => {
-    const crash = new Error('events crashed');
+    const crash = new Error('events crashed token=private-fixture');
+    const logger = createLogger();
+    const logCrash = vi.spyOn(logger, 'error');
     let crashIterator!: () => void;
     const crashReady = new Promise<void>((resolve) => {
       crashIterator = resolve;
@@ -3314,7 +3686,7 @@ describe('Session turn send guard', () => {
       workDir: '/repo',
       handle,
       capabilities: createAgent(async () => handle).capabilities,
-      logger: createLogger(),
+      logger,
     });
     const order: string[] = [];
     const terminalEvents: AgentEvent[] = [];
@@ -3344,9 +3716,17 @@ describe('Session turn send guard', () => {
       type: 'error',
       data: expect.objectContaining({
         reason: 'session_event_loop_crashed',
+        message: 'Session event loop stopped unexpectedly: Error: events crashed token=[REDACTED]',
         isTerminal: true,
       }),
     }));
+    expect(session.getObservedCurrentTurnTerminal()).toMatchObject({
+      kind: 'error', message: 'Session event loop stopped unexpectedly: Error: events crashed token=[REDACTED]',
+    });
+    expect(logCrash).toHaveBeenCalledWith('event loop crashed', expect.objectContaining({
+      stack: expect.stringContaining('maker.test.ts'),
+    }));
+    expect(JSON.stringify(logCrash.mock.calls)).not.toContain('private-fixture');
     expect(order).toEqual(['error']);
     expect(closedObserved).toBe(false);
     expect(handle.close).toHaveBeenCalledTimes(1);
@@ -3641,7 +4021,6 @@ describe('Session turn send guard', () => {
     await closePromise;
     expect(session.getStatus()).toBe('closed');
     expect(handle.close).toHaveBeenCalledTimes(1);
-    // An external close that began first keeps ownership of the cause.
     expect(session.wasClosedByRuntime()).toBe(false);
   });
 
@@ -4177,7 +4556,7 @@ describe('Session permission mode leases', () => {
     expect(handle.send).toHaveBeenCalledOnce();
   });
 
-  it('defers an unsafe external permission switch until a host turn lease is released', async () => {
+  it.each(['ask', 'auto', 'bypassPermissions'] as const)('applies %s immediately during a host turn lease without admitting another turn', async (mode) => {
     const handle = createHandle({ id: 'permission-host-lease-thread' });
     const applied: PermissionMode[] = [];
     handle.setPermissionMode = vi.fn(async (mode: PermissionMode) => {
@@ -4209,67 +4588,57 @@ describe('Session permission mode leases', () => {
 
     const releaseLease = session.acquireTurnLease();
     const temporary = await session.setPermissionModeTracked('ask');
-    const externalChange = session.setPermissionMode('bypassPermissions');
-    await Promise.resolve();
-
-    expect(applied).toEqual(['ask']);
-    expect(session.stablePermissionModeState).toBeNull();
+    const externalChange = session.setPermissionMode(mode);
+    await expect(externalChange).resolves.toBeUndefined();
+    expect(applied).toEqual(['ask', mode]);
+    expect(session.stablePermissionModeState).toEqual({ mode, generation: 2 });
     await expect(
       session.setPermissionModeIfUnchanged(temporary, 'bypassPermissions'),
     ).resolves.toBe(false);
-    expect(applied).toEqual(['ask']);
+    expect(applied).toEqual(['ask', mode]);
 
     const nextTurn = session.send('after leased permission change');
+    await Promise.resolve();
+    expect(handle.send).not.toHaveBeenCalled();
     releaseLease();
-    await expect(externalChange).resolves.toBeUndefined();
     await expect(nextTurn).resolves.toEqual({ accepted: true });
-    expect(applied).toEqual(['ask', 'bypassPermissions']);
+    expect(applied).toEqual(['ask', mode]);
     expect(handle.send).toHaveBeenCalledOnce();
   });
 
-  it('allows a safe external permission switch during a host turn lease', async () => {
-    const handle = createHandle({ id: 'permission-safe-host-lease-thread' });
-    const applied: PermissionMode[] = [];
-    handle.setPermissionMode = vi.fn(async (mode: PermissionMode) => {
-      applied.push(mode);
-    });
-    const baseCapabilities = createAgent(async () => handle).capabilities;
-    const session = new Session({
-      id: 'permission-safe-host-lease-session',
-      agentKind: 'codex',
-      workDir: '/repo',
-      handle,
-      capabilities: {
-        ...baseCapabilities,
-        permissionModes: [
-          { id: 'ask', displayName: 'Ask' },
-          { id: 'auto', displayName: 'Auto' },
-          { id: 'bypassPermissions', displayName: 'Full access' },
-        ],
-        setPermissionModeMidSession: { supported: true },
-        turnPermissionPolicy: {
-          supported: { supported: true },
-          unsupportedPermissionModes: ['bypassPermissions'],
-        },
-      },
-      logger: createLogger(),
-      permissionMode: 'bypassPermissions',
-    });
-
-    const releaseLease = session.acquireTurnLease();
-    const temporary = await session.setPermissionModeTracked('ask');
-    await expect(session.setPermissionMode('auto')).resolves.toBeUndefined();
-    await expect(
-      session.setPermissionModeIfUnchanged(temporary, 'bypassPermissions'),
-    ).resolves.toBe(false);
-    releaseLease();
-
-    expect(applied).toEqual(['ask', 'auto']);
-    expect(session.permissionModeState).toEqual({ mode: 'auto', generation: 2 });
-  });
 });
 
 describe('Maker invalid-resume persistence bridge', () => {
+  it.each(['claude-code', 'pi'] as const)('does not recover or replay a visible %s local app session', async (agentKind) => {
+    const storage = createStorage();
+    const replay = vi.fn();
+    const startSession = vi.fn(async (opts: CreateSessionOptions) => {
+      const handle = createHandle({ id: 'sdk-old', agentKind });
+      handle.send = vi.fn(async () => {
+        if (await opts.onInvalidResumeSession?.('sdk-old')) replay();
+        else throw new Error('native history unavailable');
+      });
+      return handle;
+    });
+    const maker = new Maker({
+      agents: { [agentKind]: createAgent(startSession, agentKind) },
+      storage,
+      logger: createLogger(),
+    });
+    const session = await maker.createSession({
+      id: 'visible-local-app', agentKind, workingDir: '/repo', model: 'm',
+      resumeSessionId: 'sdk-old',
+      [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: true },
+    });
+    try {
+      await expect(session.send('app input')).rejects.toThrow('native history unavailable');
+      expect(replay).not.toHaveBeenCalled();
+      expect((await storage.get(session.id))?.sdkSessionId).toBe('sdk-old');
+    } finally {
+      await session.close();
+    }
+  });
+
   it('injects a compare-and-clear callback for resumed Claude sessions', async () => {
     const storage = createStorage();
     await storage.create({
@@ -4300,9 +4669,80 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect((await storage.get('session-1'))?.sdkSessionId).toBeUndefined();
   });
 
+  it('closes a late startup without replacing the newly selected plugin checkpoint', async () => {
+    const storage = createStorage();
+    const id = 'switching';
+    await storage.create({ id, agentKind: 'claude-code', workDir: '/repo', title: 'Test', model: 'old' });
+    const handle = createHandle({ id: 'late-id', agentKind: 'claude-code' });
+    const maker = new Maker({
+      agents: { 'claude-code': createAgent(async () => {
+        await storage.update(id, { agentKind: 'acp', providerId: 'acp-plugin:example:engine', sdkSessionId: 'plugin-id' });
+        return handle;
+      }, 'claude-code') },
+      storage, logger: createLogger(),
+    });
+    await expect(maker.createSession({ id, agentKind: 'claude-code', workingDir: '/repo', model: 'old' }))
+      .rejects.toThrow('ownership changed');
+    expect((await storage.get(id))?.sdkSessionId).toBe('plugin-id');
+    expect(maker.getSession(id)).toBeUndefined();
+  });
+
+  it('keeps the native identity and returns the failure when a plugin resume is unavailable', async () => {
+    const storage = createStorage();
+    await storage.create({
+      id: 'session-1',
+      agentKind: 'acp',
+      workDir: '/repo',
+      title: 'Resume me',
+      model: 'default',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      sdkSessionId: 'sdk-old',
+    });
+    const failure = new Error('[PLUGIN_ENGINE_RESUME_UNAVAILABLE] The plugin engine could not restore the previous conversation.');
+    const startSession = vi.fn(async (opts: CreateSessionOptions) => {
+      expect(opts.onInvalidResumeSession).toBeUndefined();
+      throw new AgentStartupStoppedError(failure);
+    });
+    const maker = new Maker({
+      agents: { acp: { ...createAgent(startSession), kind: 'acp' } as BaseAgent },
+      storage,
+      logger: createLogger(),
+    });
+    await expect(maker.createSession({
+      id: 'session-1',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'default',
+      providerId: 'acp-plugin:dsh-acp:dsh',
+      resumeSessionId: 'sdk-old',
+    })).rejects.toBe(failure);
+    expect(startSession).toHaveBeenCalledOnce();
+    expect((await storage.get('session-1'))?.sdkSessionId).toBe('sdk-old');
+  });
+
+  it.each([
+    { name: 'none when the start froze none', extra: {}, expected: undefined },
+    { name: 'the frozen text otherwise', extra: { hostStartupPreferences: { userPrompt: 'MY PERSONAL' } }, expected: 'MY PERSONAL' },
+  ])('gives a plugin engine only personal instructions frozen at start: $name', async ({ extra, expected }) => {
+    const startSession = vi.fn<(opts: CreateSessionOptions) => Promise<AgentSessionHandle>>(async () => createHandle({ id: 'sdk-1' }));
+    const maker = new Maker({
+      agents: { acp: { ...createAgent(startSession), kind: 'acp' } as BaseAgent },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: async (_sessionId, opts) => {
+          opts.userPrompt = `${opts.userPrompt ?? ''}\n\nORCA LEAD ROLE`;
+        },
+      },
+    });
+    await maker.createSession({
+      id: 'session-1', agentKind: 'acp', workingDir: '/repo', model: 'default',
+      providerId: 'acp-plugin:dsh-acp:dsh', userPrompt: 'MY PERSONAL', ...extra,
+    });
+    expect(startSession.mock.lastCall?.[0].userPrompt).toBe(expected);
+  });
+
   it('injects a compare-and-clear callback for fresh (non-resume) Claude sessions too', async () => {
-    // 全新会话(无 resumeSessionId)也可能把首个 turn 崩溃前落库的 fresh sdk id 变成幽灵 id,
-    // 需要同一把 CAS 才能清掉。之前该回调只对 resume 会话装配,全新会话会漏。
     const storage = createStorage();
     let captured: CreateSessionOptions['onInvalidResumeSession'];
     const startSession = vi.fn(async (opts: CreateSessionOptions) => {
@@ -4319,15 +4759,12 @@ describe('Maker invalid-resume persistence bridge', () => {
       agentKind: 'claude-code',
       workingDir: '/repo',
       model: 'claude-opus-4-6',
-      // 无 resumeSessionId —— 全新会话
     });
 
     expect(captured).toBeDefined();
-    // fresh id 已落库;CAS 能把它清掉(index.ts 的 fresh-session self-reference 恢复会调它)。
     expect((await storage.get('session-fresh'))?.sdkSessionId).toBe('sdk-fresh');
     expect(await captured?.('sdk-fresh')).toBe(true);
     expect((await storage.get('session-fresh'))?.sdkSessionId).toBeUndefined();
-    // CAS 不匹配(已清)时再次调用返回 false,不误覆盖。
     expect(await captured?.('sdk-fresh')).toBe(false);
   });
 
@@ -4419,7 +4856,6 @@ describe('Maker invalid-resume persistence bridge', () => {
     expect(compareAndClear).toHaveBeenCalledTimes(1);
     expect((await storage.get('session-1'))?.sdkSessionId).toBeUndefined();
 
-    // CAS 后晚到的旧 query 事件必须跳过；fresh query 的新 id 仍按原路径回填。
     freshEvents.push({ type: 'session_id', data: 'sdk-old', source: 'claude-code' });
     freshEvents.push({ type: 'session_id', data: 'sdk-fresh', source: 'claude-code' });
     await vi.waitFor(async () =>
@@ -4427,5 +4863,209 @@ describe('Maker invalid-resume persistence bridge', () => {
     );
     expect(persistedSdkSessionIds).toEqual(['sdk-old', 'sdk-fresh']);
     await maker.closeSession('session-1');
+  });
+});
+
+describe('cancelled creation ownership', () => {
+  it.each(['prepare', 'native', 'storage', 'succeeded'] as const)(
+    'cleans a cancelled %s attempt before starting its replacement', async stage => {
+      const gate = createDeferred();
+      const entered = createDeferred();
+      const storage = createStorage();
+      const oldHandle = createHandle({ id: 'old-native' });
+      const newHandle = createHandle({ id: 'new-native' });
+      const closed = vi.spyOn(oldHandle, 'close');
+      let starts = 0;
+      const pause = async () => { entered.resolve(); await gate.promise; };
+      const write = storage.create.bind(storage);
+      if (stage === 'storage') storage.create = async input => {
+        const row = await write(input);
+        if (starts === 1) await pause();
+        return row;
+      };
+      let prepared = 0;
+      const maker = new Maker({
+        agents: { codex: createAgent(async () => {
+          starts++;
+          if (stage === 'native' && starts === 1) await pause();
+          return starts === 1 ? oldHandle : newHandle;
+        }) }, storage, logger: createLogger(),
+        lifecycleHooks: {
+          prepareStartOptions: async () => { if (stage === 'prepare' && prepared++ === 0) await pause(); },
+          onStartSucceeded: async () => { if (stage === 'succeeded' && starts === 1) await pause(); },
+        },
+      });
+      const created = vi.fn();
+      maker.on(e => { if (e.type === 'session:created') created(e.session); });
+      const opts: CreateSessionOptions = { id: 'cancelled-task', agentKind: 'codex', workingDir: '/repo', model: 'm' };
+      const signal = new AbortController();
+      const old = maker.createSession(opts, signal.signal).catch(e => e);
+      await entered.promise;
+      signal.abort(new Error('cancelled attempt'));
+      const replacement = maker.createSession(opts);
+      gate.resolve();
+      expect(String(await old)).toContain('cancelled attempt');
+      const current = await replacement;
+      expect(current.getStatus()).toBe('active');
+      expect(maker.getSession(opts.id!)).toBe(current);
+      expect(created).toHaveBeenCalledTimes(1);
+      expect(starts).toBe(stage === 'prepare' ? 1 : 2);
+      expect(closed).toHaveBeenCalledTimes(stage === 'prepare' ? 0 : 1);
+      if (stage === 'storage' || stage === 'succeeded') {
+        expect(await storage.get(opts.id!)).toMatchObject({ sdkSessionId: 'new-native' });
+      }
+      await maker.shutdown();
+    },
+  );
+
+  it('bounds replacement waits without losing the old cleanup barrier or another task', async () => {
+    vi.useFakeTimers();
+    const gate = createDeferred();
+    const oldHandle = createHandle({ id: 'old-native' });
+    const closed = vi.spyOn(oldHandle, 'close');
+    let starts = 0;
+    const maker = new Maker({ agents: { codex: createAgent(async () => {
+      if (++starts === 1) { await gate.promise; return oldHandle; }
+      return createHandle({ id: 'native-' + starts });
+    }) }, storage: createStorage(), logger: createLogger() });
+    const opts: CreateSessionOptions = { id: 'cancelled-task', agentKind: 'codex', workingDir: '/repo', model: 'm' };
+    const cancel = new AbortController();
+    const old = maker.createSession(opts, cancel.signal).catch(e => e);
+    cancel.abort(new Error('cancelled attempt'));
+    try {
+      const waiting = maker.createSession(opts).catch(e => e);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(String(await waiting)).toContain('cleanup is still pending; retry');
+      expect(starts).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      const sibling = await maker.createSession({ ...opts, id: 'sibling' });
+      expect(sibling.getStatus()).toBe('active');
+      const nextCancel = new AbortController();
+      const nextWait = maker.createSession(opts, nextCancel.signal).catch(e => e);
+      const abortReason = new Error('replacement cancelled');
+      nextCancel.abort(abortReason);
+      const aborted = await nextWait;
+      expect(aborted).toBe(abortReason);
+      expect(String(aborted)).toContain('replacement cancelled');
+      expect(vi.getTimerCount()).toBe(0);
+      gate.resolve();
+      expect(String(await old)).toContain('cancelled attempt');
+      expect(closed).toHaveBeenCalledTimes(1);
+      const replacement = await maker.createSession(opts);
+      expect(replacement.getStatus()).toBe('active');
+      expect(maker.getSession('sibling')).toBe(sibling);
+      await maker.shutdown();
+    } finally { gate.resolve(); vi.useRealTimers(); }
+  });
+
+  it('does not begin an already cancelled creation, including anonymous starts', async () => {
+    const start = vi.fn(async () => createHandle({ id: 'native' }));
+    const maker = new Maker({ agents: { codex: createAgent(start) }, storage: createStorage(), logger: createLogger() });
+    const abort = new AbortController(); abort.abort(new Error('cancelled attempt'));
+    await expect(maker.createSession({ agentKind: 'codex', workingDir: '/repo', model: 'm' }, abort.signal)).rejects.toThrow('cancelled attempt');
+    expect(start).not.toHaveBeenCalled();
+    const normal = await maker.createSession({ agentKind: 'codex', workingDir: '/repo', model: 'm' });
+    expect(normal.getStatus()).toBe('active');
+    await maker.shutdown();
+  });
+});
+
+it('does not reuse a published session while cancelled creation cleanup is pending', async () => {
+  const gate = createDeferred();
+  const firstHandle = createHandle({ id: 'first-native' });
+  const close = vi.spyOn(firstHandle, 'close').mockImplementation(() => gate.promise);
+  const start = vi.fn().mockResolvedValueOnce(firstHandle).mockResolvedValueOnce(createHandle({ id: 'second-native' }));
+  const maker = new Maker({ agents: { codex: createAgent(start) }, storage: createStorage(), logger: createLogger() });
+  const opts: CreateSessionOptions = { id: 'cancelled-role-task', agentKind: 'codex', workingDir: '/repo', model: 'm' };
+  const first = await maker.createSession(opts);
+  const closing = maker.closeSessionIfCurrent(first);
+  const replacement = maker.createSession(opts);
+  expect(start).toHaveBeenCalledTimes(1);
+  gate.resolve(); await closing;
+  const second = await replacement;
+  expect(second).not.toBe(first);
+  expect(second.getStatus()).toBe('active');
+  expect(maker.getSession(opts.id!)).toBe(second);
+  expect(close).toHaveBeenCalledTimes(1);
+  await maker.shutdown();
+});
+
+it.each(['unpublished', 'published'] as const)(
+  'classifies rejected %s cleanup without losing ownership or its cause', async publication => {
+    const gate = createDeferred();
+    const cleanupError = new Error('termination unconfirmed');
+    const oldHandle = createHandle({ id: 'old-native' });
+    let cleanupAllowed = false;
+    const close = vi.spyOn(oldHandle, 'close').mockImplementation(async () => {
+      if (!cleanupAllowed) throw cleanupError;
+    });
+    let starts = 0;
+    const storage = createStorage();
+    const maker = new Maker({ agents: { codex: createAgent(async () => {
+      if (++starts === 1) { await gate.promise; return oldHandle; }
+      return createHandle({ id: 'replacement-native' });
+    }) }, storage, logger: createLogger() });
+    const options: CreateSessionOptions = { id: 'cleanup-owner', agentKind: 'codex', workingDir: '/repo', model: 'm' };
+    const abort = new AbortController();
+    const starting = maker.createSession(options, abort.signal);
+    const settled = starting.catch(error => error);
+    if (publication === 'unpublished') abort.abort(new Error('cancelled startup'));
+    gate.resolve();
+    if (publication === 'published') {
+      const session = await starting;
+      await expect(maker.closeSessionIfCurrent(session)).rejects.toBe(cleanupError);
+    } else {
+      expect(String(await settled)).toContain('cancelled startup');
+    }
+    const beforeRetry = await storage.get(options.id!);
+    const failed = await maker.createSession(options).catch(error => error);
+    expect(failed).toBeInstanceOf(SessionCreationCleanupPendingError);
+    expect(failed.cause).toBe(cleanupError);
+    expect(starts).toBe(1);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(await storage.get(options.id!)).toEqual(beforeRetry);
+    cleanupAllowed = true;
+    const replacement = await maker.createSession(options);
+    expect(starts).toBe(2);
+    expect(replacement.getStatus()).toBe('active');
+    expect(maker.getSession(options.id!)).toBe(replacement);
+    await maker.shutdown();
+  },
+);
+
+describe('Maker synchronous app quit reservation', () => {
+  it.each(['claude-code', 'codex'] as const)('fences both %s registries and preserves adapter shutdown terminals', async (agentKind) => {
+    const handles: AgentSessionHandle[] = [];
+    const maker = new Maker({ storage: createStorage(), logger: createLogger(),
+      agents: { [agentKind]: createAgent(async () => {
+        const handle = createHandle({ id: `quit-${handles.length}`, agentKind });
+        handle.close = vi.fn(async () => {});
+        handle.abort = vi.fn(async () => {});
+        handles.push(handle);
+        return handle;
+      }, agentKind) } });
+    const task = await maker.createSession({ id: 'quit-task', agentKind, workingDir: '/repo', model: 'm' });
+    const client = await maker.startLocalAgentSession(agentKind, { sessionId: 'quit-client', workingDir: '/repo', model: 'm',
+      [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: true } });
+    const seen: AgentEvent[] = [];
+    task.onEvent(event => seen.push(event));
+    client.onEvent(event => seen.push(event));
+    await task.send('task');
+    await client.send('client');
+    maker.prepareForAppQuit();
+    maker.prepareForAppQuit();
+    expect(seen).toEqual([]);
+    for (const handle of handles) {
+      expect(handle.close).not.toHaveBeenCalled();
+      expect(handle.abort).not.toHaveBeenCalled();
+    }
+    await expect(maker.createSession({ id: 'too-late', agentKind, workingDir: '/repo', model: 'm' }))
+      .rejects.toThrow('shutting down');
+    await maker.shutdown({ reason: 'app-quit' });
+    for (const handle of handles) expect(handle.close).toHaveBeenCalledOnce();
+    expect(seen.map(event => [event.type, event.data])).toEqual(agentKind === 'claude-code' ? [
+      ['done', { status: 'cancelled' }], ['done', { status: 'cancelled' }],
+    ] : []);
+    expect(maker.listActiveSessions()).toEqual([]);
   });
 });

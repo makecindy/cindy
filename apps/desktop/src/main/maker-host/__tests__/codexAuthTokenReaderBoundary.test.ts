@@ -10,7 +10,6 @@ import { AppServerHost } from '../../../../../../packages/maker-core/src/agents/
 import { createStdioTransport } from '../../../../../../packages/maker-core/src/agents/codex/app-server/stdioTransport';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 
-// Execute the actual host callback without bootstrapping Electron or real credentials.
 const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 const callback = source.slice(source.indexOf('createCodexAuthTokenReader:') + 'createCodexAuthTokenReader:'.length,
   source.indexOf('recordCodexThreadLocation:', source.indexOf('createCodexAuthTokenReader:'))).trim().replace(/,$/, '');
@@ -75,7 +74,6 @@ describe('Codex token reader owner boundary', () => {
     const f = fixture();
     const session = new CodexExternalAuthSession({ readTokens: f.reader });
     await expect(session.tokens(false)).resolves.toMatchObject({ accessToken: 'fixture-old-token' });
-    // Ghost repair fences in-flight reads, but preserves Maker and the task's native host.
     f.owner.generation++;
     f.renew();
     await expect(session.tokens(true, 'account-b')).resolves.toEqual({
@@ -147,7 +145,6 @@ describe('Codex token reader owner boundary', () => {
     f.setRealm(realm === 'global' ? 'cn' : 'global');
     f.owner.generation++;
     f.renew();
-    // Same membership ID and retained CodexAgent are insufficient across realms.
     await expect(f.reader()).rejects.toThrow('Codex authentication owner changed');
     expect(f.getState).not.toHaveBeenCalled();
     expect(f.readOneShotCreds).not.toHaveBeenCalled();
@@ -162,12 +159,10 @@ describe('Codex token reader owner boundary', () => {
     });
     await expect(f.reader()).rejects.toThrow('Codex authentication owner changed');
     expect(f.readOneShotCreds).not.toHaveBeenCalled();
-    // The new realm remains rejected after its transition has settled.
     await expect(f.reader()).rejects.toThrow('Codex authentication owner changed');
     expect(f.getState).toHaveBeenCalledTimes(1);
   });
 
-  // Explicit opt-in: real binary, fake credentials, temporary home, loopback only.
   it.skipIf(!process.env.CINDY_CODEX_TEST_BINARY)('recovers a native 401 in the same live thread after owner repair', async () => {
     const token = (revision: string) => `test.${Buffer.from(JSON.stringify({
       email: 'fixture@example.invalid', revision, exp: 4102444800,
@@ -219,7 +214,6 @@ describe('Codex token reader owner boundary', () => {
       const { thread } = await host.request<{ thread: { id: string } }>('thread/start', {
         cwd: root, model: 'gpt-6-astra', approvalPolicy: 'never', sandbox: 'read-only',
       });
-      // Match the incident: retained native process, same owner, newer disk token.
       f.owner.generation++;
       f.renew();
       let complete!: (value: unknown) => void;

@@ -32,17 +32,11 @@ describe('InlineReferenceChip', () => {
     expect(chip?.getAttribute('tabindex')).toBeNull();
   });
 
-  // 剪贴板契约。复制一段聊天消息时 Chromium 会把选区原样序列化进 text/html:
-  //   - `<button>` 不在外部富文本编辑器(Slack / 飞书 / Notion)的粘贴白名单里,
-  //     整个节点连同文字会被丢弃,只留下一个断行;
-  //   - `user-select: none` 让文字连 text/plain 都进不了剪贴板。
-  // 两条都会让用户复制出来的消息**缺内容**,所以固化成回归测试。
   it('stays a <span> even when interactive, so pasted HTML keeps the label', () => {
     const { container } = render(<InlineReferenceChip label="endpoint.json" onClick={() => {}} />);
     const chip = container.querySelector('[data-inline-reference-chip]');
     expect(chip?.tagName).toBe('SPAN');
     expect(container.querySelector('button')).toBeNull();
-    // 交互语义靠 role/tabIndex 补齐,不靠原生按钮元素。
     expect(chip?.getAttribute('role')).toBe('button');
     expect(chip?.getAttribute('tabindex')).toBe('0');
   });

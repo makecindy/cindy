@@ -1,5 +1,3 @@
-/** Work Louder Codex Micro settings, device state, and IPC contracts. */
-
 import {
   INPUT_DEVICE_COMMAND_IDS,
   isInputDeviceCommandId,
@@ -15,7 +13,6 @@ export const WORKLOUDER_CREATOR_MICRO_2_DEVICE_ID = 'worklouder-creator-micro-2'
 
 export const WORKLOUDER_MODELS = ['codex-micro', 'creator-micro-2'] as const;
 export type WorkLouderModel = (typeof WORKLOUDER_MODELS)[number];
-/** Settings currently lists both Work Louder boards. */
 export const VISIBLE_WORKLOUDER_MODELS = WORKLOUDER_MODELS;
 
 export const WORKLOUDER_CODEX_DEVICE: InputDeviceDescriptor = {
@@ -55,8 +52,17 @@ export const WORKLOUDER_CODEX_PROBE_CHANNEL = 'worklouder-codex:probe';
 export const WORKLOUDER_CODEX_PUBLISH_TASKS_CHANNEL = 'worklouder-codex:publish-tasks';
 export const WORKLOUDER_CODEX_SET_LAYOUT_PREVIEW_CHANNEL = 'worklouder-codex:set-layout-preview';
 
-/** One sidebar task, as the renderer reports it for the agent keys. */
 export type WorkLouderCodexPublishedTask = InputDevicePublishedTask;
+
+export const WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH = 512;
+
+export function capWorkLouderTaskTitle(title: string): string {
+  if (title.length <= WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH) return title;
+  const capped = title.slice(0, WORKLOUDER_CODEX_TASK_TITLE_MAX_LENGTH);
+  const last = capped.charCodeAt(capped.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? capped.slice(0, -1) : capped;
+}
+
 export const WORKLOUDER_CODEX_STATE_CHANGED_CHANNEL = 'worklouder-codex:state-changed';
 export const WORKLOUDER_CODEX_ACTION_CHANNEL = 'worklouder-codex:action';
 export const WORKLOUDER_CODEX_PREVIEW_INPUT_CHANNEL = 'worklouder-codex:preview-input';
@@ -86,7 +92,6 @@ export const WORKLOUDER_CODEX_COMMAND_SLOTS = [
   'ACT12',
 ] as const;
 
-/** Physical 1U keys on Creator Micro 2, in board order. */
 export const WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS = [
   'AG00',
   'AG01',
@@ -122,7 +127,6 @@ export const WORKLOUDER_CREATOR_KEYMAP_LAYOUT: readonly (readonly WorkLouderCrea
     ['ACT10', 'ACT11', 'ACT12'],
   ];
 
-/** 4×4 board cells. Encoder, analog stick, and status lights occupy the other three. */
 export const WORKLOUDER_KEY_CELL: Record<
   WorkLouderCreatorProgrammableKey,
   { row: number; col: number }
@@ -144,7 +148,6 @@ export const WORKLOUDER_KEY_CELL: Record<
 
 export type WorkLouderMergeDirection = 'right' | 'down';
 
-/** A 2U cap covering `origin` and the neighbor `cover` (right or down). */
 export interface WorkLouderKeyMerge {
   origin: WorkLouderCreatorProgrammableKey;
   cover: WorkLouderCreatorProgrammableKey;
@@ -263,7 +266,6 @@ export function removeWorkLouderMerge(
   return merges.filter((merge) => merge.origin !== key && merge.cover !== key);
 }
 
-/** Firmware thread id N lights KV_OAI_AG0N. Extra task keys have no AG thread. */
 export const WORKLOUDER_HID_AG_CODES = [
   'AG00',
   'AG01',
@@ -356,26 +358,15 @@ export type WorkLouderCodexPreviewPart =
 export interface WorkLouderCodexPreviewInput {
   part: WorkLouderCodexPreviewPart;
   pressed: boolean;
-  /** Encoder detents: +1 is firmware ENC_CW, −1 is ENC_CC. Visual rotation flips this. */
   turn?: number;
-  /** Stick angle on the hardware circle, 0–1. 0 is right, 0.25 down, 0.5 left, 0.75 up. */
   angle?: number;
-  /** Stick deflection, 0–1. */
   distance?: number;
 }
 
-/** One detent on the drawn encoder. The hardware reports ticks, not a continuous angle. */
 export const WORKLOUDER_CODEX_ENCODER_DETENT_DEG = 18;
 
-/** How far the drawn stick cap travels at full deflection, in pixels. */
 export const WORKLOUDER_CODEX_STICK_PREVIEW_TRAVEL_PX = 10;
 
-/**
- * Pixel offset for the settings-page stick cap.
- *
- * The hardware circle is clockwise from the right, which matches screen
- * coordinates: x grows right, y grows down.
- */
 export function workLouderCodexStickPreviewOffset(
   angle: number,
   distance: number,
@@ -404,12 +395,10 @@ export type WorkLouderCodexKeycapId = (typeof WORKLOUDER_CODEX_KEYCAP_IDS)[numbe
 export type WorkLouderCodexAction =
   | InputDeviceAction
   | { type: 'keycap'; keycapId: WorkLouderCodexKeycapId }
-  /** Push-to-talk. Voice is press/release, so it only works on physical keys. */
   | { type: 'voice' };
 
 export interface WorkLouderCodexKeyAssignment {
   keycapId: WorkLouderCodexKeycapId;
-  /** Null means use the physical keycap's built-in Cindy action. */
   action: WorkLouderCodexAction | null;
 }
 
@@ -421,21 +410,16 @@ export interface WorkLouderCodexLayout {
   encoder: Record<WorkLouderCodexEncoderAction, WorkLouderCodexAction | null>;
   encoderMode: WorkLouderCodexEncoderMode;
   separateMicrophoneKeys: boolean;
-  /** 2U caps covering a right or down neighbor. Source of truth; the mic flag is derived. */
   merges?: WorkLouderKeyMerge[];
-  /** Which physical 1U keys are task keys, in board order. */
   taskKeys?: WorkLouderCreatorProgrammableKey[];
 }
 
 export interface WorkLouderCodexSettings {
-  /** When false, this Cindy instance does not occupy the HID device. */
   deviceEnabled: boolean;
-  /** Overall lighting intensity, in percent. Zero keeps HID input active with LEDs off. */
   lightingBrightness: number;
   lightingAutoDim: WorkLouderCodexAutoDim;
   agentSource: WorkLouderCodexAgentSource;
   customAgentKeys: Array<WorkLouderCodexAction | null>;
-  /** When false, a single press switches tasks and a double press brings Cindy forward. */
   singleTapAgentKeys: boolean;
   layout: WorkLouderCodexLayout;
 }
@@ -465,6 +449,7 @@ export interface WorkLouderCodexDeviceState {
   batteryPercentage: number | null;
   isCharging: boolean | null;
   inputMonitoringPermission: 'granted' | 'denied' | 'unknown' | 'not-required';
+  factoryKeymap?: boolean;
 }
 
 export interface WorkLouderCodexTaskOption {
@@ -483,7 +468,6 @@ export interface WorkLouderCodexAgentSlotState {
 export interface WorkLouderCodexState {
   connectionStatus: WorkLouderCodexConnectionStatus;
   connectionReason: WorkLouderCodexConnectionReason;
-  /** USB/Bluetooth presence, independent of whether this Cindy occupies HID. */
   devicePresent: boolean | null;
   device: WorkLouderCodexDeviceState;
   settings: WorkLouderCodexSettings;
@@ -498,7 +482,6 @@ export type WorkLouderCodexRendererAction =
   | InputDeviceRendererAction
   | { type: 'keycap'; keycapId: WorkLouderCodexKeycapId };
 
-/** Built-in Cindy behavior printed on each official Work Louder keycap. */
 export const WORKLOUDER_CODEX_KEYCAP_ACTIONS: Readonly<
   Partial<Record<WorkLouderCodexKeycapId, WorkLouderCodexAction>>
 > = {
@@ -541,8 +524,6 @@ export const WORKLOUDER_CODEX_DEFAULT_LAYOUT: WorkLouderCodexLayout = {
     ACT10_ACT11: { keycapId: 'MIC', action: null },
     ACT12: { keycapId: 'CODEX', action: null },
   },
-  // The stick maps to the two axes of the screen: up/down moves through the
-  // conversation, left/right opens and closes the panel on that side.
   analogStick: {
     up: { type: 'command', commandId: 'conversation.scrollUp' },
     right: { type: 'command', commandId: 'toggleRightSidebar' },
@@ -566,11 +547,6 @@ export const WORKLOUDER_CODEX_DEFAULT_SETTINGS: WorkLouderCodexSettings = {
   layout: WORKLOUDER_CODEX_DEFAULT_LAYOUT,
 };
 
-/**
- * Creator's factory kit is thirteen blank 1U caps (no 2U MIC). Same PCB as
- * Codex: merge/split is a layout choice. Push-to-talk defaults to ACT10
- * because a blank cap has no printed microphone fallback.
- */
 export const WORKLOUDER_CREATOR_MICRO_2_DEFAULT_LAYOUT: WorkLouderCodexLayout = {
   version: 1,
   slots: {
@@ -679,10 +655,6 @@ export function isWorkLouderCodexAgentSource(value: unknown): value is WorkLoude
   return isStringOption(value, WORKLOUDER_CODEX_AGENT_SOURCES);
 }
 
-/**
- * Saved values from older builds: `recent` was the visible sidebar, `pinned`
- * was a separate pinned-only list. Both now mean sidebar order.
- */
 export function normalizeWorkLouderCodexAgentSource(value: unknown): WorkLouderCodexAgentSource {
   if (value === 'recent' || value === 'pinned') return 'sidebar';
   return isWorkLouderCodexAgentSource(value) ? value : WORKLOUDER_CODEX_DEFAULT_SETTINGS.agentSource;
@@ -702,7 +674,6 @@ export function isWorkLouderCodexMicrophoneKeycap(
   return keycapId === 'MIC' || keycapId === 'MIC1';
 }
 
-/** Voice is carried either by a printed MIC keycap (Codex) or a bound action. */
 export function isWorkLouderCodexVoiceAssignment(
   assignment: Pick<WorkLouderCodexKeyAssignment, 'keycapId' | 'action'> | null | undefined,
 ): boolean {
@@ -717,7 +688,6 @@ export function isWorkLouderCodexDoubleKeycap(
   return keycapId === 'EMPT5';
 }
 
-/** Unprinted caps in the hardware catalogue. They carry no legend. */
 export function isWorkLouderCodexBlankKeycap(
   keycapId: WorkLouderCodexKeycapId | null | undefined,
 ): boolean {
@@ -730,14 +700,12 @@ export function isWorkLouderCodexBlankKeycap(
   );
 }
 
-/** Extra 1U blanks. EMPT1 is the only one the picker needs to show. */
 export function isWorkLouderCodexDuplicateBlankKeycap(
   keycapId: WorkLouderCodexKeycapId | null | undefined,
 ): boolean {
   return keycapId === 'EMPT2' || keycapId === 'EMPT3' || keycapId === 'EMPT4';
 }
 
-/** Fold identical catalogue SKUs onto one picker item. */
 export function canonicalizeWorkLouderCodexKeycapId(
   keycapId: WorkLouderCodexKeycapId,
 ): WorkLouderCodexKeycapId {
@@ -768,7 +736,6 @@ export function normalizeWorkLouderCreatorTaskKeys(
   return WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((key) => selected.has(key));
 }
 
-/** A 2U cap covers two switches; neither can be a task key. */
 export function workLouderTaskKeysForLayout(
   layout: Pick<WorkLouderCodexLayout, 'separateMicrophoneKeys' | 'merges'> & {
     taskKeys?: unknown;
@@ -801,14 +768,11 @@ export function assignCreatorHidCodes(
   const taskSet = new Set(task);
   const command = WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.filter((key) => !taskSet.has(key));
   const assigned = new Map<WorkLouderCreatorProgrammableKey, string>();
-  // Firmware only emits AG00–AG05. Extra task keys keep ACT codes; Cindy maps
-  // those HID reports onto the remaining task slots in software.
-  const firmwareAg = WORKLOUDER_HID_AG_CODES.slice(0, WORKLOUDER_CODEX_AGENT_SLOT_COUNT);
-  const litCount = Math.min(task.length, firmwareAg.length);
+  const litCount = Math.min(task.length, WORKLOUDER_HID_AG_CODES.length);
   for (let index = 0; index < litCount; index += 1) {
-    assigned.set(task[index]!, firmwareAg[index]!);
+    assigned.set(task[index]!, WORKLOUDER_HID_AG_CODES[index]!);
   }
-  const leftoverAg = firmwareAg.slice(litCount);
+  const leftoverAg = WORKLOUDER_HID_AG_CODES.slice(litCount);
   const restCodes = [...WORKLOUDER_HID_ACT_CODES, ...leftoverAg];
   const rest = [...task.slice(litCount), ...command];
   rest.forEach((key, index) => {
@@ -822,11 +786,6 @@ const WORKLOUDER_FIRMWARE_AGENT_KEYS = WORKLOUDER_HID_AG_CODES.slice(
   WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
 ) as WorkLouderCreatorProgrammableKey[];
 
-/**
- * The shared `keys` zone paints every keycap. Mute it unless the six firmware
- * AG keys are exactly the task-key set — otherwise a demoted AG key still
- * washes green, and extra ACT task keys inherit the same wash.
- */
 export function workLouderShouldMuteKeyZone(
   taskKeys: readonly WorkLouderCreatorProgrammableKey[] | undefined,
 ): boolean {
@@ -862,7 +821,6 @@ export function resolveCreatorHidRole(
     if (slot >= 0) return { role: 'task', slot, physical };
     return { role: 'command', physical };
   }
-  // Older keymaps wrote AG06–AG12 onto extra keys. Firmware may still emit those.
   const leftoverAg = /^AG(0[0-9]|1[0-2])$/.exec(hidKey);
   if (leftoverAg) {
     const slot = Number(leftoverAg[1]);
@@ -872,14 +830,18 @@ export function resolveCreatorHidRole(
   return null;
 }
 
-/** Codex keeps factory AG/ACT codes. HID key name is the physical key. */
+export function workLouderUsesFactoryKeymap(
+  device: Pick<WorkLouderCodexDeviceState, 'factoryKeymap'> | null | undefined,
+): boolean {
+  return device?.factoryKeymap === true;
+}
+
 export function resolveFactoryHidRole(
   hidKey: string,
   taskKeys: readonly WorkLouderCreatorProgrammableKey[],
 ): CreatorHidRole | null {
   if (!isWorkLouderCreatorProgrammableKey(hidKey)) return null;
-  const normalized = normalizeWorkLouderCreatorTaskKeys(taskKeys);
-  const slot = normalized.indexOf(hidKey);
+  const slot = normalizeWorkLouderCreatorTaskKeys(taskKeys).indexOf(hidKey);
   if (slot >= 0) return { role: 'task', slot, physical: hidKey };
   return { role: 'command', physical: hidKey };
 }
@@ -887,10 +849,11 @@ export function resolveFactoryHidRole(
 export function resolveWorkLouderHidRole(
   hidKey: string,
   taskKeys: readonly WorkLouderCreatorProgrammableKey[],
-  deviceType?: string | null,
+  device?: Pick<WorkLouderCodexDeviceState, 'factoryKeymap'> | null,
 ): CreatorHidRole | null {
-  if (deviceType === 'codex-micro') return resolveFactoryHidRole(hidKey, taskKeys);
-  return resolveCreatorHidRole(hidKey, taskKeys);
+  return workLouderUsesFactoryKeymap(device)
+    ? resolveFactoryHidRole(hidKey, taskKeys)
+    : resolveCreatorHidRole(hidKey, taskKeys);
 }
 
 const DEFAULT_CREATOR_COMMAND_ASSIGNMENT: WorkLouderCodexKeyAssignment = {

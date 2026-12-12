@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '../JoinSharedTaskDialog';
 import { SharedTaskDialog } from '../SharedTaskDialog';
+import { SettingsSearchNavigationContext } from '@/components/settings/SettingsSearchNavigation';
+import { sharedTasksSettings } from '@/components/settings/SharedTasks.settings-search';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 
@@ -15,6 +17,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'guest', isAuthenticated: true, user: { name: 'Account Guest' } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: { getDeviceName: () => undefined, setDeviceSessions: state.setSessions, mergeDeviceSessions: state.mergeSessions, pinSessionOrigin: state.pin, captureSessionRead: state.captureRead, removeDevice: state.removeDevice, getVisibleMergedRemoteSessions: state.getSessions, getDeviceSessions: state.rawSessions }, isRemoteDeviceMarkedDisconnected: () => false }));
+vi.mock('../useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ bindSharedTaskPushOwner: state.bind, resetRemoteDataOwnerPushFence: state.reset }));
 const owned = [
   { sharedTaskId: 'own-1', sessionId: 'local-task', ownerAccountId: 'guest', hostDeviceId: 'pc', revision: 1, title: 'First owned task', local: true },
@@ -212,6 +215,26 @@ it('keeps settings tabs keyboard accessible when switching between owned and joi
   expect(document.activeElement).toBe(joinedTab);
   fireEvent.keyDown(joinedTab, { key: 'Home' });
   expect(document.activeElement).toBe(ownerTab);
+  await act(async () => {});
+});
+it('returns to owned shares when settings search opens the guest delegation switch from the joined tab', async () => {
+  const view = (activation: number, entry: unknown) => (
+    <MemoryRouter>
+      <SettingsSearchNavigationContext.Provider value={{ entry: entry as never, activation }}>
+        <SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} />
+      </SettingsSearchNavigationContext.Provider>
+    </MemoryRouter>
+  );
+  const { rerender } = render(view(0, null));
+  await screen.findByRole('button', { name: owned[0].title });
+  tab('joined');
+  await screen.findByRole('button', { name: joinedTask.title });
+  expect(document.getElementById(sharedTasksSettings.guestDelegation.targetId)).toBeNull();
+
+  rerender(view(1, sharedTasksSettings.guestDelegation));
+
+  expect(screen.getByRole('tab', { name: /sharedTask.tabOwned/ }).getAttribute('aria-selected')).toBe('true');
+  expect(document.getElementById(sharedTasksSettings.guestDelegation.targetId)).not.toBeNull();
   await act(async () => {});
 });
 it('loads an owned remote task before navigation without replacing the device list', async () => {
@@ -424,4 +447,47 @@ it('does not carry an incoming invitation into another account', async () => {
   expect(state.openLink).not.toHaveBeenCalled();
   expect(close).not.toHaveBeenCalled();
   expect((screen.getByLabelText('sharedTask.invitation') as HTMLInputElement).value).toBe('');
+});
+
+it('re-runs an explicit bypass refresh queued while a background list poll is in flight', async () => {
+  vi.useFakeTimers();
+  state.rawSessions.mockReturnValue([]);
+  let remoteDisabled = true;
+  state.invoke.mockImplementation(async (peer: string, _channel: string, [sessionId]: [string]) => {
+    if (peer === 'other-pc' && remoteDisabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control disabled');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+  let finishBgOwned!: (value: unknown) => void;
+  let ownedCalls = 0;
+  state.account.mockImplementation(async ({ action }: { action: string }) => {
+    if (action === 'owned') {
+      ownedCalls++;
+      if (ownedCalls === 2) return new Promise(resolve => { finishBgOwned = resolve; });
+      return ownedItems;
+    }
+    if (action === 'list') return joinedItems;
+    return {};
+  });
+
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(1);
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(finishBgOwned).toBeTypeOf('function');
+
+  remoteDisabled = false;
+  fireEvent.click(screen.getByRole('tab', { name: /sharedTask\.tabOwned/ }));
+
+  await act(async () => {
+    finishBgOwned(ownedItems);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(2);
+  expect(screen.getByText(owned[1].title)).toBeTruthy();
 });

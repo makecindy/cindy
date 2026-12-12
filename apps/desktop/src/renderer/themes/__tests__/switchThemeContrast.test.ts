@@ -18,7 +18,6 @@ function parseHex(value: string): Rgb {
   return { r: (number >> 16) & 255, g: (number >> 8) & 255, b: number & 255 };
 }
 
-/** hex 或 HSL 三元组(开启态默认链路解析到 --text-primary-hsl 用)→ RGB;其余格式 fail closed。 */
 function toRgb(value: string): Rgb {
   const t = value.trim();
   if (t.startsWith('#')) return parseHex(t);
@@ -33,15 +32,30 @@ function contrast(first: string, second: string): number {
   return contrastRatio(toRgb(first), toRgb(second));
 }
 
+function surfaceOver(value: string, base: Rgb): Rgb {
+  const t = value.trim();
+  const rgba = t.match(/^rgba\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)\s*\)$/);
+  const hsla = t.match(/^([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\/\s*([\d.]+)$/);
+  if (!rgba && !hsla) return toRgb(t);
+  const color = rgba
+    ? { r: Number(rgba[1]), g: Number(rgba[2]), b: Number(rgba[3]) }
+    : hslToRgb(Number(hsla![1]), Number(hsla![2]) / 100, Number(hsla![3]) / 100);
+  const alpha = Number((rgba ?? hsla)![4]);
+  return {
+    r: color.r * alpha + base.r * (1 - alpha),
+    g: color.g * alpha + base.g * (1 - alpha),
+    b: color.b * alpha + base.b * (1 - alpha),
+  };
+}
+
+const OPAQUE_BASES = ['surface', 'surface-elevated', 'surface-card-ivory'] as const;
+
 const SURFACES = [
-  'surface',
-  'surface-elevated',
-  'surface-card-ivory',
+  ...OPAQUE_BASES,
   'surface-hover',
   'surface-hover-soft',
 ] as const;
 
-/** 开/关两态共用一套守卫:轨道×滑块、轨道×全部表面均 ≥3:1(非文字组件底线)。 */
 const CONTROL_STATES = [
   { state: 'unchecked', trackId: 'switch-track-off', thumbId: 'switch-thumb-off' },
   { state: 'checked', trackId: 'switch-track-on', thumbId: 'switch-thumb-on' },
@@ -79,7 +93,6 @@ function resolveColor(theme: Theme, id: ColorIdentifier, seen = new Set<string>(
     throw new Error(`Theme '${theme.id}' does not resolve --${id}`);
   }
 
-  // 认两种引用形态:var(--x) 与 hsl(var(--x))(开启态默认值 hsl(var(--primary)))。
   const reference = value.match(/^(?:hsl\()?var\(--([^)]+)\)\)?$/);
   return reference ? resolveColor(theme, reference[1], seen) : value;
 }
@@ -90,12 +103,10 @@ describe('Switch contrast', () => {
     expect(colorRegistry.resolveDefault('switch-track-off', 'dark')).toBe('var(--text-secondary)');
     expect(colorRegistry.resolveDefault('switch-thumb-off', 'light')).toBe('var(--surface-on-card)');
     expect(colorRegistry.resolveDefault('switch-thumb-off', 'dark')).toBe('var(--surface-on-card)');
-    // 开启态轨道默认沿用 primary:不覆盖的主题(Classic/导入)外观零变化
     expect(colorRegistry.resolveDefault('switch-track-on', 'light')).toBe('hsl(var(--primary))');
     expect(colorRegistry.resolveDefault('switch-track-on', 'dark')).toBe('hsl(var(--primary))');
     expect(colorRegistry.resolveDefault('switch-thumb-on', 'light')).toBe('hsl(var(--background))');
     expect(colorRegistry.resolveDefault('switch-thumb-on', 'dark')).toBe('hsl(var(--background))');
-    // 禁用态两级弱化的全局定稿值(用户裁决 2026-08-05):整体 0.3 × 滑块 0.5
     for (const [id, expected] of [
       ['switch-disabled-opacity', '0.3'],
       ['switch-disabled-thumb-opacity', '0.5'],
@@ -133,7 +144,10 @@ describe('Switch contrast', () => {
   });
 
   it.each(Object.values(builtinThemes))('$name keeps both switch states distinguishable', (theme) => {
-    const surfaces = SURFACES.map((id) => [id, resolveColor(theme, id)] as const);
+    const surfaces = OPAQUE_BASES.flatMap((baseId) => {
+      const base = toRgb(resolveColor(theme, baseId));
+      return SURFACES.map((id) => [`${id} on ${baseId}`, surfaceOver(resolveColor(theme, id), base)] as const);
+    });
 
     for (const { state, trackId, thumbId } of CONTROL_STATES) {
       const track = resolveColor(theme, trackId);
@@ -142,8 +156,16 @@ describe('Switch contrast', () => {
       expect(contrast(thumb, track), `${theme.id}: ${state} thumb x track`).toBeGreaterThanOrEqual(3);
 
       for (const [surfaceId, surface] of surfaces) {
-        expect(contrast(track, surface), `${theme.id}: ${state} track x ${surfaceId}`).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(toRgb(track), surface), `${theme.id}: ${state} track x ${surfaceId}`).toBeGreaterThanOrEqual(3);
       }
     }
+  });
+
+  it('composites translucent hover surfaces instead of reading them as opaque ink', () => {
+    const page = { r: 242, g: 242, b: 237 };
+    const hover = surfaceOver('rgba(0, 0, 0, 0.05)', page);
+    expect(Math.round(hover.r)).toBe(230);
+    expect(surfaceOver('0.0 0.0% 0.0% / 0.05', page)).toEqual(hover);
+    expect(contrastRatio(toRgb('#808080'), hover)).toBeGreaterThanOrEqual(3);
   });
 });

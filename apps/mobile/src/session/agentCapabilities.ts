@@ -21,19 +21,9 @@ export {
 export type { MobileAgentCapabilities, MobileRuntimeDraft };
 
 export interface MobileRuntimeReconcileOptions {
-  /**
-   * 当前页面刚由 provider 目录显式选中的模型可短暂保留，等待 capabilities descriptor
-   * 追上。持久草稿不得开启，否则已下架模型会逃过 mobile 的首项降级。
-   */
   preserveUnknownModel?: boolean;
 }
 
-/**
- * Mobile 新会话草稿协调器。
- *
- * shared 层保留未知显式模型以避免 provider/capabilities 短暂错代；mobile 额外拥有
- * 持久草稿，必须把目录已确认移除的陈旧模型降级，否则 createSession 会收到失效 id。
- */
 export function reconcileRuntimeDraftWithCapabilities<
   T extends MobileRuntimeDraft & { providerId?: string | null },
 >(
@@ -52,8 +42,6 @@ export function reconcileRuntimeDraftWithCapabilities<
     return reconcileSharedRuntimeDraft(draft, capabilities);
   }
 
-  // 目录与完整 capabilities 都不再包含该模型：用空 model 触发 shared 的首项降级，
-  // 同时清掉与旧模型绑定的显式来源，交给被控端重新选择默认路由。
   const fallbackDraft = {
     ...draft,
     model: '',

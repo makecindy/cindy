@@ -124,8 +124,6 @@ describe('review Git evidence safety', () => {
 });
 
 describe('review change set content paths', () => {
-  // path.resolve keeps expectations platform-native: '/repo' becomes 'D:\repo'
-  // on the Windows CI runner, matching what a real change set records there.
   const abs = (...segments: string[]) => path.resolve(...segments);
 
   function changeSet(
@@ -209,9 +207,6 @@ describe('review change set content paths', () => {
   });
 
   it('keeps ordinary filenames that begin with two dots', () => {
-    // `..config` stays inside the root; only a bare `..` or a `../` prefix
-    // escapes it. Dropping these silently left them out of the baseline while
-    // still counting toward completeness, so edits to them went unnoticed.
     expect(
       reviewChangeSetContentPaths(
         changeSet([file('..config/result.md'), file('..report')]),
@@ -221,8 +216,6 @@ describe('review change set content paths', () => {
   });
 
   it('keeps a confined new path when only its rename source is unsafe', () => {
-    // Each side is validated on its own: the file really did change and belongs
-    // in the baseline, while the escaping rename source is simply dropped.
     expect(
       reviewChangeSetContentPaths(changeSet([file('renamed.ts', '../secret.ts')]), '/repo').paths,
     ).toEqual([abs('/repo', 'renamed.ts')]);
@@ -235,9 +228,6 @@ describe('review change set content paths', () => {
   });
 
   it('recovers files that the summarized list dropped but the patch still names', () => {
-    // Persisted details are rebuilt through toSummary(), which caps `files` at
-    // 50 while `diffs` keeps the full patch. Reading only `files` would leave
-    // the 51st file onward outside the baseline.
     const result = reviewChangeSetContentPaths(
       changeSet([file('kept.ts')], '/repo', {
         fileCount: 2,
@@ -263,8 +253,6 @@ describe('review change set content paths', () => {
   });
 
   it('does not treat a rename as two files when judging truncation', () => {
-    // A rename contributes two names for one recorded file; counting raw
-    // entries would hide a real truncation or invent one.
     expect(
       reviewChangeSetContentPaths(changeSet([file('new.ts', 'old.ts')], '/repo'), '/repo')
         .truncated,
@@ -272,8 +260,6 @@ describe('review change set content paths', () => {
   });
 
   it('does not let a rename hide a file the summary dropped', () => {
-    // Counting path names would reach 2 here (new.ts + old.ts) and call a
-    // 2-file change set complete. Counting file identities keeps it at 1.
     expect(
       reviewChangeSetContentPaths(
         changeSet([file('new.ts', 'old.ts')], '/repo', { fileCount: 2 }),
@@ -283,9 +269,6 @@ describe('review change set content paths', () => {
   });
 
   it('treats deliberately redacted credential files as accounted for', () => {
-    // sanitizeReviewChangeSet drops credential entries but keeps fileCount, so
-    // a redacted change set looks truncated from the outside. Reviewing the
-    // remaining deliverables must stay possible.
     const sanitized = sanitizeReviewChangeSet(
       changeSet([file('src/a.ts'), file('.env')], '/repo', {
         diffs: [fileDiff({ path: 'src/a.ts' }), fileDiff({ path: '.env' })],
@@ -300,8 +283,6 @@ describe('review change set content paths', () => {
   });
 
   it('fails closed when the turn changed something it could not enumerate', () => {
-    // An opaque tool leaves no entry and no count, so a size comparison alone
-    // sees a complete zero-file change set and would bind an empty baseline.
     const result = reviewChangeSetContentPaths(
       changeSet([], '/repo', { fileCount: 0, incompleteReasons: ['opaque-tool'] }),
       '/repo',
@@ -321,7 +302,6 @@ describe('review change set content paths', () => {
   });
 
   it('does not treat redaction alone as an unenumerable gap', () => {
-    // sensitive-file is deliberate and accounted for; it must not fail closed.
     expect(
       reviewChangeSetContentPaths(
         changeSet([file('src/a.ts')], '/repo', { incompleteReasons: ['sensitive-file'] }),
@@ -331,8 +311,6 @@ describe('review change set content paths', () => {
   });
 
   it('still fails closed when redaction cannot explain the whole shortfall', () => {
-    // One entry was redacted, but the change set claims three files — the third
-    // is simply missing and no baseline can cover it.
     const sanitized = sanitizeReviewChangeSet(
       changeSet([file('src/a.ts'), file('.env')], '/repo', {
         fileCount: 3,

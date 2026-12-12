@@ -17,17 +17,17 @@ describe("isValidEmail", () => {
 
   it("rejects the design's malformed samples and other bad shapes", () => {
     for (const bad of [
-      "2222@", // figma 347:1727 反例：@ 后无 domain
-      "Sam@", // 同上
-      "", // 空
-      "   ", // 纯空白
-      "plainstring", // 无 @
-      "@example.com", // 无 local 段
-      "user@domain", // 无点分 TLD
-      "user@domain.", // TLD 空
-      "user@@example.com", // 双 @
-      "user @example.com", // 含空白
-      "user@ex ample.com", // domain 含空白
+      "2222@",
+      "Sam@",
+      "",
+      "   ",
+      "plainstring",
+      "@example.com",
+      "user@domain",
+      "user@domain.",
+      "user@@example.com",
+      "user @example.com",
+      "user@ex ample.com",
     ]) {
       expect(isValidEmail(bad)).toBe(false);
     }

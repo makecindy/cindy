@@ -6,6 +6,7 @@ export * from './historyViewController.js';
 export { renderHistoryView } from './historyViewRender.js';
 export { HistoryViewHandoff, historyViewEndMs } from './historyViewHandoff.js';
 export * from './historyViewPrefetch.js';
+export * from './historyReadingTail.js';
 
 export interface MessageScrollMetrics {
   contentHeight: number;
@@ -16,7 +17,6 @@ export interface MessageScrollMetrics {
 export const DEFAULT_NEAR_BOTTOM_THRESHOLD = 96;
 export const DEFAULT_LOAD_EARLIER_THRESHOLD = 96;
 
-/** Start reading older history two viewports ahead of the loaded boundary. */
 export function historyPrefetchThreshold(viewportHeight: number): number {
   if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return DEFAULT_LOAD_EARLIER_THRESHOLD;
   return Math.max(DEFAULT_LOAD_EARLIER_THRESHOLD, Math.ceil(viewportHeight * 2));
@@ -159,7 +159,11 @@ export function evaluateMessageWindowUpdate(args: {
     autoFollowTarget: shouldAutoFollow ? 'content-end' : 'none',
     preserveVisibleAnchor: false,
     shouldAutoFollow,
-    showNewMessageIndicator: tailChanged && !args.wasNearBottom,
+    showNewMessageIndicator: shouldShowNewMessageIndicator({
+      previousLastKey,
+      nextLastKey,
+      wasNearBottom: args.wasNearBottom,
+    }),
   };
 }
 
@@ -235,3 +239,4 @@ function containsContiguousSlice(full: readonly string[], slice: readonly string
   }
   return false;
 }
+export { historyAfter } from './historyAfter.js';

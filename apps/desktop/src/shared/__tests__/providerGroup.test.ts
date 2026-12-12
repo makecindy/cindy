@@ -1,20 +1,33 @@
-/**
- * 供应商组设置的校正(存储读取与 IPC 写入共用)：坏形态清洗、范围收敛、去重与「没有组内电脑即没有组」。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
   PROVIDER_GROUP_DEFAULT_LIMIT,
   PROVIDER_GROUP_MAX_LIMIT,
   normalizeProviderGroupConfig,
+  providerGroupBindingMatchesLocation,
   providerGroupDeviceCount,
   providerGroupMemberKey,
   providerGroupSummaryForWire,
+  parseProviderGroupRebalanceSuggestion,
   parseProviderGroupRemoteRequest,
   parseProviderGroupRemoteView,
+  parseProviderGroupRemotePick,
 } from '../providerGroup';
 
+it.each([undefined, {}, { resetAtMs: '5000' }, { resetAtMs: -1 }, { resetAtMs: Infinity }])(
+  'ignores unavailable replies without a valid quota hint: %j', (usageLimit) => {
+    expect(parseProviderGroupRemotePick({ kind: 'unavailable', usageLimit }, 'anthropic')).toEqual({ kind: 'unavailable' });
+  },
+);
+
 describe('group detail diagnostics compatibility', () => {
+  it('round-trips a Fast prohibition and retains only a strict pending flag', () => {
+    const config = normalizeProviderGroupConfig({ allowFast: false, members: [{ kind: 'local' }] }, 'openai')!;
+    expect(providerGroupSummaryForWire(config).allowFast).toBe(false);
+    expect(parseProviderGroupRemoteView({ config, members: [], fastPolicyPending: true }, 'openai')).toMatchObject({ config: { allowFast: false }, fastPolicyPending: true });
+    expect(parseProviderGroupRemoteView({ config, members: [], fastPolicyPending: 'true' }, 'openai')).not.toHaveProperty('fastPolicyPending');
+    expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'openai')).not.toHaveProperty('allowFast');
+  });
   const config = { members: [{ kind: 'local' }] };
   const payload = (extra: Record<string, unknown>) => ({ config, members: [{ key: 'local', state: 'available', ...extra }] });
 
@@ -38,6 +51,77 @@ describe('group detail diagnostics compatibility', () => {
       expect(member.guestSupport).toBeUndefined();
     },
   );
+
+  it('keeps a valid quota window and clamps its percentage', () => {
+    const week = 7 * 86_400_000;
+    expect(parseProviderGroupRemoteView(payload({ quota: { usedPercent: 140, resetAtMs: 5_000, windowMs: week } }), 'anthropic')
+      .members[0].quota).toEqual({ usedPercent: 100, resetAtMs: 5_000, windowMs: week });
+    expect(parseProviderGroupRemoteView(payload({ quota: { usedPercent: 0, resetAtMs: null, windowMs: week } }), 'anthropic')
+      .members[0].quota).toEqual({ usedPercent: 0, resetAtMs: null, windowMs: week });
+  });
+
+  it('preserves confirmed quota exhaustion only for a cooling own-account member', () => {
+    expect(parseProviderGroupRemoteView(payload({ state: 'cooling', usageLimit: { resetAtMs: 5_000 } }), 'anthropic')
+      .members[0]).toMatchObject({ state: 'cooling', usageLimit: { resetAtMs: 5_000 } });
+    expect(parseProviderGroupRemoteView(payload({ state: 'cooling', usageLimit: { resetAtMs: null } }), 'anthropic')
+      .members[0].usageLimit).toEqual({ resetAtMs: null });
+    for (const extra of [
+      { state: 'cooling' }, { state: 'cooling', usageLimit: { resetAtMs: '5000' } },
+      { state: 'cooling', usageLimit: { resetAtMs: -1 } }, { state: 'cooling', usageLimit: { resetAtMs: Infinity } },
+      { usageLimit: { resetAtMs: 5_000 } },
+    ]) {
+      expect(parseProviderGroupRemoteView(payload(extra), 'anthropic').members[0]).not.toHaveProperty('usageLimit');
+    }
+    const shared = {
+      config: { members: [{ kind: 'share', agentDeviceId: 'share:s1', providerId: 'anthropic' }] },
+      members: [{ key: 'share:s1:anthropic', state: 'cooling', usageLimit: { resetAtMs: 5_000 } }],
+    };
+    expect(parseProviderGroupRemoteView(shared, 'anthropic').members[0]).not.toHaveProperty('usageLimit');
+  });
+
+  it.each([
+    'full', { usedPercent: '40', resetAtMs: 5_000, windowMs: 1 }, { usedPercent: 40, windowMs: 1 },
+    { usedPercent: 40, resetAtMs: -1, windowMs: 1 }, { usedPercent: 40, resetAtMs: 5_000, windowMs: 0 },
+    { usedPercent: 40, resetAtMs: 5_000, windowMs: 32 * 86_400_000 },
+  ])('drops a malformed quota window: %j', (quota) => {
+    expect(parseProviderGroupRemoteView(payload({ quota }), 'anthropic').members[0]).not.toHaveProperty('quota');
+  });
+
+  it('never takes a quota window for a shared-in computer', () => {
+    const raw = {
+      config: { members: [{ kind: 'share', agentDeviceId: 'share:s1', providerId: 'anthropic' }] },
+      members: [{ key: 'share:s1:anthropic', state: 'available', quota: { usedPercent: 40, resetAtMs: 5_000, windowMs: 1_000 } }],
+    };
+    expect(parseProviderGroupRemoteView(raw, 'anthropic').members[0]).not.toHaveProperty('quota');
+  });
+});
+
+describe('switching accounts between messages', () => {
+  const quota = { usedPercent: 20, resetAtMs: 5_000, windowMs: 7 * 86_400_000 };
+
+  it('reads both requests and rejects a malformed choice', () => {
+    expect(parseProviderGroupRemoteRequest({ action: 'rebalance-suggestion', sessionId: 's1' }))
+      .toEqual({ action: 'rebalance-suggestion', sessionId: 's1' });
+    expect(parseProviderGroupRemoteRequest({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'device:mini:anthropic', remember: true }))
+      .toEqual({ action: 'rebalance-decision', sessionId: 's1', memberKey: 'device:mini:anthropic', remember: true });
+    for (const bad of [{ remember: 'true' }, { memberKey: 'a b' }, { memberKey: '' }]) {
+      expect(() => parseProviderGroupRemoteRequest({
+        action: 'rebalance-decision', sessionId: 's1', memberKey: 'device:mini:anthropic', remember: false, ...bad,
+      })).toThrow();
+    }
+  });
+
+  it('only turns a well-formed reply into a suggestion', () => {
+    const label = `${'D'.repeat(128)} · ${'A'.repeat(128)}`;
+    expect(parseProviderGroupRebalanceSuggestion({ kind: 'ask', memberKey: 'local', label, quota })?.label).toBe(label);
+    expect(parseProviderGroupRebalanceSuggestion({ kind: 'ask', memberKey: 'local', label: `${label}X`, quota })).toBeNull();
+    expect(parseProviderGroupRebalanceSuggestion({ kind: 'auto', memberKey: 'device:mini:anthropic', label: 'Mini', quota }))
+      .toEqual({ kind: 'auto', memberKey: 'device:mini:anthropic', label: 'Mini', quota });
+    for (const raw of [null, { ok: false }, { kind: 'move', memberKey: 'local', label: 'Mini', quota },
+      { kind: 'ask', memberKey: 'local', label: '', quota }, { kind: 'ask', memberKey: 'local', label: 'Mini', quota: { usedPercent: 20 } }]) {
+      expect(parseProviderGroupRebalanceSuggestion(raw)).toBeNull();
+    }
+  });
 });
 
 describe('accounts on the same computer', () => {
@@ -62,9 +146,7 @@ describe('accounts on the same computer', () => {
         { kind: 'local' },
         { kind: 'share', agentDeviceId: 'share:s1', providerId: 'openai', hostDeviceId: 'kai-pc' },
         { kind: 'share', agentDeviceId: 'share:s2', providerId: 'openai-b', hostDeviceId: 'kai-pc' },
-        // 还没补记那台电脑的旧组员：按分享各算一台。
         { kind: 'share', agentDeviceId: 'share:s3', providerId: 'openai' },
-        // 只有分享来的才记分享者那台电脑；设备 ID 是协议里的不透明值，允许任意字符。
         { kind: 'device', agentDeviceId: 'vm', providerId: 'openai', hostDeviceId: 'kai-pc' },
         { kind: 'share', agentDeviceId: 'share:s4', providerId: 'openai', hostDeviceId: 'phone:1' },
         { kind: 'share', agentDeviceId: 'share:s5', providerId: 'openai', hostDeviceId: ' ' },
@@ -116,15 +198,49 @@ describe('providerGroupMemberKey', () => {
   });
 });
 
+describe('providerGroupBindingMatchesLocation', () => {
+  it('matches owner, delegated remote member, local extra account, and self-as-remote member', () => {
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' },
+      { agentDeviceId: 'mini', providerId: 'anthropic' },
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'device:studio:anthropic', groupDeviceId: 'mini' },
+      { agentDeviceId: 'studio', providerId: 'anthropic' },
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini' },
+      { agentDeviceId: 'studio', providerId: 'anthropic' },
+    )).toBe(false);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'local:anthropic-sub' },
+      { agentDeviceId: null, providerId: 'anthropic-sub' },
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'device:laptop:anthropic', groupDeviceId: 'mini' },
+      { agentDeviceId: null, providerId: 'anthropic' },
+      'laptop',
+    )).toBe(true);
+    expect(providerGroupBindingMatchesLocation(
+      { providerId: 'anthropic', memberKey: 'device:laptop:anthropic', groupDeviceId: 'mini' },
+      { agentDeviceId: null, providerId: 'anthropic' },
+      null,
+    )).toBe(false);
+  });
+});
+
 describe('normalizeProviderGroupConfig', () => {
-  it('round-trips the opt-in usage strategy without changing the default', () => {
-    expect(normalizeProviderGroupConfig({ strategy: 'usage', members: [{ kind: 'local' }] }, 'anthropic')?.strategy).toBe('usage');
-    expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'anthropic')?.strategy).toBe('least');
+  it('reads former group strategies as route strategies and prefers the real strategy sent by a new computer', () => {
+    const read = (raw: Record<string, unknown>) => normalizeProviderGroupConfig({ ...raw, members: [{ kind: 'local' }] }, 'anthropic')?.strategy;
+    expect(['usage', 'least', 'round', 'order', 'weight'].map((strategy) => read({ strategy })))
+      .toEqual(['expiring', 'expiring', 'rotate', 'order', 'weighted']);
+    expect(read({})).toBe('expiring');
+    expect(read({ strategy: 'order', pick: 'drain' })).toBe('drain');
   });
 
   it('keeps valid members, fills defaults and pins the local member to the group provider', () => {
     const config = normalizeProviderGroupConfig({
-      strategy: 'round',
+      strategy: 'rotate',
       members: [
         { kind: 'local', providerId: 'something-else', limit: 2 },
         { kind: 'device', agentDeviceId: 'dev-1', providerId: 'anthropic-1a2b3c4d', label: ' Studio ' },
@@ -132,7 +248,7 @@ describe('normalizeProviderGroupConfig', () => {
       ],
     }, 'anthropic');
     expect(config).toEqual({
-      strategy: 'round',
+      strategy: 'rotate',
       autoSwitch: true,
       members: [
         { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 2, weight: 1, paused: false },
@@ -172,14 +288,14 @@ describe('normalizeProviderGroupConfig', () => {
         'junk',
       ],
     }, 'x');
-    expect(config?.strategy).toBe('least');
+    expect(config?.strategy).toBe('expiring');
     expect(config?.autoSwitch).toBe(false);
     expect(config?.members).toHaveLength(1);
     expect(config?.members[0].limit).toBe(PROVIDER_GROUP_MAX_LIMIT);
   });
 
   it('returns null when nothing is left: removing the last member deletes the group', () => {
-    expect(normalizeProviderGroupConfig({ strategy: 'least', members: [] }, 'anthropic')).toBeNull();
+    expect(normalizeProviderGroupConfig({ strategy: 'expiring', members: [] }, 'anthropic')).toBeNull();
     expect(normalizeProviderGroupConfig(null, 'anthropic')).toBeNull();
     expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'bad id')).toBeNull();
   });

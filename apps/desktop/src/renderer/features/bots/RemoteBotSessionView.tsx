@@ -1,36 +1,100 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Button } from '@/components/ui/button';
 import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceGetRequest } from '@cindy/device-link';
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useLocation, useParams, type NavigateProps } from 'react-router-dom';
+import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { Spinner } from '@/components/ui/spinner';
+import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
-import { markRemoteBotRead, useRemoteBots } from './useRemoteBots';
-import { useBotIslandVisibleSession } from './useBotIslandVisibleSession';
-import { useCompanionCloud } from './companionCloudStore';
-import { cloudCompanionAt } from './companionCloudPresentation';
+import { markRemoteBotRead, readRemoteBots, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
+import { CANONICAL_COMPANION_ROUTE_PARAM } from './botSessionOwners';
+import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
+import { cloudCompanionAt, homeControlOff, localCompanionNeedsRecovery } from './companionCloudPresentation';
+import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
+import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
-// Loaded only when a main computer is offline; keeps the live remote path light.
+import { useBotProfilesLoadState } from './botStore';
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
-/** How long an open chat stays in place while its main computer cannot be reached. */
 export const CLOUD_HOME_GRACE_MS = 15_000;
+const ROSTER_WAIT_MS = 30_000;
 
-/** The session id comes from the host's collection, never from an arbitrary URL. */
+function RemoteHomeRedirect(props: NavigateProps) {
+  useBotPluginFocusedSession(null);
+  return <Navigate {...props} />;
+}
+
 export function RemoteBotSessionView() {
-  const { deviceId, botId } = useParams();
+  const { deviceId, botId, sessionId: requestedSessionId } = useParams();
+  const owner = getDataOwnerGeneration();
+  const cloud = useCompanionCloud();
+  const bots = useRemoteBots();
+  const profileLoadState = useBotProfilesLoadState();
+  const location = useLocation();
+  const home = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId)?.homeDeviceId : null;
+  if (!requestedSessionId && deviceId && botId) {
+    if (home && home !== deviceId && home !== cloud.selfDeviceId) {
+      return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+    }
+    if (
+      home && home === cloud.selfDeviceId && deviceId !== cloud.selfDeviceId
+      && !localCompanionNeedsRecovery(cloud, botId)
+      && !cloud.demotedBotIds.includes(botId)
+      && profileLoadState === 'ready'
+    ) {
+      return <RemoteHomeRedirect to={`/bots/${encodeURIComponent(botId)}`} replace />;
+    }
+    if (!home) {
+      const current = bots.find(row => row.id === botId && row.deviceId === deviceId);
+      if (current && !current.online && current.sessionId) {
+        const migrated = bots.filter(row =>
+          row.id === botId && row.deviceId !== deviceId && row.online && row.sessionId === current.sessionId);
+        if (migrated.length === 1) {
+          return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(migrated[0]!.deviceId)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+        }
+      }
+    }
+  }
+  return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
+}
+
+function RemoteBotSessionGate() {
+  const { deviceId, botId, sessionId: requestedSessionId } = useParams();
+  const location = useLocation();
+  const canonicalEntry = new URLSearchParams(location.search).get(CANONICAL_COMPANION_ROUTE_PARAM) === '1';
+  const [originalTask, setOriginalTask] = useState(false);
   const { t } = useTranslation();
   const bots = useRemoteBots();
   const bot = bots.find((row) => row.id === botId && row.deviceId === deviceId);
   const cloud = useCompanionCloud();
+  const profileLoadState = useBotProfilesLoadState();
+  const deviceList = useDeviceLinkDeviceList();
   const cloudActor = cloudCompanionAt(cloud, deviceId, botId);
-  const [ready, setReady] = useState<(RemoteBot & { sessionId: string }) | null>(null);
+  const homeActor = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId) : undefined;
+  const recoveryHere = localCompanionNeedsRecovery(cloud, botId);
+  const deviceListState = useDeviceLinkDeviceListRequestState();
+  const firstConnectionPending = useDeviceLinkFirstConnectionPending();
+  const openedConnecting = useRef(firstConnectionPending);
+  if (!firstConnectionPending) openedConnecting.current = false;
+  const connecting = openedConnecting.current;
+  const recoveringHere = useRef(false);
+  if (recoveryHere) recoveringHere.current = true;
+  const recoveryHydrationPending = !requestedSessionId && recoveringHere.current
+    && homeActor?.homeDeviceId === cloud.selfDeviceId
+    && profileLoadState !== 'ready' && !cloud.demotedBotIds.includes(botId!);
+  const [ready, setReady] = useState<(RemoteBot & { sessionId: string; canonicalChat: true }) | null>(() => {
+    if (!bot?.sessionId || !deviceId || (requestedSessionId && requestedSessionId !== bot.sessionId)
+      || remoteProjectsStore.getSessionDeviceId(bot.sessionId) !== deviceId) return null;
+    const session = remoteProjectsStore.getDeviceSessions(deviceId).find(row => row.id === bot.sessionId);
+    return session?.source === 'bot' && session.status === 'active' ? { ...bot, sessionId: bot.sessionId, canonicalChat: true } : null;
+  });
   const [validatedSessionId, setValidatedSessionId] = useState<string | null | undefined>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -40,7 +104,9 @@ export function RemoteBotSessionView() {
     let disposed = false;
     const owner = getDataOwnerGeneration();
     setFailed(false);
-    if (!deviceId || !bot?.online) return;
+    setOriginalTask(false);
+    if (!deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
+    setValidatedSessionId(null);
     const request: RemoteResourceGetRequest = {
       client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
       ref: { collectionId: 'teammates', kind: 'bot', id: bot.id },
@@ -52,87 +118,203 @@ export function RemoteBotSessionView() {
         [request],
       );
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!resource) { setReady(null); throw new Error('Companion is not ready'); }
       const [resolved] = parseRemoteBots(
         { collectionId: 'teammates', items: [resource] },
         deviceId,
         bot.deviceName,
       );
-      if (resolved.id !== bot.id || !resolved.sessionId) throw new Error('Companion is not ready');
+      if (!resolved || resolved.id !== bot.id || !resolved.sessionId) { setReady(null); throw new Error('Companion is not ready'); }
       const canonicalId = resolved.sessionId;
+      if (requestedSessionId && canonicalId !== requestedSessionId) {
+        setOriginalTask(true);
+        return;
+      }
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(canonicalId);
-      if (existingOrigin && existingOrigin !== deviceId)
+      const localOrigin = remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId);
+      const needsRebind = localOrigin || Boolean(existingOrigin && existingOrigin !== deviceId);
+      if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin(canonicalId, deviceId))
         throw new Error('Conflicting remote session owner');
-      // Origin must precede every read/write in the shared conversation view.
-      remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
+      const confirmHome = async () => {
+        if (requestedSessionId && !canonicalEntry) throw new Error('Conflicting remote session owner');
+        if (!cloud.enabled && !localOrigin) {
+          const copies = readRemoteBots().filter(row => row.id === resolved.id && row.sessionId === canonicalId);
+          const online = copies.filter(row => row.online);
+          if (online.length === 1 && online[0]?.deviceId === deviceId
+            && copies.some(row => row.deviceId === existingOrigin && !row.online && row.connectionKnown !== false)) return;
+        }
+        if (!cloud.enabled || !cloud.humanActorId || !homeActor?.id
+          || homeActor.homeDeviceId !== deviceId) throw new Error('Conflicting remote session owner');
+        const current = await companionCloudApi()?.getCompanionCloudState();
+        if (!current?.enabled || current.humanActorId !== cloud.humanActorId
+          || current.selfDeviceId !== cloud.selfDeviceId
+          || !current.actors.some(actor => actor.id === homeActor.id
+            && actor.externalId === resolved.id && actor.homeDeviceId === deviceId))
+          throw new Error('Conflicting remote session owner');
+      };
+      if (needsRebind) {
+        await confirmHome();
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      } else remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
       const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
       const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
         canonicalId,
       ]);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
-      // A settings change or reconnect may finish while this GET is in flight.
-      // Use the newer mirror when available; never publish the late response.
+      if (!localOrigin && remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId)) return;
       const readIsCurrent = isSessionReadCurrent();
       const currentMirror = remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === canonicalId);
       const session = readIsCurrent ? value as Session | null : currentMirror;
       if (!session || session.id !== canonicalId || session.source !== 'bot' ||
         session.status !== 'active' ||
         (!readIsCurrent && session.deviceLinkConnectionStatus !== 'connected'))
-        throw new Error('Invalid remote companion session');
-      if (readIsCurrent) remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
-        isSessionReadCurrent.mergeActivity(session),
-      ]);
+        { setReady(null); throw new Error('Invalid remote companion session'); }
+      if (needsRebind) {
+        await confirmHome();
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+        const origin = remoteProjectsStore.getSessionDeviceId(canonicalId);
+        if (!readIsCurrent || !isSessionReadCurrent()
+          || (origin && origin !== existingOrigin && origin !== deviceId)
+          || (!localOrigin && remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId)))
+          throw new Error('Conflicting remote session owner');
+        const rebound = remoteProjectsStore.rebindCompanionSessionOrigin?.(
+          deviceId,
+          currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
+          readIsCurrent ? isSessionReadCurrent.mergeActivity(session) : session,
+          { merge: readIsCurrent },
+        );
+        if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
+      } else {
+        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId);
+        if (readIsCurrent) {
+          remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
+            isSessionReadCurrent.mergeActivity(session),
+          ]);
+        }
+      }
       readOwner.current = owner;
-      setReady({ ...resolved, sessionId: canonicalId });
+      setReady({ ...resolved, sessionId: canonicalId, canonicalChat: true });
       setValidatedSessionId(sessionId);
-    })().catch(() => {
-      if (!disposed) setFailed(true);
+    })().catch((error: unknown) => {
+      if (!disposed && isDataOwnerGenerationCurrent(owner)) {
+        const code = (error as { code?: string })?.code;
+        const denied = [
+          'NOT_FOUND',
+          'FORBIDDEN',
+          'PERMISSION_DENIED',
+          'ACCESS_REVOKED',
+          'DEVICE_REVOKED',
+          'AUTH_REQUIRED',
+          'REMOTE_DISABLED',
+          'DEVICE_LINK_REMOTE_DISABLED',
+        ];
+        if (denied.includes(code ?? '') || denied.some(value => String(error).includes(`[${value}]`))) setReady(null);
+        setFailed(true);
+      }
     });
     return () => {
       disposed = true;
     };
-  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry]);
+  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
+
+  useEffect(() => {
+    if (!failed || !bot?.online || !ready) return;
+    const timer = setTimeout(() => setRetry(value => value + 1), 5_000);
+    return () => clearTimeout(timer);
+  }, [failed, bot?.online, ready]);
+  const identity = useMemo(
+    () =>
+      ready
+        ? {
+            ...ready,
+            name: bot?.name || ready.name,
+            avatar: bot?.avatar ?? ready.avatar,
+            avatarColor: bot?.avatarColor ?? ready.avatarColor,
+            canonicalChat: !failed && validatedSessionId === bot?.sessionId,
+          }
+        : null,
+    [ready, failed, validatedSessionId, bot?.sessionId, bot?.name, bot?.avatar, bot?.avatarColor],
+  );
 
   const acknowledge = useCallback((at: number) => {
-    if (isDataOwnerGenerationCurrent(readOwner.current) && bot?.online && !failed && ready?.id === bot.id && ready.deviceId === bot.deviceId
+    if ((!requestedSessionId || ready?.sessionId === requestedSessionId) && !originalTask && isDataOwnerGenerationCurrent(readOwner.current) && bot?.online && !failed && ready?.id === bot.id && ready.deviceId === bot.deviceId
       && validatedSessionId === bot.sessionId) {
       markRemoteBotRead(bot.deviceId, bot.id, Math.min(at, bot.lastReplyAt ?? 0));
     }
-  }, [bot, failed, ready, validatedSessionId]);
+  }, [bot, failed, ready, validatedSessionId, requestedSessionId, originalTask]);
 
-  const liveChat = !!bot && !failed && !!ready?.sessionId && ready.id === botId && ready.deviceId === deviceId;
-  // Like a local companion chat: once the chat is shown, the island card for this Session is read.
-  useBotIslandVisibleSession(liveChat ? ready!.sessionId : null);
+  const liveChat = !originalTask && (!requestedSessionId || requestedSessionId === ready?.sessionId)
+    && !!bot && !!ready?.sessionId && ready.id === botId && ready.deviceId === deviceId;
   const homeAway = !!cloudActor && !!deviceId && !!botId && cloudActor.homeDeviceId !== cloud.selfDeviceId
     && (!bot || (!bot.online && bot.connectionKnown !== false));
-  // Like IM, a brief drop keeps the open chat in place (cloud-companions.md §3.1).
+  const homeDevice = cloudActor?.homeDeviceId
+    ? deviceList?.find((device) => device.deviceId === cloudActor.homeDeviceId)
+    : undefined;
+  const homeConfirmedOnline = deviceListState.status === 'ready' && homeDevice?.online === true
+    && homeDevice.remoteControlEnabled && homeDevice.controlEnabled;
+  const homeOffline = !!cloudActor && !homeConfirmedOnline && (
+    bot ? (!bot.online && bot.connectionKnown !== false)
+      : homeDevice ? !homeDevice.online
+        : deviceListState.status === 'ready' && cloudActor.homeDevice?.online === false
+  );
+  const controlOff = !bot && homeControlOff(cloudActor ?? undefined, deviceList);
   const homeAwayLong = useDelayedFlag(homeAway && liveChat, CLOUD_HOME_GRACE_MS);
-  // Its main computer is offline (or never reachable here): read the cloud conversation
-  // and offer to continue on this computer instead of a stale read-only mirror.
-  if (cloudActor && deviceId && botId && homeAway && (!liveChat || homeAwayLong)) {
+  const waitingForRoster = !requestedSessionId && !liveChat && !bot?.online
+    && !recoveryHere && !recoveryHydrationPending && !controlOff && !homeOffline
+    && (homeConfirmedOnline || (!connecting && (!bot || bot.connectionKnown === false)));
+  const [rosterTimedOut, setRosterTimedOut] = useState(false);
+  useEffect(() => {
+    setRosterTimedOut(false);
+    if (!waitingForRoster) return;
+    const timer = window.setTimeout(() => setRosterTimedOut(true), ROSTER_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [waitingForRoster, retry]);
+  const showFailure = failed || (waitingForRoster && rosterTimedOut);
+  const redirectToTask = requestedSessionId && deviceId
+    && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId);
+  const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
+    && !recoveryHere && !cloud.demotedBotIds.includes(botId!) && profileLoadState === 'ready';
+  const offlineActor = !requestedSessionId && (recoveryHere || recoveryHydrationPending) ? homeActor : cloudActor;
+  const showOffline = offlineActor && deviceId && botId && (recoveryHere || recoveryHydrationPending
+    || (homeAway && !connecting && (homeOffline || controlOff) && (!liveChat || homeAwayLong)));
+  const readOnly = !bot?.online || validatedSessionId !== bot.sessionId || failed;
+  useBotPluginFocusedSession(liveChat && !readOnly && !redirectToTask && !redirectToLocal && !showOffline
+    ? ready.sessionId : null);
+
+  if (redirectToTask) {
+    const query = new URLSearchParams(location.search);
+    query.set('device', deviceId);
+    return <Navigate to={`${standardSessionRoute(requestedSessionId)}?${query}`} state={location.state} replace />;
+  }
+  if (redirectToLocal) {
+    return <Navigate to={`/bots/${encodeURIComponent(botId!)}`} replace />;
+  }
+  if (showOffline) {
     return (
       <Suspense fallback={<main className="flex h-full items-center justify-center bg-[var(--surface)]"><Spinner size={18} /></main>}>
       <CloudCompanionOfflineView
         key={`${deviceId}:${botId}`}
         botId={botId}
         deviceId={deviceId}
-        name={bot?.name || cloudActor.name}
-        avatar={bot?.avatar || cloudActor.avatar}
+        name={bot?.name || offlineActor.name}
+        avatar={bot?.avatar || offlineActor.avatar}
         avatarColor={bot?.avatarColor}
-        deviceName={bot?.deviceName || cloudActor.homeDevice?.name || ''}
-        reachable={!bot && cloudActor.homeDevice?.online === true}
+        deviceName={bot?.deviceName || offlineActor.homeDevice?.name || ''}
+        controlOff={controlOff}
+        profileFailure={offlineActor.profileFailure}
       />
       </Suspense>
     );
   }
-  if (bot && !failed && ready?.sessionId && ready.id === botId && ready.deviceId === deviceId) {
+  if (liveChat && bot && ready) {
     return (
       <CCAgentSessionView
         key={`${deviceId}:${ready.sessionId}`}
         sessionIdProp={ready.sessionId}
         routeOwner
-        botIdentity={ready}
+        botIdentity={identity!}
         onBotReadThrough={acknowledge}
-        readOnly={!bot.online || validatedSessionId !== bot.sessionId || failed}
+        readOnly={readOnly}
       />
     );
   }
@@ -140,22 +322,33 @@ export function RemoteBotSessionView() {
     <main className="flex h-full flex-col items-center justify-center gap-3 bg-[var(--surface)] px-6 text-center">
       {bot ? <BotAvatar bot={bot} size="lg" /> : null}
       <p className="text-14 text-[var(--text-secondary)]">
-        {failed
+        {showFailure
           ? t('bots.sessionLoadFailedDescription')
-          : bot && !bot.online
-            ? t('bots.remote.offlineDescription', { name: bot.name, device: bot.deviceName })
-            : !sessionId
-              ? t('bots.remote.preparing')
-              : t('ccAgent.common.loading')}
+          : connecting && !bot?.online && !homeConfirmedOnline
+            ? t('ccAgent.sidebar.machineSwitcher.connecting')
+            : bot && !bot.online && bot.connectionKnown !== false && !homeConfirmedOnline
+              ? t('bots.remote.offlineDescription', { name: bot.name, device: bot.deviceName })
+              : !bot?.online || !sessionId
+                ? t('bots.remote.preparing')
+                : t('ccAgent.common.loading')}
       </p>
-      {sessionId && bot?.online && !failed ? <Spinner size={18} /> : null}
-      {failed ? (
+      {!showFailure && (bot?.online ? sessionId : connecting && !homeConfirmedOnline) ? <Spinner size={18} /> : null}
+      {showFailure ? (
         <Button
           variant="secondary"
           size="md"
           compact
           type="button"
-          onClick={() => setRetry((n) => n + 1)}
+          onClick={() => {
+            if (waitingForRoster && deviceId) {
+              if (deviceList?.some(device => device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled)) {
+                retryRemoteBotRoster(deviceId);
+              } else {
+                retryDeviceLinkDeviceList();
+              }
+            }
+            setRetry((n) => n + 1);
+          }}
         >
           {t('bots.retry')}
         </Button>

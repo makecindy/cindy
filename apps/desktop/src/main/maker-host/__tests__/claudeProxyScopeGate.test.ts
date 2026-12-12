@@ -1,22 +1,5 @@
 import { buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
 import { setCustomProviders } from '../active-catalog';
-/**
- * claudeProxyScopeGate.test.ts
- * ---------------------------------------------------------------------------
- * issue #886 端到端回归:cc routingTransform ① 段的 modelPrefixes 服务范围门。
- *
- * 现场:会话选了 xAI(SuperGrok 订阅直连,xai/grok-*)后,Claude Code CLI 内部的
- * 辅助调用(权限 auto 模式的安全分类器,wire model 为 claude-haiku-*)带着同一个
- * session header 进 proxy —— 修复前被 ① 段整会话路由拽到 api.x.ai(oauth-passthrough,
- * 凭证也不对)→ 必 4xx → 分类器 fail-closed → 该会话所有 Bash 命令被拦。
- *
- * 本测试用**真实** provider-route + session-provider-store + active-catalog(bundled),
- * 只 mock 触电模块,验证决策级行为:
- *   - xai 会话的 claude-* 请求落回 ② 段 spawn 默认路由(网关换 key / 直连订阅)
- *   - 显式选了供应商的会话,② 段不再写入计费路由观察表(registry 语义:只记默认路由会话)
- * (xai/ 前缀主请求由 ⓪ 段 bridge 接管,在 ①/② 之前,不受本改动影响 —— 该路径依赖
- *  bridge handler 注册,scope 门单测见 providerRoute.test.ts。)
- */
 
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { createAnthropicCompatProxy, type ProxyHandle } from '@cindy/anthropic-compat-proxy';
@@ -124,33 +107,29 @@ describe('cc routingTransform — xAI 会话的辅助请求回落默认路由 (i
     });
   });
 
-  it('claude-haiku 分类器请求(oauth-spawn)→ 换网关 key,不去 api.x.ai', () => {
+  it('claude-haiku 分类器请求(oauth-spawn)→ 换网关 key,不去 api.x.ai', async () => {
     const transform = createModelRoutingTransform();
-    const decision = transform(
+    const decision = await transform(
       { model: 'claude-haiku-4-5-20251001' },
       ctxWith({ ...SESSION_HEADER, authorization: 'Bearer sk-ant-oat01' }),
     );
-    // 落到 ② 段 gatewayDefaultRouteDecision:换网关 key(绝不是 upstreamOverride api.x.ai)。
     expect(decision).toEqual({
       headerOverride: { 'x-api-key': 'sk-gw', authorization: 'Bearer sk-gw' },
     });
   });
 
-  it('claude-haiku 分类器请求(gateway-spawn 带 x-api-key)→ passthrough 走默认网关', () => {
+  it('claude-haiku 分类器请求(gateway-spawn 带 x-api-key)→ passthrough 走默认网关', async () => {
     const transform = createModelRoutingTransform();
-    const decision = transform(
+    const decision = await transform(
       { model: 'claude-haiku-4-5-20251001' },
       ctxWith({ ...SESSION_HEADER, 'x-api-key': 'sk-frozen' }),
     );
     expect(decision).toBeNull();
   });
 
-  it('claude-haiku 分类器请求(provider-oauth spawn 带占位 x-api-key)→ 换网关 key,不 passthrough (#831)', () => {
-    // codex→cc 切换后的 openai/xai 来源会话:cc 子进程 env 里是占位 key,分类器请求带着它
-    // 落到 ② 段。占位 key 不是可用凭证,按「无凭证」处理换网关 key;此前被误判成
-    // gateway-spawn passthrough → 网关确定性 401 → 首次权限请求即 auto→ask 降级。
+  it('claude-haiku 分类器请求(provider-oauth spawn 带占位 x-api-key)→ 换网关 key,不 passthrough (#831)', async () => {
     const transform = createModelRoutingTransform();
-    const decision = transform(
+    const decision = await transform(
       { model: 'claude-haiku-4-5-20251001' },
       ctxWith({ ...SESSION_HEADER, 'x-api-key': 'xdt-provider-auth-placeholder-key' }),
     );
@@ -159,10 +138,10 @@ describe('cc routingTransform — xAI 会话的辅助请求回落默认路由 (i
     });
   });
 
-  it('占位 x-api-key 且无网关 key → 维持 passthrough(与改动前行为一致,上游 401)', () => {
+  it('占位 x-api-key 且无网关 key → 维持 passthrough(与改动前行为一致,上游 401)', async () => {
     gatewayKey = null;
     const transform = createModelRoutingTransform();
-    const decision = transform(
+    const decision = await transform(
       { model: 'claude-haiku-4-5-20251001' },
       ctxWith({ ...SESSION_HEADER, 'x-api-key': 'xdt-provider-auth-placeholder-key' }),
     );
@@ -170,7 +149,6 @@ describe('cc routingTransform — xAI 会话的辅助请求回落默认路由 (i
   });
 
   it('无任何 Cindy 凭证的 claude-* 请求本地拒绝,绝不带着订阅凭证转发到 Anthropic', async () => {
-    // 订阅会话由 CLI 直连、从不经 proxy;走到这里的只可能是 env 不对的请求。
     gatewayKey = null;
     const transform = createModelRoutingTransform();
     const decision = await Promise.resolve(transform(
@@ -204,9 +182,9 @@ describe('cc routingTransform — xAI 会话的辅助请求回落默认路由 (i
     });
   });
 
-  it('网关 key 在时的 claude-* 默认路由不受影响:照常换网关 key', () => {
+  it('网关 key 在时的 claude-* 默认路由不受影响:照常换网关 key', async () => {
     const transform = createModelRoutingTransform();
-    const decision = transform(
+    const decision = await transform(
       { model: 'claude-haiku-4-5-20251001' },
       ctxWith({ ...SESSION_HEADER, authorization: 'Bearer sk-ant-oat01' }),
     );
@@ -215,19 +193,19 @@ describe('cc routingTransform — xAI 会话的辅助请求回落默认路由 (i
     });
   });
 
-  it('显式选了供应商的会话,② 段回落不写入计费路由观察表(registry 只记默认路由会话)', () => {
+  it('显式选了供应商的会话,② 段回落不写入计费路由观察表(registry 只记默认路由会话)', async () => {
     const transform = createModelRoutingTransform();
-    transform(
+    await transform(
       { model: 'claude-haiku-4-5-20251001' },
       ctxWith({ ...SESSION_HEADER, authorization: 'Bearer sk-ant-oat01' }),
     );
     expect(readClaudeSessionRoute('sess-grok')).toBeNull();
   });
 
-  it('未选供应商的会话行为不变:② 段照常记录默认路由(no-break)', () => {
+  it('未选供应商的会话行为不变:② 段照常记录默认路由(no-break)', async () => {
     clearSessionProvider('sess-grok');
     const transform = createModelRoutingTransform();
-    transform(
+    await transform(
       { model: 'claude-opus-4-8[1m]' },
       ctxWith({ ...SESSION_HEADER, authorization: 'Bearer sk-ant-oat01' }),
     );
@@ -308,8 +286,6 @@ describe('cc routingTransform — xAI 会话的辅助请求回落默认路由 (i
   it('网关风格 x-ai/grok-4.6 仍走默认路由(不是 SuperGrok 独占户口)', async () => {
     clearSessionProvider('sess-grok');
     const transform = createModelRoutingTransform();
-    // ①.5 隐式来源解析经 providerViewsReader 为异步;决策内容与同步时代逐字段一致,
-    // 这里 await 后锁定的仍是「默认路由 + 网关换 key」这层语义。
     const decision = await Promise.resolve(
       transform(
         { model: 'x-ai/grok-4.6' },
@@ -465,7 +441,6 @@ describe('cc routingTransform — owner boundary 不得把占位 key fail-open �
   });
 
   it('finalize 之后、localHandler 调用前才 pending → 503,不读旧 owner OAuth', async () => {
-    // Resolve normally so this exercises dispatch revalidation, not lookup failure.
     setClaudeProxySessionIdResolver(() => null);
     gatewayKey = null;
     let pending = false;
@@ -523,7 +498,6 @@ describe('cc routingTransform — owner boundary 不得把占位 key fail-open �
   });
 });
 
-/** Claude 订阅已不给 Pi:钉在 anthropic 上的 Pi 请求必须本地拒绝,不读 token、不出网。 */
 async function expectLocalPiRefusal(decision: unknown, tokenReader: ReturnType<typeof vi.fn>): Promise<void> {
   const resolved = await Promise.resolve(decision) as {
     localHandler?: (args: { res: unknown }) => Promise<void>;
@@ -625,8 +599,6 @@ describe('pi routingTransform — xdt session header selects the Pi provider rou
   ])(
     'refuses an Anthropic-pinned Pi request with no explicit session source instead of falling back (gateway key %s)',
     async (gatewayKey) => {
-      // model-only set_model 与老会话 hydrate 都会让 session store 为空。掉回 ② 段默认路由
-      // = 有网关 key 时静默改走网关计费,无网关 key 时把占位 token 直发上游 —— 都不允许。
       setClaudeProxyGatewayKeyReader(() => gatewayKey);
       const tokenReader = vi.fn(() => Promise.resolve('pi-claude-token'));
       setProviderOAuthTokenReader(tokenReader);
@@ -755,10 +727,10 @@ describe('pi routingTransform — xdt session header selects the Pi provider rou
     ['openai', '/codex/responses'],
     ['xai', '/v1/responses'],
     ['xai', '/v1/chat/completions'],
-  ] as const)('routes native %s PI requests to a local raw forwarder at %s', (providerId, url) => {
+  ] as const)('routes native %s PI requests to a local raw forwarder at %s', async (providerId, url) => {
     setSessionProvider('sess-pi', providerId);
     registerPiProxySession('sess-pi', 'session-secret', () => providerId);
-    const decision = createModelRoutingTransform()(
+    const decision = await createModelRoutingTransform()(
       undefined,
       ctxWith({
           'x-cindy-pi-session-id': 'sess-pi',
@@ -780,7 +752,7 @@ describe('pi routingTransform — xdt session header selects the Pi provider rou
       { scope: 'subagent-route' },
     );
 
-    const allowed = createModelRoutingTransform()(
+    const allowed = await createModelRoutingTransform()(
       undefined,
       ctxWith({
         'x-cindy-pi-session-id': 'sess-pi',
@@ -812,10 +784,10 @@ describe('pi routingTransform — xdt session header selects the Pi provider rou
   it.each([
     ['openai', '/codex/responses'],
     ['xai', '/v1/responses'],
-  ] as const)('trusts the host-resolved implicit %s PI source when persistence is empty', (providerId, url) => {
+  ] as const)('trusts the host-resolved implicit %s PI source when persistence is empty', async (providerId, url) => {
     clearSessionProvider('sess-pi');
     registerPiProxySession('sess-pi', 'session-secret', () => providerId);
-    const decision = createModelRoutingTransform()(
+    const decision = await createModelRoutingTransform()(
       undefined,
       ctxWith({
         'x-cindy-pi-session-id': 'sess-pi',

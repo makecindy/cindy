@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildRenderItems, groupWorkRuns } from '@/components/chat/MessageStream';
+import {
+  buildMessageStreamRenderProjection,
+  buildRenderItems,
+  groupWorkRuns,
+} from '@/components/chat/MessageStream';
+import { HistoryViewController, HistoryViewHandoff } from '@cindy/maker-shared/message-window';
 import {
   createMessageMetadataProjection,
+  createRenderItemMetadataProjection,
   createStreamingMessageProjection,
   createWorkGroupProjection,
   createStreamingWorkGroupProjection,
 } from '@/components/chat/streamingMessageProjection';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import type { ChatMessage, HistoryChatMessage } from '@/lib/makerChatStore';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
 
 function fixture(): ChatMessage[] {
@@ -32,6 +38,78 @@ function replaceTail(messages: ChatMessage[], change: Partial<ChatMessage>): Cha
 }
 
 describe('streaming history projection', () => {
+  it('reuses ready history across live text updates without losing history order or corrections', async () => {
+    let messages: HistoryChatMessage[] = fixture().map((message, index) => ({
+      ...message,
+      id: message.clientId,
+      createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+    }));
+    let historyRows = messages;
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({
+        version: 1,
+        items: [{ type: 'messages', key: 'history', messages: historyRows }],
+        hasMore: false,
+        nextCursor: null,
+      }),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const historyProjection = createStreamingMessageProjection();
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(
+      (message) => message.isStreaming === true,
+    );
+    const generatedFilesItemCache = new Map<
+      string,
+      Extract<RenderItem, { type: 'generated_files' }>
+    >();
+    const render = (reuse = true) => {
+      const snapshot = view.getSnapshot();
+      const live = messages.map((message) => ({ ...message }));
+      return buildMessageStreamRenderProjection({
+        historyView: view,
+        historySnapshot: snapshot,
+        historyLiveMessages: live,
+        handoff: handoff.reconcile(snapshot, live),
+        isSessionStreaming: true,
+        generatedFilesItemCache,
+        historyProjection: reuse ? historyProjection : undefined,
+        buildRaw: () => buildRenderItems(messages),
+      });
+    };
+    try {
+      await view.refresh();
+      const authoritativeTime = messages.at(-1)!.createdAt;
+      messages = messages.map((message, index) =>
+        index === messages.length - 1 ? { ...message, createdAt: '2026-10-21T00:00:00Z' } : message,
+      );
+      const first = render();
+      const completed = first.items.find((item) => item.type === 'work_group');
+      expect(completed).toBeDefined();
+      for (const content of ['Starting now', '# Delivery\n\n' + 'Text. '.repeat(400)]) {
+        messages = messages.map((message, index) =>
+          index === messages.length - 1 ? { ...message, content } : message,
+        );
+        const actual = render();
+        expect(actual).toEqual(render(false));
+        expect(actual.singleResultMap).toBe(first.singleResultMap);
+        expect(actual.items.find((item) => item.type === 'work_group')).toBe(completed);
+        expect(actual.items.at(-1)).toMatchObject({
+          message: { content, createdAt: authoritativeTime },
+        });
+      }
+      historyRows = historyRows.map((message) =>
+        message.clientId === 'r1' ? { ...message, content: 'corrected result' } : message,
+      );
+      await view.refresh();
+      const corrected = render();
+      expect(corrected).toEqual(render(false));
+      expect(corrected.items.find((item) => item.type === 'work_group')).not.toBe(completed);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('matches the full builder while retaining completed history during text-only updates', () => {
     const project = createStreamingMessageProjection();
     const groups = createWorkGroupProjection();
@@ -257,6 +335,47 @@ describe('incremental work-run grouping', () => {
     },
   );
 
+  it.each(['after user', 'after tools'] as const)(
+    'streams a thinking tail %s through the fast paths and matches full grouping',
+    (scenario) => {
+      const project = createStreamingMessageProjection();
+      const fullGroup = vi.fn(groupWorkRuns);
+      const group = createStreamingWorkGroupProjection(fullGroup);
+      const metadata = createRenderItemMetadataProjection();
+      let messages: ChatMessage[] = fixture().slice(0, -1);
+      if (scenario === 'after tools') {
+        messages.push(
+          { clientId: 'k0', role: 'thinking', content: 'Look first', thinkingDurationMs: 500 },
+          { clientId: 't2', role: 'tool_use', content: '', toolName: 'Read', toolUseId: 'tool-2' },
+          { clientId: 'r2', role: 'tool_result', content: 'read result', toolUseId: 'tool-2' },
+        );
+      }
+      messages.push({ clientId: 'k1', role: 'thinking', content: 'Plan', isStreaming: true });
+      messages = messages.map((row, index) => ({
+        ...row,
+        createdAt: new Date(1_700_000_000_000 + index * 1000).toISOString(),
+      }));
+      const build = vi.fn(() => buildRenderItems(messages));
+      const first = group(project(messages, [], build).items, true);
+      const firstMetadata = metadata(first);
+      if (scenario === 'after tools') expect(first.at(-1)?.type).toBe('work_group');
+      for (const content of ['Plan more', `Plan more\n\n# Heading\n\n${'Reason. '.repeat(600)}`]) {
+        messages = replaceTail(messages, { content });
+        const actual = group(project(messages, [], build).items, true);
+        expect(actual).toEqual(groupWorkRuns(buildRenderItems(messages).items, true));
+        expect(actual.slice(0, -1).every((item, index) => item === first[index])).toBe(true);
+        expect(metadata(actual)).toBe(firstMetadata);
+      }
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(fullGroup).toHaveBeenCalledTimes(1);
+      messages = replaceTail(messages, { isStreaming: false, thinkingDurationMs: 1200 });
+      expect(group(project(messages, [], build).items, true)).toEqual(
+        groupWorkRuns(buildRenderItems(messages).items, true),
+      );
+      expect(build).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([
     ['empty text', { content: ' ' }],
     ['completion seal', { turnCompleted: true }],
@@ -301,7 +420,6 @@ describe('incremental work-run grouping', () => {
     const settled = group(items, false);
     expect(settled).toEqual(groupWorkRuns(items, false));
     expect(group(items, true)).toEqual(groupWorkRuns(items, true));
-    // Remote snapshots already contain authoritative groups; do not regroup them.
     const remote = groupWorkRuns(items, false);
     expect(group(remote, true, true)).toEqual(remote);
     expect(fullGroup).toHaveBeenCalledTimes(7);

@@ -1,0 +1,18 @@
+# Native integration regression for the iOS 18 grouping crash.
+# From the repository root, with the simulator debug build running:
+# xcrun lldb -b -p <simulator-app-pid> -s apps/mobile/scripts/test-ios-toolbar-menu.lldb
+#
+# JS menu tests skip UIKit dispatch. Send one real keepsMenuPresented action
+# without a preference update: it must deliver its ID once and leave the
+# sender's state alone. Writing it can raise when UIKit supplies a frozen copy.
+thread select 1
+expr -l objc++ -- @import UIKit;
+expr -l objc++ -- NSMutableArray *$events = [NSMutableArray new]
+expr -l objc++ -- NSDictionary *$leaf = @{@"menuId": @"group.dialogue", @"title": @"Dialogue", @"state": @"off", @"keepsMenuPresented": @YES}
+expr -l objc++ -- NSMutableArray *events = $events; UIAction *$leafAction = (UIAction *)[(id)NSClassFromString(@"RNSBarButtonItem") createActionItemFromConfig:$leaf menuAction:^(NSString *key) { [events addObject:key]; } imageLoader:nil]
+expr -l objc++ -- [[UIButton new] sendAction:$leafAction]
+expr -l objc++ -- BOOL $passed = [$events isEqual:@[@"group.dialogue"]] && $leafAction.state == UIMenuElementStateOff
+p (BOOL)$passed
+script exit_code = 0 if lldb.frame.EvaluateExpression("(int)$passed").GetValueAsSigned(-1) == 1 else 1
+detach
+script lldb.debugger.HandleCommand("quit %d" % exit_code)

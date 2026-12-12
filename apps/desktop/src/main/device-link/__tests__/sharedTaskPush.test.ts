@@ -1,17 +1,19 @@
 import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DL_SUBSCRIBE_CHANNEL } from '@cindy/device-link';
+import { CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1, DL_SUBSCRIBE_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
   app: { getAppPath: () => '/tmp/cindy-test/app', getPath: () => '/tmp/cindy-test', getVersion: () => 'test' },
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
-vi.mock('../settings-store', () => ({
+vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
 }));
 
-import { __testing } from '../dispatch';
+import { __testing, setSessionsSubscribedListener, pushSessionActivityToController } from '../dispatch.desktop';
+import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import * as subscriptions from '../subscriptions';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import type { SharedTaskHost } from '../sharedTaskHost';
@@ -58,6 +60,53 @@ afterEach(() => {
 });
 
 describe('shared task metadata uses only its authorized task subscription', () => {
+  it('replays an idle clear after stale offline activity, only to the subscribing guest', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe(guestB, ['session:task-b']);
+    subscriptions.subscribe('own-list', ['sessions']);
+    subscriptions.clearController(guestA);
+    __testing.forwardPush('local-db:sessions:activity', { sessionId: 'task-a', phase: 'running', attention: false });
+    const relay = new SessionActivityRelay(() => {});
+    setSessionsSubscribedListener((dst, sessionId) => {
+      relay.replay([], payload => pushSessionActivityToController(dst, payload), sessionId);
+    });
+    const result = __testing.handleSubscriptionFrame(guestA, {
+      channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['session:task-a'] }],
+    });
+    expect(result.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(300);
+    const frames = transport.sendPush.mock.calls.filter(call => call[0] === guestA && call[1] === 'local-db:sessions:activity');
+    expect(frames.at(-1)?.[2]).toMatchObject({ sessionId: 'task-a', phase: 'completed', attention: false });
+    expect(transport.sendPush.mock.calls.filter(call => call[0] === guestB)).toEqual([]);
+    relay.dispose();
+  });
+
+  it('filters scoped replay and refuses other tasks and revoked guests', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestB, ['session:task-b']);
+    const replay = vi.fn((dst: string) => {
+      for (const sessionId of ['task-a', 'task-b']) {
+        pushSessionActivityToController(dst, { sessionId, phase: 'running', attention: false });
+      }
+    });
+    setSessionsSubscribedListener(replay);
+    const subscribe = (sessionId: string) => __testing.handleSubscriptionFrame(guestA, {
+      channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: [`session:${sessionId}`] }],
+    });
+    expect(subscribe('task-b').ok).toBe(false);
+    expect(replay).not.toHaveBeenCalled();
+    expect(subscribe('task-a').ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(replay).toHaveBeenCalledExactlyOnceWith(guestA, 'task-a');
+    expect(transport.sendPush.mock.calls.map(call => [call[0], call[2].sessionId])).toEqual([[guestA, 'task-a']]);
+    grants.delete(guestA);
+    expect(subscribe('task-a').ok).toBe(false);
+    expect(replay).toHaveBeenCalledTimes(1);
+  });
+
   it.each(metadata)('delivers %s to the matching guest and ordinary list subscriber only', async (channel, payload) => {
     const transport = client();
     __testing.setActiveClient(transport as never);
@@ -87,8 +136,53 @@ describe('shared task metadata uses only its authorized task subscription', () =
       expect(transport.sendPush).toHaveBeenCalledTimes(1);
     } else {
       expect(transport.sendPush).not.toHaveBeenCalled();
-      // Same-account clients reread turn changes on reconnect instead of replaying notices.
       expect(__testing.queuedPushesFor('own-task')).toEqual([]);
+    }
+  });
+
+  it('keeps copied Worker activity off legacy guests, including after offline admission and downgrade', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const id = 'shared-worker-copy';
+    grants.set(guestA, id);
+    const topic = `session:${id}` as const;
+    subscriptions.subscribe(guestA, [topic], 'legacy', []);
+    const running = {
+      sessionId: id, phase: 'running', compactDetail: 'Starting', recordStatus: 'active',
+      startedAtMs: 1, lastActivityAtMs: 1, currentActionSummary: 'Starting', attention: false,
+      workflow: null, turnGeneration: null, gracefulStopState: 'none', source: 'live',
+    } satisfies AgentIslandSessionActivity;
+    const relay = new SessionActivityRelay(payload => {
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, structuredClone(payload));
+    }, { isOrcaWorker: sessionId => sessionId === id });
+    const ordinaryRelay = new SessionActivityRelay(() => {});
+    try {
+      relay.publish([running]);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(transport.sendPush).not.toHaveBeenCalled();
+
+      const capability = CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1;
+      subscriptions.subscribe(guestA, [topic], 'modern', [capability]);
+      subscriptions.clearController(guestA);
+      relay.publish([]);
+      const queued = __testing.queuedPushesFor(guestA);
+      expect(queued).toEqual([{
+        channel: SESSION_ACTIVITY_CHANNEL, topic, requiresOrcaWorkerActivity: true,
+        payload: { sessionId: id, phase: 'completed', compactDetail: '', attention: false },
+      }]);
+
+      ordinaryRelay.publish([running]);
+      expect(isOrcaWorkerActivityPayload(queued[0].payload)).toBe(false);
+      const result = __testing.handleSubscriptionFrame(guestA, {
+        channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: [topic], capabilities: [] }],
+      });
+      expect(result.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(__testing.queuedPushesFor(guestA)).toEqual([]);
+      expect(transport.sendPush).not.toHaveBeenCalled();
+    } finally {
+      relay.dispose();
+      ordinaryRelay.dispose();
     }
   });
 
@@ -164,8 +258,6 @@ describe('shared task guests never see the owner private message sources', () =>
     clientId: 'm1', sessionId: 'task-a', role: 'user', content: 'please review',
     agentMeta: {
       origin: privateOrigin,
-      // Host-internal agent-facing copy used for overflow replay. Rows written before the
-      // unified source note may still carry the old hand-written teammate prefix.
       agentFacingWireContent: { type: 'user', content: '[来自 Cindy 的补充]\n\nplease review' },
     },
   };
@@ -184,14 +276,32 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(sent.get('own-task').message.agentMeta).toEqual(message.agentMeta);
   });
 
+  it('redacts an auto-bridge batch for the guest: keeps count, drops senderSessionId and worker_id', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe('own-task', ['session:task-a']);
+    const batchBody = '[Auto-bridged batch: 2 worker reports]\n\n[From Orca Worker backend]\n[Auto-bridged: worker 已完成，系统自动回传结果]\n\nAPI ready\n\n---\n\n[From Orca Worker frontend]\n[Auto-bridged: worker 异常终止]\n\nUI ready';
+    const batchMessage = {
+      clientId: 'mb1', sessionId: 'task-a', role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: batchBody }),
+      agentMeta: { origin: { kind: 'orca', senderLabel: '', senderSessionId: 'backend-session', displayText: batchBody, autoBridge: true, autoBridgeBatchCount: 2 } },
+    };
+    __testing.forwardPush('local-db:messages:created', { sessionId: 'task-a', message: batchMessage });
+    await vi.advanceTimersByTimeAsync(300);
+    const sent = new Map(transport.sendPush.mock.calls.map((call) => [call[0], call[2]]));
+    const guestMessage = sent.get(guestA).message;
+    expect(guestMessage.agentMeta.origin).toEqual({ kind: 'orca', senderLabel: '', displayText: batchBody, autoBridge: true, autoBridgeBatchCount: 2 });
+    expect(guestMessage.content).toContain('API ready');
+    expect(JSON.stringify(sent.get(guestA))).not.toMatch(/backend-session|worker_id/);
+    expect(sent.get('own-task').message.agentMeta).toEqual(batchMessage.agentMeta);
+  });
+
   it('redacts queued-message sources in input projection pushes for the guest', async () => {
     const transport = client();
     __testing.setActiveClient(transport as never);
     subscriptions.subscribe(guestA, ['session:task-a']);
     subscriptions.subscribe('own-task', ['session:task-a']);
-    // Legacy teammate interjections (queued before the unified source note) carry the
-    // sender name in the agent-facing text and origin.displayText; only the prefix-free
-    // persisted body may reach a guest.
     const interjection = {
       clientId: 'q1',
       text: '[来自 Cindy 的补充]\n\nplease review',
@@ -220,6 +330,32 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(sent.get('own-task')).toEqual(projection);
   });
 
+  it('redacts an auto-bridge batch in the guest queue projection: text drops worker_id', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe('own-task', ['session:task-a']);
+    const cleanBody = '[From Orca Worker backend]\n[Auto-bridged: worker 已完成，系统自动回传结果]\n\nAPI ready\n\n---\n\n[From Orca Worker frontend]\n[Auto-bridged: worker 异常终止]\n\nUI ready';
+    const agentText = `[Auto-bridged batch: 2 worker reports]\n\n[From Orca Worker backend (worker_id: backend)]\nAPI ready\n\n---\n\n[From Orca Worker frontend (worker_id: frontend)]\nUI ready`;
+    const projection = {
+      sessionId: 'task-a',
+      pendingQueue: [{
+        clientId: 'qb',
+        text: agentText,
+        persistedContent: JSON.stringify({ orcaSource: 'worker', content: cleanBody }),
+        origin: { kind: 'orca', senderLabel: '', senderSessionId: 'backend-session', displayText: cleanBody, autoBridge: true, autoBridgeBatchCount: 2 },
+      }],
+    };
+    __testing.forwardPush('maker:input:projection', projection);
+    await vi.advanceTimersByTimeAsync(300);
+    const sent = new Map(transport.sendPush.mock.calls.map((call) => [call[0], call[2]]));
+    const guestItem = sent.get(guestA).pendingQueue[0];
+    expect(guestItem.text).toBe(cleanBody);
+    expect(guestItem.origin).toEqual({ kind: 'orca', senderLabel: '', displayText: cleanBody, autoBridge: true, autoBridgeBatchCount: 2 });
+    expect(JSON.stringify(sent.get(guestA))).not.toMatch(/backend-session|worker_id/);
+    expect(sent.get('own-task')).toEqual(projection);
+  });
+
   it('keeps group private delivery visible in guest pushes without its source identity', () => {
     const transport = client();
     __testing.setActiveClient(transport as never);
@@ -240,7 +376,8 @@ describe('shared task guests never see the owner private message sources', () =>
     subscriptions.subscribe(guestA, ['session:task-a']);
     subscriptions.subscribe('own-task', ['session:task-a']);
     const sourceDevice = { deviceId: 'owner-phone', name: 'Owner iPhone', platform: 'mobile' };
-    const sourcePlugin = { pluginId: 'owner-plugin', name: 'Owner Plugin' };
+    const sourcePlugin = { pluginId: 'owner-plugin', name: 'Owner Plugin', relay: { platform: 'wechat', chatType: 'group',
+      chatName: 'Owner WeChat group', sender: { id: 'wxid_owner_friend', name: 'Owner friend', isOwner: false } } };
     const schedulerOrigin = { kind: 'scheduler', scheduleId: 'owner-schedule', scheduleName: 'Owner nightly', runId: 'run-1' };
     const deviceRow = { clientId: 'm2', sessionId: 'task-a', role: 'user', content: 'hi', agentMeta: { sourceDevice, sourceGroup: { groupId: 'owner-group', name: 'Private group' }, uuid: 'u2' } };
     const scheduledRow = {
@@ -274,7 +411,6 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(guestRows).toEqual([
       { uuid: 'u2' },
       { origin: { kind: 'scheduler' } },
-      // Hook 渠道消息只保留 `hook:` 前缀：访客端仍显示渠道，而不是「由自动化发送」。
       { origin: { kind: 'scheduler', scheduleId: 'hook:' } },
     ]);
     const guestQueue = guestPushes.find((payload) => payload.pendingQueue).pendingQueue;
@@ -282,9 +418,8 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(guestQueue[1].origin).toEqual({ kind: 'scheduler' });
     expect(guestQueue[1].text).toBe('nightly');
     expect(JSON.stringify(guestPushes)).not.toMatch(
-      /owner-phone|Owner iPhone|owner-plugin|Owner Plugin|owner-group|Private group|owner-schedule|Owner nightly|run-1|owner-conn|Owner Slack/,
+      /owner-phone|Owner iPhone|owner-plugin|Owner Plugin|owner-group|Private group|owner-schedule|Owner nightly|run-1|owner-conn|Owner Slack|relay|wechat|Owner WeChat group|wxid_owner_friend|Owner friend/,
     );
-    // Same-account controllers keep the full attribution.
     expect(ownPushes.filter((payload) => payload.message).map((payload) => payload.message.agentMeta))
       .toEqual([deviceRow.agentMeta, scheduledRow.agentMeta, hookRow.agentMeta]);
     expect(ownPushes.find((payload) => payload.pendingQueue)).toEqual(projection);
@@ -346,7 +481,7 @@ describe('shared task MCP App data stays at the owner boundary', () => {
     },
   };
   const expected = {
-    mcpAppHistory: { version: 1, title: 'Draft form', text: 'Saved result\n\nSecond paragraph' },
+    mcpAppHistory: { version: 1, customMcp: true, title: 'Draft form', text: 'Saved result\n\nSecond paragraph' },
   };
 
   it.each(['online', 'reconnecting'])(
@@ -427,7 +562,6 @@ describe('shared task workdir watch', () => {
     const transport = client();
     __testing.setActiveClient(transport as never);
     const watch = 'fs-watch:/host/task-a';
-    // Without admission the watch is refused; the task stream in the same frame survives only if admitted.
     expect(__testing.handleSubscriptionFrame(guestA, { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: [watch] }] }).ok).toBe(false);
     expect(__testing.handleSubscriptionFrame(guestA, {
       channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['session:task-a', watch] }],
@@ -454,14 +588,12 @@ describe('shared task workdir watch', () => {
     }, new Set([oldWatch])).ok).toBe(true);
     subscriptions.subscribe(guestB, ['session:task-b', 'fs-watch:/host/task-b']);
     subscriptions.subscribe('own-task', [oldWatch]);
-    // Same workdir (normalized) and unrelated patches keep the watch.
     __testing.forwardPush('local-db:sessions:patched', { sessionId: 'task-a', patch: { workingDir: '/host/task-a/' } });
     __testing.forwardPush('local-db:sessions:patched', { sessionId: 'task-a', patch: { title: 'Renamed' } });
     expect(subscriptions.controllerHasTopic(guestA, oldWatch)).toBe(true);
     __testing.forwardPush('local-db:sessions:patched', { sessionId: 'task-a', patch: { workingDir: '/host/moved' } });
     expect(subscriptions.controllerHasTopic(guestA, oldWatch)).toBe(false);
     expect(subscriptions.controllerHasTopic(guestA, 'session:task-a')).toBe(true);
-    // Another task's guest and same-account controllers are untouched.
     expect(subscriptions.controllerHasTopic(guestB, 'fs-watch:/host/task-b')).toBe(true);
     expect(subscriptions.controllerHasTopic('own-task', oldWatch)).toBe(true);
     transport.sendPush.mockClear();

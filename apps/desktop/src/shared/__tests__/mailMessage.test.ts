@@ -2,9 +2,6 @@ import { expect, it } from 'vitest';
 import { parseMailMessage, parseMailReader, mailMessageFields } from '@cindy/maker-shared/mail-message';
 import { validateGhostManifest } from '../ghost';
 import { validateGhostManifest as validateProtocolManifest } from '@cindy/plugin-protocol';
-// Unit: protocol and installer must reject an unusable known capability, not
-// silently accept it as a future extension (PR #6404 review). Prior tests only
-// exercised reader shape; malformed mail and cross-field links were accepted.
 it('validates mail and reader dependencies in both manifest entry points', () => {
   for (const schemaVersion of [2, 3]) for (const validate of [validateGhostManifest, validateProtocolManifest]) {
     const base = { schemaVersion, ...(schemaVersion === 2 ? { slots: ['tool'] } : { minCindyVersion: '0.1.92' }),
@@ -62,4 +59,14 @@ it('drops invalid history without losing the selected message or accepting dupli
     expect(parsed?.conversation).toBeUndefined();
     expect(parsed?.conversationUnavailable).toBe(true);
   }
+});
+it('keeps only bounded, normalized email photos with credential-free HTTPS URLs', () => {
+  const mail = { accountId: 'a', messageId: 'm', from: '', to: '', cc: '', bcc: '', subject: '', date: '', bodyText: 'selected', bodyHtml: '', attachments: [] };
+  const photo = { email: 'person@example.test', url: 'https://photos.example.test/photo.png' };
+  const invalid = ['file:///secret.png', 'javascript:alert(1)', 'http://photos.example.test/a', 'https://user:pass@photos.example.test/a', 'https://photos.example.test:123/a'];
+  const parsed = parseMailMessage({ ...mail, participantPhotos: [photo, ...invalid.map(url => ({ ...photo, url })), { ...photo, email: 'Not an email' }] });
+  expect(parsed?.participantPhotos).toEqual([photo]);
+  expect(parsed?.bodyText).toBe('selected');
+  expect(parseMailMessage(mail)?.participantPhotos).toBeUndefined();
+  expect(parseMailMessage({ ...mail, participantPhotos: Array(100).fill(photo) })?.participantPhotos).toHaveLength(64);
 });

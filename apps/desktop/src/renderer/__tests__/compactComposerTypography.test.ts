@@ -7,7 +7,7 @@ const globalsSource = readFileSync(resolve(__dirname, '..', 'styles', 'globals.c
 describe('compact composer typography', () => {
   it('scales named text size line heights with the UI font settings', () => {
     const compactComposerBlock = globalsSource.match(
-      /\.chat-rail-compact \[data-chat-input-root\][\s\S]*?\/\* Tiptap ChatInput/,
+      /\.chat-rail-compact \[data-chat-input-root\][\s\S]*?(?=\.ProseMirror > p\.is-editor-empty:first-child::before)/,
     )?.[0];
     expect(compactComposerBlock).toBeDefined();
 

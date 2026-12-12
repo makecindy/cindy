@@ -1,3 +1,4 @@
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { Envelope, LinkClosePayload } from '@cindy/device-link';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { evictDeviceProviders } from '@/device-link/deviceProvidersCache';
@@ -5,6 +6,8 @@ import { evictProviderShareCatalogs } from '@/device-link/providerShareCatalogCa
 import { evictDeviceModelMeta } from '@/device-link/deviceModelMetaCache';
 import { evictAgentCapabilitiesForDevice } from '@/session/agentCapabilitiesCache';
 import { evictComposerPaletteCacheForDevice } from '@/session/composerPaletteCache';
+import { evictComposerPluginCacheForDevice } from '@/session/remoteComposerPlugins';
+import { evictPluginResultCardCacheForDevice } from '@/session/pluginResultCardCache';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { clearDeviceResponsivenessTrackingFor } from '@/device-link/unresponsiveDevicesStore';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
@@ -13,10 +16,15 @@ import {
   isAccessRevokedRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 
+export function captureMobileRemoteControlScope(deviceId: string): () => boolean {
+  const owner = getMobileAuthOwner();
+  const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+  return () => isMobileAuthOwnerCurrent(owner) && !revokedDevicesStore.has(deviceId)
+    && revokedDevicesStore.getRevocationToken(deviceId) === revocation;
+}
+
 export function markDeviceAccessRevoked(deviceId: string): void {
   revokedDevicesStore.markRevoked(deviceId);
-  // 撤权优先于熔断(review P1):清掉该设备的 unresponsive 状态,撤权走自己的
-  // 专属 UI;后续在途请求的超时也由 settleDeviceSend 按已撤权降级为不定论。
   clearDeviceResponsivenessTrackingFor(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
   remoteScheduleEventStore.clearDevice(deviceId);
@@ -27,6 +35,8 @@ export function markDeviceAccessRevoked(deviceId: string): void {
   evictDeviceModelMeta(deviceId);
   evictAgentCapabilitiesForDevice(deviceId);
   evictComposerPaletteCacheForDevice(deviceId);
+  evictComposerPluginCacheForDevice(deviceId);
+  evictPluginResultCardCacheForDevice(deviceId);
 }
 
 export function clearDeviceAccessRevoked(deviceId: string): void {
@@ -52,7 +62,6 @@ export async function withAccessRevokedHandling<T>(
   const revocationToken = revokedDevicesStore.getRevocationToken(deviceId);
   try {
     const result = await operation();
-    // A response started before a new revocation cannot restore access.
     if (revokedDevicesStore.getRevocationToken(deviceId) === revocationToken) {
       clearDeviceAccessRevoked(deviceId);
     }

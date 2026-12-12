@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SHARED_TASK_MAX_GUESTS, SHARED_TASK_MAX_SNAPSHOT_GUESTS } from '../sharedTask.js';
 import { createSharedTaskApi, SharedTaskScopeChangedError } from '../sharedTaskApi.js';
 
 const snapshot = () => ({
@@ -23,6 +24,16 @@ it('reads extended host device IDs in the shared task list', async () => {
   await expect(api.list()).resolves.toEqual([expect.objectContaining({ hostDeviceId: ' 主机~1 ' })]);
 });
 describe('sharedTask management client', () => {
+  it('preserves unavailable authority IDs for reconciliation and validates them', async () => {
+    const { api, request } = setup();
+    request.mockResolvedValue({ sharedTasks: [], unavailableSharedTaskIds: ['private-task'], authorityIncomplete: true });
+    const result = await api.list();
+    expect(result.unavailableSharedTaskIds).toEqual(['private-task']);
+    expect(result.authorityIncomplete).toBe(true);
+    expect(JSON.stringify(result)).toBe('[]');
+    request.mockResolvedValue({ sharedTasks: [], unavailableSharedTaskIds: ['bad/id'] });
+    await expect(api.list()).rejects.toThrow('identifier');
+  });
   it('observes a late create ID for host cleanup but never returns stale UI success', async () => {
     const { api, request, changeAccountOrRegion } = setup();
     const observed = vi.fn();
@@ -139,5 +150,52 @@ describe('sharedTask management client', () => {
     const { api, request } = setup();
     request.mockResolvedValue({ sharedTasks: [snapshot(), snapshot()] });
     await expect(api.list()).rejects.toThrow('Duplicate');
+  });
+  it('propagates optional sessionSource and falls back cleanly on older strict relays', async () => {
+    const { api, request } = setup();
+    request.mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });
+    await api.create('session', 'Task', undefined, { sessionSource: 'desktop' });
+    expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks', expect.objectContaining({
+      method: 'POST',
+      body: { sessionId: 'session', title: 'Task', sessionSource: 'desktop' },
+    }));
+
+    request
+      .mockRejectedValueOnce(Object.assign(new Error('Unexpected fields'), { code: 'INVALID_PARAMS' }))
+      .mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });
+    await expect(api.create('session', 'Task', undefined, { sessionSource: 'desktop' })).resolves.toEqual({ sharedTaskId: 'sharedTask', revision: 1 });
+    expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks', expect.objectContaining({
+      method: 'POST',
+      body: { sessionId: 'session', title: 'Task' },
+    }));
+
+    request.mockResolvedValueOnce({ sharedTasks: [{ ...snapshot(), sessionSource: 'desktop' }, { ...snapshot(), sharedTaskId: 'sharedTask2' }] });
+    const listed = await api.list();
+    expect(listed[0].sessionSource).toBe('desktop');
+    expect('sessionSource' in listed[1]).toBe(false);
+
+    request.mockResolvedValueOnce({ ...snapshot(), sessionSource: null });
+    const detail = await api.get('sharedTask');
+    expect(detail.sessionSource).toBeNull();
+  });
+  it('parses detail snapshots with 10 guests and rejects payloads exceeding the anti-DoS cap', async () => {
+    const { api, request } = setup();
+    const makeGuests = (count: number) => Array.from({ length: count }, (_, index) => ({
+      memberId: `member-${index + 1}`,
+      accountId: `guest-${index + 1}`,
+      deviceIds: [`phone-${index + 1}`],
+      version: 1,
+      displayName: `Guest ${index + 1}`,
+      joinedAt: index + 1,
+    }));
+
+    request.mockResolvedValueOnce({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_GUESTS) });
+    const detail = await api.get('sharedTask');
+    expect(detail.guests).toHaveLength(10);
+    expect(detail.memberLabels).toHaveLength(10);
+    expect(detail.memberLabels[9]).toEqual({ memberId: 'member-10', displayName: 'Guest 10', joinedAt: 10 });
+
+    request.mockResolvedValueOnce({ ...snapshot(), guests: makeGuests(SHARED_TASK_MAX_SNAPSHOT_GUESTS + 1) });
+    await expect(api.get('sharedTask')).rejects.toThrow('Invalid sharedTask guests');
   });
 });

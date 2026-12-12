@@ -1,13 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-// Shared with the Desktop viewer window.
 export { findRememberedMode } from "@cindy/device-link";
 
-// Non-secret, phone-local: the last display choice this phone made for one
-// monitor of one computer. The host still restores its own display on
-// disconnect. "fit" keeps the virtual display size, the phone viewport it was
-// fitted to and the app window at that time, so the next connection in the
-// same window can create it before any video.
 type Size = { width: number; height: number };
 export type RememberedResolution =
   | ({ kind: "mode"; modeId: string } & Size)
@@ -17,7 +11,6 @@ let writes: Promise<void> = Promise.resolve();
 const storageKey = (deviceId: string, displayId: string) =>
   `cindy.mobile.remote-desktop.resolution.v1.${encodeURIComponent(deviceId)}.${encodeURIComponent(displayId)}`;
 
-/** `null` forgets the choice, so the computer keeps its own display next time. */
 export function rememberResolution(
   deviceId: string,
   displayId: string,

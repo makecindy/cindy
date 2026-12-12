@@ -3,7 +3,6 @@ import { Trans, useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 
-/** 企业作者显式 Forge 安装时的 OIDC 窄确认；不承载通用能力审核。 */
 export function ForgeOidcInstallConfirmHost() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -20,12 +19,17 @@ export function ForgeOidcInstallConfirmHost() {
       ) {
         return;
       }
+      const debug = payload.purpose === 'debug';
       void (async () => {
         let confirmed = false;
         try {
           confirmed = await confirm({
-            title: t('settings.ghosts.forgeOidcInstallConfirm.title'),
-            description: t('settings.ghosts.forgeOidcInstallConfirm.description'),
+            title: t(debug
+              ? 'settings.ghosts.forgeOidcInstallConfirm.debugTitle'
+              : 'settings.ghosts.forgeOidcInstallConfirm.title'),
+            description: t(debug
+              ? 'settings.ghosts.forgeOidcInstallConfirm.debugDescription'
+              : 'settings.ghosts.forgeOidcInstallConfirm.description'),
             content: (
               <dl className="space-y-3 text-13 text-[var(--confirm-desc)]">
                 <div>
@@ -46,7 +50,9 @@ export function ForgeOidcInstallConfirmHost() {
                 </div>
                 <div>
                   <dt className="text-[var(--text-tertiary)]">
-                    {t('settings.ghosts.forgeOidcInstallConfirm.hostsLabel')}
+                    {t(debug
+                      ? 'settings.ghosts.forgeOidcInstallConfirm.debugHostsLabel'
+                      : 'settings.ghosts.forgeOidcInstallConfirm.hostsLabel')}
                   </dt>
                   <dd className="mt-0.5 space-y-0.5 font-mono text-[var(--confirm-title)]">
                     {payload.hosts.map((host) => (
@@ -71,8 +77,12 @@ export function ForgeOidcInstallConfirmHost() {
                 />
               ),
             },
-            confirmText: t('settings.ghosts.forgeOidcInstallConfirm.confirm'),
-            cancelText: t('settings.ghosts.forgeOidcInstallConfirm.cancel'),
+            confirmText: t(debug
+              ? 'settings.ghosts.forgeOidcInstallConfirm.debugConfirm'
+              : 'settings.ghosts.forgeOidcInstallConfirm.confirm'),
+            cancelText: t(debug
+              ? 'settings.ghosts.forgeOidcInstallConfirm.debugCancel'
+              : 'settings.ghosts.forgeOidcInstallConfirm.cancel'),
           });
         } finally {
           try {
@@ -81,7 +91,6 @@ export function ForgeOidcInstallConfirmHost() {
               confirmed,
             );
           } catch {
-            // main 侧超时或 owner boundary 会按未确认收口。
           }
         }
       })();

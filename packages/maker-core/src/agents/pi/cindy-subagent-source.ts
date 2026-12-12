@@ -1,96 +1,24 @@
-/**
- * cindy-subagent —— 写进 pi `PI_CODING_AGENT_DIR/internal-extensions/` 的扩展源码(字符串常量)。
- *
- * 为什么是 Cindy 自己的实现,而不是装社区包:
- *  - pi 上游刻意不内置子代理,社区(`pi-subagents` 等)一律以「扩展 + 子 pi 进程」补齐。
- *    但整包引入等于把第三方代码塞进 `pi-harness.md` §4.2 划定的自包含注入边界,并跟着上游
- *    版本跑。这里参考社区与上游示例的设计,只重做我们需要的部分,代码归 Cindy 所有。
- *  - 沿用 §3 设计原则:直接用 pi 自身能力(`--mode rpc` 子进程、`--tools` 白名单、
- *    `--append-system-prompt`),不再套一层外部框架、不做二次转义。
- *
- * 这段代码跑在 **pi 子进程**(bun runtime)里,不能 import cindy 任何模块;只依赖 pi 的
- * ExtensionAPI 与 node 内建。约束(与 cindy-bridge 同):模板里**不得出现模板字符串**,
- * 否则 `${...}` 会被外层 String.raw 插值 —— 一律用字符串拼接。
- *
- * 安全形态(重要,别当冗余删掉):
- *  - 子进程使用独立 `PI_CODING_AGENT_DIR`,显式 `--no-extensions` 关闭隐式发现，再只用
- *    `--extension <runDir>/cindy-bridge.ts` 回装从内部扩展目录复制的权限门。这样 project extension
- *    永远不会执行，bridge 的 tool_call 拦截 + 凭证路径硬拦仍对子代理生效。
- *  - 只读角色固定 read/grep/find/ls；worker/custom-write 才拿 edit/write/bash。Ask/Auto
- *    下 bridge 产生的 `extension_ui_request` 由 durable runner 记录，父 PI adapter 转交
- *    Cindy 现有审批 UI，再把 allow/deny 精确回送给对应 child RPC。父任务未加载时不猜测，
- *    请求保持挂起并在恢复后处理；超时仍由 runner fail-closed 收口。
- *  - `CINDY_PI_SUBAGENT_DEPTH` 防递归:达到上限后本扩展不注册工具,子代理无法再派子代理。
- *  - 每个子代理持久化独立会话,恢复时沿用原 session id,不写入父任务的会话 JSONL。
- *  - foreground child 仍遵守**父死子亡**，由父存活看门狗 + exit 同步清扫兜底。显式
- *    async 则交给 Cindy detached runner：父 session 导航/卸载只停止 observer，不终止
- *    child；停止、超时和删除均由持有真实 ChildProcess handle 的 runner 执行。
- *
- * 进度回传走 pi 工具原生的 `onUpdate` 流(→ `tool_execution_update`),由
- * `subagent-progress.ts` 翻成统一 `agent_task_update` → 与 Claude / Codex 共用
- * `AgentTaskCard`。不另开侧信道。
- *
- * 更新方式:PiAgent 每次 startSession 覆写该文件。
- */
-
+import { commonObservedThinking, PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { PI_GLOBAL_CONTEXT_FILE_NAMES } from './global-context.js';
 
-/** 工具名 —— 与 `@cindy/maker-shared` 的 `PI_SUBAGENT_TOOL_NAME` 必须一致(卡片判据靠它)。 */
-export const CINDY_SUBAGENT_TOOL_NAME = 'subagent';
+export { PI_SUBAGENT_RUNTIME_TOOL_NAME as CINDY_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
 
 export const CINDY_SUBAGENT_EXTENSION_FILENAME = 'cindy-subagent.ts';
 export const CINDY_SUBAGENT_RUNNER_CONTROL_TITLE = 'cindy:pi-subagent-runner';
 
-/** Cindy 注入给子进程的 env 名:pi 二进制路径、递归深度、子代理模型。 */
 export const CINDY_SUBAGENT_ENV = {
   binary: 'CINDY_PI_SUBAGENT_BINARY',
   depth: 'CINDY_PI_SUBAGENT_DEPTH',
-  /**
-   * 子代理运行期快照文件({model?, provider?})。刻意不用 env 传 model:env 在 spawn 时
-   * 定型,会话中途 setModel 后子代理会继续用旧模型;provider 不一起传还会让同名模型落到
-   * 错误 endpoint。扩展每次派子代理现读本文件(与权限档同机制)。
-   */
   runtimeFile: 'CINDY_PI_SUBAGENT_RUNTIME_FILE',
-  /** Durable run root owned by Cindy, scoped to the parent session. */
   runRoot: 'CINDY_PI_SUBAGENT_RUN_ROOT',
-  /** Cindy-generated CommonJS runner staged into each durable run. */
   runnerFile: 'CINDY_PI_SUBAGENT_RUNNER_FILE',
-  /** Host runtime instance that owns permission sync and approval forwarding. */
   ownerId: 'CINDY_PI_SUBAGENT_OWNER_ID',
 } as const;
 
-/**
- * 父进程 pid —— 由**父扩展**在 spawn 子代理时注入(不是 host 注入,所以不在
- * `CINDY_SUBAGENT_ENV` 里)。子进程里的看门狗靠它判断父进程是否还活着。
- */
 export const CINDY_SUBAGENT_PARENT_PID_ENV = 'CINDY_PI_SUBAGENT_PARENT_PID';
 
-/** 看门狗轮询间隔:也是父进程死亡后子代理最长残留时间。 */
 export const CINDY_SUBAGENT_PARENT_WATCHDOG_INTERVAL_MS = 2000;
 
-/**
- * 父存活看门狗 —— 追加在扩展源码末尾(函数声明会提升,所以放最后不影响调用)。
- *
- * 为什么必须由**子进程自己**盯着父进程,而不是父进程负责回收:
- *  - Cindy 的 `PiRpcProcess.close()` 是 SIGTERM → 3s → SIGKILL,两者都只打到 pi 父进程;
- *    孙进程(子代理)不在同一进程组被信号覆盖,会被 init 收养后继续请求模型、烧额度。
- *  - 父进程侧能挂的钩子覆盖不全:`process.on('exit')` 在 SIGTERM 默认终止路径上**不触发**,
- *    SIGKILL 下更不可能有任何代码执行。所以父侧清扫只能当快路径,兜不住主要死法。
- *  - 刻意**不在扩展里注册 `SIGTERM`/`SIGINT` 处理器**:Node/Bun 里一旦添加信号监听,该信号
- *    的默认终止行为就被抑制 —— 如果 pi 自身没有别的处理器,pi 收到 SIGTERM 后不会退出,
- *    每次关会话都得等满 Cindy 的 3s 宽限再被 SIGKILL,把"优雅关闭"变成"必然强杀"。
- *
- * 存活判据用 `process.kill(pid, 0)` —— 只做存在性检查,不真的发信号:
- *  - `EPERM`(进程在、无权发信号)按**活着**处理;其余任何异常都按**已死**处理。方向是刻意
- *    选的:误判成死 = 子代理中途被杀(用户看到一次失败的子代理),误判成活 = 孤儿进程无上限
- *    地烧额度 —— 父进程一死,那个 10min 兜底超时的定时器也跟着消失了,没有第二道闸。
- *  - pid 复用会让判活偏保守(误认为父进程还在),此时只能等子代理自己跑完;这是已知残留风险,
- *    换来的是绝不误杀正在干活的子代理。
- *
- * 平台覆盖:macOS 上已用真 pi 进程实测(父进程 SIGKILL 后子进程 ~1s 自行退出)。Windows 走
- * libuv 的 `OpenProcess` 存在性检查,语义相同但未实测 —— CI 的 Windows 分片会跑本机制的执行级
- * 测试,若那里表现不同,以测试结果为准。
- */
 export const CINDY_SUBAGENT_PARENT_WATCHDOG_SOURCE = String.raw`
 const PARENT_PID_ENV = 'CINDY_PI_SUBAGENT_PARENT_PID';
 const PARENT_WATCHDOG_INTERVAL_MS = 2000;
@@ -123,9 +51,9 @@ const CINDY_SUBAGENT_EXTENSION_BODY = String.raw`/**
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-const TOOL_NAME = 'subagent';
+const TOOL_NAME = 'cindy_subagent';
 const MARKER = '__cindySubagent';
 const BINARY_ENV = 'CINDY_PI_SUBAGENT_BINARY';
 const DEPTH_ENV = 'CINDY_PI_SUBAGENT_DEPTH';
@@ -174,7 +102,8 @@ const RENAME_RETRY_MAX_MS = 100;
 // tools 同时是 --tools 白名单。只读角色永不拿写工具；worker/custom-write 的 Ask/Auto
 // 审批通过 child RPC → durable runner → Cindy 审批 UI 往返，未获明确 allow 就 fail-closed。
 const WRITE_TOOLS = 'read,grep,find,ls,edit,write,bash';
-const THINKING_LEVELS = 'off|minimal|low|medium|high|xhigh|max';
+const THINKING_LEVELS = '${PI_SUBAGENT_THINKING_LEVELS.join('|')}';
+const commonObservedThinking = ${commonObservedThinking.toString()};
 const RUNNER_CONTROL_TITLE = 'cindy:pi-subagent-runner';
 const LAUNCH_RECEIPT = 'Cindy subagent launched. The agent is working in the background.';
 let controlWriteSequence = 0;
@@ -350,6 +279,55 @@ function parentContextSnapshot(ctx) {
     .map(function (entry) { return entry[1]; }).join('\n\n');
 }
 
+function routeProviders(candidates) {
+  const providers = [];
+  for (const route of candidates) {
+    // 同一个字符串可以既是某条路由的来源 id、又是另一条路由的运行期 provider 名
+    // (ChatGPT 的 openai-codex vs 来源 id 为 openai-codex 的自定义连接)。这种时候
+    // 列能唯一定位的那一个,不要让调用方拿到两个都能命中两条连接的名字。
+    const preferred = route.sourceProviderId || route.provider;
+    const collides = candidates.some(function (other) {
+      return other !== route
+        && (other.provider === preferred || (other.sourceProviderId || other.provider) === preferred);
+    });
+    const label = collides ? route.provider : preferred;
+    if (providers.indexOf(label) < 0) providers.push(label);
+  }
+  return providers;
+}
+
+function modelProviderMap(runtime) {
+  const map = {};
+  for (const [id, routes] of Object.entries(runtime.modelRoutes || {})) {
+    const providers = routeProviders(routes);
+    if (providers.length > 0) map[id] = providers;
+  }
+  return map;
+}
+
+/**
+ * 子任务实际跑的模型(= durable config 里的 displayModel)。与宿主读状态文件时同一
+ * 口径:显式指定的模型 > 解析出的路由模型 > 继承父会话模型。
+ */
+function taskDisplayModel(task, runtime) {
+  return task.model || task.routeModel || runtime.model;
+}
+
+/**
+ * 卡片 chip 的模型:批次里所有子任务跑同一个模型才显示,不一致就不猜 —— 与宿主侧读
+ * 状态文件时的 model:null(多模型批次)同义。
+ */
+function singleTaskDisplayModel(tasks, runtime) {
+  let found;
+  for (const task of tasks) {
+    const model = taskDisplayModel(task, runtime);
+    if (!model) continue;
+    if (found !== undefined && found !== model) return undefined;
+    found = model;
+  }
+  return found;
+}
+
 function resolveTaskModelRoutes(tasks, runtime) {
   const availableModels = Object.keys(runtime.modelRoutes || {}).sort();
   const availableModelHint = availableModels.length > 0
@@ -357,7 +335,7 @@ function resolveTaskModelRoutes(tasks, runtime) {
       + (availableModels.length > 24 ? ', ...' : '') + '.'
     : ' No models are available in this session.';
   for (const task of tasks) {
-    if (!task.model) {
+    if (!task.model && !task.provider) {
       const currentRoutes = runtime.modelRoutes && Array.isArray(runtime.modelRoutes[runtime.model])
         ? runtime.modelRoutes[runtime.model]
         : [];
@@ -370,9 +348,46 @@ function resolveTaskModelRoutes(tasks, runtime) {
       task.routeProxySessionAuth = !!(currentRoute && currentRoute.proxySessionAuth === true);
       continue;
     }
-    const candidates = runtime.modelRoutes && Array.isArray(runtime.modelRoutes[task.model])
-      ? runtime.modelRoutes[task.model]
+    const modelId = task.model || runtime.model;
+    const candidates = runtime.modelRoutes && Array.isArray(runtime.modelRoutes[modelId])
+      ? runtime.modelRoutes[modelId]
       : [];
+    if (task.provider) {
+      // 显式 provider 压过父 provider 与下面的 id 前缀推断。运行期 provider 名和 Cindy
+      // 来源 id 是两个命名空间:同一字符串可能同时命中两条**不同**的连接(ChatGPT 的
+      // openai-codex 与来源 id 为 openai-codex 的自定义连接),所以按路径身份取并集,
+      // 多于一条就拒绝派发 —— 绝不拿“模型名相等”去替调用方选来源(review)。
+      const runtimeMatches = candidates.filter(function (route) {
+        return route.provider === task.provider;
+      });
+      const matches = runtimeMatches.concat(candidates.filter(function (route) {
+        return route.sourceProviderId === task.provider && runtimeMatches.indexOf(route) < 0;
+      }));
+      if (matches.length > 1) {
+        throw new Error(
+          'subagent: provider "' + task.provider + '" matches ' + matches.length
+          + ' connections for model "' + modelId + '". Pass one of: '
+          + routeProviders(matches).join(', ') + '.',
+        );
+      }
+      const route = matches[0];
+      if (!route) {
+        if (candidates.length === 0) {
+          throw new Error(
+            'subagent: model "' + modelId + '" is not available in this session.' + availableModelHint,
+          );
+        }
+        throw new Error(
+          'subagent: provider "' + task.provider + '" does not offer model "' + modelId + '" in this session. '
+          + 'Providers for this model: ' + routeProviders(candidates).join(', ') + '.',
+        );
+      }
+      task.routeProvider = route.provider;
+      task.routeModel = route.model;
+      task.routeSourceProviderId = route.sourceProviderId;
+      task.routeProxySessionAuth = route.proxySessionAuth === true;
+      continue;
+    }
     const explicitSource = task.model.startsWith('xai/')
       ? 'xai'
       : task.model.startsWith('chatgpt/')
@@ -393,11 +408,14 @@ function resolveTaskModelRoutes(tasks, runtime) {
         : candidates.length === 1
           ? candidates[0]
           : null;
+    // 未传 provider 时的**既有**顺序:模型 id 前缀隐含的来源 > 父会话 provider > 唯一候选。
+    // 本 PR 只给显式 provider 加分支,不调整它(review: 正文曾把这段误写成“父来源优先”)。
     if (!route) {
       if (candidates.length > 1) {
         throw new Error(
-          'subagent: model "' + task.model + '" is available from multiple providers; '
-          + 'switch the parent to the intended provider before delegating.',
+          'subagent: model "' + task.model + '" is available from multiple providers: '
+          + routeProviders(candidates).join(', ') + '. Pass provider to choose one, or switch the parent '
+          + 'to the intended provider before delegating.',
         );
       }
       throw new Error(
@@ -491,7 +509,25 @@ function sleepSync(ms) {
 
 function writePrivateJson(file, value) {
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  let fd = null;
+  try {
+    fd = openSync(tmp, 'w', 0o600);
+    writeFileSync(fd, JSON.stringify(value) + '\n', 'utf8');
+    try {
+      fsyncSync(fd);
+    } catch (syncErr) {
+      const code = syncErr && syncErr.code;
+      if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw syncErr;
+    }
+    closeSync(fd);
+    fd = null;
+  } catch (err) {
+    if (fd !== null) {
+      try { closeSync(fd); } catch (closeErr) { /* best effort */ }
+    }
+    try { rmSync(tmp, { force: true }); } catch (cleanupError) { /* best effort */ }
+    throw err;
+  }
   // Replacing status.json races the Host reading it; on Windows that surfaces as
   // a transient EPERM / EACCES / EBUSY sharing violation rather than a lost
   // write, so retry briefly before giving the failure to the caller.
@@ -616,9 +652,11 @@ async function writeDurableControl(status, action, message, childId, signal) {
 async function managementResult(params, ctx, signal, delivery) {
   const action = params.action;
   if (action === 'capabilities') {
+    const runtime = readRuntimeSnapshot();
     return JSON.stringify({ roles: Object.keys(PROFILES).map(function (agent) {
       return { agent: agent, tools: toolsFor(agent).split(',') };
-    }), models: Object.keys(readRuntimeSnapshot().modelRoutes || {}),
+    }), models: Object.keys(runtime.modelRoutes || {}),
+      modelProviders: modelProviderMap(runtime),
       maxTasks: MAX_TASKS, concurrency: MAX_CONCURRENCY, context: ['fresh', 'fork'],
       actions: ['run', 'list', 'get', 'wait', 'stop', 'steer', 'follow_up', 'resume'] });
   }
@@ -974,7 +1012,7 @@ async function launchDurableRun(binary, tasks, runtime, taskId, mode, context, d
         profilePrompt: task.profilePrompt,
         provider: task.routeProvider || runtime.provider,
         model: task.routeModel || runtime.model,
-        displayModel: task.model || task.routeModel || runtime.model,
+        displayModel: taskDisplayModel(task, runtime),
         sourceProviderId: task.routeSourceProviderId,
         proxySessionAuth: task.routeProxySessionAuth === true,
         thinking: task.thinking || undefined,
@@ -1036,6 +1074,18 @@ async function launchDurableRun(binary, tasks, runtime, taskId, mode, context, d
     try { chmodSync(permissionFile, 0o600); } catch (err) { /* best effort on Windows */ }
     mkdirSync(childConfigHome, { recursive: true, mode: 0o700 });
     copyFileSync(join(configHome, 'models.json'), join(childConfigHome, 'models.json'));
+    // Keep the parent's native shell choices, never its managed/plugin settings.
+    const shellSettings = {};
+    try {
+      const settings = JSON.parse(readFileSync(join(configHome, 'settings.json'), 'utf8'));
+      for (const key of ['shellPath', 'shellCommandPrefix']) {
+        const value = settings && settings[key];
+        if (typeof value === 'string' && value.trim()) shellSettings[key] = value;
+      }
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    writePrivateJson(join(childConfigHome, 'settings.json'), shellSettings);
     // Freeze the same learned rules as models.json for durable children.
     const childCacheRules = join(childConfigHome, 'pi-cache-compatibility.json');
     try {
@@ -1231,6 +1281,14 @@ function normalizeInvocation(params) {
     if (model.length > MAX_MODEL_CHARS) {
       throw new Error('subagent: model id exceeds ' + MAX_MODEL_CHARS + ' characters');
     }
+    const provider = typeof item.provider === 'string' && item.provider.trim()
+      ? item.provider.trim()
+      : typeof input.provider === 'string' && input.provider.trim()
+        ? input.provider.trim()
+        : '';
+    if (provider.length > MAX_MODEL_CHARS) {
+      throw new Error('subagent: provider id exceeds ' + MAX_MODEL_CHARS + ' characters');
+    }
     const thinking = typeof item.thinking === 'string' && item.thinking.trim()
       ? item.thinking.trim()
       : typeof input.thinking === 'string' && input.thinking.trim()
@@ -1246,6 +1304,7 @@ function normalizeInvocation(params) {
       title: title,
       task: task,
       model: model,
+      provider: provider,
       thinking: thinking,
       customProfile: false,
       customTools: 'read',
@@ -1419,7 +1478,8 @@ export default async function cindySubagent(pi: any) {
     description: 'Delegate work to a PI child with its own context and durable session. '
       + 'Available roles: ' + profileNames() + '. Read-only roles cannot edit. worker uses the parent '
       + 'permission mode; Ask/Auto requests are forwarded to Cindy approval. Pass model/thinking to override the '
-      + 'parent model for a child. Pass async:true for a detached background run that survives parent navigation. '
+      + 'parent model for a child, and provider to choose which provider serves that model (see capabilities '
+      + 'modelProviders). Pass async:true for a detached background run that survives parent navigation. '
       + 'Results are collected before this parent turn settles; notify:false leaves collection explicit. '
       + 'Pass {agent, task} for one, or {tasks:[{agent, task}, ...]} to fan out in parallel. '
       + 'Use action:capabilities/list/get/wait/stop/steer/follow_up/resume for durable runs. Select childId to control one child. Children cannot spawn further subagents.',
@@ -1442,6 +1502,10 @@ export default async function cindySubagent(pi: any) {
         },
         title: { type: 'string', description: 'Optional user-facing name describing the task value.' },
         model: { type: 'string', description: 'Optional exact child model id.' },
+        provider: {
+          type: 'string',
+          description: 'Optional provider id for the child (from capabilities modelProviders). Must serve the chosen model and match exactly one connection. Without it, resolution keeps its existing order: a source implied by a xai/, chatgpt/ or claude- model id, then the parent provider.',
+        },
         thinking: { type: 'string', description: 'Optional thinking level: ' + THINKING_LEVELS },
         async: { type: 'boolean', description: 'Run in Cindy durable background mode.' },
         notify: { type: 'boolean', description: 'Default true: collect async/resume results before the parent finishes. false: use wait/get explicitly.' },
@@ -1471,6 +1535,7 @@ export default async function cindySubagent(pi: any) {
               title: { type: 'string', description: 'Optional user-facing name for this task.' },
               task: { type: 'string' },
               model: { type: 'string' },
+              provider: { type: 'string' },
               thinking: { type: 'string' },
             },
             required: ['agent', 'task'],
@@ -1509,6 +1574,7 @@ export default async function cindySubagent(pi: any) {
         return { toolUses: 0, tokens: 0, usage: emptyUsage(), usageSegments: [] as any[] };
       });
 
+      let observedThinking: string | null = null;
       const report = function (status: string, summary?: string) {
         if (typeof onUpdate !== 'function') return;
         const details: Record<string, unknown> = {
@@ -1533,9 +1599,13 @@ export default async function cindySubagent(pi: any) {
             return Object.assign({}, segment);
           }),
         };
+        details.observedThinking = observedThinking;
         details[MARKER] = 1;
         if (summary) details.summary = summary;
-        if (runtime.model) details.model = runtime.model;
+        // 前台(非 async)卡片的 model 只由这些进度帧喂,所以这里必须报子任务实际模型。
+        // 报 runtime.model 会让指定了别的模型的子代理在卡片上显示成父会话模型。
+        const cardModel = singleTaskDisplayModel(tasks, runtime);
+        if (cardModel) details.model = cardModel;
         try {
           onUpdate({ content: [{ type: 'text', text: status === 'running' ? 'Running subagent…' : status }], details: details });
         } catch (err) {
@@ -1618,6 +1688,7 @@ export default async function cindySubagent(pi: any) {
 
       const durableStatus = await waitForDurableRun(launched, signal, ctx, function (status) {
         if (!Array.isArray(status.tasks)) return;
+        observedThinking = commonObservedThinking(status.tasks);
         status.tasks.forEach(function (task, index) {
           perTask[index] = {
             toolUses: Number(task.toolUses || 0),
@@ -1634,6 +1705,7 @@ export default async function cindySubagent(pi: any) {
         recompute();
         report('running');
       });
+      observedThinking = commonObservedThinking(durableStatus.tasks);
       const results: any[] = durableStatus.tasks.map(function (task) {
         return {
           text: (task.error ? 'Error: ' + task.error + '\n' : '') + (task.output || '(no result)'),
@@ -1692,11 +1764,5 @@ export default async function cindySubagent(pi: any) {
 }
 `;
 
-/**
- * 最终注入的扩展源码 = 主体 + 看门狗段。
- *
- * 看门狗单独成段、拼在最后,是为了让它能在测试里被**原样执行**(真起进程验证"父死子亡"),
- * 而不是只做字符串结构断言。函数声明会提升,所以放在末尾不影响主体调用。
- */
 export const CINDY_SUBAGENT_EXTENSION_SOURCE =
   CINDY_SUBAGENT_EXTENSION_BODY + CINDY_SUBAGENT_PARENT_WATCHDOG_SOURCE;

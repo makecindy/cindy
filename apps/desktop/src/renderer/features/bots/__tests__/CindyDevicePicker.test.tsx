@@ -20,6 +20,8 @@ import { CindyDevicePicker } from '../CindyDevicePicker';
 import { CindyDeviceRow } from '../CindyDeviceRow';
 import { cindyDeviceOptions, type CindyDeviceOption } from '../cindyDeviceRoster';
 import type { BotProfile } from '../botStore';
+import { remoteTeammateStatus } from '../teammateRosterStatus';
+import type { RemoteBot } from '../remoteBotRoster';
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => {
@@ -80,6 +82,7 @@ it.each([
       <I18nextProvider i18n={i18n}>
         {surface === 'row' ? (
           <CindyDeviceRow
+            status={remoteTeammateStatus(options[1].bot as RemoteBot, options[1].unread)}
             current={options[1]}
             options={options}
             selected={false}
@@ -96,8 +99,6 @@ it.each([
     const view = render(renderSurface(makeOptions(false, false)));
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' });
     await screen.findByRole('option', { name: /Mac mini/ });
-    // Cached unknown → known offline → online → unknown (including cached online)
-    // → legacy offline → unknown again, without closing the shared device menu.
     for (const [online, connectionKnown, offline] of [
       [false, false, false],
       [false, true, true],
@@ -112,8 +113,13 @@ it.each([
       expect(screen.queryByText(en.bots.remote.unknown)).toBeNull();
       expect(screen.queryByText(en.bots.remote.online)).toBeNull();
       if (surface === 'row') {
+        const row = within(screen.getByTestId('cindy-device-row'));
+        expect(row.queryByLabelText(en.bots.devicePicker.unread)).toBeNull();
+        if (unreadCount > 1) {
+          expect(view.container.querySelectorAll('[data-teammate-status]')).toHaveLength(1);
+        }
         expect(
-          view.container.querySelector(`span[title="${en.bots.remote.offline} · Mac mini"]`) !==
+          view.container.querySelector('[data-teammate-status="error"]') !==
             null,
         ).toBe(offline);
       }
@@ -164,7 +170,7 @@ it.each([true, false])(
     const onSelect = vi.fn();
     render(
       <I18nextProvider i18n={i18n}>
-        <CindyDeviceRow
+        <CindyDeviceRow status="idle"
           current={options[0]}
           options={options}
           selected={selected}
@@ -179,7 +185,6 @@ it.each([true, false])(
       selected ? 'bg-sidebar-item-active' : 'text-[var(--sidebar-nav-text)]',
     );
     const trigger = screen.getByRole('combobox');
-    // The compact row must retain the picker's 24px click/focus target.
     expect(trigger.className.split(/\s+/)).toContain('h-6');
     expect(trigger.className).toContain('text-inherit');
     expect(trigger.className).toContain('[--button-face-bg:transparent]');
@@ -192,7 +197,7 @@ it.each([true, false])(
     expect(trigger.className).toContain(
       selected
         ? 'hover:[--button-face-bg:color-mix(in_srgb,currentColor_10%,transparent)]'
-        : 'hover:[--button-face-bg:var(--sidebar-item-hover)]',
+        : 'hover:[--button-face-bg:hsl(var(--sidebar-item-hover))]',
     );
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));

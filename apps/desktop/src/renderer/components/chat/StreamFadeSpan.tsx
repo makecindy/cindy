@@ -39,17 +39,10 @@ function removeStreamWordClass(className?: string): string | undefined {
 
 function withoutWordFadeDelay(style: CSSProperties | undefined, key?: string): CSSProperties | undefined {
   if (!key || !style) return style;
-  // The ref owns the absolute timeline on this DOM node. Reapplying a relative
-  // delay on every parse both seeks an in-flight animation and invalidates the
-  // style of every historical word. Only a remount needs to restore its delay.
   const { ['--wf-delay']: _delay, ...rest } = style as CSSProperties & { '--wf-delay'?: string };
   return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
-/**
- * ReactMarkdown 给自定义 renderer 的外层 key 是位置型 span-N。这里再用逻辑 key
- * 标识真实 DOM span:位置被复用给别的段时会 remount,旧动画不能污染新段。
- */
 export function StreamFadeSpan({
   children,
   node,
@@ -98,7 +91,6 @@ export function StreamFadeSpan({
   );
 }
 
-/** 列表圆点与 li 内首段共用 key 和时间线；ref 在 paint 前校正 ::marker delay。 */
 export function StreamFadeListItem({
   children,
   node,

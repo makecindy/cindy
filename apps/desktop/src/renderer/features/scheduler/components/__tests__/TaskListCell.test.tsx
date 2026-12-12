@@ -7,9 +7,9 @@ import type { Schedule } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from '../TaskListCell';
 
-// t 直接回传 key,断言用 i18n key 即可。
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (k: string) => k }),
+  useTranslation: () => ({ t: (k: string, options?: { reason?: string }) =>
+    k === 'scheduler.cell.subtitleDeferredForSession' ? `${k}:${options?.reason}` : k }),
 }));
 
 const schedule: Schedule = {
@@ -47,7 +47,6 @@ describe('TaskListCell 立即运行按钮', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'scheduler.button.runNow' }));
 
-    // 关键:选中动作必须一并触发(此前 stopPropagation 会吞掉它)。
     expect(onSelect).toHaveBeenCalledWith(schedule);
     expect(onRunNow).toHaveBeenCalledWith(schedule);
   });
@@ -68,8 +67,6 @@ describe('TaskListCell 立即运行按钮', () => {
     const btn = screen.getByRole('button', {
       name: 'scheduler.button.runNow',
     }) as HTMLButtonElement;
-    // 真实浏览器 disabled 按钮不产生 click;这里断言 disabled 本身(环境无关),
-    // 并确认按钮自身的 runBusy 守卫不会再触发 runNow。
     expect(btn.disabled).toBe(true);
 
     fireEvent.click(btn);
@@ -98,8 +95,6 @@ describe('TaskListCell 并发等待提示', () => {
         schedule: { ...schedule, nextFireAt: Date.now() - 60_000 },
         selected: false,
         onSelect: vi.fn(),
-        // 引擎会把排队 run 从闸门里摘出去,理论上两者不同时出现;这里同时给，
-        // 断言优先级不会退化成显示"还没抢到槽"。
         waitingForResources: { inFlight: 1, maxConcurrentRuns: 8 },
         queuedForSession: true,
       }),
@@ -107,5 +102,59 @@ describe('TaskListCell 并发等待提示', () => {
 
     expect(screen.getByText('scheduler.cell.subtitleQueuedForSession')).toBeTruthy();
     expect(screen.queryByText('scheduler.cell.subtitleWaitingForResources')).toBeNull();
+  });
+
+  it('连续顺延时在活跃态展示顺延副标题，排队或暂停时按优先级让位', () => {
+    const { rerender } = render(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, nextFireAt: Date.now() + 60_000 },
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000, lastReason: 'session-running' },
+      }),
+    );
+
+    expect(screen.getByText('scheduler.cell.subtitleDeferredForSession:scheduler.deferral.busy')).toBeTruthy();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule,
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000, lastReason: 'usage-limit-wait' },
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.subtitleDeferredForSession:scheduler.deferral.usage')).toBeTruthy();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule,
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000, lastReason: 'routine-permission-unavailable' },
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.subtitleDeferredForSession:scheduler.deferral.permission')).toBeTruthy();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule,
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000, lastReason: 'routine-dispatch-invalidated' },
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.subtitleDeferredForSession:scheduler.deferral.other')).toBeTruthy();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, status: 'paused' },
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000 },
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.subtitlePaused')).toBeTruthy();
+    expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
   });
 });

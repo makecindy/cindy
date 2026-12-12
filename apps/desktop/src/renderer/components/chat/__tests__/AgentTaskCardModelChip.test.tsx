@@ -41,7 +41,6 @@ vi.mock('@/components/ui/collapse', () => ({
   Collapse: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
-// chip 断言只关心 raw id 是否上屏,短名格式化规则由 modelShortLabel 自己的单测覆盖。
 vi.mock('@/lib/modelShortLabel', () => ({
   formatModelShortLabel: (model?: string | null) => model ?? undefined,
 }));
@@ -87,7 +86,6 @@ describe('AgentTaskCard subagent model chip (codex collab)', () => {
   });
 
   it('renders no chip when spawn params carry neither model nor effort (inherited defaults)', () => {
-    // 默认继承主模型时不猜继承值 —— 宁缺毋滥。
     const { container } = render(<AgentTaskCard toolCall={collabToolCall({ prompt: 'p' })} />);
     expect(chipText(container)).toBeNull();
   });
@@ -107,7 +105,6 @@ describe('AgentTaskCard subagent model chip (codex collab)', () => {
   });
 
   it('localizes the spawn receipt instead of echoing the raw agent path', () => {
-    // translator 的 fullText 是纯数据(=input.name);卡片按 locale 组装句子。
     const { container } = render(
       <AgentTaskCard
         toolCall={collabToolCall({ name: '/root/survey_startup' })}
@@ -158,8 +155,6 @@ describe('AgentTaskCard subagent model chip (codex collab)', () => {
       );
       expect(chipText(container)).toBeNull();
 
-      // agent_task_update 是 live-only;重载后 update 消失。多 receiver 的一致性
-      // 结论无法从首条子消息或 spawn 参数恢复,因此必须继续保持无徽标。
       rerender(<AgentTaskCard toolCall={toolCall} subagentModel={firstObservedModel} />);
       expect(chipText(container)).toBeNull();
     },

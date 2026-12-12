@@ -93,7 +93,6 @@ describe('InputHandoffCard', () => {
     const email = screen.getByLabelText('Email') as HTMLInputElement;
     expect(email.type).toBe('email');
     expect(email.autocomplete).toBe('email');
-    // The eye only shows the password; the autofill hint stays.
     fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.showPassword' }));
     expect(password.type).toBe('text');
     expect(password.autocomplete).toBe('current-password');
@@ -143,11 +142,9 @@ describe('InputHandoffCard', () => {
       'inputHandoff.action.picture',
     ]);
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'someone@example.test' } });
-    // Continue answers from any field, unlike Return in an earlier one.
     screen.getByLabelText('Email').focus();
     fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.continue' }));
     await waitFor(() => expect(mocks.submit).toHaveBeenCalledTimes(1));
-    // Cancel only closes the dialog; the handoff stays on the strip.
     fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.close' }));
     expect(screen.queryByTestId('input-handoff-dialog')).toBeNull();
     expect(mocks.resolve).not.toHaveBeenCalledWith('req1', expect.objectContaining({ action: 'cancel' }));
@@ -267,7 +264,6 @@ describe('InputHandoffCard', () => {
     const { rerender } = render(
       <InputHandoffCard sessionId="s1" snapshot={step({ liveView: true })} />,
     );
-    // A task on this computer: the window is right here.
     expect(screen.queryByRole('button', { name: 'inputHandoff.action.liveView' })).toBeNull();
     mocks.hostDeviceId = 'mac';
     rerender(<InputHandoffCard sessionId="s1" snapshot={step()} />);
@@ -300,7 +296,6 @@ describe('InputHandoffCard', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('WDJB-MJHT'));
     fireEvent.click(screen.getByRole('button', { name: /inputHandoff\.deviceCode\.open/ }));
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith('https://github.com/login/device'));
-    // A link whose shown origin does not match is never offered.
     rerender(
       <InputHandoffCard
         sessionId="s1"
@@ -320,6 +315,13 @@ describe('InputHandoffCard', () => {
         close: mocks.close,
       }));
 
+    it('opens the account verification code without a click on the strip', async () => {
+      answerWith('https://example.test/verify', 'https://example.test/verify');
+      render(<InputHandoffCard sessionId="task" snapshot={qrStep({ accountVerification: true })} />);
+      await waitFor(() => expect(mocks.openPicture).toHaveBeenCalledOnce());
+      expect(screen.getByRole('dialog')).toBeTruthy();
+    });
+
     it('shows the code from the computer, opens its link here first, copies it, and clicks it there', async () => {
       const link = 'https://login.example.com/qr?t=1';
       answerWith(link, link);
@@ -331,7 +333,6 @@ describe('InputHandoffCard', () => {
         left: 0, top: 0, width: 240, height: 240, right: 240, bottom: 240, x: 0, y: 0, toJSON: () => ({}),
       });
       render(<InputHandoffCard sessionId="s1" snapshot={qrStep()} />);
-      // Nothing is fetched until the owner opens it.
       expect(mocks.openPicture).not.toHaveBeenCalled();
       fill('inputHandoff.action.scan');
       const code = await screen.findByTestId('input-handoff-qr-code');
@@ -378,6 +379,78 @@ describe('InputHandoffCard', () => {
       await waitFor(() =>
         expect(mocks.resolve).toHaveBeenCalledWith('req1', { kind: 'input_handoff', action: 'done', expectedRevision: 6 }),
       );
+    });
+
+    it('labels a code from the agent\'s screenshot and lets the owner hand back after scanning', async () => {
+      answerWith('https://login.example.com/qr?t=1', 'https://login.example.com/qr?t=1');
+      render(<InputHandoffCard sessionId="s1" snapshot={qrStep({ agentPicture: true, agentControlled: true, source: { app: 'Cindy', origin: 'https://login.example.com' } })} />);
+      fill('inputHandoff.action.scan');
+      const code = await screen.findByTestId('input-handoff-qr-code');
+      expect(screen.getByText('inputHandoff.agentPicture')).toBeTruthy();
+      expect(screen.queryByText('inputHandoff.agentControlled')).toBeNull();
+      expect(screen.queryByText('inputHandoff.qr.hintLink')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'inputHandoff.action.picture' })).toBeNull();
+      fireEvent.click(code, { clientX: 120, clientY: 60 });
+      expect(mocks.answer).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.done' }));
+      await waitFor(() =>
+        expect(mocks.resolve).toHaveBeenCalledWith('req1', { kind: 'input_handoff', action: 'done', expectedRevision: 4 }),
+      );
+    });
+  });
+
+  describe('a sign-in step', () => {
+    const signIn = (overrides: Partial<InputHandoffSnapshot> = {}) => step({ directSignIn: true, ...overrides });
+    const raise = vi.fn(async () => true);
+    const stubDesktop = () => {
+      Object.assign(window, { electronAPI: { maker: { raiseInputHandoff: raise }, openRemoteDesktop: mocks.openRemoteDesktop } });
+    };
+
+    it.each([undefined, true] as const)('sends the owner to the local window even when preferRemoteForm is %s', async (preferRemoteForm) => {
+      stubDesktop();
+      render(<InputHandoffCard sessionId="s1" snapshot={signIn({ preferRemoteForm })} />);
+      expect(screen.getByRole('status').textContent).toBe('inputHandoff.directSignIn.hint');
+      expect(screen.queryByRole('button', { name: 'inputHandoff.action.fill' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.openWindow' }));
+      await waitFor(() => expect(raise).toHaveBeenCalledWith('req1'));
+      expect(mocks.resolve).toHaveBeenCalledWith('req1', expect.objectContaining({ action: 'claim', expectedRevision: 4 }));
+    });
+
+    it('opens the live view from another computer, and looks the same otherwise', async () => {
+      stubDesktop();
+      mocks.hostDeviceId = 'mac';
+      render(<InputHandoffCard sessionId="s1" snapshot={signIn({ liveView: true })} />);
+      expect(screen.getByRole('status').textContent).toBe('inputHandoff.directSignIn.hint');
+      expect(screen.queryByRole('button', { name: 'inputHandoff.action.liveView' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.openRemoteDesktop' }));
+      await waitFor(() => expect(mocks.openRemoteDesktop).toHaveBeenCalledWith({ deviceId: 'mac', name: 'Studio', handoff: 'req1' }));
+      expect(mocks.resolve).toHaveBeenCalledWith('req1', expect.objectContaining({ action: 'claim', expectedRevision: 4 }));
+    });
+
+    it('offers the form when the window cannot be used, and shows an error when opening it did not work', async () => {
+      stubDesktop();
+      raise.mockResolvedValueOnce(false);
+      render(<InputHandoffCard sessionId="s1" snapshot={signIn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.openWindow' }));
+      await waitFor(() => expect(screen.getByText('inputHandoff.error.raise')).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.useForm' }));
+      expect(screen.getByRole('button', { name: 'inputHandoff.action.fill' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'inputHandoff.action.openWindow' })).toBeNull();
+    });
+
+    it('keeps the form from another computer when there is no live view', () => {
+      mocks.hostDeviceId = 'mac';
+      render(<InputHandoffCard sessionId="s1" snapshot={signIn()} />);
+      expect(screen.getByRole('button', { name: 'inputHandoff.action.fill' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'inputHandoff.action.openRemoteDesktop' })).toBeNull();
+    });
+
+    it('prefers the planned form on another computer even with a live view', () => {
+      mocks.hostDeviceId = 'mac';
+      render(<InputHandoffCard sessionId="s1" snapshot={signIn({ liveView: true, preferRemoteForm: true })} />);
+      fireEvent.click(screen.getByRole('button', { name: 'inputHandoff.action.fill' }));
+      expect(screen.queryByRole('button', { name: 'inputHandoff.action.openRemoteDesktop' })).toBeNull();
+      expect(screen.getByLabelText('Email')).toBeTruthy();
     });
   });
 });

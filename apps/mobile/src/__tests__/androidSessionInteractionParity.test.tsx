@@ -78,7 +78,6 @@ describe('Android context sheet follows the iOS dismiss-then-present order', () 
     expect(order).toEqual(['close']);
     act(() => sheet.onClosed?.());
     expect(order).toEqual(['close', 'picker']);
-    // A later close without a pending row action does not replay the picker.
     act(() => sheet.onClosed?.());
     expect(order).toEqual(['close', 'picker']);
   });
@@ -87,7 +86,6 @@ describe('Android context sheet follows the iOS dismiss-then-present order', () 
     const order: string[] = [];
     render(() => order.push('close'), () => order.push('picker'), true);
     act(() => (container.querySelector('[data-testid="row"]') as HTMLButtonElement).click());
-    // Reopened mid-dismiss: the close never completed, then the user closes normally.
     act(() => root.render(createElement(ContextSheet, {
       visible: false, onClose: () => undefined, title: 'Context', keyboardAvoidingBehavior: undefined, children: null,
     })));

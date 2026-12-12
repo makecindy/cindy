@@ -65,14 +65,12 @@ describe('listInstalledSkills — symlink 跟随', () => {
     const path = await import('node:path');
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-'));
     const root = path.join(tmpHome, '.agents', 'skills');
-    // 真实目录 skill
     fs.mkdirSync(path.join(root, 'real-skill'), { recursive: true });
     fs.writeFileSync(
       path.join(root, 'real-skill', 'SKILL.md'),
       '---\nname: real-skill\ndescription: real one\n---\nBody',
       'utf8',
     );
-    // 共享链接流程挂进来的 symlink skill(目标在根外)
     const linkedTarget = path.join(tmpHome, 'elsewhere', 'linked-skill');
     fs.mkdirSync(linkedTarget, { recursive: true });
     fs.writeFileSync(
@@ -80,9 +78,7 @@ describe('listInstalledSkills — symlink 跟随', () => {
       '---\nname: linked-skill\ndescription: came from claude global\n---\nBody',
       'utf8',
     );
-    // 'junction':Windows 无特权也能建目录链接(POSIX 下该参数被忽略,行为不变)。
     fs.symlinkSync(linkedTarget, path.join(root, 'linked-skill'), 'junction');
-    // 悬空链接:junction 需要目标存在才能创建,先建再删目标制造悬空。
     const goneTarget = path.join(tmpHome, 'gone');
     fs.mkdirSync(goneTarget, { recursive: true });
     fs.symlinkSync(goneTarget, path.join(root, 'dangling'), 'junction');
@@ -94,6 +90,129 @@ describe('listInstalledSkills — symlink 跟随', () => {
       const { entries } = await listInstalledSkills();
       const names = entries.map((e) => e.name).sort();
       expect(names).toEqual(['linked-skill', 'real-skill']);
+    } finally {
+      homeSpy.mockRestore();
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('includes one namespace level and stops at the third level', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-nested-'));
+    const root = path.join(tmpHome, '.agents', 'skills');
+    const nested = path.join(root, '@scope', 'nested');
+    const lower = path.join(root, '@scope', 'lower');
+    const tooDeep = path.join(root, '@scope', 'group', 'too-deep');
+    const backup = path.join(root, '@scope', 'backup.bak.1', 'ignored');
+    for (const skillDir of [nested, tooDeep, backup]) {
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(skillDir, 'SKILL.md'),
+        `---\nname: ${path.basename(skillDir)}\ndescription: nested\n---\nBody`,
+        'utf8',
+      );
+    }
+    fs.mkdirSync(lower, { recursive: true });
+    fs.writeFileSync(
+      path.join(lower, 'skill.md'),
+      '---\nname: lower\ndescription: lower-case manifest\n---\nBody',
+      'utf8',
+    );
+
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpHome);
+    try {
+      const { listInstalledSkills } = await import('../skillsIndex');
+      const { entries } = await listInstalledSkills();
+      expect(entries.map((entry) => entry.name).sort()).toEqual(['lower', 'nested']);
+      expect(entries.find((entry) => entry.name === 'nested')?.absolutePath).toBe(nested);
+    } finally {
+      homeSpy.mockRestore();
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('does not list a nested Skill when a direct Skill has the same leaf name', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-dup-'));
+    const root = path.join(tmpHome, '.agents', 'skills');
+    const nested = path.join(root, '@scope', 'same-name');
+    const direct = path.join(root, 'same-name');
+    for (const skillDir of [nested, direct]) {
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(skillDir, 'SKILL.md'),
+        `---\nname: ${path.basename(path.dirname(skillDir)) === '@scope' ? 'nested' : 'direct'}\ndescription: dup\n---\nBody`,
+        'utf8',
+      );
+    }
+
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpHome);
+    try {
+      const { listInstalledSkills } = await import('../skillsIndex');
+      const { entries } = await listInstalledSkills();
+
+      expect(entries.map((entry) => entry.absolutePath)).toEqual([direct]);
+    } finally {
+      homeSpy.mockRestore();
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('sorts nested Skills deterministically before truncating at the cap', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-cap-'));
+    const root = path.join(tmpHome, '.agents', 'skills');
+    const names: string[] = [];
+    for (let index = 100; index >= 0; index -= 1) {
+      const name = `skill-${String(index).padStart(3, '0')}`;
+      names.push(name);
+      const dir = path.join(root, index % 2 === 0 ? 'zz-ns' : 'aa-ns', name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: cap\n---\nBody`,
+        'utf8',
+      );
+    }
+
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpHome);
+    try {
+      const { listInstalledSkills } = await import('../skillsIndex');
+      const { entries, truncatedCount } = await listInstalledSkills();
+
+      expect(entries).toHaveLength(100);
+      expect(truncatedCount).toBe(1);
+      expect(entries.map((entry) => entry.name)).toEqual(names.sort().slice(0, 100));
+    } finally {
+      homeSpy.mockRestore();
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('does not descend through a symlinked namespace', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'learn-skills-idx-link-ns-'));
+    const root = path.join(tmpHome, '.agents', 'skills');
+    const externalNamespace = path.join(tmpHome, 'external-ns');
+    const nested = path.join(externalNamespace, 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(
+      path.join(nested, 'SKILL.md'),
+      '---\nname: linked-nested\ndescription: must not be listed\n---\nBody',
+      'utf8',
+    );
+    fs.mkdirSync(root, { recursive: true });
+    fs.symlinkSync(externalNamespace, path.join(root, 'linked-ns'), 'junction');
+
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(tmpHome);
+    try {
+      const { listInstalledSkills } = await import('../skillsIndex');
+      const { entries } = await listInstalledSkills();
+      expect(entries).toEqual([]);
     } finally {
       homeSpy.mockRestore();
       fs.rmSync(tmpHome, { recursive: true, force: true });

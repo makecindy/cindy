@@ -1,7 +1,3 @@
-/**
- * 「允许被远程调用」：Agent 替另一台电脑运行时只能用本机开放了的供应商。
- * 启动、换来源、进行中关掉授权后的下一条消息，都在运行 Agent 的这台核对。
- */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,11 +5,13 @@ import path from 'node:path';
 
 import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startRemoteAgentSession } from '../controller/startRemote';
-import { guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from '../host/providerAccess';
+import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from '../host/providerAccess';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
+import { captureGuestRequestUsage, guestProviderModelAllowed, guestProviderRouteForToken, resetGuestProviderRoutesForTest } from '../../maker-host/guest-provider-route-store';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
 
@@ -33,12 +31,10 @@ describe('resolveSharedProviderId', () => {
   it('only accepts an explicit source this computer opened for remote use', () => {
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', 'spark')).toBe('spark');
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', 'xd')).toBeNull();
-    // 授权名单里留着、但供应商已经不在了。
     expect(resolveSharedProviderId(views, sharedOnly(['gone']), 'claude-code', 'opus', 'gone')).toBeNull();
   });
 
   it('picks the default only among opened providers when no source is given', () => {
-    // xd 是本机的原生默认，但没开放，落到开放的 spark。
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', null)).toBe('spark');
     expect(resolveSharedProviderId(views, sharedOnly(['xd']), 'claude-code', 'sonnet', undefined)).toBeNull();
     expect(resolveSharedProviderId(views, sharedOnly([]), 'claude-code', 'opus', null)).toBeNull();
@@ -82,11 +78,198 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetGuestProviderRoutesForTest();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+describe('guest proxy binding for direct shares and same-account group relays', () => {
+  it('keeps the exact GPT route for Codex, Pi and Claude Code after a grouped grant', async () => {
+    const rootId = 'gpt-6.1-sol';
+    const bridgeId = 'chatgpt/gpt-6.1-sol';
+    const grants = new Set([rootId, bridgeId]);
+    const provider: ProviderView = {
+      ...view('openai', [bridgeId]),
+      auth: { method: 'oauth' },
+      agents: ['codex', 'pi', 'claude-code'],
+      models: {
+        codex: [{ id: rootId, name: 'GPT-6.1-Sol', contextWindow: 200_000, efforts: [], defaultEffort: null }],
+        pi: [{ id: bridgeId, name: 'GPT-6.1-Sol', contextWindow: 200_000, efforts: [], defaultEffort: null }],
+        'claude-code': [{ id: bridgeId, name: 'GPT-6.1-Sol', contextWindow: 200_000, efforts: [], defaultEffort: null }],
+      },
+    };
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [provider],
+      guestAccess: () => ({ providerId: 'openai', memberId: 'alice' }),
+      ownerAllowed: () => true, providerAllowed: () => true,
+      modelAccess: {
+        allows: (_providerId, model) => grants.has(model),
+        read: () => ({ models: [...grants], providerModels: [...grants] }),
+      },
+    });
+    for (const kind of ['codex', 'pi', 'claude-code'] as const) {
+      const id = kind === 'codex' ? rootId : bridgeId;
+      const binding = await binder({ kind, hostSessionId: `gpt-${kind}`, sessionId: `gpt-task-${kind}`, providerId: 'openai',
+        controller: providerShareGuestPeer('share', 'alice', 'phone'), isCurrent: () => true });
+      expect(binding?.modelIds).toEqual([id]);
+      expect(await binding?.allowsModel?.(id)).toBe(true);
+      grants.delete(id);
+      expect(await binding?.allowsModel?.(id)).toBe(false);
+      grants.add(id);
+      binding?.release();
+    }
+  });
+  it.each([false, true])('keeps the native usage owner correct for delegated=%s', async delegated => {
+    const provider = { ...view('openai', []), auth: { method: 'oauth', native: 'codex' },
+      models: { codex: [{ id: 'gpt', name: 'gpt', efforts: [], defaultEffort: null }] } } as unknown as ProviderView;
+    const record = vi.fn();
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [provider], recordRequestUsage: record,
+      receiptMeteringAllowed: () => !delegated,
+      guestAccess: () => ({ providerId: 'openai', memberId: 'alice' }),
+      ownerAllowed: () => true, providerAllowed: () => true,
+      modelAccess: { allows: () => true, read: () => ({ models: null, providerModels: null }) },
+    });
+    const route = await binder({ kind: 'codex', hostSessionId: 'metered-host', sessionId: 'metered-task',
+      providerId: 'openai', controller: providerShareGuestPeer('share', 'alice', 'phone'), isCurrent: () => true });
+    expect(route?.receiptMetering).toBe(!delegated);
+    expect(typeof captureGuestRequestUsage('metered-host', 'gpt')).toBe(delegated ? 'undefined' : 'function');
+    route?.release();
+  });
+
+  it('enforces a changed member budget on the next request and exempts same-account callers', async () => {
+    let blocked = true;
+    const checks: Array<string | undefined> = [];
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => ({ providerId: 'spark', memberId: 'alice' }), ownerAllowed: () => true, providerAllowed: () => true,
+      modelAccess: { allows: () => true, read: () => ({ models: null, providerModels: null, memberBudget: { enabled: true, rules: [{}] } }) },
+      memberBudgetAllows: async (_provider, model, member) => { checks.push(member); return !member || !blocked || model === 'sonnet'; },
+    });
+    const guest = await binder({ kind: 'claude-code', hostSessionId: 'guest-budget', sessionId: 'guest-task', providerId: 'spark', controller: providerShareGuestPeer('share', 'alice', 'phone'), isCurrent: () => true });
+    const owner = await binder({ kind: 'claude-code', hostSessionId: 'owner-budget', sessionId: 'owner-task', providerId: 'spark', controller: 'owner-device', isCurrent: () => true });
+    expect(guest!.modelIds).toEqual(['opus', 'sonnet']);
+    blocked = false;
+    checks.length = 0;
+    expect(await guest!.allowsModel!('opus')).toBe(true);
+    blocked = true;
+    expect(await guest!.allowsModel!('opus')).toBe(false);
+    expect(await guest!.allowsModel!('sonnet')).toBe(true);
+    expect(await owner!.allowsModel!('opus')).toBe(true);
+    expect(checks).toEqual(['alice', 'alice', 'alice', undefined]);
+  });
+
+  it('pins each concurrent delegated task to its own local provider and model', async () => {
+    const peer = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
+    const taskProviders = new Map([['task-spark', 'spark'], ['task-xd', 'xd']]);
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus']), view('xd', ['haiku'])],
+      guestAccess: (_controller, sessionId) => {
+        const providerId = taskProviders.get(sessionId);
+        return providerId ? { providerId, memberId: 'member-1' } : null;
+      },
+      ownerAllowed: () => true, providerAllowed: () => true,
+      modelAllowed: (_controller, model, sessionId) =>
+        (sessionId === 'task-spark' && model === 'opus') || (sessionId === 'task-xd' && model === 'haiku'),
+      modelRestricted: () => true,
+      modelAccess: { allows: () => true, read: () => ({ models: null, providerModels: null }) },
+    });
+    const base = { kind: 'claude-code' as const, controller: peer, isCurrent: () => true };
+    const spark = await binder({ ...base, sessionId: 'task-spark', hostSessionId: 'host-spark', providerId: 'spark' });
+    const xd = await binder({ ...base, sessionId: 'task-xd', hostSessionId: 'host-xd', providerId: 'xd' });
+    expect(spark).not.toBeNull();
+    expect(xd).not.toBeNull();
+    expect(await spark!.allowsModel?.('opus')).toBe(true);
+    expect(await spark!.allowsModel?.('haiku')).toBe(false);
+    expect(await xd!.allowsModel?.('haiku')).toBe(true);
+    expect(await xd!.allowsModel?.('opus')).toBe(false);
+    expect(await binder({ ...base, sessionId: 'task-spark', hostSessionId: 'wrong-source', providerId: 'xd' }))
+      .toBeNull();
+    taskProviders.set('task-spark', 'xd');
+    expect(await spark!.allowsModel?.('opus')).toBe(false);
+    expect(await xd!.allowsModel?.('haiku')).toBe(true);
+    spark!.release();
+    xd!.release();
+  });
+
+  it('lists future switch models while the delegated task executes only its currently granted model', async () => {
+    const peer = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
+    let grantedModel = 'opus';
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => ({ providerId: 'spark', memberId: 'member-1' }),
+      ownerAllowed: () => true, providerAllowed: () => true,
+      modelAllowed: (_controller, model, sessionId) => sessionId === 'task-1' && model === grantedModel,
+      modelRestricted: () => true,
+      modelAccess: { allows: () => true, read: () => ({ models: ['opus', 'sonnet'], providerModels: ['opus', 'sonnet'] }) },
+    });
+    const binding = await binder({ kind: 'claude-code', hostSessionId: 'host-task-1', sessionId: 'task-1',
+      providerId: 'spark', controller: peer, isCurrent: () => true });
+    expect(binding?.modelIds).toEqual(['opus', 'sonnet']);
+    expect(await binding?.allowsModel?.('opus')).toBe(true);
+    expect(await binding?.allowsModel?.('sonnet')).toBe(false);
+    grantedModel = 'sonnet';
+    expect(await binding?.allowsModel?.('opus')).toBe(false);
+    expect(await binding?.allowsModel?.('sonnet')).toBe(true);
+    binding?.release();
+  });
+  it('rejects a failed grant query or one arriving after the task binding was released', async () => {
+    let finish!: (allowed: boolean) => void;
+    let unavailable = true;
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => null, ownerAllowed: () => true, providerAllowed: () => true,
+      modelAccess: { allows: () => true, read: () => ({ models: null, providerModels: null }) },
+    });
+    const binding = await binder({ kind: 'claude-code', hostSessionId: 'late', sessionId: 'source-late', providerId: 'spark', controller: 'owner', isCurrent: () => true,
+      relayModelAccess: { models: ['opus'], allows: () => unavailable ? Promise.reject(new Error('link unavailable')) : new Promise(resolve => { finish = resolve; }) } });
+    expect(binding!.modelIds).toEqual(['opus']);
+    expect(await guestProviderModelAllowed('spark', 'opus', 'late')).toBe(false);
+    unavailable = false;
+    const request = guestProviderModelAllowed('spark', 'opus', 'late');
+    binding!.release();
+    finish(true);
+    expect(await request).toBe(false);
+  });
+  it.each(['relay', 'share'])('binds a %s with its live model permissions and an authorized CLI catalog', async (kind) => {
+    const controller = kind === 'relay' ? 'owner-device' : providerShareGuestPeer('share-1', 'member-1', 'guest-device');
+    let active = true;
+    let providerEnabled = true;
+    const providerModels = new Set(['opus']);
+    const memberModels = new Set(['opus']);
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => kind === 'share' && active ? { providerId: 'spark', memberId: 'member-1' } : null,
+      ownerAllowed: () => active,
+      providerAllowed: () => providerEnabled,
+      modelAccess: {
+        allows: (_providerId, model, memberId) => providerModels.has(model) && (!memberId || memberModels.has(model)),
+        read: (_providerId, memberId) => ({ models: [...(memberId ? memberModels : providerModels)], providerModels: [...providerModels] }),
+      },
+    });
+    const input = { kind: 'claude-code' as const, hostSessionId: 'bound-guest', sessionId: 'source-guest', providerId: 'spark', controller, isCurrent: () => true };
+    const binding = await binder(input);
+    expect(binding).not.toBeNull();
+    expect(binding!.modelIds).toEqual(['opus']);
+    expect(guestProviderRouteForToken(binding!.routeToken)).toEqual({ sessionId: input.hostSessionId, providerId: 'spark' });
+    const allows = (model: string) => guestProviderModelAllowed('spark', model, input.hostSessionId);
+    expect(await allows('opus')).toBe(true);
+    expect(await allows('sonnet')).toBe(false);
+    providerModels.add('sonnet');
+    expect(await allows('sonnet')).toBe(kind === 'relay');
+    memberModels.add('sonnet');
+    expect(await allows('sonnet')).toBe(true);
+    providerEnabled = false;
+    expect(await allows('opus')).toBe(false);
+    providerEnabled = true;
+    active = false;
+    expect(await allows('opus')).toBe(false);
+    expect(await binder(input)).toBeNull();
+    binding!.release();
+    expect(guestProviderRouteForToken(binding!.routeToken)).toBeNull();
+  });
+});
+
 function recordingHandle(input: HostedStartInput, calls: { sends: number; models: unknown[][] }): AgentSessionHandle {
-  // 事件流保持打开到 close，任务才不会在第一次调用前就结束。
   let closed!: () => void;
   const untilClosed = new Promise<void>((resolve) => {
     closed = resolve;
@@ -116,7 +299,7 @@ function recordingHandle(input: HostedStartInput, calls: { sends: number; models
   } as unknown as AgentSessionHandle;
 }
 
-async function setup(allowed: Set<string>, guest?: { sharedProviderId: string }) {
+async function setup(allowed: Set<string>, guest?: { sharedProviderId: string }, modelAllowed: (id: string, model: string) => boolean = () => true) {
   const project = path.join(root, 'proj');
   fs.mkdirSync(project, { recursive: true });
   const inputs: HostedStartInput[] = [];
@@ -134,9 +317,9 @@ async function setup(allowed: Set<string>, guest?: { sharedProviderId: string })
     ...(guest ? { controllerTrust: () => 'guest' as const } : {}),
     providerAccess: {
       resolve: async (kind, model, providerId) => guest
-        ? resolveGuestProviderId(views, guest.sharedProviderId, (id) => allowed.has(id), kind, model, providerId)
-        : resolveSharedProviderId(views, (id) => allowed.has(id), kind, model, providerId),
-      isAllowed: (id) => allowed.has(id),
+        ? resolveGuestProviderId(views, guest.sharedProviderId, (id) => allowed.has(id) && modelAllowed(id, model), kind, model, providerId)
+        : resolveSharedProviderId(views, (id) => allowed.has(id) && modelAllowed(id, model), kind, model, providerId),
+      isAllowed: (id, _controller, model) => allowed.has(id) && modelAllowed(id, model ?? ''),
     },
     ...(guest ? {
       bindGuestProviderRoute: async ({ hostSessionId, providerId }: { hostSessionId: string; providerId: string }) => {
@@ -202,7 +385,6 @@ describe('remote agent provider access on the computer running the agent', () =>
     const { host, calls, start } = await setup(new Set(['spark']));
     const handle = await start('spark');
     await handle.setModel!('opus');
-    // 不带来源的换模型原样到达 Agent(沿用当前来源)，不经授权核对。
     expect(calls.models.at(-1)).toEqual(['opus', null]);
     await handle.close({ reason: 'navigation' });
     host.dispose();
@@ -214,7 +396,6 @@ describe('shared-provider guest models on the computer running the agent', () =>
 
   it('refuses to start a guest on a model the shared provider does not offer', async () => {
     const { host, inputs, binds, start } = await setup(new Set(['spark', 'xd']), guest);
-    // haiku 只有本机的 xd 提供：不能借它用到本机的其它供应商。
     await expect(start(null, 'haiku')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     await expect(start('xd', 'opus')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     expect(inputs).toHaveLength(0);
@@ -229,7 +410,6 @@ describe('shared-provider guest models on the computer running the agent', () =>
     expect(inputs[0]?.guestProvider).toEqual({ providerId: 'spark', modelIds: ['opus', 'sonnet'], routeToken: 'route-token' });
     expect(binds).toEqual([{ hostSessionId: inputs[0]!.hostSessionId, providerId: 'spark' }]);
 
-    // 只换模型(没带来源)也核对，并显式钉在分享的供应商上。
     await expect(handle.setModel!('haiku')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     await expect(handle.setModel!('opus', { providerId: 'xd' })).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
     await handle.setModel!('sonnet');
@@ -238,5 +418,25 @@ describe('shared-provider guest models on the computer running the agent', () =>
     await handle.close({ reason: 'navigation' });
     await vi.waitFor(() => expect(releases.count).toBe(1));
     host.dispose();
+  });
+});
+
+describe.each([false, true])('remote model access, shared guest=%s', (guest) => {
+  it('blocks a model on start, a model-only switch, and sends after access is revoked', async () => {
+    const models = new Set(['opus']);
+    const { host, calls, inputs, start } = await setup(new Set(['spark']), guest ? { sharedProviderId: 'spark' } : undefined, (_id, model) => models.has(model));
+    try {
+      await expect(start('spark', 'sonnet')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+      expect(inputs).toHaveLength(0);
+      const handle = await start('spark', 'opus');
+      await expect(handle.setModel!('sonnet')).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+      expect(calls.models).toHaveLength(0);
+      await handle.send({ content: [{ type: 'text', text: 'allowed' }] } as never);
+      models.clear();
+      await expect(handle.send({ content: [{ type: 'text', text: 'blocked' }] } as never)).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+      await expect(handle.steer!({ content: [{ type: 'text', text: 'blocked' }] } as never)).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+      expect(calls.sends).toBe(1);
+      await handle.close({ reason: 'navigation' });
+    } finally { host.dispose(); }
   });
 });

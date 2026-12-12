@@ -35,10 +35,12 @@ import {
   __getWorkerProjectionOwnerCountForTest,
   __setWorkerProjectionCoalesceMsForTest,
   getAllWorkerProjectionVersion,
+  getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
   retainWorkerProjection,
   revalidateActiveWorkerSettings,
   revalidateActiveWorkersProjection,
+  subscribeWorkerProjections,
 } from '../workerProjectionStore';
 import {
   __getWorkerAttentionSnapshotForTest,
@@ -80,7 +82,7 @@ function leadSession(id: string): Session {
 }
 
 describe('useWorkers / worker projection store', () => {
-  let callbacks: Map<string, () => void>;
+  let callbacks: Map<string, (current?: () => boolean) => void>;
 
   beforeEach(() => {
     clearWorkersCache();
@@ -158,7 +160,6 @@ describe('useWorkers / worker projection store', () => {
       reachable: false,
       workingDir: '/Users/demo/Interviews',
     });
-    // 缺远端任务 id 的记录不当成远端 Worker。
     expect(hook.result.current.workers[1]).not.toHaveProperty('executionDevice');
   });
 
@@ -176,6 +177,29 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLead).not.toHaveBeenCalled();
   });
 
+  it('rechecks the pending member notification after coalescing and after scheduling the SQL batch', async () => {
+    vi.useFakeTimers();
+    const release = retainWorkerProjection('changing-lead');
+    await vi.runAllTimersAsync();
+    mocks.listWorkersByLeads.mockClear();
+    let current = true;
+    callbacks.get('changing-lead')!(() => current);
+    current = false;
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    current = true;
+    callbacks.get('changing-lead')!(() => current);
+    await vi.advanceTimersToNextTimerAsync();
+    current = false;
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    current = true;
+    callbacks.get('changing-lead')!(() => current);
+    release();
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+  });
+
   it('lists only retained lead projections and broadcasts when the last owner releases', async () => {
     const release = retainWorkerProjection('lead-retained');
     await waitFor(() => {
@@ -186,7 +210,6 @@ describe('useWorkers / worker projection store', () => {
     });
     const versionBeforeRelease = getAllWorkerProjectionVersion();
     act(() => release());
-    // 快照仍留在 store,但无人持有后不再作为派生依据,且整表视图要被通知收敛。
     expect(listRetainedWorkerProjections()).toEqual([]);
     expect(getAllWorkerProjectionVersion()).toBeGreaterThan(versionBeforeRelease);
   });
@@ -238,7 +261,7 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLeads).toHaveBeenCalledOnce();
     expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-3']);
     expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledOnce();
-    expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledWith('lead-3', expect.any(Function));
+    expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledWith('lead-3', expect.any(Function), expect.any(Function));
     expect(callbacks.has('lead-1')).toBe(false);
     expect(callbacks.has('lead-2')).toBe(true);
     expect(callbacks.has('lead-3')).toBe(true);
@@ -368,7 +391,7 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.getCollaborationSettings).toHaveBeenCalledOnce();
 
     settings.resolve({ workerSoftLimit: 4, workerHardLimit: 7 });
-    await expect(first).resolves.toEqual({ status: 'applied', hardLimit: 7 });
+    await expect(first).resolves.toEqual({ status: 'applied', hardLimit: 7, softLimit: 4 });
   });
 
   it('makes an authoritative refresh wait for the final trailing request', async () => {
@@ -432,6 +455,7 @@ describe('useWorkers / worker projection store', () => {
     });
     expect(mocks.listWorkersByLead).toHaveBeenCalledWith('dev-sticky', 'remote-sticky');
     expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    expect(getWorkerProjectionSnapshot('remote-sticky').leadDeviceId).toBe('dev-sticky');
   });
 
   it('keeps old attention when a changed lead refresh fails', async () => {
@@ -582,5 +606,100 @@ describe('useWorkers / worker projection store', () => {
     hook.rerender({ lead: 'lead-2' });
     expect(hook.result.current.workers).toEqual([]);
     lead2.resolve({ 'lead-2': [workerRecord('worker-b', 'session-b', true)] });
+  });
+
+  it('isolates useOrcaLeadWorkerMap and scoped subscribers from unrelated lead updates and status-only churn', async () => {
+    vi.useFakeTimers();
+    let mapRenders = 0;
+    const mapHook = renderHook(
+      ({ sessions }) => {
+        mapRenders += 1;
+        return useOrcaLeadWorkerMap(sessions);
+      },
+      { initialProps: { sessions: [leadSession('lead-1'), leadSession('lead-2')] } },
+    );
+    const otherLeadHook = renderHook(() => useWorkers('lead-3'));
+    const scopedListener = vi.fn();
+    const unsubScoped = subscribeWorkerProjections(['lead-1', 'lead-2'], scopedListener);
+
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+
+    expect(mapHook.result.current.get('lead-1')?.has('session-lead-1')).toBe(true);
+    expect(otherLeadHook.result.current.workers.map((w) => w.sessionId)).toEqual(['session-lead-3']);
+
+    const baselineMap = mapHook.result.current;
+    const baselineMapRenders = mapRenders;
+    scopedListener.mockClear();
+
+    mocks.listWorkersByLeads.mockResolvedValueOnce({
+      'lead-3': [workerRecord('worker-lead-3-new', 'session-lead-3-new', true, 'running')],
+    });
+    act(() => {
+      callbacks.get('lead-3')?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(101);
+      await vi.runOnlyPendingTimersAsync();
+    });
+
+    expect(otherLeadHook.result.current.workers.map((w) => w.sessionId)).toEqual([
+      'session-lead-3-new',
+    ]);
+    expect(scopedListener).not.toHaveBeenCalled();
+    expect(mapRenders).toBe(baselineMapRenders);
+    expect(mapHook.result.current).toBe(baselineMap);
+
+    mocks.listWorkersByLeads.mockResolvedValueOnce({
+      'lead-1': [workerRecord('worker-lead-1', 'session-lead-1', true, 'running')],
+    });
+    act(() => {
+      callbacks.get('lead-1')?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(101);
+      await vi.runOnlyPendingTimersAsync();
+    });
+
+    expect(scopedListener).toHaveBeenCalledTimes(1);
+    expect(mapRenders).toBe(baselineMapRenders);
+    expect(mapHook.result.current).toBe(baselineMap);
+
+    unsubScoped();
+  });
+
+  it('skips emitting when refreshed workers or collaboration settings are structurally unchanged', async () => {
+    vi.useFakeTimers();
+    let renders = 0;
+    const hook = renderHook(() => {
+      renders += 1;
+      return useWorkers('lead-1');
+    });
+
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(hook.result.current.workers.map((w) => w.sessionId)).toEqual(['session-lead-1']);
+    await act(async () => {
+      await revalidateActiveWorkerSettings('lead-1');
+    });
+    expect(hook.result.current.hardLimit).toBe(6);
+
+    const baselineRenders = renders;
+    const baselineWorkers = hook.result.current.workers;
+
+    await act(async () => {
+      const refreshPromise = hook.result.current.refresh();
+      await vi.runOnlyPendingTimersAsync();
+      await refreshPromise;
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+      await revalidateActiveWorkerSettings('lead-1');
+    });
+
+    expect(renders).toBe(baselineRenders);
+    expect(hook.result.current.workers).toBe(baselineWorkers);
   });
 });

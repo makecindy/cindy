@@ -7,10 +7,11 @@ import { useTemplates } from '../hooks/useTemplates';
 interface TemplateGalleryProps {
   onSelect: (template: ScheduleTemplate) => void;
   selectedId?: string;
+  deviceId?: string | null;
 }
 
-export function TemplateGallery({ onSelect, selectedId }: TemplateGalleryProps) {
-  const { templates, categories, loading } = useTemplates();
+export function TemplateGallery({ onSelect, selectedId, deviceId = null }: TemplateGalleryProps) {
+  const { templates, categories, loading } = useTemplates(deviceId);
   const orderedCategories = useMemo(
     () => [...categories].sort((a, b) => a.order - b.order),
     [categories],

@@ -14,24 +14,13 @@ import {
   type LoginKeyboardShiftInput,
 } from '../loginKeyboardAvoidance';
 
-/**
- * PR4b 键盘契约参数化单测(Step 5b.1 冻结向量;SC-7 slice pr4b keyboard 行)。
- * U-8b 硬标准:每例断言「当前输入框 + 主按钮完整可见」(clamped-fallback 除外,
- * 该模式按定义回退窄窗弹性规则);U-11=B:Android 悬浮键盘显式例外。
- * 纯函数直测 + 真 hook 事件回调与页面坐标换算执行，不以源码字面量替代行为。
- */
-
-// 基线场景(iPhone 15 档 393×852 pt;union = 输入框顶(158)到主按钮底(380),
-// 按 groupScale≈0.524 折算的典型物理框;panelBottom = 面板底)
 const BASE: Omit<LoginKeyboardShiftInput, 'keyboard' | 'visible' | 'platform'> = {
   panelBottomY: 650,
   controlsUnion: { x: 60, y: 500, width: 280, height: 120 },
   viewportWidth: 393,
   viewportHeight: 852,
   safeTop: 59,
-  // 全高 = viewportHeight(iOS 不缩窗;Android resize 测试单独覆写全高 > viewport 模拟缩窗)
   fullViewportHeight: 852,
-  // 系统栏底 inset(nav bar;Android 未缩窗兜底用;iOS 路径不读)
   systemBarBottom: 48,
 };
 
@@ -65,7 +54,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
   });
 
   it('向量4 浮动键盘横向不相交:不动(shift=0)', () => {
-    // union x∈[60,340],键盘 x∈[350,393]:纵向重叠但横向分离
     const input = iosCase({ x: 350, y: 500, width: 43, height: 200 });
     const result = computeLoginKeyboardShift(input);
     expect(result.mode).toBe('floating-clear');
@@ -103,7 +91,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
   });
 
   it('向量7 浮动键盘已显示后横移/重停靠改 frame:逐帧重判定(keyboardWillChangeFrame 驱动)', () => {
-    // 帧1:停靠 → 60;帧2:拖成右侧浮动不相交 → 0;帧3:重停靠 → 60
     const docked = iosCase({ x: 0, y: 600, width: 393, height: 252 });
     const floatingClear = iosCase({ x: 350, y: 500, width: 43, height: 200 });
     const first = computeLoginKeyboardShift(docked);
@@ -133,8 +120,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
   });
 
   it('Android 停靠 + resize 已生效:以 resize 后 viewport 底为键盘顶,位移只计一次', () => {
-    // 系统 resize 后 viewportHeight=500(全高 852)、基线重测后面板底 460 已在键盘上方 →
-    // 自定义位移 0(缩窗 → screenY 可靠 = 500;若误用 height-based = 852-300-48=504,required 仍 ≤ 0)
     const input: LoginKeyboardShiftInput = {
       platform: 'android',
       visible: true,
@@ -154,11 +139,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
   });
 
   it('Android 停靠 + 未缩窗(edge-to-edge insets / adjustPan,screenY 不可靠):height-based 兜底', () => {
-    // edge-to-edge:viewport 不缩窗,screenY(= getWindowVisibleDisplayFrame.bottom)退化
-    // 为 viewportHeight(误判无遮挡,required ≤ 0 → 不位移,主按钮被截——用户 2026-07-21
-    // 拍板四形态含 Android 必须完整露出)。兜底 keyboardTop = 全高 - 键盘高 - 系统栏底
-    // = 852 - 300 - 48 = 504(真实键盘顶);required = 740 + 10 - 504 = 246;位移后
-    // 面板底 740 - 246 = 494,距键盘顶 504 - 494 = 10px(§4.5 10px gap 命中)。
     const input: LoginKeyboardShiftInput = {
       platform: 'android',
       visible: true,
@@ -178,9 +158,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
   });
 
   it('Android 停靠 + 缩窗(panel 在键盘下):screenY 可靠,不用 height-based', () => {
-    // adjustResize 缩窗:viewport 552 < 全高 852 → screenY 可靠(= 缩窗后 viewport 底 = 键盘顶)。
-    // panel 底 600 在键盘顶 552 下方 → required = 600 + 10 - 552 = 58。
-    // (若误用 height-based:keyboardTop = 852 - 300 - 48 = 504 → required = 106;断言 58 锁定 screenY 路径)
     const input: LoginKeyboardShiftInput = {
       platform: 'android',
       visible: true,
@@ -214,7 +191,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
     };
     const result = computeLoginKeyboardShift(input);
     expect(result.mode).toBe('clamped-fallback');
-    // maxShift = union 顶(80) - safeTop(59) = 21 < 需求 120:不无限上移
     expect(result.shift).toBe(21);
   });
 
@@ -227,8 +203,6 @@ describe('loginKeyboard U-8b 键盘可见性硬标准(参数化冻结向量)', (
   });
 });
 
-// Existing vectors cover the engine. These production callbacks additionally prove
-// iOS frame changes reach it and that unmount removes native subscriptions (U-8b/U-11).
 const hookAst = ts.createSourceFile('keyboard.ts', readFileSync(resolve(process.cwd(), 'src/session/useMobileKeyboardState.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
 const hook = hookAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'useLoginKeyboardRect');
 if (!hook) throw new Error('login keyboard hook missing');

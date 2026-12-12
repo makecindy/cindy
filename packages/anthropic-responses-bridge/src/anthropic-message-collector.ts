@@ -16,12 +16,6 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-/**
- * 把已翻译的 Anthropic SSE 事件收集成 Messages API 的非流式 Message JSON。
- *
- * 非流式 fallback 必须拿到单个完整 Message,不能直接收到 SSE。收集器复用流式翻译器的
- * 事件输出,保证 text / thinking / tool_use 的排序和 usage 映射只有一套事实源。
- */
 export class AnthropicMessageCollector {
   private message: Record<string, unknown> | null = null;
   private readonly blocks = new Map<number, ContentBlockState>();
@@ -78,8 +72,6 @@ export class AnthropicMessageCollector {
     const content = [...this.blocks.values()]
       .sort((a, b) => a.index - b.index)
       .map((state) => state.block);
-    // 非流式调用方需要一个可用的 Message:零 content block 的「成功」响应正是 Claude Code
-    // 报 "empty or malformed response" 的形态,按上游错误如实上报而不是回一个空 message。
     if (content.length === 0) {
       return {
         ok: false,

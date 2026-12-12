@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** DS-2b 冻结快照。DS-3 只读这份 fixture，不解析 colors.ts。 */
 export const SNAPSHOT_RELATIVE_PATH =
   'apps/desktop/src/renderer/themes/__tests__/fixtures/desktop-color-defaults.json';
 

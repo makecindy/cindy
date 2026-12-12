@@ -1,12 +1,3 @@
-/**
- * 会话搜索 IPC:`unnamedLabel` 必须原样转发到 searchConversations。
- *
- * 这条测试是补第 6 轮 review 抓到的洞:handler 用白名单重建请求对象,新增字段不加进来
- * 就会被静默丢掉 —— renderer 传了、main 收不到,表现是「搜界面上看得见的兜底文案搜不到、
- * 搜内部哨兵 New Maker 反而命中」,而 conversationSearch.ts 那侧的实现完全正确。
- * 上一轮只钉了投影函数被正确调用,没钉过 IPC 边界(PR #1031)。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -21,7 +12,7 @@ vi.mock('../conversationSearch.js', () => ({
   searchConversations: h.searchConversations,
 }));
 
-import { registerSearchIpc } from '../ipc/search.js';
+import { registerSearchIpc } from '../ipc/search.desktop.js';
 
 type Handler = (event: unknown, payload: unknown) => Promise<unknown>;
 
@@ -43,16 +34,24 @@ beforeEach(() => {
   });
 });
 
-describe('local-db:conversations:search — agentKind=pi', () => {
-  it('accepts filters.agentKind pi so remote Pi search is not rejected', async () => {
+it.each([undefined, 'ordinary', 'plugins', ['editor', 'board']].map(pluginSource => ({ pluginSource })))(
+  'preserves optional source scope $pluginSource', async ({ pluginSource }) => {
+  await handler()(null, { query: 'needle', filters: { pluginSource } });
+  expect(h.searchConversations).toHaveBeenCalledWith(expect.objectContaining({
+    filters: pluginSource === undefined ? {} : { pluginSource },
+  }));
+});
+
+describe('local-db:conversations:search — agentKind=pi & acp', () => {
+  it.each(['pi', 'acp'] as const)('accepts filters.agentKind %s so remote %s search is not rejected', async (agentKind) => {
     await handler()(null, {
       query: 'needle',
-      filters: { agentKind: 'pi' },
+      filters: { agentKind },
     });
 
     expect(h.searchConversations).toHaveBeenCalledWith(
       expect.objectContaining({
-        filters: expect.objectContaining({ agentKind: 'pi' }),
+        filters: expect.objectContaining({ agentKind }),
       }),
     );
   });
@@ -108,7 +107,6 @@ describe('local-db:conversations:search — unnamedLabel 透传', () => {
   });
 
   it('不做 trim / 归一:改一个字符就会让两端的命中下标错位', async () => {
-    // main 算 titleMatchIndices、renderer 渲染同一个串,逐字一致是高亮对齐的前提。
     await handler()(null, { query: 'needle', unnamedLabel: ' Untitled session ' });
 
     expect(h.searchConversations).toHaveBeenCalledWith(

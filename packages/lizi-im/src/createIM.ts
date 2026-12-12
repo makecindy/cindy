@@ -1,11 +1,3 @@
-/**
- * createIM — aggregate factory.
- * ---------------------------------------------------------------------------
- * Combines a list of BaseIM channels into a single IM facade with init /
- * dispose / registerIpc. Per-channel errors are isolated via Promise.allSettled
- * so one failing channel does not block the others.
- */
-
 import type { BaseIM } from './BaseIM.js';
 
 export interface IM {

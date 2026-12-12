@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDefaultVoiceInputSettings, type VoiceInputDataSnapshot } from '../../../shared/voiceInputData';
+import * as mod from '../WebMicAudioEngine';
+import * as pool from '../audioContextPool';
 
 vi.mock('../audioContextPool', () => ({
   PCM16K_WORKLET_NAME: 'pcm16k-worklet',
   prewarmVoiceInputAudio: vi.fn(),
 }));
 
-type EngineModule = typeof import('../WebMicAudioEngine');
 type PowerCallback = (payload: { reason: 'system_suspend' | 'screen_locked' }) => void;
 
 const WORKLET_URL = 'https://app.local/pcm16k-worklet.js';
@@ -31,20 +33,14 @@ function createFakeTrack(): FakeTrack {
   return track as unknown as FakeTrack;
 }
 
-/**
- * The keep-alive session is module-level state, so every case re-imports the
- * engine to start from a clean slate. Without this the process-wide power
- * listener flag would leak across cases and silently skip the subscription.
- */
 describe('keep-alive microphone idle window', () => {
-  let mod: EngineModule;
   let track: FakeTrack;
   let sink: { connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; gain: { value: number } };
   let destination: object;
   let powerCallback: PowerCallback | undefined;
   let getUserMedia: ReturnType<typeof vi.fn>;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.useFakeTimers();
     track = createFakeTrack();
     powerCallback = undefined;
@@ -82,8 +78,6 @@ describe('keep-alive microphone idle window', () => {
       port: { close: vi.fn(), postMessage: vi.fn(), onmessage: null },
     })));
 
-    vi.resetModules();
-    const pool = await import('../audioContextPool');
     vi.mocked(pool.prewarmVoiceInputAudio).mockResolvedValue({
       context: {
         currentTime: 0,
@@ -96,17 +90,18 @@ describe('keep-alive microphone idle window', () => {
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
     });
-    mod = await import('../WebMicAudioEngine');
   });
 
   afterEach(async () => {
-    await mod.disposeKeepAliveVoiceInputMicrophone('test_cleanup');
+    powerCallback?.({ reason: 'screen_locked' });
+    await mod.disposeVoiceInputAudioModuleForHmr();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
   it('releases the warm microphone once the idle window elapses', async () => {
+    mod.noteVoiceInputUse();
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
     expect(track.stopped).toBe(false);
 
@@ -156,12 +151,171 @@ describe('keep-alive microphone idle window', () => {
     expect(track.stopped).toBe(true);
   });
 
-  it('does not extend the idle window when prewarm re-asserts keep-alive intent', async () => {
+  it('does not open the microphone for a mount-time prewarm before any dictation', async () => {
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
 
-    // A ChatInput mounting (or an unrelated voice setting changing) 20 minutes
-    // in must not buy the microphone another full window — that regression kept
-    // the device open indefinitely on a machine the user was simply working in.
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('clears enable intent on a power release before the first capture', async () => {
+    mod.noteVoiceInputUse();
+    expect(powerCallback).toBeDefined();
+    powerCallback?.({ reason: 'screen_locked' });
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 60 * 1000])('does not relight the microphone %i ms after the idle release', async (delay) => {
+    mod.noteVoiceInputUse();
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    await vi.advanceTimersByTimeAsync(IDLE_TTL_MS);
+    expect(track.stopped).toBe(true);
+    getUserMedia.mockClear();
+
+    await vi.advanceTimersByTimeAsync(delay);
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original deadline when the session is rebuilt late in the window', async () => {
+    mod.noteVoiceInputUse();
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+
+    await mod.disposeKeepAliveVoiceInputMicrophone('devicechange');
+    track.stopped = false;
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(track.stopped).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(59 * 1000);
+    expect(track.stopped).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2 * 1000);
+    expect(track.stopped).toBe(true);
+  });
+
+  it('refreshes the window when a direct capture recording ends', async () => {
+    mod.noteVoiceInputUse();
+    await vi.advanceTimersByTimeAsync(25 * 60 * 1000);
+
+    const engine = new mod.WebMicAudioEngine({ workletUrl: WORKLET_URL, keepAlive: false });
+    await engine.start();
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    await engine.stop();
+
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an existing warm microphone until 30 minutes after a direct recording ends', async () => {
+    mod.noteVoiceInputUse();
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+
+    const directTrack = createFakeTrack();
+    getUserMedia.mockImplementationOnce(async () => ({
+      getAudioTracks: () => [directTrack],
+      getTracks: () => [directTrack],
+    }));
+    const engine = new mod.WebMicAudioEngine({ workletUrl: WORKLET_URL, keepAlive: false });
+    await engine.start();
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    await engine.stop();
+    expect(directTrack.stopped).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(track.stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+    expect(track.stopped).toBe(true);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens the warm microphone from a later mount inside the use window', async () => {
+    mod.noteVoiceInputUse();
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+    await mod.disposeKeepAliveVoiceInputMicrophone('devicechange');
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replace a recording still awaiting microphone permission after 60 seconds', async () => {
+    mod.noteVoiceInputUse();
+    let resolveStream: (value: unknown) => void = () => undefined;
+    getUserMedia.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStream = resolve;
+    }));
+    const engine = new mod.WebMicAudioEngine({
+      workletUrl: WORKLET_URL,
+      keepAlive: true,
+      onInterrupted: vi.fn(),
+    });
+    const starting = engine.start();
+    void starting.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
+    await starting;
+    expect(track.stopped).toBe(false);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    await engine.stop();
+  });
+
+  it('warms on an enable broadcast but not on repeated or newly mounted settings snapshots', async () => {
+    const { subscribeVoiceInputSettings } = await import('../../hooks/useVoiceInputSettings');
+    let settings = { ...getDefaultVoiceInputSettings('darwin'), fastActivationEnabled: false };
+    const listeners = new Set<(snapshot: VoiceInputDataSnapshot) => void>();
+    Object.assign(window.electronAPI.voiceInput, {
+      getDataSnapshot: () => ({ settings, history: [] }),
+      onDataChanged: (listener: (snapshot: VoiceInputDataSnapshot) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const warming: Promise<void>[] = [];
+    const subscribe = () => subscribeVoiceInputSettings(() => {
+      warming.push(mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL }));
+    });
+    const emit = async (enabled: boolean) => {
+      settings = { ...settings, fastActivationEnabled: enabled };
+      listeners.forEach((listener) => listener({ settings, history: [] } as VoiceInputDataSnapshot));
+      await Promise.all(warming.splice(0));
+    };
+    let unsubscribe = subscribe();
+    try {
+      await emit(true);
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(IDLE_TTL_MS);
+      expect(track.stopped).toBe(true);
+      await emit(true);
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      unsubscribe();
+      unsubscribe = subscribe();
+      await emit(true);
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      await emit(false);
+      await emit(true);
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('does not extend the idle window when prewarm re-asserts keep-alive intent', async () => {
+    mod.noteVoiceInputUse();
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
     expect(track.stopped).toBe(false);
@@ -172,6 +326,7 @@ describe('keep-alive microphone idle window', () => {
   });
 
   it('restarts the full window after real dictation ends', async () => {
+    mod.noteVoiceInputUse();
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
     await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
 
@@ -183,8 +338,6 @@ describe('keep-alive microphone idle window', () => {
     await engine.start();
     await engine.stop();
 
-    // 20 minutes into the previous window + 25 more: only a refreshed deadline
-    // keeps the device alive here.
     await vi.advanceTimersByTimeAsync(25 * 60 * 1000);
     expect(track.stopped).toBe(false);
 
@@ -193,6 +346,7 @@ describe('keep-alive microphone idle window', () => {
   });
 
   it('releases the microphone when the machine suspends or the screen locks', async () => {
+    mod.noteVoiceInputUse();
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
     expect(powerCallback).toBeDefined();
 
@@ -200,6 +354,8 @@ describe('keep-alive microphone idle window', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(track.stopped).toBe(true);
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
   });
 
   it('stops a stream that arrives after the session was released mid-startup', async () => {
@@ -208,20 +364,17 @@ describe('keep-alive microphone idle window', () => {
       resolveStream = resolve;
     }));
 
+    mod.noteVoiceInputUse();
     const prewarming = mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
-    // Let start() reach the pending getUserMedia await.
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
-    // Screen locks while the device handshake is still in flight: dispose()
-    // cannot stop a track that does not exist yet.
     powerCallback?.({ reason: 'screen_locked' });
     await vi.advanceTimersByTimeAsync(0);
 
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
     await prewarming;
 
-    // The late stream must not survive as an unreachable live microphone.
     expect(track.stopped).toBe(true);
   });
 
@@ -244,9 +397,6 @@ describe('keep-alive microphone idle window', () => {
     await vi.advanceTimersByTimeAsync(0);
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
 
-    // The release must surface as cancellation. Treating it as "keep-alive
-    // unavailable" would fall through to the cold getUserMedia() path and open
-    // a second stream *after* the lock event — with nothing left to close it.
     await expect(starting).rejects.toThrow(/disposed/i);
     expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(track.stopped).toBe(true);
@@ -261,14 +411,11 @@ describe('keep-alive microphone idle window', () => {
     await engine.start();
     expect(track.stopped).toBe(false);
 
-    // The user switches microphone in settings while still dictating. Rebuilding
-    // the session now would stop the very track they are speaking into.
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL, deviceId: 'another-device' });
 
     expect(track.stopped).toBe(false);
     expect(getUserMedia).toHaveBeenCalledTimes(1);
 
-    // The new config is honoured once dictation actually ends.
     await engine.stop();
     expect(track.stopped).toBe(true);
   });
@@ -279,8 +426,6 @@ describe('keep-alive microphone idle window', () => {
     vi.mocked(pool.prewarmVoiceInputAudio).mockResolvedValue({
       context: {
         currentTime: 0,
-        // A suspended shared context makes startup await resume() — the last
-        // await before the session reports success.
         state: 'suspended',
         destination,
         createGain: vi.fn(() => sink),
@@ -306,10 +451,49 @@ describe('keep-alive microphone idle window', () => {
     await vi.advanceTimersByTimeAsync(0);
     resolveResume();
 
-    // Reporting success here would hand the caller a session whose nodes were
-    // already torn down: it emits no PCM and dies on the stall watchdog.
     await expect(starting).rejects.toThrow(/disposed/i);
     expect(track.stopped).toBe(true);
+  });
+
+  it.each(['cold', 'prewarming'])('releases the keep-alive stream before direct fallback after a %s startup times out', async (mode) => {
+    vi.mocked(pool.prewarmVoiceInputAudio).mockResolvedValueOnce({
+      context: {
+        currentTime: 0,
+        state: 'suspended',
+        destination,
+        createGain: vi.fn(() => sink),
+        createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
+        resume: vi.fn(() => new Promise<void>(() => undefined)),
+      } as unknown as AudioContext,
+      workletReady: Promise.resolve(),
+      workletUrl: WORKLET_URL,
+    });
+    const fallbackTrack = createFakeTrack();
+    let keepAliveTrackStoppedAtFallback: boolean | undefined;
+    getUserMedia.mockResolvedValueOnce({ getAudioTracks: () => [track], getTracks: () => [track] });
+    getUserMedia.mockImplementationOnce(async () => {
+      keepAliveTrackStoppedAtFallback = track.stopped;
+      return { getAudioTracks: () => [fallbackTrack], getTracks: () => [fallbackTrack] };
+    });
+    if (mode === 'prewarming') {
+      mod.prepareVoiceInputMicrophone({ workletUrl: WORKLET_URL, keepAlive: true });
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    const engine = new mod.WebMicAudioEngine({ workletUrl: WORKLET_URL, keepAlive: true });
+    const starting = engine.start();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await starting;
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(keepAliveTrackStoppedAtFallback).toBe(true);
+    expect(fallbackTrack.stopped).toBe(false);
+    await engine.stop();
+    expect(fallbackTrack.stopped).toBe(true);
+
+    const cancelPreparation = mod.prepareVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    expect(cancelPreparation).toBeTypeOf('function');
+    cancelPreparation?.();
   });
 
   it('does not replace a session a recording is still starting on', async () => {
@@ -318,6 +502,7 @@ describe('keep-alive microphone idle window', () => {
       resolveStream = resolve;
     }));
 
+    mod.noteVoiceInputUse();
     const engine = new mod.WebMicAudioEngine({
       workletUrl: WORKLET_URL,
       keepAlive: true,
@@ -326,9 +511,6 @@ describe('keep-alive microphone idle window', () => {
     const starting = engine.start();
     await vi.advanceTimersByTimeAsync(0);
 
-    // The recording has not reached activate() yet, so the session is not
-    // "active" — but it is being started *for* that recording. A prewarm with a
-    // different device must not send it down the replace path.
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL, deviceId: 'another-device' });
 
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
@@ -344,12 +526,10 @@ describe('keep-alive microphone idle window', () => {
       resolveStream = resolve;
     }));
 
+    mod.noteVoiceInputUse();
     const first = mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
     await vi.advanceTimersByTimeAsync(0);
 
-    // No recording is waiting on this background warm-up, so a config change
-    // must actually swap it. Deferring here would strand the old device until
-    // the idle timeout while the new one never gets warmed at all.
     const second = mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL, deviceId: 'default' });
 
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
@@ -377,9 +557,6 @@ describe('keep-alive microphone idle window', () => {
     powerCallback?.({ reason: 'system_suspend' });
     await vi.advanceTimersByTimeAsync(0);
 
-    // Suspending the machine typically makes the pending request reject rather
-    // than resolve. That must still read as cancellation, not as a device
-    // failure worth retrying with a fresh cold stream.
     rejectStream(Object.assign(new Error('The request is not allowed'), { name: 'AbortError' }));
 
     await expect(starting).rejects.toThrow(/disposed/i);
@@ -398,11 +575,11 @@ describe('keep-alive microphone idle window', () => {
     powerCallback?.({ reason: 'system_suspend' });
     await vi.advanceTimersByTimeAsync(0);
 
-    // Without this the renderer stays in 'listening' and main keeps owning the
-    // ASR run until the audio watchdog fires — which during suspend does not
-    // happen until the machine wakes up.
     expect(onInterrupted).toHaveBeenCalledTimes(1);
     expect(track.stopped).toBe(true);
+    await engine.stop();
+    await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
   });
 
   it('reports cancellation when the shared context fails after a release', async () => {
@@ -425,7 +602,6 @@ describe('keep-alive microphone idle window', () => {
 
     powerCallback?.({ reason: 'screen_locked' });
     await vi.advanceTimersByTimeAsync(0);
-    // Suspend can make AudioContext/worklet init reject too, not just resolve.
     rejectPool(new Error('AudioContext unavailable'));
 
     await expect(starting).rejects.toThrow(/disposed/i);
@@ -446,9 +622,6 @@ describe('keep-alive microphone idle window', () => {
     const starting = engine.start();
     await vi.advanceTimersByTimeAsync(0);
 
-    // Turning the setting off also releases the session — but the user is still
-    // here and still dictating, so this must not abandon the attempt the way a
-    // suspend/lock does.
     await mod.disposeKeepAliveVoiceInputMicrophone('setting_disabled');
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
 
@@ -469,44 +642,24 @@ describe('keep-alive microphone idle window', () => {
     });
     await engineA.start();
 
-    // A session carries exactly one PCM callback. B must not take it over — it
-    // falls back to its own cold stream instead, leaving A's audio flowing.
     await engineB.start();
 
     expect(getUserMedia).toHaveBeenCalledTimes(2);
     expect(track.stopped).toBe(false);
   });
 
-  it('does not open the microphone when enumeration outlives a power release', async () => {
-    let resolveEnumerate: (value: unknown) => void = () => undefined;
-    vi.stubGlobal('navigator', {
-      mediaDevices: {
-        enumerateDevices: vi.fn(() => new Promise((resolve) => {
-          resolveEnumerate = resolve;
-        })),
-        getUserMedia,
-        addEventListener: vi.fn(),
-      },
-    });
-
-    const engine = new mod.WebMicAudioEngine({
-      workletUrl: WORKLET_URL,
-      keepAlive: false,
-      deviceId: 'specific-device',
-      onInterrupted: vi.fn(),
-    });
-    const starting = engine.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(powerCallback).toBeDefined();
-
+  it('opens an exact device without waiting for enumeration and still releases it on lock', async () => {
+    const enumerate = vi.fn(() => new Promise(() => undefined));
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: enumerate, getUserMedia, addEventListener: vi.fn() } });
+    const engine = new mod.WebMicAudioEngine({ workletUrl: WORKLET_URL, deviceId: 'specific-device' });
+    await engine.start();
+    expect(enumerate).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(getUserMedia.mock.calls[0][0].audio.deviceId).toEqual({ exact: 'specific-device' });
     powerCallback?.({ reason: 'screen_locked' });
     await vi.advanceTimersByTimeAsync(0);
-    // Enumeration succeeds *after* the release, reporting the device as present.
-    resolveEnumerate([{ kind: 'audioinput', deviceId: 'specific-device' }]);
-
-    await expect(starting).rejects.toThrow(/disposed/i);
-    // The one-shot event has passed; nothing may reopen the device now.
-    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(track.stopped).toBe(true);
+    expect(getUserMedia).toHaveBeenCalledOnce();
   });
 
   it('does not report an error when a release hits a still-starting capture', async () => {
@@ -525,15 +678,12 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted,
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
 
     powerCallback?.({ reason: 'screen_locked' });
     await vi.advanceTimersByTimeAsync(0);
 
-    // The device must be closed, but a capture that never reached `ready` has
-    // to surface as a silent cancellation: both UIs route onInterrupted to
-    // their active-recording failure path, and that error would outlive the
-    // cancellation that follows.
     expect(track.stopped).toBe(true);
     expect(onInterrupted).not.toHaveBeenCalled();
 
@@ -549,7 +699,7 @@ describe('keep-alive microphone idle window', () => {
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
     });
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
   });
 
   it('can release a stream acquired before context warmup settles', async () => {
@@ -567,16 +717,13 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
-    // getUserMedia has resolved; the shared context warmup is still pending and
-    // could stay that way for the whole suspend.
+    const settled = starting.catch(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
     powerCallback?.({ reason: 'system_suspend' });
     await vi.advanceTimersByTimeAsync(0);
 
-    // The device is already open, so the release must reach it now rather than
-    // waiting for warmup to settle.
     expect(track.stopped).toBe(true);
 
     resolvePool({
@@ -591,7 +738,7 @@ describe('keep-alive microphone idle window', () => {
       workletReady: Promise.resolve(),
       workletUrl: WORKLET_URL,
     });
-    await starting.catch(() => undefined);
+    await settled;
   });
 
   it('reports cancellation when direct getUserMedia rejects after a release', async () => {
@@ -606,16 +753,15 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
     powerCallback?.({ reason: 'system_suspend' });
     await vi.advanceTimersByTimeAsync(0);
-    // Suspend routinely makes the pending request reject rather than resolve.
-    // That must read as cancellation, not as a device failure worth surfacing.
     rejectStream(Object.assign(new Error('The request is not allowed'), { name: 'AbortError' }));
 
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
   });
 
   it('stops the direct stream when a later startup step fails', async () => {
@@ -641,8 +787,6 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
 
-    // The device is already open by the time this step fails. Whether or not
-    // the engine reached the registry, the failure path has to close it.
     await expect(engine.start()).rejects.toThrow(/resume failed/i);
     expect(track.stopped).toBe(true);
   });
@@ -659,17 +803,16 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
     expect(powerCallback).toBeDefined();
 
-    // The lock lands while the device handshake is still pending, so this
-    // engine is not in the registry yet and the one-shot callback cannot see
-    // it. Startup must abort itself rather than come up after the event.
     powerCallback?.({ reason: 'screen_locked' });
     await vi.advanceTimersByTimeAsync(0);
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
+    await vi.advanceTimersByTimeAsync(0);
 
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
     expect(track.stopped).toBe(true);
   });
 
@@ -685,23 +828,19 @@ describe('keep-alive microphone idle window', () => {
       onInterrupted: vi.fn(),
     });
     const starting = engine.start();
+    const startingRejection = expect(starting).rejects.toThrow(/disposed/i);
     await vi.advanceTimersByTimeAsync(0);
 
-    // Vite swaps the module while the device handshake is still pending. The
-    // engine has not reached the registry, so releasing the registry alone
-    // would let the stream arrive afterwards and open the microphone inside a
-    // module whose power listener is already gone.
     await mod.disposeVoiceInputAudioModuleForHmr();
     resolveStream({ getAudioTracks: () => [track], getTracks: () => [track] });
+    await vi.advanceTimersByTimeAsync(0);
 
-    await expect(starting).rejects.toThrow(/disposed/i);
+    await startingRejection;
     expect(track.stopped).toBe(true);
   });
 
   it('releases a direct capture stream on a power event', async () => {
     const onInterrupted = vi.fn();
-    // fast activation off: this capture never touches the keep-alive session,
-    // so only the direct-engine registry can close it on suspend/lock.
     const engine = new mod.WebMicAudioEngine({
       workletUrl: WORKLET_URL,
       keepAlive: false,
@@ -723,9 +862,6 @@ describe('keep-alive microphone idle window', () => {
       resolveStream = resolve;
     }));
 
-    // A recording start and a prewarm reach the same session while it is still
-    // coming up. Each one re-entering start() would open a second MediaStream;
-    // the first would then be overwritten by `this.stream` and never stopped.
     const engine = new mod.WebMicAudioEngine({
       workletUrl: WORKLET_URL,
       keepAlive: true,
@@ -746,9 +882,6 @@ describe('keep-alive microphone idle window', () => {
   it('keeps the audio output path detached while merely warm', async () => {
     await mod.prewarmVoiceInputMicrophone({ workletUrl: WORKLET_URL });
 
-    // Warm but idle: dictation needs the input path only. Staying connected to
-    // the destination is what made a warm microphone also hold a CoreAudio
-    // output stream for the whole window.
     expect(sink.connect).not.toHaveBeenCalled();
 
     const engine = new mod.WebMicAudioEngine({

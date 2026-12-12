@@ -1,4 +1,3 @@
-/** Cached-first Xai subscription quota; Main owns account identity and expiry. */
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage';
 import { createSubscriptionUsageCache } from './subscriptionUsageCache';
 export type { XaiSubscriptionUsageSnapshot };
@@ -27,7 +26,6 @@ export function resolvePersistedXaiSubscriptionRead(
   return { action: 'ignore' };
 }
 
-/** 迟到的 IPC read 是否还能落地:期间若已经有 push,就信 push。 */
 export function shouldApplyXaiSubscriptionRead(
   epochAtStart: number,
   currentEpoch: number,
@@ -55,13 +53,14 @@ function usageCache(providerId: string) {
   return cache;
 }
 
-export function requestXaiSubscriptionRefresh(providerId = 'xai'): void {
-  usageCache(providerId).refresh();
+export function requestXaiSubscriptionRefresh(providerId = 'xai', shareIfPending = false): void {
+  usageCache(providerId).refresh(shareIfPending);
 }
 
 export function useXaiSubscriptionUsage(
   enabled: boolean,
   providerId = 'xai',
+  options: { live?: boolean } = {},
 ): XaiSubscriptionUsageSnapshot | null {
-  return usageCache(providerId).useSnapshot(enabled);
+  return usageCache(providerId).useSnapshot(enabled, options);
 }

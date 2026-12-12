@@ -1,10 +1,3 @@
-/**
- * main/im/shared/askCardPatchQueue.ts
- * ---------------------------------------------------------------------------
- * 按 requestId 串行化打勾卡的 updateInteractiveCard。toggle / 提交收口 /
- * turn 作废(dropInteractionCard) 都走这里, 避免 in-flight 勾选 patch 覆盖终态。
- */
-
 const askPatchChain = new Map<string, Promise<void>>();
 
 export function enqueueAskCardPatch(

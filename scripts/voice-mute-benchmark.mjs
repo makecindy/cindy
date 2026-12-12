@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// macOS only. Default is read-only; --apply briefly mutes/restores system output.
-// No Electron instance, account, network connection, or microphone is used.
 import { execFile as execFileCallback } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -62,7 +60,6 @@ try {
   const cold = await timed(binary, ["read"]);
   nativeOriginal = JSON.parse(cold.stdout);
   const rows = [];
-  // Reverse each block to reduce order bias. All three variants get six runs.
   const order = Array.from({ length: 3 }, () => [
     "native",
     "apple",
@@ -107,7 +104,6 @@ try {
       {
         kind: apply ? "REAL_OUTPUT_MUTE_AB" : "READ_ONLY_AB",
         firstNativeProbeMs: cold.ms,
-        // First launch of a new binary, not a reboot/OS-cache-cleared measurement.
         medians: Object.fromEntries(
           ["native", "apple", "compiled"].map((mode) => {
             const matching = rows.filter((row) => row.mode === mode);
@@ -131,7 +127,6 @@ try {
 } finally {
   try {
     if (apply && original !== undefined) {
-      // Restore the original device first; fall back to the OS route on error.
       if (nativeOriginal) {
         await timed(binary, [
           "set",

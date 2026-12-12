@@ -1,40 +1,103 @@
-/**
- * ImageGalleryContext
- * ---------------------------------------------------------------------------
- * 把"当前会话内全部可翻阅图片的有序列表"下发给 ImageLightbox。
- *
- * 为什么需要它:聊天消息流为了性能只渲染末尾一段(RENDER_WINDOW_INITIAL_ITEMS),
- * 早期消息不在 DOM 里。如果 lightbox 只扫 DOM,计数和翻页就只能覆盖"已加载"的图,
- * 用户得先往上滚动把老图加载出来才会被算进去(codex review P2)。
- *
- * 所以改由 MessageStream 从 **allRenderItems(全量,未窗口裁剪)** 派生完整列表,
- * 经本 context 传给 lightbox —— 计数立刻是整个会话的总数,也能直接翻到最早那张
- * (img 直接按 url 加载,不依赖缩略图是否挂载)。
- *
- * 列表项带标注元数据:持久化的烧录标注图翻页到达时,lightbox 据此打开
- * "原图 + 可编辑笔迹"视图(与直接点击该图的再编辑分支同语义),否则翻页会把
- * 烧录图当普通图降级发送(codex review P2)。
- *
- * 非聊天场景(上传预览条 / 输入框预览 / 文件浏览器)不在 Provider 内,取默认
- * null,ImageLightbox 退回原有的扫 DOM / 单图行为,完全不受影响。
- */
 import { createContext } from 'react';
 import type { AnnotationStroke } from './lightboxAnnotations';
+import type { AttachmentCollectionItem } from './AttachmentCollectionContext';
+import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 
-/** 会话画廊里的一张图:src 为渲染所用 URL(标注图 = 烧录图)。 */
 export interface GalleryImage {
   src: string;
-  /**
-   * Optional stable identity for images rendered outside the host DOM, such as
-   * plugin card iframe images. It disambiguates repeated URLs when opening the
-   * conversation gallery from one of those images.
-   */
+  resolveActionSource?: (src: string) => Promise<string>;
   galleryId?: string;
-  /** 烧录标注图的未烧录原图 URL(与 ImageRef.annotationSourceUrl 同源)。 */
   annotationSourceUrl?: string;
-  /** 持久化的矢量笔迹;与 annotationSourceUrl 成对出现才有意义。 */
   annotationStrokes?: readonly AnnotationStroke[];
+  scope?: string;
+  target?: string;
+  occurrence?: GalleryOccurrence;
+  workspace?: GalleryWorkspacePath;
+  name?: string;
 }
 
-/** 当前会话全部图片的有序列表(全量)。无 Provider 时为 null。 */
+export interface GalleryOccurrence {
+  section: string;
+  index: number;
+}
+
+export function replySectionId(messageKey: string, partKey: number, nodeId?: string): string {
+  return nodeId === undefined ? `${messageKey}\u0000${partKey}` : `${messageKey}\u0000${partKey}\u0000${nodeId}`;
+}
+
+export const STRUCTURED_IMAGE_SECTION = '\u0000structured';
+
+export function repeatIndexes(srcs: readonly string[]): number[] {
+  const seen = new Map<string, number>();
+  return srcs.map((src) => {
+    const index = seen.get(src) ?? 0;
+    seen.set(src, index + 1);
+    return index;
+  });
+}
+
+export function structuredImageOccurrence(index: number): GalleryOccurrence {
+  return { section: STRUCTURED_IMAGE_SECTION, index };
+}
+
+export interface GalleryWorkspacePath {
+  path: string;
+  workingDir: string;
+  address: (local: string | undefined) => string | undefined;
+}
+
 export const ImageGalleryContext = createContext<readonly GalleryImage[] | null>(null);
+export const ImageGalleryScopeContext = createContext<string | null>(null);
+
+export interface GalleryOpening {
+  src: string;
+  galleryId?: string;
+  target?: string;
+  occurrence?: GalleryOccurrence;
+  scope?: string | null;
+}
+
+export function galleryOpeningIndex(
+  images: readonly GalleryImage[] | null,
+  opening: GalleryOpening,
+): number {
+  if (!images?.length) return -1;
+  if (opening.galleryId) {
+    const keyed = images.findIndex((image) => image.galleryId === opening.galleryId);
+    if (keyed >= 0) return keyed;
+  }
+  if (opening.scope) {
+    const inScope = (image: GalleryImage) =>
+      image.scope === opening.scope &&
+      (opening.target ? image.target === opening.target : image.src === opening.src);
+    const clicked = opening.occurrence;
+    if (clicked) {
+      const repeat = images.findIndex(
+        (image) =>
+          inScope(image) &&
+          image.occurrence?.index === clicked.index &&
+          image.occurrence.section === clicked.section,
+      );
+      if (repeat >= 0) return repeat;
+    }
+    return images.findIndex(inScope);
+  }
+  return images.findIndex((image) => image.src === opening.src);
+}
+
+export function galleryOpeningByTarget(image: GalleryImage | undefined, opening: GalleryOpening): boolean {
+  return !!image && !!opening.target && image.target === opening.target;
+}
+
+export function galleryImagePreviewItem(image: GalleryImage, id: string): AttachmentCollectionItem {
+  return {
+    id: image.galleryId ?? id,
+    name: image.name || previewSourceName(image.src, 'Image'),
+    source: image.src,
+    kind: 'image',
+    media: true,
+    image: image.annotationSourceUrl
+      ? { src: image.annotationSourceUrl, initialStrokes: image.annotationStrokes, annotationFallbackSrc: image.src }
+      : undefined,
+  };
+}

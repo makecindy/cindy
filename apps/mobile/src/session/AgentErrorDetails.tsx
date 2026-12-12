@@ -15,15 +15,15 @@ import {
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Local disclosure only: never retries a request or changes the persisted error. */
 export function AgentErrorDetails({
   message,
   actions,
+  explainButton,
   onDiagnose,
 }: {
   message: string;
   actions?: ReactNode;
-  /** Offered only after the user expands details; the caller decides where diagnosis happens. */
+  explainButton?: ReactNode;
   onDiagnose?: () => void;
 }) {
   const { t } = useTranslation();
@@ -37,6 +37,7 @@ export function AgentErrorDetails({
     <View>
       <View style={styles.actions}>
         {actions}
+        {explainButton}
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}

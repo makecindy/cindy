@@ -1,17 +1,19 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const scopeMocks = vi.hoisted(() => ({
   owner: 'cloud-a',
+  dir: '',
   join: null as unknown as (...parts: string[]) => string,
   claimLegacy: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn(() => '/tmp/xdt-maker-test'),
+    getPath: vi.fn(() => scopeMocks.dir),
   },
 }));
 
@@ -26,7 +28,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 
 vi.mock('../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) =>
-    scopeMocks.join('/tmp/xdt-maker-test', 'owners', scopeMocks.owner, ...parts),
+    scopeMocks.join(scopeMocks.dir, 'owners', scopeMocks.owner, ...parts),
   claimLegacyImPath: scopeMocks.claimLegacy,
 }));
 
@@ -42,11 +44,22 @@ import {
   writeImDefaultSettingsPatch,
 } from '../defaultSettingsStore';
 
-const settingsDir = '/tmp/xdt-maker-test';
+const settingsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-im-defaults-'));
 const settingsFile = () =>
   path.join(settingsDir, 'owners', scopeMocks.owner, 'im-default-settings.json');
 
 describe('im default settings store', () => {
+  it('keeps automatic defaults sparse and retains explicit old-model overrides until reset', () => {
+    writeImDefaultSettingsPatch({ groupPermissionMode: 'bypassPermissions' }, 'feishu');
+    expect(readImDefaultSettings('feishu').agents['claude-code'].model).toBe('');
+    expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')).channels.feishu).toEqual({ groupPermissionMode: 'bypassPermissions' });
+    const manual = { providerId: 'openai', model: 'old-but-explicit', effort: 'high' as const };
+    writeImDefaultSettingsPatch({ agentKind: 'codex', agents: { codex: manual } }, 'feishu');
+    expect(readImDefaultSettings('feishu').agents.codex).toEqual(manual);
+    writeImDefaultSettingsPatch({ agentKind: IM_DEFAULT_SETTINGS.agentKind, agents: IM_DEFAULT_SETTINGS.agents }, 'feishu');
+    expect(readImDefaultSettings('feishu').groupPermissionMode).toBe('bypassPermissions');
+    expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')).channels.feishu).toEqual({ groupPermissionMode: 'bypassPermissions' });
+  });
   it('persists the shared location per channel and can switch back to local', () => {
     const route = { ...IM_DEFAULT_SETTINGS.agents.codex, providerId: 'openai', agentDeviceId: 'share:alice' };
     writeImDefaultSettingsPatch({ agentKind: 'codex', agents: { codex: route } }, 'feishu');
@@ -56,6 +69,7 @@ describe('im default settings store', () => {
     expect(readImDefaultSettings('feishu').agents.codex.agentDeviceId).toBeUndefined();
   });
   beforeEach(() => {
+    scopeMocks.dir = settingsDir;
     scopeMocks.join = path.join;
     scopeMocks.owner = 'cloud-a';
     scopeMocks.claimLegacy.mockReset();
@@ -91,11 +105,9 @@ describe('im default settings store', () => {
 
     const merged = previewImDefaultSettingsPatch({ groupPermissionMode: 'bypassPermissions' }, 'feishu');
 
-    // 合并结果包含补丁效果, 路由轴与现状一致 —— 调用方据此判断路由指纹是否变化。
     expect(merged.groupPermissionMode).toBe('bypassPermissions');
     expect(merged.agentKind).toBe(before.agentKind);
     expect(merged.agents).toEqual(before.agents);
-    // 预览不写盘。
     expect(readImDefaultSettings('feishu')).toEqual(before);
   });
 
@@ -121,7 +133,6 @@ describe('im default settings store', () => {
         },
       },
     });
-    // Legacy flat fields preserved for old app versions
     expect(persisted.agentKind).toBe(IM_DEFAULT_SETTINGS.agentKind);
     expect(persisted.agents).toBeDefined();
   });
@@ -178,7 +189,6 @@ describe('im default settings store', () => {
         },
       },
     });
-    // Legacy flat fields mirror global route for backward compatibility
     expect(persisted.agentKind).toBe(IM_DEFAULT_SETTINGS.agentKind);
     expect(persisted.agents).toEqual({
       'claude-code': {
@@ -191,10 +201,9 @@ describe('im default settings store', () => {
         model: 'gpt-5.5',
         effort: 'high',
       },
-      // legacy root mirror 是 resolved 满射快照(global 才做 diff),pi 槽为系统默认。
       pi: {
         providerId: null,
-        model: 'claude-sonnet-5',
+        model: '',
         effort: 'high',
       },
     });
@@ -305,9 +314,6 @@ describe('im default settings store', () => {
   );
 
   it('detects legacy files even when v2 defaults are merged in by createOverrideSettingsFile', () => {
-    // createOverrideSettingsFile calls normalize({ ...defaults(), ...overrides }).
-    // For a v1 file the overrides are flat route fields; defaults inject
-    // schemaVersion/global/channels. Legacy detection must still trigger.
     const v2Defaults = {
       schemaVersion: 2,
       global: IM_DEFAULT_SETTINGS,
@@ -318,7 +324,6 @@ describe('im default settings store', () => {
       },
     };
 
-    // Case 1: v1 file with scalar fields (providerId/model/effort)
     const v1WithScalars = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', effort: 'high' };
     const merged1 = { ...v2Defaults, ...v1WithScalars };
     const migrated1 = __testing.normalizeDocument(merged1);
@@ -326,7 +331,6 @@ describe('im default settings store', () => {
     expect(migrated1.global.agents.codex.providerId).toBe('openai');
     expect(migrated1.channels.feishu).toEqual(migrated1.global);
 
-    // Case 2: v1 file with only agentKind (no scalar fields)
     const v1AgentOnly = { agentKind: 'codex' };
     const merged2 = { ...v2Defaults, ...v1AgentOnly };
     const migrated2 = __testing.normalizeDocument(merged2);
@@ -334,7 +338,6 @@ describe('im default settings store', () => {
     expect(migrated2.channels.feishu.agentKind).toBe('codex');
     expect(migrated2.channels.discord.agentKind).toBe('codex');
 
-    // Case 3: v1 file with only agents (user changed model/provider, kept default agent)
     const v1AgentsOnly = {
       agents: {
         'claude-code': { providerId: 'anthropic', model: 'claude-sonnet-4-8', effort: 'high' },
@@ -349,9 +352,6 @@ describe('im default settings store', () => {
   });
 
   it('does not misidentify a v2 file with partial global as legacy after channel edit', () => {
-    // Simulate: user customizes global, then edits one channel. The on-disk v2
-    // file has a partial `global` override and full root `agents` mirror.
-    // After defaults merge this must NOT trigger legacy migration.
     const v2Defaults = {
       schemaVersion: 2,
       global: IM_DEFAULT_SETTINGS,
@@ -371,10 +371,8 @@ describe('im default settings store', () => {
     const merged = { ...v2Defaults, ...v2FileOverrides };
     const result = __testing.normalizeDocument(merged);
 
-    // Must preserve per-channel data, NOT flatten everything from global
     expect(result.channels.feishu.agentKind).toBe('codex');
     expect(result.channels.feishu.agents.codex.providerId).toBe('openai');
-    // Discord should remain at defaults (not overwritten by global's codex)
     expect(result.channels.discord.agentKind).toBe(IM_DEFAULT_SETTINGS.agentKind);
   });
 
@@ -426,7 +424,6 @@ describe('im default settings store', () => {
     expect(readImDefaultSettings('feishu').groupPermissionMode).toBe('auto');
     writeImDefaultSettingsPatch({ groupPermissionMode: 'bypassPermissions' }, 'feishu');
     expect(readImDefaultSettings('feishu').groupPermissionMode).toBe('bypassPermissions');
-    // 其它渠道不受影响, 跟随系统默认。
     expect(readImDefaultSettings('discord').groupPermissionMode).toBe('auto');
     expect(readImDefaultSettingsState('feishu').customizedKeys).toContain(
       'groupPermissionMode',
@@ -436,7 +433,6 @@ describe('im default settings store', () => {
     expect(readImDefaultSettings('feishu').groupPermissionMode).toBe('auto');
     expect(readImDefaultSettingsState('feishu').isCustomized).toBe(false);
 
-    // override 清空后文件整体删除(createOverrideSettingsFile 清理语义)。
     const persisted = fs.existsSync(settingsFile())
       ? JSON.parse(fs.readFileSync(settingsFile(), 'utf-8'))
       : {};
@@ -458,11 +454,6 @@ describe('im default settings store', () => {
     expect(migrated.channels.feishu.groupPermissionMode).toBe('auto');
   });
 
-  /**
-   * 存量兼容: 该设置项最初叫「群聊 /ctr 新建任务权限档」, 键名 groupCtrPermissionMode。
-   * 作用域扩到「群里新建的所有会话」后键名改了, 已经存过旧键的用户升级后什么都不做,
-   * 原来选的档位必须照旧生效(漏这条 = 用户的完全访问被静默改回自动审批)。
-   */
   it('keeps a legacy groupCtrPermissionMode value after the key rename', () => {
     const legacy = {
       agentKind: IM_DEFAULT_SETTINGS.agentKind,
@@ -478,7 +469,6 @@ describe('im default settings store', () => {
     expect(migrated.global.groupPermissionMode).toBe('bypassPermissions');
     expect(migrated.channels.feishu.groupPermissionMode).toBe('bypassPermissions');
 
-    // 新键同时在场时新键胜出(写侧只写新键, 旧键只是历史残留)。
     const both = __testing.normalize({
       ...legacy,
       groupPermissionMode: 'auto' as const,
@@ -491,5 +481,75 @@ describe('im default settings store', () => {
     const persisted = JSON.parse(fs.readFileSync(settingsFile(), 'utf-8'));
     expect(persisted.channels.feishu.groupPermissionMode).toBe('bypassPermissions');
     expect(persisted.channels.feishu.groupCtrPermissionMode).toBeUndefined();
+  });
+
+  it('persists, clears, and safely normalizes plugin engine (acp) defaults', () => {
+    const acpRoute = {
+      providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+      model: 'gemini-4-neon',
+      effort: 'high' as const,
+      agentDeviceId: 'mini',
+    };
+    writeImDefaultSettingsPatch({ agentKind: 'acp', agents: { acp: acpRoute } }, 'feishu');
+    const saved = readImDefaultSettings('feishu');
+    expect(saved.agentKind).toBe('acp');
+    expect(saved.agents.acp).toEqual(acpRoute);
+
+    writeImDefaultSettingsPatch(
+      { agentKind: 'claude-code', agents: { acp: { providerId: null, model: '', effort: '' } } },
+      'feishu',
+    );
+    expect(readImDefaultSettings('feishu').agents.acp).toBeUndefined();
+
+    const orphan = __testing.normalize({ agentKind: 'acp', agents: IM_DEFAULT_SETTINGS.agents });
+    expect(orphan.agentKind).toBe(IM_DEFAULT_SETTINGS.agentKind);
+  });
+
+  it('preserves modelGroup on effort-only patches and clears it when concrete route identity changes', () => {
+    writeImDefaultSettingsPatch({
+      agentKind: 'codex',
+      modelGroup: 'coding',
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'high' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu').modelGroup).toBe('coding');
+
+    writeImDefaultSettingsPatch({
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'xhigh' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu')).toMatchObject({
+      modelGroup: 'coding',
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'xhigh' } },
+    });
+
+    writeImDefaultSettingsPatch({
+      agents: { codex: { providerId: 'openai', model: 'gpt-5-mini', effort: 'xhigh' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu').modelGroup).toBeUndefined();
+  });
+
+  it('preserves modelGroup when IM default settings preview resolves to a plugin engine (acp)', () => {
+    writeImDefaultSettingsPatch({
+      agentKind: 'acp',
+      modelGroup: 'dashen',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:antigravity:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+          agentDeviceId: null,
+        },
+      },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu')).toMatchObject({
+      agentKind: 'acp',
+      modelGroup: 'dashen',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:antigravity:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+        },
+      },
+    });
   });
 });

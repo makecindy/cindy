@@ -6,11 +6,17 @@ import {
 } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 
 describe('remote session write guard', () => {
-  it('blocks writes only for disconnected cached device-link sessions', () => {
+  it('blocks writes for disconnected and still-unverified (connecting) device-link sessions', () => {
     expect(
       isRemoteSessionWriteBlocked({
         deviceLinkDeviceId: 'device-1',
         deviceLinkConnectionStatus: 'disconnected',
+      }),
+    ).toBe(true);
+    expect(
+      isRemoteSessionWriteBlocked({
+        deviceLinkDeviceId: 'device-1',
+        deviceLinkConnectionStatus: 'connecting',
       }),
     ).toBe(true);
 

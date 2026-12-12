@@ -7,7 +7,6 @@ import type { ProviderGroupMemberStatus } from '../../../shared/providerGroup';
 
 type VersionStatus = Pick<ProviderGroupMemberStatus, 'appVersion' | 'guestSupport'>;
 
-/** 版本和更新提示并入名称行，未知信息只在悬停说明中展开。 */
 export function GroupMemberVersion({ status }: { status: VersionStatus | undefined }) {
   const { t } = useTranslation();
   const needsUpdate = status?.guestSupport === 'needs-update';
@@ -22,7 +21,6 @@ export function GroupMemberVersion({ status }: { status: VersionStatus | undefin
   );
 }
 
-/** 整个名称按钮可悬停或聚焦查看说明，不额外增加按钮或常驻信息行。 */
 export function GroupMemberDetailsButton({ status, ...props }: {
   status: VersionStatus | undefined;
 } & ComponentPropsWithoutRef<'button'>) {

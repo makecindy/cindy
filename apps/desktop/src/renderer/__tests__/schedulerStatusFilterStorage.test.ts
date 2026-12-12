@@ -1,15 +1,3 @@
-/**
- * schedulerStatusFilterStorage — Automation status 筛选持久化回归(issue #75)
- * ---------------------------------------------------------------------------
- * 覆盖:
- *   1. 无记录 → 默认 'all'
- *   2. persist → load 往返恢复('all' / 'paused')
- *   3. 非法 / 损坏的 localStorage 值 → 静默回退默认,不抛错
- *   4. localStorage 抛错(disabled / quota)→ load 回默认、persist 不抛
- *
- * 项目 vitest env=node,无 window。用 vi.stubGlobal 注入最小 localStorage
- * (与 newMakerDraft.test.ts 同范式)。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -55,7 +43,6 @@ describe('scheduler statusFilter persistence', () => {
   });
 
   it('ignores invalid stored values and falls back to the default', () => {
-    // 'expired' 不是 filter 选项(视觉上折进 active 桶),历史残留 / 手改坏值都回默认
     memStorage.setItem('xdt:scheduler.statusFilter', 'expired');
     expect(loadStatusFilter()).toBe('all');
 

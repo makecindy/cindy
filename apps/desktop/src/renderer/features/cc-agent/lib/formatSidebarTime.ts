@@ -1,22 +1,3 @@
-/**
- * formatSidebarTime — Sidebar SessionItem 右侧最近活动时间的简短展示
- *
- * 规则参考 Codex Desktop projectless conversation 列表：
- *   - 1 分钟内：刚刚 / now
- *   - 1 小时内：N 分钟
- *   - 1 天内：N 小时
- *   - 1 周内：N 天
- *   - 1 月内：N 周
- *   - 1 年内：N 月
- *   - 更早：N 年
- *
- * 不带 hover-tick 逻辑——sidebar 几百条 session 全部都不动，刷新只在重新挂载/进入新一天时
- * 自然发生即可，不需要 setInterval。
- *
- * i18n: 调用方在 React 组件里把 t 函数传进来（i18next 不支持脱离 React 取 t）；
- *   未传 t 时退回到英文兜底，避免渲染层调用链路出错。
- */
-
 type TFunc = (key: string, options?: Record<string, unknown>) => string;
 
 function pad2(n: number): string {
@@ -107,7 +88,6 @@ export function formatSidebarFutureTime(ms: number | undefined, t?: TFunc, now: 
   return tr(t, 'ccAgent.time.future.year', `in ${count}y`, { count });
 }
 
-/** 完整时间 — 给 <time> title 属性用，鼠标悬停显示 ISO 风格的完整日期。 */
 export function formatSidebarTimeAbsolute(iso: string | undefined): string {
   if (!iso) return '';
   const ms = new Date(iso).getTime();

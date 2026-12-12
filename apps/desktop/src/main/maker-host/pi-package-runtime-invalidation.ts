@@ -2,15 +2,6 @@ import type { AgentEvent, Maker, Session, PiManagedPackageRuntimeConvergence } f
 
 import type { PiPackagesChangeOrigin } from './pi-package-store.js';
 
-/**
- * Stop every live local ordinary Pi runtime after Settings changes the managed
- * package roster. Pi loads extensions only at process startup, so leaving an
- * existing process alive would make the Settings state a lie: disabled code
- * could keep exposing tools, or a newly enabled package would remain absent.
- *
- * Remote and Review runtimes never load this local managed-package roster and
- * are deliberately outside this invalidation boundary.
- */
 export interface PiPackageRuntimeInvalidationResult {
   requestedSessionIds: string[];
   failedSessionIds: string[];
@@ -30,10 +21,6 @@ export async function invalidateLocalPiPackageRuntimesForObservedChange(
   origin: PiPackagesChangeOrigin,
 ): Promise<PiPackageRuntimeInvalidationResult | null> {
   if (origin !== 'external-runtime') return null;
-  // Cross-process token edges do not name install vs disable. Positive
-  // Settings mutations defer until the product terminal; default the same
-  // here so a busy Pi is not torn down mid-turn. Idle runtimes still close
-  // immediately inside closeAfterCurrentTurn.
   return invalidateLocalPiPackageRuntimes(maker, {
     afterCurrentTurn: true,
     failureEvent: () => ({
@@ -54,7 +41,6 @@ export interface PiPackageRuntimeInvalidationSnapshot {
   entries: readonly PiPackageRuntimeSnapshotEntry[];
 }
 
-/** Fence startup and bind the exact runtime instances that predate the mutation. */
 export async function captureLocalPiPackageRuntimeInvalidationSnapshot(
   maker: InvalidationMaker,
 ): Promise<PiPackageRuntimeInvalidationSnapshot> {
@@ -69,14 +55,12 @@ export async function captureLocalPiPackageRuntimeInvalidationSnapshot(
         metadataFailed: meta === null,
       };
     } catch {
-      // Unknown metadata cannot safely cross the remote/Review boundary.
       return { session, eligible: false, metadataFailed: true };
     }
   }));
   return { entries };
 }
 
-/** Retire only exact instances captured at the durable mutation edge. */
 export async function invalidateLocalPiPackageRuntimeSnapshot(
   maker: InvalidationMaker,
   snapshot: PiPackageRuntimeInvalidationSnapshot,
@@ -107,7 +91,6 @@ export async function invalidateLocalPiPackageRuntimeSnapshot(
   };
 }
 
-/** A tool receipt is not a consumed result: retain every in-flight caller/sibling. */
 export async function settleLocalPiPackageRuntimeSnapshot(
   maker: InvalidationMaker,
   snapshot: PiPackageRuntimeInvalidationSnapshot,
@@ -126,8 +109,6 @@ export async function settleLocalPiPackageRuntimeSnapshot(
       ? { runtimeConvergence: 'partial', recoveryAction: 'restart-cindy-to-refresh-packages' }
       : { runtimeConvergence: result.deferredSessionIds?.length ? 'deferred' : 'complete' };
     if (publishOutcome && caller && caller.getStatus() !== 'closed') {
-      // Queue insertion is not delivery. Keep the exact caller's existing lease
-      // until Session fans out this receipt, even if its done arrived first.
       await new Promise<void>((resolve, reject) => {
         let receipt: AgentEvent | undefined;
         const seen = new Set<AgentEvent>();
@@ -136,7 +117,7 @@ export async function settleLocalPiPackageRuntimeSnapshot(
           else if (!receipt) seen.add(event);
         });
         const unsubscribeStatus = caller.onStatusChange((status) => {
-          if (status === 'closed') finish(); // Explicit close must still win.
+          if (status === 'closed') finish();
         });
         const timer = setTimeout(() => finish(new Error('Pi package convergence receipt delivery timed out')), 10_000);
         function finish(error?: Error) {

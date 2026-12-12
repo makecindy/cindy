@@ -26,6 +26,7 @@ function setup(overrides: Partial<AgentAppUpdateDeps> = {}) {
   const deps: AgentAppUpdateDeps = {
     appVersion: () => '0.1.86',
     platform: 'darwin',
+    supportsUnattendedInstall: () => true,
     pid: 100,
     now: () => 1_000,
     check: vi.fn(async () => ({
@@ -67,7 +68,6 @@ function setup(overrides: Partial<AgentAppUpdateDeps> = {}) {
   return {
     deps,
     service: createAgentAppUpdateService(deps),
-    /** Latest restart record, or null. */
     getMarker: () => records.at(-1) ?? null,
     getRecords: () => [...records],
     setMarker: (value: AgentAppUpdateMarker | null) => {
@@ -154,7 +154,6 @@ describe('Agent app update install', () => {
     await expect(service.install(caller)).resolves.toMatchObject(expected);
     expect(deps.apply).not.toHaveBeenCalled();
     expect(deps.marker.add).not.toHaveBeenCalled();
-    // The flow is released: a later request raises a fresh card.
     await service.install(caller);
     expect(deps.requestHostPermission).toHaveBeenCalledTimes(2);
   });
@@ -245,7 +244,6 @@ describe('Agent app update install', () => {
       expect.stringMatching(/^agent-app-update:/),
       'update.agentInstall.failed update.agentInstall.reasons.downloadFailed update.agentInstall.retryHint',
     );
-    // Released after the failure.
     await service.install(caller);
     expect(deps.requestHostPermission).toHaveBeenCalledTimes(2);
   });
@@ -296,10 +294,7 @@ describe('Agent app update install', () => {
     await flush();
     expect(restartAllowed).toBe(false);
     expect(harness.deps.notify).not.toHaveBeenCalled();
-    // No restart happened, so no restart record is left on disk.
     expect(harness.deps.marker.add).not.toHaveBeenCalled();
-    // The notice waits in memory until the confirming account is active again
-    // (a fresh sign-in: same account id, new scope object).
     harness.switchOwner({ ownerId: 'owner-a' });
     await harness.service.deliverPendingResult();
     expect(harness.deps.notify).toHaveBeenCalledOnce();
@@ -325,7 +320,6 @@ describe('Agent app update install', () => {
     await flush();
     expect(notify).toHaveBeenCalledOnce();
     expect(harness.getMarker()).toBeNull();
-    // The next install request first retries the pending notice, then proceeds.
     await expect(harness.service.install(caller)).resolves.toMatchObject({ status: 'started' });
     expect(notify).toHaveBeenCalledTimes(2);
     expect(notify.mock.calls[0]![2]).toBe(notify.mock.calls[1]![2]);
@@ -340,11 +334,9 @@ describe('Agent app update install', () => {
         return { status: 'failed' as const, reason: 'x', errorCode: 'relaunch_cancelled' };
       }),
     });
-    // Two failed installs from two tasks, both queued while their account is away.
     await harness.service.install(caller);
     await flush();
     harness.switchOwner(ownerA);
-    // The second request's opportunistic retry hits a busy database, so task-1 stays queued.
     vi.mocked(harness.deps.notify).mockRejectedValueOnce(new Error('database busy'));
     await harness.service.install({ sessionId: 'task-2', sessionInstanceId: 'instance-2' });
     await flush();
@@ -375,7 +367,6 @@ describe('Agent app update install', () => {
     }
     harness.switchOwner(ownerA);
     await harness.service.deliverPendingResult();
-    // Every task got its notice (some on a later request's retry), none was dropped.
     expect(new Set(vi.mocked(harness.deps.notify).mock.calls.map((call) => call[1])).size).toBe(25);
   });
 
@@ -436,7 +427,6 @@ describe('Agent app update install', () => {
     await harness.service.deliverPendingResult();
     await harness.service.install(caller);
     await flush();
-    // Both survive on disk, so the earlier task's result outlives this restart too.
     expect(harness.getRecords().map((record) => record.requestId)).toEqual([
       'earlier',
       expect.any(String),
@@ -476,12 +466,20 @@ describe('Agent app update install', () => {
     expect(deps.apply).not.toHaveBeenCalled();
   });
 
-  it('mentions the Linux password prompt only on Linux', async () => {
-    const { deps, service } = setup({ platform: 'linux', countOtherRunningTasks: vi.fn(() => 0) });
+  it.each([
+    { platform: 'linux' as const, unattended: false, warns: true },
+    { platform: 'linux' as const, unattended: true, warns: false },
+  ])('mentions the Linux password prompt on $platform only when unattended=$unattended is false', async ({ platform, unattended, warns }) => {
+    const { deps, service } = setup({
+      platform,
+      supportsUnattendedInstall: () => unattended,
+      countOtherRunningTasks: vi.fn(() => 0),
+    });
     await service.install(caller);
     const card = vi.mocked(deps.requestHostPermission).mock.calls[0]![2];
     expect(card.description).toContain('update.agentInstall.noOtherTasks');
-    expect(card.description).toContain('update.agentInstall.linuxAuth');
+    if (warns) expect(card.description).toContain('update.agentInstall.linuxAuth');
+    else expect(card.description).not.toContain('update.agentInstall.linuxAuth');
   });
 
   it('warns about background work instead of claiming nothing else is running', async () => {
@@ -614,7 +612,6 @@ describe('Agent auto update switch and hint', () => {
       title: 'update.agentAutoUpdate.enableTitle',
     });
     expect(deps.writeAutoUpdate).toHaveBeenCalledWith(true);
-    // Already enabled: no card, no write.
     await expect(service.setAutoUpdate(caller, true)).resolves.toMatchObject({
       status: 'unchanged',
     });
@@ -655,5 +652,16 @@ describe('Agent auto update switch and hint', () => {
     const enabled = setup({ readAutoUpdate: () => true });
     await expect(enabled.service.check(caller)).resolves.toMatchObject({ autoUpdateEnabled: true });
     expect(await enabled.service.check(caller)).not.toHaveProperty('autoUpdateHint');
+  });
+
+  it('neither hints nor enables auto update where unattended install is impossible', async () => {
+    const { deps, service } = setup({ platform: 'linux', supportsUnattendedInstall: () => false });
+    expect(await service.check(caller)).not.toHaveProperty('autoUpdateHint');
+    await expect(service.setAutoUpdate(caller, true)).resolves.toMatchObject({
+      status: 'unsupported',
+      autoUpdateEnabled: false,
+    });
+    expect(deps.requestHostPermission).not.toHaveBeenCalled();
+    expect(deps.writeAutoUpdate).not.toHaveBeenCalled();
   });
 });

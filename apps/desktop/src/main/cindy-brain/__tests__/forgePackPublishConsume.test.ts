@@ -47,7 +47,6 @@ describe('consumeForgePackForPublish', () => {
         boundaryPending: true,
       }),
     ).toEqual({ kind: 'rejected', reason: 'session-boundary-pending' });
-    // Excludes the wrong order "consume then check boundary": the same ticket remains usable.
     expect(
       consumeForgePackForPublish(controller, {
         token: staged.ticket,

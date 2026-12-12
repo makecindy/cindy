@@ -8,6 +8,8 @@ import {
   parsePluginConnectionOffer,
   parsePluginConnectionInput,
   parsePluginAuthorizationOffer,
+  parsePluginAuthorizationRequest,
+  type PluginOauthCallback,
   parsePluginDeviceOffer,
   parseInputHandoffOffer,
   parseInputHandoffPresentation,
@@ -26,17 +28,14 @@ const object = (v: unknown): Record<string, unknown> => {
     throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
   return v as Record<string, unknown>;
 };
-/** Presentation/inputs remain in a dedicated native form. The execution Host owns exchange, vault save and result. */
 export async function runMobilePluginAuthorization(deps: {
   crypto: PluginOauthCrypto;
   invoke(request: PluginOauthRequest): Promise<unknown>;
   action: PluginOauthAction;
   kind: "oauth" | "secret" | "connection" | "input";
   secretPresentation?: PluginSecretPresentation;
-  /** 代输入: the exact step the owner answered, and the answer. */
   inputPresentation?: InputHandoffPresentation;
   inputSubmission?: InputHandoffSubmission;
-  /** 代输入 screenshot step: show the sealed picture, then return the owner's tap or typing. */
   inputPicture?(picture: InputHandoffPicture): Promise<InputHandoffSubmission>;
   connectionPresentation?: PluginConnectionPresentation;
   inputSecret?: string;
@@ -46,9 +45,11 @@ export async function runMobilePluginAuthorization(deps: {
     code: string | undefined,
     expiresAt: number,
   ): Promise<void>;
+  receiveLoopback?(request: { url: string; callbackUrl: string; state: string }, expiresAt: number, signal: AbortSignal): Promise<PluginOauthCallback>;
   clearInput(): void;
   assertCurrent(): void;
   pause(): Promise<void>;
+  isForeground?(): boolean;
   now?(): number;
 }): Promise<void> {
   const now = deps.now ?? Date.now,
@@ -105,6 +106,35 @@ export async function runMobilePluginAuthorization(deps: {
       );
       if (result.accepted !== true) throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
     };
+    const receiveLoopback = async (request: { url: string; callbackUrl: string; state: string }) => {
+      if (!deps.receiveLoopback) throw new Error("PLUGIN_OAUTH_UPDATE_REQUIRED");
+      const abort = new AbortController();
+      let checking = false;
+      const monitor = setInterval(() => {
+        if (checking || deps.isForeground?.() === false) return;
+        checking = true;
+        void (async () => {
+          try {
+            deps.assertCurrent();
+            const status = object(await deps.invoke({ op: "status", id: id! }));
+            deps.assertCurrent();
+            if (!["authorizing", "starting"].includes(String(status.phase))) abort.abort();
+          } catch { if (deps.isForeground?.() !== false) abort.abort(); }
+          finally { checking = false; }
+        })();
+      }, 600);
+      try {
+        const value = await deps.receiveLoopback(request, deadline, abort.signal);
+        while (deps.isForeground?.() === false) {
+          deps.assertCurrent();
+          if (now() >= deadline) throw new Error("PLUGIN_OAUTH_CLOSED");
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        deps.assertCurrent();
+        if (now() >= deadline) throw new Error("PLUGIN_OAUTH_CLOSED");
+        return value;
+      } finally { clearInterval(monitor); abort.abort(); }
+    };
     while (now() < deadline) {
       await deps.pause();
       deps.assertCurrent();
@@ -132,14 +162,12 @@ export async function runMobilePluginAuthorization(deps: {
         )
           throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
         const offer = parseInputHandoffOffer(raw);
-        // The owner answered exactly this step; anything else is a newer screen.
         if (
           JSON.stringify(offer.presentation) !==
           JSON.stringify(parseInputHandoffPresentation(deps.inputPresentation))
         )
           throw new Error("INPUT_HANDOFF_STALE");
         if (offer.picture) {
-          // Only a caller that asked for this step's picture receives it; a prepared form answer never does.
           if (!deps.inputPicture || deps.inputSubmission)
             throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
           deps.inputSubmission = await deps.inputPicture(offer.picture);
@@ -179,9 +207,12 @@ export async function runMobilePluginAuthorization(deps: {
         if (caps.authorizationV1 !== true)
           throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
         const offer = parsePluginAuthorizationOffer(raw);
-        // A computer loopback callback cannot be reinterpreted as the phone's localhost.
-        if (offer.request.kind === "loopback")
-          throw new Error("PLUGIN_AUTHORIZATION_COMPUTER_CALLBACK");
+        if (offer.request.kind === "loopback") {
+          const value = await receiveLoopback(offer.request);
+          await deliver({ ...value, state: offer.state });
+          opened = true;
+          continue;
+        }
         await deps.showAuthorization(
           offer.request.url,
           offer.request.kind === "device" ? offer.request.userCode : undefined,
@@ -199,7 +230,6 @@ export async function runMobilePluginAuthorization(deps: {
         );
         await deliver({ kind: "device-opened", state: offer.state });
       } else {
-        // Legacy PKCE loopback offers need the computer's callback listener.
         oauthExact(raw, [
           "authorizeUrl",
           "callbackUrl",
@@ -207,7 +237,9 @@ export async function runMobilePluginAuthorization(deps: {
           "corsOrigins",
           "state",
         ]);
-        throw new Error("PLUGIN_AUTHORIZATION_COMPUTER_CALLBACK");
+        const request = parsePluginAuthorizationRequest({ kind: "loopback", url: raw.authorizeUrl, callbackUrl: raw.callbackUrl, state: raw.state });
+        if (request.kind !== "loopback") throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
+        await deliver(await receiveLoopback(request));
       }
       opened = true;
     }

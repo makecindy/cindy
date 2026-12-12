@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useStreamFadePreference — 覆盖 override 语义(规则 20):
- *  - 默认 'on'(动效开启);localStorage 只存 override
- *  - 切 'off' → 写入;切回 'on' → 删除 key(清 override)
- *  - 非法存储值回落默认
- *  - useStreamFadeEnabled 订阅联动:设置页切换后消息渲染侧即时拿到新值
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 

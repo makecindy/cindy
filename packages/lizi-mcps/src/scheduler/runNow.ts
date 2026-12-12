@@ -1,10 +1,3 @@
-/**
- * scheduler/runNow.ts — schedule_run_now tool
- *
- * 立即触发一次。不改 nextFireAt / lastFiredAt（这些只由 cron-driven fire 推进），
- * 但会 emit 'changed' 让 GUI 历史抽屉刷新。
- */
-
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';
@@ -24,7 +17,11 @@ export function registerScheduleRunNowTool(
       id: z.string().min(1).describe('要立即触发的 schedule id'),
       ...writeDeviceShape,
     },
-    handler: async ({ id, device }) =>
-      runOnDevice(deps, device, (scheduler) => scheduler.runNow(id), { op: 'run-now', args: [id] }),
+    handler: async ({ id, device }) => {
+      const expected = deps.getApprovedScheduleGuard?.();
+      return runOnDevice(deps, device,
+        (scheduler) => scheduler.runNow(id, expected ? { expectedSchedule: expected } : undefined),
+        { op: 'run-now', args: expected ? [id, { expectedSchedule: expected }] : [id] });
+    },
   });
 }

@@ -1,0 +1,3 @@
+export const SEMANTIC_VOICE_EXIT_ENABLED = true;
+
+export const SEMANTIC_VOICE_EXIT_MAX_CHARACTERS = 512;

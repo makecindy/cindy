@@ -74,7 +74,7 @@ function makeHarness(overrides: HarnessOverrides = {}) {
             ? 'pi'
             : null;
       return kind
-        ? { kind, role: 'task-host', instanceId: `start:${pid}` }
+        ? { kind, role: 'task-host', sessionId: null, instanceId: `start:${pid}` }
         : null;
     },
     selfPid: SELF_PID,
@@ -114,7 +114,6 @@ describe('createProcessMonitorSampler', () => {
         osRow({ pid: 501, ppid: SELF_PID, cmdLineLower: 'x claude-marker y', cpuPercent: 10, memoryKb: 100 }),
         osRow({ pid: 502, ppid: 501, cmdLineLower: 'bash worker', cpuPercent: 40, memoryKb: 200 }),
         osRow({ pid: 503, ppid: 502, cmdLineLower: 'node mcp', cpuPercent: 5, memoryKb: 300 }),
-        // ppid 不是本进程:哪怕命中 marker 也不算我们的(另一实例的 agent)。
         osRow({ pid: 601, ppid: 999, cmdLineLower: 'claude-marker other', cpuPercent: 99, memoryKb: 999 }),
       ]),
     });
@@ -141,6 +140,7 @@ describe('createProcessMonitorSampler', () => {
         resolveAgentProcessRegistration: (pid) => ({
           kind: 'codex',
           role: pid === 701 ? 'task-host' : 'control-plane-service',
+          sessionId: null,
           instanceId: `instance:${pid}`,
         }),
       },
@@ -214,14 +214,131 @@ describe('createProcessMonitorSampler', () => {
     });
   });
 
+  it('任务标题后台解析:首帧不带,解析完成后下一帧生效;失败与无归属只丢标题', async () => {
+    const lookups: string[] = [];
+    const { sampler } = makeHarness({
+      snapshot: snapshotOf([
+        osRow({ pid: 901, ppid: SELF_PID, cmdLineLower: 'pi-marker one' }),
+        osRow({ pid: 902, ppid: SELF_PID, cmdLineLower: 'pi-marker two' }),
+        osRow({ pid: 903, ppid: SELF_PID, cmdLineLower: 'pi-marker three' }),
+      ]),
+      deps: {
+        resolveAgentProcessRegistration: (pid) =>
+          pid === 901
+            ? { kind: 'pi', role: 'task-host', sessionId: 'session-1', instanceId: `i:${pid}` }
+            : pid === 902
+              ? { kind: 'pi', role: 'task-host', sessionId: 'session-2', instanceId: `i:${pid}` }
+              : { kind: 'pi', role: 'task-host', sessionId: null, instanceId: `i:${pid}` },
+        resolveSessionLabel: (sessionId) => {
+          lookups.push(sessionId);
+          if (sessionId === 'session-1') return Promise.resolve('修复登录页');
+          if (sessionId === 'session-2') return Promise.reject(new Error('db busy'));
+          return Promise.resolve(null);
+        },
+      },
+    });
+    expect(entryByPid(await sampler.sample(), 901)?.sessionLabel).toBeUndefined();
+    expect(lookups).toEqual(['session-1', 'session-2']);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entryByPid(await sampler.sample(), 901)).toMatchObject({
+      sessionLabel: '修复登录页',
+    });
+    expect(entryByPid(await sampler.sample(), 902)?.sessionLabel).toBeUndefined();
+    expect(entryByPid(await sampler.sample(), 903)?.sessionLabel).toBeUndefined();
+    expect(lookups).toEqual(['session-1', 'session-2']);
+  });
+
+  it('标题缓存按 TTL 后台刷新:刷新期间沿用旧值,不阻塞采样', async () => {
+    const { state, sampler } = makeHarness({
+      snapshot: snapshotOf([
+        osRow({ pid: 911, ppid: SELF_PID, cmdLineLower: 'pi-marker host' }),
+      ]),
+      deps: {
+        sessionLabelTtlMs: 5_000,
+        resolveSessionLabel: (sessionId) =>
+          Promise.resolve(sessionId === 'session-9' ? `标题@${state.nowMs}` : null),
+        resolveAgentProcessRegistration: () => ({
+          kind: 'pi',
+          role: 'task-host',
+          sessionId: 'session-9',
+          instanceId: 'inst:911',
+        }),
+      },
+    });
+    await sampler.sample();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
+      sessionLabel: '标题@10000',
+    });
+    state.nowMs += 4_000;
+    expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
+      sessionLabel: '标题@10000',
+    });
+    state.nowMs += 5_100;
+    expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
+      sessionLabel: '标题@10000',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entryByPid(await sampler.sample(), 911)).toMatchObject({
+      sessionLabel: '标题@19100',
+    });
+  });
+
+  it('进程退出后剪枝对应任务的标题缓存', async () => {
+    const lookups: string[] = [];
+    const { state, sampler } = makeHarness({
+      snapshot: snapshotOf([
+        osRow({ pid: 921, ppid: SELF_PID, cmdLineLower: 'pi-marker host' }),
+      ]),
+      deps: {
+        resolveAgentProcessRegistration: () => ({
+          kind: 'pi',
+          role: 'task-host',
+          sessionId: 'session-7',
+          instanceId: 'inst:921',
+        }),
+        resolveSessionLabel: (sessionId) => {
+          lookups.push(sessionId);
+          return Promise.resolve('任务七');
+        },
+      },
+    });
+    await sampler.sample();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entryByPid(await sampler.sample(), 921)).toMatchObject({ sessionLabel: '任务七' });
+    expect(lookups).toEqual(['session-7']);
+
+    state.nowMs += 5_000;
+    state.snapshot = snapshotOf([]);
+    await sampler.sample();
+    state.nowMs += 5_000;
+    state.snapshot = snapshotOf([
+      osRow({ pid: 922, ppid: SELF_PID, cmdLineLower: 'pi-marker host' }),
+    ]);
+    await sampler.sample();
+    expect(lookups).toEqual(['session-7', 'session-7']);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(entryByPid(await sampler.sample(), 922)).toMatchObject({ sessionLabel: '任务七' });
+  });
+
   it('OS 扫描按周期缓存:未过期不重扫,过期后重扫', async () => {
     const { state, sampler } = makeHarness();
     await sampler.sample();
     expect(state.scanCalls).toBe(1);
-    state.nowMs += 2_000; // 未过期
+    state.nowMs += 2_000;
     await sampler.sample();
     expect(state.scanCalls).toBe(1);
-    state.nowMs += 5_000; // 过期
+    state.nowMs += 5_000;
     await sampler.sample();
     expect(state.scanCalls).toBe(2);
   });
@@ -240,7 +357,6 @@ describe('createProcessMonitorSampler', () => {
       osRow({ pid: 700, ppid: SELF_PID, cmdLineLower: 'codex-marker', cpuPercent: null, cpuTimeMs: 2_500, memoryKb: 10 }),
     ]);
     const second = await sampler.sample();
-    // Δcpu 1500ms / Δwall 5000ms = 30%
     expect(entryByPid(second, 700)?.cpuPercent).toBe(30);
   });
 
@@ -314,5 +430,69 @@ describe('createProcessMonitorSampler', () => {
     await Promise.resolve();
 
     expect(entryByPid(await sampler.sample(), 501)?.kind).toBe('agent-claude');
+  });
+
+  it('aggregates registered ACP harness trees as agent-acp, deduplicates Chromium utility, and leaves shared plugin workers untouched', async () => {
+    const nodeServiceCmd =
+      '/applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice';
+    const { sampler } = makeHarness({
+      metrics: [
+        metric({ pid: 801, type: 'Utility', serviceName: 'cindy-ghost-node:_root__agy:child' }),
+        metric({ pid: 810, type: 'Utility', serviceName: 'cindy-ghost-node:_root__agy' }),
+      ],
+      snapshot: snapshotOf([
+        osRow({ pid: 801, ppid: SELF_PID, cmdLineLower: nodeServiceCmd, cpuPercent: 1, memoryKb: 50 }),
+        osRow({ pid: 802, ppid: 801, cmdLineLower: '/users/me/.local/bin/agy acp', cpuPercent: 5, memoryKb: 250 }),
+        osRow({ pid: 803, ppid: 802, cmdLineLower: 'node tsc --noemit', cpuPercent: 120, memoryKb: 900 }),
+        osRow({ pid: 810, ppid: SELF_PID, cmdLineLower: nodeServiceCmd, cpuPercent: 2, memoryKb: 80 }),
+        osRow({ pid: 820, ppid: SELF_PID, cmdLineLower: '/usr/bin/unrelated-helper', cpuPercent: 1, memoryKb: 10 }),
+      ]),
+      deps: {
+        resolveAgentProcessRegistration: (pid) => {
+          if (pid === 801) {
+            return {
+              kind: 'acp',
+              role: 'task-host',
+              sessionId: 'sess-acp-1',
+              label: 'Antigravity',
+              instanceId: 'acp-gen-1',
+            };
+          }
+          if (pid === 820) {
+            return {
+              kind: 'acp',
+              role: 'task-host',
+              sessionId: null,
+              label: 'Spoofed',
+              instanceId: 'acp-gen-2',
+            };
+          }
+          return null;
+        },
+        resolveSessionLabel: (sessionId) => (sessionId === 'sess-acp-1' ? '修构建卡顿' : null),
+      },
+    });
+
+    const first = await sampler.sample();
+    await Promise.resolve();
+    const second = await sampler.sample();
+
+    expect(first.entries.filter((e) => e.pid === 801)).toHaveLength(1);
+    expect(entryByPid(second, 801)).toMatchObject({
+      kind: 'agent-acp',
+      label: 'Antigravity',
+      sessionLabel: '修构建卡顿',
+      cpuPercent: 126,
+      memoryKb: 1200,
+      processCount: 3,
+      terminable: true,
+      processInstanceId: 'acp-gen-1',
+    });
+    expect(entryByPid(second, 810)).toMatchObject({
+      kind: 'utility',
+      label: 'cindy-ghost-node:_root__agy',
+      terminable: false,
+    });
+    expect(entryByPid(second, 820)).toBeUndefined();
   });
 });

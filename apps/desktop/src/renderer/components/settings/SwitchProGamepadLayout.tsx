@@ -12,10 +12,6 @@ import {
 import * as Art from './switchProSilhouette';
 import type { XboxGamepadLayoutProps } from './XboxGamepadLayout';
 
-/**
- * Bindings stay on Apple/Xbox positions (A=bottom, B=right, X=left, Y=top).
- * Switch Pro prints Nintendo letters, so physical B/A/Y/X map onto a/b/x/y.
- */
 export function SwitchProGamepadLayout({
   disabled = false,
   hintFor,

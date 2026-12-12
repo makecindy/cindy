@@ -1,7 +1,6 @@
 export const HOME_SUGGESTION_BATCH_SIZE = 4;
 export const HOME_SUGGESTIONS_HIDDEN_KEY = 'cindy.homeSuggestions.hidden';
 
-// Broad user scenarios, not individual actions such as cleanup/diagnose/organize.
 export const HOME_SUGGESTION_CATALOG = [
   { id: 'storageUsage', category: 'computer' },
   { id: 'whySlow', category: 'computer' },
@@ -34,14 +33,12 @@ export type HomeSuggestionId = (typeof HOME_SUGGESTION_CATALOG)[number]['id'];
 export const HOME_SUGGESTION_IDS = HOME_SUGGESTION_CATALOG.map(({ id }) => id);
 
 export interface HomeSuggestionCandidate {
-  /** Globally unique identity and broad category assigned by the host. */
   id: string;
   category: string;
   pluginId?: string;
   needsInstall?: boolean;
 }
 
-/** Candidates arrive in host priority order; every position shares the same quotas. */
 export function selectHomeSuggestionBatch<T extends HomeSuggestionCandidate>(
   candidates: readonly T[],
   {
@@ -55,7 +52,6 @@ export function selectHomeSuggestionBatch<T extends HomeSuggestionCandidate>(
   const categories = new Set<string>();
   const plugins = new Set<string>();
   let installGuideSelected = false;
-  // A withdrawn candidate cannot be revived just because its old ID was pinned.
   const pinned = candidates.find(({ id }) => id === pinnedId);
   for (const candidate of [...(pinned ? [pinned] : []), ...candidates, ...fallback]) {
     if (
@@ -85,7 +81,6 @@ export function shuffled<T>(items: readonly T[], random: () => number): T[] {
   return result;
 }
 
-/** Give each category an equal draw, regardless of how many topics it contains. */
 export function randomCategoryOrder<T extends HomeSuggestionCandidate>(
   candidates: readonly T[],
   random: () => number,
@@ -102,11 +97,9 @@ export function randomCategoryOrder<T extends HomeSuggestionCandidate>(
 export interface HomeSuggestionBatchState {
   ids: HomeSuggestionId[];
   seenIds: HomeSuggestionId[];
-  /** Largest number of rows displayed in this batch, even after shrinking the window. */
   displayedCount: 2 | 4;
 }
 
-/** Random draws, with unseen topics first and the current visible topics last. */
 export function nextHomeSuggestionBatch(
   previous: HomeSuggestionBatchState | null = null,
   visibleCount: 2 | 4 = HOME_SUGGESTION_BATCH_SIZE,
@@ -129,8 +122,6 @@ export function nextHomeSuggestionBatch(
       random,
     ),
   });
-  // Prepare four rows so resizing preserves the batch. Only visible rows enter history
-  // on the next shuffle; the two hidden rows on narrow screens remain eligible.
   return { ids: selected.map(({ id }) => id), seenIds: [...seen], displayedCount: visibleCount };
 }
 
@@ -161,6 +152,5 @@ export function setHomeSuggestionsHidden(hidden: boolean): void {
     if (hidden) localStorage.setItem(HOME_SUGGESTIONS_HIDDEN_KEY, '1');
     else localStorage.removeItem(HOME_SUGGESTIONS_HIDDEN_KEY);
   } catch {
-    // quota / private mode: keep the in-memory hide from the caller
   }
 }

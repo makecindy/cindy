@@ -1,10 +1,3 @@
-/**
- * memory/errors.ts + _shared.ts 回归 — issue #2341:
- * manager 的 owner 作用域守卫抛的 memory:not-ready 必须翻译成
- * MAKER_MEMORY_NOT_READY, 与「真空库返回 ok+[]」在响应层面可区分;
- * withStore 在 store 操作完成后复核 scope (review #2388 Codex 4th P1)。
- */
-
 import { MemoryError, type MakerMemoryManager } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 
@@ -18,9 +11,11 @@ const mockStore = {
   delete: async () => ({ ok: true as const }),
 };
 
+const memoryScopesFor = (scopeKey: string) => ({ user: 'user:account', project: scopeKey });
+
 function depsWithManager(manager: Partial<MakerMemoryManager>): MemoryMcpDeps {
   return {
-    getManager: () => manager as MakerMemoryManager,
+    getManager: () => ({ memoryScopesFor, ...manager }) as MakerMemoryManager,
     workdir: '/work',
   };
 }
@@ -58,6 +53,9 @@ describe('classifyMemoryError · owner not-ready (#2341)', () => {
     expect(classifyMemoryError(new MemoryError('shard-too-large', 'x')).code).toBe(
       'INVALID_PARAMS',
     );
+    expect(classifyMemoryError(new MemoryError('index-too-large', 'x')).code).toBe(
+      'INVALID_PARAMS',
+    );
     expect(classifyMemoryError(new Error('boom')).code).toBe('INTERNAL');
   });
 });
@@ -71,7 +69,6 @@ describe('withStore · 操作后 scope 复核 (review #2388 Codex 4th P1)', () =
       currentOwnerScopeKey: () => scope,
     };
     const deps = depsWithManager(manager);
-    // fn 执行中模拟登出/切账号: scope 前进
     const result = await withStore(deps, async () => {
       scope = 'cloud:new:2';
       return mockStore.list();
@@ -99,5 +96,46 @@ describe('withStore · 操作后 scope 复核 (review #2388 Codex 4th P1)', () =
     const result = await withStore(depsWithManager(manager), async (s) => s.list());
     expect(result.isError).toBeUndefined();
     expect((result.content[0] as { text?: string }).text ?? "").toContain('"ok": true');
+  });
+});
+
+describe('withStore · 每次打开另一份记忆前按入口账号复核 (评审 Codex P1)', () => {
+  it('第一份读完后账号切换: 不再打开第二份, 也不会在新账号的记忆里继续操作', async () => {
+    let scope = 'cloud:a:1';
+    const opened: string[] = [];
+    const manager: Partial<MakerMemoryManager> = {
+      isEnabled: () => true,
+      currentOwnerScopeKey: () => scope,
+      getStore: async (key: string) => {
+        opened.push(key);
+        return mockStore as never;
+      },
+    };
+    const deleted: string[] = [];
+    const result = await withStore(depsWithManager(manager), async (_store, ctx) => {
+      await ctx.open('project');
+      scope = 'cloud:b:2';
+      const user = await ctx.open('user');
+      deleted.push(`deleted from ${String(user)}`);
+    });
+
+    expect((result.content[0] as { text?: string }).text ?? '').toContain('MAKER_MEMORY_NOT_READY');
+    expect(result.isError).toBe(true);
+    expect(opened).toHaveLength(2);
+    expect(deleted).toEqual([]);
+  });
+
+  it('账号没变: 两份都能打开 (回归)', async () => {
+    const manager: Partial<MakerMemoryManager> = {
+      isEnabled: () => true,
+      currentOwnerScopeKey: () => 'cloud:a:1',
+      getStore: async () => mockStore as never,
+    };
+    const result = await withStore(depsWithManager(manager), async (_store, ctx) => {
+      await ctx.open('project');
+      await ctx.open('user');
+      return 'both';
+    });
+    expect(result.isError).toBeUndefined();
   });
 });

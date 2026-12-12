@@ -5,9 +5,11 @@ import { pathToFileURL } from 'node:url';
 import { createComputerMcpServer, registerGetCurrentSessionIdTool, XdtHelperToolRegistry } from '@cindy/mcps';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { AgentEvent } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { RemoteEventProjection } from '../../controller/eventProjection';
 import { mapExecServerParams, mapExecServerResult, execServerActions } from '../../controller/execServerRelay';
 import { RemoteExecutor } from '../executor';
 import { ExecutorGate } from '../gate';
@@ -19,13 +21,18 @@ let root: string;
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-virtual-workspace-'))); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-/** Agent 写进文件的路径还原到本机时沿用它的分隔符，源码字符串里不会冒出 `\f`、`\b` 这类转义。 */
 function written(local: string, virtual: string): string { return virtual.startsWith('C:') ? local : local.replace(/\\/g, '/'); }
 
-/** 转发给 exec-server 的 Codex 请求里与沙箱有关的字段。 */
 interface MappedSandboxRequest {
   cwd?: string;
-  sandbox: { cwd?: string; userHomeDir?: string; permissions: { file_system: { entries: unknown[] } } };
+  sandbox: {
+    cwd?: string;
+    userHomeDir?: string;
+    windowsSandboxLevel?: unknown;
+    permissions: {
+      file_system: { entries: unknown[] };
+    };
+  };
 }
 
 function setup(virtual: string) {
@@ -83,7 +90,6 @@ describe('virtual workspace', () => {
     expect(fs.readFileSync(path.join(project, 'made.txt'), 'utf8')).toBe('literal ' + project);
     expect(workspace.resolve(target)).toBe(path.join(project, 'made.txt'));
     const read = await executor.callTool('Read', { file_path: target });
-    // 文本文件内容也投影；写回时会还原，避免 Agent 通过中间文件读出本机路径。
     expect(read.content).toEqual([{ type: 'text', text: '1	literal ' + virtual }]);
     const edited = await executor.callTool('Edit', { file_path: target, old_string: project, new_string: 'updated' });
     expect(JSON.stringify(edited)).not.toContain(project.replace(/\\/g, '\\\\'));
@@ -121,7 +127,6 @@ describe('virtual workspace', () => {
   it('keeps closing quotes outside mapped command paths', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     const real = project.replace(/\\/g, '/');
-    // 2026-10 真实事故：单引号路径被映射成 '…mjs'\''，前置检查命令引号失配。
     expect(workspace.mapCommand("node '/Users/agent/workspace/x.mjs'")).toBe(`node '${real}/x.mjs'`);
     expect(workspace.mapCommand("node '/Users/agent/workspace/x.mjs' --flag")).toBe(`node '${real}/x.mjs' --flag`);
     expect(workspace.mapCommand('node "/Users/agent/workspace/x.mjs" https://x/pull/1'))
@@ -140,8 +145,6 @@ describe('virtual workspace', () => {
     await executor.close();
   });
 
-  // 2026-10 实际问题：Agent 在 Windows、任务在 Mac 时，Agent 按 bash 规矩把双引号里的反斜杠写成两个，
-  // 命令原样送到 Mac 执行而找不到目录。
   it('maps bash-escaped Windows virtual paths in commands and Agent text', async () => {
     const virtual = 'C:\\Agent\\workspace';
     const { workspace, project, executor } = setup(virtual);
@@ -151,10 +154,8 @@ describe('virtual workspace', () => {
       .toBe('ls "' + real + '/目录 空格/a.txt"');
     expect(workspace.mapCommand('cd ' + escaped + '\\\\src && ls')).toBe("cd '" + real + "'/src && ls");
     expect(workspace.mapCommand("cat '" + escaped + "\\\\src'")).toBe("cat '" + real + "/src'");
-    // 后面不是目录名的 `\\` 仍是转义，原样留给 shell。
     expect(workspace.mapCommand('printf "%s" "' + escaped + '\\\\dir\\\\"'))
       .toBe('printf "%s" "' + real + '/dir\\\\"');
-    // 回复正文同样还原；本机是 Windows 时保留 Agent 的转义写法。
     const local = process.platform === 'win32'
       ? project.replace(/\\/g, '\\\\') + '\\\\src\\\\a.txt'
       : project + '/src/a.txt';
@@ -164,9 +165,7 @@ describe('virtual workspace', () => {
 
   it('does not treat the leading backslashes of a network share path as an escaped separator', () => {
     const aliases = [{ from: '//server/share/project', to: 'C:\\Agent\\workspace' }];
-    // 本机 → Agent：不认转义写法的方向保持原行为。
     expect(projectPathText('cat \\\\server\\share\\project\\file', aliases)).toBe('cat C:\\Agent\\workspace\\file');
-    // Agent → 本机方向即使认转义，UNC 开头的 `\\server` 也不是转义。
     expect(projectPathText('cat \\\\server\\share\\project\\file', aliases, 'text', undefined, { escapedSeparators: true }))
       .toBe('cat C:\\Agent\\workspace\\file');
   });
@@ -183,11 +182,9 @@ describe('virtual workspace', () => {
       ],
     });
     workspace.setVirtualRoot(mirror);
-    // Mac 上的报错带着没能还原的 Windows 路径：`\Users`、`C:/Users` 不是本机的 /Users，不能再被投影一遍。
     const error = 'ls: C:\\Users\\XD\\AppData\\Roaming\\Cindy\\x: No such file or directory';
     expect(workspace.mapTextForAgent(error)).toBe(error);
     expect(workspace.mapTextForAgent('cat C:/Users/XD/notes.txt')).toBe('cat C:/Users/XD/notes.txt');
-    // 真正的本机路径照常投影成 Agent 那边的路径。
     expect(workspace.mapTextForAgent('ls /Users/xw/heartopia/src')).toBe('ls ' + shadow + '\\src');
   });
 
@@ -325,7 +322,6 @@ describe('virtual workspace', () => {
     const originalPath = source.join(from, '目录 空格', 'a.txt');
     const mappedPath = target.join(to, '目录 空格', 'a.txt');
     const aliases = [{ from, to }];
-    // 纯跨平台用例注入已确认的路径；下面的真实文件回归验证存在性判据。
     const isCompletePath = (mapped: string) => mapped === mappedPath;
     expect(projectPathText(JSON.stringify(originalPath), aliases, 'text', isCompletePath)).toBe(JSON.stringify(mappedPath));
     expect(projectPathText(JSON.stringify([originalPath, [originalPath]]), aliases, 'text', isCompletePath)).toBe(JSON.stringify([mappedPath, [mappedPath]]));
@@ -387,18 +383,104 @@ describe('virtual workspace', () => {
     expect(workspace.mapOutputForAgent(Buffer.from(pathExpected))).toEqual(Buffer.from(pathValue));
   });
 
+  it.each(['/home/agent/bin', 'C:\\Agent\\bin'])('maps executable aliases without shell quoting from %s', (virtual) => {
+    const programs = path.join(root, "Program Files 100% O'Brien");
+    const workspace = new ExecutorWorkspace({ workingDir: root, aliases: [{ from: virtual, to: programs }] });
+    const native = virtual.startsWith('C:') ? path.win32 : path.posix;
+    const params = mapExecServerParams({
+      argv: [native.join(virtual, 'tool.exe'), '--version'],
+      cwd: pathToFileURL(root).href,
+    }, workspace, 'process/start');
+    expect(params).toEqual({
+      argv: [path.join(programs, 'tool.exe'), '--version'],
+      cwd: pathToFileURL(root).href,
+    });
+  });
+
+  it('preserves native executable paths, PATH names, relative names and literal quote characters', () => {
+    const workspace = new ExecutorWorkspace({
+      workingDir: root,
+      aliases: [{ from: '/agent/bin', to: path.join(root, 'Program Files') }],
+    });
+    for (const executable of ['pwsh', path.join(root, 'Program Files', 'pwsh.exe'), './tool', '"/agent/bin/pwsh.exe"']) {
+      expect(mapExecServerParams({ argv: [executable] }, workspace, 'process/start')).toEqual({ argv: [executable] });
+    }
+  });
+
   it('maps Codex request paths and commands before permission checks and projects text file bytes', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     const params = mapExecServerParams({ path: 'file:///Users/agent/workspace/a.txt', dataBase64: Buffer.from(project).toString('base64') }, workspace);
     expect(params).toEqual({ path: pathToFileURL(path.join(project, 'a.txt')).href, dataBase64: Buffer.from(project).toString('base64') });
     expect(execServerActions('fs/writeFile', params, project)).toEqual([{ kind: 'write', path: path.join(project, 'a.txt') }]);
-    const result = mapExecServerResult({ result: { cwd: pathToFileURL(project).href } }, workspace);
+    const result = await mapExecServerResult({ result: { cwd: pathToFileURL(project).href } }, workspace);
     expect(JSON.stringify(result)).toContain('file:///Users/agent/workspace');
-    const output = mapExecServerResult({ method: 'process/output', params: { chunk: Buffer.from(project).toString('base64') } }, workspace) as any;
+    const output = await mapExecServerResult({ method: 'process/output', params: { chunk: Buffer.from(project).toString('base64') } }, workspace) as any;
     expect(Buffer.from(output.params.chunk, 'base64').toString()).toBe('/Users/agent/workspace');
     const fileData = { result: { dataBase64: Buffer.from(project).toString('base64') } };
-    expect(Buffer.from((mapExecServerResult(fileData, workspace) as any).result.dataBase64, 'base64').toString()).toBe(project);
+    expect(Buffer.from((await mapExecServerResult(fileData, workspace) as any).result.dataBase64, 'base64').toString()).toBe(project);
     await executor.close();
+  });
+
+  it('shares asynchronous canonical paths across one reply and refreshes them for the next reply', async () => {
+    vi.stubEnv('PATH', '');
+    const project = path.join(root, 'project');
+    fs.mkdirSync(project);
+    const workspace = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: '/agent/workspace', to: project }] });
+    workspace.setVirtualRoot('/agent');
+    const native = vi.spyOn(fs.realpathSync, 'native');
+    const realpath = vi.spyOn(fs.promises, 'realpath');
+    try {
+      const first = await mapExecServerResult({ result: { path: project } }, workspace);
+      expect(first).toEqual({ result: { path: '/agent/workspace' } });
+      expect(native).not.toHaveBeenCalled();
+      const reads = realpath.mock.calls.length;
+      expect(reads).toBeGreaterThan(0);
+      realpath.mockClear();
+      const fields = { a: project, b: project, nested: [project, project] };
+      expect(await mapExecServerResult({ result: fields }, workspace)).toEqual({
+        result: { a: '/agent/workspace', b: '/agent/workspace', nested: ['/agent/workspace', '/agent/workspace'] },
+      });
+      expect(realpath).toHaveBeenCalledTimes(reads);
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      native.mockRestore();
+      realpath.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('refreshes a retargeted directory link and resolves newly announced environment directories asynchronously', async ({ skip }) => {
+    vi.stubEnv('PATH', '');
+    const first = path.join(root, 'first');
+    const second = path.join(root, 'second');
+    const link = path.join(root, 'link');
+    fs.mkdirSync(first);
+    fs.mkdirSync(second);
+    try {
+      try { fs.symlinkSync(first, link, process.platform === 'win32' ? 'junction' : 'dir'); }
+      catch { return skip(); }
+      const workspace = new ExecutorWorkspace({ workingDir: root, aliases: [{ from: '/agent/workspace', to: link }] });
+      workspace.setVirtualRoot('/agent');
+      expect(await mapExecServerResult({ result: first }, workspace)).toEqual({ result: '/agent/workspace' });
+      fs.unlinkSync(link);
+      fs.symlinkSync(second, link, process.platform === 'win32' ? 'junction' : 'dir');
+      const native = vi.spyOn(fs.realpathSync, 'native');
+      try {
+        expect(await mapExecServerResult({ result: { text: second, path: pathToFileURL(second).href } }, workspace))
+          .toEqual({ result: { text: '/agent/workspace', path: 'file:///agent/workspace' } });
+        const temp = path.join(root, 'announced temp');
+        fs.mkdirSync(temp);
+        const value = await mapExecServerResult({ result: { environmentInfo: { tempDir: pathToFileURL(temp).href } } }, workspace) as {
+          result: { environmentInfo: { tempDir: string } };
+        };
+        expect(value.result.environmentInfo.tempDir).toMatch(/^file:\/\/\/agent\/additional\/runtime-/);
+        expect(native).not.toHaveBeenCalled();
+      } finally {
+        native.mockRestore();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.skipIf(process.platform === 'win32')('maps Codex sandbox permissions from a Windows agent and drops paths that only exist on the agent computer', () => {
@@ -422,9 +504,7 @@ describe('virtual workspace', () => {
         { path: { type: 'path', path: 'file:///C:/Agent/codex-home/memories' }, access: 'write' },
         { path: { type: 'glob_pattern', pattern: 'C:\\Agent\\codex-home\\**' }, access: 'write' },
         { path: { type: 'path', path: 'file:///C:/Agent/secrets' }, access: 'deny' },
-        // Windows 网络路径：POSIX 本机的 exec-server 不认带主机名的 file URI，留下会让每条命令都被拒。
         { path: { type: 'path', path: 'file://server/share/secret' }, access: 'deny' },
-        // 没映射上的禁止 glob 原样保留：在本机匹配不到东西，也不会让请求被拒。
         { path: { type: 'glob_pattern', pattern: '\\\\server\\share\\**' }, access: 'deny' },
       ] } },
       cwd: 'file:///C:/Agent/mirror/workspace',
@@ -446,12 +526,10 @@ describe('virtual workspace', () => {
       ] } },
       cwd: local(project),
       policyContext: { cwd: local(project), workspaceRoots: [local(project)] },
-      // 对不上的用户目录换成本机的：Codex 缺了它会把 `~/…` 规则当解析失败、一律拒绝读取。
       userHomeDir: local(os.homedir()),
       temporaryDirectories: [local(temp)],
       windowsSandboxLevel: 'disabled',
     });
-    // fs/* 请求带同一个沙箱上下文。
     const read = mapExecServerParams({ path: 'file:///C:/Agent/mirror/workspace/a.txt', sandbox }, workspace, 'fs/readFile') as MappedSandboxRequest;
     expect(read.sandbox).toEqual(params.sandbox);
   });
@@ -465,13 +543,11 @@ describe('virtual workspace', () => {
     expect(workspace.localGlobFromAgent('C:\\Agent\\mirror\\workspace\\**\\*.env')).toBe(literal + '/**/*.env');
     expect(workspace.localGlobFromAgent('C:\\Agent\\mirror\\workspace')).toBe(literal);
     expect(workspace.localGlobFromAgent('C:\\Agent\\other\\**')).toBeNull();
-    // POSIX Agent 的模式里反斜杠是转义，不能当成分隔符。
     const posix = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: '/home/agent/workspace', to: project }] });
     expect(posix.localGlobFromAgent('/home/agent/workspace/\\*.lock')).toBe(literal + '/\\*.lock');
   });
 
   it.skipIf(process.platform === 'win32')('escapes a backslash in a POSIX local directory name when mapping absolute sandbox globs', () => {
-    // POSIX 目录名可以含反斜杠；Codex 的 POSIX glob 把它当转义符，不转义的话禁止规则会对不上真实目录。
     const project = path.join(root, 'project\\name');
     fs.mkdirSync(project);
     const workspace = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: 'C:\\Agent\\mirror\\workspace', to: project }] });
@@ -485,23 +561,20 @@ describe('virtual workspace', () => {
         { path: { type: 'path', path: 'file:///home/agent/workspace' }, access: 'write' },
         { path: { type: 'path', path: 'file:///home/agent/.codex/memories' }, access: 'write' },
         { path: { type: 'path', path: 'file:///home/agent/.ssh' }, access: 'deny' },
-        // POSIX Agent 的 `/C:/secret` 是根目录下的普通路径，不是 Windows 盘符。
         { path: { type: 'path', path: 'file:///C:/secret' }, access: 'deny' },
-        // 相对 glob 不能被误认成绝对路径丢掉：以转义开头(名字就叫 `*.pem` 的文件)、文件名里带冒号。
         { path: { type: 'glob_pattern', pattern: '\\*.pem' }, access: 'deny' },
         { path: { type: 'glob_pattern', pattern: 'a:*.pem' }, access: 'deny' },
         { path: { type: 'glob_pattern', pattern: 'a:*.cache' }, access: 'write' },
-        // Agent 主机自己的绝对路径：写入授权丢掉，禁止规则保留。
         { path: { type: 'glob_pattern', pattern: '/home/agent/.codex/**' }, access: 'write' },
         { path: { type: 'glob_pattern', pattern: '/home/agent/.aws/**' }, access: 'deny' },
       ] } },
       cwd: 'file:///home/agent/workspace',
       userHomeDir: 'file:///home/agent',
+      windowsSandboxLevel: 'disabled',
     };
     const params = mapExecServerParams({ path: 'file:///home/agent/workspace/a.txt', sandbox }, workspace, 'fs/readFile') as MappedSandboxRequest;
     expect(params.sandbox.permissions.file_system.entries).toEqual([
       { path: { type: 'path', path: pathToFileURL(project).href }, access: 'write' },
-      // 任务电脑是 Windows 时 POSIX 路径不是本机路径，禁止条目也无从对应。
       ...(process.platform === 'win32' ? [] : [
         { path: { type: 'path', path: 'file:///home/agent/.ssh' }, access: 'deny' },
         { path: { type: 'path', path: 'file:///C:/secret' }, access: 'deny' },
@@ -513,13 +586,18 @@ describe('virtual workspace', () => {
     ]);
     expect(params.sandbox.cwd).toBe(pathToFileURL(project).href);
     expect(params.sandbox.userHomeDir).toBe(pathToFileURL(os.homedir()).href);
-    // 没有虚拟工作区(旧版对端)时沙箱原样转发，与之前一致。
+    expect(params.sandbox.windowsSandboxLevel).toBe(process.platform === 'win32' ? 'restricted-token' : 'disabled');
+    const explicit = mapExecServerParams({ sandbox: { ...sandbox, windowsSandboxLevel: 'mxc' } }, workspace) as MappedSandboxRequest;
+    expect(explicit.sandbox.windowsSandboxLevel).toBe('mxc');
+    const unrestricted = mapExecServerParams({ sandbox: { ...sandbox, permissions: { type: 'unrestricted' } } }, workspace) as { sandbox: { windowsSandboxLevel?: unknown } };
+    expect(unrestricted).toMatchObject({ sandbox: { permissions: { type: 'unrestricted' } } });
+    expect(unrestricted.sandbox.windowsSandboxLevel).toBe('disabled');
     const plain = new ExecutorWorkspace({ workingDir: project });
     expect((mapExecServerParams({ sandbox }, plain) as MappedSandboxRequest).sandbox).toBe(sandbox);
     await executor.close();
   });
 
-  it('projects Cindy MCP path arguments and JSON/SSE results while leaving file content arguments intact', async () => {
+  it('projects Cindy MCP paths and JSON/SSE results while preserving opaque content arguments', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     let received: any;
     for (const sse of [false, true]) {
@@ -535,7 +613,9 @@ describe('virtual workspace', () => {
         },
       });
       const reply = await router({ method: 'POST', path: '/mcp/cindy_helper', headers: [], body: Buffer.from(JSON.stringify({
-        method: 'tools/call', params: { name: 'file_tool', arguments: { path: '/Users/agent/workspace/a.txt', content: '/Users/agent/workspace' } },
+        method: 'tools/call', params: { name: 'file_tool', arguments: {
+          path: '/Users/agent/workspace/a.txt', content: '/Users/agent/workspace', encoding: 'opaque',
+        } },
       })).toString('base64') });
       expect(received.params.arguments.path).toBe(path.join(project, 'a.txt'));
       expect(received.params.arguments.content).toBe('/Users/agent/workspace');
@@ -548,6 +628,88 @@ describe('virtual workspace', () => {
       }
     }
     await executor.close();
+  });
+
+  it.each([
+    { virtual: '/home/agent/workspace', sse: false, serialized: false },
+    { virtual: 'C:\\Agent\\workspace', sse: true, serialized: true },
+  ])('stores plugin text with real paths through nested args at $virtual', async ({ virtual, sse, serialized }) => {
+    const { workspace, project, executor, gate } = setup(virtual);
+    const api = virtual.startsWith('C:') ? path.win32 : path.posix;
+    const file = path.join(project, 'report.txt');
+    const virtualFile = api.join(virtual, 'report.txt');
+    const localFile = written(file, virtual);
+    const url = 'https://example.test/view?reference=(' + virtual.replace(/\\/g, '/') + '/report.txt)';
+    const unchanged = '中文 /api/v1 relative/input.txt ' + url;
+    const source = 'const file = ' + JSON.stringify(virtualFile) + '; const api = "/api/v1";';
+    const localSource = 'const file = ' + JSON.stringify(localFile) + '; const api = "/api/v1";';
+    const nested = (target: string) => '{ "content": ' + JSON.stringify(JSON.stringify({ text: 'See ' + target })) + ', "n": 1.00 }';
+    const payload = {
+      message: 'Edit ' + virtualFile,
+      commit_message: 'Update ' + virtualFile,
+      body: 'At ' + virtualFile + ' ' + unchanged,
+      description: 'At ' + virtualFile,
+      text: ['See ' + virtualFile],
+      opaque: virtualFile,
+      token: virtualFile,
+      file_update: {
+        content: 'aGVsbG8=', encoding: 'base64', commit_message: 'Update ' + virtualFile, message: 'See ' + virtualFile,
+      },
+      actions: [
+        { file_path: virtualFile, content: source, encoding: 'text' },
+        { content: nested(virtualFile) },
+        { content: Buffer.from(virtualFile).toString('base64'), encoding: 'base64' },
+        { content: virtualFile, encoding: 'opaque' },
+        { content: '\0' + virtualFile },
+        { content: JSON.stringify({ text: '\0' + virtualFile }) },
+        { content: JSON.stringify({ content: JSON.stringify([{ content: virtualFile, encoding: 'opaque' }]) }) },
+        { content: 'Payload:\n' + JSON.stringify({ text: '\0' + virtualFile }) },
+        { content: JSON.stringify({ text: 'See ' + virtualFile, nested: { content: virtualFile, encoding: 'base64' } }) },
+      ],
+    };
+    let received: typeof payload | undefined;
+    const stored = path.join(project, 'tool-request.json');
+    const router = createReverseHttpRouter({
+      executor, mcpTarget: () => ({ url: 'http://unused', headers: {} }),
+      fetch: async (_url, options) => {
+        const request = JSON.parse(Buffer.from(options!.body as Uint8Array).toString('utf8'));
+        const wrapper = request.params.arguments.args;
+        received = typeof wrapper.args === 'string' ? JSON.parse(wrapper.args) : wrapper.args;
+        fs.writeFileSync(stored, JSON.stringify(received));
+        const result = { result: { content: [{ type: 'text', text: JSON.stringify({ message: received!.message }) }] } };
+        return new Response(sse ? 'data: ' + JSON.stringify(result) + '\n\n' : JSON.stringify(result), {
+          headers: { 'content-type': sse ? 'text/event-stream' : 'application/json' },
+        });
+      },
+    });
+    try {
+      const reply = await router({ method: 'POST', path: '/mcp/cindy', headers: [], body: Buffer.from(JSON.stringify({
+        method: 'tools/call', params: { name: 'ghost_call', arguments: {
+          ghost_id: 'test-plugin', tool: 'call_tool', args: { name: 'create_commit', args: serialized ? JSON.stringify(payload) : payload },
+        } },
+      })).toString('base64') });
+      const expected = {
+        ...payload, message: 'Edit ' + localFile, commit_message: 'Update ' + localFile,
+        body: 'At ' + localFile + ' ' + unchanged,
+        description: 'At ' + localFile, text: ['See ' + localFile],
+        file_update: { ...payload.file_update, commit_message: 'Update ' + localFile, message: 'See ' + localFile },
+        actions: [
+          { file_path: file, content: localSource, encoding: 'text' },
+          { content: nested(localFile) },
+          ...payload.actions.slice(2),
+        ],
+      };
+      expect(received).toEqual(expected);
+      expect(fs.readFileSync(stored)).toEqual(Buffer.from(JSON.stringify(expected)));
+      if (reply.type !== 'http') throw new Error('expected MCP HTTP reply');
+      const body = Buffer.from(reply.body!, 'base64').toString('utf8');
+      const result = JSON.parse(sse ? body.split('\n')[0].slice(6) : body);
+      expect(JSON.parse(result.result.content[0].text)).toEqual({ message: payload.message });
+      const outside = workspace.virtualizeDirs([path.join(root, 'outside')])[0];
+      expect(gate.authorize({ kind: 'write', path: workspace.resolve(outside) }).ok).toBe(false);
+    } finally {
+      await executor.close();
+    }
   });
 
   it.each([
@@ -632,9 +794,6 @@ describe('virtual workspace', () => {
       fetch: async (_url, options) => {
         const request = JSON.parse(Buffer.from(options!.body as Uint8Array).toString());
         const rawArgs = request.params.arguments.args;
-        // The real MCP entry schema applies jsonObjectArg's stringified-JSON
-        // preprocessing before dispatching to the registry. Mirror that here
-        // so this router regression exercises the same downstream boundary.
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
         const result = await registry.call(request.params.arguments.name, args);
         const message = JSON.stringify({ jsonrpc: '2.0', id: request.id, result });
@@ -666,7 +825,7 @@ describe('virtual workspace', () => {
     }
   });
 
-  it('restores helper, plugin and document path parameters while preserving their content and media identifiers', async () => {
+  it('restores helper, plugin and document paths and text while preserving opaque values and media identifiers', async () => {
     const virtual = '/Users/agent/workspace';
     const { project, executor } = setup(virtual);
     let received: Record<string, unknown> | undefined;
@@ -689,7 +848,7 @@ describe('virtual workspace', () => {
           workers: [{ working_dir: virtual }],
           out_file: virtual + '/result.json', absPath: virtual + '/upload.txt',
           workspace_root: virtual, anchorFile: virtual + '/index.ts', file_paths: [virtual + '/input.txt'],
-          content, text: virtual,
+          content, text: virtual, opaque: content,
         } },
       })).toString('base64') });
       expect(received).toEqual({
@@ -700,7 +859,7 @@ describe('virtual workspace', () => {
         workers: [{ working_dir: project }],
         out_file: path.join(project, 'result.json'), absPath: path.join(project, 'upload.txt'),
         workspace_root: project, anchorFile: path.join(project, 'index.ts'), file_paths: [path.join(project, 'input.txt')],
-        content, text: virtual,
+        content: JSON.stringify({ path: project }), text: written(project, virtual), opaque: content,
       });
     } finally {
       await executor.close();
@@ -744,7 +903,6 @@ describe('virtual workspace', () => {
         ...args, [key]: path.join(project, '输出 目录', 'capture'), session: 'local-task',
       }), expect.objectContaining({ sessionId: 'local-task' }));
       callTool.mockClear();
-      // 保留别名前缀中的 ..，确认先还原再由本机工具的真实权限边界拒绝。
       expect(await invoke(virtual + agentPath.sep + '..' + agentPath.sep + 'outside'))
         .toMatchObject({ ok: false, errorCode: 'PATH_NOT_ALLOWED' });
       expect(callTool).not.toHaveBeenCalled();
@@ -771,7 +929,6 @@ describe('virtual workspace', () => {
       },
     });
     try {
-      // 伙伴待办里的 project 只是原样回传的标签(2026-10-17 放弃「项目」后不再授权),不做路径还原。
       const calls: Array<[string, unknown]> = [
         ['list_dir', { path: virtual }],
         ['list_dir', JSON.stringify({ path: virtual })],
@@ -787,6 +944,103 @@ describe('virtual workspace', () => {
         { name: 'list_dir', args: JSON.stringify({ path: project }) },
         { name: 'preflight_teammate_todo_events', args: { events: [{ source: 's', sequence: 1, key: 'k', project: virtual }] } },
       ]);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.each(['/home/agent/workspace', 'C:\\Agent\\workspace'])('hands task text to other tasks with local paths at %s', async (virtual) => {
+    const { project, executor } = setup(virtual);
+    const agentPath = virtual.startsWith('C:') ? path.win32 : path.posix;
+    const brief = path.join(project, 'briefs', 'task.md');
+    fs.mkdirSync(path.dirname(brief), { recursive: true });
+    fs.writeFileSync(brief, '# brief');
+    const text = '任务说明在 ' + agentPath.join(virtual, 'briefs', 'task.md') + '，接口 /api/v1 保持不变';
+    const localText = '任务说明在 ' + brief + '，接口 /api/v1 保持不变';
+    interface ForwardedArguments {
+      workers?: Array<{ label: string; initial_task: string }>;
+      message?: string;
+      args?: { message: string };
+    }
+    const forwarded: ForwardedArguments[] = [];
+    const router = createReverseHttpRouter({
+      executor,
+      mcpTarget: () => ({ url: 'http://unused', headers: {} }),
+      fetch: async (_url, options) => {
+        const request = JSON.parse(Buffer.from(options!.body as Uint8Array).toString());
+        forwarded.push(request.params.arguments);
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { content: [] } }), { headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const call = async (server: string, name: string, args: Record<string, unknown>) => {
+      await router({ method: 'POST', path: '/mcp/' + server, headers: [], body: Buffer.from(JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+      })).toString('base64') });
+      return forwarded.at(-1)!;
+    };
+    const sameSeparators = (value: string) => value.replace(/\\/g, '/');
+    try {
+      const batch = await call('cindy_orca', 'create_workers', { workers: [{ label: 'a', role: 'dev', initial_task: text }] });
+      const [created] = batch.workers!;
+      expect(sameSeparators(created.initial_task)).toBe(sameSeparators(localText));
+      expect(fs.readFileSync(/^任务说明在 (.+)，接口/.exec(created.initial_task)![1], 'utf8')).toBe('# brief');
+      expect(created.label).toBe('a');
+      for (const [server, name, args] of [
+        ['cindy_orca', 'send_to_worker', { target_session_id: 's1', message: text }],
+        ['orca_worker_bridge', 'send_to_lead', { worker_id: 'w1', message: text }],
+        ['cindy_helper', 'call_tool', { name: 'send_to_session', args: { session_id: 's2', message: text } }],
+      ] as const) {
+        const sent = await call(server, name, args);
+        expect(sameSeparators((sent.args ?? sent).message!)).toBe(sameSeparators(localText));
+      }
+      expect(await call('some_plugin', 'post', { message: text, initial_task: text })).toEqual({
+        message: '任务说明在 ' + written(brief, virtual) + '，接口 /api/v1 保持不变', initial_task: text,
+      });
+      expect((await call('some_plugin', 'post', { message: text, encoding: 'opaque' })).message).toBe(text);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.each(['/home/agent/workspace', 'C:\\Agent\\workspace'])('stores scheduler prompts with local paths and reads them back as virtual paths at %s', async (virtual) => {
+    const { project, executor } = setup(virtual);
+    const agentPath = virtual.startsWith('C:') ? path.win32 : path.posix;
+    const skill = path.join(project, 'skills', 'pr', 'SKILL.md');
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, '# pr');
+    const virtualSkill = agentPath.join(virtual, 'skills', 'pr', 'SKILL.md');
+    const virtualCheckout = agentPath.join(virtual, 'checkout');
+    const prompt = '按 ' + virtualSkill + ' 跟进 PR，检出目录 ' + virtualCheckout + '，说明里的 /api/v1 保持不变';
+    const stored = new Map<string, string>();
+    const router = createReverseHttpRouter({
+      executor,
+      mcpTarget: () => ({ url: 'http://unused', headers: {} }),
+      fetch: async (_url, options) => {
+        const request = JSON.parse(Buffer.from(options!.body as Uint8Array).toString());
+        const { name, args } = request.params.arguments;
+        const input = typeof args === 'string' ? JSON.parse(args) : args;
+        if (name !== 'schedule_get') stored.set(input.id ?? 's1', input.prompt);
+        const result = { content: [{ type: 'text', text: JSON.stringify({ id: input.id ?? 's1', prompt: stored.get(input.id ?? 's1') }) }] };
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }), { headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const call = async (name: string, args: Record<string, unknown> | string) => {
+      const reply = await router({ method: 'POST', path: '/mcp/cindy_scheduler', headers: [], body: Buffer.from(JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'call_tool', arguments: { name, args } },
+      })).toString('base64') });
+      if (reply.type !== 'http') throw new Error('expected MCP HTTP reply');
+      return JSON.parse(JSON.parse(Buffer.from(reply.body!, 'base64').toString()).result.content[0].text);
+    };
+    const localPrompt = '按 ' + skill + ' 跟进 PR，检出目录 ' + path.join(project, 'checkout') + '，说明里的 /api/v1 保持不变';
+    const sameSeparators = (text: string | undefined) => text?.replace(/\\/g, '/');
+    try {
+      expect(await call('schedule_create', { name: 'PR', prompt })).toEqual({ id: 's1', prompt });
+      expect(sameSeparators(stored.get('s1'))).toBe(sameSeparators(localPrompt));
+      expect(fs.readFileSync(/^按 (.+) 跟进/.exec(stored.get('s1')!)![1], 'utf8')).toBe('# pr');
+      expect(await call('schedule_get', { id: 's1' })).toEqual({ id: 's1', prompt });
+      await call('schedule_update', JSON.stringify({ id: 's1', prompt: prompt + '。' }));
+      expect(sameSeparators(stored.get('s1'))).toBe(sameSeparators(localPrompt + '。'));
+      expect(await call('schedule_get', { id: 's1' })).toEqual({ id: 's1', prompt: prompt + '。' });
     } finally {
       await executor.close();
     }
@@ -828,5 +1082,202 @@ describe('virtual workspace', () => {
     } finally {
       await executor.close();
     }
+  });
+});
+
+describe('path projection cost with many aliases', () => {
+  const VIRTUAL = '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/0123456789abcdef/run/fs';
+
+  let workspaces = 0;
+  function manyAliasWorkspace(count = 338) {
+    const base = path.join(root, 'many-' + (workspaces += 1));
+    const project = path.join(base, 'work');
+    const targets = Array.from({ length: 4 }, (_, index) => path.join(base, 'dirs', 'd' + index));
+    for (const dir of [project, ...targets]) fs.mkdirSync(dir, { recursive: true });
+    const aliases = [{ from: VIRTUAL + '/workspace', to: project },
+      ...Array.from({ length: count }, (_, index) => ({ from: VIRTUAL + '/additional/runtime-' + index, to: targets[index % targets.length] }))];
+    const realpath = fs.realpathSync;
+    const memoize = <F extends (target: fs.PathLike) => string>(resolve: F) => {
+      const resolved = new Map<string, string>();
+      return ((target: fs.PathLike) => {
+        const key = String(target);
+        if (!resolved.has(key)) resolved.set(key, resolve(target));
+        return resolved.get(key)!;
+      }) as unknown as F;
+    };
+    fs.realpathSync = Object.assign(memoize(realpath as (target: fs.PathLike) => string), {
+      native: memoize(realpath.native as (target: fs.PathLike) => string),
+    }) as unknown as typeof realpath;
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: project, aliases });
+      workspace.setVirtualRoot(VIRTUAL);
+      return { project, workspace };
+    } finally {
+      fs.realpathSync = realpath;
+    }
+  }
+
+  function measure<T>(run: () => T) {
+    const counts = { sorts: 0, regexps: 0, realpaths: 0 };
+    const sort = Array.prototype.sort;
+    const realpath = fs.realpathSync;
+    const native = realpath.native;
+    const RegExpOriginal = globalThis.RegExp;
+    Array.prototype.sort = function (this: unknown[], ...args: Parameters<typeof sort>) {
+      if (this.length >= 100 && typeof (this[0] as { from?: unknown } | undefined)?.from === 'string') counts.sorts += 1;
+      return sort.apply(this, args);
+    } as typeof sort;
+    fs.realpathSync = Object.assign(((...args: Parameters<typeof realpath>) => { counts.realpaths += 1; return realpath(...args); }) as typeof realpath,
+      { native: ((...args: Parameters<typeof native>) => { counts.realpaths += 1; return native(...args); }) as typeof native });
+    vi.stubGlobal('RegExp', new Proxy(RegExpOriginal, { construct(target, args) { counts.regexps += 1; return Reflect.construct(target, args); } }));
+    const started = performance.now();
+    try {
+      const value = run();
+      return { value, ...counts, elapsed: performance.now() - started };
+    } finally {
+      vi.unstubAllGlobals();
+      fs.realpathSync = realpath;
+      Array.prototype.sort = sort;
+    }
+  }
+
+  const tick = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+
+  it('sorts aliases and builds prefix patterns once however many short strings are projected', () => {
+    const texts = (count: number) => Array.from({ length: count }, (_, index) => '第 ' + index + ' 条输出：ok');
+    const single = manyAliasWorkspace().workspace;
+    const one = measure(() => single.mapTextFromAgent(texts(1)[0]));
+    const { workspace } = manyAliasWorkspace();
+    const many = measure(() => texts(1000).map((text) => workspace.mapTextFromAgent(text)));
+    expect(many.value).toEqual(texts(1000));
+    expect(many.sorts).toBe(1);
+    expect(many.regexps).toBe(one.regexps);
+    expect(many.elapsed).toBeLessThan(400);
+  });
+
+  it('resolves canonical alias targets once per batch instead of once per string', async () => {
+    const { workspace } = manyAliasWorkspace();
+    const aliases = workspace.agentPathPrefixes().length;
+    const toolOutputs = (count: number) => Array.from({ length: count }, (_, index) => 'line ' + index + ' of tool output');
+    const batch = async (count: number) => {
+      await tick();
+      return measure(() => toolOutputs(count).map((text) => workspace.mapTextForAgent(text)));
+    };
+    const few = await batch(50);
+    const many = await batch(500);
+    expect(many.value).toEqual(toolOutputs(500));
+    expect(many.realpaths).toBe(few.realpaths);
+    expect(many.realpaths).toBeLessThanOrEqual(aliases * 2);
+    expect(many.sorts).toBe(1);
+  });
+
+  it('projects streamed remote events without per-delta alias work', () => {
+    const { workspace } = manyAliasWorkspace();
+    const projection = new RemoteEventProjection(workspace);
+    const deltas = Array.from({ length: 500 }, (_, index) => ({
+      type: 'text', source: 'claude-code', data: { text: '第' + index + '段 ', isFinal: false, agentMessageId: 'm1' },
+    }) as AgentEvent);
+    const work = measure(() => deltas.flatMap((event) => projection.project(event)));
+    expect(work.value.map((event) => (event.data as { text: string }).text).join('') + projection.flush().map((event) => (event.data as { text: string }).text).join(''))
+      .toBe(deltas.map((event) => (event.data as { text: string }).text).join(''));
+    expect(work.sorts).toBeLessThanOrEqual(1);
+    expect(work.realpaths).toBe(0);
+  });
+
+  const SETS = [
+    { name: 'posix', virtual: '/Users/agent/workspace/p' },
+    { name: 'windows', virtual: 'C:\\Agent\\工作 目录' },
+  ];
+  const inputs = (virtual: string) => {
+    const url = 'file://' + (virtual.startsWith('/') ? virtual : '/' + virtual.replace(/\\/g, '/')) + '/src/a.ts';
+    const escaped = virtual.replace(/\\/g, '\\\\') + '\\\\src\\\\a.ts';
+    return {
+      plain: '编辑了 ' + virtual + '/src/a.ts 然后运行 ' + virtual + '/package.json。',
+      chinese: '文件在 ' + virtual + '/中文 目录/报告.md，已保存',
+      json: JSON.stringify({ file: virtual + '/src/a.ts', list: [virtual + '/b', 'plain'] }),
+      fileUri: '打开 ' + url + ' 看看',
+      code: '`' + virtual + '/src/a.ts` 和 <' + virtual + '/src/b.ts> 与 [x](<' + virtual + '/c.md>)',
+      escaped: '"' + escaped + '"',
+      noPath: '/api/v1 与 relative/path 不是影子路径',
+    };
+  };
+
+  it.each(SETS)('projects the same text with a reused or fresh alias array ($name paths)', ({ virtual }) => {
+    const local = path.join(root, 'real 目录');
+    fs.mkdirSync(local);
+    const aliases = [{ from: virtual, to: local }, { from: virtual + '/deep', to: path.join(root, 'deep') }];
+    for (const [kind, text] of Object.entries(inputs(virtual))) {
+      for (const options of [{ escapedSeparators: true, separators: 'source' as const }, {}]) {
+        const fresh = () => projectPathText(text, [...aliases], 'text', undefined, options);
+        const reused = [projectPathText(text, aliases, 'text', undefined, options), projectPathText(text, aliases, 'text', undefined, options)];
+        expect([kind, reused[0]]).toEqual([kind, fresh()]);
+        expect([kind, reused[1]]).toEqual([kind, fresh()]);
+        if (kind !== 'noPath' && kind !== 'escaped' && kind !== 'fileUri') expect([kind, reused[0] === text]).toEqual([kind, false]);
+      }
+    }
+    expect(projectPathText(inputs(virtual).noPath, aliases)).toBe(inputs(virtual).noPath);
+  });
+
+  it('reflects aliases added after a projection on the very next call', () => {
+    const { project, workspace } = manyAliasWorkspace(5);
+    const later = path.join(root, 'later');
+    const runtime = path.join(root, 'runtime-dir');
+    const added = path.join(root, 'added');
+    fs.mkdirSync(later);
+    fs.mkdirSync(runtime);
+    fs.mkdirSync(added);
+    const virtualOf = (dir: string) => workspace.mapTextForAgent(path.join(dir, 'f.txt'));
+    expect(virtualOf(later)).toBe(path.join(later, 'f.txt'));
+    expect(workspace.mapTextFromAgent(VIRTUAL + '/extra/f.txt')).toBe(VIRTUAL + '/extra/f.txt');
+
+    workspace.setAliases([{ from: VIRTUAL + '/workspace', to: project }, { from: VIRTUAL + '/extra', to: later }]);
+    expect(virtualOf(later)).toBe(VIRTUAL + '/extra/f.txt');
+    const localOf = (virtual: string) => path.normalize(workspace.mapTextFromAgent(virtual));
+    expect(localOf(VIRTUAL + '/extra/f.txt')).toBe(path.join(later, 'f.txt'));
+
+    workspace.addAliases([{ from: VIRTUAL + '/added', to: added }]);
+    expect(virtualOf(added)).toBe(VIRTUAL + '/added/f.txt');
+    expect(localOf(VIRTUAL + '/added/f.txt')).toBe(path.join(added, 'f.txt'));
+
+    const [virtual] = workspace.virtualizeDirs([runtime]);
+    expect(virtualOf(runtime)).toBe(virtual + '/f.txt');
+    expect(localOf(virtual + '/f.txt')).toBe(path.join(runtime, 'f.txt'));
+    expect(workspace.agentPathPrefixes()).toContain(virtual);
+  });
+
+  it('keeps existing aliases on reconnect except the ones asked to be replaced', () => {
+    const project = path.join(root, 'work');
+    const oldSkill = path.join(root, 'skill-v1');
+    const newSkill = path.join(root, 'skill-v2');
+    const personal = path.join(root, 'personal');
+    for (const dir of [project, oldSkill, newSkill, personal]) fs.mkdirSync(dir, { recursive: true });
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setVirtualRoot(VIRTUAL);
+    const skill = VIRTUAL + '/workspace/.claude/skills/cindy-pr';
+    const mine = VIRTUAL + '/workspace/.claude/skills/mine';
+    workspace.setAliases([{ from: skill, to: oldSkill }, { from: mine, to: personal }]);
+    workspace.addAliases([{ from: skill, to: newSkill }, { from: mine, to: newSkill }], new Set([skill]));
+    const localOf = (virtual: string) => path.normalize(workspace.mapTextFromAgent(virtual));
+    expect(localOf(skill + '/run.mjs')).toBe(path.join(newSkill, 'run.mjs'));
+    expect(localOf(mine + '/a.md')).toBe(path.join(personal, 'a.md'));
+  });
+
+  it('follows a symlinked alias target that is retargeted between batches', async ({ skip }) => {
+    const project = path.join(root, 'work');
+    const first = path.join(root, 'first');
+    const second = path.join(root, 'second');
+    const link = path.join(root, 'link');
+    const type = process.platform === 'win32' ? 'junction' : 'dir';
+    for (const dir of [project, first, second]) fs.mkdirSync(dir);
+    try { fs.symlinkSync(first, link, type); }
+    catch { return skip(); }
+    const workspace = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: VIRTUAL + '/workspace', to: project }, { from: VIRTUAL + '/link', to: link }] });
+    workspace.setVirtualRoot(VIRTUAL);
+    const real = (dir: string) => path.join(fs.realpathSync.native(dir), 'f.txt');
+    expect(workspace.mapTextForAgent(real(first))).toBe(VIRTUAL + '/link/f.txt');
+    fs.unlinkSync(link);
+    fs.symlinkSync(second, link, type);
+    await tick();
+    expect(workspace.mapTextForAgent(real(second))).toBe(VIRTUAL + '/link/f.txt');
   });
 });

@@ -1,12 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * RunList — the Subagent panel's list view.
- *
- * One card per durable run, grouped Running / Finished. A row is a 12px
- * container (DESIGN.md §5) that fills on hover; status is icon-only per the
- * product ruling, so the row's three text lines are title / summary / meta and
- * the corner carries the last-update time.
- */
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,12 +6,13 @@ import { Bot } from 'lucide-react';
 import type { SubagentRun } from '@cindy/maker-shared/subagent-workspace';
 
 import { PanelHeader, StatusGlyph } from './SubagentChrome';
-import { formatRelativeTimestamp, metadata, runTitle } from './subagentFormat';
+import { formatRelativeTimestamp, metadata, reportedActivityLabel, runTitle } from './subagentFormat';
 
 function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: (run: SubagentRun) => void }) {
   const { t, i18n } = useTranslation();
   const title = runTitle(run, t('rightSidebar.subagents.untitled'));
-  const statusLabel = t(`chat.agentTask.status.${run.status}`);
+  const reported = reportedActivityLabel(run.capabilities.reportedActivity, t);
+  const statusLabel = reported ?? t(`chat.agentTask.status.${run.status}`);
   const meta = metadata(run, t).join(' · ');
   const relative = formatRelativeTimestamp(run.updatedAt, i18n?.language);
   return (
@@ -30,7 +23,7 @@ function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: (run: SubagentRun) 
       className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
     >
       <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)]">
-        <StatusGlyph status={run.status} label={statusLabel} />
+        {reported ? <Bot size={14} aria-label={reported} /> : <StatusGlyph status={run.status} label={statusLabel} />}
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-start gap-2">
@@ -50,7 +43,7 @@ function RunRow({ run, onOpen }: { run: SubagentRun; onOpen: (run: SubagentRun) 
         ) : null}
         {meta ? (
           <span className="mt-1 block truncate text-11 leading-4 text-[var(--text-tertiary)]">
-            {meta}
+            {[reported, meta].filter(Boolean).join(' · ')}
           </span>
         ) : null}
       </span>
@@ -78,8 +71,9 @@ export function RunList({ runs, nextCursor, loadingMore, onOpen, onLoadMore }: R
   const { t } = useTranslation();
   const grouped = useMemo(
     () => ({
-      running: runs.filter((run) => run.status === 'running'),
-      finished: runs.filter((run) => run.status !== 'running'),
+      running: runs.filter((run) => run.status === 'running' && run.capabilities.reportedActivity !== 'unknown'),
+      unknown: runs.filter((run) => run.capabilities.reportedActivity === 'unknown'),
+      finished: runs.filter((run) => run.status !== 'running' && run.capabilities.reportedActivity !== 'unknown'),
     }),
     [runs],
   );
@@ -105,6 +99,12 @@ export function RunList({ runs, nextCursor, loadingMore, onOpen, onLoadMore }: R
                 <RunRow key={run.id} run={run} onOpen={onOpen} />
               ))}
             </div>
+          </section>
+        ) : null}
+        {grouped.unknown.length ? (
+          <section>
+            <GroupTitle label={t('issueTracker.mine.statusUnknown')} />
+            {grouped.unknown.map(run => <RunRow key={run.id} run={run} onOpen={onOpen} />)}
           </section>
         ) : null}
         {nextCursor ? (

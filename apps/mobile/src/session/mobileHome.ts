@@ -1,3 +1,4 @@
+import { deviceDisplayName } from '@/device-link/deviceName';
 import type { RemoteSession } from '@/session/types';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { i18n } from '@/i18n';
@@ -17,14 +18,16 @@ export * from '@cindy/maker-shared/mobile-home';
 export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
   const now = options.now ?? Date.now();
   const translate = createSessionListTranslator();
-  // Shared peers route individual tasks, not device scopes. Retain their task
-  // rows, but discard legacy selections of these synthetic device entries.
   const selectedDeviceId = options.selectedDeviceId && isSharedTaskPeer(options.selectedDeviceId)
     ? null : options.selectedDeviceId;
   const base = buildMobileHomePresentationShared({ ...options, selectedDeviceId, localizer: mobilePresentationLocalizer });
-  const deviceFilters = base.deviceFilters.filter((filter) => !filter.deviceId || !isSharedTaskPeer(filter.deviceId)).map((filter) => ({
+  const ownDeviceFilters = base.deviceFilters.filter((filter) => !filter.deviceId || !isSharedTaskPeer(filter.deviceId));
+  const deviceNameSources = ownDeviceFilters.flatMap((filter) => filter.deviceId ? [{
+    deviceId: filter.deviceId, name: filter.label,
+  }] : []);
+  const deviceFilters = ownDeviceFilters.map((filter) => ({
     ...filter,
-    label: filter.deviceId === null ? i18n.t('devices.presentation.home.allDevices') : filter.label,
+    label: filter.deviceId === null ? i18n.t('devices.presentation.home.allDevices') : deviceDisplayName(filter.deviceId, filter.label, deviceNameSources),
     statusLabel: filter.waitingCount > 0
       ? i18n.t('devices.presentation.home.waitingCount', { count: filter.waitingCount })
       : filter.deviceId === null
@@ -52,7 +55,7 @@ export function buildMobileHomePresentation(options: MobileHomeOptions): MobileH
           : undefined);
       const deviceName = sourceDeviceName == null
         ? i18n.t('devices.presentation.home.unknownComputer')
-        : project.deviceName;
+        : deviceDisplayName(project.deviceId ?? '', project.deviceName);
       const workingDir = project.workingDir;
       return {
         ...project,
@@ -99,28 +102,22 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
-/**
- * 手机端隐藏 Orca worker 子会话(本期不支持进 worker 子会话聊天),Lead 会话与普通会话保留。
- * **只在 mobile 侧过滤**——桌面仍需显示/管理 worker,绝不动共享的 sessionList 过滤逻辑。
- */
-export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'orcaRole'>>(
+export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole'>>(
   sessions: readonly T[],
+  visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return sessions.filter((session) => session.orcaRole !== 'worker');
+  return sessions.filter((session) => session.orcaRole !== 'worker' || visibleWorkers?.has(session.id));
 }
 
-/**
- * 设备/项目「查看全部」列表的会话派生:先丢掉 Orca worker,再按规范设备 id 与项目目录收口。
- * 结果必须直接喂给该页的 sections / 计数,不能只在别处调用 helper。
- */
 export function selectVisibleDeviceSessions<
-  T extends Pick<RemoteSession, 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir'>,
+  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
 >(
   sessions: readonly T[],
   deviceId: string,
   projectWorkingDir?: string | null,
+  visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return excludeOrcaWorkerSessions(sessions).filter((session) =>
+  return excludeOrcaWorkerSessions(sessions, visibleWorkers).filter((session) =>
     (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === deviceId
-    && (!projectWorkingDir || sessionMatchesProjectDir(session.workingDir, projectWorkingDir)));
+    && (!projectWorkingDir || sessionMatchesProjectDir(session, projectWorkingDir)));
 }

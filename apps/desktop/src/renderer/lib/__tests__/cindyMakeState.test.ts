@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const feature = vi.hoisted(() => ({ enabled: true }));
+vi.mock('@cindy/maker-shared/cindy-make-feature', () => ({
+  get CINDY_MAKE_ENABLED() {
+    return feature.enabled;
+  },
+}));
+
 import { cindyMakeState } from '../cindyMakeState';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { CindyMakeGlobalState, MakeDoctorReport } from '../../../shared/cindyMakeDoctor';
@@ -12,6 +20,7 @@ let api: {
   manageCindyMakeTask: ReturnType<typeof vi.fn>;
 };
 beforeEach(() => {
+  feature.enabled = true;
   setDataOwnerGeneration('make-state-owner');
   api = {
     getCindyMakeState: vi.fn(
@@ -206,5 +215,15 @@ describe('read-only Main Cindy Make state', () => {
     complete();
     await operation;
     expect(cindyMakeState.getSnapshot()).toBe(next);
+  });
+
+  it('skips IPC subscription and reads when Cindy Make is disabled', async () => {
+    feature.enabled = false;
+    subscribe();
+    await cindyMakeState.refresh();
+    expect(api.onCindyMakeState).not.toHaveBeenCalled();
+    expect(api.getCindyMakeState).not.toHaveBeenCalled();
+    expect(cindyMakeState.getSnapshot()).toEqual({});
+    expect(cindyMakeState.isLoaded()).toBe(false);
   });
 });

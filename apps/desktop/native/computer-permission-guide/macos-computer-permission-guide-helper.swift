@@ -15,9 +15,15 @@ private enum GuideLocale: String {
     case en
     case ja
     case ko
+    case es
+    case fr
+    case de
+    case ptPT = "pt-PT"
+    case ptBR = "pt-BR"
+    case lzh = "zh-Hant-x-lzh"
+    case lzhHans = "zh-Hans-x-lzh"
 }
 
-/** Localized native copy selected from the renderer-synchronized app locale. */
 private struct GuideCopy {
     let close: String
     let turnThisOn: String
@@ -98,6 +104,111 @@ private struct GuideCopy {
                 dragTitle: "CuaDriver를 {{permission}}으로 드래그",
                 dragHint: "드래그"
             )
+        case .es:
+            return GuideCopy(
+                close: "Cerrar",
+                turnThisOn: "Activa esto",
+                pointsToSwitch: "Señala el interruptor",
+                accessibility: "Accesibilidad",
+                screenRecording: "Grabación de pantalla",
+                completeEyebrow: "Permisos completados",
+                readyTitle: "Computer Use está listo",
+                step: "Abrir automatización del equipo",
+                turnOnAppTitle: "Activa CuaDriver en {{permission}}",
+                waiting: "Esperando tu acción",
+                dragTitle: "Arrastra CuaDriver a {{permission}}",
+                dragHint: "Arrastrar"
+            )
+        case .fr:
+            return GuideCopy(
+                close: "Fermer",
+                turnThisOn: "Activer cette option",
+                pointsToSwitch: "Pointe vers l’interrupteur",
+                accessibility: "Accessibilité",
+                screenRecording: "Enregistrement de l’écran",
+                completeEyebrow: "Autorisations accordées",
+                readyTitle: "Computer Use est prêt",
+                step: "Ouvrir l’automatisation de l’ordinateur",
+                turnOnAppTitle: "Activez CuaDriver dans {{permission}}",
+                waiting: "En attente de votre intervention",
+                dragTitle: "Faites glisser CuaDriver dans {{permission}}",
+                dragHint: "Faire glisser"
+            )
+        case .de:
+            return GuideCopy(
+                close: "Schließen",
+                turnThisOn: "Aktiviere dies",
+                pointsToSwitch: "Zeigt auf den Schalter",
+                accessibility: "Bedienungshilfen",
+                screenRecording: "Bildschirmaufnahme",
+                completeEyebrow: "Berechtigungen vollständig erteilt",
+                readyTitle: "Computer Use ist bereit",
+                step: "Computerautomatisierung öffnen",
+                turnOnAppTitle: "Aktiviere CuaDriver unter {{permission}}",
+                waiting: "Warte auf dich",
+                dragTitle: "Ziehe CuaDriver in {{permission}}",
+                dragHint: "Ziehen"
+            )
+        case .ptPT:
+            return GuideCopy(
+                close: "Fechar",
+                turnThisOn: "Ativar esta opção",
+                pointsToSwitch: "Aponta para o interruptor",
+                accessibility: "Acessibilidade",
+                screenRecording: "Gravação do ecrã",
+                completeEyebrow: "Permissões concluídas",
+                readyTitle: "Computer Use está pronto",
+                step: "Abrir automatização do computador",
+                turnOnAppTitle: "Ative o CuaDriver em {{permission}}",
+                waiting: "À sua espera",
+                dragTitle: "Arraste o CuaDriver para {{permission}}",
+                dragHint: "Arrastar"
+            )
+        case .ptBR:
+            return GuideCopy(
+                close: "Fechar",
+                turnThisOn: "Ativar",
+                pointsToSwitch: "Aponta para o interruptor",
+                accessibility: "Acessibilidade",
+                screenRecording: "Gravação de Tela",
+                completeEyebrow: "Permissões concluídas",
+                readyTitle: "Computer Use está pronto",
+                step: "Abrir automação do computador",
+                turnOnAppTitle: "Ative o CuaDriver em {{permission}}",
+                waiting: "Aguardando você",
+                dragTitle: "Arraste o CuaDriver para {{permission}}",
+                dragHint: "Arrastar"
+            )
+        case .lzh:
+            return GuideCopy(
+                close: "闔",
+                turnThisOn: "啟此項",
+                pointsToSwitch: "指向開關",
+                accessibility: "輔助使用",
+                screenRecording: "螢幕錄製",
+                completeEyebrow: "權柄已備",
+                readyTitle: "Computer Use 已備",
+                step: "啟電腦自動操作",
+                turnOnAppTitle: "於「{{permission}}」中開啟 CuaDriver",
+                waiting: "待君開啟",
+                dragTitle: "將 CuaDriver 拖曳至「{{permission}}」",
+                dragHint: "拖曳"
+            )
+        case .lzhHans:
+            return GuideCopy(
+                close: "阖",
+                turnThisOn: "启此项",
+                pointsToSwitch: "指向开关",
+                accessibility: "辅助功能",
+                screenRecording: "屏幕录制",
+                completeEyebrow: "权柄已备",
+                readyTitle: "Computer Use 已备",
+                step: "启电脑自动操作",
+                turnOnAppTitle: "于「{{permission}}」中打开 CuaDriver",
+                waiting: "待君打开",
+                dragTitle: "将 CuaDriver 拖入「{{permission}}」",
+                dragHint: "拖拽"
+            )
         case .en:
             return GuideCopy(
                 close: "Close",
@@ -117,7 +228,6 @@ private struct GuideCopy {
     }
 }
 
-/** Emits one compact JSON object per line to the Electron main process. */
 private func emit(_ payload: [String: Any]) {
     guard JSONSerialization.isValidJSONObject(payload),
           let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -126,7 +236,6 @@ private func emit(_ payload: [String: Any]) {
     FileHandle.standardOutput.write(Data(line.utf8))
 }
 
-/** Permission state sent by Electron; the helper owns presentation only. */
 private struct PermissionUpdate: Decodable {
     let type: String
     let accessibilityGranted: Bool?
@@ -139,37 +248,32 @@ private struct PermissionUpdate: Decodable {
     let switchWindowHeight: Double?
 }
 
-/** A panel that can receive a first click without ever becoming key or main. */
 private final class PermissionAccessoryPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
-/** Clear host view; only the visible material card participates in hit testing. */
 private final class PassthroughHostView: NSView {
     weak var interactiveView: NSView?
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let interactiveView else { return nil }
-        let localPoint = convert(point, to: interactiveView)
+        let localPoint = interactiveView.convert(point, from: superview)
         guard interactiveView.bounds.contains(localPoint) else { return nil }
-        return interactiveView.hitTest(localPoint)
+        let parentPoint = interactiveView.convert(localPoint, to: interactiveView.superview)
+        return interactiveView.hitTest(parentPoint)
     }
 }
 
-/** Close control that remains clickable while System Settings stays frontmost. */
 private final class NonactivatingCloseButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        // Keep the click inside this non-activating panel instead of ordering the
-        // helper application in front of System Settings after an auth sheet closes.
         NSApp.preventWindowOrdering()
         super.mouseDown(with: event)
     }
 }
 
-/** Native app row that starts an AppKit file drag for the real .app bundle. */
 private final class DraggableApplicationView: NSView, NSDraggingSource {
     private let appURL: URL
     private let appIcon: NSImage
@@ -243,7 +347,6 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         guard hypot(dx, dy) >= 4 else { return }
         didBeginDrag = true
 
-        // Reassert the real drop target before entering AppKit's nested drag loop.
         NSRunningApplication.runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier)
             .first?
             .activate()
@@ -294,7 +397,6 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
     }
 }
 
-/** Compact pointer shown after the app has been added but its switch is still off. */
 private final class SwitchGuideController: NSViewController {
     private let copy: GuideCopy
     private let closeButton = NonactivatingCloseButton()
@@ -374,7 +476,6 @@ private final class SwitchGuideController: NSViewController {
         arrowView.layer?.removeAllAnimations()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
 
-        // One small compositor-only motion guides the eye without obscuring the switch.
         let movement = CAKeyframeAnimation(keyPath: "transform.translation.x")
         movement.values = [0, 6, 0, 0]
         movement.keyTimes = [0, 0.24, 0.48, 1]
@@ -393,7 +494,6 @@ private final class SwitchGuideController: NSViewController {
     }
 }
 
-/** Composes the Apple-native material, typography, controls, and drag coach. */
 private final class PermissionCardController: NSViewController {
     enum Permission: String {
         case accessibility
@@ -669,8 +769,6 @@ private final class PermissionCardController: NSViewController {
         view.layoutSubtreeIfNeeded()
         let base = dragCoach.layer?.position ?? .zero
 
-        // Keep the coach fully visible and make the gesture unmistakable:
-        // engage, travel directly toward the app row, hold, then reset softly.
         let position = CAKeyframeAnimation(keyPath: "position")
         position.values = [
             NSValue(point: base),
@@ -707,7 +805,6 @@ private final class PermissionCardController: NSViewController {
 
 }
 
-/** Tracks the real System Settings window and attaches a non-activating panel. */
 private final class PermissionGuideCoordinator {
     private enum Presentation {
         case hidden
@@ -918,8 +1015,6 @@ private final class PermissionGuideCoordinator {
             return
         }
 
-        // When the auth sheet dismisses (fingerprint/password completed),
-        // tell Electron so it can re-probe the permission state immediately.
         if authSheetVisible && !hasModalSheet {
             authSheetVisible = false
             emit(["type": "auth-sheet-dismissed"])
@@ -927,8 +1022,6 @@ private final class PermissionGuideCoordinator {
             authSheetVisible = true
         }
 
-        // Hide while System Settings shows a modal sheet (auth dialog).
-        // The panel reappears automatically on the next tick after dismissal.
         if hasModalSheet && !isDragging {
             panel.orderOut(nil)
             switchGuideController.prepareForDismissal()
@@ -950,7 +1043,6 @@ private final class PermissionGuideCoordinator {
                 }
                 if !switchPanel.isVisible {
                     switchGuideController.prepareForDisplay()
-                    switchPanel.order(.above, relativeTo: settingsInfo.windowNumber)
                     emit([
                         "type": "attached",
                         "systemX": settingsFrame.origin.x,
@@ -961,11 +1053,11 @@ private final class PermissionGuideCoordinator {
                         "panelY": desiredFrame.origin.y,
                     ])
                 }
+                if !isDragging {
+                    switchPanel.order(.above, relativeTo: settingsInfo.windowNumber)
+                }
                 return
             } else {
-                // The row may exist before Accessibility can inspect its
-                // checkbox. Keep the full "turn on CuaDriver" card visible
-                // until a precise switch target becomes available.
                 switchGuideController.prepareForDismissal()
                 switchPanel.orderOut(nil)
             }
@@ -979,7 +1071,6 @@ private final class PermissionGuideCoordinator {
             panel.setFrame(desiredFrame, display: panel.isVisible, animate: false)
         }
         if !panel.isVisible && !isDragging {
-            panel.order(.above, relativeTo: settingsInfo.windowNumber)
             emit([
                 "type": "attached",
                 "systemX": settingsFrame.origin.x,
@@ -990,20 +1081,15 @@ private final class PermissionGuideCoordinator {
                 "panelY": desiredFrame.origin.y,
             ])
         }
+        if !isDragging {
+            panel.order(.above, relativeTo: settingsInfo.windowNumber)
+        }
     }
 
-    /**
-     * Prefer explicit AX modal relationships. When AX is unavailable, baseline
-     * every existing Settings window and only treat a newly appearing,
-     * top-attached sheet candidate during the switch step as modal.
-     */
     private func resolveModalSheetState(_ info: SystemSettingsWindowInfo) -> Bool {
         if let hasModalSheet = info.axHasModalSheet {
             didEstablishFallbackWindowBaseline = true
             if hasModalSheet {
-                // Seed the geometry fallback while AX is authoritative. If an
-                // AX attribute is temporarily unavailable on the next tick,
-                // keep the confirmed sheet visible until its window vanishes.
                 fallbackModalWindowIDs = info.attachedSheetCandidateWindowIDs
                 knownFallbackWindowIDs.formUnion(
                     info.layerZeroWindowIDs.subtracting(fallbackModalWindowIDs)
@@ -1021,8 +1107,6 @@ private final class PermissionGuideCoordinator {
             }
             fallbackModalWindowIDs.formIntersection(info.layerZeroWindowIDs)
             if !hadTrackedFallbackModal && fallbackModalWindowIDs.isEmpty {
-                // AX confirmed the sheet, but Quartz could not identify its
-                // window. Do not invent a dismissal from an unknown AX sample.
                 return true
             }
             return !fallbackModalWindowIDs.isEmpty
@@ -1060,7 +1144,6 @@ private final class PermissionGuideCoordinator {
         return NSRect(origin: origin, size: hostSize)
     }
 
-    /** Convert CuaDriver's window-local, top-left switch point into AppKit space. */
     private func attachedSwitchGuideFrame(settingsFrame: NSRect) -> NSRect? {
         guard let switchTarget else { return nil }
         let scaleX = coordinateScale(
@@ -1095,9 +1178,6 @@ private final class PermissionGuideCoordinator {
     private func coordinateScale(external: CGFloat?, native: CGFloat) -> CGFloat {
         guard let external, native > 0 else { return 1 }
         let ratio = external / native
-        // CuaDriver may report Retina window coordinates in backing pixels,
-        // while AppKit positions panels in points. Keep normal layouts at 1x
-        // and only normalize a clear backing-scale mismatch.
         return ratio > 1.25 ? ratio : 1
     }
 }
@@ -1110,7 +1190,6 @@ private struct SystemSettingsWindowInfo {
     let attachedSheetCandidateWindowIDs: Set<CGWindowID>
 }
 
-/** Read an AX array without treating an unavailable accessibility tree as modal. */
 private func accessibilityElements(
     of element: AXUIElement,
     attribute: CFString
@@ -1131,7 +1210,6 @@ private func accessibilityRole(of element: AXUIElement) -> String? {
     return value as? String
 }
 
-/** Detect actual System Settings sheets when this helper can read the AX tree. */
 private func systemSettingsHasModalPresentation(pid: pid_t) -> Bool? {
     guard AXIsProcessTrusted() else { return nil }
     let application = AXUIElementCreateApplication(pid)
@@ -1181,12 +1259,6 @@ private func systemSettingsHasModalPresentation(pid: pid_t) -> Bool? {
     return didEncounterUnavailableAttribute ? nil : false
 }
 
-/**
- * AX is normally unavailable to this accessory helper because the user grants
- * Accessibility to CuaDriver, not to the helper. Return only strict AppKit
- * sheet-shaped candidates here; the coordinator separately requires that the
- * candidate is new and appears during the switch step.
- */
 private func systemSettingsAttachedSheetCandidates(
     windows: [(id: CGWindowID, frame: CGRect)],
     mainWindowID: CGWindowID,
@@ -1215,7 +1287,6 @@ private func systemSettingsAttachedSheetCandidates(
     })
 }
 
-/** Finds the largest visible layer-zero window owned by System Settings. */
 private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
     guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] else { return nil }
@@ -1254,7 +1325,6 @@ private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
     )
 }
 
-/** Converts Quartz top-left coordinates through the matching physical display. */
 private func appKitRect(fromQuartz quartzRect: CGRect) -> NSRect {
     for screen in NSScreen.screens {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")]
@@ -1285,7 +1355,6 @@ private func appKitRect(fromQuartz quartzRect: CGRect) -> NSRect {
     )
 }
 
-/** AppKit process entry point and newline-delimited command reader. */
 private final class PermissionGuideApplicationDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: PermissionGuideCoordinator?
     private var inputBuffer = Data()
@@ -1346,9 +1415,11 @@ private final class PermissionGuideApplicationDelegate: NSObject, NSApplicationD
     }
 }
 
+#if !COMPUTER_PERMISSION_GUIDE_TEST
 private let application = NSApplication.shared
 private let delegate = PermissionGuideApplicationDelegate()
 application.delegate = delegate
 application.setActivationPolicy(.accessory)
 application.finishLaunching()
 application.run()
+#endif

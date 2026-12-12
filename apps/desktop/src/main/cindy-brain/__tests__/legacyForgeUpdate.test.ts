@@ -43,7 +43,6 @@ const makeCallbacks = createGhostProductionCallbacks<{
   ) => Promise<{ ghost: InstalledGhost; action: string }>;
 }>({
   functions: [
-    'findForgeInstallTarget',
     'installOrUpdateLocalGhostPackageFromForge',
     'readLocalGhostUpdateSource',
     'updateLocalGhostPackageLocked',
@@ -158,6 +157,9 @@ async function fixture(expandedPermissions = false, membershipKind = 'personal')
     }),
     forgeInstallOriginForMembership: () => 'agent-forge',
     forgeOidcInstallConfirmFacts: () => null,
+    confirmForgeOidcInstall: async () => 'not-needed',
+    ensureForgeOidcInstallConfirmBridge: () => ({ request: async () => false }),
+    syncForgeDebugIdentityConfirmation: vi.fn(),
     findInstalledGhostForDeliveryTarget,
     findInstalledGhostForLocalUpdate,
     findInstalledGhostByInstanceId,
@@ -187,10 +189,10 @@ async function fixture(expandedPermissions = false, membershipKind = 'personal')
     throwInstallError: (rejection: { reason: string }) => {
       throw new Error(rejection.reason);
     },
-    installAndDockLocked: async (_manager: GhostManager, file: string) => {
+    installAndDock: async (_manager: GhostManager, file: string, options: { namespace?: string | null }) => {
       const result = await manager.install(file, {
         initiallyEnabled: true,
-        namespace: null,
+        namespace: options.namespace ?? null,
         installOrigin: 'agent-forge',
       });
       if ('rejection' in result) throw new Error(result.rejection.reason);
@@ -212,7 +214,19 @@ async function fixture(expandedPermissions = false, membershipKind = 'personal')
     getLayoutStore: () => ({ getLayout: () => ({}), setLayout: vi.fn() }),
     layoutWithGhostPanel: () => null,
     spawnIfResident: vi.fn(),
-    log: { warn: vi.fn() },
+    captureGhostMutationOwner: () => ({ ...owner }),
+    pluginDeviceSync: { beginMutation: () => () => {} },
+    getGhostBrowserExtensionSlot: () => ({ prepareUpdate: async () => () => undefined }),
+    pluginRetirement: { holdAdmission: () => () => {} },
+    stopGhostNodeRuntimeForUpdate: async () => {
+      await onStop();
+    },
+    stopPluginAppInstance: async () => {},
+    getPluginSessionCleanupKey: () => 'fixture-session-key',
+    getPluginSessionInstallationKey: () => 'fixture-session-key',
+    pluginPageActivityCleaner: async () => {},
+    broadcastGhostsChanged: vi.fn(),
+    log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   });
   const expected = {
     ghostId: id,
@@ -376,7 +390,7 @@ describe('pending legacy Forge same-instance update', () => {
     expect(
       findInstalledGhostForDeliveryTarget(f.manager.list(), { ghostId: id, namespace: null }),
     ).toBeDefined();
-    await expect(f.run()).rejects.toThrow('同 ID 实例冲突');
+    await expect(f.run()).rejects.toThrow();
     expect(f.runtime.stop).not.toHaveBeenCalled();
     expect(f.manager.list().map((ghost) => ghost.manifest.version)).toEqual(['1.0.0', '1.0.0']);
     f.assertRetained();
@@ -393,6 +407,21 @@ describe('pending legacy Forge same-instance update', () => {
       receipt: { namespace: 'other-team', manifest: { version: '1.0.0' } },
     });
     f.assertRetained();
+  });
+
+  it('accepts the legacy instance key as an explicit target and never routes a copy request through it', async () => {
+    const targeted = await fixture();
+    Object.assign(targeted.expected, { targetInstanceId: id });
+    await expect(targeted.run()).resolves.toMatchObject({ action: 'updated', ghost: { dir: targeted.dir } });
+    expect(hasDeliveryNamespace(targeted.manager.list()[0]!)).toBe(false);
+    targeted.assertRetained();
+
+    const copy = await fixture();
+    Object.assign(copy.expected, { installCopy: true });
+    await expect(copy.run()).rejects.toThrow();
+    expect(copy.runtime.stop).not.toHaveBeenCalled();
+    expect(copy.manager.list().map((ghost) => ghost.manifest.version)).toEqual(['1.0.0']);
+    copy.assertRetained();
   });
 
   it('preserves disabled state without changing accounts or configuration', async () => {

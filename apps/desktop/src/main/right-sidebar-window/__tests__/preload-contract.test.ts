@@ -1,13 +1,13 @@
-/**
- * sidebarWindowPreload 闈欐€佸绾︽祴璇曘€?
- *
- * 楠岃瘉 RSB 涓撶敤 preload 鏆撮湶鐨?bridge 鏂规硶涓?SidebarWindowLayout + RightSidebarShell
- * 鍙婂叾渚濊禆鏍戠殑瀹為檯 window.electronAPI.* 璋冪敤瀹屽叏鍖归厤銆?
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { MAKER_PUSH } from '../../maker-ipc/channels';
+import {
+  RSB_WINDOW_COMMAND_CHANNEL,
+  RSB_WINDOW_CONTEXT_CHANGED_CHANNEL,
+  RSB_WINDOW_STATE_CHANGED_CHANNEL,
+} from '../../../shared/rightSidebarWindow';
 
 const PRELOAD_PATH = path.resolve(
   process.cwd().toLowerCase().endsWith((path.sep + 'apps' + path.sep + 'desktop').toLowerCase())
@@ -16,11 +16,69 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
+const bridge = vi.hoisted(() => ({ on: vi.fn(), removeListener: vi.fn(), expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+vi.mock('electron', () => ({
+  contextBridge: { exposeInMainWorld: bridge.expose },
+  ipcRenderer: { invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, sendSync: bridge.sendSync },
+  webUtils: { getPathForFile: vi.fn() },
+}));
+
+it('delivers the original member notification generation to the detached sidebar', async () => {
+  const previous = process.argv;
+  process.argv = [...previous, '--cindy-host-client-mode'];
+  try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
+  const [channel, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'host-client:orca-members-changed')!;
+  const owner = { dataOwnerId: 'account', ownerGeneration: 3 };
+  deliver({}, ['lead'], owner);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(['lead'], owner);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith(channel, deliver);
+});
+
+it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const filePath = path.resolve('report.pdf');
+  const thumbnail = { dataUrl: null, byteSize: 64 };
+  bridge.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(thumbnail);
+  expect(await api.openSystemPreview(filePath)).toBe(true);
+  expect(await api.getFileThumbnail({ path: filePath, size: 128 })).toBe(thumbnail);
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['file:system-preview', filePath], ['file:thumbnail', { path: filePath, size: 128 }],
+  ]);
+});
+
+it('reads indexed thread pages through the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const input = { groupId: 'group-1', scope: 'mine', before: '100', limit: 20 };
+  const page = { ok: true, threads: [], hasMore: false, nextBefore: null };
+  bridge.invoke.mockClear().mockResolvedValueOnce(page);
+  await expect(api.maker.chatServer.listThreads(input)).resolves.toBe(page);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:listThreads', input);
+  const editInput = { groupId: 'group-1', messageId: 'm-1', text: 'edited', expectedRevision: 1, clientId: 'op-1' };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, revision: 2 });
+  await expect(api.maker.chatServer.editMessage(editInput)).resolves.toEqual({ ok: true, revision: 2 });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:editMessage', editInput);
+});
+
+it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const retry = { action: 'retry-model-catalog', agentDeviceId: 'share:s1' };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true });
+  await expect(api.providerShare.command(retry)).resolves.toEqual({ ok: true });
+  await expect(api.providerShare.command({ action: 'leave', memberId: 'm1' })).rejects.toThrow('Unsupported model catalog operation');
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
+});
+
 let source = '';
 try {
   source = readFileSync(PRELOAD_PATH, 'utf-8').replace(/\r\n/g, '\n');
 } catch {
-  // skip on bundled builds
 }
 
 function exposedTopLevelKeys(src: string): string[] {
@@ -35,6 +93,19 @@ function exposedNestedKeys(src: string, parent: string): string[] {
   const body = extractBlock(src, parent);
   return body === null ? [] : objectKeys(body);
 }
+
+it('exposes the same bound plugin App operations to the detached renderer', () => {
+  expect(exposedNestedKeys(source, 'maker')).toEqual(expect.arrayContaining(['mcpApps', 'onPluginUiAction', 'onPluginUiState']));
+});
+
+it('derives Worker preference scope through the detached preload', async () => {
+  bridge.sendSync.mockImplementation(channel => channel === 'worker-prefs:owner-scope-key' ? 'a'.repeat(20) : null);
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
+  expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
+  expect(topLevel).toContain('workerPrefsOwnerScopeKey');
+});
 
 function extractBlock(src: string, key: string): string | null {
   const re = new RegExp(`(?:^|\\n)[ \\t]*${key}[ \\t]*:[ \\t]*\\{`, 'm');
@@ -125,6 +196,8 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     expect(topLevel).toEqual(expect.arrayContaining(['platform']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMinimize']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMaximize']));
+    expect(topLevel).toEqual(expect.arrayContaining(['onWindowMaximizedChange']));
+    expect(topLevel).toEqual(expect.arrayContaining(['getWindowMaximizedState']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowClose']));
     expect(topLevel).toEqual(expect.arrayContaining(['logToMain']));
     expect(topLevel).toEqual(expect.arrayContaining(['appearanceSettings']));
@@ -188,7 +261,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',
       'deleteEntry', 'renameEntry', 'stat', 'startWatch', 'stopWatch', 'onEvent',
       'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatDownload',
-      'chatCancel', 'chatStat',
+      'chatCancel', 'chatStat', 'chatResolveHome',
     ]));
     expect(terminalKeys).toEqual(expect.arrayContaining([
       'create', 'write', 'resize', 'dispose', 'restart', 'onData', 'onExit',
@@ -205,7 +278,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));
@@ -310,8 +383,46 @@ describe('sidebar nested namespace contract', () => {
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
-      'getPendingInteractions',
+      'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
+      'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));
+    expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');
+    expect(source).toContain("action?.type !== 'retryAttachment'");
+    for (const channel of [
+      'maker:event',
+      'maker:status-changed',
+      'maker:input:projection',
+      'maker:interaction-request',
+      'maker:interaction-dismissed',
+    ]) {
+      expect(source).toContain(`onPayloadWithMetadata('${channel}', cb)`);
+    }
+  });
+});
+
+describe('RSB 子窗口通道名与 main 推送一致', () => {
+  it('preload 的订阅调用使用 main 实际发送的 state/context/command 通道', () => {
+    const rightSidebarWindowBody = extractBlock(source, 'rightSidebarWindow') ?? '';
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_STATE_CHANGED_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).not.toMatch(/onPayload\(\s*['"`]/);
+    expect(MAKER_PUSH.RSB_WINDOW_STATE_CHANGED).toBe(RSB_WINDOW_STATE_CHANGED_CHANNEL);
+    expect(MAKER_PUSH.RSB_WINDOW_CONTEXT_CHANGED).toBe(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
+    expect(MAKER_PUSH.RSB_WINDOW_COMMAND).toBe(RSB_WINDOW_COMMAND_CHANNEL);
+  });
+
+  it('不再出现不存在的 maker:push:* 通道名', () => {
+    expect(source).not.toContain('maker:push:');
+  });
+
+  it('guest 浏览器快捷键命令与 main 端常量一致', () => {
+    expect(source).toContain("onPayload('rsb:browser-command'");
+    const securitySource = readFileSync(
+      path.join(path.dirname(PRELOAD_PATH), '..', 'main', 'webview-security.ts'),
+      'utf-8',
+    );
+    expect(securitySource).toContain("RSB_BROWSER_COMMAND_CHANNEL = 'rsb:browser-command'");
   });
 });

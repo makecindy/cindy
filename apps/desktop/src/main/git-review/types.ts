@@ -1,10 +1,3 @@
-/**
- * git-review main types.
- *
- * IPC DTOs are shared with preload/renderer via shared/gitReviewWire. This
- * file only adds main-only dependency wiring.
- */
-
 export type * from '../../shared/gitReviewWire.js';
 
 import type {

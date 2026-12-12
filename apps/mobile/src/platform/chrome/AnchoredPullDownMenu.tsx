@@ -1,11 +1,4 @@
-/**
- * Android 的「贴着触发控件弹出」菜单:与 iOS UIMenu 同一交互(点触发器在旁边弹出、点外面
- * 收起、选中项打勾、内联分组带标题、子菜单逐层进入、keepPresented 的项点完不收起),
- * 外观用 Cindy 自己的浮层卡片(与 token 速度浮层同款:surfaceElevated 实底 + 1px 边框、
- * 零阴影)和首页菜单的行样式,跟随浅色 / 深色主题。系统 PopupMenu 画不出分组标题、会给每个可勾选项画空复选框,也不支持保持打开。
- *
- * 触发器整块作为一个无障碍按钮:子控件不再单独接收触摸或读屏焦点,读屏双击即打开菜单。
- */
+import type { ViewInstance } from 'react-native';
 import {
   isValidElement,
   useCallback,
@@ -30,6 +23,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, ChevronLeft, ChevronRight, Minus } from "lucide-react-native";
 import { Text } from "@/components/AppText";
+import { FilterReminderDot } from "@/components/FilterReminderDot";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import {
@@ -55,7 +49,6 @@ const MENU_MIN_WIDTH = 220;
 const MENU_MAX_WIDTH = 300;
 const MENU_GAP = 4;
 const EDGE_MARGIN = spacing.sm;
-/** 下方剩余空间不足这个高度且上方更宽裕时,改为向上弹出。 */
 const PREFERRED_MIN_HEIGHT = 240;
 
 type Anchor = { x: number; y: number; width: number; height: number };
@@ -68,10 +61,6 @@ type ChildAccessibility = Pick<
   | "accessibilityValue"
 >;
 
-/**
- * 外层按钮替子控件成为唯一的读屏节点,要带上子控件原有的读屏信息(如筛选按钮的
- * selected),只在状态上叠加菜单的 expanded。
- */
 function childAccessibility(children: ReactNode): ChildAccessibility {
   if (!isValidElement(children)) return {};
   const props = children.props as ChildAccessibility;
@@ -93,53 +82,73 @@ export function AnchoredPullDownMenu({
   accessibilityLabel,
   actions,
   children,
+  disabled = false,
   longPress = false,
   onAction,
+  onPress,
   style,
   testID,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   accessibilityLabel?: string;
   actions: readonly NativePullDownAction[];
   children: ReactNode;
+  disabled?: boolean;
   longPress?: boolean;
   onAction(id: string): void;
-  /** 触发器在父布局里的样式(如 flex: 1);外层替子元素占据父布局里的位置。 */
+  onPress?(): void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
+  open?: boolean;
+  onOpenChange?(open: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const anchorRef = useRef<View>(null);
+  const anchorRef = useRef<ViewInstance>(null);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const open = anchor !== null;
+  const controlled = controlledOpen !== undefined;
 
   const show = useCallback(() => {
+    if (disabled) return;
     const node = anchorRef.current;
     if (!node) return;
     node.measureInWindow((x, y, width, height) => {
       setPath([]);
       setAnchor({ x, y, width, height });
     });
-  }, []);
-  const close = useCallback(() => setAnchor(null), []);
+  }, [disabled]);
+  const close = useCallback(() => {
+    setAnchor(null);
+    onOpenChange?.(false);
+  }, [onOpenChange]);
+  useEffect(() => {
+    if (!controlled) return;
+    if (controlledOpen) show();
+    else setAnchor(null);
+  }, [controlled, controlledOpen, show]);
 
   const child = childAccessibility(children);
   return (
     <>
+      {controlled ? (
+        <View ref={anchorRef} collapsable={false} style={style} testID={testID}>{children}</View>
+      ) : (
       <Pressable
         ref={anchorRef}
         accessibilityHint={child.accessibilityHint}
         accessibilityLabel={accessibilityLabel ?? child.accessibilityLabel}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
         accessibilityValue={child.accessibilityValue}
         collapsable={false}
+        disabled={disabled}
         onLongPress={longPress ? show : undefined}
-        onPress={longPress ? undefined : show}
+        onPress={longPress ? onPress : show}
         style={({ pressed }) => [style, pressed && styles.triggerPressed]}
         testID={testID}
       >
-        {/* 触发器外观仍是调用方的按钮;它不再单独响应触摸或读屏,整块由外层 Pressable 接管。 */}
         <View
           importantForAccessibility="no-hide-descendants"
           pointerEvents="none"
@@ -148,10 +157,12 @@ export function AnchoredPullDownMenu({
           {children}
         </View>
       </Pressable>
+      )}
       {open ? (
         <AnchoredMenuOverlay
           actions={actions}
           anchor={anchor}
+          disabled={disabled}
           onAction={onAction}
           onBack={() => setPath((current) => current.slice(0, -1))}
           onClose={close}
@@ -167,6 +178,7 @@ export function AnchoredPullDownMenu({
 function AnchoredMenuOverlay({
   actions,
   anchor,
+  disabled = false,
   onAction,
   onBack,
   onClose,
@@ -176,6 +188,7 @@ function AnchoredMenuOverlay({
 }: {
   actions: readonly NativePullDownAction[];
   anchor: Anchor;
+  disabled?: boolean;
   onAction(id: string): void;
   onBack(): void;
   onClose(): void;
@@ -203,7 +216,6 @@ function AnchoredMenuOverlay({
     }).start();
   }, [progress, reduceMotion]);
 
-  // 子菜单路径失效(actions 已变化)时回到根页,而不是停在一个已不存在的层级。
   const submenu = path.length ? resolvePullDownSubmenu(actions, path) : null;
   const pageActions = submenu?.subactions ?? actions;
   const sections = buildPullDownMenuSections(pageActions);
@@ -216,7 +228,6 @@ function AnchoredMenuOverlay({
   const anchorCenter = anchor.x + anchor.width / 2;
   const clampLeft = (value: number) =>
     Math.min(Math.max(EDGE_MARGIN, value), window.width - EDGE_MARGIN - width);
-  // 与 UIMenu 一致:居中的触发器(如首页标题)菜单居中展开,靠边的触发器沿同侧边缘对齐。
   const left =
     Math.abs(anchorCenter - window.width / 2) <= window.width * 0.1
       ? clampLeft(anchorCenter - width / 2)
@@ -239,7 +250,7 @@ function AnchoredMenuOverlay({
     : { bottom: window.height - anchor.y + MENU_GAP };
 
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       onEnter(action.id);
       return;
@@ -351,6 +362,7 @@ function MenuRow({
   const { colors } = useTheme();
   const submenu = !!action.subactions?.length && !action.displayInline;
   const tint = action.destructive ? colors.destructive : colors.textPrimary;
+  const Icon = action.icon;
   return (
     <Pressable
       accessibilityLabel={
@@ -375,7 +387,6 @@ function MenuRow({
       ]}
       testID={`pullDownMenu.item.${action.id}`}
     >
-      {/* 固定对位列:选中打勾(与 iOS UIMenu 一样放在行首),未选中留空,文字列对齐。 */}
       <View style={styles.leading}>
         {action.state === "on" ? (
           <Check
@@ -389,6 +400,8 @@ function MenuRow({
             size={iconSize.md}
             strokeWidth={iconStroke.medium}
           />
+        ) : Icon ? (
+          <Icon color={tint} size={iconSize.md} strokeWidth={iconStroke.regular} />
         ) : null}
       </View>
       <View style={styles.rowText}>
@@ -407,6 +420,7 @@ function MenuRow({
           </Text>
         ) : null}
       </View>
+      {action.filterReminder ? <FilterReminderDot /> : null}
       {submenu ? (
         <ChevronRight
           color={colors.textTertiary}

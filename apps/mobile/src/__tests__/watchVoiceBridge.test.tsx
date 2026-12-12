@@ -1,0 +1,582 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  type RemoteVoiceCallPushPayload,
+} from '@cindy/device-link';
+
+const h = vi.hoisted(() => ({
+  current: true,
+  appState: 'active' as string,
+  appStateListeners: new Set<(state: string) => void>(),
+  pushListeners: new Set<(deviceId: string, payload: RemoteVoiceCallPushPayload) => void>(),
+  disconnectListeners: new Set<(deviceId: string) => void>(),
+  auth: { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 },
+  saved: null as string | null,
+  invoke: vi.fn(),
+  holdReleases: [] as ReturnType<typeof vi.fn>[],
+  endWork: vi.fn(),
+  createSpeakerGate: vi.fn(async () => undefined),
+  startPhoneAudio: vi.fn(),
+  actors: [
+    {
+      id: 'cindy',
+      externalId: 'cindy-default',
+      kind: 'bot',
+      name: 'Cindy',
+      homeDeviceId: 'pc',
+      avatar: null as string | null,
+    },
+    {
+      id: 'dash',
+      externalId: 'bot-dash',
+      kind: 'bot',
+      name: 'Dash',
+      homeDeviceId: 'pc-2',
+      avatar: null as string | null,
+    },
+  ],
+  devices: [
+    { deviceId: 'pc', name: 'Studio Mac', online: true, remoteControlEnabled: true },
+    { deviceId: 'pc-2', name: 'Mini Mac', online: true, remoteControlEnabled: true },
+  ],
+}));
+
+const api = vi.hoisted(() => ({
+  enabled: true,
+  owner: 'owner:1:global',
+  userId: 'owner',
+  realm: 'global',
+  current: () => h.current,
+  client: {
+    actors: async () => h.actors,
+    cindyCompanionIds: async () => ['cindy-default'],
+  },
+}));
+
+vi.mock('react-native', () => {
+  class FakeAnimatedValue {
+    value: number;
+    constructor(v: number) { this.value = v; }
+    setValue(v: number) { this.value = v; }
+  }
+  class FakeAnimatedValueXY {
+    x: FakeAnimatedValue;
+    y: FakeAnimatedValue;
+    constructor(v?: { x: number; y: number }) {
+      this.x = new FakeAnimatedValue(v?.x ?? 0);
+      this.y = new FakeAnimatedValue(v?.y ?? 0);
+    }
+    setValue(v: { x: number; y: number }) {
+      this.x.setValue(v.x);
+      this.y.setValue(v.y);
+    }
+    getTranslateTransform() {
+      return [{ translateX: this.x }, { translateY: this.y }];
+    }
+  }
+  return {
+    Platform: {
+      OS: 'ios',
+      select: (map: Record<string, unknown>) => map.ios ?? map.default,
+    },
+    StyleSheet: { create: (styles: unknown) => styles },
+    View: ({ children }: { children?: unknown }) => children ?? null,
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+    Keyboard: {
+      addListener: () => ({ remove: () => undefined }),
+    },
+    PanResponder: {
+      create: () => ({ panHandlers: {} }),
+    },
+    Animated: {
+      Value: FakeAnimatedValue,
+      ValueXY: FakeAnimatedValueXY,
+      View: ({ children }: { children?: unknown }) => children ?? null,
+      spring: () => ({ start: () => undefined }),
+    },
+    Image: { resolveAssetSource: () => null },
+    AppState: {
+      get currentState() {
+        return h.appState;
+      },
+      addEventListener: (_event: string, listener: (state: string) => void) => {
+        h.appStateListeners.add(listener);
+        return { remove: () => h.appStateListeners.delete(listener) };
+      },
+    },
+  };
+});
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+vi.mock('@/watch-voice/native', () => ({ native: null }));
+vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: {} }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'watch-test-uuid' }));
+vi.mock('expo-audio', () => ({
+  getRecordingPermissionsAsync: vi.fn(async () => ({ granted: true })),
+  requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: true })),
+}));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
+}));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async () => h.saved,
+    setItem: async (_key: string, value: string) => {
+      h.saved = value;
+    },
+  },
+}));
+vi.mock('@/carplay/native', () => ({ native: null }));
+vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => api }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({
+    invoke: h.invoke,
+    presenceVersion: 0,
+    lastPresenceSnapshot: null,
+    getPresenceAvailability: () => true,
+    readDeviceList: async () => ({ devices: h.devices }),
+    holdBackgroundConnection: () => {
+      const release = vi.fn();
+      h.holdReleases.push(release);
+      return release;
+    },
+  }),
+  subscribeRemoteVoiceCallEvent: (
+    listener: (deviceId: string, payload: RemoteVoiceCallPushPayload) => void,
+  ) => {
+    h.pushListeners.add(listener);
+    return () => h.pushListeners.delete(listener);
+  },
+  subscribeRemoteVoiceCallHostDisconnected: (listener: (deviceId: string) => void) => {
+    h.disconnectListeners.add(listener);
+    return () => h.disconnectListeners.delete(listener);
+  },
+}));
+vi.mock('@/session/mobileRealtimeAudio', () => ({
+  isMobileVoiceCallAudioSupported: () => true,
+  startMobileVoiceCallAudio: h.startPhoneAudio,
+}));
+vi.mock('@/session/mobileSpeakerFilter', () => ({
+  createMobileSpeakerGate: h.createSpeakerGate,
+}));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginBackgroundWork: async () => ({ budgetMs: 25_000, end: h.endWork }),
+}));
+vi.mock('@/voice-call/MobileVoiceCallBar', () => ({ MobileVoiceCallBar: () => null }));
+vi.mock('@/voice-call/MobileVoiceCallTranscriptSheet', () => ({
+  MobileVoiceCallTranscriptSheet: () => null,
+}));
+vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({
+  MobileVoiceSettingsSheet: () => null,
+}));
+
+import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
+import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
+import { samplesToPcm16Bytes } from '@/watch-voice/codec';
+import { encodeBytesToBase64 } from '@/watch-voice/protocol';
+import {
+  MockWatchConnectivityBus,
+  SimulatedAppleWatchVoiceClient,
+} from '@/watch-voice/simulator';
+import { watchVoiceAudioBridge } from '@/watch-voice/watchAudioHandle';
+import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+
+function makeSinePcm16(sampleCount: number, amplitude: number, sampleRate = 16_000): Uint8Array {
+  const samples = new Int16Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) {
+    samples[i] = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * amplitude);
+  }
+  return samplesToPcm16Bytes(samples);
+}
+
+function lastStartedCallId(): string {
+  const startCall = [...h.invoke.mock.calls]
+    .reverse()
+    .find(([, channel, args]) => channel === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start');
+  return startCall?.[2]?.[0]?.callId ?? '';
+}
+
+async function emitDesktopPush(deviceId: string, payload: RemoteVoiceCallPushPayload) {
+  await act(async () => {
+    for (const listener of h.pushListeners) listener(deviceId, payload);
+    await Promise.resolve();
+  });
+}
+
+async function emitAppState(next: string) {
+  h.appState = next;
+  await act(async () => {
+    for (const listener of h.appStateListeners) listener(next);
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  mobileVoiceCallStore.reset();
+  watchVoiceAudioBridge.resetForTests();
+  h.current = true;
+  h.appState = 'active';
+  h.appStateListeners.clear();
+  h.pushListeners.clear();
+  h.disconnectListeners.clear();
+  h.holdReleases = [];
+  h.saved = null;
+  h.auth = { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 };
+  api.enabled = true;
+  h.invoke.mockImplementation(async (_deviceId, channel, args, options) => {
+    options?.preSend?.();
+    if (channel === 'local-db:bots:get') {
+      return { id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' };
+    }
+    if (channel === DL_VOICE_CALL_CHANNEL) {
+      const req = args?.[0];
+      if (req?.op === 'start') {
+        return {
+          callId: req.callId,
+          inputGeneration: 1,
+          protocol: 'openai-realtime',
+          modelName: 'Cindy Realtime',
+          voice: 'alloy',
+        };
+      }
+      if (req?.op === 'set-muted') {
+        return { inputGeneration: req.muted ? 2 : 3 };
+      }
+      return { ok: true };
+    }
+    return {};
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  mobileVoiceCallStore.reset();
+  watchVoiceAudioBridge.resetForTests();
+  vi.useRealTimers();
+});
+
+describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () => {
+  it.each(['hangup', 'timeout'] as const)('settles a pending Watch dial on %s and ignores late work', async (outcome) => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const profile = { id: 'cindy', status: 'active', canonicalSessionId: 'sess-cindy' };
+    const lookup = Promise.withResolvers<typeof profile>();
+    const invoke = h.invoke.getMockImplementation()!;
+    let stalled = false;
+    h.invoke.mockImplementation((deviceId, channel, args, options) => {
+      if (!stalled && channel === 'local-db:bots:get') {
+        stalled = true;
+        return lookup.promise;
+      }
+      return invoke(deviceId, channel, args, options);
+    });
+    render(<><MobileVoiceCallHost /><WatchVoiceBridge nativeModule={bus.phoneNativeModule} /></>);
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    const startIds: string[] = [];
+    const commands = bus.phoneNativeModule.addListener('command', (command) => {
+      if (command.type === 'start_call' && typeof command.startRequestId === 'string') {
+        startIds.push(command.startRequestId);
+      }
+    });
+
+    await vi.waitFor(() => expect(watch.getState().selectedCompanionId).toBe('cindy'));
+    await act(async () => { watch.startCall({ audioMode: 'watch_audio' }); });
+    await vi.waitFor(() => expect(stalled).toBe(true));
+    expect(watch.getState().callId).toBeNull();
+    await act(async () => {
+      if (outcome === 'hangup') {
+        watch.endCall();
+      } else {
+        await vi.advanceTimersByTimeAsync(25_000);
+      }
+    });
+    const expectedPhase = outcome === 'timeout' ? 'error' : 'idle';
+    expect(watch.getState().phase).toBe(expectedPhase);
+    expect(watch.getState().error).toBe(outcome === 'timeout' ? 'connection' : null);
+    expect(h.endWork).toHaveBeenCalledTimes(1);
+
+    await act(async () => { lookup.resolve(profile); });
+    expect(watch.getState().phase).toBe(expectedPhase);
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    expect(lastStartedCallId()).toBe('');
+
+    await act(async () => { watch.startCall({ audioMode: 'watch_audio' }); });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+    await act(async () => {
+      bus.sendCommandFromWatch({ type: 'cancel_start', startRequestId: startIds[0]! });
+    });
+    expect(watch.getState().phase).toBe('listening');
+    expect(watch.getState().callId).toBe(lastStartedCallId());
+    commands.remove();
+    watch.dispose();
+  });
+
+  it.each(['handshake', 'audio setup'] as const)('ends the owned phone and Desktop call when the Watch dial expires during %s', async (stage) => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const handshake = Promise.withResolvers<unknown>();
+    const audioSetup = Promise.withResolvers<undefined>();
+    const invoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation((deviceId, channel, args, options) => {
+      if (stage === 'handshake' && channel === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start') {
+        return handshake.promise;
+      }
+      return invoke(deviceId, channel, args, options);
+    });
+    if (stage === 'audio setup') h.createSpeakerGate.mockReturnValueOnce(audioSetup.promise);
+    render(<><MobileVoiceCallHost /><WatchVoiceBridge nativeModule={bus.phoneNativeModule} /></>);
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    await vi.waitFor(() => expect(watch.getState().selectedCompanionId).toBe('cindy'));
+    await act(async () => { watch.startCall({ audioMode: 'watch_audio' }); });
+    await vi.waitFor(() => expect(lastStartedCallId()).not.toBe(''));
+    if (stage === 'audio setup') {
+      await vi.waitFor(() => expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('microphone'));
+    }
+    const callId = lastStartedCallId();
+    expect(mobileVoiceCallStore.getState().target?.origin).toBe('watch');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(watch.getState()).toMatchObject({ phase: 'error', error: 'connection' });
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    expect(h.invoke).toHaveBeenCalledWith('pc', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId }], expect.anything());
+
+    await act(async () => {
+      handshake.resolve({ callId, inputGeneration: 1, modelName: 'Cindy Realtime', voice: 'alloy' });
+      audioSetup.resolve(undefined);
+    });
+    expect(watch.getState()).toMatchObject({ phase: 'error', callId: null });
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    watch.dispose();
+  });
+
+  it('streams continuous Watch speech, plays Desktop downlink audio, survives iPhone lock, and handles acoustic barge-in with playedMs', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} unreachableGraceMs={12_000} />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const watch = new SimulatedAppleWatchVoiceClient(bus, {
+      chunkerOptions: { route: 'watch_speaker', frameMs: 80, attackMs: 120 },
+      jitterBufferOptions: { prebufferMs: 80 },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(watch.getState().companions.map((c) => c.id)).toEqual(['cindy', 'dash']);
+    expect(watch.getState().selectedCompanionId).toBe('cindy');
+
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+    expect(h.startPhoneAudio).not.toHaveBeenCalled();
+
+    const callId = lastStartedCallId();
+    expect(callId).toBeTruthy();
+    expect(watch.getState().callId).toBe(callId);
+
+    await emitAppState('background');
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
+    expect(watch.getState().phase).toBe('listening');
+
+    const speech80ms = makeSinePcm16(1_280, 3_200, 16_000);
+    await act(async () => {
+      watch.feedMicrophonePcm16(speech80ms);
+      watch.feedMicrophonePcm16(speech80ms);
+      await Promise.resolve();
+    });
+    const audioInvokes = h.invoke.mock.calls.filter(
+      ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'audio',
+    );
+    expect(audioInvokes.length).toBeGreaterThanOrEqual(1);
+    expect(audioInvokes[0]?.[3]).toEqual(expect.objectContaining({ background: true, noResultCache: true }));
+    expect(watch.sentUplinkFrames[0]?.codec).toBe('ima_adpcm');
+
+    const downlink24k100ms = encodeBytesToBase64(makeSinePcm16(2_400, 2_800, 24_000));
+    await emitDesktopPush('pc', {
+      callId,
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'resp-1',
+        seq: 0,
+        pcmBase64: downlink24k100ms,
+        sampleRate: 24_000,
+        done: false,
+      },
+    });
+    await act(async () => {
+      expect(watch.drainPlayback(1)).toBe(1);
+      await Promise.resolve();
+    });
+    expect(watch.getState().phase).toBe('speaking');
+    expect(watch.getState().activePlaybackItemId).toBe('resp-1');
+    expect(watch.getState().activePlaybackPlayedMs).toBe(100);
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('speaking');
+
+    const loudInterrupt80ms = makeSinePcm16(1_280, 4_200, 16_000);
+    await act(async () => {
+      watch.feedMicrophonePcm16(loudInterrupt80ms);
+      watch.feedMicrophonePcm16(loudInterrupt80ms);
+      watch.feedMicrophonePcm16(loudInterrupt80ms);
+      await Promise.resolve();
+    });
+    expect(watch.getState().phase).toBe('listening');
+    const interruptInvoke = h.invoke.mock.calls.find(
+      ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'interrupt',
+    );
+    expect(interruptInvoke?.[2]?.[0]).toEqual({
+      op: 'interrupt',
+      callId,
+      position: { itemId: 'resp-1', playedMs: 100 },
+    });
+
+    const staleGenBefore = watch.getDroppedStaleDownlinkCount();
+    await act(async () => {
+      bus.phoneNativeModule.sendAudioFrame(
+        encodeBytesToBase64(
+          (await import('@/watch-voice/protocol')).encodeWatchAudioFrame({
+            direction: 'downlink',
+            codec: 'pcm16',
+            flags: 0,
+            sampleRate: 16_000,
+            seq: 99,
+            generation: 1,
+            timestampMs: 500,
+            itemId: 'resp-1',
+            payload: speech80ms,
+          }),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(watch.getDroppedStaleDownlinkCount()).toBe(staleGenBefore + 1);
+
+    await act(async () => {
+      watch.endCall();
+      await Promise.resolve();
+    });
+    expect(
+      h.invoke.mock.calls.some(
+        ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'end' && args?.[0]?.callId === callId,
+      ),
+    ).toBe(true);
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+    expect(h.holdReleases.every((release) => release.mock.calls.length === 1)).toBe(true);
+    watch.dispose();
+  });
+
+  it('recovers from Desktop realtime reconnect and tears down Desktop session if Watch stays away past grace window', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} unreachableGraceMs={4_000} />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const watch = new SimulatedAppleWatchVoiceClient(bus, {
+      machineConfig: { phoneReconnectGraceMs: 4_000 },
+    });
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+    const callId = lastStartedCallId();
+
+    await emitDesktopPush('pc', {
+      callId,
+      event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
+    });
+    expect(watch.getState().phase).toBe('reconnecting');
+    expect(watch.getState().reconnecting).toEqual({ attempt: 1, maxAttempts: 3, source: 'realtime' });
+
+    await emitDesktopPush('pc', {
+      callId,
+      event: { type: 'realtime-reconnected' },
+    });
+    expect(watch.getState().phase).toBe('listening');
+
+    await act(async () => {
+      bus.setLinkState({ phoneAway: true });
+      await Promise.resolve();
+    });
+    expect(watch.getState().phase).toBe('reconnecting');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_500);
+    });
+    expect(watch.getState().phase).toBe('paused');
+    expect(watch.getState().error).toBe('phone_away');
+    expect(
+      h.invoke.mock.calls.some(
+        ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'end' && args?.[0]?.callId === callId,
+      ),
+    ).toBe(true);
+    watch.dispose();
+  });
+
+  it('degrades cleanly on older Desktop hosts (CHANNEL_NOT_ALLOWED) and older iOS binaries (nativeModule=null)', async () => {
+    const legacy = render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={null} />
+      </>,
+    );
+    expect(mobileVoiceCallStore.getState().watchConnected).toBe(false);
+    legacy.unmount();
+
+    h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'local-db:bots:get') {
+        return { id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' };
+      }
+      if (channel === DL_VOICE_CALL_CHANNEL) {
+        throw Object.assign(new Error('CHANNEL_NOT_ALLOWED'), { code: 'CHANNEL_NOT_ALLOWED' });
+      }
+      return {};
+    });
+
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('error'));
+    expect(watch.getState().error).toBe('unsupported_host');
+    watch.dispose();
+  });
+});

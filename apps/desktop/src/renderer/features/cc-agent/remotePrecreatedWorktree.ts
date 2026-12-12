@@ -1,15 +1,23 @@
 import {
   parseLegacyPendingRemotePrecreatedWorktreeLedger,
+  parsePrecreatedWorktreePreserveReasonFromMessage,
   type PendingRemotePrecreatedWorktree,
   type PendingRemotePrecreatedWorktreeTarget,
+  type PrecreatedWorktreePreserveReason,
+  type RemotePrecreatedWorktreeFailureKind,
   type RemotePrecreatedWorktreeLedgerSnapshot,
 } from '../../../shared/remotePrecreatedWorktreeLedger';
 import type {
   WorktreeError,
   WorktreeMeta,
 } from '@/lib/worktree.types';
+import { extractIpcError } from '@/utils/ipcError';
 
-export type { PendingRemotePrecreatedWorktree } from '../../../shared/remotePrecreatedWorktreeLedger';
+export type {
+  PendingRemotePrecreatedWorktree,
+  PrecreatedWorktreePreserveReason,
+  RemotePrecreatedWorktreeFailureKind,
+} from '../../../shared/remotePrecreatedWorktreeLedger';
 
 export type RemoteWorktreeInvoke = (
   channel: string,
@@ -18,10 +26,10 @@ export type RemoteWorktreeInvoke = (
 
 export interface CreateRemoteSessionWithPrecreatedWorktreeInput {
   deviceId: string;
+  deviceName?: string;
   sessionId: string;
   path: string;
   recoveryKey: string;
-  /** Owner captured when the remote worktree operation started. */
   dataOwnerId?: string;
   createdAt?: number;
   createArgs: unknown;
@@ -31,7 +39,6 @@ export interface CreateRemoteSessionWithPrecreatedWorktreeInput {
 
 export interface RecoverPendingRemotePrecreatedWorktreesInput {
   deviceId: string;
-  /** Owner whose obligations may be reconciled; prevents account-switch bleed. */
   dataOwnerId?: string;
   invoke: RemoteWorktreeInvoke;
   isCurrent?: () => boolean;
@@ -42,6 +49,19 @@ export interface RecoverPendingRemotePrecreatedWorktreesResult {
   recovered: number;
   retained: number;
   storageReadable: boolean;
+  failureKind?: RemotePrecreatedWorktreeFailureKind;
+  preserveReason?: PrecreatedWorktreePreserveReason;
+}
+
+export interface RecoverSinglePendingRemotePrecreatedWorktreeResult {
+  recovered: boolean;
+  failureKind?: RemotePrecreatedWorktreeFailureKind;
+  preserveReason?: PrecreatedWorktreePreserveReason;
+}
+
+export interface RemoteWorktreeDiscardFailure {
+  kind: RemotePrecreatedWorktreeFailureKind;
+  preserveReason?: PrecreatedWorktreePreserveReason;
 }
 
 export interface RemoteWorktreeCreateRequest {
@@ -50,11 +70,12 @@ export interface RemoteWorktreeCreateRequest {
   name: string;
   sourceBranch: string;
   recoveryKey: string;
+  sparseProfile?: string;
 }
 
 export type ConfirmedRemoteWorktreeCreateResult =
   | { ok: true; meta: WorktreeMeta & { recoveryKey: string } }
-  | { ok: false; error: WorktreeError };
+  | { ok: false; error: WorktreeError; recoverable?: true };
 
 const STORAGE_KEY = 'xdt.desktop.remote-precreated-worktree-recovery.v1';
 const STORAGE_OWNER_KEY = `${STORAGE_KEY}.owner`;
@@ -72,15 +93,149 @@ interface RemotePrecreatedWorktreeLedgerApi {
 }
 
 let ledgerApiOverride: RemotePrecreatedWorktreeLedgerApi | null = null;
+let createResultParserOverride: typeof parseRemoteWorktreeCreateResult | null = null;
 
-/** 标记旧预创建目录尚未安全回收，调用方据此展示本地化提示并阻止重复创建。 */
+const abandonedSessionCreates = new Set<string>();
+
+function abandonedSessionCreateKey(deviceId: string, sessionId: string): string {
+  return `${deviceId}\u0000${sessionId}`;
+}
+
+const OFFLINE_IPC_CODES = new Set<string>([
+  'DEVICE_LINK_TIMEOUT',
+  'DEVICE_LINK_DEVICE_OFFLINE',
+  'DEVICE_LINK_NOT_CONNECTED',
+  'DEVICE_LINK_UNAVAILABLE',
+  'DEVICE_LINK_DEVICE_UNRESPONSIVE',
+  'DEVICE_LINK_BUSY',
+  'DEVICE_LINK_STANDBY',
+  'DEVICE_LINK_REMOTE_DISABLED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'DEVICE_LINK_CONTROL_DISABLED',
+]);
+
+const UNSUPPORTED_IPC_CODES = new Set<string>([
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_VERSION_MISMATCH',
+  'UNSUPPORTED_CAPABILITY',
+]);
+
+const LEGACY_CHANNEL_NOT_ALLOWED_RE =
+  /(?:^|: Error: )\[CHANNEL_NOT_ALLOWED\](?:\s|$)/;
+
 export class RemotePrecreatedWorktreeCleanupPendingError extends Error {
   readonly code = CLEANUP_PENDING_CODE;
+  readonly failureKind?: RemotePrecreatedWorktreeFailureKind;
+  readonly preserveReason?: PrecreatedWorktreePreserveReason;
+  readonly deviceId?: string;
 
-  constructor(options?: { cause?: unknown }) {
-    super(CLEANUP_PENDING_CODE, options);
+  constructor(options?: {
+    cause?: unknown;
+    failureKind?: RemotePrecreatedWorktreeFailureKind;
+    preserveReason?: PrecreatedWorktreePreserveReason;
+    deviceId?: string;
+  }) {
+    super(
+      CLEANUP_PENDING_CODE,
+      options?.cause !== undefined ? { cause: options.cause } : undefined,
+    );
     this.name = 'RemotePrecreatedWorktreeCleanupPendingError';
+    this.failureKind = options?.failureKind;
+    this.preserveReason = options?.preserveReason;
+    this.deviceId = options?.deviceId;
   }
+}
+
+export function classifyRemoteWorktreeDiscardFailure(
+  error: unknown,
+): RemoteWorktreeDiscardFailure {
+  if (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind) {
+    return {
+      kind: error.failureKind,
+      ...(error.preserveReason ? { preserveReason: error.preserveReason } : {}),
+    };
+  }
+  const ipc = extractIpcError(error);
+  if (ipc) {
+    if (ipc.code === 'PRECONDITION_FAILED') {
+      const preserveReason = parsePrecreatedWorktreePreserveReasonFromMessage(ipc.message);
+      if (preserveReason === 'in-progress') {
+        return { kind: 'in-progress', preserveReason };
+      }
+      return {
+        kind: 'preserved',
+        ...(preserveReason ? { preserveReason } : {}),
+      };
+    }
+    if (ipc.code === 'PERMISSION_DENIED') {
+      return { kind: 'mismatch' };
+    }
+    if (UNSUPPORTED_IPC_CODES.has(ipc.code)) {
+      return { kind: 'unsupported' };
+    }
+    if (
+      ipc.code === 'NOT_FOUND'
+      && /no local IPC handler|Unknown channel/i.test(ipc.message)
+    ) {
+      return { kind: 'unsupported' };
+    }
+    if (OFFLINE_IPC_CODES.has(ipc.code)) {
+      return { kind: 'offline' };
+    }
+    return { kind: 'unknown' };
+  }
+  if (error instanceof Error && LEGACY_CHANNEL_NOT_ALLOWED_RE.test(error.message)) {
+    return { kind: 'unsupported' };
+  }
+  return { kind: 'offline' };
+}
+
+export function getRemoteWorktreeCleanupPendingMessage(
+  failure: {
+    failureKind?: RemotePrecreatedWorktreeFailureKind;
+    preserveReason?: PrecreatedWorktreePreserveReason;
+  },
+  t: (key: string) => string,
+): string {
+  const { failureKind, preserveReason } = failure;
+  if (failureKind === 'in-progress' || preserveReason === 'in-progress') {
+    return t('ccAgent.draft.remoteWorktreeCleanup.inProgress');
+  }
+  if (failureKind === 'preserved') {
+    switch (preserveReason) {
+      case 'dirty':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedDirty');
+      case 'keep-sentinel':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedKeepSentinel');
+      case 'live-reference':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedLiveReference');
+      case 'branch-mismatch':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedBranchMismatch');
+      case 'include-files-changed':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedIncludeFilesChanged');
+      case 'ignored-files':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedIgnoredFiles');
+      case 'remove-failed':
+      case 'quarantine-failed':
+      case 'invalid-quarantine':
+        return t('ccAgent.draft.remoteWorktreeCleanup.preservedRemoveFailed');
+      default:
+        return t('ccAgent.draft.remoteWorktreeCleanup.preserved');
+    }
+  }
+  if (failureKind === 'mismatch') {
+    return t('ccAgent.draft.remoteWorktreeCleanup.mismatch');
+  }
+  if (failureKind === 'unsupported') {
+    return t('ccAgent.draft.remoteWorktreeCleanup.unsupported');
+  }
+  if (failureKind === 'create-started') {
+    return t('ccAgent.draft.remoteWorktreeCleanup.createStarted');
+  }
+  if (failureKind === 'storage') {
+    return t('ccAgent.draft.remoteWorktreeCleanup.storage');
+  }
+  return t('ccAgent.draft.remoteWorktreeCleanupPending');
 }
 
 export function isRemotePrecreatedWorktreeCleanupPendingError(
@@ -97,7 +252,6 @@ export function isRemotePrecreatedWorktreeCleanupPendingError(
   );
 }
 
-/** The auth/data owner changed while a remote two-step create was in flight. */
 export class RemotePrecreatedWorktreeOwnerChangedError extends Error {
   readonly code = OWNER_CHANGED_CODE;
 
@@ -131,12 +285,6 @@ function getLedgerApi(): RemotePrecreatedWorktreeLedgerApi {
   return ledgerApiOverride ?? window.electronAPI.remotePrecreatedWorktreeLedger;
 }
 
-/**
- * 旧版本 Renderer localStorage → Main electron-store 一次性迁移。
- *
- * 每条都由 Main 原子 register；全部确认持久化后才删旧 key。多窗口同时迁移只会
- * 幂等覆盖同一 device/session 记录，不会再产生整表 last-writer-wins。
- */
 async function migrateLegacyLedger(
   dataOwnerId?: string,
   isCurrent?: () => boolean,
@@ -156,7 +304,6 @@ async function migrateLegacyLedger(
     if (!parsed) return false;
     records = parsed;
   } catch {
-    // 未知旧真值不能按空账本覆盖；保留 key 并让创建 fail closed。
     return false;
   }
   if (records.length === 0) {
@@ -178,9 +325,6 @@ async function migrateLegacyLedger(
     assertCurrent(isCurrent);
     const storedOwner = localStorage.getItem(STORAGE_OWNER_KEY)?.trim() || null;
     if (storedOwner && storedOwner !== dataOwnerId) {
-      // The legacy key was first observed under another owner. Keep it
-      // quarantined until that owner can complete the migration; otherwise an
-      // account switch would attach old path-only records to the wrong user.
       return false;
     }
     if (
@@ -191,8 +335,6 @@ async function migrateLegacyLedger(
       return false;
     }
     if (!storedOwner) {
-      // Bind the one-time migration before registering any record. A failed
-      // write leaves the marker behind, so a later account cannot claim it.
       localStorage.setItem(STORAGE_OWNER_KEY, dataOwnerId);
     }
     for (const record of records) {
@@ -293,7 +435,10 @@ export function parseRemoteWorktreeCreateResult(
 ): ConfirmedRemoteWorktreeCreateResult | null {
   if (!isRecord(value)) return null;
   if (value.ok === false) {
-    if (value.meta !== undefined || !isRecord(value.error)) return null;
+    const keptReceipt = value.recoverable === true && isRecord(value.meta)
+      && value.meta.sessionId === request.sessionId && value.meta.recoveryKey === request.recoveryKey;
+    if (!isRecord(value.error)
+      || (value.recoverable === undefined ? value.meta !== undefined : !keptReceipt)) return null;
     const error = value.error;
     if (
       typeof error.kind !== 'string'
@@ -313,6 +458,7 @@ export function parseRemoteWorktreeCreateResult(
           ? { rawStderr: error.rawStderr }
           : {}),
       },
+      ...(value.recoverable === true ? { recoverable: true } : {}),
     };
   }
   if (value.ok !== true || value.error !== undefined || !isRecord(value.meta)) return null;
@@ -343,6 +489,9 @@ export function parseRemoteWorktreeCreateResult(
       sourceBranch: meta.sourceBranch as string,
       createdAt: meta.createdAt as string,
       recoveryKey: meta.recoveryKey,
+      ...(typeof meta.sparseProfile === 'string' && meta.sparseProfile.trim()
+        ? { sparseProfile: meta.sparseProfile }
+        : {}),
     },
   };
 }
@@ -366,7 +515,7 @@ export function parseRemoteDiscardPrecreatedAck(value: unknown): {
   };
 }
 
-function isExplicitRemoteNotFoundError(error: unknown): boolean {
+export function isExplicitRemoteNotFoundError(error: unknown): boolean {
   if (isRecord(error)) {
     const code = error.code;
     if (typeof code === 'string' && code.trim().toUpperCase() === 'NOT_FOUND') {
@@ -388,7 +537,7 @@ async function probeClaimedSession(
   invoke: RemoteWorktreeInvoke,
   sessionId: string,
   isCurrent?: () => boolean,
-): Promise<boolean> {
+): Promise<Record<string, unknown> | null> {
   try {
     assertCurrent(isCurrent);
     const value = await invoke('local-db:sessions:get', [sessionId]);
@@ -396,33 +545,110 @@ async function probeClaimedSession(
     if (!isRecord(value) || value.id !== sessionId) {
       throw new RemotePrecreatedWorktreeCleanupPendingError({
         cause: new Error('Invalid remote session ownership response'),
+        failureKind: 'unknown',
       });
     }
-    return true;
+    return value;
   } catch (error) {
     if (isRemotePrecreatedWorktreeOwnerChangedError(error)) throw error;
     if (isRemotePrecreatedWorktreeCleanupPendingError(error)) throw error;
-    if (isExplicitRemoteNotFoundError(error)) return false;
-    throw new RemotePrecreatedWorktreeCleanupPendingError({ cause: error });
+    if (isExplicitRemoteNotFoundError(error)) return null;
+    const classified = classifyRemoteWorktreeDiscardFailure(error);
+    throw new RemotePrecreatedWorktreeCleanupPendingError({
+      cause: error,
+      failureKind: classified.kind,
+      preserveReason: classified.preserveReason,
+    });
   }
+}
+
+function isUntouchedRemoteSession(session: Record<string, unknown>): boolean {
+  const count = session._count;
+  return session.status === 'active'
+    && isRecord(count)
+    && count.messages === 0
+    && session.userSendAt === null
+    && session.activeTurnStartedAt === null
+    && session.pinnedAt === null;
+}
+
+async function settleClaimedRecord(
+  record: PendingRemotePrecreatedWorktree,
+  session: Record<string, unknown>,
+  invoke: RemoteWorktreeInvoke,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
+  const key = abandonedSessionCreateKey(record.deviceId, record.sessionId);
+  if (abandonedSessionCreates.has(key) && isUntouchedRemoteSession(session)) {
+    try {
+      assertCurrent(isCurrent);
+      await invoke('local-db:sessions:discard-unused', [record.sessionId]);
+    } catch (error) {
+      if (isRemotePrecreatedWorktreeOwnerChangedError(error)) throw error;
+    }
+  }
+  abandonedSessionCreates.delete(key);
+  assertCurrent(isCurrent);
+  return forgetPendingRemotePrecreatedWorktree(record, isCurrent);
+}
+
+type DiscardPendingOutcome =
+  | { recovered: true }
+  | {
+      recovered: false;
+      failureKind: RemotePrecreatedWorktreeFailureKind;
+      preserveReason?: PrecreatedWorktreePreserveReason;
+    };
+
+async function recordFailureDiagnostic(
+  record: PendingRemotePrecreatedWorktree,
+  failure: RemoteWorktreeDiscardFailure,
+  isCurrent?: () => boolean,
+): Promise<void> {
+  const { lastFailureReason: _prevReason, ...rest } = record;
+  const updated: PendingRemotePrecreatedWorktree = {
+    ...rest,
+    lastFailureKind: failure.kind,
+    ...(failure.preserveReason ? { lastFailureReason: failure.preserveReason } : {}),
+    lastFailureAt: Date.now(),
+  };
+  await registerPendingRemotePrecreatedWorktree(updated, isCurrent);
 }
 
 async function discardPendingRecord(
   record: PendingRemotePrecreatedWorktree,
   invoke: RemoteWorktreeInvoke,
   isCurrent?: () => boolean,
-): Promise<boolean> {
+  persistDiagnostics = false,
+): Promise<DiscardPendingOutcome> {
+  const retain = async (
+    failure: RemoteWorktreeDiscardFailure,
+  ): Promise<DiscardPendingOutcome> => {
+    if (persistDiagnostics) {
+      await recordFailureDiagnostic(record, failure, isCurrent);
+    }
+    return {
+      recovered: false,
+      failureKind: failure.kind,
+      ...(failure.preserveReason ? { preserveReason: failure.preserveReason } : {}),
+    };
+  };
+
   assertCurrent(isCurrent);
   try {
-    if (await probeClaimedSession(invoke, record.sessionId, isCurrent)) {
-      assertCurrent(isCurrent);
-      return forgetPendingRemotePrecreatedWorktree(record, isCurrent);
+    const session = await probeClaimedSession(invoke, record.sessionId, isCurrent);
+    if (session) {
+      return (await settleClaimedRecord(record, session, invoke, isCurrent))
+        ? { recovered: true }
+        : { recovered: false, failureKind: 'storage' };
     }
   } catch (error) {
     if (isRemotePrecreatedWorktreeOwnerChangedError(error)) throw error;
-    return false;
+    return retain(classifyRemoteWorktreeDiscardFailure(error));
   }
-  if (record.phase !== 'reserved' && record.phase !== 'precreated') return false;
+  if (record.phase !== 'reserved' && record.phase !== 'precreated') {
+    return retain({ kind: 'create-started' });
+  }
   try {
     const locator = typeof record.recoveryKey === 'string'
       ? { sessionId: record.sessionId, recoveryKey: record.recoveryKey }
@@ -430,29 +656,49 @@ async function discardPendingRecord(
     assertCurrent(isCurrent);
     const discardResult = await invoke('worktree:discard-precreated', [locator]);
     assertCurrent(isCurrent);
-    if (!parseRemoteDiscardPrecreatedAck(discardResult)) return false;
-    return forgetPendingRemotePrecreatedWorktree(record, isCurrent);
+    if (!parseRemoteDiscardPrecreatedAck(discardResult)) {
+      return retain({ kind: 'unknown' });
+    }
+    return (await forgetPendingRemotePrecreatedWorktree(record, isCurrent))
+      ? { recovered: true }
+      : { recovered: false, failureKind: 'storage' };
   } catch (error) {
     if (isRemotePrecreatedWorktreeOwnerChangedError(error)) throw error;
-    // discard 与 create 共用被控端 session 锁。若拒绝来自一次已成功但丢回包的
-    // create，权威 session 行会存在；dirty/keep 等其它拒绝则继续留账。
     try {
-      if (await probeClaimedSession(invoke, record.sessionId, isCurrent)) {
-        assertCurrent(isCurrent);
-        return forgetPendingRemotePrecreatedWorktree(record, isCurrent);
+      const session = await probeClaimedSession(invoke, record.sessionId, isCurrent);
+      if (session) {
+        return (await settleClaimedRecord(record, session, invoke, isCurrent))
+          ? { recovered: true }
+          : { recovered: false, failureKind: 'storage' };
       }
     } catch (probeError) {
       if (isRemotePrecreatedWorktreeOwnerChangedError(probeError)) throw probeError;
     }
-    return false;
+    return retain(classifyRemoteWorktreeDiscardFailure(error));
   }
 }
 
-/**
- * 新一次远程 worktree:create 前恢复同设备旧 obligation。只有成功回收或确认
- * session 已认领才删账；隧道仍不可用、worktree dirty/keep 等情况继续留账，
- * 调用方必须阻止创建第二份 worktree。
- */
+export async function recoverSinglePendingRemotePrecreatedWorktree(input: {
+  record: PendingRemotePrecreatedWorktree;
+  invoke: RemoteWorktreeInvoke;
+  isCurrent?: () => boolean;
+}): Promise<RecoverSinglePendingRemotePrecreatedWorktreeResult> {
+  const outcome = await discardPendingRecord(
+    input.record,
+    input.invoke,
+    input.isCurrent,
+    true,
+  );
+  if (outcome.recovered) {
+    return { recovered: true };
+  }
+  return {
+    recovered: false,
+    failureKind: outcome.failureKind,
+    ...(outcome.preserveReason ? { preserveReason: outcome.preserveReason } : {}),
+  };
+}
+
 export async function recoverPendingRemotePrecreatedWorktrees(
   input: RecoverPendingRemotePrecreatedWorktreesInput,
 ): Promise<RecoverPendingRemotePrecreatedWorktreesResult> {
@@ -488,28 +734,35 @@ export async function recoverPendingRemotePrecreatedWorktrees(
   for (const record of records) {
     assertCurrent(input.isCurrent);
     result.attempted += 1;
-    if (await discardPendingRecord(record, input.invoke, input.isCurrent)) {
+    const outcome = await discardPendingRecord(
+      record,
+      input.invoke,
+      input.isCurrent,
+      ledger.storageReadable,
+    );
+    if (outcome.recovered) {
       result.recovered += 1;
     } else {
       result.retained += 1;
+      if (!result.failureKind) {
+        result.failureKind = outcome.failureKind;
+        if (outcome.preserveReason) {
+          result.preserveReason = outcome.preserveReason;
+        }
+      }
     }
   }
   return result;
 }
 
-/**
- * 远程两步创建的认领事务：
- *  1. maker:create-session 前先把 cleanup obligation 持久化为 started；
- *  2. 正常回包或 exact-ID 权威 probe 命中 → 会话已认领，清账并完成；
- *  3. 一旦 createSession 开始，NOT_FOUND / 未知回包 / 超时都只保留账本，禁止
- *     retry 或 destructive discard。后续恢复仍只能由 exact-ID ownership 清账。
- */
 export async function createRemoteSessionWithPrecreatedWorktree(
   input: CreateRemoteSessionWithPrecreatedWorktreeInput,
 ): Promise<string> {
   assertCurrent(input.isCurrent);
+  const deviceName = input.deviceName?.trim() || undefined;
   const pending: PendingRemotePrecreatedWorktree = {
     deviceId: input.deviceId,
+    ...(deviceName ? { deviceName } : {}),
     sessionId: input.sessionId,
     path: input.path,
     recoveryKey: input.recoveryKey,
@@ -517,13 +770,14 @@ export async function createRemoteSessionWithPrecreatedWorktree(
     phase: 'precreated',
     ...(input.dataOwnerId ? { dataOwnerId: input.dataOwnerId } : {}),
   };
-  // Main 账本在首次 worktree:create 前已经按 recoveryKey 登记；这里补齐 path。
-  // 写盘失败时 Main 仍保留内存镜像，后续流程继续按 cleanup obligation 收敛。
   await registerPendingRemotePrecreatedWorktree(pending, input.isCurrent);
   assertCurrent(input.isCurrent);
   const started = { ...pending, phase: 'session-create-started' as const };
   if (!(await registerPendingRemotePrecreatedWorktree(started, input.isCurrent))) {
-    throw new RemotePrecreatedWorktreeCleanupPendingError();
+    throw new RemotePrecreatedWorktreeCleanupPendingError({
+      failureKind: 'storage',
+      deviceId: input.deviceId,
+    });
   }
   assertCurrent(input.isCurrent);
 
@@ -537,33 +791,170 @@ export async function createRemoteSessionWithPrecreatedWorktree(
       await forgetPendingRemotePrecreatedWorktree(pending, input.isCurrent);
       return sessionId;
     }
+    await recordFailureDiagnostic(started, { kind: 'create-started' }, input.isCurrent);
     throw new RemotePrecreatedWorktreeCleanupPendingError({
       cause: new Error('Remote session creation returned no matching session id'),
+      failureKind: 'create-started',
+      deviceId: input.deviceId,
     });
   } catch (err) {
     if (isRemotePrecreatedWorktreeOwnerChangedError(err)) throw err;
     if (isRemotePrecreatedWorktreeCleanupPendingError(err)) throw err;
   }
 
+  const abandonedKey = abandonedSessionCreateKey(input.deviceId, input.sessionId);
+  abandonedSessionCreates.add(abandonedKey);
   try {
     if (await probeClaimedSession(input.invoke, input.sessionId, input.isCurrent)) {
+      abandonedSessionCreates.delete(abandonedKey);
       assertCurrent(input.isCurrent);
       await forgetPendingRemotePrecreatedWorktree(pending, input.isCurrent);
       return input.sessionId;
     }
   } catch (probeFailure) {
     if (isRemotePrecreatedWorktreeOwnerChangedError(probeFailure)) throw probeFailure;
+    const classified = classifyRemoteWorktreeDiscardFailure(probeFailure);
+    await recordFailureDiagnostic(started, classified, input.isCurrent);
     throw new RemotePrecreatedWorktreeCleanupPendingError({
       cause: probeFailure,
+      failureKind: classified.kind,
+      preserveReason: classified.preserveReason,
+      deviceId: input.deviceId,
     });
   }
-  throw new RemotePrecreatedWorktreeCleanupPendingError();
+  await recordFailureDiagnostic(started, { kind: 'create-started' }, input.isCurrent);
+  throw new RemotePrecreatedWorktreeCleanupPendingError({
+    failureKind: 'create-started',
+    deviceId: input.deviceId,
+  });
 }
 
 export const __testing = {
+  resetAbandonedSessionCreates: (): void => abandonedSessionCreates.clear(),
   storageKey: STORAGE_KEY,
   storageOwnerKey: STORAGE_OWNER_KEY,
   setLedgerApi: (api: RemotePrecreatedWorktreeLedgerApi | null): void => {
     ledgerApiOverride = api;
   },
+  setCreateResultParser: (parse: typeof parseRemoteWorktreeCreateResult | null): void => {
+    createResultParserOverride = parse;
+  },
 };
+
+export interface PrecreateRemoteDraftWorktreeInput {
+  deviceId: string;
+  deviceName?: string;
+  sessionId: string;
+  dataOwnerId: string | null | undefined;
+  baseRepo: string;
+  name: string;
+  sourceBranch: string;
+  sparseProfile?: string;
+  resolveName: (name: string) => Promise<string>;
+  makeRecoveryKey: () => string;
+  invoke: RemoteWorktreeInvoke;
+  isCurrent: () => boolean;
+  progress: { start: (name: string) => void; named: (name: string) => void; end: () => void };
+}
+
+export type PrecreateRemoteDraftWorktreeResult =
+  | { ok: true; path: string; recoveryKey: string; createdAt: number }
+  | { ok: false; error: WorktreeError };
+
+export async function precreateRemoteDraftWorktree(
+  input: PrecreateRemoteDraftWorktreeInput,
+): Promise<PrecreateRemoteDraftWorktreeResult> {
+  const { deviceId, dataOwnerId, invoke, isCurrent } = input;
+  const deviceName = input.deviceName?.trim() || undefined;
+  if (!dataOwnerId) {
+    throw new RemotePrecreatedWorktreeCleanupPendingError({
+      failureKind: 'storage',
+      deviceId,
+    });
+  }
+  const recovery = await recoverPendingRemotePrecreatedWorktrees({ deviceId, dataOwnerId, invoke, isCurrent });
+  assertCurrent(isCurrent);
+  if (!recovery.storageReadable || recovery.retained > 0) {
+    throw new RemotePrecreatedWorktreeCleanupPendingError({
+      failureKind: recovery.storageReadable ? recovery.failureKind : 'storage',
+      preserveReason: recovery.preserveReason,
+      deviceId,
+    });
+  }
+  let name = input.name.trim();
+  if (!name) name = `auto-${Date.now().toString(36).slice(-6)}`;
+  const recoveryKey = input.makeRecoveryKey();
+  const createdAt = Date.now();
+  const reservation: PendingRemotePrecreatedWorktree = {
+    deviceId,
+    ...(deviceName ? { deviceName } : {}),
+    sessionId: input.sessionId,
+    dataOwnerId,
+    recoveryKey,
+    createdAt,
+    phase: 'reserved',
+  };
+  assertCurrent(isCurrent);
+  const reservationRecorded = await registerPendingRemotePrecreatedWorktree(reservation, isCurrent);
+  assertCurrent(isCurrent);
+  if (!reservationRecorded) {
+    await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
+    throw new RemotePrecreatedWorktreeCleanupPendingError({
+      failureKind: 'storage',
+      deviceId,
+    });
+  }
+  input.progress.start(name);
+  try {
+    name = await input.resolveName(name);
+    assertCurrent(isCurrent);
+    input.progress.named(name);
+    const createRequest: RemoteWorktreeCreateRequest = {
+      sessionId: input.sessionId,
+      baseRepo: input.baseRepo,
+      name,
+      sourceBranch: input.sourceBranch.trim() || 'HEAD',
+      recoveryKey,
+      ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
+    };
+    const parse = createResultParserOverride ?? parseRemoteWorktreeCreateResult;
+    const resp = parse(await invoke('worktree:create', [createRequest]), createRequest);
+    if (!resp) {
+      await recordFailureDiagnostic(reservation, { kind: 'unknown' }, isCurrent);
+      throw new RemotePrecreatedWorktreeCleanupPendingError({
+        failureKind: 'unknown',
+        deviceId,
+      });
+    }
+    if (!resp.ok) {
+      assertCurrent(isCurrent);
+      if (resp.recoverable) {
+        await recordFailureDiagnostic(reservation, { kind: 'preserved' }, isCurrent);
+      } else {
+        await forgetPendingRemotePrecreatedWorktree(reservation, isCurrent);
+      }
+      assertCurrent(isCurrent);
+      return { ok: false, error: resp.error };
+    }
+    assertCurrent(isCurrent);
+    await registerPendingRemotePrecreatedWorktree(
+      { ...reservation, path: resp.meta.path, phase: 'precreated' },
+      isCurrent,
+    );
+    assertCurrent(isCurrent);
+    return { ok: true, path: resp.meta.path, recoveryKey, createdAt };
+  } catch (err) {
+    if (isRemotePrecreatedWorktreeOwnerChangedError(err)) throw err;
+    if (isRemotePrecreatedWorktreeCleanupPendingError(err)) throw err;
+    const classified = classifyRemoteWorktreeDiscardFailure(err);
+    await recordFailureDiagnostic(reservation, classified, isCurrent);
+    throw new RemotePrecreatedWorktreeCleanupPendingError({
+      cause: err,
+      failureKind: classified.kind,
+      preserveReason: classified.preserveReason,
+      deviceId,
+    });
+  } finally {
+    input.progress.end();
+  }
+}

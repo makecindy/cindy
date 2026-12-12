@@ -1,17 +1,18 @@
-/**
- * desktopConfirmNotice.test.ts — 桌面专属确认卡的 IM 侧提示(#926)。
- * 钉死:飞书绑定会话收到「去桌面确认」提示;非 IM 会话零动作;发送失败只落
- * warn、绝不影响确认流程(fire-and-forget)。修复前飞书驱动的会话里确认卡只在
- * 桌面弹出,用户在 IM 侧毫无感知,只能等到 CONFIRM_TIMEOUT。
- */
-
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildDesktopConfirmNoticeText,
+  buildInputHandoffNoticeText,
   createDesktopConfirmNotifier,
+  desktopConfirmSubject,
+  ghostGrantConfirmSubject,
   resolveFeishuNoticeTarget,
 } from '../desktopConfirmNotice.js';
+import { GhostGrantConfirmBridge, type GhostGrantLane } from '../../cindy-brain/ghostGrantConfirmBridge';
+import { setMainLocale } from '../../i18n.desktop';
+
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -22,7 +23,7 @@ describe('createDesktopConfirmNotifier', () => {
       getFeishuOpenId: async () => 'ou_123',
       sendFeishuText: send,
     });
-    notify('feishu_bot_ou_123', '「提交 GitHub issue」的确认卡');
+    expect(await notify('feishu_bot_ou_123', '「提交 GitHub issue」的确认卡')).toBe(true);
     await flush();
     expect(send).toHaveBeenCalledWith(
       'ou_123',
@@ -38,7 +39,42 @@ describe('createDesktopConfirmNotifier', () => {
       getFeishuOpenId: async () => null,
       sendFeishuText: send,
     });
-    notify('desktop-session', 'x');
+    expect(await notify('desktop-session', 'x')).toBe(false);
+    await flush();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('「消息免打扰」任务 → 连 IM 提示也不发,连 openId 都不查(卡仍在桌面)', async () => {
+    const send = vi.fn(async () => ({}));
+    const getFeishuOpenId = vi.fn(async () => 'ou_123');
+    const notify = createDesktopConfirmNotifier({
+      getFeishuOpenId,
+      sendFeishuText: send,
+      isSuppressed: (sessionId) => sessionId === 'muted',
+    });
+    notify('muted', '「提交 GitHub issue」的确认卡');
+    expect(await notify('muted', '任务名')).toBe(true);
+    await flush();
+    expect(send).not.toHaveBeenCalled();
+    expect(getFeishuOpenId).not.toHaveBeenCalled();
+
+    notify('loud', '「提交 GitHub issue」的确认卡');
+    await flush();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('解析 openId 期间开启免打扰 → 真正发送前重新判定并放弃', async () => {
+    const send = vi.fn(async () => ({}));
+    let muted = false;
+    const notify = createDesktopConfirmNotifier({
+      getFeishuOpenId: async () => {
+        muted = true;
+        return 'ou_123';
+      },
+      sendFeishuText: send,
+      isSuppressed: () => muted,
+    });
+    expect(await notify('s1', '「提交 GitHub issue」的确认卡')).toBe(true);
     await flush();
     expect(send).not.toHaveBeenCalled();
   });
@@ -63,7 +99,7 @@ describe('createDesktopConfirmNotifier', () => {
       },
       logWarn: sendFail,
     });
-    notify2('s1', 'x');
+    expect(await notify2('s1', 'x')).toBe(true);
     await flush();
     expect(sendFail).toHaveBeenCalled();
   });
@@ -97,5 +133,36 @@ describe('resolveFeishuNoticeTarget(#1059 review P1)', () => {
         's2',
       ),
     ).toBe(null);
+  });
+});
+
+describe('desktop confirm notice copy follows the interface language', () => {
+  it('builds English notices with the card subject and task title filled in', () => {
+    setMainLocale('en');
+    expect(buildDesktopConfirmNoticeText(desktopConfirmSubject('githubIssue'))).toBe(
+      '🔔 The “Submit GitHub Issue” confirmation card is waiting for your confirmation in Cindy Desktop. It will be cancelled automatically if it times out; to continue, go to Cindy Desktop.',
+    );
+    expect(buildInputHandoffNoticeText('Deploy')).toBe('🔐 Your input is needed: Deploy · Open in Cindy');
+  });
+});
+
+describe('文件授权确认桥的 IM 提醒按 lane 称呼卡片', () => {
+  it.each<[GhostGrantLane, string, string]>([
+    ['reveal_path', '图片等媒体文件在电脑上的位置', '插件文件授权'],
+    ['attachments', '插件文件授权', '媒体文件在电脑上的位置'],
+  ])('%s → 提醒含「%s」且不含「%s」', async (lane, expected, absent) => {
+    const send = vi.fn(async (_openId: string, _markdown: string) => ({}));
+    const notify = createDesktopConfirmNotifier({ getFeishuOpenId: async () => 'ou_1', sendFeishuText: send });
+    const bridge = new GhostGrantConfirmBridge({
+      broadcast: () => {},
+      onDesktopOnlyConfirmPending: (sessionId, pendingLane) =>
+        void notify(sessionId, desktopConfirmSubject(ghostGrantConfirmSubject(pendingLane))),
+    });
+    void bridge.request('s1', { ghostId: 'cindy-media', ghostName: 'Cindy Media', lane, items: [] });
+    await flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][1]).toContain(expected);
+    expect(send.mock.calls[0][1]).not.toContain(absent);
+    bridge.cleanupAll('session_closed');
   });
 });

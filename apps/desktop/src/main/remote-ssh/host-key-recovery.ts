@@ -5,7 +5,6 @@ interface RecoveryHost {
   snapshot(): Pick<HostSnapshot, 'status' | 'hostKeyMismatch'>;
 }
 
-/** Keep confirmation tied to the locally observed endpoint and both fingerprints. */
 export async function confirmHostKeyChange(options: {
   getHost: () => RecoveryHost | undefined;
   store: Pick<FileHostKeyStore, 'replace'>;

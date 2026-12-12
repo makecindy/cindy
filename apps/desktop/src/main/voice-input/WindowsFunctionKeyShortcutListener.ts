@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 
@@ -44,11 +45,6 @@ function supersededStart(): WindowsFunctionKeyListenerStartResult {
   return { ok: false, error: 'Function key listener start was superseded.', superseded: true };
 }
 
-/**
- * Owns the Windows low-level keyboard helper used for bare F1-F24 shortcuts.
- * The helper reports and suppresses only the configured key; tap/hold timing
- * stays in TypeScript so both desktop platforms share the same product semantics.
- */
 export class WindowsFunctionKeyShortcutListener {
   private child: ListenerProcess | null = null;
   private ready = false;
@@ -89,9 +85,6 @@ export class WindowsFunctionKeyShortcutListener {
     this.phaseController.reset();
     if (!code || !shouldRestart) return;
 
-    // Windows may drop the physical key-up while suspending or locking. The
-    // helper also owns the physical-press state, so reset the process itself
-    // rather than only clearing the TypeScript phase controller.
     this.restartAttempts = 0;
     this.clearRestartTimer();
     this.clearStableTimer();
@@ -333,22 +326,47 @@ export class WindowsFunctionKeyShortcutListener {
   }
 }
 
+export function windowsFunctionKeyListenerCargoTarget(
+  arch: NodeJS.Architecture = process.arch,
+): string {
+  if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
+  if (arch === 'x64') return 'x86_64-pc-windows-msvc';
+  throw new Error(`Unsupported Windows function key listener architecture: ${arch}`);
+}
+
+export function resolveWindowsFunctionKeyListenerDevBinaryPath(
+  sourceRoot: string,
+  arch: NodeJS.Architecture = process.arch,
+): string {
+  return path.join(
+    sourceRoot,
+    'target',
+    windowsFunctionKeyListenerCargoTarget(arch),
+    'release',
+    'cindy-windows-function-key-listener.exe',
+  );
+}
+
 async function resolveWindowsFunctionKeyListenerBinary(): Promise<string> {
   if (app.isPackaged) return path.join(process.resourcesPath, RESOURCE_PATH);
   if (process.platform !== 'win32') {
     throw new Error('The Windows function key listener can only run on Windows.');
   }
+  const target = windowsFunctionKeyListenerCargoTarget();
   const sourceRoot = resolveDevSourceRoot();
-  const binary = path.join(
-    sourceRoot,
-    'target',
-    'release',
-    'cindy-windows-function-key-listener.exe',
-  );
+  const binary = resolveWindowsFunctionKeyListenerDevBinaryPath(sourceRoot);
   if (isDevBinaryCurrent(sourceRoot, binary)) return binary;
   await execFilePromise(
     resolveCargoExecutable(),
-    ['build', '--release', '--manifest-path', path.join(sourceRoot, 'Cargo.toml')],
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--target',
+      target,
+      '--manifest-path',
+      path.join(sourceRoot, 'Cargo.toml'),
+    ],
     120_000,
   );
   return binary;
@@ -387,11 +405,18 @@ export function isDevBinaryCurrent(sourceRoot: string, binary: string): boolean 
   );
 }
 
-function resolveCargoExecutable(): string {
-  const userProfileCargo = process.env.USERPROFILE
-    ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
-    : null;
-  return userProfileCargo && fs.existsSync(userProfileCargo) ? userProfileCargo : 'cargo';
+function resolveCargoExecutable(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const roots = [env.USERPROFILE, homeDir].filter(
+    (value, index, array): value is string => Boolean(value) && array.indexOf(value) === index,
+  );
+  for (const root of roots) {
+    const candidate = path.join(root, '.cargo', 'bin', 'cargo.exe');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'cargo';
 }
 
 function execFilePromise(file: string, args: string[], timeoutMs: number): Promise<void> {

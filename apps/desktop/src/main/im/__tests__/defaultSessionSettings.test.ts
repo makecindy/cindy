@@ -25,8 +25,20 @@ vi.mock('../defaultSettingsStore', () => ({
 }));
 vi.mock('../remoteProviderRoute', () => ({ readImRemoteProviderRoute: mocks.readRemoteRoute }));
 
-import { resolveImSessionDefaults } from '../defaultSessionSettings';
+import { projectImDefaultSettings, resolveImSessionDefaults } from '../defaultSessionSettings';
+import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 import type { ImOrchestratorConfig } from '../shared/types';
+import { registerModelGroupStartBridge } from '../../model-groups/startBridge';
+import { setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror';
+
+import { bindImRuntimeFixture } from './bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: vi.fn(() => ({ getCapabilities: mocks.getCapabilities })) as never,
+  listProviders: mocks.listProviders,
+  readDefaults: mocks.readImDefaultSettings,
+  readRemoteProviderRoute: mocks.readRemoteRoute,
+});
 
 const config: ImOrchestratorConfig = {
   agentKind: 'claude-code',
@@ -76,6 +88,7 @@ const providers = [
   {
     id: 'xd',
     name: 'XD',
+    auth: { method: 'managed' },
     source: 'builtin',
     connected: true,
     agents: ['claude-code', 'codex'],
@@ -91,6 +104,7 @@ const providers = [
   {
     id: 'openai',
     name: 'OpenAI',
+    auth: { method: 'managed' },
     source: 'builtin',
     connected: true,
     agents: ['codex'],
@@ -113,6 +127,119 @@ const customCodexModel = {
 };
 
 describe('resolveImSessionDefaults', () => {
+  it.each([
+    { automatic: false, providerId: 'openai' },
+    { automatic: true, providerId: null },
+    { automatic: false, providerId: null },
+  ])('protects new IM tasks from the excluded account (automatic=$automatic, provider=$providerId)', async ({ automatic, providerId }) => {
+    mocks.listProviders.mockResolvedValue(automatic ? providers.filter(p => p.id === 'openai') : providers);
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'codex',
+      modelGroup: 'fixture',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        codex: { model: automatic ? '' : 'gpt-5.5', providerId, effort: 'high' },
+      },
+    });
+    const unavailable = {
+      outcome: 'unavailable', groupName: 'Fixture', trace: [],
+      creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+    };
+    const bridge = {
+      prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
+      resolve: vi.fn().mockResolvedValue(unavailable),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .rejects.toThrow('no available chat model');
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram'))
+        .resolves.toMatchObject({ providerId: automatic ? 'openai' : providerId });
+
+      mocks.listProviders.mockResolvedValue(providers);
+      mocks.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'codex',
+        modelGroup: 'fixture',
+        agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'codex/gpt-5.5', providerId: 'xd', effort: 'high' } },
+      });
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .resolves.toMatchObject({ providerId: 'xd' });
+
+      bridge.prepare.mockResolvedValue({
+        token: 'routed', route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId: null },
+      });
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', undefined, { newTask: true }))
+        .resolves.toMatchObject({ providerId: 'openai', modelGroupStart: 'routed' });
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
+  it.each([false, true])('excludes hidden automatic models, including fallback (custom=%s)', async (custom) => {
+    mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
+    const provider = { ...providers[1], id: custom ? 'custom' : 'openai',
+      source: custom ? 'user' : 'builtin', access: { kind: 'subscription' },
+      models: { codex: [
+        { ...openAiCodexModels[0], id: 'gpt-6.1-sol', sortOrder: 1 },
+        { ...openAiCodexModels[0], id: 'shown-model', sortOrder: 2 },
+      ] },
+    };
+    setModelVisibilityMirror({ [`codex:${provider.id}:gpt-6.1-sol`]: false }, { fallback: true });
+    mocks.listProviders.mockResolvedValue([provider]);
+    await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({ model: 'shown-model' });
+    setModelVisibilityMirror({ [`codex:${provider.id}:gpt-6.1-sol`]: false,
+      [`codex:${provider.id}:shown-model`]: false }, { fallback: true });
+    await expect(resolveImSessionDefaults(config)).rejects.toThrow('no available chat model');
+  });
+  it('resolves automatic defaults from the live catalog without persisting a model snapshot', async () => {
+    mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
+    const subscription = {
+      ...providers[1], access: { kind: 'subscription' },
+      models: { codex: [
+        { ...openAiCodexModels[0], sortOrder: 20 },
+        { ...openAiCodexModels[0], id: 'current-recommendation', sortOrder: 1 },
+      ] },
+    };
+    mocks.listProviders.mockResolvedValue([providers[0], subscription]);
+    const first = await resolveImSessionDefaults(config);
+    expect(first).toMatchObject({ agentKind: 'codex', model: 'current-recommendation', providerId: 'openai', effort: 'medium' });
+    subscription.models.codex[1].id = 'next-recommendation';
+    const next = await resolveImSessionDefaults(config);
+    expect(next.model).toBe('next-recommendation');
+    expect(next.fingerprint).not.toBe(first.fingerprint);
+    expect(IM_DEFAULT_SETTINGS.agents.codex.model).toBe('');
+  });
+
+  it('does not invent a model when automatic selection has no usable source', async () => {
+    mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
+    mocks.listProviders.mockResolvedValue([]);
+    await expect(resolveImSessionDefaults(config)).rejects.toThrow('no available chat model');
+    mocks.listProviders.mockRejectedValue(new Error('catalog offline'));
+    await expect(resolveImSessionDefaults(config)).rejects.toThrow('no available chat model');
+  });
+
+  it('projects automatic engine slots for official workspace overrides without changing saved choices', async () => {
+    const saved = { ...IM_DEFAULT_SETTINGS, agents: { ...IM_DEFAULT_SETTINGS.agents,
+      'claude-code': { providerId: 'xd', model: 'explicit-old-model', effort: 'high' as const },
+    } };
+    const view = await projectImDefaultSettings(saved);
+    expect(view.agents['claude-code']).toEqual(saved.agents['claude-code']);
+    expect(view.agents.codex.model).toBeTruthy();
+    expect(view.agents.codex.providerId).toBeTruthy();
+    expect(saved.agents.codex.model).toBe('');
+    expect(mocks.listProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters automatic engines by the channel approval capability', async () => {
+    mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
+    mocks.getCapabilities.mockImplementation((agent: string) => ({
+      availableModels: [], turnPermissionPolicy: { supported: { supported: agent === 'codex' } },
+    }));
+    await expect(resolveImSessionDefaults(config, undefined, 'wechat')).resolves.toMatchObject({ agentKind: 'codex' });
+  });
   it.each(['claude-code', 'codex', 'pi'] as const)('resolves a shared %s model only against its own catalog', async (agentKind) => {
     mocks.readImDefaultSettings.mockReturnValue({ agentKind, permissionMode: 'auto', agents: {
       [agentKind]: { agentDeviceId: 'share:owner', providerId: 'owner-only', model: 'remote-model', effort: 'high' },
@@ -128,13 +255,65 @@ describe('resolveImSessionDefaults', () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+    setModelVisibilityMirror({}, { fallback: true });
     mocks.getCapabilities.mockImplementation((agentKind: string) => ({
       availableModels: agentKind === 'codex' ? codexModels : claudeModels,
     }));
     mocks.listProviders.mockResolvedValue(providers);
   });
 
-  it('resolves the system IM default to Claude Opus 4.8 xhigh', async () => {
+  it('resolves local and remote plugin engine (acp) IM defaults without consulting built-in providers', async () => {
+    const DSH = 'acp-plugin:dsh-acp:dsh';
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'acp',
+      permissionMode: 'bypassPermissions',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        acp: { providerId: DSH, model: 'deepseek-v4', effort: 'high' },
+      },
+    });
+    await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
+      agentKind: 'acp',
+      providerId: DSH,
+      model: 'deepseek-v4',
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      fastMode: false,
+    });
+    expect(mocks.listProviders).not.toHaveBeenCalled();
+
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'acp',
+      permissionMode: 'auto',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        acp: { providerId: DSH, model: 'deepseek-v4', effort: '', agentDeviceId: 'studio' },
+      },
+    });
+    await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
+      agentKind: 'acp',
+      agentDeviceId: 'studio',
+      providerId: DSH,
+      model: 'deepseek-v4',
+      effort: '',
+      permissionMode: 'auto',
+      fastMode: false,
+    });
+
+    mocks.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'acp',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        acp: { providerId: null, model: '', effort: '' },
+      },
+    });
+    await expect(resolveImSessionDefaults(config)).rejects.toThrow('plugin engine route is incomplete');
+  });
+
+  it('preserves an explicitly saved older model and effort', async () => {
     mocks.readImDefaultSettings.mockReturnValue({
       agentKind: 'claude-code',
       agents: {
@@ -226,9 +405,6 @@ describe('resolveImSessionDefaults', () => {
       },
     });
 
-    // 失效的显式来源(xd 不提供 gpt-5.5)不再仅回落 null 走隐式默认,而是经启用
-    // rail 显式解析替代来源(openai)—— turnRunner 直建会话不过路由守卫,隐式
-    // 默认落点可能是被停用的拷贝(PR #744 review 第十轮)。
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'codex',
       model: 'gpt-5.5',
@@ -237,9 +413,54 @@ describe('resolveImSessionDefaults', () => {
     });
   });
 
+  it.each([
+    ['号池 → Cindy AI（显式来源）', 'org-pool', 'xd', ['auto', 'auto/group-1'], ['pool-model']],
+    [
+      'Cindy AI → 号池（Pi 默认来源 null 即 Cindy AI）',
+      null,
+      'org-pool',
+      ['auto'],
+      ['pool-model', 'auto/group-1'],
+    ],
+  ] as const)(
+    '保存的 Auto 默认在使用时跟随服务端挪动：%s',
+    async (_name, saved, expected, xdModels, poolModels) => {
+      const piModel = (id: string) => ({
+        id,
+        name: id,
+        contextWindow: 200_000,
+        efforts: [],
+        defaultEffort: null,
+      });
+      const piProvider = (id: string, source: string, models: readonly string[]) => ({
+        id,
+        name: id,
+        source,
+        connected: true,
+        agents: ['pi'],
+        auth: { method: 'managed' },
+        access: { kind: 'managed' },
+        models: { pi: models.map(piModel) },
+        routing: { pi: { upstream: 'https://example.invalid', authStrategy: 'api-key-header' } },
+      });
+      mocks.listProviders.mockResolvedValue([
+        piProvider('xd', 'builtin', xdModels),
+        piProvider('org-pool', 'organization', poolModels),
+      ]);
+      mocks.readImDefaultSettings.mockReturnValue({
+        agentKind: 'pi',
+        agents: { pi: { providerId: saved, model: 'auto/group-1', effort: 'high' } },
+      });
+
+      await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
+        agentKind: 'pi',
+        model: 'auto/group-1',
+        providerId: expected,
+      });
+    },
+  );
+
   it('reroutes an implicit default whose native-default copy is disabled', async () => {
-    // providerId 留空(隐式路由):原生默认落点(codex → openai)的拷贝被停用而 xd
-    // 有启用拷贝时必须显式改道 —— turnRunner 直建不过路由守卫(第十六轮)。
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -277,7 +498,6 @@ describe('resolveImSessionDefaults', () => {
         ...providers[0],
         models: {
           'claude-code': claudeModels,
-          // xd 家的 gpt-5.5 拷贝被停用(buildRegistry 烘焙形态);openai 家启用。
           codex: [{ ...openAiCodexModels[0], disabled: true }],
         },
       },
@@ -299,8 +519,6 @@ describe('resolveImSessionDefaults', () => {
   });
 
   it('R25:改道后 effort 按落地来源的拷贝 reconcile,不沿用停用拷贝的档位', async () => {
-    // 保存来源 xd 的拷贝(支持 high,已停用)→ 改道 openai 拷贝(只到 medium):
-    // effort 必须按落地拷贝重算(high → medium),否则直建会话被上游拒。
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -358,8 +576,8 @@ describe('resolveImSessionDefaults', () => {
 
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'codex',
-      model: 'codex/gpt-5.5',
-      effort: 'high',
+      model: 'gpt-5.5',
+      effort: 'medium',
       providerId: null,
     });
   });
@@ -457,9 +675,6 @@ describe('resolveImSessionDefaults', () => {
     });
   });
 
-  // issue #882 第 3 点(2026-07 review):live provider 快照路径原来不做 chat 准入判定,
-  // 一个非聊天模型 id 若恰好被保存为默认值,或排序靠前成为兜底,会被当成 IM 新会话的
-  // 有效默认模型——发消息必失败。下面两条锁住 hasModel / firstModel 都必须过 isChatEligible。
   it('rejects a saved default that points at a non-chat gateway model even though a provider offers that id', async () => {
     mocks.listProviders.mockResolvedValue([
       {
@@ -479,7 +694,7 @@ describe('resolveImSessionDefaults', () => {
       agents: {
         'claude-code': {
           providerId: null,
-          model: 'gpt-image-2', // saved default is a non-chat model — must not be accepted as-is
+          model: 'gpt-image-2',
           effort: 'high',
         },
         codex: { providerId: null, model: 'codex/gpt-5.5', effort: 'high' },
@@ -488,7 +703,7 @@ describe('resolveImSessionDefaults', () => {
 
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'claude-code',
-      model: 'claude-opus-4-8', // falls back to the system default model, not the non-chat id
+      model: 'claude-opus-4-8',
     });
   });
 
@@ -510,25 +725,17 @@ describe('resolveImSessionDefaults', () => {
       agentKind: 'codex',
       agents: {
         'claude-code': { providerId: null, model: 'claude-opus-4-8', effort: 'xhigh' },
-        codex: { providerId: null, model: 'missing-model', effort: 'high' }, // forces the firstModel() fallback path
+        codex: { providerId: null, model: 'missing-model', effort: 'high' },
       },
     });
 
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'codex',
-      model: 'codex/gpt-5.5', // the image model sorts first but must be skipped
+      model: 'gpt-5.5',
     });
   });
 
   it('reroutes the session to the chat-eligible provider when the saved provider copy of the model is non-chat (2026-07 review: fresh evidence + 第 25 轮)', async () => {
-    // Same model id 'shared-id' exists on both providers with DIFFERENT modes:
-    // 'xd' (the saved providerId) marks it non-chat; 'openai' marks it chat.
-    // hasModel() passes because *some* source is eligible, but resolveProviderId
-    // must independently reject binding the session to the specific non-chat source.
-    // Returning null is NOT enough: null means implicit default routing, which lands
-    // back on the native default source — and 'xd' IS the native default for
-    // claude-code, so null would send the request right back to the non-chat copy.
-    // The eligible fallback source must be resolved and persisted explicitly.
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -566,18 +773,11 @@ describe('resolveImSessionDefaults', () => {
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'claude-code',
       model: 'shared-id',
-      // must not stay pinned to 'xd' (its copy is not chat-eligible), and must not
-      // fall back to null either (implicit routing lands back on 'xd', the native
-      // default) — the chat-eligible source must be selected explicitly.
       providerId: 'openai',
     });
   });
 
   it('resolves effort from the chat-eligible copy of the model, not an earlier non-chat copy with different effort metadata (2026-07 review: fresh evidence)', async () => {
-    // 'xd' (checked first) has a non-chat copy with empty efforts; 'openai' (checked
-    // second) has the real chat copy with efforts=[low,medium,high]. A requested effort
-    // that only the chat copy can validate ('xhigh', unsupported) must be clamped using
-    // the chat copy's metadata, not silently accepted via the non-chat copy's empty efforts.
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -606,7 +806,7 @@ describe('resolveImSessionDefaults', () => {
     mocks.readImDefaultSettings.mockReturnValue({
       agentKind: 'claude-code',
       agents: {
-        'claude-code': { providerId: null, model: 'shared-id', effort: 'xhigh' }, // unsupported by the chat copy
+        'claude-code': { providerId: null, model: 'shared-id', effort: 'xhigh' },
         codex: { providerId: null, model: 'codex/gpt-5.5', effort: 'high' },
       },
     });
@@ -614,7 +814,64 @@ describe('resolveImSessionDefaults', () => {
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'claude-code',
       model: 'shared-id',
-      effort: 'medium', // clamped using the chat copy's defaultEffort, not silently passed through
+      effort: 'medium',
     });
+  });
+
+  it('resolves a saved plugin engine (acp) default directly without built-in catalog fallback', async () => {
+    mocks.readImDefaultSettings.mockReturnValue({
+      agentKind: 'acp',
+      agents: {
+        'claude-code': { providerId: null, model: 'claude-opus-4-8', effort: 'xhigh' },
+        codex: { providerId: null, model: 'codex/gpt-5.5', effort: 'high' },
+        acp: {
+          providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+          agentDeviceId: 'mini',
+        },
+      },
+    });
+
+    await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      agentDeviceId: 'mini',
+    });
+  });
+});
+
+describe('projectImDefaultSettings visibility lookup', () => {
+  it('does not wait for the visibility mirror when all three engines already have a chosen model', async () => {
+    const manual = {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...IM_DEFAULT_SETTINGS,
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        'claude-code': { providerId: 'xd', model: 'claude-opus-4-8', effort: 'high' as const },
+        codex: { providerId: 'openai', model: 'gpt-5.5', effort: 'high' as const },
+        pi: { providerId: 'xd', model: 'pi-chosen', effort: 'high' as const },
+      },
+    };
+    mocks.listProviders.mockResolvedValue([providers[0], providers[1]]);
+    bindImRuntimeFixture({
+      maker: vi.fn(() => ({ getCapabilities: mocks.getCapabilities })) as never,
+      listProviders: mocks.listProviders,
+      readDefaults: mocks.readImDefaultSettings,
+      readRemoteProviderRoute: mocks.readRemoteRoute,
+      prepareModelVisibility: async () => { throw new Error('MODEL_VISIBILITY_NOT_READY'); },
+    });
+    try {
+      await expect(projectImDefaultSettings(manual)).resolves.toEqual(manual);
+    } finally {
+      bindImRuntimeFixture({
+        maker: vi.fn(() => ({ getCapabilities: mocks.getCapabilities })) as never,
+        listProviders: mocks.listProviders,
+        readDefaults: mocks.readImDefaultSettings,
+        readRemoteProviderRoute: mocks.readRemoteRoute,
+      });
+    }
   });
 });

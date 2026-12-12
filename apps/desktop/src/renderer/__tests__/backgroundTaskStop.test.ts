@@ -1,7 +1,3 @@
-/**
- * backgroundTaskStop:后台任务管理入口的可见性判据 —— 本机与同账号远程会话有管理权,
- * 共享任务访客没有(房主保留后台任务管理权)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({

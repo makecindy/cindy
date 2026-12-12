@@ -1,0 +1,6 @@
+{
+  "maker:agent-task:stop": "cb8f3868de972a15",
+  "maker:background-task:output-tail": "cb5728339fe9ddcd",
+  "maker:get-workflow-progress": "2deb1a5432d566d9",
+  "maker:pi-subagent:control": "28bd1102469a4f71"
+}

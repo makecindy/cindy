@@ -5,6 +5,7 @@ import {
   createPresenceFreshnessTracker,
   deviceMirrorCleanupDisposition,
   markPresenceFresh,
+  mergeDeviceViewsForStaleDirectory,
   mergeDeviceViewsWithFreshPresence,
   patchDeviceViewsWithPresence,
 } from '@/device-link/presenceDevices';
@@ -37,6 +38,15 @@ function presence(patch: Partial<PresenceSnapshot> = {}): PresenceSnapshot {
     ...patch,
   };
 }
+
+it('carries App identity through presence and retains it when legacy updates omit the field', () => {
+  const initial = [device()];
+  const friend = patchDeviceViewsWithPresence(initial, presence({ app: 'cindy-friend' }), 'self');
+  expect(friend.device?.app).toBe('cindy-friend');
+  expect(friend.devices).not.toBe(initial);
+  expect(friend.becameControllable).toBe(false);
+  expect(patchDeviceViewsWithPresence(friend.devices, presence({ online: false }), 'self').device?.app).toBe('cindy-friend');
+});
 
 describe('deviceMirrorCleanupDisposition', () => {
   it('keeps last-known content for recoverable offline devices', () => {
@@ -187,8 +197,6 @@ describe('presence freshness tracker', () => {
 
 describe('mergeDeviceViewsWithFreshPresence', () => {
   it('keeps the presence-patched view for devices refreshed during the REST flight', () => {
-    // 竞态回归:REST 快照(offline)在飞行期间被 presence-changed(online) 超越,
-    // 合并结果必须保住在线状态,否则首页会卡死在「会话都在、新建对话按钮灰」。
     const serverDevices = [device({ online: false, remoteControlEnabled: false })];
     const currentDevices = [device({ online: true, remoteControlEnabled: true })];
 
@@ -238,5 +246,18 @@ describe('mergeDeviceViewsWithFreshPresence', () => {
     const merged = mergeDeviceViewsWithFreshPresence(serverDevices, [], new Set(['dev-1']));
 
     expect(merged[0]).toMatchObject({ deviceId: 'dev-1', online: true, remoteControlEnabled: true });
+  });
+
+  it('keeps a current device that a bounded stale roster omits', () => {
+    const serverDevices = [device({ deviceId: 'dev-1', online: false })];
+    const currentDevices = [
+      device({ deviceId: 'dev-1', online: true, remoteControlEnabled: true }),
+      device({ deviceId: 'dev-gone', online: true, remoteControlEnabled: true }),
+    ];
+
+    const merged = mergeDeviceViewsForStaleDirectory(serverDevices, currentDevices);
+
+    expect(merged.map(item => item.deviceId)).toEqual(['dev-1', 'dev-gone']);
+    expect(merged[0].online).toBe(true);
   });
 });

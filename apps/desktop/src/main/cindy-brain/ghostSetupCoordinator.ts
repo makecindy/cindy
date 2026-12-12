@@ -1,11 +1,3 @@
-/**
- * Coordinates Host-authoritative plugin setup before ghost_call dispatch.
- *
- * The coordinator owns no credential values. It waits on revision-only change
- * events, re-runs the injected assessment after every signal, and resolves the
- * original caller only when the current assessment is ready.
- */
-
 import { randomUUID } from 'node:crypto';
 
 import { getRemoteOauthContext } from '../plugin-oauth/context.js';
@@ -34,6 +26,7 @@ export type GhostSetupEnsureResult =
         | 'TIMEOUT'
         | 'INTERNAL'
         | 'GHOST_NOT_FOUND'
+        | 'GHOST_NAMESPACE_MISMATCH'
         | 'GHOST_RETIRED'
         | 'GHOST_ASLEEP'
         | 'GHOST_DISABLED_IN_WORKDIR'
@@ -49,6 +42,7 @@ export type GhostSetupTargetValidation =
       ok: false;
       errorCode:
         | 'GHOST_NOT_FOUND'
+        | 'GHOST_NAMESPACE_MISMATCH'
         | 'GHOST_RETIRED'
         | 'GHOST_ASLEEP'
         | 'GHOST_DISABLED_IN_WORKDIR'
@@ -61,22 +55,17 @@ export type GhostSetupTargetValidation =
 export type GhostSetupActionResult =
   | {
       ok: true;
-      /** Settings actions return immediately and then wait for a committed write. */
       waitingExternal?: boolean;
     }
   | {
       ok: false;
-      /** Stable identity published to interaction snapshots when the action fails. */
       errorCode: GhostSetupErrorCode;
-      /** Main-only diagnostic detail; never copied into a new interaction snapshot. */
       message?: string;
     };
 
-/** Main-only capability for one card submission; never serialized to an IPC or model. */
 export interface GhostSetupInlineCommit {
   readonly replaceExisting: boolean;
   assertCurrent(ghostId: string, actionId: string, requirementRef: string): void;
-  /** Called only after the vault write, before readiness/change broadcasts. */
   onCommitted(): void;
 }
 
@@ -115,25 +104,21 @@ export interface GhostSetupCoordinatorDeps {
   timeoutMs?: number;
   terminalGraceMs?: number;
   timeoutMessage?: () => string;
+  cancelledMessage?: () => string;
   createRequestId?: () => string;
   logger?: {
     warn: (message: string, context?: Record<string, unknown>) => void;
   };
-  /** Map MCP/logical ghostId onto the credential/store instance id. */
   resolveStoreId?: (ghostId: string) => string;
 }
 
 export interface GhostSetupEnsureRequest {
   sessionId: string | null;
   ghostId: string;
-  /** Omitted for setup-only operations such as grant_only that ignore the requested tool. */
   tool?: string;
-  /** Captured call scope; revalidated after every setup/policy change. */
   workingDir?: string | null;
   plan?: GhostSetupPlan;
-  /** Explicit credential reconfiguration; never removes the existing value first. */
   reauthorize?: boolean;
-  /** The original MCP call owns this waiter, including while its card is open. */
   signal?: AbortSignal;
 }
 
@@ -146,7 +131,6 @@ export class GhostSetupCoordinator {
 
   constructor(private readonly deps: GhostSetupCoordinatorDeps) {}
 
-  /** Account-boundary drain for Host actions that outlive a cancelled setup card. */
   async waitForActionsIdle(): Promise<void> {
     while (this.activeActions.size > 0) {
       await Promise.allSettled([...this.activeActions]);
@@ -161,7 +145,7 @@ export class GhostSetupCoordinator {
 
   async ensureReady(request: GhostSetupEnsureRequest): Promise<GhostSetupEnsureResult> {
     const cancelled = (): GhostSetupEnsureResult => ({
-      ok: false, errorCode: 'SETUP_CANCELLED', message: 'Plugin setup was cancelled; no plugin operation was executed.',
+      ok: false, errorCode: 'SETUP_CANCELLED', message: this.cancelledMessage(),
     });
     if (request.signal?.aborted) return cancelled();
     const expectedTarget = this.deps.getTargetToken?.(request.ghostId);
@@ -178,9 +162,6 @@ export class GhostSetupCoordinator {
     let localConnectionAction: { id: string; ref: string; revision: number } | undefined;
     const storeId = this.deps.resolveStoreId?.(request.ghostId) ?? request.ghostId;
 
-    // Subscribe before the initial read. A committed settings write racing the
-    // first assessment will then keep the read loop running until one complete
-    // assessment observes a quiet revision.
     unsubscribe = this.deps.changeBus.subscribe(storeId, event => {
       if (localConnectionAction && event.source === 'connection' && event.ref === localConnectionAction.ref &&
           event.revision > localConnectionAction.revision) {
@@ -220,9 +201,6 @@ export class GhostSetupCoordinator {
       unsubscribe();
       return this.internalFailure('插件配置状态读取失败', error);
     }
-    // ready 态的重连建议是非阻塞的:仅 Agent 主动带 plan 且本回合有交互面时才进
-    // 卡流程;无 sessionId 的回合(IM/定时任务)丢弃 plan 直接放行,绝不把 ready
-    // 插件拦成 SETUP_REQUIRED。
     if (request.signal?.aborted) {
       unsubscribe();
       return cancelled();
@@ -284,9 +262,6 @@ export class GhostSetupCoordinator {
         request.signal?.removeEventListener('abort', onAbort);
         unsubscribe();
         if (timeoutId) clearTimeout(timeoutId);
-        // The terminal card may remain visible for a short grace period, but
-        // the request must stop participating in pending/actionable semantics
-        // before the original ghost_call resumes.
         snapshot = {
           ...snapshot,
           revision: snapshot.revision + 1,
@@ -299,8 +274,6 @@ export class GhostSetupCoordinator {
         } else {
           this.deps.bridge.close(requestId, dismissReason);
         }
-        // The original ghost_call resumes immediately. The grace only keeps
-        // the terminal UI visible and never delays task execution.
         resolve(result);
       };
 
@@ -335,10 +308,6 @@ export class GhostSetupCoordinator {
       const publishSatisfied = (nextAssessment: GhostSetupAssessment): void => {
         assessment = nextAssessment;
         const nextRevision = Math.max(snapshot.revision + 1, assessment.revision);
-        // A ready assessment has no actionable plan, but Renderer still
-        // requires the terminal snapshot to retain the interaction's steps.
-        // Preserve the last authoritative presentation and strip every
-        // action/error while projecting the completed state.
         snapshot = {
           ...snapshot,
           revision: nextRevision,
@@ -425,9 +394,6 @@ export class GhostSetupCoordinator {
               revision: this.deps.changeBus.currentRevision(request.ghostId) };
           }
           publish(assessment, 'action_running');
-          // Local OAuth actions remain shared; remote ones belong to their transaction. Navigation actions
-          // belong to a session + responding window: two sessions displayed in
-          // one window must each receive a route carrying its own sessionId.
           const flightScope =
             action.kind === 'oauth_connect'
               ? (getRemoteOauthContext()?.scope ?? 'shared')
@@ -476,8 +442,6 @@ export class GhostSetupCoordinator {
           if (result.waitingExternal) publish(assessment, 'waiting_external');
           await verify(result.waitingExternal ? 'waiting_external' : undefined);
         } finally {
-          // Success is sealed at credential commit, before readiness broadcasts.
-          // Early validation/action failures must also settle the remote request.
           remoteOauth?.finish(false);
         }
       };
@@ -496,7 +460,7 @@ export class GhostSetupCoordinator {
             {
               ok: false,
               errorCode: 'SETUP_CANCELLED',
-              message: '用户取消了插件设置，本次调用未执行。',
+              message: this.cancelledMessage(),
             },
             'cancelled',
             command.cleanupReason ? 0 : undefined,
@@ -513,8 +477,6 @@ export class GhostSetupCoordinator {
       }): Promise<void> => {
         if (settled) return;
         if (inlineSubmitting) {
-          // 重复点击/另一窗口提交时重播权威 running 快照，确保各 Renderer
-          // 都能收敛并清掉本地 command-in-flight；不复用或吞并 Secret 值。
           this.deps.bridge.update(snapshot);
           return;
         }
@@ -629,6 +591,10 @@ export class GhostSetupCoordinator {
     });
   }
 
+  private cancelledMessage(): string {
+    return this.deps.cancelledMessage?.() ?? 'Plugin setup was cancelled; this call was not run.';
+  }
+
   private internalFailure(message: string, error: unknown): GhostSetupEnsureResult {
     this.deps.logger?.warn('plugin setup coordinator failed', {
       error: error instanceof Error ? error.message : String(error),
@@ -697,9 +663,6 @@ export function validatePlan(
   }
   for (const group of assessment.groups) {
     if (group.items.some((item) => item.state === 'satisfied')) continue;
-    // Agent may arrange copy/order, but it cannot hide a valid setup path.
-    // Every actionable item in an unsatisfied any-of group must remain visible,
-    // otherwise e.g. "Brave OR Tavily" silently degrades to the first provider.
     for (const item of group.items) {
       if (item.state === 'satisfied' || item.actions.length === 0) continue;
       const actionIds = new Set(item.actions.map((action) => action.id));
@@ -715,10 +678,6 @@ export function validatePlan(
   return plan;
 }
 
-/**
- * ready 态的非阻塞重连建议只允许一张卡、一步、一个引用、一个动作。
- * 其余校验仍复用 required 态 validatePlan，非法 Agent plan 同样回落 Host 默认卡。
- */
 function validateReauthPlan(
   plan: GhostSetupPlan | undefined,
   assessment: GhostSetupAssessment,
@@ -729,7 +688,6 @@ function validateReauthPlan(
   return validatePlan(plan, assessment);
 }
 
-/** 把 ready assessment 的建议映射成现有卡流程可消费的单项 expired assessment。 */
 export function toReauthInteractionAssessment(
   assessment: GhostSetupAssessment,
 ): GhostSetupAssessment | null {
@@ -756,7 +714,6 @@ export function toReauthInteractionAssessment(
   };
 }
 
-/** Reopen current credential actions without deleting the previously stored values. */
 function toExplicitReauthInteractionAssessment(
   assessment: GhostSetupAssessment,
   completedActions: ReadonlySet<string>,
@@ -788,8 +745,6 @@ export function defaultPlan(assessment: GhostSetupAssessment): GhostSetupPlan {
           id: `setup-${index + 1}-${itemIndex + 1}`,
           requirementRefs: [item.ref],
           title: item.label,
-          // 字段 label 已承担标题职责；没有额外说明时保持为空，避免 Host
-          // fallback 在卡片里把同一份文案重复成「标题 + 描述 + 字段名」。
           description: item.description ?? '',
           actionId: action.id,
         },

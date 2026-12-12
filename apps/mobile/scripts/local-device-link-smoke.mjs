@@ -26,10 +26,6 @@ const defaultAppId = 'com.xd.cindy';
 const defaultApiBase = 'http://localhost:3333';
 const defaultFlow = 'remote_session_smoke.yaml';
 const defaultVoiceProxyPort = 3345;
-// 登录前置(login_mock.yaml)驱动真实登录 UI,离线确定性来自登录 scenario
-// harness(__DEV__ + EXPO_PUBLIC_LOGIN_SCENARIO;值域见 packages/auth-client/
-// fixtures/loginScenarios.ts)。email-only 让 cn / global 两种构建都落到邮箱
-// identifier,flow 无需按区域分叉。
 const defaultLoginScenario = 'providers:email-only';
 const cleanupDeviceId = 'mobile-e2e-cleaner';
 const e2eDeviceIdPrefixes = ['mobile-e2e-', 'visual-'];
@@ -98,8 +94,6 @@ if (options.startExpo && useMockAudio) {
 }
 if (options.startExpo && voiceProxyBaseUrl) {
   process.env.EXPO_PUBLIC_XDT_MOBILE_VOICE_LITELLM_BASE_URL = voiceProxyBaseUrl;
-  // 托管语音面:手机只保留官方托管路径后,voice smoke 经 mock 的
-  // /api/voice/sessions 换票再连本 mock 的 realtime 端点。
   process.env.EXPO_PUBLIC_CINDY_VOICE_API_BASE_URL = voiceProxyBaseUrl;
 }
 const waitForReadyMs = options.waitForReadyMs
@@ -749,7 +743,6 @@ function cleanup() {
     try {
       task?.();
     } catch {
-      // best effort
     }
   }
 }
@@ -1042,7 +1035,6 @@ function normalizeBaseUrl(value) {
   return value.trim().replace(/\/$/, '');
 }
 
-// deriveDeviceLinkApiBase 收敛至共享 lib(仅本地 3333→3335 端口推导;生产域名分支已随 apiBaseUrl 退役删除)
 import { deriveDeviceLinkApiBase } from './lib/device-link-base.mjs';
 
 function parsePositiveInteger(value, fallback) {

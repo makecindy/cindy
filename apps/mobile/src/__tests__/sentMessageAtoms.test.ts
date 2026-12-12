@@ -2,45 +2,62 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { SentInlineAtomBody } from '@/session/SentInlineAtomBody';
-import { InlineQuoteChip } from '@/session/InlineQuoteChip';
-import { InlineReferenceChip } from '@/session/InlineReferenceChip';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
+import type { ReadingScale } from '@/theme/tokens';
 
-vi.mock('react-native', () => ({ View: 'View', StyleSheet: { create: (styles: unknown) => styles } }));
+const native = vi.hoisted(() => ({
+  view: vi.fn((props: { children: React.ReactNode; style?: unknown }) => props.children),
+  quote: vi.fn(() => null),
+  reference: vi.fn((props: { label: string; onPress?: () => void }) => props.label),
+}));
+vi.mock('react-native', () => ({ View: native.view, StyleSheet: { create: (styles: unknown) => styles } }));
 vi.mock('@/components/AppText', () => ({ Text: 'Text' }));
 vi.mock('lucide-react-native', () => ({ FileText: 'FileText' }));
-vi.mock('@/session/InlineQuoteChip', () => ({ InlineQuoteChip: 'QuoteChip' }));
-vi.mock('@/session/InlineReferenceChip', () => ({ InlineReferenceChip: 'ReferenceChip' }));
+vi.mock('@/session/InlineQuoteChip', () => ({ InlineQuoteChip: native.quote }));
+vi.mock('@/session/InlineReferenceChip', () => ({ InlineReferenceChip: native.reference }));
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: { textSecondary: '#333' } }), useThemedStyles: () => ({}),
   lineHeight: { bodyLarge: 20 }, spacing: { xs: 4 }, iconSize: { sm: 16 }, iconStroke: { regular: 2 },
 }));
 
+function renderSentBody(props: React.ComponentProps<typeof SentInlineAtomBody>, size: ReadingScale = 'md') {
+  native.view.mockClear();
+  native.quote.mockClear();
+  native.reference.mockClear();
+  return renderToStaticMarkup(React.createElement(ReadingScaleContext.Provider, { value: size },
+    React.createElement(SentInlineAtomBody, props)));
+}
+
 describe('production sent atom body', () => {
   it('routes text through its caller renderer and keeps atom payloads behind their chips', () => {
     const renderText = vi.fn((text: string) => React.createElement('markdown', null, text));
     const open = vi.fn();
-    const tree = SentInlineAtomBody({ tokens: [
+    const html = renderSentBody({ tokens: [
       { kind: 'text', text: '**bold**' }, { kind: 'quote', quote: { text: 'Quote' } },
       { kind: 'pasted', text: 'Private payload', display: 'Pasted text' }, { kind: 'slash', text: '/help' },
     ], renderText, onOpenPayload: open });
-    const children = tree.props.children as React.ReactElement<any>[];
     expect(renderText).toHaveBeenCalledWith('**bold**', 0);
-    expect(children[0].type).toBe('markdown');
-    expect(children[1].type).toBe(InlineQuoteChip);
-    expect(children[2].type).toBe(InlineReferenceChip);
-    expect(children[2].props.label).toBe('Pasted text');
-    children[2].props.onPress();
+    expect(html).toContain('<markdown>**bold**</markdown>');
+    expect(native.quote).toHaveBeenCalledOnce();
+    expect(native.reference.mock.calls.map(([props]) => props.label)).toEqual(['Pasted text', '/help']);
+    expect(html).not.toContain('Private payload');
+    native.reference.mock.calls[0][0].onPress?.();
     expect(open).toHaveBeenCalledWith({ kind: 'text', title: 'Pasted text', body: 'Private payload' });
-    expect(children[3].props.label).toBe('/help');
   });
 
   it('clamps structured long content as a whole without allowing hidden payload interaction', () => {
-    const tree = SentInlineAtomBody({ tokens: [{ kind: 'pasted', text: 'Hidden payload', display: 'Pasted text' }],
-      interactiveAtoms: false, maxVisibleLines: 3, onOpenPayload: vi.fn() });
-    expect(tree.props.style).toContainEqual({ maxHeight: 68, overflow: 'hidden' });
-    expect(tree.props.children[0].props.onPress).toBeUndefined();
+    const props: React.ComponentProps<typeof SentInlineAtomBody> = {
+      tokens: [{ kind: 'pasted', text: 'Hidden payload', display: 'Pasted text' }],
+      interactiveAtoms: false, maxVisibleLines: 3, onOpenPayload: vi.fn(),
+    };
+    for (const [size, maxHeight] of [['md', 68], ['xl', 83]] as const) {
+      renderSentBody(props, size);
+      expect(native.view.mock.lastCall?.[0].style).toContainEqual({ maxHeight, overflow: 'hidden' });
+      expect(native.reference.mock.lastCall?.[0].onPress).toBeUndefined();
+    }
     const source = readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8');
     const ast = ts.createSourceFile('renderer.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     let initializer: ts.Expression | undefined;

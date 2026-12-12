@@ -1,13 +1,3 @@
-/**
- * 草稿态首次 create 携带 providerId 回归:main 侧 `local-db:sessions:create` 经由
- * sessionCreateToRow 入库,sessions.provider_id 必须收敛成 "trim 后非空字符串 | null"。
- *
- * 背景:per-session 来源路由原本只在「会话内切来源」(update + maker.setModel)接通,
- * 草稿态首次 create 从不串 providerId,新会话一律以 provider_id=null 出生 → 回落 agent
- * 原生默认来源(cc→XD 网关),用户在草稿里选的「Anthropic 订阅」在发送后被默认顶掉。
- * 这里把「create 落盘显式来源 + 空值落 null(no-break,跟随默认路由)」钉死成回归。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import { sessionCreateToRow } from '../mapper';

@@ -44,7 +44,6 @@ const ready: MakeDoctorReport = {
 };
 const continueButton = () => screen.getByRole('button', { name: 'cindyMake.upstream.personal' });
 const clickOutside = () => {
-  // Dialog defers dismissal until the click following a primary pointer press.
   fireEvent.pointerDown(document.body, { button: 0, pointerType: 'mouse' });
   fireEvent.pointerUp(document.body, { button: 0, pointerType: 'mouse' });
   fireEvent.click(document.body);
@@ -216,7 +215,6 @@ describe('Make preflight confirmation boundary', () => {
     { stage: 'ready', report: { ...ready, upstream: { status: 'found', items: [] } } },
     { stage: 'incomplete', report: { ...ready, status: 'failed' } },
     { stage: 'incomplete', report: { ...ready, status: 'cancelled' } },
-    // A failed official lookup does not block making the change.
     { stage: 'ready', report: { ...ready, upstream: { status: 'failed', items: [] } } },
     {
       stage: 'incomplete',
@@ -268,7 +266,6 @@ describe('Make preflight confirmation boundary', () => {
   it('confirms clicking outside the dialog and cannot dismiss confirmation through its overlay', async () => {
     const view = open();
     await waitFor(() => expect(h.start).toHaveBeenCalledOnce());
-    // Radix installs its document pointer listener on the next timer tick.
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     clickOutside();
     expect(screen.getByRole('alertdialog')).toBeTruthy();

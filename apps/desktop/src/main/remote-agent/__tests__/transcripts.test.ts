@@ -1,7 +1,3 @@
-/**
- * 托管会话留在本机 Agent 目录里的会话记录：只删除这些本机侧任务(与它们用过的会话 id)对应的
- * 记录，本机用户自己的会话保持不动。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "census": null,
+  "instances": {
+    "_root__perf-app": {
+      "instanceKey": "_root__perf-app",
+      "contentRelId": "_ns/_root/perf-app",
+      "ghostId": "perf-app",
+      "namespace": null,
+      "namespaceState": "confirmed",
+      "pluginId": null,
+      "source": "manual",
+      "receiptRevision": "38d49ee8-0696-454e-8a7e-f31e74053eeb",
+      "packageSha256": "ab078e547950207c192bc348dc2f5a098a3af3d201e6ce55e950e793573018fe",
+      "active": true
+    }
+  }
+}

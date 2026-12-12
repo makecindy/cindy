@@ -1,4 +1,5 @@
-/** Native tool media stays with its tool step; explicit delivered media is unchanged. */
+import { extractPayloadToolResultMedia } from "./payloadSummary.js";
+
 export interface NativeToolMedia {
   kind: "image" | "video";
   data?: string;
@@ -16,7 +17,6 @@ const record = (v: unknown): Record<string, unknown> | null =>
     ? (v as Record<string, unknown>)
     : null;
 
-/** MCP, Anthropic and Pi content blocks. Never infer media from prose or commands. */
 export function collectNativeToolMedia(content: unknown): NativeToolMedia[] {
   if (!Array.isArray(content)) return [];
   const result: NativeToolMedia[] = [];
@@ -76,7 +76,17 @@ export function readToolProcessMedia(
   }
 }
 
-/** Strip only our presentation envelope; keep ordinary JSON tool output intact. */
+export const GENERATE_IMAGE_TOOL_NAME = "generate_image";
+
+export function generatedImageStepImages(
+  toolName: string | undefined,
+  result: string | undefined,
+): ProcessMediaRef[] {
+  if (toolName !== GENERATE_IMAGE_TOOL_NAME || !result) return [];
+  if (extractPayloadToolResultMedia(result).length > 0) return [];
+  return readToolProcessMedia(result).filter((media) => media.kind === "image");
+}
+
 export function readToolProcessText(text: string | undefined): string | undefined {
   if (!text?.includes("cindy_process_media")) return text;
   try {
@@ -96,12 +106,9 @@ export function withToolProcessMedia(
   try {
     payload = record(JSON.parse(text)) ?? payload;
   } catch {
-    /* ordinary tool text */
   }
   const bytes = new TextEncoder();
   const kept: ProcessMediaRef[] = [];
-  // Reserve the complete envelope and an omitted-count field before adding references.
-  // A single oversized signed URL must not prevent later small references from fitting.
   let remaining = 8192 - bytes.encode(JSON.stringify({
     text: "", cindy_process_media: [], cindy_process_media_omitted: media.length,
   })).length;
@@ -118,18 +125,23 @@ export function withToolProcessMedia(
       ...(omitted ? { cindy_process_media_omitted: omitted } : {}) });
   };
   const encoded = encode(payload);
-  // Remote history has an 8KB byte budget. Truncate prose, never cut JSON or a URL.
   if (bytes.encode(encoded).length <= 8192) return encoded;
+  const originalText = typeof payload.text === 'string' ? payload.text : text;
+  const truncatedPayload = (value: string) =>
+    typeof payload.text === 'string' ? { ...payload, text: value } : { text: value };
+  if (bytes.encode(encode(truncatedPayload(''))).length > 8192) {
+    return encode({ text: '' });
+  }
   let low = 0;
-  let high = text.length;
+  let high = originalText.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (bytes.encode(encode({ text: text.slice(0, mid) })).length <= 8192)
+    if (bytes.encode(encode(truncatedPayload(originalText.slice(0, mid)))).length <= 8192)
       low = mid;
     else high = mid - 1;
   }
-  if (low > 0 && /[\uD800-\uDBFF]/.test(text[low - 1])) low--;
-  return encode({ text: text.slice(0, low) });
+  if (low > 0 && /[\uD800-\uDBFF]/.test(originalText[low - 1])) low--;
+  return encode(truncatedPayload(originalText.slice(0, low)));
 }
 
 export function nativeToolMediaFields(content: unknown): {
@@ -139,7 +151,6 @@ export function nativeToolMediaFields(content: unknown): {
   return processMedia.length ? { processMedia } : {};
 }
 
-/** Only the Host-issued delivery record enables retry; arbitrary paths/URLs never do. */
 export function readFailedImageDelivery(text: string | undefined): string | null {
   if (!text?.includes('native_image_delivery')) return null;
   try {

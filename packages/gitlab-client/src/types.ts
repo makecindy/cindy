@@ -1,32 +1,14 @@
-/** GitLab REST API v4 类型定义 */
-
-/**
- * POST /projects/:id/uploads 返回。上传文件后 GitLab 会给出 markdown 片段,
- * 直接嵌到 issue / MR / wiki 描述里即可显示;图片会自动渲染。
- */
 export interface GitlabProjectUpload {
-  /** 文件在 GitLab 服务器上的存储别名(用于 markdown 链接) */
   alt: string;
-  /** 相对 URL 路径,如 `/uploads/xxx/screenshot.png` */
   url: string;
-  /** 完整 URL 路径(GitLab 15.7+ 才返回) */
   full_path?: string;
-  /** 现成 markdown 片段:图片是 `![alt](url)`,普通文件是 `[alt](url)` */
   markdown: string;
 }
 
 export interface GitlabClientConfig {
-  /** GitLab 实例地址，如 'https://gitlab.com' */
   baseUrl: string;
-  /** Personal Access Token */
   token: string;
-  /** 项目路径，如 'group/project'。cross-project / user-scope 调用可省略。 */
   projectPath?: string;
-  /**
-   * 出网通道。缺省 = 全局 fetch —— 在 **Node / Electron 主进程**下那是 undici,不读系统
-   * 代理设置也不读代理环境变量,所以代理网络下的宿主应注入自己的代理感知实现
-   * (desktop 注入 main/maker-host/outbound-fetch)。
-   */
   fetchImpl?: typeof fetch;
 }
 
@@ -103,7 +85,6 @@ export interface GitlabBranch {
   };
 }
 
-/** GitLab 用户 / 项目 / 组 events */
 export interface GitlabEvent {
   id: number;
   project_id: number;
@@ -116,7 +97,6 @@ export interface GitlabEvent {
   author_username: string;
   author?: GitlabUser;
   created_at: string;
-  /** PushEvent 特有 payload,包含 commits / commit_count / ref */
   push_data?: {
     commit_count: number;
     action: string;
@@ -127,7 +107,6 @@ export interface GitlabEvent {
     commit_title: string | null;
     ref_count?: number | null;
   };
-  /** note event 的评论 body */
   note?: {
     id: number;
     body: string;
@@ -137,7 +116,6 @@ export interface GitlabEvent {
   };
 }
 
-/** GitLab commit */
 export interface GitlabCommit {
   id: string;
   short_id: string;
@@ -151,7 +129,6 @@ export interface GitlabCommit {
   committed_date: string;
   web_url: string;
   parent_ids: string[];
-  /** 单条 GET 才返回;列表接口没有 */
   stats?: {
     additions: number;
     deletions: number;
@@ -159,7 +136,6 @@ export interface GitlabCommit {
   };
 }
 
-/** commit diff 的单个 file */
 export interface GitlabCommitDiff {
   old_path: string;
   new_path: string;
@@ -241,7 +217,6 @@ export interface GitlabJob {
   failure_reason?: string;
 }
 
-/** repository tree 里的 blob / tree 节点 */
 export interface GitlabTreeItem {
   id: string;
   name: string;
@@ -250,7 +225,6 @@ export interface GitlabTreeItem {
   mode: string;
 }
 
-/** GET /projects/:id/repository/tags 条目 */
 export interface GitlabTag {
   name: string;
   message: string | null;
@@ -267,7 +241,6 @@ export interface GitlabTag {
   protected?: boolean;
 }
 
-/** GET /projects/:id/repository/compare 返回 */
 export interface GitlabCompareResult {
   commit: GitlabCommit | null;
   commits: GitlabCommit[];
@@ -277,7 +250,6 @@ export interface GitlabCompareResult {
   web_url?: string;
 }
 
-/** GET /projects/:id/merge_requests/:iid/changes 返回(相当于 GitHub PR files) */
 export interface GitlabMergeRequestChanges extends GitlabMergeRequest {
   changes: Array<{
     old_path: string;
@@ -314,10 +286,6 @@ export interface CreateMergeRequestParams {
   targetBranch: string;
   title: string;
   description?: string;
-  /**
-   * 是否以 Draft MR 创建。GitLab REST POST /merge_requests 不接受独立 draft 参数,
-   * client 层通过给 title 补 `Draft: ` 前缀实现(已带 `Draft:` / `WIP:` 前缀时不重复补)。
-   */
   draft?: boolean;
 }
 
@@ -332,17 +300,8 @@ export interface ListMergeRequestsParams {
   target_branch?: string;
   scope?: 'created_by_me' | 'assigned_to_me' | 'all';
   author_username?: string;
-  /** GitLab 13.9+;精确匹配 MR 的 reviewer(单值)。 */
   reviewer_username?: string;
-  /**
-   * GitLab 9.5+;匹配 MR 的 assignee。GitLab API 声明为 `assignee_username[]`
-   * 数组(`Array[String]`),即使只想匹配一个人也传单元素数组。
-   */
   assignee_username?: string[];
-  /**
-   * GitLab 13.0+ Premium;MR 已被这些 username 全部 approve(交集,不是并集)。
-   * 序列化为 `approved_by_usernames[]=alice&approved_by_usernames[]=bob`。
-   */
   approved_by_usernames?: string[];
   search?: string;
   created_after?: string;
@@ -424,7 +383,6 @@ export interface UpdateIssueParams {
 export interface CompareRefsParams {
   from: string;
   to: string;
-  /** true 走 --straight 比较(不含 merge base 归并),false 走 ...merge-base... 语义。 */
   straight?: boolean;
 }
 
@@ -440,7 +398,6 @@ export interface MergeMergeRequestParams {
   merge_commit_message?: string;
   squash?: boolean;
   should_remove_source_branch?: boolean;
-  /** SHA guard;传了就仅当 MR 头 SHA 一致时才 merge。 */
   sha?: string;
 }
 
@@ -466,7 +423,6 @@ export interface ListPipelinesParams {
   page?: number;
 }
 
-/** GET /projects/:id/milestones 或 /groups/:g/milestones 条目 */
 export interface GitlabMilestone {
   id: number;
   iid: number;
@@ -482,7 +438,6 @@ export interface GitlabMilestone {
   web_url: string;
 }
 
-/** GET /projects/:id/members 或 /groups/:g/members 条目 */
 export interface GitlabMember {
   id: number;
   username: string;
@@ -494,7 +449,6 @@ export interface GitlabMember {
   expires_at?: string | null;
 }
 
-/** GET /projects/:id/hooks 条目 */
 export interface GitlabProjectHook {
   id: number;
   url: string;
@@ -512,7 +466,6 @@ export interface GitlabProjectHook {
   created_at: string;
 }
 
-/** GET /projects/:id/variables 条目 */
 export interface GitlabProjectVariable {
   key: string;
   value: string;
@@ -523,7 +476,6 @@ export interface GitlabProjectVariable {
   environment_scope?: string;
 }
 
-/** GET /projects/:id/environments 条目 */
 export interface GitlabEnvironment {
   id: number;
   name: string;
@@ -535,7 +487,6 @@ export interface GitlabEnvironment {
   tier?: string;
 }
 
-/** GET /projects/:id/deployments 条目 */
 export interface GitlabDeployment {
   id: number;
   iid: number;
@@ -549,7 +500,6 @@ export interface GitlabDeployment {
   updated_at: string;
 }
 
-/** GET /projects/:id/pipeline_schedules 条目 */
 export interface GitlabPipelineSchedule {
   id: number;
   description: string;
@@ -563,7 +513,6 @@ export interface GitlabPipelineSchedule {
   owner?: GitlabUser;
 }
 
-/** GET /projects/:id/merge_requests/:iid/discussions 条目 */
 export interface GitlabDiscussion {
   id: string;
   individual_note: boolean;
@@ -591,7 +540,6 @@ export interface GitlabDiscussion {
   }>;
 }
 
-/** GET /projects/:id/merge_requests/:iid/approvals */
 export interface GitlabMergeRequestApprovals {
   id: number;
   iid: number;
@@ -607,7 +555,6 @@ export interface GitlabMergeRequestApprovals {
   web_url?: string;
 }
 
-/** GET /projects/:id/protected_branches 条目 */
 export interface GitlabProtectedBranch {
   id: number;
   name: string;
@@ -617,7 +564,6 @@ export interface GitlabProtectedBranch {
   code_owner_approval_required?: boolean;
 }
 
-/** GET /projects/:id/wikis 条目 */
 export interface GitlabWikiPage {
   slug: string;
   title: string;
@@ -626,7 +572,6 @@ export interface GitlabWikiPage {
   encoding?: string;
 }
 
-/** GET /projects/:id/snippets 条目 */
 export interface GitlabSnippet {
   id: number;
   title: string;
@@ -641,7 +586,6 @@ export interface GitlabSnippet {
   raw_url?: string;
 }
 
-/** GET /projects/:id/releases 条目 */
 export interface GitlabRelease {
   tag_name: string;
   name: string;
@@ -654,7 +598,6 @@ export interface GitlabRelease {
   _links?: Record<string, string>;
 }
 
-/** PUT /projects/:id/repository/files/:path 或 POST 参数(create / update file) */
 export interface CreateOrUpdateFileParams {
   branch: string;
   content: string;
@@ -666,7 +609,6 @@ export interface CreateOrUpdateFileParams {
   last_commit_id?: string;
 }
 
-/** DELETE /projects/:id/repository/files/:path 参数 */
 export interface DeleteFileParams {
   branch: string;
   commit_message: string;
@@ -676,13 +618,11 @@ export interface DeleteFileParams {
   last_commit_id?: string;
 }
 
-/** file mutation 返回结构(create / update / delete 共用) */
 export interface GitlabFileCommitResult {
   file_path: string;
   branch: string;
 }
 
-/** PUT /projects/:id/merge_requests/:iid 参数 */
 export interface UpdateMergeRequestParams {
   title?: string;
   description?: string;
@@ -699,7 +639,6 @@ export interface UpdateMergeRequestParams {
   discussion_locked?: boolean;
 }
 
-/** POST /projects/:id/merge_requests/:iid/discussions 参数 */
 export interface CreateMergeRequestDiscussionParams {
   body: string;
   position?: {
@@ -716,7 +655,6 @@ export interface CreateMergeRequestDiscussionParams {
   created_at?: string;
 }
 
-/** GET /projects/:id/milestones 参数 */
 export interface ListMilestonesParams {
   iids?: number[];
   state?: 'active' | 'closed';
@@ -725,7 +663,6 @@ export interface ListMilestonesParams {
   page?: number;
 }
 
-/** GET /projects/:id/members 参数 */
 export interface ListMembersParams {
   query?: string;
   user_ids?: number[];
@@ -733,7 +670,6 @@ export interface ListMembersParams {
   page?: number;
 }
 
-/** GET /projects/:id/environments 参数 */
 export interface ListEnvironmentsParams {
   name?: string;
   search?: string;
@@ -742,7 +678,6 @@ export interface ListEnvironmentsParams {
   page?: number;
 }
 
-/** GET /projects/:id/deployments 参数 */
 export interface ListDeploymentsParams {
   order_by?: 'id' | 'iid' | 'created_at' | 'updated_at' | 'ref';
   sort?: 'asc' | 'desc';
@@ -754,7 +689,6 @@ export interface ListDeploymentsParams {
   page?: number;
 }
 
-/** GET /projects/:id/releases 参数 */
 export interface ListReleasesParams {
   order_by?: 'released_at' | 'created_at';
   sort?: 'asc' | 'desc';
@@ -762,7 +696,6 @@ export interface ListReleasesParams {
   page?: number;
 }
 
-/** POST /projects/:id/fork 参数 */
 export interface ForkProjectParams {
   namespace?: string | number;
   namespace_id?: number;
@@ -773,7 +706,6 @@ export interface ForkProjectParams {
   visibility?: 'private' | 'internal' | 'public';
 }
 
-/** GET /groups/:g/issues 参数(与 project ListIssuesParams 复用大部分) */
 export interface ListGroupIssuesParams {
   state?: 'opened' | 'closed' | 'all';
   labels?: string;
@@ -792,7 +724,6 @@ export interface ListGroupIssuesParams {
   milestone?: string;
 }
 
-/** GET /groups/:g/merge_requests 参数 */
 export interface ListGroupMergeRequestsParams {
   state?: 'opened' | 'closed' | 'merged' | 'all';
   labels?: string;
@@ -802,14 +733,8 @@ export interface ListGroupMergeRequestsParams {
   sort?: 'asc' | 'desc';
   scope?: 'created_by_me' | 'assigned_to_me' | 'all';
   author_username?: string;
-  /** GitLab 13.9+;精确匹配 MR 的 reviewer(单值)。 */
   reviewer_username?: string;
-  /**
-   * GitLab 9.5+;匹配 MR 的 assignee。GitLab API 声明为 `assignee_username[]`
-   * 数组(`Array[String]`),即使只想匹配一个人也传单元素数组。
-   */
   assignee_username?: string[];
-  /** GitLab 13.0+ Premium;MR 已被这些 username 全部 approve(交集)。 */
   approved_by_usernames?: string[];
   search?: string;
   created_after?: string;
@@ -818,15 +743,12 @@ export interface ListGroupMergeRequestsParams {
   updated_before?: string;
 }
 
-/** GET /projects/:id/repository/archive URL 描述(带 token 提醒的占位返回) */
 export interface GitlabRepositoryArchiveDescriptor {
   url: string;
   header: Record<string, string>;
   note: string;
 }
 
-/** GET /projects/:id/merge_requests/:iid/draft_notes 条目。GitLab "pending review"
- * 语义:未发布的 MR 评论,支持 bulk publish。 */
 export interface GitlabDraftNote {
   id: number;
   author_id: number;
@@ -839,10 +761,8 @@ export interface GitlabDraftNote {
   position: unknown | null;
 }
 
-/** POST /projects/:id/merge_requests/:iid/draft_notes 参数 */
 export interface CreateDraftNoteParams {
   note: string;
-  /** anchor 到 diff line 的 position(与 CreateMergeRequestDiscussionParams.position 同结构)。 */
   position?: {
     base_sha: string;
     start_sha: string;
@@ -857,13 +777,11 @@ export interface CreateDraftNoteParams {
   in_reply_to_discussion_id?: string;
 }
 
-/** PUT /projects/:id/merge_requests/:iid/draft_notes/:draft_note_id 参数 */
 export interface UpdateDraftNoteParams {
   note?: string;
   position?: CreateDraftNoteParams['position'];
 }
 
-/** POST /projects/:id/repository/commits 里 actions[] 的单条 */
 export interface CommitAction {
   action: 'create' | 'update' | 'delete' | 'move' | 'chmod';
   file_path: string;
@@ -874,7 +792,6 @@ export interface CommitAction {
   execute_filemode?: boolean;
 }
 
-/** POST /projects/:id/repository/commits 参数 */
 export interface CommitActionsParams {
   branch: string;
   commit_message: string;
@@ -886,7 +803,6 @@ export interface CommitActionsParams {
   stats?: boolean;
 }
 
-/** POST /projects/:id/repository/commits 返回 */
 export interface GitlabRepositoryCommit {
   id: string;
   short_id: string;
@@ -905,13 +821,11 @@ export interface GitlabRepositoryCommit {
   };
 }
 
-/** POST /projects/:id/repository/branches 参数 */
 export interface CreateBranchParams {
   branch: string;
   ref: string;
 }
 
-/** POST /projects/:id/repository/tags 参数 */
 export interface CreateTagParams {
   tag_name: string;
   ref: string;
@@ -919,7 +833,6 @@ export interface CreateTagParams {
   release_description?: string;
 }
 
-/** GET /projects/:id/repository/tags/:tag_name 返回(创建 tag 也返此结构) */
 export interface GitlabRepoTag {
   name: string;
   message: string | null;
@@ -933,7 +846,6 @@ export interface GitlabRepoTag {
   protected?: boolean;
 }
 
-/** POST /projects 参数 */
 export interface CreateProjectParams {
   name: string;
   path?: string;
@@ -944,21 +856,18 @@ export interface CreateProjectParams {
   default_branch?: string;
 }
 
-/** GET /projects/:id/issues/:iid/links 条目 */
 export interface GitlabIssueLink {
   source_issue: GitlabIssue;
   target_issue: GitlabIssue;
   link_type: string;
 }
 
-/** POST /projects/:id/issues/:iid/links 参数 */
 export interface CreateIssueLinkParams {
   target_project_id: number | string;
   target_issue_iid: number;
   link_type?: 'relates_to' | 'blocks' | 'is_blocked_by';
 }
 
-/** award emoji reaction 通用条目(issues / MRs / notes 共用) */
 export interface GitlabAwardEmoji {
   id: number;
   name: string;
@@ -969,7 +878,6 @@ export interface GitlabAwardEmoji {
   awardable_type: string;
 }
 
-/** GitLab API 调用失败时抛出 */
 export class GitlabApiError extends Error {
   constructor(
     message: string,

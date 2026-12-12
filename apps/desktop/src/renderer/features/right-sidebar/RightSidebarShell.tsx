@@ -1,25 +1,6 @@
-/**
- * RightSidebarShell —— 右侧栏内容容器(TabBar + TabBody),挂在外壳 aside 之内。
- *
- * Phase 3 切换:渲染从 placeholder 改为 **plugin registry 驱动** ——
- *   - 每个 tab 通过 `getTabKind(kind).TabBody` 渲染对应 plugin 内容;
- *   - 多 tab 同时挂载,仅靠 CSS `hidden` 切换可见性(对齐 TabKindPlugin 接口注释
- *     "display:none 切换可见性,不卸载"),避免切顶层 tab 时 webview/编辑器 state
- *     丢失或重新挂载抖动;
- *   - plugin TabBody 收 `{ state, ctx }`,ctx 内 `patchState` 走 store.patchTabState
- *     乐观更新 + IPC 持久化;`workdir` 由 host(MainLayout)推上来。
- *
- * Phase 3 同步:Shell 顶层 import `./plugins`,触发各 plugin 的 import-side-effect
- * 注册(`registerTabKind`)。后续新 plugin 只需在 plugins/index.ts 加一行 import。
- *
- * Phase 2 简化保留:错误打日志、所有 IPC 失败本地回滚 + log;Phase 7 已收尾:添加失败按错误码 toast 统一暴露(见 handleAdd)。
- *
- * sessionId / workdir 由 host 透:
- *   - sessionId 为 null = 不在 cc-agent 路由,Shell 渲染空状态,store 不工作;
- *   - workdir 为空串 = remote session 或还没解析,plugin 自行降级渲染占位。
- */
-
+import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 import {
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -27,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -40,9 +22,9 @@ import { RightSidebarDetach } from '@/components/layout/RightSidebarDetach';
 import { RightSidebarMaximize } from '@/components/layout/RightSidebarMaximize';
 import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
-import { TabBar, TabStrip } from './TabBar';
+import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
 import { EmptyState } from './EmptyState';
-import { getTabKind, hydrateTabState } from './registry';
+import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
   addOrFocusSingletonTab,
   addTab,
@@ -56,145 +38,140 @@ import {
   subscribe,
 } from './store';
 import type { TabKindHostContext, TabKindId, TabState } from './types';
-// Side-effect import:触发各 plugin 模块顶层 registerTabKind(...)。Phase 3 注册
-// file-browser;Phase 5 注册 web-browser。Shell 不直接消费 plugin 实例,只通过
-// getTabKind 查 registry。
 import './plugins';
 import { initRsbBrowserBridge } from './lib/rsbBrowserBridge';
 import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
+import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
+import { useTabCreationMenu } from './lib/useTabCreationMenu';
+import { openGroupThreadListTab } from './lib/openTopicTab';
+import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import {
+  isTabPoppedOut,
+  summarizeSidebarTabWindows,
+  useSidebarTabWindowsState,
+} from '@/lib/sidebarTabWindowState';
+import { getHostedTabIds } from './lib/tabHosting';
+import {
+  isGlobalTabId,
+  removeGlobalTab,
+  setActiveGlobalTabId,
+  subscribeRevealSessionTab,
+  useActiveGlobalTabId,
+  useGlobalTabs,
+} from './globalTabs';
+import {
+  buildTabAvailabilities,
   mergeAvailableTabOrder,
   projectAvailableTabs,
 } from './tabAvailability';
+import { moveTabToGroup } from './moveTab';
+import {
+  DEFAULT_TAB_GROUP,
+  getGroupActiveTabId,
+  setGroupActiveTabId,
+  tabGroupOf,
+  subscribeTabGroups,
+  useTabGroupAssignments,
+  type TabGroupId,
+} from './tabGroups';
 
 const log = createLogger('rightSidebar.shell');
+const subscribeGroupActive = (cb: () => void) => subscribeTabGroups(cb);
 const EMPTY_TAB_ID_SET = new Set<string>();
-/**
- * Mac 合并顶栏右端 spacer 宽度，对应 MainLayout 固定唤起按钮：28px 按钮 + 8px 右距。
- * detach / maximize / 收起均属于面板自身，直接渲染在本顶栏中。
- */
+
+function selectPinnedTabIds(
+  tabIds: ReadonlySet<string>,
+  pinnedTabIds: ReadonlySet<string>,
+): Set<string> {
+  return new Set([...tabIds].filter((tabId) => pinnedTabIds.has(tabId)));
+}
 const MAC_HEADER_ACTION_SPACER_PX = 36;
 type RightTabDirection = 'prev' | 'next';
 
 interface RightSidebarShellProps {
-  /**
-   * 当前 cc-agent session id;由 MainLayout 透传(CCAgentSessionView ownsRoute 时声明)。
-   * null = 尚无激活会话(或不在 cc-agent 路由),store 不工作,Shell 渲染空状态。
-   */
+  groupId?: TabGroupId;
   sessionId: string | null;
-  /**
-   * 当前 cc-agent session 的 workingDir;空串 = remote session 或尚未解析,plugin 自行渲染占位。
-   * file-browser plugin 据此驱动文件树 / 内容预览。
-   */
   workdir: string;
-  /** 非空 = SSH remote 会话(workdir 为远端路径);见 TabKindHostContext.remoteHostId。 */
   remoteHostId: string | null;
-  /** device-link 会话归属：null = 已确认本机，undefined = 尚未解析。 */
   deviceLinkDeviceId?: string | null;
-  /** Pi-only product gate for Subagents navigation and detail rendering. */
   subagentsAvailable?: boolean;
-  /** RightSidebar aside 当前是否真实展开。折叠时 keep-alive body 仍挂载但不可见。 */
   shellVisible?: boolean;
+  showCreationShortcuts?: boolean;
   isMac: boolean;
-  /**
-   * 主窗口 Mac 内嵌形态专用:true 时 Shell 顶部渲染 46px 合并顶栏(#650 起随全局 chrome 行高 50→46)(TabStrip +
-   * 右端浮层按钮让位 spacer),不再渲染 36px TabBar 行。detached 子窗口
-   * (SidebarWindowLayout)**不传**此项 —— 子窗口有自己的 46px chrome,Shell
-   * 维持旧 TabBar 行为(本期子窗口零改动)。
-   */
   unifiedTopbar?: boolean;
   onCloseSidebar?: () => void;
-  /** Windows 内嵌展开态的固定唤起入口；Mac 由 MainLayout 窗口级浮层承载。 */
   onShowSidebar?: () => void;
   onMaximize?: () => void;
-  /** maximize 态 — 用来让 TabBar 把 maximize 按钮换图标(Maximize2 ↔ Minimize2)。 */
   isMaximized?: boolean;
-  /**
-   * 主窗口左栏完全收起且当前面板 maximize 时，右栏 unified topbar 需要为
-   * MainLayout 的浮动 ChromeActions 预留左侧 no-drag 占位；普通右栏/rail/独立
-   * 子窗口不应消费这段空间。
-   */
   reserveLeftChromeActions?: boolean;
-  /** 工具面板处于最左 rail 邻位时，顶栏为浮动 ChromeActions 挖 no-drag 命中区并预留布局空间。 */
   railChromeActionsHitHole?: boolean;
-  /** 「在新窗口中打开侧边栏」;仅 Win 端 TabBar 内渲染按钮(Mac 走 MainLayout 浮层)。 */
-  onDetach?: () => void;
-  /** TabBar 横带是否作为窗口拖拽区(见 TabBar 同名 prop):主窗口内嵌形态传
-   *  false(空白处 = 拖面板手势面);detached 子窗口不传,默认 true。 */
+  onDetachTab?: (tabId: string, targetWindowId?: string) => void;
+  hostedTabIds?: ReadonlySet<string>;
+  onMergeBackTab?: (tabId: string) => void;
+  onTabCreated?: (tabId: string) => void;
+  onActiveTabChange?: (tabId: string | null) => void;
+  topbarLeading?: ReactNode;
+  topbarTrailing?: ReactNode;
   chromeWindowDrag?: boolean;
-  /** M2(mac 交换态):面板当前贴哪条边。'left' 且非 maximize 时合并顶栏右端
-   *  渲染真按钮(detach + maximize,面板自属控件跟面板走;折叠 toggle 恒在
-   *  MainLayout 窗口右上浮层,不下沉进面板);'right'(默认)与 maximize 撑满态
-   *  维持浮层 + 让位 spacer。仅 mac unifiedTopbar 形态消费。 */
   panelSide?: 'left' | 'right';
-  /**
-   * 本 session 的 tab 数从 >0 变为 0(用户关掉最后一个 tab)时回调一次。
-   * host(MainLayout)据此自动收起右侧栏。只在「关闭动作」触发 —— 展开一个本就
-   * 无 tab 的 session 不会触发(见下方 effect 的 prev>0 判据)。detached 子窗口不传。
-   */
   onAllTabsClosed?: () => void;
 }
 
-export function RightSidebarShell({
+export const RightSidebarShell = memo(function RightSidebarShell({
+  groupId = DEFAULT_TAB_GROUP,
   sessionId,
   workdir,
   remoteHostId,
   deviceLinkDeviceId,
   subagentsAvailable,
   shellVisible = true,
+  showCreationShortcuts,
   isMac,
   unifiedTopbar = false,
   onCloseSidebar,
   onShowSidebar,
   onMaximize,
   isMaximized,
-  onDetach,
+  onDetachTab,
+  hostedTabIds,
+  onMergeBackTab,
+  onTabCreated,
+  onActiveTabChange,
+  topbarLeading,
+  topbarTrailing,
   chromeWindowDrag = true,
   panelSide = 'right',
   onAllTabsClosed,
   reserveLeftChromeActions = false,
   railChromeActionsHitHole = false,
 }: RightSidebarShellProps) {
+  const soloMode = hostedTabIds !== undefined;
+  const isPrimaryGroup = groupId === DEFAULT_TAB_GROUP && !soloMode;
   const { isFullscreen } = useMacFullscreen();
   const chromeActionsLeft =
     isMac && !isFullscreen
       ? CHROME_ACTIONS_GEOMETRY.macTrafficLightLeft
       : CHROME_ACTIONS_GEOMETRY.defaultLeft;
-  // unifiedTopbar 本身有 px-2(8px) 左内边距。加上 chromeActionsLeft 后，
-  // spacer 的布局起点正好落在 ChromeActions 簇之前，并在簇后保留 8px 呼吸间距。
   const leftChromeActionsSpacerWidth =
     unifiedTopbar && reserveLeftChromeActions
       ? chromeActionsLeft + CHROME_ACTIONS_GEOMETRY.clusterWidth
       : 0;
-  // rail 邻位时浮动 ChromeActions 从工具面板左缘开始。命中洞保持 absolute
-  // 对齐窗口坐标；另加正常流中的 spacer，把 TabStrip 推到按钮簇之后。
   const railChromeActionsSpacerWidth =
     unifiedTopbar && !isFullscreen && railChromeActionsHitHole
       ? CHROME_ACTIONS_GEOMETRY.clusterWidth
       : 0;
   const { t } = useTranslation();
   const installedGhosts = useInstalledGhosts();
+  const poppedOutTabs = useSidebarTabWindowsState();
 
-  // RSB browser bridge (Phase 2):在 Shell 整个生命周期内只 init 一次。bridge 内部
-  // 自带 idempotent guard,strict-mode 双 effect / 重复挂载都安全。bridge 绑定
-  // pool.onRelease → main(LRU 淘汰 / 显式关 tab 同步清理 main 端 TabRegistry),
-  // 以及 main → pool 的 automation pin 同步。teardown 不在这里调 —— bridge 是
-  // 单例,Shell unmount(切 RSB / 切 session)不应解绑,否则 LRU 淘汰那条同步链
-  // 就断了。Shell 真的退出场景在 app quit,进程整体下线无所谓。
   useEffect(() => {
     initRsbBrowserBridge();
   }, []);
 
-  // 订阅当前 sessionId 桶变化 —— useSyncExternalStore 在 sessionId 变化时,
-  // 当次 render 就同步拿到新桶(cache miss 返回 EMPTY_BUCKET 单例,下面 hydrated
-  // 判断渲染占位);避免老 useState+effect 模式下"切到新 session 第一帧仍看到
-  // 旧 session tabs"的视觉跳变(规则 7)。
-  //
-  // getBucket cache miss 必须返回稳定 reference(EMPTY_BUCKET 单例),否则 React
-  // 用 Object.is 比对 snapshot 时报警告 / 无限重渲染 —— 见 store.ts。
   const subscribeBucket = useCallback(
     (onChange: () => void) =>
       subscribe((changedSessionId) => {
@@ -204,16 +181,30 @@ export function RightSidebarShell({
   );
   const getBucketSnapshot = useCallback(() => getBucket(sessionId), [sessionId]);
   const bucket = useSyncExternalStore(subscribeBucket, getBucketSnapshot);
+  const globalTabs = useGlobalTabs();
+  const activeGlobalTabId = useActiveGlobalTabId();
+  const groupAssignments = useTabGroupAssignments();
+  const groupActiveVersion = useSyncExternalStore(
+    subscribeGroupActive,
+    () => getGroupActiveTabId(groupId, sessionId),
+  );
+  const contentReady = bucket.hydrated || sessionId === null;
+  const hiddenTabIds = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (hostedTabIds) {
+      return new Set(
+        [...globalTabs, ...bucket.tabs].map((tab) => tab.id).filter((id) => !hostedTabIds.has(id)),
+      );
+    }
+    const ids = Object.keys(poppedOutTabs);
+    return ids.length > 0 ? new Set(ids) : undefined;
+  }, [bucket.tabs, globalTabs, hostedTabIds, poppedOutTabs]);
   const previousShellVisibleRef = useRef(shellVisible);
   const subagentsEligibilityKnown = typeof subagentsAvailable === 'boolean';
   const subagentsEnabled = subagentsAvailable === true;
 
   useEffect(() => {
-    // Phase 5: 推送当前焦点 RSB sessionId 给 main,让 RsbWebviewBackend 拿到。
-    // null 也推(切到非 RSB 路由时),让 main 端清掉 active session — 否则
-    // 之前的 sessionId 会成 stale 引用。隐藏的分离窗口只是预热/待命实例，不能
-    // 覆盖主窗口当前的浏览器 session。setActiveSession 失败容错(preload 未就绪)。
-    if (shellVisible) {
+    if (soloMode || !isPrimaryGroup) {
+    } else if (shellVisible) {
       void window.electronAPI?.rsbBrowserBridge
         ?.setActiveSession({ sessionId })
         .catch(() => undefined);
@@ -224,61 +215,99 @@ export function RightSidebarShell({
     }
     previousShellVisibleRef.current = shellVisible;
     if (!sessionId) return;
-    // 首次访问该 sessionId 时触发 IPC list 拉取;命中 cache 直接 noop。
-    // 完成后 setBucket → notify → subscribeBucket 唤醒 useSyncExternalStore 重渲染。
     void ensureHydrated(sessionId).catch((err) => {
       log.error('ensureHydrated failed', { sessionId, err });
     });
-  }, [sessionId, shellVisible]);
+  }, [isPrimaryGroup, sessionId, shellVisible, soloMode]);
 
-  // Subagents eligibility is tri-state: `undefined` while the session row is
-  // still loading, then true/false once the harness is known. Folding unknown
-  // into "unavailable" would filter a *persisted* active Subagents tab out of
-  // the projection, and the active-tab reconciliation below would immediately
-  // persist a different tab (or null) as active — the user's selection is gone
-  // by the time eligibility resolves to true. Keep the tab projected while
-  // unknown and only converge once we actually know.
-  const tabAvailability = useMemo(
-    () => ({
-      installedGhosts: remoteHostId || deviceLinkDeviceId !== null ? [] : installedGhosts,
-      subagentsAvailable: subagentsEnabled || !subagentsEligibilityKnown,
-    }),
-    [installedGhosts, remoteHostId, deviceLinkDeviceId, subagentsEligibilityKnown, subagentsEnabled],
+  const availabilities = useMemo(
+    () =>
+      buildTabAvailabilities({
+        installedGhosts,
+        remoteHostId,
+        deviceLinkDeviceId,
+        subagentsAvailable,
+        hiddenTabIds,
+      }),
+    [deviceLinkDeviceId, hiddenTabIds, installedGhosts, remoteHostId, subagentsAvailable],
   );
+  const tabAvailability = availabilities.session;
   const projectedTabs = useMemo(
     () => projectAvailableTabs(bucket.tabs, bucket.activeTabId, tabAvailability),
     [bucket.activeTabId, bucket.tabs, tabAvailability],
   );
-  const tabs = projectedTabs.tabs;
-  const activeTabId = projectedTabs.activeTabId;
+  const allPinnedTabs = useMemo(
+    () => projectAvailableTabs(globalTabs, null, availabilities.global).tabs,
+    [availabilities.global, globalTabs],
+  );
+  const inGroup = useCallback(
+    (tabId: string) => soloMode || tabGroupOf(groupAssignments, tabId) === groupId,
+    [groupAssignments, groupId, soloMode],
+  );
+  const pinnedTabs = useMemo(
+    () => allPinnedTabs.filter((tab) => inGroup(tab.id)),
+    [allPinnedTabs, inGroup],
+  );
+  const sessionTabs = useMemo(
+    () => projectedTabs.tabs.filter((tab) => inGroup(tab.id)),
+    [inGroup, projectedTabs.tabs],
+  );
+  const firstTaskTab = projectedTabs.tabs[0];
+  const passiveGroup = bucket.activeTabId === null && firstTaskTab?.kind === 'subagents'
+    ? tabGroupOf(groupAssignments, firstTaskTab.id)
+    : null;
+  const keepGlobalPage = passiveGroup !== null &&
+    allPinnedTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
+  const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
+  const tabs = useMemo(() => [...pinnedTabs, ...sessionTabs], [pinnedTabs, sessionTabs]);
+  const groupRememberedActiveId = groupActiveVersion;
+  const defaultTab = keepGlobalPage && passiveGroup === groupId
+    ? pinnedTabs[0]
+    : sessionTabs[0] ?? pinnedTabs[0];
+  const [hostedActiveTabId, setHostedActiveTabId] = useState<string | null>(null);
+  const activeTabId = soloMode
+    ? hostedActiveTabId && tabs.some((tab) => tab.id === hostedActiveTabId)
+      ? hostedActiveTabId
+      : (tabs.at(-1)?.id ?? null)
+    : activeGlobalTabId && pinnedTabs.some((tab) => tab.id === activeGlobalTabId)
+      ? activeGlobalTabId
+      : sessionActiveTabId && sessionTabs.some((tab) => tab.id === sessionActiveTabId)
+        ? sessionActiveTabId
+        : groupRememberedActiveId && tabs.some((tab) => tab.id === groupRememberedActiveId)
+          ? groupRememberedActiveId
+          : (defaultTab?.id ?? null);
 
-  // 首帧只挂当前激活 tab。其余 tab 在浏览器空闲期逐个补挂载，随后继续按原有
-  // keep-alive 语义保留组件 / webview / 编辑器状态。这样恢复一个多 tab 会话时，
-  // 非当前面板不会与窗口首帧、presentation-ready 握手争抢主线程。
+  useEffect(() => {
+    onActiveTabChange?.(activeTabId);
+  }, [activeTabId, onActiveTabChange]);
+
   const [deferredMountState, setDeferredMountState] = useState<{
     sessionId: string | null;
     tabIds: Set<string>;
   }>(() => ({ sessionId: null, tabIds: new Set() }));
-  const deferredMountedTabIds =
-    deferredMountState.sessionId === sessionId ? deferredMountState.tabIds : EMPTY_TAB_ID_SET;
+  const pinnedTabIds = useMemo(() => new Set(pinnedTabs.map((tab) => tab.id)), [pinnedTabs]);
+  const deferredMountedTabIds = useMemo(() => {
+    if (deferredMountState.sessionId === sessionId) return deferredMountState.tabIds;
+    const kept = selectPinnedTabIds(deferredMountState.tabIds, pinnedTabIds);
+    return kept.size > 0 ? kept : EMPTY_TAB_ID_SET;
+  }, [deferredMountState, pinnedTabIds, sessionId]);
 
   useEffect(() => {
     setDeferredMountState((previous) => {
       if (previous.sessionId !== sessionId) {
-        return {
-          sessionId,
-          tabIds: activeTabId ? new Set([activeTabId]) : new Set(),
-        };
+        const tabIds = selectPinnedTabIds(previous.tabIds, pinnedTabIds);
+        if (activeTabId) tabIds.add(activeTabId);
+        return { sessionId, tabIds };
       }
       if (!activeTabId || previous.tabIds.has(activeTabId)) return previous;
       const next = new Set(previous.tabIds);
       next.add(activeTabId);
       return { sessionId, tabIds: next };
     });
-  }, [activeTabId, sessionId]);
+  }, [activeTabId, pinnedTabIds, sessionId]);
 
   useEffect(() => {
-    if (!bucket.hydrated || !sessionId) return;
+    if (!shellVisible || !bucket.hydrated || !sessionId) return;
     const pendingTabIds = tabs
       .map((tab) => tab.id)
       .filter((tabId) => tabId !== activeTabId && !deferredMountedTabIds.has(tabId));
@@ -313,33 +342,33 @@ export function RightSidebarShell({
       if (idleId !== null) window.cancelIdleCallback(idleId);
       if (timeoutId !== null) clearTimeout(timeoutId);
     };
-  }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, tabs]);
+  }, [activeTabId, bucket.hydrated, deferredMountedTabIds, sessionId, shellVisible, tabs]);
 
-  // If an unavailable tab owned the active marker, move the persisted marker
-  // to a visible tab (or null), while preserving the hidden tab state.
-  //
-  // Never write while Subagents eligibility is still unknown: the projection is
-  // provisional during that window, so converging it would persist a decision
-  // taken from incomplete information and destroy the restored selection.
   useEffect(() => {
-    if (!subagentsEligibilityKnown) return;
-    if (!bucket.hydrated || !sessionId || bucket.activeTabId === activeTabId) return;
-    void setActiveTab(sessionId, activeTabId).catch((err) => {
+    if (soloMode || !isPrimaryGroup || !subagentsEligibilityKnown) return;
+    if (!bucket.hydrated || !sessionId || bucket.activeTabId === sessionActiveTabId) return;
+    void setActiveTab(sessionId, sessionActiveTabId).catch((err) => {
       log.error('unavailable active-tab reconciliation failed', {
         sessionId,
-        activeTabId,
+        activeTabId: sessionActiveTabId,
         err,
       });
     });
-  }, [activeTabId, bucket.activeTabId, bucket.hydrated, sessionId, subagentsEligibilityKnown]);
+  }, [
+    sessionActiveTabId,
+    bucket.activeTabId,
+    bucket.hydrated,
+    isPrimaryGroup,
+    sessionId,
+    soloMode,
+    subagentsEligibilityKnown,
+  ]);
 
   const prevTabCountRef = useRef<number | null>(null);
   useEffect(() => {
     prevTabCountRef.current = null;
   }, [sessionId]);
 
-  // A bucket containing only unavailable product surfaces must not leave an
-  // empty public sidebar open. Preserve hidden state for later eligibility.
   const hiddenOnlyCollapseRef = useRef<string | null>(null);
   useEffect(() => {
     if (!shellVisible) {
@@ -367,16 +396,14 @@ export function RightSidebarShell({
     tabs.length,
   ]);
 
-  // 面板收束后不再注册的历史页签在 hydration 后静默关闭，避免显示死页签。
-  // `ghost:*`、`bot-delegations` 和 `bot-artifacts` 只作为数据库历史值保留。
-  // 这些 kind 已无渲染方,
-  // 留着只会落到 PlaceholderBody 变成"敬请期待"的死页签。
   useEffect(() => {
-    if (!bucket.hydrated || !sessionId) return;
+    if (soloMode || !isPrimaryGroup || !bucket.hydrated || !sessionId) return;
     const legacyGhostTabs = bucket.tabs.filter((tab) =>
       tab.kind.startsWith('ghost:') ||
       tab.kind === ('bot-delegations' as TabKindId) ||
-      tab.kind === ('bot-artifacts' as TabKindId),
+      tab.kind === ('bot-artifacts' as TabKindId) ||
+      tab.kind === ('bot-workbench' as TabKindId) ||
+      tab.kind === ('routines' as TabKindId),
     );
     if (legacyGhostTabs.length === 0) return;
     void (async () => {
@@ -388,21 +415,16 @@ export function RightSidebarShell({
         }
       }
     })();
-  }, [bucket.hydrated, bucket.tabs, sessionId]);
+  }, [bucket.hydrated, bucket.tabs, isPrimaryGroup, sessionId, soloMode]);
 
-  // 关掉最后一个 tab → 通知 host 自动收起侧栏。只在 tab 数「从 >0 变 0」的转变时
-  // 触发,不是"等于 0"就触发:
-  //   - hydrated 后首帧 prev===null 不触发(区分"刚加载出来就是空"与"关到空");
-  //   - 展开一个本就 0-tab 的 session 也不会被立刻折叠,用户仍能在 EmptyState 加 tab。
-  // sessionId 变化时重置计数,避免"切到一个空 session"被误判成"关空"。
   useEffect(() => {
-    if (!bucket.hydrated) return; // 未 hydrate 的空数组不算"关空"
+    if (!contentReady) return;
     const prev = prevTabCountRef.current;
     prevTabCountRef.current = tabs.length;
     if (prev !== null && prev > 0 && tabs.length === 0) {
       onAllTabsClosed?.();
     }
-  }, [bucket.hydrated, tabs.length, onAllTabsClosed]);
+  }, [contentReady, tabs.length, onAllTabsClosed]);
 
   const handleAdd = useCallback(
     (kind: TabKindId) => {
@@ -419,19 +441,39 @@ export function RightSidebarShell({
         log.warn('handleAdd ignored: Subagents surface is unavailable for this harness');
         return;
       }
+      if (kind === 'group-thread-list') {
+        const groupIdForList = groupIdFromBotGroupSidebarSessionId(sessionId);
+        if (groupIdForList) {
+          void openGroupThreadListTab({ groupId: groupIdForList }).catch((err) => {
+            log.error('handleAdd group-thread-list failed', { sessionId, err });
+          });
+          return;
+        }
+      }
       const plugin = getTabKind(kind);
-      // Plugin 未注册的 kind(早期 Phase 还没接的 web-browser / terminal):
-      // 仍允许建 tab,但 TabBody 会落到 PlaceholderBody。用户体感上点了「+」总有
-      // 反馈,只是看到"敬请期待"而不是"无变化"。
       const initialState = plugin ? plugin.defaultState() : null;
-      // 单例 kind(当前仅 review)走 addOrFocusSingletonTab:已存在则切到现有,
-      // 否则正常 addTab。menu meta 的 singleton 字段是数据来源,目前只有 review。
       const isSingleton = plugin?.menu?.singleton === true;
+      if (soloMode && isSingleton) {
+        const existing = tabs.find((tab) => tab.kind === kind);
+        if (existing) {
+          setHostedActiveTabId(existing.id);
+          return;
+        }
+      }
+      const addOpts = soloMode
+        ? {
+            onOptimisticAdd: (tabId: string) => {
+              setHostedActiveTabId(tabId);
+              onTabCreated?.(tabId);
+            },
+          }
+        : isPrimaryGroup
+          ? undefined
+          : { groupId };
       const action = isSingleton
-        ? addOrFocusSingletonTab(sessionId, kind, initialState)
-        : addTab(sessionId, kind, initialState);
+        ? addOrFocusSingletonTab(sessionId, kind, initialState, addOpts)
+        : addTab(sessionId, kind, initialState, addOpts);
       void action.catch((err) => {
-        // 按错误码 toast:专属文案挂在全局 ipcError 命名空间(RIGHT_SIDEBAR_*),其余错误落通用 addFailed 兜底。
         toast.error(
           t(
             mapIpcErrorToI18nKey(err, {
@@ -442,11 +484,43 @@ export function RightSidebarShell({
         log.error('handleAdd failed', { sessionId, kind, err });
       });
     },
-    [sessionId, subagentsEnabled, t],
+    [groupId, isPrimaryGroup, onTabCreated, sessionId, soloMode, subagentsEnabled, t, tabs],
   );
+
+  const handleGlobalTabSelected = useCallback(
+    (tabId: string, existed: boolean) => {
+      if (existed && tabs.some((tab) => tab.id === tabId)) {
+        setHostedActiveTabId(tabId);
+        return;
+      }
+      if (existed && isTabPoppedOut(tabId)) {
+        void window.electronAPI?.sidebarTabWindow
+          ?.focus(tabId)
+          .catch((err) => log.warn('focus plugin tab window failed', { tabId, err }));
+        return;
+      }
+      setHostedActiveTabId(tabId);
+      onTabCreated?.(tabId);
+    },
+    [onTabCreated, tabs],
+  );
+
+  const creationMenu = useTabCreationMenu({
+    sessionId, subagentsAvailable: subagentsEnabled, onSelect: handleAdd,
+    reviewAvailable: tabAvailability.reviewAvailable,
+    showCreationShortcuts: showCreationShortcuts && isPrimaryGroup,
+    existingTabs: bucket.tabs,
+    sideChatPlacement: soloMode
+      ? { onOptimisticAdd: (tabId) => { setHostedActiveTabId(tabId); onTabCreated?.(tabId); } }
+      : isPrimaryGroup ? undefined : { groupId },
+  });
 
   const handleClose = useCallback(
     (tabId: string) => {
+      if (isGlobalTabId(tabId)) {
+        removeGlobalTab(tabId);
+        return;
+      }
       if (!sessionId) return;
       void closeTab(sessionId, tabId).catch((err) => {
         log.error('handleClose failed', { sessionId, tabId, err });
@@ -457,29 +531,101 @@ export function RightSidebarShell({
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
+      const kind = selection?.kind === 'plugin-view' ? 'panel'
+        : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;
+      const instanceId = (selection?.state as { instanceId?: unknown } | null)?.instanceId;
+      const ghost = kind && typeof instanceId === 'string' ? findInstalledGhostByInstanceId(installedGhosts, instanceId) : null;
+      const activation = ghost && kind && typeof instanceId === 'string' ? capturePluginViewIntent(instanceId, kind) : undefined;
+      const noteActivation = () => acceptPluginViewIntent(activation, ghost);
+      if (soloMode) {
+        setHostedActiveTabId(tabId);
+        noteActivation();
+        return;
+      }
+      setGroupActiveTabId(groupId, sessionId, tabId);
+      if (isGlobalTabId(tabId)) {
+        setActiveGlobalTabId(tabId);
+        noteActivation();
+        return;
+      }
+      const activeGlobal = activeGlobalTabId;
+      if (activeGlobal && pinnedTabs.some((tab) => tab.id === activeGlobal)) {
+        setActiveGlobalTabId(null);
+      }
       if (!sessionId) return;
-      void setActiveTab(sessionId, tabId).catch((err) => {
+      void setActiveTab(sessionId, tabId).then(noteActivation).catch((err) => {
         log.error('handleActivate failed', { sessionId, tabId, err });
       });
     },
-    [sessionId],
+    [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
+  );
+
+  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    return subscribeRevealSessionTab((targetSessionId, tabId) => {
+      if (targetSessionId !== sessionId) return;
+      const context = revealContextRef.current;
+      if (soloMode) {
+        if (context.hostedTabIds?.has(tabId) || getHostedTabIds().has(tabId)) {
+          setHostedActiveTabId(tabId);
+        }
+        return;
+      }
+      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
+      setGroupActiveTabId(groupId, sessionId, tabId);
+      const activeGlobal = context.activeGlobalTabId;
+      if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
+        setActiveGlobalTabId(null);
+      }
+    });
+  }, [groupId, sessionId, soloMode]);
+
+  const popoutWindows = useMemo<PopoutWindowOption[] | undefined>(() => {
+    if (soloMode || !onDetachTab) return undefined;
+    const options: PopoutWindowOption[] = [];
+    for (const summary of summarizeSidebarTabWindows(poppedOutTabs)) {
+      if (summary.sessionId !== null && summary.sessionId !== sessionId) continue;
+      const firstTab =
+        bucket.tabs.find((tab) => summary.tabIds.includes(tab.id)) ??
+        globalTabs.find((tab) => summary.tabIds.includes(tab.id));
+      if (!firstTab) continue;
+      options.push({
+        windowId: summary.windowId,
+        label: <TabTitleLabel tab={firstTab} sessionId={sessionId} />,
+      });
+    }
+    return options.length > 0 ? options : undefined;
+  }, [bucket.tabs, globalTabs, onDetachTab, poppedOutTabs, sessionId, soloMode]);
+
+  const handleMoveTab = useCallback(
+    (tabId: string, target: TabGroupId) => {
+      if (target !== groupId) moveTabToGroup(tabId, target, sessionId);
+    },
+    [groupId, sessionId],
   );
 
   const handleReorder = useCallback(
     (orderedIds: string[]) => {
       if (!sessionId) return;
-      const fullOrder = mergeAvailableTabOrder(bucket.tabs, orderedIds, tabAvailability);
+      const hidden = new Set(tabAvailability.hiddenTabIds ?? []);
+      for (const tab of bucket.tabs) if (!inGroup(tab.id)) hidden.add(tab.id);
+      const fullOrder = mergeAvailableTabOrder(bucket.tabs, orderedIds, {
+        ...tabAvailability,
+        hiddenTabIds: hidden,
+      });
       void reorderTabs(sessionId, fullOrder).catch((err) => {
         log.error('handleReorder failed', { sessionId, orderedIds, err });
       });
     },
-    [bucket.tabs, sessionId, tabAvailability],
+    [bucket.tabs, inGroup, sessionId, tabAvailability],
   );
 
   const handleCycleTab = useCallback(
     (direction: RightTabDirection): boolean => {
-      if (!sessionId) return false;
-      // 右侧栏存在但折叠 / 单 tab 时按键语义是 no-op,仍需消费以免漏给系统菜单。
+      if (!sessionId && !soloMode) return false;
       if (!shellVisible || tabs.length < 2) return true;
       const activeIndex = tabs.findIndex((tab) => tab.id === activeTabId);
       const nextIndex =
@@ -490,46 +636,40 @@ export function RightSidebarShell({
           : (activeIndex + (direction === 'next' ? 1 : -1) + tabs.length) % tabs.length;
       const nextTabId = tabs[nextIndex]?.id;
       if (!nextTabId || nextTabId === activeTabId) return false;
-      void setActiveTab(sessionId, nextTabId).catch((err) => {
-        log.error('cycle right sidebar tab failed', { sessionId, direction, nextTabId, err });
-      });
+      handleActivate(nextTabId);
       return true;
     },
-    [activeTabId, sessionId, shellVisible, tabs],
+    [activeTabId, handleActivate, sessionId, shellVisible, soloMode, tabs],
   );
 
   useAppShortcut('right-tab-prev', () => handleCycleTab('prev'), {
-    enabled: Boolean(sessionId),
+    enabled: soloMode || (Boolean(sessionId) && isPrimaryGroup),
     stopImmediate: true,
   });
   useAppShortcut('right-tab-next', () => handleCycleTab('next'), {
-    enabled: Boolean(sessionId),
+    enabled: soloMode || (Boolean(sessionId) && isPrimaryGroup),
     stopImmediate: true,
   });
 
-  // 右键菜单"关闭其他":关掉除 keep 外的所有 tab。
-  // 用现有 closeTab 串行 await(避免一次 close 多个时位置 reorder 竞态);
-  // store 单 IPC 调用很轻,N=5 也只是几十 ms,Phase 7 如果要优化再加 batch close API。
   const handleCloseOthers = useCallback(
     async (keepTabId: string) => {
       if (!sessionId) return;
-      const targets = tabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
+      const targets = sessionTabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
       for (const tabId of targets) {
         try {
           await closeTab(sessionId, tabId);
         } catch (err) {
           log.error('handleCloseOthers: closeTab failed', { sessionId, tabId, err });
-          break; // 串行下一个失败时停止,避免连环错误
+          break;
         }
       }
     },
-    [sessionId, tabs],
+    [sessionId, sessionTabs],
   );
 
-  // 右键菜单"关闭所有":关掉本 session 的全部 tab。
   const handleCloseAll = useCallback(async () => {
     if (!sessionId) return;
-    const targets = tabs.map((t) => t.id);
+    const targets = sessionTabs.map((t) => t.id);
     for (const tabId of targets) {
       try {
         await closeTab(sessionId, tabId);
@@ -538,13 +678,8 @@ export function RightSidebarShell({
         break;
       }
     }
-  }, [sessionId, tabs]);
+  }, [sessionId, sessionTabs]);
 
-  // popup 路由已挪到窗口级常驻模块(lib/popupRouter.ts):订阅不随 Shell 生命
-  // 周期,用户离开聊天视图 / main 端归属等待期间 route 切换都不再丢 popup。
-  // Shell 只负责两件事:确保 router 已 init(幂等,与 bridge 同款),以及把
-  // "用户正在看的 session"喂给 router 作无归属 popup 的回落目标(保留最后
-  // 已知值,Shell 卸载期间到达的 popup 仍有处可去)。
   useEffect(() => {
     initPopupRouter();
   }, []);
@@ -553,7 +688,7 @@ export function RightSidebarShell({
   }, [sessionId]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!soloMode && (!sessionId || !isPrimaryGroup)) return;
     const off = window.electronAPI.onRsbBrowserCommand(({ command }) => {
       if (command === 'right-tab-prev') {
         handleCycleTab('prev');
@@ -562,32 +697,48 @@ export function RightSidebarShell({
       }
     });
     return off;
-  }, [handleCycleTab, sessionId]);
+  }, [handleCycleTab, isPrimaryGroup, sessionId, soloMode]);
 
-  const bodyHosts = useRetainedBrowserTabHosts(
-    bucket.hydrated
-      ? tabs
-          .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
-          .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId }))
-      : [],
+  const activeTab = useMemo(
+    () => (activeTabId ? tabs.find((tab) => tab.id === activeTabId) ?? null : null),
+    [activeTabId, tabs],
   );
+  const handleDetachActiveTab = useMemo(
+    () =>
+      onDetachTab && activeTab && isTabKindDetachable(activeTab.kind)
+        ? () => onDetachTab(activeTab.id)
+        : undefined,
+    [activeTab, onDetachTab],
+  );
+
+  const retainedHosts = useRetainedBrowserTabHosts(
+    tabs
+      .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
+      .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
+      .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId })),
+  );
+  const bodyHosts = [
+    ...retainedHosts.filter((host) => pinnedTabIds.has(host.tab.id)),
+    ...retainedHosts.filter((host) => !pinnedTabIds.has(host.tab.id)),
+  ];
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       {unifiedTopbar ? (
         <div
           data-testid="right-sidebar-unified-topbar"
-          // bg 走 --panel-bg 与下方 TabBar / Body 同源(2026-07-21 用户裁决:CINDY 下
-          // globals.css 会把 .bg-[var(--panel-bg)] 统一映射到玻璃底,原 bg-content-area
-          // 是不透明灰,导致顶栏与面板体两种底色打架;其他 family 两 token 同为 surface,零变化)。
-          className="relative flex h-[46px] shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2"
+          className={`relative flex shrink-0 flex-none items-center border-b border-[var(--border-default)] bg-[var(--panel-bg)] px-2 ${
+            soloMode ? 'h-[46px]' : 'min-h-[46px] flex-wrap'
+          }`}
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
+          <DockedSidebarChromeSpacer maximized={isMaximized} />
+          {topbarLeading}
           {!isFullscreen && railChromeActionsHitHole && (
             <div
               aria-hidden
               data-testid="right-sidebar-rail-chrome-actions-hit-hole"
-              className="absolute left-0 top-0 h-full"
+              className="absolute left-0 top-0 h-[46px]"
               style={
                 {
                   width: CHROME_ACTIONS_GEOMETRY.clusterWidth,
@@ -600,7 +751,7 @@ export function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-rail-chrome-actions-spacer"
-              className="h-full shrink-0"
+              className="h-[45px] max-w-full shrink-0"
               style={
                 {
                   width: railChromeActionsSpacerWidth,
@@ -613,7 +764,7 @@ export function RightSidebarShell({
             <div
               aria-hidden
               data-testid="right-sidebar-left-chrome-actions-spacer"
-              className="h-full shrink-0"
+              className="h-[45px] max-w-full shrink-0"
               style={
                 {
                   width: leftChromeActionsSpacerWidth,
@@ -622,43 +773,44 @@ export function RightSidebarShell({
               }
             />
           )}
-          {/* pillVariant="chip":pills 垂直居中的浮动 chip(完整圆角 + 四边框),
-              与「+」、右侧浮层按钮共享宿主栏水平中线(对齐 Codex)——贴底 flush
-              样式在 46px 高栏里会与居中控件错位。
-              「+」wrapper 传 h-[30px](pill 高)而非 h-full:TabStrip 根高度由
-              内容驱动,百分比高度会退化。 */}
           <TabStrip
-            tabs={tabs}
+            tabs={sessionTabs}
+            pinnedTabs={pinnedTabs}
             activeTabId={activeTabId}
             sessionId={sessionId}
             onActivate={handleActivate}
             onClose={handleClose}
             onReorder={handleReorder}
-            onAdd={handleAdd}
+            creationMenu={creationMenu}
             onCloseOthers={handleCloseOthers}
             onCloseAll={handleCloseAll}
+            onDetachTab={soloMode ? undefined : onDetachTab}
+            onMergeBackTab={onMergeBackTab}
+            popoutWindows={popoutWindows}
+            groupId={groupId}
+            onMoveTab={soloMode ? undefined : handleMoveTab}
+            onGlobalTabSelected={soloMode ? handleGlobalTabSelected : undefined}
+            className={soloMode ? undefined : 'min-h-[45px] basis-16'}
             pillVariant="chip"
             addButtonWrapperClassName="h-[30px]"
-            subagentsAvailable={subagentsEnabled}
           />
-          {/* 面板自属控件始终跟随面板：detach → maximize → 收起。固定唤起入口只在
-              面板收起或分离时存在；展开态不渲染无效的 show 按钮，也不预留空位。 */}
           <div
             data-testid="right-sidebar-topbar-actions"
-            className="flex h-full shrink-0 items-center gap-0.5"
+            className="ml-auto flex min-h-8 shrink-0 items-center gap-0.5"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
-            {onDetach && <RightSidebarDetach size="toolbar" onDetach={onDetach} />}
+            {handleDetachActiveTab && (
+              <RightSidebarDetach onDetach={handleDetachActiveTab} />
+            )}
             {onMaximize && (
               <RightSidebarMaximize
-                size="toolbar"
                 onMaximize={onMaximize}
                 isMaximized={isMaximized}
               />
             )}
             {onCloseSidebar && (
               <RightSidebarToggle
-                size="toolbar"
+                action="close"
                 collapsed={false}
                 onToggle={onCloseSidebar}
                 side={panelSide}
@@ -673,49 +825,42 @@ export function RightSidebarShell({
               style={{ width: MAC_HEADER_ACTION_SPACER_PX }}
             />
           )}
+          {topbarTrailing}
         </div>
       ) : (
         <TabBar
-          tabs={tabs}
+          tabs={sessionTabs}
+          pinnedTabs={pinnedTabs}
           activeTabId={activeTabId}
           sessionId={sessionId}
           onActivate={handleActivate}
           onClose={handleClose}
           onReorder={handleReorder}
-          onAdd={handleAdd}
+          creationMenu={creationMenu}
           showWindowControls={!isMac}
           onMaximize={onMaximize}
           onCloseSidebar={onCloseSidebar}
           onShowSidebar={onShowSidebar}
           panelSide={panelSide}
           isMaximized={isMaximized}
-          onDetach={onDetach}
+          onDetach={soloMode ? undefined : handleDetachActiveTab}
+          onDetachTab={soloMode ? undefined : onDetachTab}
+          onMergeBackTab={onMergeBackTab}
+          popoutWindows={popoutWindows}
+          groupId={groupId}
+          onMoveTab={soloMode ? undefined : handleMoveTab}
+          onGlobalTabSelected={soloMode ? handleGlobalTabSelected : undefined}
           onCloseOthers={handleCloseOthers}
           onCloseAll={handleCloseAll}
           chromeWindowDrag={chromeWindowDrag}
-          subagentsAvailable={subagentsEnabled}
         />
       )}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
-        {/* 首次切到某 session 时 cache 尚未 hydrate(等 IPC list 回包),保留 panel
-            背景而非闪 EmptyState —— EmptyState 是"真的没 tab"的 Welcome 内容。
-            sessionId 为 null 也走这条:Shell 不显示任何内容(无激活会话)。 */}
-        {!bucket.hydrated ? null : tabs.length === 0 ? (
-          // tab 列表为空时永远渲染 EmptyState。审查页签只通过「+」dropdown 或
-          // EmptyState 的"打开审查"入口由用户主动创建。
-          <EmptyState
-            onAddFileTab={() => handleAdd('file-browser')}
-            onAddReviewTab={() => handleAdd('review')}
-            onAddSubagentsTab={() => handleAdd('subagents')}
-            onAddBackgroundTasksTab={() => handleAdd('background-tasks')}
-            subagentsAvailable={subagentsEnabled}
-            onAddBrowserTab={() => handleAdd('web-browser')}
-            onAddTerminalTab={() => handleAdd('terminal')}
-          />
+        {!contentReady || soloMode || !sessionId || !isPrimaryGroup ? null : tabs.length === 0 ? (
+          <EmptyState menu={creationMenu} selectionOptions={{
+            groupId, onGlobalTabSelected: soloMode ? handleGlobalTabSelected : undefined,
+          }} />
         ) : null}
-        {/* Keep one keyed list even when the foreground task is empty or still
-            hydrating. Pool-backed background browsers keep their original slot
-            and task context; the pool still decides when to release them. */}
         {bodyHosts.map((host) => (
           <PluginBodyHost
             key={host.tab.id}
@@ -728,7 +873,7 @@ export function RightSidebarShell({
       </div>
     </div>
   );
-}
+});
 
 interface PluginBodyHostProps {
   tab: TabState;
@@ -741,16 +886,7 @@ interface PluginBodyHostProps {
   t: ReturnType<typeof useTranslation>['t'];
 }
 
-/**
- * 单个 tab 的 body 挂载点 —— 解析 plugin、构造 ctx、按 active 切换可见性。
- *
- * 一个 PluginBodyHost 实例的生命周期 = 一个 tab 的生命周期(Shell 不卸载内部 plugin
- * 子树),内部 state(如 file tree expansion / webview content)切顶层 tab 不丢。
- *
- * sessionId 为 null 时 host 也已经在上层 short-circuit 到 EmptyState,不会跑到这里;
- * 但类型上 ctx.sessionId 是 string,需断言。
- */
-function PluginBodyHost({
+const PluginBodyHost = memo(function PluginBodyHost({
   tab,
   active,
   sessionId,
@@ -762,12 +898,6 @@ function PluginBodyHost({
 }: PluginBodyHostProps) {
   const plugin = getTabKind(tab.kind);
 
-  // 构造 plugin host ctx。patchState 通过 store.patchTabState 走 store + IPC,
-  // 失败回滚。useCallback dep 锁 sessionId + tab.id,plugin 内部 useEffect 监听 ctx
-  // identity 才不会无意义重跑。
-  //
-  // onVisibilityChange v1 仅作占位钩子(plugin 自检 active 与否的辅助通道,Phase 4
-  // webview 加 mute 时再消费)。
   const ctx = useMemo<TabKindHostContext>(
     () => ({
       tabId: tab.id,
@@ -778,8 +908,6 @@ function PluginBodyHost({
       patchState: (patch: unknown) => {
         if (!sessionId) return;
         void patchTabState(sessionId, tab.id, (current) => {
-          // 默认对象浅合并语义。plugin 想完全替换可传 fn-style;但这里 ctx 接口固定
-          // 是 patch object,plugin 调用方负责传可序列化的部分 state diff。
           if (
             current &&
             typeof current === 'object' &&
@@ -796,23 +924,16 @@ function PluginBodyHost({
         });
       },
       onVisibilityChange: () => {
-        // Phase 4/5 真消费(webview mute / 暂停媒体);v1 noop。
       },
       setCloseInterceptor: (interceptor) => setTabCloseInterceptor(tab.id, interceptor),
     }),
     [sessionId, workdir, remoteHostId, deviceLinkDeviceId, tab.id],
   );
 
-  // active 切换:走 effect 通知 plugin(plugin 自己内部用 ctx.onVisibilityChange
-  // 时机控制媒体 / 焦点)。
   useEffect(() => {
     ctx.onVisibilityChange(active && shellVisible);
   }, [active, ctx, shellVisible]);
 
-  // 规范化 raw state → plugin state:Phase 2 创的旧 tab 持久化是 null,plugin
-  // 直接 `state.xxx` 会 NPE。走 hydrateTabState helper(优先 plugin.hydrateState,
-  // 否则 null → defaultState 兜底)。TabBar 渲染 TabPill 时也走同一 helper,保证
-  // body / pill 两边看到的 state 形状一致。
   const hydratedState = useMemo(() => hydrateTabState(plugin, tab.state), [plugin, tab.state]);
 
   return (
@@ -836,9 +957,8 @@ function PluginBodyHost({
       )}
     </div>
   );
-}
+});
 
-/** Plugin 未注册的兜底。 */
 function PlaceholderBody({ tab, t }: { tab: TabState; t: ReturnType<typeof useTranslation>['t'] }) {
   return (
     <div className="flex flex-1 items-center justify-center text-12 text-[var(--text-tertiary)]">

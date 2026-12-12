@@ -1,3 +1,5 @@
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
@@ -15,13 +17,9 @@ export function deriveAllowedSkillhubProjectRoots(
   )];
 }
 
-/**
- * Project roots that Main currently owns through active local project sessions.
- * Renderer-provided SkillHub scan requests must be a subset of this catalogue.
- */
-export async function listAllowedSkillhubProjectRoots(): Promise<string[]> {
-  const rows = await getDbClient().drizzle
-    .select({ workingDir: sessions.workingDir })
+function activeProjectRows() {
+  return getDbClient().drizzle
+    .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
     .from(sessions)
     .where(
       and(
@@ -32,6 +30,30 @@ export async function listAllowedSkillhubProjectRoots(): Promise<string[]> {
         isNull(sessions.remoteHostId),
       ),
     );
+}
 
-  return deriveAllowedSkillhubProjectRoots(rows.map((row) => row.workingDir));
+export function listAllowedSkillhubProjectRootsSync(): string[] {
+  return deriveAllowedSkillhubProjectRoots(activeProjectRows().all().map(row => row.workingDir));
+}
+
+export async function listAllowedSkillhubProjectRoots(
+  requestedAliases?: Map<string, string>,
+): Promise<string[]> {
+  const rows = await activeProjectRows();
+
+  const roots = deriveAllowedSkillhubProjectRoots(rows.map((row) => row.workingDir));
+  if (process.platform === 'win32' && requestedAliases?.size) {
+    const known = new Set(roots.map((root) => path.resolve(root).toLowerCase()));
+    for (const { projectDir, workingDir } of rows) {
+      if (!projectDir || !workingDir || !path.isAbsolute(projectDir) || !path.isAbsolute(workingDir)) continue;
+      const key = path.resolve(projectDir).toLowerCase();
+      if (known.has(key) || !requestedAliases.has(key) || requestedAliases.get(key)) continue;
+      try {
+        const [registered, active] = await Promise.all([realpath(projectDir), realpath(workingDir)]);
+        if (registered === active) requestedAliases.set(key, workingDir);
+      } catch {
+      }
+    }
+  }
+  return roots;
 }

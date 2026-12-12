@@ -1,13 +1,3 @@
-/**
- * permissionSessionApproval.test.ts
- * ---------------------------------------------------------------------------
- * Regression coverage for "Always allow for session".
- *
- * The UI is fed through maker interaction IPC, then responds through
- * resolveInteraction. Both hops must preserve vendor permission suggestions;
- * otherwise the button behaves like "Allow once".
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -135,6 +125,13 @@ function deferred<T>() {
 }
 
 describe('permission interaction IPC', () => {
+  it('projects quota metadata from main into the pending permission', () => {
+    makerChatStore.initGlobalListeners();
+    listeners.interaction?.({ sessionId: SESSION_ID, request: { kind: 'permission', requestId: 'quota', toolName: 'Bash', input: {},
+      metadata: { autoReviewUnavailable: true, autoReviewUnavailableReason: 'quota_exhausted' } } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission).toMatchObject({ autoReviewUnavailable: true, autoReviewQuotaExhausted: true });
+  });
+
   it('rehydrates a running turn from main after renderer listener init', async () => {
     listActive.mockResolvedValueOnce([
       {
@@ -177,6 +174,29 @@ describe('permission interaction IPC', () => {
     expect(snap.agentKind).toBe('pi');
     expect(snap.isStreaming).toBe(true);
     expect(snap.agentStatus.isRunning).toBe(true);
+  });
+
+  it('rehydrates a running ACP plugin-engine turn instead of dropping the active snapshot', async () => {
+    listActive.mockResolvedValueOnce([
+      {
+        sessionId: SESSION_ID,
+        agentKind: 'acp',
+        workDir: '/tmp/project',
+        capabilities: {},
+        isTurnRunning: true,
+      },
+    ]);
+
+    makerChatStore.initGlobalListeners();
+    makerChatStore.syncActiveTurnsFromMain();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const snap = makerChatStore.getSnapshot(SESSION_ID);
+    expect(snap.agentKind).toBe('claude-code');
+    expect(snap.isStreaming).toBe(true);
+    expect(snap.agentStatus.isRunning).toBe(true);
+    expect(makerChatStore.getRunningSnapshot().get(SESSION_ID)?.isRunning).toBe(true);
   });
 
   it('preserves title, description, and suggestions from main to pendingPermission', () => {
@@ -261,7 +281,6 @@ describe('permission interaction IPC', () => {
     makerChatStore.initGlobalListeners();
     showPermission();
     makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' });
-    // A repeated push must not re-enable buttons during submission.
     showPermission();
     makerChatStore.respondToPermission(SESSION_ID, { behavior: 'deny' });
     expect(resolveInteraction).toHaveBeenCalledTimes(1);
@@ -384,4 +403,21 @@ describe('PermissionPrompt source contract', () => {
     expect(source).toMatch(/destination\s*===\s*'session'/);
     expect(source).not.toContain("...suggestion, destination: 'session'");
   });
+});
+
+it('keeps concurrent page approvals separate and answers the exact Host request', async () => {
+  makerChatStore.initGlobalListeners();
+  showPermission('model');
+  for (const id of ['page-a', 'page-b']) listeners.interaction?.({ sessionId: SESSION_ID, request: {
+    kind: 'permission', requestId: id, toolName: 'MCP App: save', input: { id },
+    metadata: { mcpApp: { clientId: id, serverId: 'custom', title: 'Planner', scope: 'once' } },
+  } });
+  expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('model');
+  expect(makerChatStore.getSnapshot(SESSION_ID).pendingAppPermissions?.map(p => p.requestId)).toEqual(['page-a', 'page-b']);
+  makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, 'page-b');
+  await vi.waitFor(() => expect(resolveInteraction).toHaveBeenCalledWith('page-b', expect.objectContaining({ behavior: 'allow' })));
+  await vi.waitFor(() => expect(makerChatStore.getSnapshot(SESSION_ID).pendingAppPermissions?.map(p => p.requestId)).toEqual(['page-a']));
+  listeners.dismissed?.({ sessionId: SESSION_ID, requestId: 'page-a', reason: 'cancelled' });
+  expect(makerChatStore.getSnapshot(SESSION_ID).pendingAppPermissions).toEqual([]);
+  expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('model');
 });

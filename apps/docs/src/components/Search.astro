@@ -1,0 +1,405 @@
+---
+const { lang } = Astro.locals.starlightRoute;
+const isZh = lang.toLowerCase().startsWith('zh');
+
+const triggerLabel = isZh ? '搜索文档或报错代码…' : 'Search guides or error codes…';
+const ariaLabel = isZh ? '搜索文档' : 'Search documentation';
+const cancelLabel = isZh ? '取消' : 'Cancel';
+const devWarning = Astro.locals.t('search.devWarning');
+
+const pagefindTranslations = isZh
+  ? {
+      placeholder: '搜索安装、接入模型、手机连接或报错代码…',
+      clear_search: '清除',
+      load_more: '加载更多结果',
+      search_label: '搜索 Cindy 文档',
+      filters_label: '筛选',
+      zero_results: '未找到与「[SEARCH_TERM]」相关的内容',
+      many_results: '找到 [COUNT] 条与「[SEARCH_TERM]」相关的结果',
+      one_result: '找到 1 条与「[SEARCH_TERM]」相关的结果',
+      alt_search: '未找到「[SEARCH_TERM]」，以下显示「[DIFFERENT_TERM]」的结果',
+      search_suggestion: '未找到「[SEARCH_TERM]」，试试搜索：',
+      searching: '正在搜索「[SEARCH_TERM]」…',
+    }
+  : {
+      placeholder: 'Search install, models, phone connect, or error codes…',
+      clear_search: 'Clear',
+      load_more: 'Load more results',
+      search_label: 'Search Cindy Docs',
+      filters_label: 'Filters',
+      zero_results: 'No results for "[SEARCH_TERM]"',
+      many_results: '[COUNT] results for "[SEARCH_TERM]"',
+      one_result: '1 result for "[SEARCH_TERM]"',
+      alt_search: 'No results for "[SEARCH_TERM]". Showing results for "[DIFFERENT_TERM]" instead',
+      search_suggestion: 'No results for "[SEARCH_TERM]". Try one of the following searches:',
+      searching: 'Searching for "[SEARCH_TERM]"…',
+    };
+---
+
+<site-search class={Astro.props.class} data-translations={JSON.stringify(pagefindTranslations)}>
+  <button
+    type="button"
+    data-open-modal
+    disabled
+    aria-label={ariaLabel}
+    aria-keyshortcuts="Control+K"
+    class="cindy-search-trigger"
+  >
+    <svg class="cindy-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="6.5" />
+      <path d="m15.5 15.5 5 5" />
+    </svg>
+    <span class="cindy-search-placeholder" aria-hidden="true">{triggerLabel}</span>
+    <kbd class="cindy-search-kbd" style="display: none" aria-hidden="true">
+      <kbd>{Astro.locals.t('search.ctrlKey')}</kbd><kbd>K</kbd>
+    </kbd>
+  </button>
+
+  <dialog style="padding: 0" aria-label={ariaLabel}>
+    <div class="dialog-frame sl-flex">
+      <div class="cindy-modal-bar">
+        <span class="cindy-modal-eyebrow" aria-hidden="true">
+          {isZh ? '// SEARCH · 全文检索' : '// SEARCH · DOCS INDEX'}
+        </span>
+        <button type="button" data-close-modal class="cindy-modal-close">
+          <span>{cancelLabel}</span>
+          <kbd aria-hidden="true">ESC</kbd>
+        </button>
+      </div>
+      {import.meta.env.DEV ? (
+        <div class="cindy-dev-warning" dir="ltr">
+          <p>{devWarning}</p>
+        </div>
+      ) : (
+        <div class="search-container"><div id="starlight__search"></div></div>
+      )}
+    </div>
+  </dialog>
+</site-search>
+
+<script is:inline>
+  (() => {
+    const openBtn = document.querySelector('site-search button[data-open-modal]');
+    const shortcut = openBtn?.querySelector('kbd');
+    if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+    const platformKey = shortcut.querySelector('kbd');
+    if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+      platformKey.textContent = '⌘';
+      openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+    }
+    shortcut.style.display = '';
+  })();
+</script>
+
+<script>
+  class SiteSearch extends HTMLElement {
+    private pagefindReady: Promise<void> | null = null;
+    private dialog!: HTMLDialogElement;
+
+    constructor() {
+      super();
+      const openBtn = this.querySelector<HTMLButtonElement>('button[data-open-modal]')!;
+      const closeBtn = this.querySelector<HTMLButtonElement>('button[data-close-modal]')!;
+      const dialog = this.querySelector<HTMLDialogElement>('dialog')!;
+      const dialogFrame = this.querySelector<HTMLElement>('.dialog-frame')!;
+      this.dialog = dialog;
+
+      const onClick = (event: MouseEvent) => {
+        const target = event.target as HTMLElement | null;
+        const isLink = Boolean(target && target.closest('a[href]'));
+        if (
+          isLink ||
+          (target && document.body.contains(target) && !dialogFrame.contains(target))
+        ) {
+          closeModal();
+        }
+      };
+
+      const ensurePagefind = (): Promise<void> => {
+        if (this.pagefindReady) return this.pagefindReady;
+        if (import.meta.env.DEV) {
+          this.pagefindReady = Promise.resolve();
+          return this.pagefindReady;
+        }
+        let translations: Record<string, string> = {};
+        try {
+          translations = JSON.parse(this.dataset.translations || '{}');
+        } catch {}
+
+        this.pagefindReady = (async () => {
+          // @ts-expect-error — Pagefind default UI ships without bundled TypeScript declarations.
+          const { PagefindUI } = await import('@pagefind/default-ui');
+          new PagefindUI({
+            element: '#starlight__search',
+            baseUrl: import.meta.env.BASE_URL,
+            bundlePath: import.meta.env.BASE_URL.replace(/\/$/, '') + '/pagefind/',
+            showImages: false,
+            translations,
+            showSubResults: true,
+          });
+        })();
+        return this.pagefindReady;
+      };
+
+      const openModal = async (event?: MouseEvent, initialQuery?: string) => {
+        event?.stopPropagation();
+        if (!dialog.open) {
+          dialog.showModal();
+          document.body.toggleAttribute('data-search-modal-open', true);
+          requestAnimationFrame(() => {
+            if (dialog.open) window.addEventListener('click', onClick);
+          });
+        }
+        await ensurePagefind();
+        const input = this.querySelector<HTMLInputElement>('input.pagefind-ui__search-input');
+        if (input) {
+          input.focus();
+          if (typeof initialQuery === 'string' && initialQuery.length > 0) {
+            input.value = initialQuery;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }
+      };
+
+      const closeModal = () => {
+        if (dialog.open) dialog.close();
+      };
+
+      openBtn.addEventListener('click', (e) => void openModal(e));
+      openBtn.disabled = false;
+      closeBtn.addEventListener('click', closeModal);
+
+      dialog.addEventListener('close', () => {
+        document.body.toggleAttribute('data-search-modal-open', false);
+        window.removeEventListener('click', onClick);
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          dialog.open ? closeModal() : void openModal();
+          e.preventDefault();
+        }
+      });
+
+      window.addEventListener('cindy:open-search', (e: Event) => {
+        const custom = e as CustomEvent<{ query?: string }>;
+        void openModal(undefined, custom.detail?.query);
+      });
+
+      if (!import.meta.env.DEV) {
+        const onIdle = window.requestIdleCallback || ((cb: IdleRequestCallback) => setTimeout(cb, 1));
+        onIdle(() => {
+          void ensurePagefind();
+        });
+      }
+    }
+  }
+
+  if (!customElements.get('site-search')) {
+    customElements.define('site-search', SiteSearch);
+  }
+</script>
+
+<style>
+  site-search {
+    display: contents;
+  }
+
+  .cindy-search-trigger {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    height: 2.25rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-surface);
+    color: var(--cindy-fg-muted);
+    font-family: var(--cindy-font-sans);
+    font-size: 0.8125rem;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .cindy-search-trigger:hover {
+    border-color: var(--cindy-line-strong);
+    color: var(--cindy-fg-strong);
+    background: var(--cindy-surface-2);
+  }
+
+  .cindy-search-trigger:hover .cindy-search-icon {
+    color: var(--cindy-red);
+  }
+
+  .cindy-search-icon {
+    flex-shrink: 0;
+    color: var(--cindy-fg-subtle);
+    transition: color 0.15s ease;
+  }
+
+  .cindy-search-placeholder {
+    display: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cindy-search-kbd {
+    display: none;
+    margin-inline-start: auto;
+    align-items: center;
+    gap: 2px;
+    padding: 0.14rem 0.4rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-bg);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.2;
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-search-kbd kbd {
+    font-family: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+  }
+
+  @media (min-width: 50rem) {
+    .cindy-search-trigger {
+      width: 100%;
+    }
+    .cindy-search-placeholder {
+      display: block;
+    }
+    .cindy-search-kbd {
+      display: inline-flex;
+    }
+  }
+
+  .dialog-frame {
+    flex-direction: column;
+    gap: 0.9rem;
+    min-height: 14rem;
+    max-height: min(76vh, 42rem);
+    overflow-y: auto;
+  }
+
+  .cindy-modal-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .cindy-modal-eyebrow {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: var(--cindy-red);
+  }
+
+  .cindy-modal-close {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.25rem 0.5rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: transparent;
+    color: var(--cindy-fg-muted);
+    font-family: var(--cindy-font-sans);
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .cindy-modal-close:hover {
+    color: var(--cindy-fg-strong);
+    border-color: var(--cindy-line-strong);
+  }
+
+  .cindy-modal-close kbd {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.65rem;
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-dev-warning {
+    margin: auto;
+    padding: 2rem 1rem;
+    text-align: center;
+    white-space: pre-line;
+    font-size: 0.875rem;
+    color: var(--cindy-fg-muted);
+  }
+
+  /* Pagefind inner structure spacing */
+  :global(#starlight__search .pagefind-ui__form) {
+    position: relative;
+  }
+  :global(#starlight__search .pagefind-ui__search-input) {
+    width: 100%;
+    padding-inline: 2.65rem 4.25rem;
+  }
+  :global(#starlight__search .pagefind-ui__form::before) {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    top: 0.95rem;
+    inset-inline-start: 0.95rem;
+    width: 1.05rem;
+    height: 1.05rem;
+    background-color: var(--cindy-fg-subtle);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='m15.5 15.5 5 5'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='m15.5 15.5 5 5'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  :global(#starlight__search .pagefind-ui__search-clear) {
+    position: absolute;
+    top: 0.35rem;
+    inset-inline-end: 0.4rem;
+    height: 2.3rem;
+    padding: 0 0.7rem;
+    border: 0;
+    background: transparent;
+    color: var(--cindy-fg-muted);
+    font-family: var(--cindy-font-mono);
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+  :global(#starlight__search .pagefind-ui__search-clear:hover) {
+    color: var(--cindy-fg-strong);
+  }
+  :global(#starlight__search .pagefind-ui__results) {
+    list-style: none;
+    padding: 0;
+    margin: 0.4rem 0 0;
+  }
+  :global(#starlight__search .pagefind-ui__result-title) {
+    position: relative;
+    padding: 0.25rem 0.2rem 0.45rem;
+    font-size: 0.9375rem;
+  }
+  :global(#starlight__search .pagefind-ui__result-nested) {
+    position: relative;
+    padding: 0.65rem 0.95rem 0.7rem 1.05rem;
+    margin-top: 0.4rem;
+  }
+  :global(#starlight__search .pagefind-ui__result-link) {
+    text-decoration: none;
+    display: block;
+  }
+  :global(#starlight__search .pagefind-ui__result-link::after) {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  :global(#starlight__search .pagefind-ui__result-excerpt) {
+    margin-top: 0.3rem;
+  }
+  :global(#starlight__search .pagefind-ui__suppressed) {
+    display: none;
+  }
+</style>

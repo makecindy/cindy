@@ -8,8 +8,6 @@ afterEach(() => {
 });
 
 describe('Zhipu preset GLM-5.3 thinking levels', () => {
-  // GLM-5.3 thinks on every request; an empty list left preset connections without a
-  // picker or default while GLM-5.3-Flash had both (#5402).
   it.each(['zhipu-glm-cn', 'zhipu-glm-global'])('%s inherits the public GLM-5.3 efforts like Flash', (presetId) => {
     setActiveCatalog(BUNDLED_CATALOG);
     const preset = BUNDLED_CATALOG.presets!.find((p) => p.id === presetId)!;

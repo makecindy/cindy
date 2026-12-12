@@ -1,9 +1,3 @@
-/**
- * diffStats.test.ts
- * ---------------------------------------------------------------------------
- * Unit tests for cc-agent-compact-blocks M2 — Edit/Write/MultiEdit +N -N.
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -92,15 +86,11 @@ describe('statsForToolCall', () => {
     const stats = statsForToolCall('MultiEdit', {
       file_path: '/foo',
       edits: [
-        { old_string: 'a', new_string: 'b' },        // +1 -1
-        { old_string: '', new_string: 'x\ny' },     // +2 -0
-        { old_string: 'p\nq', new_string: 'p' },    // +0 -1 (q removed)
+        { old_string: 'a', new_string: 'b' },
+        { old_string: '', new_string: 'x\ny' },
+        { old_string: 'p\nq', new_string: 'p' },
       ],
     });
-    // Edit 1: +1 -1
-    // Edit 2: +2 -0
-    // Edit 3: 'p\nq' vs 'p' — diffLines treats them as a 2-line vs 1-line block;
-    //          conservative check: combined add >= 3, del >= 2.
     expect(stats).not.toBeNull();
     expect(stats!.add).toBeGreaterThanOrEqual(3);
     expect(stats!.del).toBeGreaterThanOrEqual(2);
@@ -114,8 +104,8 @@ describe('statsForToolCall', () => {
     const stats = statsForToolCall('edit', {
       path: '/foo',
       edits: [
-        { oldText: 'a', newText: 'b' },       // +1 -1
-        { oldText: '', newText: 'x\ny' },     // +2 -0
+        { oldText: 'a', newText: 'b' },
+        { oldText: '', newText: 'x\ny' },
       ],
     });
     expect(stats).toEqual({ add: 3, del: 1 });
@@ -132,9 +122,9 @@ describe('statsForToolCall', () => {
   it('pi edit: top-level pair is counted after edits[] when both are present', () => {
     expect(statsForToolCall('edit', {
       path: '/foo',
-      edits: [{ oldText: 'a', newText: 'b' }], // +1 -1
+      edits: [{ oldText: 'a', newText: 'b' }],
       oldText: 'c',
-      newText: 'd',                            // +1 -1
+      newText: 'd',
     })).toEqual({ add: 2, del: 2 });
   });
 

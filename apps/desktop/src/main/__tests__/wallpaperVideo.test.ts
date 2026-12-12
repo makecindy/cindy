@@ -35,9 +35,9 @@ vi.mock('../../shared/wallpaper-video-manifest.json', () => ({
 }));
 vi.mock('../downloader/index.js', () => ({ createDownloader: () => m.download }));
 vi.mock('../clientEndpointsService.js', () => ({ getClientEndpoint: m.endpoint }));
-vi.mock('../maker-host/outbound-fetch.js', () => ({ guardedOutboundFetch: vi.fn() }));
+vi.mock('../maker-host/outbound-fetch.desktop.js', () => ({ guardedOutboundFetch: vi.fn() }));
 vi.mock('../cindy-media/ingest.js', async () => {
-  const { writeBlob } = await import('../cindy-media/blobStore');
+  const { writeBlob } = await import('../cindy-media/blobStore.desktop');
   return {
     ingestClientWallpaper: (args: { buffer: Buffer; mimeType: string }) =>
       writeBlob({ ...args, scope: 'client-wallpaper' }),
@@ -49,7 +49,7 @@ vi.mock('../custom-wallpaper-settings.js', () => ({
     ['.mp4', '.webp'].map((ext) => `cindy-media://client-wallpaper/${m.hash}${ext}`),
 }));
 import { ensureWallpaperVideo, ensureWallpaperImage, __testing } from '../wallpaper-video';
-import { resolveHashRef, readClientWallpaperFile } from '../cindy-media/blobStore';
+import { resolveHashRef, readClientWallpaperFile } from '../cindy-media/blobStore.desktop';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -70,9 +70,6 @@ function url(ext: string) {
 }
 
 describe('official wallpaper downloads', () => {
-  // User request 2026-10-17: still-only entries must use the existing verified
-  // downloader/cache, without inventing MP4 downloads. Unit tier; previous
-  // fixtures only represented scenes that always had both media kinds.
   it('rejects arbitrary paths, URLs, prototype keys and unknown scenes before any IO', async () => {
     for (const id of ['https://example/a.mp4', '../secret', 'constructor', 'none', null]) {
       await expect(ensureWallpaperVideo(id)).rejects.toThrow('INVALID_PARAMS');
@@ -154,38 +151,47 @@ describe('official wallpaper downloads', () => {
     const first = vi.fn();
     const firstResult = ensureWallpaperVideo('cindy-window', first);
     await vi.waitFor(() =>
-      expect(first).toHaveBeenLastCalledWith({
+      expect(first).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          wallpaperId: 'cindy-window',
+          kind: 'video',
+          loaded: 1,
+          total: 3,
+        }),
+      ),
+    );
+    const second = vi.fn();
+    const secondResult = ensureWallpaperVideo('cindy-window', second);
+    expect(second).toHaveBeenLastCalledWith(
+      expect.objectContaining({
         wallpaperId: 'cindy-window',
         kind: 'video',
         loaded: 1,
         total: 3,
       }),
     );
-    const second = vi.fn();
-    const secondResult = ensureWallpaperVideo('cindy-window', second);
-    expect(second).toHaveBeenLastCalledWith({
-      wallpaperId: 'cindy-window',
-      kind: 'video',
-      loaded: 1,
-      total: 3,
-    });
     const closingResult = ensureWallpaperVideo('cindy-window', () => {
       throw new Error('closed frame');
     });
     options.onRetry?.({ attempt: 2, delayMs: 1, cause: new Error('connection reset') });
-    expect(second).toHaveBeenLastCalledWith({
-      wallpaperId: 'cindy-window',
-      kind: 'video',
-      loaded: 0,
-      total: 3,
-    });
+    expect(second).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        wallpaperId: 'cindy-window',
+        kind: 'video',
+        loaded: 0,
+        total: 3,
+        download: expect.objectContaining({ phase: 'retrying', retryReason: 'network' }),
+      }),
+    );
     options.onProgress?.({ loaded: 5, total: 99, percent: 5, speedBps: 1 });
-    expect(second).toHaveBeenLastCalledWith({
-      wallpaperId: 'cindy-window',
-      kind: 'video',
-      loaded: 3,
-      total: 3,
-    });
+    expect(second).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        wallpaperId: 'cindy-window',
+        kind: 'video',
+        loaded: 3,
+        total: 3,
+      }),
+    );
     finish();
     expect(await Promise.all([firstResult, secondResult, closingResult])).toEqual([
       url('.mp4'),

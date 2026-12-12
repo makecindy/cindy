@@ -5,17 +5,16 @@ interface DeviceLinkWriteState {
   deviceLinkConnectionStatus?: DeviceLinkConnectionStatus | null;
 }
 
-/** Device-link entities stay selectable while cached offline, but writes must wait for reconnection. */
 export function isDeviceLinkWriteBlocked(
   target: DeviceLinkWriteState | null | undefined,
 ): boolean {
+  const status = target?.deviceLinkConnectionStatus;
   return Boolean(
     target?.deviceLinkDeviceId &&
-      target.deviceLinkConnectionStatus === 'disconnected',
+      (status === 'disconnected' || status === 'connecting'),
   );
 }
 
-/** Device-link sessions stay selectable while cached offline, but writes must wait for reconnection. */
 export function isRemoteSessionWriteBlocked(
   session: Pick<Session, 'deviceLinkDeviceId' | 'deviceLinkConnectionStatus'> | null | undefined,
 ): boolean {

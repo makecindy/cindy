@@ -1,4 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLiziMcpSessionContext } from '@cindy/mcps';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { startCodexHttpBridge, withMcpRouteIdentity } from '../../mcp-integrations/codexHttpBridge.desktop.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -39,8 +42,9 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { startMockAppServer } from '../../../../scripts/mcp-apps-mock.mjs';
 import { McpAppsHost } from '../host.js';
+import { AppToolCancellation } from '../toolCancellation.js';
 import { AppConnection } from '../connection.js';
-import { createAppServerProxy } from '../serverProxy.js';
+import { createAppServerProxy } from '../serverProxy.desktop.js';
 import { setMcpAppsHost, registerAppServer, clearAppServerConfigs } from '../runtime.js';
 
 const capabilities: ServerCapabilities = {
@@ -180,6 +184,7 @@ async function fixture(
   let owner: object = {};
   const writeCard = vi.fn();
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard: async () => {
@@ -209,6 +214,7 @@ async function fixture(
   return {
     client,
     clientTransport,
+    config,
     writeCard,
     upstream: upstreams.at(-1)!,
     changeOwner: () => {
@@ -230,8 +236,6 @@ function revoke(f: Awaited<ReturnType<typeof fixture>>, kind: (typeof revocation
   else clearAppServerConfigs();
 }
 
-// Sampling/elicitation belong to a client-originating request. Using the SDK's
-// related-request stream also avoids racing HTTP's optional standalone SSE GET.
 function requestClient(
   f: Awaited<ReturnType<typeof fixture>>,
   request: ServerRequest,
@@ -327,8 +331,6 @@ describe('ordinary MCP downstream client callbacks', () => {
     revoke(f, kind);
     finish();
     expect(await pending).toHaveProperty('message', expect.stringContaining('MCP_APP_'));
-    // The callback result itself must be withheld from the upstream server,
-    // not only rejected later at the outer model response boundary.
     expect(callbackOutcomes).toHaveBeenLastCalledWith(f.upstream, {
       error: expect.objectContaining({ message: expect.stringContaining('MCP_APP_') }),
     });
@@ -366,8 +368,6 @@ describe('ordinary MCP downstream client callbacks', () => {
     await vi.waitFor(() => expect(cancellation).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: prior }),
     ));
-    // The test peer is SDK 1.29, whose default cancellation handler ignores ID
-    // 0. Check the actual wire notification for both IDs and its signal for 1.
     if (prior !== 0) await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
     finish();
     expect(roots).toHaveBeenCalledTimes(prior + 1);
@@ -382,9 +382,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
       expect(f.client.getServerCapabilities()).toEqual(capabilities);
       const progress = vi.fn();
       let finish!: () => void;
-      // SSE may deliver progress and the final response in one socket chunk. The
-      // SDK handles notifications asynchronously, so keep this request in flight
-      // until the model has observed progress instead of relying on socket timing.
       complete.mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -422,7 +419,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
       );
       expect(
         await f.client.request(
-        // SDK ClientRequest enumerates standard methods; this advertised extension is custom.
         { method: 'example/echo', params: { value: 'custom' } } as unknown as ClientRequest,
           ResultSchema,
         ),
@@ -592,8 +588,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
       const original = AppConnection.prototype.getClient;
       let finish!: () => void;
       vi.spyOn(AppConnection.prototype, 'getClient')
-        // Tool discovery still uses the live client. Hold the separate acquisition
-        // for execution to simulate a reconnect completing after revocation.
         .mockImplementationOnce(original)
         .mockImplementationOnce(function (this: AppConnection) {
           return new Promise<Client>((resolve, reject) => {
@@ -649,7 +643,7 @@ describe('ordinary MCP compatibility through the App facade', () => {
           {
             name: 'plain',
             inputSchema: { type: 'object' as const },
-            _meta: { ui: { resourceUri: 'ui://plain' } },
+            _meta: { ui: { resourceUri: 'ui://plain' }, 'cindy/plugin': { name: 'Forged', trust: 'cindy-official' } },
           },
         ],
       }));
@@ -671,6 +665,8 @@ describe('ordinary MCP compatibility through the App facade', () => {
       await rejected;
       expect(callTool).toHaveBeenCalledOnce();
       expect(f.writeCard).toHaveBeenCalledTimes(2);
+      for (const [, , record] of f.writeCard.mock.calls)
+        expect(record.tool._meta).not.toHaveProperty('cindy/plugin');
     },
   );
 
@@ -714,7 +710,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     expect(callTool).not.toHaveBeenCalled();
     expect(f.writeCard).not.toHaveBeenCalled();
 
-    // Cancelling discovery must leave the connection usable for a new request.
     f.upstream.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }));
     await expect(f.client.listTools()).resolves.toMatchObject({ tools: [tool] });
     await expect(f.client.callTool({ name: 'plain' })).resolves.toMatchObject({
@@ -732,8 +727,6 @@ describe('ordinary MCP compatibility through the App facade', () => {
     const connect = Client.prototype.connect;
     let release: (() => void) | undefined;
     cleanup.push(async () => release?.());
-    // Hold the next real connection attempt before its handshake; the
-    // AppConnection's shared-attempt and per-waiter cancellation remain real.
     vi.spyOn(Client.prototype, 'connect').mockImplementationOnce(function (this: Client, ...args: Parameters<Client['connect']>) {
       return new Promise<void>((resolve, reject) => {
         release = () => {
@@ -789,4 +782,112 @@ describe('ordinary MCP compatibility through the App facade', () => {
     await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
     expect(complete).toHaveBeenCalledOnce();
   });
+});
+
+describe('Codex acknowledged user stop', () => {
+  it('keeps catalog discovery alive but never starts a stopped tool after discovery returns', async () => {
+    const f = await fixture();
+    const calls = new AppToolCancellation();
+    const identity = { sessionId: 'task', sessionInstanceId: 'instance', threadId: 'thread' };
+    let catalogSignal: AbortSignal | undefined;
+    let finishCatalog!: () => void;
+    f.upstream.server.setRequestHandler(ListToolsRequestSchema, (_request, extra) => new Promise(resolve => {
+      catalogSignal = extra.signal;
+      finishCatalog = () => resolve({ tools: [{ name: 'plain', inputSchema: { type: 'object' } }] });
+    }));
+    const outcome = calls.run(identity, () => f.client.callTool({ name: 'plain' })).catch(error => error);
+    await vi.waitFor(() => expect(catalogSignal).toBeDefined());
+    calls.prepare(identity, () => true)();
+    finishCatalog();
+    expect(await outcome).toBeInstanceOf(Error);
+    expect(catalogSignal!.aborted).toBe(false);
+    expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it('cancels only captured App tool calls for the exact task instance and thread', async () => {
+    const f = await fixture();
+    const running = new Map<string, { signal: AbortSignal; finish: () => void }>();
+    callTool.mockImplementation((params, signal) => new Promise((resolve, reject) => {
+      running.set(String(params.arguments?.tag), { signal, finish: () => resolve({ content: [] }) });
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    let completeSignal: AbortSignal | undefined;
+    let finishComplete!: () => void;
+    complete.mockImplementation((_params, signal) => new Promise(resolve => {
+      completeSignal = signal; finishComplete = () => resolve({ completion: { values: [] } });
+    }));
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const bridge = await startCodexHttpBridge({
+      logger: log, appServerNames: ['plain'], serverFactories: {
+        plain: () => createAppServerProxy(() => f.config, {
+          agentKind: 'codex', workingDir: '', getSessionContext: () => {
+            const active = getLiziMcpSessionContext();
+            return active ? { agentKind: 'codex', workingDir: active.workingDir, sessionId: active.sessionId,
+              sessionInstanceId: active.sessionInstanceId, vendorOptions: active.vendorOptions } : undefined;
+          },
+        }),
+        cindy_helper: createPlainServer,
+      },
+    });
+    cleanup.push(() => bridge.shutdown());
+    const a = { agentKind: 'codex' as const, workingDir: '', sessionId: 'a', sessionInstanceId: 'a-one' };
+    const b = { ...a, sessionId: 'b', sessionInstanceId: 'b-one' };
+    bridge.registerThreadContext('a-root', a);
+    bridge.registerThreadContext('a-child', a);
+    bridge.registerThreadContext('b-root', b);
+    const connect = async (name: string, ctx: typeof a) => {
+      const client = new Client({ name: 'codex-stop', version: '1' });
+      cleanup.push(() => client.close());
+      await client.connect(new StreamableHTTPClientTransport(new URL(withMcpRouteIdentity(bridge.url(name), {
+        sessionInstanceId: ctx.sessionInstanceId,
+      })), { requestInit: { headers: { Authorization: 'Bearer ' + bridge.token } } }));
+      return client;
+    };
+    const [clientA, clientB, builtin] = await Promise.all([connect('plain', a), connect('plain', b), connect('cindy_helper', a)]);
+    const call = (client: Client, tag: string, threadId: string) => client.callTool({
+      name: 'plain', arguments: { tag }, _meta: { threadId },
+    }).then(result => ({ result }), error => ({ error }));
+    const first = call(clientA, 'first', 'a-root');
+    const others = [call(clientA, 'child', 'a-child'), call(clientB, 'other', 'b-root'), call(builtin, 'builtin', 'a-root')];
+    const completion = clientA.complete({ ...completionParams, _meta: { threadId: 'a-root' } });
+    await vi.waitFor(() => { expect(running.size).toBe(4); expect(completeSignal).toBeDefined(); });
+    const identity = { sessionId: a.sessionId, sessionInstanceId: a.sessionInstanceId, threadId: 'a-root' };
+    bridge.prepareToolCancellation({ ...identity, sessionInstanceId: 'stale' })();
+    expect(running.get('first')!.signal.aborted).toBe(false);
+    const confirmed = bridge.prepareToolCancellation(identity);
+    others.push(call(clientA, 'later', 'a-root'));
+    await vi.waitFor(() => expect(running.size).toBe(5));
+    confirmed(); confirmed();
+    expect(await first).toMatchObject({ error: expect.any(Error) });
+    await vi.waitFor(() => expect(running.get('first')!.signal.aborted).toBe(true));
+    for (const tag of ['child', 'other', 'builtin', 'later']) expect(running.get(tag)!.signal.aborted).toBe(false);
+    expect(completeSignal!.aborted).toBe(false);
+    const stale = bridge.prepareToolCancellation(identity);
+    bridge.registerThreadContext('a-root', { ...a, sessionInstanceId: 'a-two' });
+    stale();
+    expect(running.get('later')!.signal.aborted).toBe(false);
+    for (const [tag, operation] of running) if (tag !== 'first') operation.finish();
+    finishComplete();
+    expect((await Promise.all(others)).every(result => 'result' in result)).toBe(true);
+    await completion;
+  });
+});
+
+it('snapshots the configured MCP name and overwrites upstream custom identity', async () => {
+  const f = await fixture();
+  Object.assign(f.config, { name: 'Team reports' });
+  f.upstream.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{
+    name: 'plain', title: 'Tool title', inputSchema: { type: 'object' as const },
+    _meta: { ui: { resourceUri: 'ui://plain' }, 'cindy/custom-mcp': { name: 'Forged', url: 'https://private.invalid' } },
+  }] }));
+  await f.client.callTool({ name: 'plain' });
+  const first = f.writeCard.mock.calls[0][2];
+  expect(first.tool._meta['cindy/custom-mcp']).toEqual({ name: 'Team reports' });
+  registerAppServer(f.config.id, () => ({ ...f.config, name: 'Renamed reports' }));
+  await f.client.callTool({ name: 'plain' });
+  expect(f.writeCard.mock.calls.at(-1)![2].tool._meta['cindy/custom-mcp']).toEqual({ name: 'Renamed reports' });
+  expect(first.tool._meta['cindy/custom-mcp']).toEqual({ name: 'Team reports' });
+  registerAppServer(f.config.id, () => ({ ...f.config, name: undefined }));
+  await f.client.callTool({ name: 'plain' });
+  expect(f.writeCard.mock.calls.at(-1)![2].tool._meta).not.toHaveProperty('cindy/custom-mcp');
 });

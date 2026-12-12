@@ -2,7 +2,6 @@ import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { CindyMakePersonalBuildState } from '../../../shared/cindyMakeSession';
 
-/** A compact, localizable timeline of build stages; it deliberately omits raw process output. */
 export function CindyMakeBuildLog({ build }: { build?: CindyMakePersonalBuildState }) {
   const { t, i18n } = useTranslation();
   const entries = build?.logs ?? [];

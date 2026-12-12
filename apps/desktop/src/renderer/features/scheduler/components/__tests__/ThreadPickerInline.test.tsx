@@ -16,8 +16,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({ list: mocks.list }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: undefined }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
 import { ThreadPickerInline } from '../ScheduleChips';

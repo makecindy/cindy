@@ -1,12 +1,3 @@
-/**
- * attachmentGrantGate.test.ts — ghost 附件过户账本出生闸单测。
- * 内存 SQLite + 真实 migration 建表(与 ledger.test.ts 同 harness),直测注入
- * db 的 chatAttachmentOrigin(规则 14)。锁的语义:
- *   - 无任何引用 / 只有画廊引用(别的意识的产物,从未进过聊天)→ null = 拒;
- *   - session-attachment originKind 'user' → 'user';'tool' → 'tool';
- *   - 同图多行 'user' 优先;历史行 originKind 为空按 'user'。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -71,7 +62,6 @@ describe('chatAttachmentOrigin', () => {
       { hash: HASH, refKind: 'session-attachment', refId: 's2', originSessionId: 's2', originKind: 'user' },
       db,
     );
-    // 同图多行 'user' 优先(被用户亲手发过 = 更高授权语义)。
     await expect(chatAttachmentOrigin(HASH, db)).resolves.toBe('user');
   });
 

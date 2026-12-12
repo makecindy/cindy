@@ -1,11 +1,12 @@
-/** Registry V4 local-model curation. Data only; execution stays in the client. */
+import descriptionTranslations from './localModelDescriptions.json';
+
+export type LocalModelDescriptionLocale = 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'ko' | 'es' | 'fr' | 'de' | 'pt-PT' | 'pt-BR' | 'id';
 export interface LocalModelVariant {
   libraryName: string;
   sizeBytes: number;
   minUnifiedMemoryGb: number;
   appleSiliconOnly?: boolean;
 }
-/** Download metadata only. Availability does not establish runtime performance. */
 export interface LocalGgufVariant {
   repo: string;
   file: string;
@@ -21,9 +22,8 @@ export interface LocalCatalogModel {
   variants: LocalModelVariant[];
   llamacpp?: LocalGgufVariant[];
   descriptions?: Partial<
-    Record<"en" | "zh-CN" | "zh-TW" | "ja" | "ko", string>
+    Record<LocalModelDescriptionLocale, string>
   >;
-  /** Existing client implementation, never executable server instructions. */
   runtimeProfile?: "plain" | "qwen-xhigh";
   evidence?: {
     url: string;
@@ -34,8 +34,18 @@ export interface LocalCatalogModel {
 export interface LocalModelCatalog {
   version: 1;
   models: LocalCatalogModel[];
-  /** Ordered capability/speed picks; empty explicitly withdraws recommendations. */
   featuredIds: string[];
+}
+
+export function localModelDescription(
+  descriptions: LocalCatalogModel['descriptions'],
+  locale: string,
+): string | undefined {
+  const supplied = descriptions?.[locale as LocalModelDescriptionLocale];
+  if (supplied) return supplied;
+  const english = descriptions?.en;
+  const reviewed = descriptionTranslations.find(copy => copy.en === english);
+  return reviewed?.[locale as keyof typeof reviewed] ?? english;
 }
 const object = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -63,7 +73,6 @@ export function isLocalModelLibraryName(v: unknown): v is string {
     )
   );
 }
-/** Reject the entire invalid snapshot so it can never replace a good cached catalog. */
 export function parseLocalModelCatalog(v: unknown): LocalModelCatalog | null {
   if (
     !object(v) ||
@@ -162,7 +171,7 @@ export function parseLocalModelCatalog(v: unknown): LocalModelCatalog | null {
     if (
       m.descriptions !== undefined &&
       (!object(m.descriptions) ||
-        !fields(m.descriptions, ["en", "zh-CN", "zh-TW", "ja", "ko"]) ||
+        !fields(m.descriptions, ["en", "zh-CN", "zh-TW", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR"]) ||
         !Object.values(m.descriptions).every((s) => string(s, 500)))
     )
       return null;

@@ -1,15 +1,11 @@
 // @vitest-environment jsdom
 
-/**
- * Menus moved from hand-written panels / raw Radix onto the shared DropdownMenu
- * (DESIGN §4 Select & Dropdown). Each one is opened, chosen from by keyboard, and its
- * callback arguments match what the hand-written version passed.
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VersionDropdown } from '@/components/UpdateNoticeDialog';
 import { TabStrip } from '@/features/right-sidebar/TabBar';
+import { FolderTree } from 'lucide-react';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -33,19 +29,16 @@ afterEach(() => {
 async function key(k: string, target: Element = document.activeElement ?? document.body) {
   await act(async () => {
     fireEvent.keyDown(target, { key: k });
-    // Radix roving focus moves focus on the next task.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 
-/** Opens a Radix menu from the keyboard and puts focus on its first enabled row. */
 async function openByKeyboard(trigger: HTMLElement) {
   trigger.focus();
   await key('Enter', trigger);
   await key('Home');
 }
 
-/** Moves Radix's roving focus down from the current row and activates it. */
 async function chooseByKeyboard(steps: number) {
   for (let i = 0; i < steps; i += 1) await key('ArrowDown');
   await key('Enter');
@@ -94,12 +87,14 @@ describe('right sidebar · add tab', () => {
         onActivate={vi.fn()}
         onClose={vi.fn()}
         onReorder={vi.fn()}
-        onAdd={onAdd}
+        creationMenu={{ select: onAdd, items: [
+          { kind: 'file-browser', labelKey: 'rightSidebar.tabs.kinds.fileBrowser', icon: FolderTree, order: 1, enabled: true, disabled: false, busy: false },
+          { kind: 'review', labelKey: 'rightSidebar.tabs.kinds.review', icon: FolderTree, order: 2, enabled: true, disabled: false, busy: false },
+        ] }}
       />,
       container ? { container: container.appendChild(document.createElement('div')) } : undefined,
     );
     const add = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
-    // jsdom has no layout; the menu closes itself when its anchor has no size.
     vi.spyOn(add.parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(20, 20, 24, 24),
     );
@@ -117,7 +112,6 @@ describe('right sidebar · add tab', () => {
     await chooseByKeyboard(1);
     expect(onAdd).toHaveBeenCalledWith('review');
     expect(screen.queryByRole('menu')).toBeNull();
-    // Esc / select returns focus to the "+" button.
     await waitFor(() => expect(document.activeElement).toBe(add));
   });
 

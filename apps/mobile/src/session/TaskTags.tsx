@@ -1,3 +1,4 @@
+import type { ScrollViewInstance, TextInputInstance, ViewInstance } from 'react-native';
 import {
   useEffect,
   useLayoutEffect,
@@ -7,13 +8,7 @@ import {
   useCallback,
   type ReactNode,
 } from 'react';
-import {
-  Pressable,
-  useWindowDimensions,
-  ScrollView,
-  View,
-  type TextInput as NativeTextInput,
-} from 'react-native';
+import { Pressable, useWindowDimensions, ScrollView, View } from 'react-native';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import Animated, {
   runOnJS,
@@ -117,33 +112,30 @@ export function TaskTagDots({
       pointerEvents="none"
       style={{
         flexDirection: 'row',
-        paddingLeft: spacing.xs,
+        gap: 2.5,
         flexShrink: 0,
-        minHeight: 24,
+        minHeight: 20,
         alignItems: 'center',
       }}
     >
-      {tags.slice(0, maxVisible).map((tag) => (
-        <View
-          key={tag.id}
-          style={{
-            width: 10,
-            height: 10,
-            marginLeft: -4,
-            borderRadius: radius.pill,
-            borderWidth: 1,
-            borderColor:
-              tag.color === 'none' || tag.color === 'white'
-                ? colors.border
-                : (surfaceColor ?? colors.surface),
-            backgroundColor: colorFor(tag, colors),
-          }}
-        />
-      ))}
+      {tags.slice(0, maxVisible).map((tag) => {
+        const needsOutline = tag.color === 'none' || tag.color === 'white';
+        return (
+          <View
+            key={tag.id}
+            style={{
+              width: 3.5,
+              height: 12,
+              borderRadius: radius.pill,
+              borderWidth: needsOutline ? 1 : 0,
+              borderColor: needsOutline ? colors.border : (surfaceColor ?? colors.surface),
+              backgroundColor: colorFor(tag, colors),
+            }}
+          />
+        );
+      })}
     </View>
   );
-  // List dots are display-only; touches and long presses belong to the task row.
-  // Header dots can explicitly open task details, without a separate popover.
   return onPress ? (
     <Pressable
       accessibilityRole="button"
@@ -169,7 +161,6 @@ export function TaskTagDots({
     </View>
   );
 }
-/** Read-only labels beside the title; selection remains in the task menu. */
 export function TaskTagLabels({ tags = [] }: { tags?: TaskTag[] }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -273,14 +264,17 @@ export function TaskMenuHeading({
   );
 }
 
+export interface TaskTagSwatchState {
+  id: string;
+  name: string;
+  color: string;
+  checkColor: string;
+  outlined: boolean;
+  selected: boolean;
+}
+
 export interface TaskTagsCompactState {
-  tags: {
-    id: string;
-    name: string;
-    color: string;
-    checkColor: string;
-    selected: boolean;
-  }[];
+  tags: TaskTagSwatchState[];
   disabled: boolean;
   message?: string;
   canRetry: boolean;
@@ -290,6 +284,41 @@ export interface TaskTagsCompactState {
   onRetry(): void;
 }
 
+export type TaskTagsPage = 'list' | 'add' | 'edit' | 'delete';
+
+export interface TaskTagsExpandedState {
+  page: TaskTagsPage;
+  tags: TaskTagSwatchState[];
+  disabled: boolean;
+  loading: boolean;
+  message?: string;
+  canRetry: boolean;
+  canAdd: boolean;
+  onRetry(): void;
+  onToggle(id: string): void;
+  onEdit(id: string): void;
+  onAdd(): void;
+  onMove(from: number, to: number): void;
+  form: {
+    name: string;
+    onNameChange(value: string): void;
+    locked: boolean;
+    colors: (Omit<TaskTagSwatchState, 'id' | 'selected'> & {
+      value: TaskTagColor;
+      selected: boolean;
+      available: boolean;
+    })[];
+    onColor(value: TaskTagColor): void;
+    hint: string;
+    submitLabel: string;
+    canSubmit: boolean;
+    onSubmit(): void;
+    canDelete: boolean;
+    onDelete(): void;
+  };
+  deletion?: { message: string; onConfirm(): void };
+}
+
 export function TaskTagsPanel({
   session,
   deviceId,
@@ -297,6 +326,8 @@ export function TaskTagsPanel({
   expanded,
   onExpandedChange,
   renderCompact,
+  renderExpanded,
+  onPageChange,
   showDone = true,
 }: {
   session: RemoteSession;
@@ -305,6 +336,8 @@ export function TaskTagsPanel({
   expanded: boolean;
   onExpandedChange: (value: boolean) => void;
   renderCompact?: (state: TaskTagsCompactState) => ReactNode;
+  renderExpanded?: (state: TaskTagsExpandedState) => ReactNode;
+  onPageChange?: (page: TaskTagsPage | null, back: () => void, backDisabled: boolean) => void;
   showDone?: boolean;
 }) {
   const { colors } = useTheme();
@@ -345,9 +378,9 @@ export function TaskTagsPanel({
     528,
     Math.max(132, windowHeight - insets.top - insets.bottom - 240),
   );
-  const listRef = useRef<ScrollView>(null);
-  const nameInput = useRef<NativeTextInput>(null);
-  const viewportRef = useRef<View>(null);
+  const listRef = useRef<ScrollViewInstance>(null);
+  const nameInput = useRef<TextInputInstance>(null);
+  const viewportRef = useRef<ViewInstance>(null);
   const scrollOffset = useRef(0);
   const drag = useRef<{
     id: string;
@@ -639,7 +672,6 @@ export function TaskTagsPanel({
     }
     if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
     dragFrame.current = null;
-    // Snap visually before committing the reordered array, so release never jumps back.
     dragY.value = withTiming(
       (active.to - active.from) * 44 - dragScroll.value,
       { duration: motionDuration.fast, easing: Easing.bezier(...motionEasing.move), reduceMotion: ReduceMotion.System },
@@ -704,23 +736,112 @@ export function TaskTagsPanel({
       tagIds: [tag.id],
     });
   const canManage = !busy && error !== 'unavailable' && (!blocked || hasCatalog);
-  // The native shortcut row shares transport, cache and mutations with the editor.
+  const canSubmit =
+    Boolean(name.trim()) &&
+    (supportedColors.includes(color) || (editing?.color === 'none' && color === 'white'));
+  function submit() {
+    void (async () => {
+      if (pendingAttach) {
+        const attached = await run({
+          action: 'attach',
+          sessionIds: [session.id],
+          tagIds: [pendingAttach],
+        });
+        if (attached) closeEditor();
+        return;
+      }
+      const r = await run(
+        editing
+          ? {
+              action: 'update',
+              tagId: editing.id,
+              revision: taskTagEditRevision(editing, latestCatalog.current),
+              name: name === editName.current ? undefined : name,
+              nameCustomized: name === editName.current ? undefined : true,
+              color:
+                editing.color === 'none' && color === 'white' && !supportedColors.includes('white')
+                  ? undefined
+                  : color,
+            }
+          : { action: 'create', name, color },
+      );
+      if (r) {
+        const created = !editing
+          ? r.tags.find((tag) => tag.name === name.trim())
+          : r.tags.find((tag) => tag.id === pendingAttach);
+        if (created) {
+          setEditing(created);
+          setPendingAttach(created.id);
+          const attached = await run({
+            action: 'attach',
+            sessionIds: [session.id],
+            tagIds: [created.id],
+          });
+          if (!attached) return;
+        }
+        closeEditor();
+      }
+    })();
+  }
+  function previewDelete() {
+    if (!editing) return;
+    void run({ action: 'previewDelete', tagId: editing.id }).then((r) => {
+      if (r) setDeletion(r.deletion);
+    });
+  }
+  function confirmDelete() {
+    if (!deletion) return;
+    void run({
+      action: 'delete',
+      tagId: deletion.tagId,
+      revision: deletion.revision,
+      expectedCount: deletion.count,
+    }).then((r) => {
+      if (r) closeEditor();
+    });
+  }
+  const page: TaskTagsPage = deletion
+    ? 'delete'
+    : formOpen
+      ? editing && editing.id !== pendingAttach
+        ? 'edit'
+        : 'add'
+      : 'list';
+  const back = () => {
+    if (deletion) setDeletion(undefined);
+    else if (formOpen) {
+      if (!busy) closeEditor();
+    } else {
+      onExpandedChange(false);
+      closeEditor();
+    }
+  };
+  const backRef = useRef(back);
+  backRef.current = back;
+  const stableBack = useCallback(() => backRef.current(), []);
+  const reportedPage = expanded ? page : null;
+  const backDisabled = reportedPage !== null && formOpen && !deletion && busy;
+  const pageListener = useRef(onPageChange);
+  pageListener.current = onPageChange;
+  useEffect(() => {
+    pageListener.current?.(reportedPage, stableBack, backDisabled);
+  }, [reportedPage, stableBack, backDisabled]);
+  useEffect(() => () => pageListener.current?.(null, stableBack, false), [stableBack]);
+  const swatch = (tag: TaskTag): TaskTagSwatchState => ({
+    id: tag.id,
+    name: tagName(tag, t),
+    color: colorFor(tag, colors),
+    checkColor:
+      tag.color === 'white' || tag.color === 'none'
+        ? colors.taskTagWhiteCheck
+        : colors.taskTagWhite,
+    outlined: tag.color === 'white' || tag.color === 'none',
+    selected: selected.some((item) => item.id === tag.id),
+  });
   if (!expanded && renderCompact) {
     const reason = blocked ? 'offline' : error || (!hasCatalog && busy ? 'loading' : '');
     return renderCompact({
-      tags:
-        error === 'unavailable'
-          ? []
-          : tags.map((tag) => ({
-              id: tag.id,
-              name: tagName(tag, t),
-              color: colorFor(tag, colors),
-              checkColor:
-                tag.color === 'white' || tag.color === 'none'
-                  ? colors.taskTagWhiteCheck
-                  : colors.taskTagWhite,
-              selected: selected.some((item) => item.id === tag.id),
-            })),
+      tags: error === 'unavailable' ? [] : tags.map(swatch),
       disabled: busy || blocked,
       message: reason ? t(`taskTags.${reason}`) : undefined,
       canRetry: !blocked && !busy && Boolean(error) && error !== 'unavailable',
@@ -733,6 +854,76 @@ export function TaskTagsPanel({
       onRetry: () => {
         void run({ action: 'get', sessionIds: [session.id] }, hasCatalog);
       },
+    });
+  }
+  if (expanded && renderExpanded) {
+    const reason = blocked ? 'offline' : error;
+    return renderExpanded({
+      page,
+      tags: error === 'unavailable' ? [] : tags.map(swatch),
+      disabled: busy || blocked,
+      loading: !hasCatalog && busy,
+      message: reason ? t(`taskTags.${reason}`) : undefined,
+      canRetry:
+        !blocked &&
+        !busy &&
+        error !== 'unavailable' &&
+        (error === 'loadFailed' || error === 'remoteBusy' || (!hasCatalog && Boolean(error))),
+      canAdd: hasCatalog && error !== 'unavailable',
+      onRetry: () => {
+        void run({ action: 'get', sessionIds: [session.id] }, hasCatalog);
+      },
+      onToggle: (id) => {
+        const tag = tags.find((item) => item.id === id);
+        if (tag && !busy && !blocked) toggle(tag);
+      },
+      onEdit: (id) => {
+        const tag = tags.find((item) => item.id === id);
+        if (tag && !busy && !blocked) edit(tag);
+      },
+      onAdd: () => {
+        if (!busy && !blocked) edit(null);
+      },
+      onMove: (from, to) => {
+        const tag = tags[from];
+        if (tag && !busy && !blocked) void reorder(tag.id, to);
+      },
+      form: {
+        name,
+        onNameChange: setName,
+        locked: busy || blocked || Boolean(pendingAttach),
+        colors: TASK_TAG_COLORS.map((value) => ({
+          value,
+          name: t(`taskTags.${value}`),
+          color: colorFor({ color: value } as TaskTag, colors),
+          checkColor: value === 'white' ? colors.taskTagWhiteCheck : colors.taskTagWhite,
+          outlined: value === 'white',
+          selected: color === value,
+          available: supportedColors.includes(value),
+        })),
+        onColor: setColor,
+        hint: t(
+          supportedColors.length < TASK_TAG_COLORS.length
+            ? 'taskTags.unavailable'
+            : editing
+              ? 'taskTags.editHint'
+              : 'taskTags.addHint',
+        ),
+        submitLabel: t(page === 'edit' ? 'taskTags.save' : 'taskTags.create'),
+        canSubmit: canSubmit && !busy && !blocked,
+        onSubmit: submit,
+        canDelete: page === 'edit',
+        onDelete: previewDelete,
+      },
+      deletion: deletion
+        ? {
+            message: t('taskTags.deleteConfirm', {
+              name: editing ? tagName(editing, t) : '',
+              count: deletion.count,
+            }),
+            onConfirm: confirmDelete,
+          }
+        : undefined,
     });
   }
   if (!formOpen && (error === 'unavailable' || (!hasCatalog && (error || blocked || busy)))) {
@@ -808,7 +999,6 @@ export function TaskTagsPanel({
         }}
       >
         {formOpen && !deletion && (
-          // 统一返回键:共享 ScreenBackButton(44pt、ChevronLeft、统一按压态)。
           <ScreenBackButton
             onPress={busy ? undefined : closeEditor}
             testID="taskTags.back"
@@ -817,8 +1007,6 @@ export function TaskTagsPanel({
         <Text
           style={[
             { flex: 1 },
-            // 两种形态是两个角色,各自整行照抄 §3:收起 = 短元数据 12/18 · 400 · 二级色;
-            // 展开 = 面板顶栏标题 16/22 · 600 · 主色。每档都配行高。
             expanded ? taskTagsHeadingExpanded(colors) : taskTagsHeadingCollapsed(colors),
           ]}
         >
@@ -937,9 +1125,6 @@ export function TaskTagsPanel({
         <View ref={viewportRef} collapsable={false}>
           <ScrollView
             ref={listRef}
-            // This list is rendered inside the Android native action-sheet
-            // ScrollView; opt into Android's nested-scroll contract on both
-            // sides so tag scrolling remains usable at either edge.
             nestedScrollEnabled
             scrollEnabled={!draggedId}
             scrollEventThrottle={16}
@@ -1156,69 +1341,14 @@ export function TaskTagsPanel({
                 >
                   {action(
                     t(editing ? 'taskTags.save' : 'taskTags.create'),
-                    () => {
-                      void (async () => {
-                        if (pendingAttach) {
-                          const attached = await run({
-                            action: 'attach',
-                            sessionIds: [session.id],
-                            tagIds: [pendingAttach],
-                          });
-                          if (attached) closeEditor();
-                          return;
-                        }
-                        const r = await run(
-                          editing
-                            ? {
-                                action: 'update',
-                                tagId: editing.id,
-                                revision: taskTagEditRevision(editing, latestCatalog.current),
-                                name: name === editName.current ? undefined : name,
-                                nameCustomized:
-                                  name === editName.current ? undefined : true,
-                                color:
-                                  editing.color === 'none' &&
-                                  color === 'white' &&
-                                  !supportedColors.includes('white')
-                                    ? undefined
-                                    : color,
-                              }
-                            : { action: 'create', name, color },
-                        );
-                        if (r) {
-                          const created = !editing
-                            ? r.tags.find((tag) => tag.name === name.trim())
-                            : r.tags.find((tag) => tag.id === pendingAttach);
-                          if (created) {
-                            setEditing(created);
-                            setPendingAttach(created.id);
-                            const attached = await run({
-                              action: 'attach',
-                              sessionIds: [session.id],
-                              tagIds: [created.id],
-                            });
-                            if (!attached) return;
-                          }
-                          closeEditor();
-                        }
-                      })();
-                    },
-                    !name.trim() ||
-                      (!supportedColors.includes(color) &&
-                        !(editing?.color === 'none' && color === 'white')),
+                    submit,
+                    !canSubmit,
                     true,
                   )}
                   {action(t('taskTags.cancel'), closeEditor, false, false, 'secondary', true)}
                   {editing && (
                     <View style={{ flexDirection: 'row', marginRight: 'auto' }}>
-                      {action(t('taskTags.delete'), () => {
-                        void run({
-                          action: 'previewDelete',
-                          tagId: editing.id,
-                        }).then((r) => {
-                          if (r) setDeletion(r.deletion);
-                        });
-                      })}
+                      {action(t('taskTags.delete'), previewDelete)}
                     </View>
                   )}
                 </View>
@@ -1256,22 +1386,7 @@ export function TaskTagsPanel({
                     'secondary',
                     true,
                   )}
-                  {action(
-                    t('taskTags.delete'),
-                    () => {
-                      void run({
-                        action: 'delete',
-                        tagId: deletion.tagId,
-                        revision: deletion.revision,
-                        expectedCount: deletion.count,
-                      }).then((r) => {
-                        if (r) closeEditor();
-                      });
-                    },
-                    false,
-                    false,
-                    'danger',
-                  )}
+                  {action(t('taskTags.delete'), confirmDelete, false, false, 'danger')}
                 </View>
               </View>
             )}

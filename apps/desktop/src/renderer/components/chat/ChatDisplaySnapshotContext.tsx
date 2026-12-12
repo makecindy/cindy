@@ -9,7 +9,6 @@ export type ChatDisplaySnapshot = Pick<
   | 'hasMoreMessages'
 > & {
   sessionId?: string;
-  /** true 表示当前展示快照仍实时推进；false 表示隐藏 pane 正在使用冻结快照。 */
   chatRealtime: boolean;
 };
 

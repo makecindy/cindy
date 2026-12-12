@@ -1,25 +1,29 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { IM_DEFAULT_SETTINGS, type ImDefaultSettingsState } from '../../../../shared/imDefaultSettings';
 import { ImDefaultSettingsSection } from '../ImDefaultSettingsSection';
 
 const capabilityMockState = vi.hoisted(() => ({
+  providers: [] as ProviderView[],
+  providersLoading: false,
   loadingAgent: null as string | null,
   errorAgent: null as string | null,
+  pluginEngines: [] as Array<Record<string, unknown>>,
   piTurnPermissionPolicy: null as {
     supported: { supported: true };
     unsupportedPermissionModes: string[];
   } | null,
 }));
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
 
 vi.mock('@/hooks/useAgentCapabilities', () => {
-  // Pi 未声明 turnPermissionPolicy(警告);Claude Code / Codex 声明且受支持(不警告)。
   const supported = {
     capabilities: {
       availableModels: [],
@@ -56,20 +60,65 @@ vi.mock('@/hooks/useAgentCapabilities', () => {
 });
 
 vi.mock('@/hooks/useProviders', () => ({
-  useProviders: () => ({ providers: [] }),
+  useProviders: () => ({ providers: capabilityMockState.providers, loading: capabilityMockState.providersLoading }),
 }));
 
 vi.mock('@/hooks/useAvailableAgents', () => ({
   useModelPickerAgents: () => ['claude-code', 'codex', 'pi'],
 }));
 
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: () => ({
+    leadAgentDeviceId: null,
+    devices: [{ deviceId: 'studio', name: 'Studio' }, { deviceId: 'share:s1', name: 'From Magi' }],
+  }),
+}));
+
+vi.mock('@/hooks/useDeviceProviders', () => ({
+  useDeviceProviders: () => ({ providers: [], loading: false }),
+}));
+
+vi.mock('../useSettingsPluginEngines', () => ({
+  useSettingsPluginEngines: () => ({
+    engines: capabilityMockState.pluginEngines,
+    readCatalogue: vi.fn(),
+    hasSources: capabilityMockState.pluginEngines.length > 0,
+  }),
+}));
+
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ onUnifiedSelect, fastModeConfigurable }: {
+  ModelSelector: ({ onUnifiedSelect, fastModeConfigurable, remoteAgent, deviceId, agentDevice, pluginEngines, fallbackOption }: {
     onUnifiedSelect: (selection: object) => void; fastModeConfigurable: boolean;
+    fallbackOption?: { active: boolean; label: string; onSelect: () => unknown };
+    remoteAgent?: { devices: readonly { deviceId: string }[] };
+    deviceId?: string;
+    agentDevice?: { deviceId: string; name: string | null } | null;
+    pluginEngines?: {
+      onSelect: (selection: { providerId: string; modelId: string; effort?: string; deviceId?: string | null }) => void;
+    };
   }) => <>
+    <button data-testid="follow-automatic" data-active={String(fallbackOption?.active)}
+      onClick={() => void fallbackOption?.onSelect()}>{fallbackOption?.label}</button>
+    <span data-testid="route-devices">{remoteAgent?.devices.map(device => device.deviceId).join(',')}</span>
+    <span data-testid="trigger-catalog">{`${deviceId ?? 'local'}|${agentDevice?.name ?? ''}`}</span>
     <button data-testid="select-codex" data-fast-configurable={String(fastModeConfigurable)}
       onClick={() => onUnifiedSelect({ engine: 'codex', modelId: 'gpt-5.5', providerId: 'xd', effort: 'low', fast: false })}>Select Codex</button>
     <button data-testid="select-shared" onClick={() => onUnifiedSelect({ engine: 'codex', modelId: 'owner-model', providerId: 'owner-provider', effort: 'high', agentDevice: { deviceId: 'share:owner', name: 'Owner' } })}>Select shared</button>
+    {pluginEngines && (
+      <button
+        data-testid="select-plugin-engine"
+        onClick={() =>
+          pluginEngines.onSelect({
+            providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+            modelId: 'gemini-4-neon',
+            effort: 'high',
+            deviceId: 'studio',
+          })
+        }
+      >
+        Select plugin engine
+      </button>
+    )}
   </>,
 }));
 
@@ -102,6 +151,70 @@ function defaults(agentKind: ImDefaultSettingsState['agentKind']): ImDefaultSett
 }
 
 describe('ImDefaultSettingsSection Pi channel warning', () => {
+  it('refreshes automatic models after catalog loading and protects a newer manual selection', async () => {
+    const summary = vi.fn();
+    const automatic = { ...defaults('codex'), automaticModel: true };
+    automatic.agents.codex.model = '';
+    capabilityMockState.providersLoading = true;
+    let displayed = automatic;
+    let pendingRead: Promise<ImDefaultSettingsState> | null = null;
+    const get = vi.fn(() => pendingRead ?? Promise.resolve(displayed));
+    window.electronAPI.maker.imDefaultSettingsGet = get;
+    const saved = { ...defaults('codex'), automaticModel: false };
+    saved.agents.codex.model = 'gpt-5.5';
+    window.electronAPI.maker.imDefaultSettingsSet = vi.fn(async () => saved);
+    const view = render(<ImDefaultSettingsSection channel="feishu" onSummaryChange={summary} />);
+    await screen.findByText('settings.imBot.defaults.automaticUnavailable');
+    displayed = { ...automatic, agents: { ...automatic.agents,
+      codex: { ...automatic.agents.codex, model: 'new-recommendation' },
+    } };
+    capabilityMockState.providersLoading = false;
+    capabilityMockState.providers = [];
+    view.rerender(<ImDefaultSettingsSection channel="feishu" onSummaryChange={summary} />);
+    await waitFor(() => expect(summary).toHaveBeenLastCalledWith({ agentKind: 'codex', model: 'new-recommendation' }));
+    let finishRead!: (state: ImDefaultSettingsState) => void;
+    pendingRead = new Promise((resolve) => { finishRead = resolve; });
+    const priorReads = get.mock.calls.length;
+    capabilityMockState.providers = [];
+    view.rerender(<ImDefaultSettingsSection channel="feishu" onSummaryChange={summary} />);
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(priorReads));
+    fireEvent.click(screen.getByTestId('select-codex'));
+    await waitFor(() => expect(summary).toHaveBeenLastCalledWith({ agentKind: 'codex', model: 'gpt-5.5' }));
+    await act(async () => { finishRead(displayed); });
+    expect(summary).toHaveBeenLastCalledWith({ agentKind: 'codex', model: 'gpt-5.5' });
+    expect(screen.getByTestId('follow-automatic').getAttribute('data-active')).toBe('false');
+  });
+  it('restores automatic selection without saving the displayed model or resetting permissions', async () => {
+    const automatic = { ...defaults('codex'), automaticModel: true };
+    const save = vi.fn(async (_patch: unknown) => {
+      window.electronAPI.maker.imDefaultSettingsGet = vi.fn(async () => automatic);
+      return automatic;
+    });
+    window.electronAPI.maker.imDefaultSettingsSet = save;
+    render(<ImDefaultSettingsSection channel="feishu" />);
+    fireEvent.click(await screen.findByTestId('follow-automatic'));
+    await waitFor(() => expect(screen.getByTestId('follow-automatic').getAttribute('data-active')).toBe('true'));
+    expect(save).toHaveBeenCalledWith({ agentKind: IM_DEFAULT_SETTINGS.agentKind, agents: IM_DEFAULT_SETTINGS.agents }, 'feishu');
+    fireEvent.click(screen.getByTestId('select-codex'));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1]?.[0]).toMatchObject({ agentKind: 'codex', agents: { codex: { model: 'gpt-5.5' } } });
+  });
+  it('lists same-account computers and received shares through the common route candidates', async () => {
+    render(<ImDefaultSettingsSection channel="telegram" />);
+    expect((await screen.findByTestId('route-devices')).textContent).toBe('studio,share:s1');
+  });
+
+  it.each([
+    ['a stored remote route resolves on its own catalog', 'share:s1', 'share:s1|From Magi'],
+    ['a local route stays on the local catalog', null, 'local|'],
+  ])('field label: %s', async (_name, agentDeviceId, expected) => {
+    const stored = defaults('codex');
+    stored.agents.codex = { providerId: 'owner-provider', model: 'gpt-6.2-sol', effort: 'high', agentDeviceId };
+    window.electronAPI.maker.imDefaultSettingsGet = vi.fn(async () => stored);
+    render(<ImDefaultSettingsSection channel="feishu" />);
+    expect((await screen.findByTestId('trigger-catalog')).textContent).toBe(expected);
+  });
+
   it('saves a shared model and its location together without local catalog membership', async () => {
     const save = vi.fn(async () => defaults('codex'));
     window.electronAPI.maker.imDefaultSettingsSet = save;
@@ -125,6 +238,8 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
   });
 
   beforeEach(() => {
+    capabilityMockState.providers = [];
+    capabilityMockState.providersLoading = false;
     capabilityMockState.loadingAgent = null;
     capabilityMockState.errorAgent = null;
     capabilityMockState.piTurnPermissionPolicy = null;
@@ -256,8 +371,6 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
   });
 
   it('does not warn for Pi on conditional-policy channels (telegram / dingtalk)', async () => {
-    // Telegram / 钉钉仅在群聊(event.speaker 存在)挂 turnPermissionPolicy,
-    // 主人私聊 Pi 可用;设置 UI 不区分群聊/私聊,不能整体警告。
     const first = render(<ImDefaultSettingsSection channel="telegram" />);
     await first.findByText('settings.imBot.defaults.modelLabel');
     expect(
@@ -285,5 +398,88 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     expect(
       wechat.queryByText('settings.imBot.defaults.groupPermissionLabel'),
     ).toBeNull();
+  });
+
+  it('saves a plugin engine default, clears it on useAutomatic, and warns on wechat', async () => {
+    capabilityMockState.pluginEngines = [
+      {
+        key: '_ns__local__agy-acp:agy',
+        providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+        pluginId: '_ns__local__agy-acp',
+        engineId: 'agy',
+        name: 'Antigravity',
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'], defaultEffort: 'high' }],
+        permissionModes: [{ id: 'default', label: 'Default' }],
+        availability: { state: 'ready' as const },
+      },
+    ];
+    try {
+      const save = vi.fn(async (patch: Partial<ImDefaultSettingsState>) => ({
+        ...defaults('claude-code'),
+        ...patch,
+        agents: { ...defaults('claude-code').agents, ...patch.agents },
+      }));
+      window.electronAPI = {
+        maker: {
+          imDefaultSettingsGet: vi.fn(async () => defaults('claude-code')),
+          imDefaultSettingsSet: save,
+        },
+      } as unknown as typeof window.electronAPI;
+      render(<ImDefaultSettingsSection channel="feishu" />);
+
+      fireEvent.click(await screen.findByTestId('select-plugin-engine'));
+      await waitFor(() =>
+        expect(save).toHaveBeenCalledWith(
+          {
+            agentKind: 'acp',
+            agents: {
+              acp: {
+                providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+                model: 'gemini-4-neon',
+                effort: 'high',
+                agentDeviceId: 'studio',
+              },
+            },
+          },
+          'feishu',
+        ),
+      );
+
+      fireEvent.click(await screen.findByTestId('follow-automatic'));
+      await waitFor(() =>
+        expect(save).toHaveBeenLastCalledWith(
+          {
+            agentKind: IM_DEFAULT_SETTINGS.agentKind,
+            agents: {
+              ...IM_DEFAULT_SETTINGS.agents,
+              acp: { providerId: null, model: '', effort: '' },
+            },
+          },
+          'feishu',
+        ),
+      );
+      cleanup();
+
+      window.electronAPI = {
+        maker: {
+          imDefaultSettingsGet: vi.fn(async () => ({
+            ...defaults('acp'),
+            agents: {
+              ...defaults('acp').agents,
+              acp: {
+                providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+                model: 'gemini-4-neon',
+                effort: 'high',
+              },
+            },
+          })),
+        },
+      } as unknown as typeof window.electronAPI;
+      render(<ImDefaultSettingsSection channel="wechat" />);
+      const status = await screen.findByRole('status');
+      expect(status.textContent).toContain('settings.imBot.defaults.agentUnsupportedOnChannelHint');
+    } finally {
+      capabilityMockState.pluginEngines = [];
+    }
   });
 });

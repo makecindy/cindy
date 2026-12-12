@@ -19,7 +19,7 @@ function setup(muted = false) {
   return {
     sink,
     run,
-    mute: new LinuxDesktopMute(run),
+    mute: new LinuxDesktopMute(run, true),
     setDefault: (value: string) => {
       name = value;
     },
@@ -106,4 +106,35 @@ it('stops polling while restoration fails and bounds restoration retries', async
   await vi.advanceTimersByTimeAsync(20000);
   expect(h.run).toHaveBeenCalledTimes(6);
   expect(h.run.mock.calls.every(([tool]) => tool === 'pw-dump')).toBe(true);
+});
+
+it('mutes and restores the PipeWire default output without pactl', async () => {
+  const run = vi.fn<(tool: string, args: string[]) => Promise<string>>(async (tool) => {
+    if (tool !== 'pw-dump') return '';
+    return JSON.stringify([
+      {
+        id: 42,
+        info: {
+          props: {
+            'object.serial': 123,
+            'node.name': 'test-output',
+            'media.class': 'Audio/Sink',
+          },
+          params: { Props: [{ softMute: false }] },
+        },
+      },
+      {
+        type: 'PipeWire:Interface:Metadata',
+        props: { 'metadata.name': 'default' },
+        metadata: [{ subject: 0, key: 'default.audio.sink', value: { name: 'test-output' } }],
+      },
+    ]);
+  });
+  const mute = new LinuxDesktopMute(run, false);
+  await mute.set(true);
+  await mute.set(false);
+  expect(run.mock.calls.filter(([tool]) => tool !== 'pw-dump')).toEqual([
+    ['pw-cli', ['set-param', '42', 'Props', '{ softMute: true }']],
+    ['pw-cli', ['set-param', '42', 'Props', '{ softMute: false }']],
+  ]);
 });

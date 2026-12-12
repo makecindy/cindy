@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import { applyMailInlineEdits, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
+import { applyMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
 import {
+  ghostCardSessionLinkId,
+  parseGhostCardSessionLink,
+  PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
   parseGhostCardForm,
   parseGhostCardFormValues,
   readGhostCardForm,
@@ -23,8 +26,6 @@ describe("declarative card forms", () => {
     ...('tagName' in node ? [node] : []),
     ...('childNodes' in node ? node.childNodes.flatMap(elements) : []),
   ];
-  // Both clients use this preview document. Rendering untrusted mail must not
-  // contact a sender's tracking endpoint, nor rewrite the outgoing source.
   it('blocks remote images and CSS fetches while retaining managed inline images', () => {
     const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const source = '<p>Hello</p><img src="https://tracker.example.test/open" srcset="https://tracker.example.test/retina 2x"><img src="cid:photo"><img src="data:image/png;base64,YQ=="><div style="background:url(https://tracker.example.test/bg)">Footer</div>';
@@ -37,6 +38,24 @@ describe("declarative card forms", () => {
     expect(csp.attrs.find(a => a.name === 'content')?.value.split(';').map(s => s.trim())).toContain('img-src data: cindy-media:');
     expect(applyMailInlineEdits(source, {})!.html).toBe(source);
   });
+  it('allows external image sources only with explicit consent while retaining the mail sandbox', () => {
+    const source = '<img src="https://images.example.test/a" onerror="evil()" referrerpolicy="unsafe-url"><img src="http://images.example.test/b"><img src="//images.example.test/c"><img src="file:///private/photo.png"><img src="javascript:evil()"><img src="https://user:password@images.example.test/d"><script>evil()</script><style>@import "https://images.example.test/style";p{background:url(https://images.example.test/bg)}</style>';
+    expect(hasMailExternalImages(source)).toBe(true);
+    expect(hasMailExternalImages('<template><img src="https://images.example.test/a"></template><img src="cid:photo">')).toBe(false);
+    const nodes = elements(parse(mailInlineDocument(source, [], true)));
+    const images = nodes.filter(n => n.tagName === 'img');
+    expect(images.every(n => !n.attrs.some(a => a.name === 'src'))).toBe(true);
+    expect(images.map(n => n.attrs.find(a => a.name === 'data-cindy-mail-external-src')?.value)).toEqual([
+      'https://images.example.test/a', 'http://images.example.test/b', 'https://images.example.test/c', undefined, undefined, undefined,
+    ]);
+    expect(images.slice(0, 3).every(n => n.attrs.some(a => a.name === 'referrerpolicy' && a.value === 'no-referrer'))).toBe(true);
+    const csp = nodes.find(n => n.tagName === 'meta' && n.attrs.some(a => a.name === 'http-equiv'))!.attrs.find(a => a.name === 'content')!.value;
+    expect(csp).toContain('img-src data: cindy-media: https: http:');
+    expect(csp).toContain("script-src 'none'");
+    expect(csp).toContain("default-src 'none'");
+    expect(mailInlineDocument(source, [], true)).not.toMatch(/evil|file:|@import|url\(|unsafe-url|password/);
+    expect(applyMailInlineEdits(source, {})!.html).toBe(source);
+  });
   it('omits legacy form nodes without joining malformed markup into executable tags', () => {
     const form = '<div data-ghost-form="[{&quot;name&quot;:&quot;body&quot;,&quot;label&quot;:&quot;Body&quot;,&quot;value&quot;:&quot;text&quot;}]"><div>Preview</div></div>';
     for (const split of ['<scr<style></style>ipt>alert(1)</script>', '<scr<script></script>ipt>alert(1)</script>']) {
@@ -47,7 +66,6 @@ describe("declarative card forms", () => {
       expect(result).toContain('<p>Sender</p>');
     }
   });
-  // A failed view must not poison a task after remount; live edits still gate chat.
   it('retires a failed editor while preserving in-flight and replacement deliveries', async () => {
     let finish!: (ok: boolean) => void;
     trackGhostCardFormDelivery('retiring', 'old', new Promise(resolve => { finish = resolve; }));
@@ -72,8 +90,6 @@ describe("declarative card forms", () => {
     expect(mailInlineRuns(source).map(r => r.text)).toEqual(['Hello']);
     expect(applyMailInlineEdits(source, { 0: 'Hi' })!.html).toBe('<div hidden>Private preheader</div><p>Hi</p>');
   });
-  // Shared presentation contract: inline images disappear only from the list,
-  // never from the outgoing MIME data. Text, comments and CID prefixes do not count.
   it('lists ordinary attachments and restores images when their last HTML reference is removed', () => {
     const files = [
       { key: 'body', filename: 'body.png', contentId: '<body>', mimeType: 'image/png' },
@@ -86,6 +102,14 @@ describe("declarative card forms", () => {
     expect(JSON.parse(values.attachmentItems)).toEqual(files);
     expect(visibleMailAttachments({ ...values, bodyHtml: '' }).map(f => f.key)).toEqual(['body', 'unused', 'pdf']);
     expect(visibleMailAttachments({ ...values, bodyHtml: '', quoteHtml: '' })).toEqual(files);
+  });
+  it('inserts an image when another inline CID only shares its prefix', () => {
+    const values = { bodyHtml: '<img src="cid:photo-large">', quoteHtml: '', attachmentItems: JSON.stringify([
+      { key: 'photo', filename: 'photo.png', mimeType: 'image/png', contentId: 'photo' },
+    ]) };
+    const next = insertMailImage(values, 'attachmentItems', 'photo');
+    expect(next.bodyHtml).toContain('<img src="cid:photo-large">');
+    expect(next.bodyHtml).toContain('<img src="cid:photo" alt="photo.png"');
   });
   it('inserts existing image bytes with an unused CID and keeps preview addresses out of the authored HTML', () => {
     const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -103,8 +127,6 @@ describe("declarative card forms", () => {
     expect(insertMailImage(next, 'attachmentItems', 'next')).toBe(next);
     expect(insertMailImage(values, 'attachmentItems', 'pdf')).toBe(values);
   });
-  // User correction: simple typing must preserve HTML, not flatten it. Unit
-  // tests cover the shared production text patcher; previous coverage was preview-only.
   it('edits paragraphs and line breaks while preserving CSS, inline formatting, links and CID images', () => {
     const html = '<!doctype html><html><head><style>p{color:red}</style></head><body><p>Hello <b>Cherry</b> &amp; Dash</p><p><a href="https://example.test">Link</a><br>Next</p><img src="cid:card"></body></html>';
     expect(mailTextParagraphs(html).map(p => p.text)).toEqual(['Hello Cherry & Dash', 'Link\nNext']);
@@ -120,6 +142,12 @@ describe("declarative card forms", () => {
     expect(applyMailInlineEdits('<p></p>', { 0: 'New greeting' })!.html).toBe('<p>New greeting</p>');
     const invalid: Record<string, string>[] = [{ '-1': 'x' }, { 999: 'x' }, { 0: 'x'.repeat(16001) }, { 0: '\0' }];
     for (const edits of invalid) expect(applyMailInlineEdits(html, edits)).toBeNull();
+  });
+  it('preserves inline line breaks only for callers requesting multiline whitespace', () => {
+    const html = '<p><strong>first</strong>\r\n<em>last</em></p>\n<p>Next<br>line</p>';
+    expect(mailInlineRuns(html).map(run => run.text)).toEqual(['first', 'last', 'Next', '\n', 'line']);
+    expect(mailTextParagraphs(html, { preserveMultilineWhitespace: true }).map(paragraph => paragraph.text))
+      .toEqual(['first\nlast', 'Next\nline']);
   });
   it('treats typed markup as text and allows adding words to an image-only draft', () => {
     const html = '<html><head><title>Not body text</title></head><body><img src="cid:card"></body></html>';
@@ -145,9 +173,11 @@ describe("declarative card forms", () => {
     expect(mailCardStatus(mail!, 12000)).toBe('0 秒后发送');
     expect(parseMailCard({ ...mail, state: 'sent' })).toBeNull();
     expect(parseMailCard({ ...mail, pendingSend: { ...mail!.pendingSend, deadline: 'soon' } })).toBeNull();
+    const { pendingSend: _, ...withoutCountdown } = mail!;
+    expect(parseMailCard({ ...withoutCountdown, cancelLabel: '撤销' })?.cancelLabel).toBe('撤销');
+    expect(parseMailCard({ ...mail, cancelLabel: '撤销' })).toBeNull();
+    expect(parseMailCard({ ...withoutCountdown, state: 'draft', cancelLabel: '撤销' })).toBeNull();
   });
-  // Width-based overflow must not omit a recipient or split a quoted display
-  // name into multiple people. Pure unit coverage shared by both renderers.
   it("packs measured names only when needed and preserves quoted addresses", () => {
     const addresses =
       '"Smith, Jane" <jane@example.test>, 李明 <li@example.test>';
@@ -161,7 +191,6 @@ describe("declarative card forms", () => {
     ];
     expect(fitGhostCardRecipients(500, groups)).toEqual([3, 1]);
     expect(fitGhostCardRecipients(190, groups)).toEqual([1, 1]);
-    // If only one name fits, keep the primary recipient rather than a Cc name.
     expect(fitGhostCardRecipients(160, groups)).toEqual([1, 0]);
     expect(fitGhostCardRecipients(100, groups)).toEqual([0, 0]);
     const field = {
@@ -189,6 +218,7 @@ describe("declarative card forms", () => {
     resolve(false);
     expect(await pending).toBe(false);
     expect(await pendingGhostCardFormDelivery("task")).toBe(false);
+    expect(pendingGhostCardFormDelivery("task", "card")).toBeUndefined();
     trackGhostCardFormDelivery("task", "card", Promise.resolve(true));
     expect(await pendingGhostCardFormDelivery("task")).toBe(true);
     expect(pendingGhostCardFormDelivery("task")).toBeUndefined();
@@ -238,4 +268,39 @@ describe("declarative card forms", () => {
       expect(parseGhostCardFormValues(values)).toBeNull();
     expect(readGhostCardForm('<div data-ghost-form="[]"></div>')).toBeNull();
   });
+});
+
+it('accepts only bounded navigation-only task IDs and optional device IDs for card links', () => {
+  expect(ghostCardSessionLinkId('cindy://session/task_42-x')).toBe('task_42-x');
+  expect(parseGhostCardSessionLink('cindy://session/task_42-x')).toEqual({ sessionId: 'task_42-x' });
+  expect(ghostCardSessionLinkId('cindy://session/task_42-x?device=studio_1-a')).toBe('task_42-x');
+  expect(parseGhostCardSessionLink('cindy://session/task_42-x?device=studio_1-a')).toEqual({
+    sessionId: 'task_42-x',
+    deviceId: 'studio_1-a',
+  });
+  expect(PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE).toBe('plugin-card-remote-session-links');
+  for (const value of [
+    '',
+    'cindy://settings',
+    'cindy://session/',
+    'cindy://session/a?device=',
+    'cindy://session/a?device=local',
+    'cindy://session/a?device=x&device=y',
+    'cindy://session/a?device=x&run=1',
+    'cindy://session/a?run=1',
+    'cindy://session/a?message=m1',
+    'cindy://session/a?device=x#y',
+    'cindy://session/a?device=a/b',
+    'cindy://session/a?device=%2e%2e',
+    'cindy://session/a?device=' + 'a'.repeat(129),
+    'cindy://session/a#x',
+    'cindy://session/a/b',
+    'cindy://session/%2e%2e',
+    'cindy://session/a\n',
+    'cindy://session/' + 'a'.repeat(129),
+    'https://example.test',
+  ]) {
+    expect(ghostCardSessionLinkId(value)).toBeNull();
+    expect(parseGhostCardSessionLink(value)).toBeNull();
+  }
 });

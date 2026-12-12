@@ -1,11 +1,3 @@
-/**
- * 托管会话留在本机 Agent 目录里的会话记录(受邀者的分享删除时清理)。
- *  - Claude Code：按影子目录分的项目记录(含本机侧任务 id)，以及按会话 id 存放的文件快照、
- *    会话环境、待办与调试日志；
- *  - Pi：按本机侧任务 id 存放的子代理运行目录；
- *  - Codex 与 Pi 的会话历史本身在受邀者目录(runHost 的 guest-homes)里，随它整体删除。
- * 一律按 id 精确匹配，不碰本机用户自己的会话。
- */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -13,10 +5,6 @@ import { piSubagentRunRoot, stopAndRemovePiSubagentRuns } from '@cindy/maker-cor
 
 import { claudeConfigDir } from '../controller/projectFiles';
 
-/**
- * 删除 Claude Code 为这些本机侧任务写下的会话记录。会话记录按工作目录(影子目录)分项目存放，
- * 项目目录名由工作目录路径换算而来，本机侧任务 id 原样保留在其中。
- */
 export async function purgeClaudeHostedTranscripts(
   hostSessionIds: readonly string[],
   configDir: string = claudeConfigDir(),
@@ -35,13 +23,8 @@ export async function purgeClaudeHostedTranscripts(
     .map((name) => fsp.rm(path.join(projectsDir, name), { recursive: true, force: true })));
 }
 
-/** Claude Code 的会话 id(UUID)。只按这种形状的 id 拼路径，避免把别的字符串当目录名。 */
 const CLAUDE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * 删除 Claude Code 按会话 id 存放的附属记录：文件快照(file-history/<id>)、会话环境
- * (session-env/<id>)、待办(todos/<id>-*.json)与调试日志(debug/<id>.txt)。
- */
 export async function purgeClaudeHostedSessionArtifacts(
   nativeIds: readonly string[],
   configDir: string = claudeConfigDir(),
@@ -64,10 +47,6 @@ export async function purgeClaudeHostedSessionArtifacts(
   await Promise.all(removals);
 }
 
-/**
- * 删除 Pi 为这些本机侧任务留下的子代理运行目录(按任务 id 精确定位，含子代理的会话与记录)。
- * 父任务已经结束；仍在后台跑的子代理先停下再删。确认不了停止的保留，抛错让上层下次重试。
- */
 export async function purgePiHostedSubagentRuns(
   hostSessionIds: readonly string[],
   agentHome: string,

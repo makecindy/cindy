@@ -3,9 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { toAppServerInput } from '../../../../../packages/maker-core/src/agents/codex/index';
 import type { UserMessage } from '../../../../../packages/maker-core/src/types/common';
 
-// 注意: toAppServerInput 自 image-resizer 接通后改为 async。image block 的 path
-// 会先经 resizer.process() 透明替换 — 但测试里用的虚拟 path (C:\tmp\shot.png) 在
-// 磁盘上不存在, fs.stat 失败后 resizer 直接返回原 path, 期望值不变。
 describe('Codex app-server input', () => {
   it('formats file attachments with the same files-mentioned preamble shape as Codex Desktop', async () => {
     const content: UserMessage['content'] = [

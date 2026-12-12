@@ -6,11 +6,14 @@ import type { RemoteDesktopCursorFrame, RemoteDesktopVideoSettings } from '@cind
 import { desktopVideoProfile } from '../../shared/remoteDesktopQuality';
 import { linuxMonitor } from './linuxDesktop';
 
-// Use the distribution's helper, never a command supplied by a remote peer or PATH.
 const executable = '/usr/bin/grim';
+function isHyprlandSession(): boolean {
+  return (
+    isWaylandDesktop(process.platform, process.env) && !!process.env.HYPRLAND_INSTANCE_SIGNATURE
+  );
+}
 export function supportsHyprlandCapture(): boolean {
-  if (!isWaylandDesktop(process.platform, process.env) || !process.env.HYPRLAND_INSTANCE_SIGNATURE)
-    return false;
+  if (!isHyprlandSession()) return false;
   try {
     accessSync(executable, constants.X_OK);
     return true;
@@ -19,12 +22,6 @@ export function supportsHyprlandCapture(): boolean {
   }
 }
 
-/** Hyprland's native screencopy respects compositor permissions without a portal
- * picker. Called only inside the authorized desktop lease. No files or retained
- * frames; stopping aborts the process and discards a late result.
- * A persistent screencopy child serves supported layouts. grim composes the
- * whole desktop when the persistent helper is unavailable.
- */
 export class HyprlandCapture {
   private active: AbortController | null = null;
   private native = new NativeDesktopCapture();
@@ -37,7 +34,7 @@ export class HyprlandCapture {
   ): Promise<string | RemoteDesktopCursorFrame | null> {
     if (
       (display !== WAYLAND_DISPLAY_ID && !/^hyprland:[A-Za-z0-9_.-]{1,80}$/.test(display)) ||
-      !supportsHyprlandCapture() ||
+      !isHyprlandSession() ||
       this.active
     )
       return null;

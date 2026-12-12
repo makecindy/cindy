@@ -90,8 +90,6 @@ describe('Windows Review host reads', () => {
     expect((await callReviewReadTool('review_read_file', { path: target }, work, grants)).success).toBe(false);
   });
   it.each([false, true])('bounds directory pages with excluded entries: %s', async (includeExcluded) => {
-    // Pagination needs 200+ entries, not hundreds of real disk operations.
-    // Real path confinement, junctions and file identity are exercised above.
     const directoryPath = grants[0].realPath;
     const directoryStat = await fs.stat(directoryPath);
     const names = Array.from({ length: 205 }, (_, i) => `file-${i}.txt`);

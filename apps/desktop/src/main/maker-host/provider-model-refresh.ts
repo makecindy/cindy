@@ -1,13 +1,5 @@
-/**
- * Built-in provider model-list refresh dispatcher.
- *
- * Each provider keeps its existing source-specific discovery implementation; this
- * module only gives the Settings IPC one deterministic, testable entry point.
- */
-
 import type { BuiltinRefreshableProviderId } from '../../shared/providerModelRefresh.js';
 
-/** Refresh public definitions first without carrying an account request across an owner switch. */
 export async function refreshModelsWithCatalog<T>(deps: {
   refreshCatalog(): Promise<unknown>;
   refreshModels(): Promise<T>;

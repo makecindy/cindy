@@ -2,23 +2,49 @@ import { useMemo } from 'react';
 import { createSharedTaskApi, SharedTaskScopeChangedError } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { DEVICE_LINK_API_BASE_URL } from '@/config/env';
+import { MOBILE_VISUAL_MOCK_ENABLED, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
+import { visualMockSharedTaskTransportBlocker } from '@/debug/visualMock';
+import {
+  isMobileAgentNetPrivateOwnedTask,
+  joinMobileAgentNetSharedTask,
+  mobileAgentNetSharedTaskTransportBlocker,
+  mobileAgentNetSharedTaskTransportPolicy,
+  requestMobileAgentNetSharedTask,
+} from './agentNetSharing';
 
 export function useSharedTaskApi() {
-  const { apiFetch, accountGeneration } = useAuth();
-  return useMemo(() => createSharedTaskApi({
+  const { apiFetch, accountGeneration, deviceId } = useAuth();
+  return useMemo(() => {
+    const context = { apiFetch, deviceId: deviceId ?? '' };
+    const api = createSharedTaskApi({
     captureScope() {
       const owner = getMobileAuthOwner();
       return { isCurrent: () => !!owner.accountId && isMobileAuthOwnerCurrent(owner) };
     },
-    request(path, options) {
+    async request(path, options) {
       if (!options.isCurrent()) throw new SharedTaskScopeChangedError();
-      return apiFetch(path, { baseUrl: DEVICE_LINK_API_BASE_URL, method: options.method,
+      const legacy = () => apiFetch(path, { baseUrl: getOfficialDeviceLinkApiBaseUrl(), method: options.method,
         body: options.body, cache: 'no-store', timeoutMs: 12_000,
         assertCurrent() {
           if (!options.isCurrent()) throw new SharedTaskScopeChangedError();
         },
       });
+      if (MOBILE_VISUAL_MOCK_ENABLED) return legacy();
+      return deviceId ? await requestMobileAgentNetSharedTask(path, options, context, legacy) ?? legacy() : legacy();
     },
-  }), [apiFetch, accountGeneration]);
+    });
+    return {
+      ...api,
+      isPrivateOwner: isMobileAgentNetPrivateOwnedTask,
+      transportBlockReason: MOBILE_VISUAL_MOCK_ENABLED
+        ? visualMockSharedTaskTransportBlocker
+        : mobileAgentNetSharedTaskTransportBlocker,
+      transportPolicy: MOBILE_VISUAL_MOCK_ENABLED
+        ? undefined
+        : mobileAgentNetSharedTaskTransportPolicy,
+      async join(invitation: string, displayName: string) {
+        return await joinMobileAgentNetSharedTask(invitation, displayName, context) ?? api.join(invitation, displayName);
+      },
+    };
+  }, [apiFetch, accountGeneration, deviceId]);
 }

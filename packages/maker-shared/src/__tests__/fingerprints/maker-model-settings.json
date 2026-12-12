@@ -1,0 +1,16 @@
+{
+  "maker:model-disable:set": "b9ce791fc561c8ca",
+  "maker:model-image-input:get": "495808362153ce17",
+  "maker:model-image-input:set": "5cae63db9a41d656",
+  "maker:model-price-override:get": "37b413335a785a77",
+  "maker:model-price-override:reset": "e27de4e448e31f8a",
+  "maker:model-price-override:set": "57ce2ad44b58c431",
+  "maker:model-visibility:sync": "d065a3dbbdfc90c4",
+  "maker:provider:order:set": "aab1c56a189321ad",
+  "maker:provider:presentation:set": "862ca7cebc98e276",
+  "maker:provider:remote-access:set": "70a3381cfa421adc",
+  "maker:provider:run-location:set": "52420ad15034556f",
+  "maker:subagent-model-settings:get": "d5a7a556909eb5c7",
+  "maker:subagent-model-settings:reset": "ca1fcc8c4d70535b",
+  "maker:subagent-model-settings:set": "dd19495c4ef34a13"
+}

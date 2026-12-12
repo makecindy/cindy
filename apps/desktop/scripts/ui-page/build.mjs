@@ -1,20 +1,20 @@
+import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, globSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { createHash } from 'node:crypto';
 import esbuild from 'esbuild';
 import postcss from 'postcss';
 import tailwind from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig.js';
+import picomatch from 'picomatch';
 
 export const desktop = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const root = path.resolve(desktop, '../..');
 const renderer = path.join(desktop, 'src/renderer');
 const harness = fileURLToPath(new URL('./harness/', import.meta.url));
-// Never written: esbuild needs an output directory to name assets; files are served from memory.
 const outdir = path.join(root, 'artifacts/ui-check/.bundle');
-// Assets stay separate files (like Vite) so unicode-range font subsets load on demand.
 const assetLoaders = Object.fromEntries(
   ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'woff', 'woff2', 'ttf', 'otf'].map((ext) => [
     `.${ext}`,
@@ -22,7 +22,6 @@ const assetLoaders = Object.fromEntries(
   ]),
 );
 const SOURCE = /\.[cm]?[jt]sx?$/;
-// Inputs `--compare` can take from another revision: source, styles, translations and assets.
 const ASSET = new RegExp(`(?:${Object.keys(assetLoaders).join('|').replaceAll('.', '\\.')})$`);
 const OVERLAY = /\.(?:[cm]?[jt]sx?|css|json|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)$/;
 const loaderFor = (file) =>
@@ -37,6 +36,7 @@ const loaderFor = (file) =>
           : 'ts';
 const CONTENT_TYPES = {
   '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -62,11 +62,6 @@ function sourceFile(base) {
   return file;
 }
 
-/**
- * Stub keys are paths relative to apps/desktop (`src/renderer/x/y`), matched after resolution.
- * Values: `'code'` replaces the module, `'./file.ts'` replaces it with a file next to the page,
- * `{ partial: 'code' }` keeps every real export and overrides only the names declared in code.
- */
 function stubTable(definition) {
   return new Map(
     Object.entries(definition.stubs ?? {}).map(([key, value]) => {
@@ -106,7 +101,6 @@ function boundaries(stubs, replaced, overlay) {
         if (!candidate) return undefined;
         const stub = stubs.get(withoutExtension(candidate));
         if (!stub) {
-          // --compare: resolve as the old revision would (moved, deleted or re-extensioned files).
           const old = overlay?.resolve(candidate);
           return old ? { path: old } : undefined;
         }
@@ -137,7 +131,60 @@ function boundaries(stubs, replaced, overlay) {
   };
 }
 
-const sourcePath = (file) => path.resolve(root, file.replace(/ with \{[^}]*\}$/, ''));
+const sourcePath = (file) =>
+  path.resolve(root, file.replace(/^ui-(?:url|inline):/, '').replace(/ with \{[^}]*\}$/, ''));
+
+export function urlAssets(overlay) {
+  return {
+    name: 'ui-page-url-assets',
+    setup(build) {
+      build.onResolve({ filter: /\?(?:url|inline)$/ }, async (args) => {
+        const inline = args.path.endsWith('?inline');
+        const resolved = await build.resolve(args.path.replace(/\?(?:url|inline)$/, ''), {
+          kind: args.kind,
+          importer: args.importer,
+          resolveDir: args.resolveDir,
+        });
+        return resolved.errors.length || resolved.external
+          ? resolved
+          : { path: resolved.path, namespace: inline ? 'ui-inline' : 'ui-url', warnings: resolved.warnings };
+      });
+      build.onLoad({ filter: /.*/, namespace: 'ui-inline' }, async (args) => ({
+        contents: overlay?.get(args.path) ?? await readFile(args.path),
+        loader: 'text',
+        watchFiles: [args.path],
+      }));
+      build.onLoad({ filter: /.*/, namespace: 'ui-url' }, async (args) => ({
+        contents: overlay?.get(args.path) ?? await readFile(args.path),
+        loader: 'file',
+        watchFiles: [args.path],
+      }));
+    },
+  };
+}
+
+function workerModules(definition, overlay, inputs, outputs) {
+  return {
+    name: 'ui-page-workers',
+    setup(build) {
+      build.onResolve({ filter: /\?worker(?:&inline)?$/ }, args => ({
+        path: path.resolve(args.resolveDir, args.path.replace(/\?worker(?:&inline)?$/, '')), namespace: 'ui-worker',
+      }));
+      build.onLoad({ filter: /.*/, namespace: 'ui-worker' }, async args => {
+        const result = await esbuild.build({
+          ...common(definition, [boundaries(new Map(), {}, overlay)], overlay),
+          entryPoints: [args.path], entryNames: 'worker-[hash]',
+        });
+        for (const file of Object.keys(result.metafile.inputs)) inputs.add(sourcePath(file));
+        outputs.push(...result.outputFiles);
+        const script = result.outputFiles.find(file => file.path.endsWith('.js'));
+        if (!script) throw new Error(`Worker did not emit JavaScript: ${args.path}`);
+        const url = `./${path.relative(outdir, script.path).split(path.sep).join('/')}`;
+        return { contents: `export default class extends Worker { constructor(options) { super(new URL(${JSON.stringify(url)}, import.meta.url), { ...options, type: 'module' }); } }`, loader: 'js' };
+      });
+    },
+  };
+}
 
 function entryContents(definition) {
   const entry = path.resolve(definition.dir, definition.entry);
@@ -147,7 +194,42 @@ function entryContents(definition) {
   };
 }
 
-const common = (definition, plugins) => ({
+function eagerGlobModules(overlay) {
+  return {
+    name: 'ui-page-eager-glob',
+    setup(build) {
+      build.onLoad({ filter: /\.[jt]sx?$/, namespace: 'file' }, async ({ path: file }) => {
+        if (file.includes(`${path.sep}node_modules${path.sep}`)) return;
+        let contents = overlay?.get(file) ?? await readFile(file, 'utf8');
+        if (!contents.includes('import.meta.glob')) return;
+        const dir = path.dirname(file);
+        const imports = [];
+        const watchDirs = [];
+        contents = contents.replace(
+          /import\.meta\.glob(?:<\w+>)?\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*\{\s*eager:\s*true\s*,\s*(?:query:\s*(['"])\?url\3\s*,\s*)?import:\s*(['"])default\4\s*,?\s*\}\s*\)/g,
+          (_, _quote, pattern) => {
+            const matches = picomatch(pattern.startsWith('./') ? pattern.slice(2) : pattern);
+            const files = overlay?.atRef
+              ? [...overlay.atRef].filter(candidate => matches(path.relative(dir, candidate).split(path.sep).join('/')))
+              : globSync(pattern, { cwd: dir }).map(candidate => path.resolve(dir, candidate));
+            watchDirs.push(dir);
+            return `{${files.sort().map(candidate => {
+              const relative = path.relative(dir, candidate).split(path.sep).join('/');
+              const key = pattern.startsWith('./') ? './' + relative : relative;
+              const binding = `__ui_eager_glob_${imports.length}`;
+              imports.push(`import ${binding} from ${JSON.stringify(key)};`);
+              return `${JSON.stringify(key)}: ${binding}`;
+            }).join(',')}}`;
+          },
+        );
+        if (contents.includes('import.meta.glob')) throw new Error(`Unsupported UI page glob in ${file}; use a literal relative eager default-export glob`);
+        return { contents: imports.join('\n') + '\n' + contents, loader: loaderFor(file), resolveDir: dir, watchDirs };
+      });
+    },
+  };
+}
+
+const common = (definition, plugins, overlay) => ({
   absWorkingDir: root,
   bundle: true,
   write: false,
@@ -157,7 +239,6 @@ const common = (definition, plugins) => ({
   platform: 'browser',
   jsx: 'automatic',
   tsconfig: path.join(desktop, 'tsconfig.json'),
-  // Lets entries outside the repository (agent scratch files) resolve desktop dependencies.
   nodePaths: [path.join(desktop, 'node_modules'), path.join(root, 'node_modules')],
   loader: assetLoaders,
   assetNames: 'assets/[name]-[hash]',
@@ -166,16 +247,17 @@ const common = (definition, plugins) => ({
     'import.meta.env.PROD': 'true',
     'import.meta.env.DEV': 'false',
     'import.meta.env.MODE': '"production"',
+    'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(definition.authRegion ?? 'global'),
+    'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': definition.orcaTeamMode ? '"1"' : 'undefined',
     'process.env.NODE_ENV': '"production"',
   },
   logLevel: 'silent',
-  plugins,
+  plugins: [urlAssets(overlay), ...plugins],
 });
 
 const globalsPath = path.join(renderer, 'styles/globals.css');
 const configPath = path.join(desktop, 'tailwind.config.ts');
 
-/** Stylesheets every page is built with (globals.css and its imports) and the Tailwind config. */
 let sharedStyles;
 async function sharedStyleInputs() {
   sharedStyles ??= esbuild
@@ -203,43 +285,40 @@ async function sharedStyleInputs() {
   return sharedStyles;
 }
 
-/** Everything a page is built from; used to decide which pages a changed file affects. */
 export async function scanPage(definition) {
   const replaced = {};
+  const workerInputs = new Set();
   const { contents } = entryContents(definition);
   const result = await esbuild.build({
-    ...common(definition, [boundaries(stubTable(definition), replaced)]),
+    ...common(definition, [workerModules(definition, undefined, workerInputs, []), eagerGlobModules(), boundaries(stubTable(definition), replaced)]),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
   });
   return {
     inputs: [
       ...Object.keys(result.metafile.inputs)
-        .filter((file) => !file.startsWith('ui-stub:') && file !== 'ui-page-entry.ts')
+        .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')
         .map(sourcePath),
+      ...workerInputs,
       ...(await sharedStyleInputs()),
     ],
     replaced,
   };
 }
 
-/**
- * Builds the selected page from current source every time (no cached bundle).
- * `overlay` (--compare) supplies another revision's contents: `has(file)`, `get(file)` and
- * `resolve(path)` for files that revision imports but the worktree no longer has.
- */
 export async function buildPage(definition, overlay) {
   const replaced = {};
+  const workerInputs = new Set();
+  const workerOutputs = [];
   const { contents, entry } = entryContents(definition);
   const result = await esbuild.build({
-    ...common(definition, [boundaries(stubTable(definition), replaced, overlay)]),
+    ...common(definition, [workerModules(definition, overlay, workerInputs, workerOutputs), eagerGlobModules(overlay), boundaries(stubTable(definition), replaced, overlay)], overlay),
     stdin: { contents, resolveDir: root, sourcefile: 'ui-page-entry.ts', loader: 'ts' },
     entryNames: 'page',
   });
-  const inputs = Object.keys(result.metafile.inputs)
-    .filter((file) => !file.startsWith('ui-stub:') && file !== 'ui-page-entry.ts')
-    .map(sourcePath);
-  // Tailwind scans exactly the imported source (and overlay text in compare mode).
+  const inputs = [...new Set([...Object.keys(result.metafile.inputs)
+    .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')
+    .map(sourcePath), ...workerInputs])];
   const config = loadConfig(configPath);
   const scanned = inputs.filter(
     (file) => !file.includes(`${path.sep}node_modules${path.sep}`) && SOURCE.test(file),
@@ -255,12 +334,12 @@ export async function buildPage(definition, overlay) {
     { from: globalsPath },
   );
   const styles = await esbuild.build({
-    ...common(definition, overlay ? [boundaries(new Map(), {}, overlay)] : []),
+    ...common(definition, overlay ? [boundaries(new Map(), {}, overlay)] : [], overlay),
     stdin: { contents: globals.css, loader: 'css', resolveDir: path.dirname(globalsPath) },
     entryNames: 'styles',
   });
   const files = new Map();
-  for (const output of [...result.outputFiles, ...styles.outputFiles]) {
+  for (const output of [...result.outputFiles, ...styles.outputFiles, ...workerOutputs]) {
     const url = `/${path.relative(outdir, output.path).split(path.sep).join('/')}`;
     files.set(url, {
       contentType: CONTENT_TYPES[path.extname(output.path)] ?? 'application/octet-stream',

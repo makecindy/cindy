@@ -11,8 +11,6 @@ import type { LoginNativeButtonProps } from './LoginNativeButton';
 
 export const hasNativeLoginButtons = true;
 
-/** Login's scaled layout owns the frame; SwiftUI owns activation and feedback.
- * RNHostView renders existing artwork and the fixed method-row layout, never an inner Pressable. */
 export function LoginNativeButton({ label, onPress, disabled, busy, testID,
   width, height, fontSize, style, variant = 'secondary', subtitle, children, trailingArtwork,
   artworkSize = fontSize, showLabel = !children, accessibilityLabel: spokenLabel, selected, content,

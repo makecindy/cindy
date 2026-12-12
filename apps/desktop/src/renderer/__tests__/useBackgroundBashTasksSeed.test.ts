@@ -1,18 +1,11 @@
 // @vitest-environment jsdom
 
-/**
- * useBackgroundBashTasks 快照水合接线:候选集在发起 IPC 前捕获并透传给
- * seedBackgroundTaskSnapshots(stale running 对账);空快照 + 空候选不打扰
- * store;远程镜像会话整条链路关闭。
- */
-
 import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   captureRunningClaudeTaskIds: vi.fn((): ReadonlySet<string> => new Set<string>()),
   seedBackgroundTaskSnapshots: vi.fn(),
-  // 粘滞判定可独立标记:覆盖「非粘滞误判本机、粘滞仍认远程」的重连窗口分支。
   stickyRemoteIds: new Set<string>(),
 }));
 
@@ -35,7 +28,6 @@ describe('useBackgroundBashTasks 快照水合 + 对账接线', () => {
   let listTasks: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    // clearAllMocks 不清 mockReturnValue,显式回位空候选集,避免用例间串状态。
     mocks.captureRunningClaudeTaskIds.mockReturnValue(new Set<string>());
     listTasks = vi.fn(async () => ({ tasks: [] }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {
@@ -60,7 +52,6 @@ describe('useBackgroundBashTasks 快照水合 + 对账接线', () => {
         staleRunningCandidates: candidates,
       });
     });
-    // 捕获必须先于 IPC 发起(时序契约:请求在飞窗口内新启动的任务不得进候选集)
     expect(mocks.captureRunningClaudeTaskIds.mock.invocationCallOrder[0]).toBeLessThan(
       listTasks.mock.invocationCallOrder[0],
     );
@@ -92,7 +83,6 @@ describe('useBackgroundBashTasks 快照水合 + 对账接线', () => {
     renderHook(() => useBackgroundBashTasks(sid, new Map(), true));
     await waitFor(() => expect(listTasks).toHaveBeenCalledWith(sid));
 
-    // 请求在飞期间远程注册表完成会话水合
     mocks.stickyRemoteIds.add(sid);
     resolveList({ tasks: [] });
     await waitFor(() => expect(listTasks).toHaveBeenCalled());
@@ -109,12 +99,9 @@ describe('useBackgroundBashTasks 快照水合 + 对账接线', () => {
     renderHook(() => useBackgroundBashTasks(sid, new Map(), true));
     await waitFor(() => expect(listTasks).toHaveBeenCalledWith(sid));
 
-    // 粘滞命中远程:候选集不捕获;本机空快照下 seed 不被调用(不得收口镜像任务)
     expect(mocks.captureRunningClaudeTaskIds).not.toHaveBeenCalled();
     expect(mocks.seedBackgroundTaskSnapshots).not.toHaveBeenCalled();
 
-    // 快照非空(理论分支:本机撞 id)同样整体丢弃 —— 本机来源快照对远程会话
-    // 无意义,响应侧粘滞复查统一拦截,不 seed。
     listTasks.mockResolvedValueOnce({ tasks: [{ taskId: 't-new' }] });
     renderHook(() => useBackgroundBashTasks(sid, new Map(), false));
     await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(2));

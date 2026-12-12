@@ -255,8 +255,6 @@ describe('Feishu native thread/main dual delivery', () => {
     const firstFlat = coordinateDualDelivery(
       input({ createTime: 'capacity-0', messageId: 'om_capacity_0', threadId: '' }),
     );
-    // MAX_PENDING (512) must be exceeded before records enter recentFlats, then
-    // MAX_RECENT (1,000) must also be exceeded to exercise cache pruning.
     for (let i = 1; i <= 1_512; i++) {
       void coordinateDualDelivery(
         input({
@@ -351,7 +349,6 @@ describe('Feishu native thread/main dual delivery', () => {
   });
 
   it('writes a recent-thread tombstone when a pending pair is capacity-evicted', async () => {
-    // Must stay in lockstep with dualDelivery MAX_PENDING (512).
     const pendingCap = 512;
     const first = await coordinateDualDelivery(
       input({ createTime: '1', messageId: 'om_t0', threadId: 'omt_0' }),

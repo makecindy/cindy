@@ -1,37 +1,548 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'react-router-dom';
+import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatGroupSettings } from '../ChatGroupSettings';
-import type { BotGroupSummary } from '../../../../shared/botGroupChat';
-const mocks = vi.hoisted(() => ({ manage: vi.fn(), ownedBots: vi.fn(), refresh: vi.fn(), confirm: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
+import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
+import { BotSettingsDrawer } from '../BotSettingsDrawer';
+import type { BotGroupMutationResult, BotGroupSummary } from '../../../../shared/botGroupChat';
+const mocks = vi.hoisted(() => ({
+  manage: vi.fn(),
+  updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })),
+  ownedBots: vi.fn(),
+  groupBotSettingsList: vi.fn(async () => ({})),
+  groupBotSettingsGet: vi.fn(async () => ({
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: null as string | null,
+    availableProjects: [] as Array<{ path: string; name: string }>,
+  })),
+  groupBotSettingsSet: vi.fn(async ({ patch }: { patch: Record<string, unknown> }) => ({
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+      ...patch,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: null as string | null,
+    availableProjects: [] as Array<{ path: string; name: string }>,
+  })),
+  groupBotSettingsResume: vi.fn(async () => ({
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: null as string | null,
+    availableProjects: [] as Array<{ path: string; name: string }>,
+  })),
+  refresh: vi.fn(),
+  confirm: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
+  registeredDeviceIds: null as ReadonlySet<string> | null,
+  directoryAuthoritative: false,
+  ownerGeneration: 1,
+  demotedBotIds: [] as string[],
+}));
+const profiles = vi.hoisted(() => ({
+  list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
+}));
+const translate = (key: string, options?: { name?: string }) =>
+  typeof options?.name === 'string' ? `${key}:${options.name}` : key;
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: translate }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+}));
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  ModelSelector: ({ modelId, deviceId, onModelChange, onUnifiedSelect }: Pick<
+    React.ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelector>,
+    'modelId' | 'deviceId' | 'onModelChange' | 'onUnifiedSelect'
+  >) => (
+    <>
+      <button type="button" onClick={() => onUnifiedSelect?.({
+        engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
+        favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
+      })}>Select remote model</button>
+      <button type="button" data-device={deviceId} data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
+        {modelId || 'default-model'}
+      </button>
+    </>
+  ),
+}));
+vi.mock('@/hooks/useModelPickerAgents', () => ({
+  useModelPickerAgents: () => ['claude-code', 'codex', 'pi'],
+}));
+vi.mock('../botPronounContext', () => ({
+  useBotTranslation: () => ({ t: translate }),
+  BotPronounProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
+}));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mocks.deviceList,
+  useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
+}));
+vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: mocks.demotedBotIds, selfDeviceId: 'win-a', actors: [] }) }));
+vi.mock('../BotsHomeView', () => ({
+  BotSettings: ({ bot, initialPage }: { bot: { id: string; name: string }; initialPage?: string }) => (
+    <div data-testid="bot-settings" data-bot-id={bot.id} data-initial-page={initialPage}>{bot.name}</div>
+  ),
+}));
+vi.mock('../ChatInviteDialog', () => ({ ChatInviteDialog: ({ groupId }: { groupId: string }) => <div data-testid="invite-link-dialog" data-group={groupId} /> }));
+vi.mock('@/lib/toast', () => ({ toast: { success: mocks.toastSuccess, error: mocks.toastError } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
-vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: () => null }));
-vi.mock('../botStore', () => ({ useBotProfiles: () => [{ id: 'bot' }] }));
+vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: ({ open, avatarEditor }: {
+  open: boolean; avatarEditor?: { hint: string; save(avatar: { type: 'reset' }): Promise<void> };
+}) => open && avatarEditor ? <button onClick={() => void avatarEditor.save({ type: 'reset' })}>{avatarEditor.hint}</button> : null }));
+vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
+  isDataOwnerPushCurrent: () => true,
+  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
+  isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+}));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
+const LEAVE = 'bots.groupChat.lifecycle.leave';
+const row = (title: string) => screen.getByRole('button', { name: name => name.startsWith(title) });
+const queryRow = (title: string) => screen.queryByRole('button', { name: name => name.startsWith(title) });
+const field = (name: string) => screen.getByRole('textbox', { name: key(name) }) as HTMLInputElement;
+const openMenu = (trigger: HTMLElement) => fireEvent.keyDown(trigger, { key: 'Enter' });
+
+function renderAt(value: BotGroupSummary, page?: string) {
+  const entry = `/bots/groups/room?groupSettings=1${page ? `&groupSettingsPage=${encodeURIComponent(page)}` : ''}`;
+  const tree = (next: BotGroupSummary) => <MemoryRouter initialEntries={[entry]}><LocationProbe /><ChatGroupSettings group={next} /></MemoryRouter>;
+  const view = render(tree(value));
+  return { ...view, update: (next: BotGroupSummary) => view.rerender(tree(next)) };
+}
+
+it('explains how to select a folder that has not been added as a project', async () => {
+  window.electronAPI.dialog = { ...window.electronAPI.dialog, showOpenDirectory: vi.fn().mockResolvedValue({ success: true, path: '/work/site' }) };
+  mocks.updateBotGroup.mockResolvedValueOnce({ ok: false, errorCode: 'PROJECT_NOT_REGISTERED', message: '' });
+  renderAt(group(true), 'manage');
+  fireEvent.click(screen.getByRole('button', { name: key('ownFolder') }));
+  expect(await screen.findByText('bots.groupChat.settings.projectDirNotRegistered')).toBeTruthy();
+});
+
+it('keeps saved fields until a newer snapshot arrives and retries the read without repeating the write', async () => {
+  const initial = { ...group(true), topic: 'Old topic', description: 'Old description' };
+  const view = renderAt(initial, 'edit');
+  fireEvent.change(field('name'), { target: { value: 'Saved name' } });
+  fireEvent.change(field('topic'), { target: { value: 'Saved topic' } });
+  fireEvent.change(field('description'), { target: { value: 'Saved description' } });
+  fireEvent.submit(field('name').closest('form')!);
+  expect(await screen.findByText('Saved name')).toBeTruthy();
+  expect([screen.getByText('Saved topic'), screen.getByText('Saved description')]).toHaveLength(2);
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: key('edit') }));
+  expect([field('name').value, field('topic').value, field('description').value]).toEqual(['Saved name', 'Saved topic', 'Saved description']);
+  expect(field('name').disabled).toBe(true);
+  view.update({ ...initial });
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+  expect(mocks.manage).toHaveBeenCalledOnce();
+  view.update({ ...initial, name: 'Saved name', topic: 'Saved topic', description: 'Saved description', revision: 2 });
+  fireEvent.click(await screen.findByRole('button', { name: key('edit') }));
+  expect(field('name').disabled).toBe(false);
+  fireEvent.change(field('topic'), { target: { value: 'Next draft' } });
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
+  expect(mocks.manage.mock.calls[1]![0].action).toMatchObject({ name: 'Saved name', topic: 'Next draft', description: 'Saved description', expectedRevision: 2 });
+});
+it.each([false, true])('keeps fields paired with their revision when a remote update precedes the save response, edit again=%s', async editAgain => {
+  let completeSave!: (result: { ok: true }) => void;
+  mocks.manage.mockImplementationOnce(() => new Promise(resolve => { completeSave = resolve; }));
+  const initial = { ...group(true), topic: 'Initial topic', description: 'Initial description', replyMode: 'all' as const, speakingMode: 'auto' as const };
+  const view = renderAt(initial, 'edit');
+  fireEvent.change(field('name'), { target: { value: 'My saved name' } });
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
+  const remote = { ...initial, revision: 3, name: 'Remote name', topic: 'Remote topic', description: 'Remote description', replyMode: 'mentioned' as const, speakingMode: 'sequential' as const };
+  view.update(remote);
+  expect(field('name').value).toBe('My saved name');
+  await act(async () => { completeSave({ ok: true }); });
+  expect(screen.getByText(remote.name)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: key('edit') }));
+  expect([field('name').value, field('topic').value, field('description').value]).toEqual([remote.name, remote.topic, remote.description]);
+  if (editAgain) fireEvent.change(field('name'), { target: { value: 'My next draft' } });
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
+  expect(mocks.manage.mock.calls[1]![0].action).toEqual({ type: 'update', name: editAgain ? 'My next draft' : remote.name, topic: remote.topic, description: remote.description, responseMode: remote.replyMode, speakingMode: remote.speakingMode, expectedRevision: remote.revision });
+});
+it('uses the latest group revision when saving again after a successful save', async () => {
+  const initial = { ...group(true), replyMode: 'mentioned' as const, speakingMode: 'sequential' as const };
+  const view = renderAt(initial, 'edit');
+  fireEvent.change(field('name'), { target: { value: 'Renamed' } });
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+  view.update({ ...initial, name: 'Renamed', revision: 2 });
+  fireEvent.click(await screen.findByRole('button', { name: key('add') }));
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
+  expect(mocks.manage.mock.calls[1]![0].action.expectedRevision).toBe(2);
+});
+it.each([false, true])('preserves optimistic conflict detection after a remote refresh, pending draft=%s', async dirty => {
+  const initial = { ...group(true), replyMode: 'all' as const, speakingMode: 'auto' as const };
+  const view = renderAt(initial, 'edit');
+  if (dirty) fireEvent.change(field('name'), { target: { value: 'My draft' } });
+  view.update({ ...initial, name: 'Remote name', revision: 2 });
+  expect(field('name').value).toBe(dirty ? 'My draft' : 'Remote name');
+  if (dirty) mocks.manage.mockResolvedValue({ ok: false, errorCode: 'REVISION_CONFLICT' });
+  fireEvent.submit(field('name').closest('form')!);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
+  expect(mocks.manage.mock.calls[0]![0].action).toMatchObject({ name: dirty ? 'My draft' : 'Remote name', expectedRevision: dirty ? 1 : 2 });
+  if (dirty) {
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(field('name').value).toBe('My draft');
+    fireEvent.submit(field('name').closest('form')!);
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
+    expect(mocks.manage.mock.calls[1]![0].action.expectedRevision).toBe(1);
+  }
+});
 function group(owned = false): BotGroupSummary {
   return { id: 'room', name: 'Team', serverBacked: true, revision: 1, members: [
     { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, isOwned: true, name: 'My name', displayName: 'My name', role: 'member' },
     { actorId: 'bot', botId: 'bot', actorKind: 'bot', name: 'Partner', role: 'owner', isOwned: owned, guestAccess: 'chat', accessRevision: 1 },
   ] } as BotGroupSummary;
 }
-beforeEach(() => {
-  vi.clearAllMocks(); mocks.manage.mockResolvedValue({ ok: true }); mocks.ownedBots.mockResolvedValue({ ok: true, bots: [] });
-  mocks.confirm.mockResolvedValue(true);
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { chatServer: mocks } } });
+
+it('appends original-name pinyin matches after existing matches and restores the roster on clear', () => {
+  const data = group();
+  const names = ['River', '俞', 'Mayu', 'Yuna', 'Yu', 'Yuri', 'Other', '山雨'];
+  data.members = names.map((name, index) => ({
+    ...data.members[0]!, botId: name, actorId: name, isSelf: index === 0,
+    name,
+    displayName: name === 'River' || name === 'Other' || name === '山雨' ? '周雨旎' : undefined,
+    department: name === 'Other' ? 'Yunnan' : undefined,
+  }));
+  renderAt(data);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const rows = within(screen.getByTestId('chat-group-members'));
+  const visibleNames = () => rows.getAllByText(text => names.includes(text)).map(node => node.textContent);
+  fireEvent.change(field('searchMembers'), { target: { value: 'YU' } });
+  expect(visibleNames()).toEqual(['Yu', 'Yuna', 'Yuri', 'Mayu', '俞', '山雨', 'Other', 'River']);
+  fireEvent.change(field('searchMembers'), { target: { value: '' } });
+  expect(visibleNames()).toEqual(names);
 });
 
-it('guides a sole owner to archive instead of offering an impossible leave', async () => {
-  const alone = group();
+it('orders group members by role and AI identity in the Members tab and keeps that order on search clear', () => {
+  const data = group();
+  data.members = [
+    { actorId: 'h1', botId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'other-bot', botId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'admin', botId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'my-bot', botId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'cindy', botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'owner', botId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'h2', botId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+  ];
+  const expected = ['Chris', 'Bryan', 'Cindy', '小满', 'ss5 (whoissp)', 'Timon', 'BigOrange'];
+  renderAt(data);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const rows = within(screen.getByTestId('chat-group-members'));
+  const visibleNames = () => rows.getAllByText(text => expected.includes(text)).map(node => node.textContent);
+  expect(visibleNames()).toEqual(expected);
+  fireEvent.change(field('searchMembers'), { target: { value: 'c' } });
+  expect(visibleNames()).toEqual(['Chris', 'Cindy']);
+  fireEvent.change(field('searchMembers'), { target: { value: '' } });
+  expect(visibleNames()).toEqual(expected);
+});
+
+it.each(['owner', 'admin'] as const)('lets a %s change member invitations without changing other group rules', async role => {
+  const initial = { ...group(), supportsMemberInvites: true, allowMemberInvites: false,
+    members: group().members.map(member => member.actorId === 'me' ? { ...member, role } : member) };
+  const view = renderAt(initial, 'manage');
+  fireEvent.click(screen.getByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: {
+    type: 'update', name: initial.name, topic: '', description: '', expectedRevision: 1, allowMemberInvites: true,
+  } }));
+  view.update({ ...initial, revision: 2, allowMemberInvites: true });
+  expect(screen.getByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' }).getAttribute('aria-checked')).toBe('true');
+});
+
+it('shows a group switch change at once and takes it back when the save is refused', async () => {
+  let finish!: (value: { ok: false; errorCode: string }) => void;
+  mocks.manage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const initial = { ...group(), supportsMemberInvites: true, allowMemberInvites: false,
+    members: group().members.map(member => member.actorId === 'me' ? { ...member, role: 'owner' as const } : member) };
+  renderAt(initial, 'manage');
+  const toggle = () => screen.getByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' });
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute('aria-checked')).toBe('true');
+  await act(async () => finish({ ok: false, errorCode: 'FORBIDDEN' }));
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByText('bots.groupChat.server.notAllowed')).toBeTruthy();
+});
+
+it('shows a role change at once and keeps the server role after a refusal', async () => {
+  let finish!: (value: { ok: boolean; errorCode?: string }) => void;
+  mocks.manage.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const value = group(true);
+  value.members[0]!.role = 'owner';
+  value.members.push({ ...value.members[0]!, actorId: 'peer', botId: 'peer', name: 'Peer', isSelf: false, isOwned: false, role: 'member', actorKind: 'human' });
+  renderAt(value);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const promote = async () => {
+    openMenu(screen.getByRole('button', { name: 'Peer' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: key('makeAdmin') }));
+  };
+  await promote();
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'member', actorId: 'peer', action: 'role', role: 'admin' } }));
+  expect(screen.getAllByText(new RegExp(key('admin'))).length).toBeGreaterThan(0);
+  await act(async () => finish({ ok: false, errorCode: 'FORBIDDEN' }));
+  expect(screen.queryAllByText(new RegExp(key('admin')))).toHaveLength(0);
+});
+
+it('hides member invitation controls from ordinary members and on older servers', () => {
+  const view = renderAt({ ...group(), supportsMemberInvites: true }, 'manage');
+  expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
+  view.update({ ...group(true), supportsMemberInvites: false });
+  expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
+});
+
+it.each(['owner', 'admin'] as const)('lets a %s toggle member @everyone permission from default off', async role => {
+  const initial = { ...group(), supportsMemberMentionAll: true, allowMemberMentionAll: false,
+    members: group().members.map(member => member.actorId === 'me' ? { ...member, role } : member) };
+  const view = renderAt(initial, 'manage');
+  const toggle = screen.getByRole('switch', { name: 'bots.groupChat.settings.allowMemberMentionAll' });
+  const section = toggle.closest('section');
+  expect(section?.textContent).toContain(key('memberPermissions'));
+  expect(section?.textContent).not.toContain(key('replies'));
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(toggle);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: {
+    type: 'update', name: initial.name, topic: '', description: '', expectedRevision: 1, allowMemberMentionAll: true,
+  } }));
+  view.update({ ...initial, revision: 2, allowMemberMentionAll: true });
+  expect(screen.getByRole('switch', { name: 'bots.groupChat.settings.allowMemberMentionAll' }).getAttribute('aria-checked')).toBe('true');
+});
+
+it('hides @everyone permission toggle from ordinary members and on older servers', () => {
+  const view = renderAt({ ...group(), supportsMemberMentionAll: true, allowMemberMentionAll: true }, 'manage');
+  expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberMentionAll' })).toBeNull();
+  view.update({ ...group(true), supportsMemberMentionAll: false });
+  expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberMentionAll' })).toBeNull();
+});
+function activeProfile(id: string, name: string, status = 'active') {
+  return { id, name, status, sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] };
+}
+it('lets an ordinary member move their group Cindy to a named computer', async () => {
+  const initial = { ...group(), assistantDeviceId: 'mac', assistantComputers: [{ id: 'mac', name: 'Studio' }, { id: 'win', name: 'Windows' }] };
+  const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
+  const picker = () => screen.getByRole('combobox', { name: key('assistantComputer') });
+  expect(picker().textContent).toContain('Studio');
+  fireEvent.click(picker());
+  fireEvent.click(screen.getByRole('option', { name: 'Windows' }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'assistantDevice', deviceId: 'win' } }));
+  rerender(<MemoryRouter><ChatGroupSettings group={{ ...initial, assistantDeviceId: 'win' }} /></MemoryRouter>);
+  expect(picker().textContent).toContain('Windows');
+});
+
+it('resolves directory names, filters retired devices, orders self/online first, and badges this computer in card and settings', async () => {
+  mocks.deviceList = [
+    { deviceId: 'offline-win', name: 'Office PC', online: false, isSelf: false },
+    { deviceId: 'online-mbp', name: 'Travel Mac', online: true, isSelf: false },
+    { deviceId: 'self-mac', name: 'Dash Studio', online: true, isSelf: true },
+  ];
+  mocks.registeredDeviceIds = new Set(['offline-win', 'online-mbp', 'self-mac']);
+  mocks.directoryAuthoritative = true;
+  const waitingGroup: BotGroupSummary = {
+    ...group(),
+    assistantDeviceId: null,
+    assistantSelfDeviceId: 'self-mac',
+    assistantComputers: [
+      { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+      { id: 'offline-win', name: 'WIN-RAW.local' },
+      { id: 'online-mbp', name: 'Dashs-MacBook-Pro.local' },
+      { id: 'self-mac', name: 'DashdeMac-Studio.local' },
+    ],
+    assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+  };
+  try {
+    const cardView = render(<BotGroupAssistantDeviceCard group={waitingGroup} />);
+    const cardPicker = within(cardView.container).getByRole('combobox', { name: key('assistantComputer') });
+    expect(cardPicker.textContent).toContain('Dash Studio');
+    expect(cardPicker.textContent).toContain(key('thisComputer'));
+    fireEvent.click(cardPicker);
+    const cardOptions = screen.getAllByRole('option').map(el => el.textContent ?? '');
+    expect(cardOptions).toEqual([
+      `Dash Studio${key('thisComputer')}`,
+      'Travel Mac',
+      'Office PC',
+    ]);
+    cardView.unmount();
+
+    render(<MemoryRouter><ChatGroupSettings group={{ ...waitingGroup, assistantDeviceId: 'self-mac' }} /></MemoryRouter>);
+    const settingsPicker = screen.getByRole('combobox', { name: key('assistantComputer') });
+    expect(settingsPicker.textContent).toContain('Dash Studio');
+    expect(settingsPicker.textContent).toContain(key('thisComputer'));
+    fireEvent.click(settingsPicker);
+    const settingsOptions = screen.getAllByRole('option').map(el => el.textContent ?? '');
+    expect(settingsOptions).toEqual([
+      `Dash Studio${key('thisComputer')}`,
+      'Travel Mac',
+      'Office PC',
+    ]);
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+    mocks.directoryAuthoritative = false;
+  }
+});
+
+it('keeps a newly available computer selectable when the current directory is partial', () => {
+  mocks.deviceList = [{ deviceId: 'self', name: 'Studio', isSelf: true }];
+  mocks.registeredDeviceIds = new Set(['self']);
+  try {
+    render(<BotGroupAssistantDeviceCard group={{
+      ...group(),
+      assistantDeviceId: null,
+      assistantComputers: [{ id: 'self', name: 'Studio' }, { id: 'new', name: 'New Mac' }],
+      assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+    }} />);
+    fireEvent.click(screen.getByRole('combobox', { name: key('assistantComputer') }));
+    expect(screen.getByRole('option', { name: 'New Mac' })).toBeTruthy();
+  } finally {
+    mocks.deviceList = null;
+    mocks.registeredDeviceIds = null;
+  }
+});
+
+it('lets an ordinary member choose notifications and follows the confirmed cross-device value', async () => {
+  const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'all' as const };
+  const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
+  const label = key('notifications.title');
+  fireEvent.click(screen.getByRole('combobox', { name: label }));
+  fireEvent.click(screen.getByRole('option', { name: key('notifications.mentions') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'notifications', mode: 'mentions' } }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  rerender(<MemoryRouter><ChatGroupSettings group={{ ...initial, notificationMode: 'mentions' }} /></MemoryRouter>);
+  expect(screen.getByRole('combobox', { name: label }).textContent).toContain(key('notifications.mentions'));
+});
+it('saves the currently displayed inherited mode as an explicit preference', async () => {
+  const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'mentions' as const, notificationModeInherited: true };
+  const view = renderAt(initial);
+  const control = screen.getByRole('combobox', { name: key('notifications.title') });
+  expect(control.textContent).toContain(key('notifications.mentions'));
+  openMenu(control);
+  fireEvent.keyDown(screen.getByRole('option', { name: key('notifications.mentions') }), { key: 'Enter' });
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'notifications', mode: 'mentions' } }));
+  await waitFor(() => expect(control.hasAttribute('disabled')).toBe(false));
+  view.update({ ...initial, notificationModeInherited: false });
+  openMenu(control);
+  fireEvent.keyDown(screen.getByRole('option', { name: key('notifications.mentions') }), { key: 'Enter' });
+  expect(mocks.manage).toHaveBeenCalledTimes(1);
+});
+it('shows the chosen notification value while saving and returns to the confirmed one after rejection', async () => {
+  let finish!: (value: { ok: false; errorCode: string }) => void;
+  mocks.manage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<MemoryRouter><ChatGroupSettings group={{ ...group(), supportsNotificationSettings: true, notificationMode: 'all' }} /></MemoryRouter>);
+  const control = screen.getByRole('combobox', { name: key('notifications.title') }) as HTMLButtonElement;
+  fireEvent.click(control);
+  fireEvent.click(screen.getByRole('option', { name: key('notifications.none') }));
+  expect(control.disabled).toBe(true);
+  expect(control.textContent).toContain(key('notifications.none'));
+  await act(async () => finish({ ok: false, errorCode: 'REQUEST_FAILED' }));
+  expect(control.disabled).toBe(false);
+  expect(control.textContent).toContain(key('notifications.all'));
+  expect(screen.getByRole('alert').textContent).toBe(key('notifications.saveFailed'));
+});
+it('hides the notification control on older servers', async () => {
+  await act(async () => { render(<MemoryRouter><ChatGroupSettings group={group()} /></MemoryRouter>); });
+  expect(screen.queryByRole('combobox', { name: key('notifications.title') })).toBeNull();
+});
+it('clears an uncertain save error when server readback confirms the choice', async () => {
+  mocks.manage.mockRejectedValueOnce(new Error('Lost acknowledgement'));
+  const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'all' as const };
+  const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('combobox', { name: key('notifications.title') }));
+  fireEvent.click(screen.getByRole('option', { name: key('notifications.mentions') }));
+  await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+  rerender(<MemoryRouter><ChatGroupSettings group={{ ...initial, notificationMode: 'mentions' }} /></MemoryRouter>);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+beforeEach(() => {
+  const nativeAbortController = transferableAbortController();
+  vi.stubGlobal('AbortController', nativeAbortController.constructor);
+  vi.stubGlobal('AbortSignal', nativeAbortController.signal.constructor);
+  profiles.list = [activeProfile('bot', 'Partner')];
+  vi.clearAllMocks(); mocks.manage.mockResolvedValue({ ok: true }); mocks.ownedBots.mockResolvedValue({ ok: true, bots: [] });
+  mocks.confirm.mockResolvedValue(true);
+  mocks.ownerGeneration = 1;
+  mocks.demotedBotIds = [];
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      maker: {
+        chatServer: mocks,
+        updateBotGroup: mocks.updateBotGroup,
+        groupBotSettingsList: mocks.groupBotSettingsList,
+        groupBotSettingsGet: mocks.groupBotSettingsGet,
+        groupBotSettingsSet: mocks.groupBotSettingsSet,
+        groupBotSettingsResumeGuests: mocks.groupBotSettingsResume,
+      },
+    },
+  });
+});
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+}
+function renderGroupEntry(groupValue: BotGroupSummary, page: string) {
+  return render(<RouterProvider router={createMemoryRouter([
+    { path: '/bots/groups/:groupId', element: <><div data-testid="group-chat" /><LocationProbe /><ChatGroupSettings group={groupValue} /><BotSettingsDrawer /></> },
+    { path: '/bots/list', element: <LocationProbe /> },
+    { path: '/bots/:botId', element: <><LocationProbe /><BotSettingsDrawer /></> },
+    { path: '*', element: <LocationProbe /> },
+  ], { initialEntries: [`/bots/groups/room?groupSettings=1&groupSettingsPage=${encodeURIComponent(page)}`] })} />);
+}
+
+it('offers sole owner direct leave-and-dissolve and removes pinned group on archive', async () => {
+  expect(writePinnedBotGroups('owner', { room: 10, other: 20 })).toBe(true);
+  const alone = { ...group(), supportsDissolve: true };
   alone.members = [{ ...alone.members[0]!, role: 'owner' }];
-  render(<MemoryRouter><ChatGroupSettings group={alone} /></MemoryRouter>);
-  expect(screen.queryByRole('button', { name: key('leave') })).toBeNull();
-  expect(screen.getByText(key('soleOwnerHint'))).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: key('archive') }));
+  const view = renderAt(alone);
+  expect(screen.queryByRole('button', { name: LEAVE })).toBeNull();
+  expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
+  expect(row('bots.groupChat.lifecycle.leaveAndDissolve')).toBeTruthy();
+  fireEvent.click(row(key('manage')));
+  fireEvent.click(row(key('archive')));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room',
     action: { type: 'archive', archived: true, expectedRevision: 1 },
   }));
@@ -39,65 +550,234 @@ it('guides a sole owner to archive instead of offering an impossible leave', asy
     description: key('archiveHint'), confirmText: key('archive'),
   }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+
+  view.unmount();
+  renderAt({ ...alone, archived: true }, 'manage');
+  fireEvent.click(row(key('unarchive')));
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+  writePinnedBotGroups('owner', {});
 });
 
 it('keeps a sole archived owner in the group and offers restoring its history', async () => {
   const alone = group();
   alone.archived = true;
   alone.members = [{ ...alone.members[0]!, role: 'owner' }];
-  render(<MemoryRouter><ChatGroupSettings group={alone} /></MemoryRouter>);
-  expect(screen.queryByRole('button', { name: key('leave') })).toBeNull();
+  renderAt(alone, 'manage');
+  expect(queryRow(LEAVE)).toBeNull();
   expect(screen.queryByText(key('soleOwnerHint'))).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: key('unarchive') }));
+  fireEvent.click(row(key('unarchive')));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room',
     action: { type: 'archive', archived: false, expectedRevision: 1 },
   }));
 });
-afterEach(cleanup);
-it('lets a member change their own nickname while keeping another owner’s grant read-only', async () => {
-  render(<MemoryRouter><ChatGroupSettings group={group()} /></MemoryRouter>);
-  expect((screen.getByRole('textbox', { name: key('name') }) as HTMLInputElement).disabled).toBe(true);
-  expect((screen.getByRole('combobox', { name: key('guestAccess') }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.queryByRole('button', { name: key('configureCapabilities') })).toBeNull();
-  fireEvent.change(screen.getByRole('textbox', { name: key('nickname') }), { target: { value: 'Group name' } });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+it('edits only this member avatar and hides editing on older servers', async () => {
+  const view = renderAt(group(), 'profile');
+  expect(screen.queryByRole('button', { name: key('editProfile') })).toBeNull();
+  expect(screen.queryByRole('button', { name: key('groupAvatar') })).toBeNull();
+  view.update({ ...group(), supportsMemberAvatar: true });
+  fireEvent.click(screen.getByRole('button', { name: key('groupAvatar') }));
+  fireEvent.click(screen.getByRole('button', { name: key('groupAvatarHint') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room', action: { type: 'avatar', actorId: 'me', avatar: { type: 'reset' } },
+  }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+});
+it('lets owners and admins change the group picture on servers that support it', async () => {
+  const admin = (value: BotGroupSummary): BotGroupSummary => ({ ...value, members: value.members.map(member => member.isSelf ? { ...member, role: 'admin' } : member) });
+  const view = renderAt({ ...group(), supportsGroupAvatar: true });
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update(admin(group()));
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update({ ...admin(group()), supportsGroupAvatar: true, archived: true });
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update({ ...admin(group()), supportsGroupAvatar: true, avatarUrl: 'https://example.com/group.png' });
+  fireEvent.click(screen.getByRole('button', { name: key('changeGroupPicture') }));
+  fireEvent.click(screen.getByRole('button', { name: key('groupPictureHint') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'groupAvatar', avatar: { type: 'reset' } } }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+});
+it('lets a member change their own nickname while group management and another owner’s grant stay out of reach', async () => {
+  renderAt(group(), 'edit');
+  expect(screen.queryByRole('textbox', { name: key('name') })).toBeNull();
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('groupSettingsPage'));
+  expect(queryRow(key('manage'))).toBeNull();
+  expect(queryRow('Partner')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  expect(screen.queryByRole('button', { name: 'Partner' })).toBeNull();
+  expect(screen.getByText(`${key('teammateTag')} · ${key('accessChat')}`)).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: key('tabSettings') }));
+  fireEvent.click(row('My name'));
+  fireEvent.change(field('nickname'), { target: { value: 'Group name' } });
   fireEvent.click(screen.getByRole('button', { name: key('save') }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'nickname', actorId: 'me', nickname: 'Group name' } }));
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('groupSettingsPage'));
 });
+it('lets an ordinary member withdraw their own companion, keeping failed removal retryable', async () => {
+  const value = group(true); value.members[1]!.role = 'member';
+  value.round = { status: 'running', speakers: [{ botId: 'bot', sessionId: 'lane', activity: 'reply' }], canContinue: false };
+  renderAt(value, 'companion:bot');
+  mocks.confirm.mockResolvedValueOnce(false);
+  fireEvent.click(row(key('removeOwn')));
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  expect(mocks.manage).not.toHaveBeenCalled();
+  mocks.manage.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_FAILED' });
+  fireEvent.click(row(key('removeOwn')));
+  await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+  expect(screen.getByTestId('location').textContent).toContain('companion');
+  expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ confirmText: key('stopAndRemove'),
+    description: `${key('removeOwnHint')}:Partner\n\n${key('removeOwnActiveHint')}` }));
+  fireEvent.click(row(key('removeOwn')));
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('groupSettingsPage'));
+  expect(mocks.manage).toHaveBeenLastCalledWith({ groupId: 'room', action: { type: 'member', actorId: 'bot', action: 'remove' } });
+});
+
 it('lets a companion owner manage a group owned by their companion', async () => {
-  render(<MemoryRouter><ChatGroupSettings group={group(true)} /></MemoryRouter>);
-  expect((screen.getByRole('textbox', { name: key('name') }) as HTMLInputElement).disabled).toBe(false);
-  expect((screen.getByRole('combobox', { name: key('guestAccess') }) as HTMLButtonElement).disabled).toBe(false);
-  expect(screen.getByRole('button', { name: key('configureCapabilities') })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: /My name/ }));
-  expect(screen.getByRole('button', { name: key('transfer') })).toBeTruthy();
-  await waitFor(() => expect(mocks.ownedBots).toHaveBeenCalled());
+  const view = renderAt(group(true), 'companion:bot');
+  expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
+  const radios = screen.getAllByRole('radio') as HTMLButtonElement[];
+  expect(radios.length).toBe(6);
+  expect(radios.every(radio => !radio.disabled)).toBe(true);
+  expect(row(`${key('capabilitiesRow')}:Partner`)).toBeTruthy();
+  view.unmount();
+  renderAt(group(true));
+  expect(row(key('manage'))).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  openMenu(screen.getByRole('button', { name: 'My name' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: key('transfer') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'transfer', actorId: 'me' } }));
+});
+it('offers ownership transfer only to human members', async () => {
+  const value = group(true);
+  value.members[0]!.role = 'owner';
+  value.members[1]!.role = 'member';
+  value.members.push({ ...value.members[0]!, actorId: 'peer', botId: 'peer', name: 'Peer', isSelf: false, isOwned: false, role: 'member' });
+  renderAt(value);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  openMenu(screen.getByRole('button', { name: 'Partner' }));
+  expect(await screen.findByRole('menuitem', { name: key('makeAdmin') })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: key('transfer') })).toBeNull();
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  openMenu(screen.getByRole('button', { name: 'Peer' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: key('transfer') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'transfer', actorId: 'peer' } }));
 });
 it('labels reply and speaking modes with the same words as the local group settings', () => {
-  render(<MemoryRouter><ChatGroupSettings group={{ ...group(true), replyMode: 'all', speakingMode: 'auto' }} /></MemoryRouter>);
+  renderAt({ ...group(true), replyMode: 'all', speakingMode: 'auto' }, 'manage');
   expect(screen.getByRole('combobox', { name: 'bots.groupChat.settings.replyMode' }).textContent).toContain('bots.groupChat.settings.replyModeAll');
   expect(screen.getByRole('combobox', { name: 'bots.groupChat.settings.speakingMode' }).textContent).toContain('bots.groupChat.settings.speakingModeAuto');
   expect(screen.queryByText(key('replyMode'))).toBeNull();
 });
 
-it('does not offer leaving when this account owns every group owner, including its companion', async () => {
-  render(<MemoryRouter><ChatGroupSettings group={group(true)} /></MemoryRouter>);
-  expect(screen.queryByRole('button', { name: key('leave') })).toBeNull();
-  expect(screen.getByRole('button', { name: key('archive') })).toBeTruthy();
-  await waitFor(() => expect(mocks.ownedBots).toHaveBeenCalled());
+it('keeps reply mode and 分工 settings for single-speaker groups and saves mention-only replies', async () => {
+  renderAt({ ...group(true), singleSpeaker: true, replyMode: 'all', speakingMode: 'auto', topic: 'Topic' }, 'manage');
+  expect(screen.queryByRole('combobox', { name: 'bots.groupChat.settings.speakingMode' })).toBeNull();
+  expect(screen.queryByRole('combobox', { name: 'bots.groupChat.organizer' })).toBeNull();
+  expect(screen.getByText(key('projectFolder'))).toBeTruthy();
+  fireEvent.click(screen.getByRole('combobox', { name: 'bots.groupChat.settings.replyMode' }));
+  fireEvent.click(screen.getByRole('option', { name: 'bots.groupChat.settings.replyModeMentioned' }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: {
+    type: 'update', name: 'Team', topic: 'Topic', description: '', responseMode: 'mentioned', speakingMode: 'auto', expectedRevision: 1,
+  } }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(screen.getByRole('combobox', { name: 'bots.groupChat.settings.replyMode' }).textContent).toContain('bots.groupChat.settings.replyModeMentioned');
+});
+
+it('saves the group repository from the project section', async () => {
+  renderAt({ ...group(true), supportsGroupProject: true, project: null }, 'manage');
+  const input = screen.getByRole('textbox', { name: key('githubRepo') });
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: 'https://github.com/makecindy/cindy.git' } });
+  fireEvent.blur(input);
+  await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'room', repository: 'makecindy/cindy' }));
+  for (const value of ['not a repo', 'https://gitlab.example.com/platform/cindy']) {
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+  }
+  expect(mocks.updateBotGroup).toHaveBeenCalledOnce();
+});
+
+it('saves a GitLab or CNB repository link where the server keeps any git host', async () => {
+  renderAt({ ...group(true), supportsGroupProject: true, supportsGroupProjectGit: true, project: null }, 'manage');
+  const input = screen.getByRole('textbox', { name: key('repository') });
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: 'https://gitlab.example.com/platform/cindy.git' } });
+  fireEvent.blur(input);
+  await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'room', repository: 'gitlab.example.com/platform/cindy' }));
+  expect((input as HTMLInputElement).value).toBe('gitlab.example.com/platform/cindy');
+});
+
+const SHARED = 'bots.groupChat.settings.';
+const sectionOf = (element: HTMLElement) => element.closest('section')!.querySelector('h2, h3')!.textContent;
+it.each([
+  ['an older server', undefined, `${SHARED}replyModeAll`, `${SHARED}replyModeNote`],
+  ['the group Cindy on', true, key('replyModeAssistant'), key('replyModeAssistantNote')],
+  ['the group Cindy off', false, `${SHARED}replyModeAll`, `${SHARED}replyModeNote`],
+] as const)('describes who answers unaddressed messages on %s', async (_case, enabled, allLabel, replyHint) => {
+  const cindy = { actorId: 'cindy', botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const, role: 'member' as const };
+  const members = group(true).members.map(member => ({ ...member, status: 'active' as const }));
+  renderAt({ ...group(true), singleSpeaker: true, supportsGroupProject: true, project: { kind: 'github', repo: 'makecindy/cindy' },
+    replyMode: 'all', autoContinue: false, organizerBotId: 'bot',
+    members: enabled === undefined ? members : [...members, cindy], ...(enabled === undefined ? {} : { supportsGroupAssistant: true, assistantEnabled: enabled }) }, 'manage');
+  expect(screen.getByText(replyHint)).toBeTruthy();
+  fireEvent.click(screen.getByRole('combobox', { name: `${SHARED}replyMode` }));
+  expect(screen.getByRole('option', { name: allLabel })).toBeTruthy();
+  const toggle = screen.queryByTestId('bot-group-assistant');
+  if (enabled === undefined) { expect(toggle).toBeNull(); return; }
+  fireEvent.keyDown(screen.getAllByRole('option')[0]!, { key: 'Escape' });
+  fireEvent.click(toggle!);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: expect.objectContaining({ type: 'update', assistant: !enabled, expectedRevision: 1 }) }));
+});
+
+it('offers sole human owner one-step leave-and-dissolve even when their own companions are present', async () => {
+  renderAt({ ...group(true), supportsDissolve: true });
+  expect(screen.queryByRole('button', { name: LEAVE })).toBeNull();
+  expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
+  fireEvent.click(row('bots.groupChat.lifecycle.leaveAndDissolve'));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'dissolve', expectedRevision: 1 } }));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: 'bots.groupChat.lifecycle.leaveAndDissolveNote', confirmVariant: 'destructive' }));
+  expect(row(key('manage'))).toBeTruthy();
+});
+
+it('lets an owner with other human members transfer ownership and leave in one dialog step, defaulting to admin', async () => {
+  const peerMember = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Early Member', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
+  const peerAdmin = { actorId: 'u2', botId: 'u2', actorKind: 'human' as const, name: 'Group Admin', avatar: '', avatarColor: 'green', status: 'active' as const, isOwned: false, role: 'admin' as const };
+  renderAt({
+    ...group(true),
+    supportsDissolve: true,
+    members: [...group(true).members, peerMember, peerAdmin],
+  });
+  fireEvent.click(row(LEAVE));
+  const adminRadio = await screen.findByTestId('chat-group-transfer-candidate-u2');
+  const memberRadio = screen.getByTestId('chat-group-transfer-candidate-u1');
+  expect(adminRadio.getAttribute('aria-checked')).toBe('true');
+  expect(memberRadio.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(memberRadio);
+  expect(memberRadio.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(screen.getByTestId('chat-group-transfer-leave-confirm'));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room',
+    action: { type: 'member', actorId: 'me', action: 'leave', transferToActorId: 'u1' },
+  }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
 });
 
 it('uses the existing member leave action without changing the group archive state', async () => {
-  render(<MemoryRouter><ChatGroupSettings group={group()} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: key('leave') }));
+  renderAt(group());
+  fireEvent.click(row(LEAVE));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'member', actorId: 'me', action: 'leave' } }));
-  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ presentation: 'standard', description: key('leaveHint'), confirmVariant: 'destructive' }));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: key('leaveHint'), confirmVariant: 'destructive' }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
 });
 
 it('keeps membership untouched when the leave confirmation is cancelled', async () => {
   mocks.confirm.mockResolvedValue(false);
-  render(<MemoryRouter><ChatGroupSettings group={group()} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: key('leave') }));
+  renderAt(group());
+  fireEvent.click(row(LEAVE));
   await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
   expect(mocks.manage).not.toHaveBeenCalled();
   expect(mocks.refresh).not.toHaveBeenCalled();
@@ -105,33 +785,246 @@ it('keeps membership untouched when the leave confirmation is cancelled', async 
 
 it('keeps the group visible and reports a server rejection of leaving', async () => {
   mocks.manage.mockResolvedValue({ ok: false, errorCode: 'LAST_OWNER' });
-  render(<MemoryRouter><ChatGroupSettings group={group()} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: key('leave') }));
+  renderAt(group());
+  fireEvent.click(row(LEAVE));
   await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-  expect(screen.getByRole('button', { name: key('leave') })).toBeTruthy();
+  expect(row(LEAVE)).toBeTruthy();
   expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
-it('confirms irreversible dissolution separately from archive and refreshes after success', async () => {
-  render(<MemoryRouter><ChatGroupSettings group={{ ...group(true), supportsDissolve: true, supportsListRemoval: true }} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.lifecycle.dissolve' }));
+it('confirms irreversible dissolution directly from main settings and refreshes after success', async () => {
+  const peer = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Peer', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
+  renderAt({ ...group(true), supportsDissolve: true, supportsListRemoval: true, members: [...group(true).members, peer] });
+  fireEvent.click(row('bots.groupChat.lifecycle.dissolve'));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'dissolve', expectedRevision: 1 } }));
   expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: 'bots.groupChat.lifecycle.dissolveNote', confirmVariant: 'destructive' }));
 });
 it('disables unsupported lifecycle actions and terminal edits without offering unarchive', async () => {
-  const rendered = render(<MemoryRouter><ChatGroupSettings group={group(true)} /></MemoryRouter>);
-  expect((screen.getByRole('button', { name: 'bots.groupChat.lifecycle.dissolve' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole('button', { name: 'bots.groupChat.lifecycle.hide' }) as HTMLButtonElement).disabled).toBe(true);
-  rendered.rerender(<MemoryRouter><ChatGroupSettings group={{ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: true }} /></MemoryRouter>);
-  expect(screen.queryByRole('button', { name: key('unarchive') })).toBeNull();
-  expect((screen.getByRole('textbox', { name: key('nickname') }) as HTMLInputElement).disabled).toBe(true);
-  expect((screen.getByRole('button', { name: 'bots.groupChat.lifecycle.hide' }) as HTMLButtonElement).disabled).toBe(false);
-  await waitFor(() => expect(mocks.ownedBots).toHaveBeenCalled());
+  const peer = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Peer', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
+  const settled = renderAt({ ...group(true), members: [...group(true).members, peer] });
+  expect((row('bots.groupChat.lifecycle.dissolve') as HTMLButtonElement).disabled).toBe(true);
+  expect(queryRow('bots.groupChat.lifecycle.hide')).toBeNull();
+  settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: false });
+  expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(true);
+  settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: true });
+  expect(queryRow(key('manage'))).toBeNull();
+  expect(queryRow(key('unarchive'))).toBeNull();
+  expect(queryRow('My name')).toBeNull();
+  expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(false);
 });
 it('does not refresh or remove the list on failed personal removal', async () => {
   mocks.manage.mockResolvedValue({ ok: false, errorCode: 'REVISION_CONFLICT' });
-  render(<MemoryRouter><ChatGroupSettings group={{ ...group(), supportsListRemoval: true }} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.lifecycle.hide' }));
+  renderAt({ ...group(), archived: true, supportsListRemoval: true });
+  fireEvent.click(row('bots.groupChat.lifecycle.hide'));
   await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
   expect(mocks.refresh).not.toHaveBeenCalled();
+});
+
+it('gives every member the same invite menu: a friends link only with permission, own teammates one click away', async () => {
+  mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'bot', botId: 'bot', name: 'Partner' }, { actorId: 'spare', botId: 'spare', name: 'Spare' }] });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.testid === 'chat-group-invite-bots' ? 296 : 0;
+  });
+  try {
+    renderAt({ ...group(true), members: [{ ...group().members[0]! }, { ...group(true).members[1]!, role: 'member' }] });
+    openMenu(screen.getByTestId('chat-group-invite'));
+    const friends = await screen.findByRole('menuitem', { name: name => name.startsWith(key('inviteFriendsItem')) });
+    expect([friends.getAttribute('aria-disabled'), friends.textContent?.includes(key('inviteFriendsLocked'))]).toEqual(['true', true]);
+    fireEvent.click(screen.getByRole('menuitem', { name: name => name.startsWith(key('inviteBotsItem')) }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Spare' }));
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'member', actorId: 'spare', action: 'invite' } }));
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(`${key('inviteBotsAdded')}:Spare`);
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('menuitem', { name: 'Partner' })).toBeNull();
+  } finally { height.mockRestore(); }
+});
+
+it('keeps the original group mounted when opening and closing another owned companion’s capability settings', async () => {
+  profiles.list = [activeProfile('bot', 'Partner'), activeProfile('other', 'Other')];
+  const room = group(true);
+  room.members = [...room.members, {
+    actorId: 'other', botId: 'other', actorKind: 'bot', name: 'Other', role: 'member', isOwned: true, guestAccess: 'chat', accessRevision: 1,
+    avatar: 'bot', avatarColor: 'blue', status: 'active',
+  }];
+  renderGroupEntry(room, 'companion:other');
+  fireEvent.click(row(`${key('capabilitiesRow')}:Other`));
+  const opened = screen.getByTestId('location').textContent ?? '';
+  const settings = screen.queryByTestId('bot-settings');
+  const dialog = screen.queryByRole('dialog');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect({
+    opened,
+    botId: settings?.getAttribute('data-bot-id'),
+    page: settings?.getAttribute('data-initial-page'),
+    scope: dialog?.textContent?.includes(`${key('capabilityScope')}:Other`) ?? false,
+    closed: screen.getByTestId('location').textContent,
+    groupMounted: screen.queryByTestId('group-chat') !== null,
+  }).toEqual({
+    opened: expect.stringContaining('/bots/groups/room?'),
+    botId: 'other',
+    page: 'capabilities',
+    scope: true,
+    closed: '/bots/groups/room',
+    groupMounted: true,
+  });
+});
+
+it('returns a paused companion’s capability settings to the original group instead of the teammate list', async () => {
+  profiles.list = [activeProfile('bot', 'Partner', 'paused')];
+  renderGroupEntry(group(true), 'companion:bot');
+  fireEvent.click(row(`${key('capabilitiesRow')}:Partner`));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByTestId('location').textContent).toBe('/bots/groups/room');
+  expect(screen.getByTestId('group-chat')).toBeTruthy();
+});
+
+it('keeps the private chat settings entry on that companion', async () => {
+  profiles.list = [activeProfile('bot', 'Partner'), activeProfile('other', 'Other')];
+  render(<RouterProvider router={createMemoryRouter([
+    { path: '/bots/:botId', element: <><LocationProbe /><BotSettingsDrawer /></> },
+    { path: '/bots/groups/:groupId', element: <LocationProbe /> },
+  ], { initialEntries: ['/bots/bot?settings=1&settingsPage=capabilities&settingsBot=other'] })} />);
+  expect(screen.getByTestId('bot-settings').getAttribute('data-bot-id')).toBe('bot');
+  expect(screen.getByTestId('bot-settings').getAttribute('data-initial-page')).toBe('capabilities');
+  expect(screen.queryByText(`${key('capabilityScope')}:Other`)).toBeNull();
+  expect(screen.queryByText(`${key('capabilityScope')}:Partner`)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const closed = new URL(screen.getByTestId('location').textContent ?? '', 'https://cindy.local');
+  expect(closed.pathname).toBe('/bots/bot');
+  expect(closed.searchParams.get('settings')).toBeNull();
+});
+
+it('supports left-click and right-click @-mention in the Members tab without adding management buttons for non-managers', async () => {
+  const onMention = vi.fn();
+  const data: BotGroupSummary = {
+    ...group(),
+    assistantEnabled: true,
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'My name', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'lin', botId: 'lin', actorKind: 'human', isSelf: false, name: 'Lin', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'paused-bot', botId: 'paused-bot', actorKind: 'bot', isOwned: false, name: 'Sleepy', role: 'member', status: 'paused', avatar: '', avatarColor: '' },
+    ],
+  };
+  render(<MemoryRouter><ChatGroupSettings group={data} onMentionMember={onMention} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const membersSection = within(screen.getByTestId('chat-group-members'));
+  expect(membersSection.queryByTestId('chat-group-member-menu')).toBeNull();
+  const mentionButtons = membersSection.getAllByRole('button', { name: 'bots.groupChat.mention.memberAction:Lin' });
+  expect(mentionButtons).toHaveLength(2);
+  fireEvent.click(mentionButtons[1]!);
+  expect(onMention).toHaveBeenCalledWith(expect.objectContaining({ botId: 'lin' }));
+  expect(membersSection.queryByRole('button', { name: 'bots.groupChat.mention.memberAction:My name' })).toBeNull();
+  expect(membersSection.queryByRole('button', { name: 'bots.groupChat.mention.memberAction:Sleepy' })).toBeNull();
+  fireEvent.contextMenu(screen.getByText('Lin'), { clientX: 100, clientY: 120 });
+  const mentionItem = await screen.findByRole('menuitem', { name: 'bots.groupChat.mention.memberAction:Lin' });
+  fireEvent.click(mentionItem);
+  expect(onMention).toHaveBeenCalledTimes(2);
+});
+
+it('reads the saved remote model from its own catalog and follows the profile again on reset', async () => {
+  renderAt(group(true), 'companion:bot');
+  await screen.findByTestId('chat-group-bot-controls');
+  await waitFor(() => expect(mocks.groupBotSettingsGet).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('button', { name: 'Select remote model' }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: 'room', botId: 'bot', patch: { modelRoute: expect.objectContaining({
+      model: 'remote-opus', providerId: 'remote-sub', agentDeviceId: 'linux',
+    }) },
+  }));
+  expect(screen.getByTestId('mock-model-selector').getAttribute('data-device')).toBe('linux');
+  fireEvent.click(screen.getByRole('button', { name: key('botControls.model.resetToBot') }));
+  await waitFor(() => expect(screen.getByTestId('mock-model-selector').hasAttribute('data-device')).toBe(false));
+});
+
+it.each(['group-home', 'demoted-copy'])('keeps local-only override controls off a remote companion: %s', async source => {
+  const data = group(true);
+  if (source === 'group-home') data.members[1]!.homeDeviceId = 'win-b';
+  else mocks.demotedBotIds = ['bot'];
+  renderAt(data, 'companion:bot');
+  expect(await screen.findByText(key('removeOwn'))).toBeTruthy();
+  expect(screen.queryByTestId('chat-group-bot-controls')).toBeNull();
+  expect(mocks.groupBotSettingsGet).not.toHaveBeenCalled();
+});
+
+it('renders full per-group companion controls and persists prompt, read-only project tier, and guest resume', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  mocks.groupBotSettingsGet.mockResolvedValueOnce({
+    settings: {
+      projectMode: 'follow',
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all',
+      trustedMemberIds: [],
+      guestPermission: 'chat',
+      idleGuestLimitEnabled: true,
+      idleGuestLimitMax: 3,
+    },
+    runtime: { consecutiveGuestReplies: 3, guestPaused: true, lastOwnerSeq: '10' },
+    effectiveProjectDir: '/repos/cindy',
+    availableProjects: [{ path: '/repos/cindy', name: 'cindy' }],
+  });
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'lin', botId: 'lin', actorKind: 'human', isSelf: false, name: 'Lin', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
+
+  const resumeBtn = await screen.findByRole('button', { name: bc('idleLimit.resume') }) as HTMLButtonElement;
+  await waitFor(() => expect(resumeBtn.disabled).toBe(false));
+  fireEvent.click(resumeBtn);
+  await waitFor(() => expect(mocks.groupBotSettingsResume).toHaveBeenCalledWith({ groupId: data.id, botId: 'bot' }));
+
+  fireEvent.click(screen.getByRole('button', { name: bc('systemPrompt.edit') }));
+  const saveBtn = await screen.findByRole('button', { name: key('save') });
+  const promptInput = screen.getByPlaceholderText(bc('systemPrompt.placeholder'));
+  fireEvent.change(promptInput, { target: { value: 'Keep answers brief and Cindy-only.' } });
+  fireEvent.click(saveBtn);
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: data.id,
+    botId: 'bot',
+    patch: { systemPrompt: 'Keep answers brief and Cindy-only.' },
+  }));
+
+  fireEvent.click(screen.getByRole('radio', { name: new RegExp(bc('guestPerm.readOnlyTitle')) }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: data.id,
+    action: { type: 'botAccess', actorId: 'bot-actor', access: 'tools', expectedRevision: 2 },
+  }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: data.id,
+    botId: 'bot',
+    patch: { guestPermission: 'read-only-project' },
+  }));
+});
+
+it('drops a guest permission confirmed after the account changed', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  let answer!: (confirmed: boolean) => void;
+  mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  const radio = await screen.findByRole('radio', { name: new RegExp(bc('guestPerm.sameAsOwnerTitle')) }) as HTMLInputElement;
+  await waitFor(() => expect(radio.disabled).toBe(false));
+  fireEvent.click(radio);
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  mocks.ownerGeneration = 2;
+  await act(async () => { answer(true); });
+  expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
+  expect(mocks.manage).not.toHaveBeenCalled();
 });

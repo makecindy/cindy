@@ -293,7 +293,6 @@ test("a stale fork does not count upstream commits as local work, including from
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "related-git-base-"));
 	const repo = path.join(root, "repo");
 	fs.mkdirSync(repo);
-	// Git for Windows cannot open Node's \\.\nul device path as a config file.
 	const globalConfig = path.join(root, "empty.gitconfig");
 	fs.writeFileSync(globalConfig, "");
 	const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: globalConfig };

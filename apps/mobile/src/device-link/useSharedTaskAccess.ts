@@ -9,11 +9,10 @@ import { useSharedTaskApi } from './useSharedTaskApi';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import { watchSharedTaskAccess } from './sharedTaskAccessWatch';
 
-/** Only the foreground guest task reconciles membership; other peers are untouched. */
 export function useSharedTaskAccess(deviceId: string | undefined, sessionId: string, appActive: boolean) {
   const api = useSharedTaskApi();
   const { accountGeneration } = useAuth();
-  const { status, sharedTaskAvailable, closeLink } = useDeviceLink();
+  const { status, sharedTaskAvailable, closeLink } = useDeviceLink(deviceId);
   useFocusEffect(useCallback(() => {
     const peer = deviceId ? parseSharedTaskPeer(deviceId) : null;
     if (!appActive || status !== 'online' || sharedTaskAvailable !== true

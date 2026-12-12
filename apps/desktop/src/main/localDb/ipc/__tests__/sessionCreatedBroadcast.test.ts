@@ -48,6 +48,18 @@ describe('emitSessionCreated', () => {
     expect(h.tap).toHaveBeenCalledWith('local-db:sessions:created', { sessionId: 's1' });
     expect(h.send).toHaveBeenCalledWith('local-db:sessions:created', { sessionId: 's1' });
   });
+
+  it('forwards includeArchived when the list change may affect archived sessions', () => {
+    emitSessionCreated('s2', { includeArchived: true });
+    expect(h.tap).toHaveBeenCalledWith('local-db:sessions:created', {
+      sessionId: 's2',
+      includeArchived: true,
+    });
+    expect(h.send).toHaveBeenCalledWith('local-db:sessions:created', {
+      sessionId: 's2',
+      includeArchived: true,
+    });
+  });
 });
 
 describe('sessions:created 唯一出口', () => {

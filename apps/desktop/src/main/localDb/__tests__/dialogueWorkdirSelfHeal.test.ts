@@ -27,7 +27,6 @@ describe('matchDialogueWorkspacePath', () => {
   });
 
   it('matches forward-slash storage form paths against a platform-joined root', () => {
-    // DB 存的是 storage 规范形(永远 forward slash);root 来自 path.join。
     const stored = `${root.split(path.sep).join('/')}/2026-06-22/cuid123`;
     expect(matchDialogueWorkspacePath(stored, root)).toEqual({
       dayKey: '2026-06-22',
@@ -103,8 +102,6 @@ describe('healMissingDialogueWorkdir', () => {
 });
 
 describe('sweepLegacyDialogueWorkingDirs', () => {
-  // Windows 上用带盘符的真实绝对路径:storage 规范形只对 windows-path-like
-  // 的输入做反斜杠归一(见 normalizeWorkingDirForStorage)。
   const isWin = process.platform === 'win32';
   const userData = isWin ? 'C:\\data\\Cindy' : '/data/Cindy';
   const legacyRootStored = isWin ? 'C:/data/xdt-maker/dialogues' : '/data/xdt-maker/dialogues';
@@ -126,7 +123,6 @@ describe('sweepLegacyDialogueWorkingDirs', () => {
     return { db, execCalls, queryCalls };
   }
 
-  /** 默认 fs 假体:磁盘上什么都不存在(老目录已消失场景,直接改写)。 */
   const noDiskFs = {
     pathExists: async () => false,
     copyDir: async () => {},
@@ -155,7 +151,6 @@ describe('sweepLegacyDialogueWorkingDirs', () => {
 
   it('skips LIKE over-matches whose shape is not an app-managed dialogue dir', async () => {
     const { db, execCalls } = makeFakeDb([
-      // 深层子目录 / 非日期桶:LIKE 命中但形状不合法,必须跳过。
       { id: 's3', working_dir: `${legacyRootStored}/2026-06-22/s3/nested` },
       { id: 's4', working_dir: `${legacyRootStored}/not-a-day/s4` },
     ]);
@@ -248,7 +243,6 @@ describe('sweepLegacyDialogueWorkingDirs', () => {
       userDataDir: userData,
       legacyUserDataDirNames: ['xdt-maker'],
       log: noopLog,
-      // 老目录还在、新位置缺失 → 转后台先搬内容再改写。
       pathExists: async (p) => p === `${legacyRootStored}/2026-06-22/s7`,
       copyDir: async (src, dest) => {
         copyCalls.push({ src, dest });
@@ -282,7 +276,6 @@ describe('sweepLegacyDialogueWorkingDirs', () => {
       },
     });
 
-    // sweep 已返回而复制仍挂起:同步阶段不含任何复制等待。
     expect(result).toMatchObject({ scanned: 1, rewritten: 0, deferred: 1 });
     expect(execCalls).toHaveLength(0);
     releaseCopy();

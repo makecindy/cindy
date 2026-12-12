@@ -2,7 +2,6 @@ import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 
-/** Bare image paths in user messages use the same file actions as Markdown references. */
 export function UserMessageImageLink({
   path,
   onOpen,
@@ -15,6 +14,7 @@ export function UserMessageImageLink({
   return (
     <>
       <span
+        data-chat-copy-content
         role="button"
         tabIndex={0}
         onClick={(event) => fileMenu.onActivate(event, open)}

@@ -1,29 +1,10 @@
 #!/usr/bin/env node
-// Take a V8 heap snapshot from a running xdt-maker dev Electron renderer via CDP.
-//
-// Prereq: dev electron must have been started with --remote-debugging-port=9222.
-// bootstrap-electron.ts appends that switch automatically in `!app.isPackaged`,
-// so any `pnpm restart:desktop:remote` run picks it up.
-//
-// Usage:
-//   node apps/desktop/scripts/take-heap-snapshot.mjs                    # auto: biggest renderer
-//   node apps/desktop/scripts/take-heap-snapshot.mjs --target main      # main window
-//   node apps/desktop/scripts/take-heap-snapshot.mjs --target-id <id>   # specific CDP target id
-//   node apps/desktop/scripts/take-heap-snapshot.mjs --list             # just list targets
-//   node apps/desktop/scripts/take-heap-snapshot.mjs --out <path>       # custom output file
-//   node apps/desktop/scripts/take-heap-snapshot.mjs --port 9222        # custom CDP port
-//
-// Output: apps/desktop/logs/heap-<timestamp>.heapsnapshot (gzipped JSON, openable in DevTools)
-//
-// Why not just open DevTools manually: a 13 GB renderer often can't open DevTools
-// without OOM. CDP path keeps the renderer untouched and writes chunks straight to disk.
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Native WebSocket landed stable in Node 22. xdt-maker requires Node 22+.
 const WS = globalThis.WebSocket;
 if (!WS) {
   console.error('FATAL: globalThis.WebSocket missing. Need Node 22+.');
@@ -90,7 +71,6 @@ function parseArgs(argv) {
 }
 
 function readSelfDocstring() {
-  // First leading // block of this file
   const self = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   const lines = self.split('\n');
   const out = [];
@@ -144,13 +124,10 @@ async function pickTarget(pageTargets) {
     return t;
   }
   if (args.target === 'main') {
-    // Heuristic: main window is usually the first page target (renderer-client-id=4).
     return pageTargets[0];
   }
   if (pageTargets.length === 1) return pageTargets[0];
 
-  // Auto: probe each via a quick Runtime.evaluate of process.memoryUsage().heapUsed
-  // and pick the biggest. Skip targets where eval fails (e.g. about:blank).
   console.log(`[snapshot] probing ${pageTargets.length} renderer targets for heap size...`);
   let best = null;
   let bestHeap = -1;
@@ -167,8 +144,6 @@ async function pickTarget(pageTargets) {
 }
 
 function probeRendererHeap(wsUrl) {
-  // For Electron renderers, process.memoryUsage() exists if nodeIntegration is on.
-  // Otherwise fall back to performance.memory.usedJSHeapSize (chromium-only).
   return new Promise((resolve, reject) => {
     const ws = new WS(wsUrl);
     let msgId = 0;
@@ -219,8 +194,8 @@ function takeSnapshot(wsUrl, outPath) {
     };
 
     const cleanup = (err) => {
-      try { ws.close(); } catch { /* ignore */ }
-      try { fs.closeSync(fd); } catch { /* ignore */ }
+      try { ws.close(); } catch { }
+      try { fs.closeSync(fd); } catch { }
       if (err) reject(err);
       else resolve(bytes);
     };
@@ -229,7 +204,6 @@ function takeSnapshot(wsUrl, outPath) {
       send('HeapProfiler.enable', {});
       snapshotMsgId = send('HeapProfiler.takeHeapSnapshot', {
         reportProgress: true,
-        // captureNumericValue=false keeps size down; we want object retainer tree anyway
         captureNumericValue: false,
       });
     });

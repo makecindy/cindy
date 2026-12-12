@@ -1,21 +1,3 @@
-/**
- * modelVisibilityPrefs.test.ts
- * ---------------------------------------------------------------------------
- * 回归 state/modelVisibilityPrefs.ts 的核心约定:
- *   1. 新配置首次目录初始化；已初始化或既有配置不因目录默认改变
- *   2. set override 覆盖目录默认(把默认开的关掉 / 把默认关的打开)
- *   3. set/get 往返 + owner-scoped localStorage 持久化(模拟 app 重启)
- *   4. 按 (agent, providerId, modelId) 分槽:同名模型在 cc / codex 互不覆盖
- *   5. setManyVisibility 批量(全部关 / 全部开)写显式 override
- *   6. 跨 agent 的一次用户操作原子落盘，失败不留下部分状态
- *   7. 同值写入短路(不抛)
- *   8. 旧全局 key 只由 Main 仲裁出的首个 owner 认领,新账号默认隔离
- *   9. schema 损坏 / 脏数据 → 不猜测开启未知模型
- *  10. main 镜像同步异步失败时不产生未处理 rejection
- *
- * 项目 vitest env=node,无 window。沿用 providerModelMemory.test.ts 的最小 localStorage stub。
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { buildUserProvider, unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 
@@ -35,8 +17,6 @@ class MemLocalStorage {
   }
 }
 
-// Model Chromium's Web Locks explicitly. The Node test runner may also expose
-// navigator.locks; that native implementation is not the renderer environment.
 class Locks {
   chains = new Map<string, Promise<unknown>>();
   request<T>(key: string, run: () => T | Promise<T>): Promise<T> {
@@ -375,7 +355,6 @@ describe('local profile visibility adoption', () => {
       eligibleForDefaults: false, defaults: {}, scopes: [],
       followCatalogKeys: ['pi:xd:off', 'pi:xd:on', 'pi:xd:manual'],
     }));
-    // A subsequent explicit target switch still outranks its earlier Restore defaults.
     memStorage.setItem(mapKey('owner-a'), JSON.stringify({ 'pi:xd:manual': false }));
     let prefs = await import('../state/modelVisibilityPrefs');
     if (interrupted) {
@@ -510,8 +489,6 @@ describe('model visibility across renderer windows', () => {
     auth: { method: 'apiKey' }, routing: {}, models: { [agent]: [model(agent, defaultEnabled)] },
   } as ProviderView);
 
-  // Shared queue models Chromium's cross-renderer Web Locks. Separate module instances
-  // share storage and the lock manager, but each retains its own owner/cache state.
   let locks: Locks;
   let handlers: Array<(event: StorageEvent) => void>;
 
@@ -719,20 +696,15 @@ async function loadModuleForOwner(
 describe('modelVisibilityPrefs store', () => {
   it('无 override:跟随目录默认值(缺省=开 / false=关 / true=开)', async () => {
     const { isModelEnabled } = await loadModuleForOwner();
-    // defaultEnabled 缺省 → 开
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(true);
-    // defaultEnabled: true → 开
     expect(isModelEnabled('claude-code', 'xd', { id: 'a', defaultEnabled: true })).toBe(true);
-    // defaultEnabled: false → 默认关(目录把它标成默认隐藏)
     expect(isModelEnabled('claude-code', 'xd', { id: 'b', defaultEnabled: false })).toBe(false);
   });
 
   it('set override 覆盖目录默认:默认开的关掉、默认关的打开', async () => {
     const { isModelEnabled, setModelVisibility } = await loadModuleForOwner();
-    // 默认开 → 用户关
     await setModelVisibility('claude-code', 'xd', 'claude-opus-4-8', false);
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(false);
-    // 默认关(defaultEnabled:false)→ 用户开
     await setModelVisibility('claude-code', 'xd', 'b', true);
     expect(isModelEnabled('claude-code', 'xd', { id: 'b', defaultEnabled: false })).toBe(true);
   });
@@ -750,8 +722,7 @@ describe('modelVisibilityPrefs store', () => {
   it('按 (agent, providerId, modelId) 分槽:同名 gpt-5.5 在 cc / codex 互不覆盖', async () => {
     const { isModelEnabled, setModelVisibility } = await loadModuleForOwner();
     await setModelVisibility('codex', 'xd', 'gpt-5.5', true);
-    await setModelVisibility('claude-code', 'xd', 'gpt-5.5', false); // cc 下关掉
-    // codex 已开启的配置不受影响
+    await setModelVisibility('claude-code', 'xd', 'gpt-5.5', false);
     expect(isModelEnabled('claude-code', 'xd', { id: 'gpt-5.5' })).toBe(false);
     expect(isModelEnabled('codex', 'xd', { id: 'gpt-5.5' })).toBe(true);
   });
@@ -772,7 +743,6 @@ describe('modelVisibilityPrefs store', () => {
       expect(isModelEnabled('claude-code', 'xd', { id })).toBe(false);
     }
     await setManyVisibility('claude-code', 'xd', ids, true);
-    // 即便 'b' 目录默认是关,「全部开启」也把它显式打开
     expect(isModelEnabled('claude-code', 'xd', { id: 'b', defaultEnabled: false })).toBe(true);
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(true);
   });
@@ -836,7 +806,6 @@ describe('modelVisibilityPrefs store', () => {
     const { isModelEnabled, setModelVisibility } = await loadModuleForOwner();
     await setModelVisibility('claude-code', '', 'x', false);
     await setModelVisibility('claude-code', 'xd', '', false);
-    // 都没写进去 → 仍跟随默认(开)
     expect(isModelEnabled('claude-code', 'xd', { id: 'x' })).toBe(true);
   });
 
@@ -1098,13 +1067,13 @@ describe('modelVisibilityPrefs store', () => {
     memStorage.setItem(
       'xdt:modelVisibilityPrefs:v1',
       JSON.stringify({
-        'claude-code:xd:claude-opus-4-8': false, // 合法
-        'claude-code:xd:claude-sonnet-4-6': 'nope', // 非 boolean → 丢弃
-        'codex:xd:gpt-5.5': 1, // 非 boolean → 丢弃
+        'claude-code:xd:claude-opus-4-8': false,
+        'claude-code:xd:claude-sonnet-4-6': 'nope',
+        'codex:xd:gpt-5.5': 1,
       }),
     );
     const { isModelEnabled } = await loadModuleForOwner();
-    expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(false); // 合法 override 生效
+    expect(isModelEnabled('claude-code', 'xd', { id: 'claude-opus-4-8' })).toBe(false);
     expect(isModelEnabled('claude-code', 'xd', { id: 'claude-sonnet-4-6' })).toBe(true);
     expect(isModelEnabled('codex', 'xd', { id: 'gpt-5.5' })).toBe(true);
   });
@@ -1285,7 +1254,6 @@ describe('compact model defaults upgrade', () => {
     try {
       if (prefs) {
         await prefs.migrateModelVisibilityDefaults('owner-a', 1, [provider]);
-        // A user action during the failed baseline write still wins on recovery.
         expect(await prefs.setModelVisibility('pi', 'xd', 'gemini', false)).toBe(true);
       } else {
         await upgrade();

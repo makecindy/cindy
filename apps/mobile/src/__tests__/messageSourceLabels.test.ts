@@ -17,6 +17,12 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
+it('shows the local application name and app ID in visible task history', () => {
+  const sourcePlugin = { pluginId: 'local-app:com.taptap.pc', name: 'TapTap' };
+  expect(sourcePluginLabel(sourcePlugin)).toBe('由本机应用「TapTap」发送');
+  expect(sourceIdText({ sourcePlugin })).toBe('应用 ID：com.taptap.pc');
+});
+
 const phone = {
   deviceId: "3f2a91c0-aaaa-bbbb",
   name: "快照名",
@@ -51,7 +57,6 @@ describe("device source label", () => {
     expect(sourceDeviceLabel(phone, directory)).toBe(
       "从手机「iPhone (3f2a91)」发送",
     );
-    // 已删除设备用快照名,与仍在清单里的同名设备同样要消歧。
     expect(
       sourceDeviceLabel({ ...phone, name: "iPhone" }, [
         { deviceId: "ffff-0000", name: "iPhone" },
@@ -91,7 +96,7 @@ describe("device source label", () => {
 });
 
 describe("sender labels", () => {
-  it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko'])(
+  it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', "es", "fr", "de", "pt-PT", "pt-BR"])(
     'keeps the MCP server name and ID visible in %s',
     async (language) => {
       await i18n.changeLanguage(language);
@@ -104,7 +109,7 @@ describe("sender labels", () => {
         expect(idText).toContain('reports');
         expect(idText).not.toContain('mcp-app:');
         expect(i18n.t('mcpApps.cardTitle', { title: 'Dashboard' })).toBe(
-          `Dashboard · ${i18n.t('mcpApps.appName')}`,
+          'Dashboard',
         );
       } finally {
         await i18n.changeLanguage('zh-CN');

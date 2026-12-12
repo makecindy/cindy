@@ -1,19 +1,7 @@
-/**
- * Cindy Make code task identity shared by Main and Renderer.
- *
- * A code task created from the /cindy-make dialog is persisted as
- * `sessions.source = 'cindy-make'`; Main derives everything else from that row
- * (the `cindy_make` MCP server, the per-turn task note, the completion card).
- * Ordinary tasks never carry the marker, even inside the same source checkout.
- */
 import type { CindyMakeBuildDiagnostic } from './cindyMakeBuildDiagnostic.js';
 
 export const CINDY_MAKE_SESSION_SOURCE = 'cindy-make' as const;
 
-/**
- * Session-scoped `vendorOptions` marker hydrated from the persisted source at
- * every start. Scalar on purpose: queued-item sanitisation keeps only scalars.
- */
 export const CINDY_MAKE_VENDOR_OPTION_KEY = 'cindyMakeSession' as const;
 
 export const CINDY_MAKE_MCP_SERVER_NAME = 'cindy_make' as const;
@@ -25,33 +13,21 @@ export function isCindyMakeVendorOptions(
   return vendorOptions?.[CINDY_MAKE_VENDOR_OPTION_KEY] === true;
 }
 
-/**
- * Persisted on an empty assistant row once the turn that called
- * `report_complete` has ended; Renderer derives the completion card from it.
- * Only code-verified facts: the model no longer supplies a summary.
- */
 export interface CindyMakeCompletionMeta {
   reportedAt: number;
-  /** Explicitly returned to editing; this completion must not replace input again. */
   continuedAt?: number;
   test?: CindyMakeTestState;
   personal?: CindyMakePersonalBuildState;
   lastAction?: 'test' | 'build';
-  /** Changed files in the task workspace; absent when Git could not answer. */
   changedFiles?: number;
-  /** Local task commit after completion; older records may contain a file-only base HEAD. */
   commit?: string;
-  /** File-content tree, distinct from commit history. */
   tree?: string;
-  /** Creation baseline, used to distinguish a completed no-op from a feature waiting for integration. */
   baseTree?: string;
-  /** Task branch owning this completed change. */
   branch?: string;
 }
 
 export interface CindyMakeTestState {
   status: 'starting' | 'ready' | 'failed' | 'stopped';
-  /** Optional startup detail; older completions retain the broad status. */
   step?: CindyMakeTestStep;
   error?:
     | 'unavailable'
@@ -76,35 +52,22 @@ export interface CindyMakePersonalBuildState {
     | 'publishing'
     | 'ready'
     | 'failed';
-  /** Retained for navigation after the disposable merge workspace is reclaimed. */
   mergeSessionId?: string;
-  /** Optional preparation detail; older clients still display waiting. */
   preparationStep?: 'environment' | 'original';
-  /** Snapshot of the build preference; later progress updates retain it. */
   syncLatestSource?: boolean;
-  /** Native conflict handling and cleanup remain part of the same build. */
   mergeStep?: 'conflicts' | 'cleanup';
-  /** Optional detail within checking; old records/clients retain the broad status. */
   checkStep?: 'dependencies' | 'tests' | 'types';
-  /** Bounded, structured progress records; raw process output never crosses into the UI. */
   logs?: CindyMakeBuildLogEntry[];
-  /** Latest scrubbed process line for the current stage; replaced, never appended to history. */
   outputLine?: string;
-  /** Sanitized failure excerpt; absent on builds made before diagnostic capture was added. */
   diagnostic?: CindyMakeBuildDiagnostic;
-  /** Cancellation is pending until owned processes and disposable outputs are cleaned. */
   stopping?: boolean;
   startedAt?: number;
-  /** Verified packaged snapshot, adopted by the personal baseline on success. */
   commit?: string;
-  /** File-content tree, distinct from commit history. */
   tree?: string;
   artifactDirectory?: string;
   artifactName?: string;
   sha256?: string;
-  /** Complete runnable snapshot, absent on legacy installer-only builds. */
   versionId?: string;
-  /** Exact feature operations captured under the source lock for this build. */
   includedFeatures?: Array<{ runId: string; operationId: string }>;
   generatedAt?: number;
   buildId?: string;
@@ -161,7 +124,6 @@ const CINDY_MAKE_BUILD_LOG_STEPS = new Set<CindyMakeBuildLogStep>([
   'cancelled',
 ]);
 
-/** Validate persisted log entries before they cross the Main/Renderer boundary. */
 export function parseCindyMakeBuildLogs(value: unknown): CindyMakeBuildLogEntry[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const logs = value
@@ -180,7 +142,6 @@ export function parseCindyMakeBuildLogs(value: unknown): CindyMakeBuildLogEntry[
   return logs.length ? logs : undefined;
 }
 
-/** Add one stable, localizable entry when a build crosses a visible stage. */
 export function appendCindyMakeBuildLog(
   previous: CindyMakePersonalBuildState | undefined,
   next: CindyMakePersonalBuildState,
@@ -225,7 +186,6 @@ export function appendCindyMakeBuildLog(
   };
 }
 
-/** Only known failure codes may cross from build processes or saved records into UI. */
 export function parseCindyMakeBuildError(
   value: unknown,
 ): NonNullable<CindyMakePersonalBuildState['error']> {

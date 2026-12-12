@@ -1,9 +1,3 @@
-/**
- * 回归:分享选择模式在长 assistant 正文末尾动态挂载选择框时,消息 item 不能继续
- * 使用 content-visibility 的 intrinsic 占位。否则绝对定位的 20px 选择框会按缓存
- * 盒裁切成近乎不可见的高度。jsdom 不计算这组布局,所以这里锁住 DOM/CSS 契约。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'postcss';
@@ -36,8 +30,6 @@ describe('分享选择模式的消息布局隔离', () => {
 
     expect(rule).toContain('content-visibility: visible;');
     expect(rule).toContain('contain-intrinsic-size: none;');
-    // Any later, more specific message-row rule must not restore the unsafe
-    // optimization (including ordinary assistant and nested Bot message rows).
     globalsCss.walkRules((candidate) => {
       if (!candidate.selector.includes('.msg-stream-items')) return;
       candidate.walkDecls('content-visibility', (declaration) => {

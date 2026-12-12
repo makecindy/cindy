@@ -1,0 +1,286 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => {
+  const ipcMainHandlers = new Map<string, (e: unknown, ...args: unknown[]) => unknown>();
+  return {
+    ipcMain: {
+      handle: vi.fn((channel: string, fn: (e: unknown, ...args: unknown[]) => unknown) => {
+        ipcMainHandlers.set(channel, fn);
+      }),
+      on: vi.fn(),
+      __handlers: ipcMainHandlers,
+    },
+  };
+});
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+}));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: vi.fn(),
+  sendWindowDeepLink: vi.fn(() => true),
+}));
+
+import { ipcMain, type BrowserWindow } from 'electron';
+
+import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
+import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
+import {
+  SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
+  SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
+} from '../../../shared/sidebarTabWindow.js';
+import { registerSidebarTabWindowIpc } from '../ipc.js';
+import type { SidebarTabWindowsController } from '../controller.js';
+
+function call(fn: (e: unknown, ...args: unknown[]) => unknown, event: unknown, ...args: unknown[]) {
+  return Promise.resolve().then(() => fn(event, ...args));
+}
+
+function handlers() {
+  return (
+    ipcMain as unknown as {
+      __handlers: Map<string, (e: unknown, ...args: unknown[]) => unknown>;
+    }
+  ).__handlers;
+}
+
+function makeController() {
+  return {
+    getState: vi.fn(() => ({})),
+    open: vi.fn(() => true),
+    focus: vi.fn(),
+    closeForTab: vi.fn(),
+    mergeBack: vi.fn(),
+    getAssignment: vi.fn(() => null),
+    markRendererReady: vi.fn(),
+    markPresentationReady: vi.fn(),
+    markTeardownDone: vi.fn(),
+    slotForSender: vi.fn<(sender: unknown) => { assignment: { tabs: { tabId: string }[] } } | null>(
+      () => null,
+    ),
+    slotOwnsTab: (slot: { assignment: { tabs: { tabId: string }[] } }, tabId: string) =>
+      slot.assignment.tabs.some((tab) => tab.tabId === tabId),
+    adoptTab: vi.fn(),
+    returnGlobalTab: vi.fn(() => true),
+  };
+}
+
+const mainSender = { id: 1 };
+const otherSender = { id: 2 };
+const validRequest = {
+  tabId: 'tab-a',
+  sessionId: 's1',
+  context: { workdir: '/repo', remoteHostId: null, deviceLinkDeviceId: null },
+};
+
+beforeEach(() => {
+  handlers().clear();
+});
+
+function register(controller: ReturnType<typeof makeController>) {
+  registerSidebarTabWindowIpc({
+    controller: controller as unknown as SidebarTabWindowsController,
+    getMainWindow: () =>
+      ({ isDestroyed: () => false, webContents: mainSender }) as unknown as BrowserWindow,
+  });
+}
+
+describe('sidebar-tab-window IPC', () => {
+  it('routes an assigned group topic to its main-window conversation or task, not an arbitrary renderer route', async () => {
+    const controller = makeController();
+    controller.getState.mockReturnValue({
+      'tab-topic': { windowId: 'window-a', sessionId: 'bot-group:group-a', topicKey: 'group-thread:group-a:root-a', open: true },
+    });
+    controller.slotForSender.mockImplementation(sender => sender === otherSender
+      ? { assignment: { tabs: [{ tabId: 'tab-topic' }] } }
+      : null);
+    register(controller);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL)!;
+    const messageTarget = { type: 'message', messageId: 'message-a', groupId: 'not-the-assigned-group' };
+    await expect(call(navigate, { sender: mainSender }, 'tab-topic', messageTarget)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', { type: 'url', url: '/settings' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', messageTarget)).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'chat-message', groupId: 'group-a', messageId: 'message-a',
+    });
+    await call(navigate, { sender: otherSender }, 'tab-topic', { type: 'session', sessionId: 'task-a', deviceId: 'device-a' });
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'task-a', deviceId: 'device-a',
+    });
+    expect(focusMainWindow).toHaveBeenCalledTimes(2);
+  });
+  it('validates optional focus intent and preserves legacy foreground requests', async () => {
+    const controller = makeController();
+    register(controller);
+    const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
+    await call(focus, { sender: mainSender }, 'tab-a');
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', { userInitiated: true });
+    await call(focus, { sender: mainSender }, 'tab-a', { userInitiated: false });
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', { userInitiated: false });
+    await call(focus, { sender: mainSender }, 'tab-a', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm1', focusNonce: 7 },
+    });
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm1', focusNonce: 7 },
+    });
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { userInitiated: 'false' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: 'bad' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: ['a'] })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(controller.focus).toHaveBeenCalledTimes(3);
+  });
+  it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
+    const controller = makeController();
+    register(controller);
+    const open = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!;
+
+    await expect(call(open, { sender: otherSender }, validRequest)).rejects.toThrow(
+      /PERMISSION_DENIED/,
+    );
+    await expect(
+      call(open, { sender: mainSender }, { ...validRequest, tabId: '' }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(
+        open,
+        { sender: mainSender },
+        { ...validRequest, context: { subagentsAvailable: 'yes' } },
+      ),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(
+        open,
+        { sender: mainSender },
+        {
+          ...validRequest,
+          handoff: { sessionId: 's1', tabs: [], activeTabId: null, persistable: true },
+        },
+      ),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      call(open, { sender: mainSender }, { ...validRequest, position: { x: 'left', y: 2 } }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    expect(controller.open).not.toHaveBeenCalled();
+
+    await call(open, { sender: mainSender }, { ...validRequest, position: { x: 640, y: 480 } });
+    expect(controller.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabId: 'tab-a', position: { x: 640, y: 480 } }),
+    );
+
+    await call(
+      open,
+      { sender: mainSender },
+      {
+        ...validRequest,
+        handoff: {
+          sessionId: 's1',
+          tabs: [{ id: 'tab-a', kind: 'web-browser', state: { url: 'https://x' } }],
+          activeTabId: 'tab-a',
+          persistable: false,
+        },
+      },
+    );
+    expect(controller.open).toHaveBeenCalledWith({
+      tabId: 'tab-a',
+      sessionId: 's1',
+      context: { workdir: '/repo', remoteHostId: null, deviceLinkDeviceId: null },
+      handoff: {
+        sessionId: 's1',
+        tabs: [{ id: 'tab-a', kind: 'web-browser', state: { url: 'https://x' } }],
+        activeTabId: 'tab-a',
+        persistable: false,
+      },
+    });
+
+    controller.open.mockReturnValueOnce(false);
+    await expect(call(open, { sender: mainSender }, validRequest)).rejects.toThrow(/INTERNAL/);
+  });
+
+  it('lets the main window or the owning tab window close a window for a closed tab, nobody else', async () => {
+    const controller = makeController();
+    controller.slotForSender.mockImplementation((sender: unknown) =>
+      sender === otherSender ? { assignment: { tabs: [{ tabId: 'tab-a' }] } } : null,
+    );
+    register(controller);
+    const close = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_CLOSE_FOR_TAB)!;
+
+    await call(close, { sender: mainSender }, 'tab-a');
+    await call(close, { sender: otherSender }, 'tab-a');
+    expect(controller.closeForTab).toHaveBeenCalledTimes(2);
+    await expect(call(close, { sender: otherSender }, 'tab-b')).rejects.toThrow(
+      /PERMISSION_DENIED/,
+    );
+    await expect(call(close, { sender: { id: 3 } }, 'tab-a')).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(controller.closeForTab).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets only the main window hand a global tab back from a window', async () => {
+    const controller = makeController();
+    register(controller);
+    const back = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_RETURN_TAB)!;
+    await expect(call(back, { sender: otherSender }, 'g_plugin')).rejects.toThrow(
+      /PERMISSION_DENIED/,
+    );
+    expect(controller.returnGlobalTab).not.toHaveBeenCalled();
+    await expect(call(back, { sender: mainSender }, '')).rejects.toThrow(/INVALID_PARAMS/);
+    await call(back, { sender: mainSender }, 'g_plugin');
+    expect(controller.returnGlobalTab).toHaveBeenCalledWith('g_plugin');
+  });
+
+  it('accepts merge-back only from the owning tab window and validates the snapshot', async () => {
+    const controller = makeController();
+    controller.slotForSender.mockImplementation((sender: unknown) =>
+      sender === otherSender ? { assignment: { tabs: [{ tabId: 'tab-a' }] } } : null,
+    );
+    register(controller);
+    const merge = handlers().get(SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL)!;
+
+    await call(merge, { sender: mainSender }, { tabId: 'tab-a', snapshot: null });
+    await call(merge, { sender: otherSender }, { tabId: 'tab-b', snapshot: null });
+    expect(controller.mergeBack).not.toHaveBeenCalled();
+    await expect(
+      call(merge, { sender: otherSender }, { tabId: 'tab-a', snapshot: { sessionId: 's1' } }),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await call(
+      merge,
+      { sender: otherSender },
+      {
+        tabId: 'tab-a',
+        snapshot: {
+          sessionId: 's1',
+          tab: { id: 'tab-a', kind: 'terminal', state: { created: true } },
+        },
+      },
+    );
+    expect(controller.mergeBack).toHaveBeenCalledWith(otherSender, 'tab-a', {
+      sessionId: 's1',
+      tab: { id: 'tab-a', kind: 'terminal', state: { created: true } },
+    });
+
+    const adopt = handlers().get(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL)!;
+    await call(adopt, { sender: mainSender }, { tabId: 'tab-n', sessionId: 's1' });
+    expect(controller.adoptTab).not.toHaveBeenCalled();
+    await call(adopt, { sender: otherSender }, { tabId: 'tab-n', sessionId: null });
+    expect(controller.adoptTab).toHaveBeenCalledWith(otherSender, 'tab-n', null, null);
+    await call(
+      adopt,
+      { sender: otherSender },
+      { tabId: 'tab-topic', sessionId: 'bot-group:g1', topicKey: 'group-thread:g1:root-1' },
+    );
+    expect(controller.adoptTab).toHaveBeenLastCalledWith(
+      otherSender,
+      'tab-topic',
+      'bot-group:g1',
+      null,
+      'group-thread:g1:root-1',
+    );
+
+    const teardownDone = handlers().get(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL)!;
+    await call(teardownDone, { sender: otherSender });
+    expect(controller.markTeardownDone).toHaveBeenCalledWith(otherSender);
+  });
+});

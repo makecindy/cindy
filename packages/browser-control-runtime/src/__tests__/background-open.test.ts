@@ -82,7 +82,7 @@ describe('background tab creation', () => {
       getProfileState: () => profileState,
     });
 
-    await expect(tabs.openTab('https://example.com', { background: true })).rejects.toBe(cdpError);
+    await expect(tabs.openTab('https://93.184.216.34', { background: true })).rejects.toBe(cdpError);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

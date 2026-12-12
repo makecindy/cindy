@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BotProfile } from '../botStore';
 
@@ -8,15 +8,24 @@ const h = vi.hoisted(() => ({
   offPush: vi.fn(),
   offMcp: vi.fn(),
   list: vi.fn(async () => ({ agentKind: 'pi', servers: [] })),
+  session: vi.fn(async () => ({ agentKind: 'pi' })),
+  setEnabled: vi.fn(async () => {}),
+  confirm: vi.fn(async () => true),
+  skillPage: null as null | { view: { type: string; editing?: boolean }; onView: (view: unknown) => void;
+    editorDirtyRef?: { current: (() => boolean) | null } },
 }));
 vi.mock('../botPronounContext', () => ({ useBotTranslation: () => ({ t: (key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key }) }));
 vi.mock('../botStore', () => ({
   getEffectiveBotModelChain: () => [],
   subscribeBotGlobalModel: () => () => {},
 }));
-vi.mock('@/lib/sessionService', () => ({ get: async () => ({ agentKind: 'pi' }) }));
+vi.mock('@/lib/sessionService', () => ({ get: h.session }));
+vi.mock('../BotSkillPage', () => ({ BotSkillPage: (props: NonNullable<typeof h.skillPage>) => { h.skillPage = props; return null; } }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: h.confirm }) }));
+vi.mock('@/components/ui/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/lib/sessionsBus', () => ({ onPatch: () => h.offLocal }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
   isDataOwnerPushCurrent: () => true,
@@ -33,7 +42,10 @@ describe('controlled capability page lifetime', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
-        localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [{ slug: 'weekly-report', name: '整理工作周报', enabled: true }] } },
+        localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
+          listSkills: async () => [{ slug: 'weekly-report', name: '整理工作周报', enabled: true }],
+          skills: { setEnabled: h.setEnabled },
+        } },
         maker: {
           onMcpChanged: () => h.offMcp,
           listCustomMcpServers: h.list,
@@ -55,7 +67,8 @@ describe('controlled capability page lifetime', () => {
     await waitFor(() => expect(view.getByText('整理工作周报')).toBeTruthy());
     const checkbox = view.getByRole('switch', { name: '整理工作周报' }) as HTMLButtonElement;
     expect(checkbox.getAttribute('aria-checked') === 'true').toBe(true);
-    expect(checkbox.disabled).toBe(true);
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(h.setEnabled).toHaveBeenCalledExactlyOnceWith('bot-1', 'weekly-report', false));
     view.rerender(<BotCapabilitySettings {...props} expanded={false} />);
     expect(h.offLocal).toHaveBeenCalledOnce();
     expect(h.offPush).toHaveBeenCalledOnce();
@@ -64,6 +77,64 @@ describe('controlled capability page lifetime', () => {
     view.rerender(<BotCapabilitySettings {...props} expanded />);
     await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
   });
+});
+
+it('shows the name, not the internal id, of a kept reference this computer does not have', async () => {
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+      maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list, listAgentSkills: async () => ({ success: true, skills: [] }), plugins: { list: async () => [] } },
+    },
+  });
+  const bot = { id: 'bot-1', canonicalSessionId: 's1' } as BotProfile;
+  const capabilities = { modelChain: [], modelChainOverride: null, mcpMode: 'allowlist', mcpServers: ['mcp_9f3a', 'mcp_unnamed'],
+    mcpServerNames: { mcp_9f3a: '公司知识库' }, toolsets: [] } as unknown as BotProfile['capabilities'];
+  const view = render(<BotCapabilitySettings bot={bot} capabilities={capabilities} skills={[]} onChange={vi.fn()} expanded />);
+  expect(await view.findByText('公司知识库')).toBeTruthy();
+  expect(view.queryByText('mcp_9f3a')).toBeNull();
+  expect(view.getByText('mcp_unnamed')).toBeTruthy();
+  expect(view.getAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(2);
+});
+
+it.each([
+  { enabled: true, runtimeStatus: 'discovered', firstEnabled: false, firstStatus: 'discovered' },
+  { enabled: false, runtimeStatus: 'discovered', firstEnabled: true, firstStatus: 'discovered' },
+  { enabled: true, runtimeStatus: 'discovered', firstEnabled: true, firstStatus: 'failed' },
+  { enabled: true, runtimeStatus: 'failed', firstEnabled: true, firstStatus: 'discovered' },
+])('uses the runtime winner for duplicate skill state: $enabled/$runtimeStatus', async ({ enabled, runtimeStatus, firstEnabled, firstStatus }) => {
+  const discovered = [
+    { name: 'agent-ops', path: '/home/.agents/skills/agent-ops/SKILL.md', scope: 'repo',
+      description: 'First source description', enabled: firstEnabled, runtimeStatus: firstStatus },
+    { name: 'agent-ops', path: '/home/.agents/skills/agent-ops/SKILL.md', scope: 'user',
+      description: 'Runtime winner description', enabled, runtimeStatus },
+    { name: 'unique-skill', path: '/project/.pi/skills/unique-skill/SKILL.md', enabled: true },
+  ];
+  const listAgentSkills = vi.fn(async () => ({ success: true, skills: discovered }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
+      listAgentSkills, plugins: { list: async () => [] } },
+  } });
+  const onChange = vi.fn();
+  const view = render(<BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={onChange} />);
+
+  await waitFor(() => expect(view.getAllByRole('switch', { name: 'agent-ops' })).toHaveLength(1));
+  const checkbox = view.getByRole('switch', { name: 'agent-ops' }) as HTMLButtonElement;
+  const available = enabled && runtimeStatus !== 'failed';
+  expect(checkbox.disabled).toBe(!available);
+  expect(view.getByText('Runtime winner description')).toBeTruthy();
+  expect(view.queryByText('First source description')).toBeNull();
+  expect(view.getByRole('switch', { name: 'unique-skill' })).toBeTruthy();
+  if (available) {
+    fireEvent.click(checkbox);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('skill', ['agent-ops']);
+  }
+  expect(discovered).toHaveLength(3);
+  expect(listAgentSkills).toHaveBeenCalledOnce();
 });
 
 
@@ -138,7 +209,7 @@ it.each(['mcp', 'toolset'] as const)('preserves inherited %s tools until its fai
   expect(onChange).toHaveBeenCalledExactlyOnceWith(kind, ['inherited']);
 });
 
-it('keeps the full tool list visible and offers configuration for available and unavailable tools', async () => {
+it('offers turning on an unavailable tool and keeps tool settings in the group heading', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
     maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
@@ -157,12 +228,187 @@ it('keeps the full tool list visible and offers configuration for available and 
     skills={[]} onChange={vi.fn()} />);
   await waitFor(() => expect(view.getByRole('switch', { name: 'Browser' })).toBeTruthy());
   const field = view.getByRole('switch', { name: 'Browser' }).closest('fieldset')!;
-  expect(field.querySelector('.overflow-y-auto')).toBeNull();
   expect(field.textContent).toContain('Read and operate web pages');
-  const buttons = field.querySelectorAll<HTMLButtonElement>('button:not([role=switch])');
-  fireEvent.click(buttons[0]!); expect(onConfigure).toHaveBeenLastCalledWith('toolset', 'browser');
-  fireEvent.click(buttons[1]!); expect(onConfigure).toHaveBeenLastCalledWith('toolset', 'computer');
+  fireEvent.click(view.getByRole('button', { name: 'bots.capabilities.turnOn' }));
+  expect(onConfigure).toHaveBeenLastCalledWith('toolset', 'computer');
+  fireEvent.click(view.getByRole('button', { name: 'bots.capabilities.toolSettings' }));
+  expect(onConfigure).toHaveBeenLastCalledWith('toolset');
   fireEvent.change(view.getByRole('textbox'), { target: { value: 'web pages' } });
   expect(view.getByRole('switch', { name: 'Browser' })).toBeTruthy();
   expect(view.queryByRole('switch', { name: 'Computer' })).toBeNull();
+});
+
+it('invalidates inherited MCP controls when retrying another catalog and the whole reload fails', async () => {
+  h.session.mockResolvedValueOnce({ agentKind: 'pi' }).mockRejectedValueOnce(new Error('Session unavailable'));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: async () => ({
+      agentKind: 'pi', servers: [{ id: 'saved', name: 'Saved MCP', available: true }],
+    }), listAgentSkills: async () => ({ success: true, skills: [] }),
+    plugins: { list: async () => { throw new Error('Tool catalog unavailable'); } } },
+  } });
+  const onChange = vi.fn();
+  const view = render(<BotCapabilitySettings expanded bot={{ id: 'bot', canonicalSessionId: 'session' } as BotProfile}
+    capabilities={{ modelChain: [], mcpMode: 'inherit', mcpServers: ['saved'], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={onChange} />);
+  expect((await view.findByRole('switch', { name: 'Saved MCP' }) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(view.getByRole('button', { name: 'bots.retry' }));
+  await view.findByRole('button', { name: 'bots.retry' });
+  const saved = view.getByRole('switch', { name: 'saved' }) as HTMLButtonElement;
+  expect(saved.disabled).toBe(true);
+  fireEvent.click(saved);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it('offers no capability selection for a V2 teammate', async () => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
+      listSkills: async () => [{ slug: 'hand-off', name: 'hand-off', enabled: true }],
+    } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
+      listAgentSkills: async () => ({ success: true, skills: [{ name: 'agent-ops', enabled: true }] }),
+      plugins: { list: async () => [{ id: 'browser', name: 'Browser', available: true }] } },
+  } });
+  const editor = (projectMode?: boolean) => <BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [], projectMode } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />;
+  const view = render(editor());
+  expect(view.getByText('bots.capabilities.intro')).toBeTruthy();
+  view.rerender(editor(true));
+  expect(view.getByText('bots.capabilities.projectIntro')).toBeTruthy();
+  expect(view.queryByText('bots.capabilities.intro')).toBeNull();
+  expect(await view.findByRole('switch', { name: 'hand-off' })).toBeTruthy();
+  await waitFor(() => expect(h.list).toHaveBeenCalled());
+  expect(view.queryByRole('switch', { name: 'Browser' })).toBeNull();
+  expect(view.queryByRole('switch', { name: 'agent-ops' })).toBeNull();
+  expect(view.queryByText('bots.capabilities.core.name')).toBeNull();
+  view.rerender(editor(false));
+  expect(view.getByText('bots.capabilities.intro')).toBeTruthy();
+  expect(view.queryByText('bots.capabilities.projectIntro')).toBeNull();
+});
+
+it('keeps learned skills searchable through a rejected ACP catalog and its retry in project mode', async () => {
+  h.session.mockResolvedValueOnce({ agentKind: 'acp' }).mockResolvedValueOnce({ agentKind: 'acp' });
+  const recovered = Promise.withResolvers<{ agentKind: string; engineKind: string; servers: never[] }>();
+  const list = vi.fn().mockRejectedValueOnce(new Error('[INVALID_PARAMS] Invalid MCP catalog context'))
+    .mockReturnValueOnce(recovered.promise);
+  const listAgentSkills = vi.fn(async (_kind: string) => ({ success: true, skills: [] }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [
+      { slug: 'weekly', name: 'Weekly notes', enabled: true }, { slug: 'daily', name: 'Daily notes', enabled: false },
+    ] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: list, listAgentSkills, plugins: { list: async () => [] } },
+  } });
+  const modelChain = [{ harness: 'acp', model: 'test-model', providerId: 'acp-plugin:example:engine', effort: '', fastMode: false }];
+  const view = render(<BotCapabilitySettings expanded bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain, projectMode: true, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />);
+  const alert = await view.findByRole('alert');
+  expect(alert.textContent).toBe('bots.capabilities.mcpLoadFailed');
+  expect(alert.closest('fieldset')?.textContent).toContain('bots.capabilities.mcp');
+  expect(list).toHaveBeenCalledWith({ agentKind: 'acp', botSessionId: 's1', modelChain });
+  expect(listAgentSkills).not.toHaveBeenCalled();
+  expect(view.getByRole('switch', { name: 'Weekly notes' }).getAttribute('aria-checked')).toBe('true');
+  fireEvent.change(view.getByRole('textbox'), { target: { value: 'daily' } });
+  const daily = () => view.getByRole('switch', { name: 'Daily notes' }).getAttribute('aria-checked');
+  expect(view.queryByRole('switch', { name: 'Weekly notes' })).toBeNull();
+  expect(daily()).toBe('false');
+  fireEvent.click(view.getByRole('button', { name: 'bots.retry' }));
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  expect(daily()).toBe('false');
+  await act(async () => recovered.resolve({ agentKind: 'pi', engineKind: 'acp', servers: [] }));
+  expect(view.queryByRole('alert')).toBeNull();
+  expect(view.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+  expect(listAgentSkills.mock.calls.map(([kind]) => kind)).toEqual(['acp', 'pi']);
+  expect(daily()).toBe('false');
+  fireEvent.change(view.getByRole('textbox'), { target: { value: '' } });
+  expect(view.getByRole('switch', { name: 'Weekly notes' }).getAttribute('aria-checked')).toBe('true');
+});
+
+it.each(['teammate', 'route'])('ignores a late catalog failure after switching %s', async (change) => {
+  const previous = Promise.withResolvers<never>();
+  const list = vi.fn().mockReturnValueOnce(previous.promise).mockResolvedValue({ agentKind: 'pi', servers: [] });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
+      listSkills: vi.fn().mockResolvedValueOnce([{ slug: 'previous', name: 'previous', enabled: true }])
+        .mockResolvedValue([{ slug: 'current', name: 'current', enabled: true }]),
+    } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: list, listAgentSkills: async () => ({ success: true, skills: [] }),
+      plugins: { list: async () => [] } },
+  } });
+  const page = (key: string) => <BotCapabilitySettings expanded
+    bot={{ id: change === 'teammate' ? key : 'bot', canonicalSessionId: change === 'teammate' ? key : 'session' } as BotProfile}
+    capabilities={{ modelChain: [{ harness: 'pi', model: change === 'route' ? key : 'model' }],
+      projectMode: true, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />;
+  const view = render(page('previous'));
+  await waitFor(() => expect(list).toHaveBeenCalledOnce());
+  view.rerender(page('current'));
+  expect(await view.findByRole('switch', { name: 'current' })).toBeTruthy();
+  await act(async () => previous.reject(new Error('Old MCP failure')));
+  expect(view.queryByRole('alert')).toBeNull();
+  expect(view.queryByRole('switch', { name: 'previous' })).toBeNull();
+  expect(view.getByRole('switch', { name: 'current' })).toBeTruthy();
+});
+
+it('asks before leaving a learned Skill editor with unsaved changes', async () => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: {
+      listSkills: async () => [{ slug: 'weekly-report', name: '整理工作周报', enabled: true }],
+      skills: { setEnabled: h.setEnabled, read: vi.fn() },
+    } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
+      listAgentSkills: async () => ({ success: true, skills: [] }), plugins: { list: async () => [] } },
+  } });
+  const backRef: { current: (() => Promise<boolean>) | null } = { current: null };
+  const leaveRef: { current: (() => Promise<boolean>) | null } = { current: null };
+  const view = render(<BotCapabilitySettings expanded backRef={backRef} leaveRef={leaveRef}
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />);
+  fireEvent.click(await view.findByText('整理工作周报'));
+  await waitFor(() => expect(h.skillPage?.view).toEqual({ type: 'learned', slug: 'weekly-report' }));
+  expect(leaveRef.current).toBeNull();
+  h.skillPage!.onView({ type: 'learned', slug: 'weekly-report', editing: true });
+  await waitFor(() => expect(leaveRef.current).not.toBeNull());
+  h.skillPage!.editorDirtyRef!.current = () => true;
+  h.confirm.mockResolvedValueOnce(false);
+  expect(await backRef.current!()).toBe(true);
+  expect(h.skillPage?.view.editing).toBe(true);
+  h.confirm.mockResolvedValueOnce(false);
+  expect(await leaveRef.current!()).toBe(false);
+  expect(await backRef.current!()).toBe(true);
+  await waitFor(() => expect(h.skillPage?.view.editing).toBe(false));
+  expect(h.confirm).toHaveBeenCalledTimes(3);
+});
+
+ it('shows official skills as inherited and keeps personal skills selectable', async () => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
+      listAgentSkills: async () => ({ success: true, skills: [
+        { name: 'PR', cindyOfficial: true, enabled: true },
+        { name: 'Disabled official', cindyOfficial: true, enabled: false },
+        { name: 'Personal', enabled: true },
+        { name: 'PR', enabled: true },
+      ] }), plugins: { list: async () => [] },
+    },
+  } });
+  const onChange = vi.fn();
+  const view = render(<BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={onChange} />);
+  await waitFor(() => expect(view.getByRole('switch', { name: 'PR' })).toBeTruthy());
+  const official = view.getByRole('switch', { name: 'PR' }) as HTMLButtonElement;
+  expect(official.disabled).toBe(true);
+  expect(official.getAttribute('aria-checked')).toBe('true');
+  expect(view.getAllByRole('switch', { name: 'PR' })).toHaveLength(1);
+  expect(view.getAllByText('bots.capabilities.officialInherited')).toHaveLength(2);
+  expect(view.getByRole('switch', { name: 'Disabled official' }).getAttribute('aria-checked')).toBe('false');
+  const personal = view.getByRole('switch', { name: 'Personal' }) as HTMLButtonElement;
+  expect(personal.disabled).toBe(false);
+  fireEvent.click(personal);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith('skill', ['Personal']);
 });

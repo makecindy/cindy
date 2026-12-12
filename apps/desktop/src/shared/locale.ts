@@ -1,14 +1,34 @@
-/** UI-supported concrete locales. */
-export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
+export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh'] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
-/** User-facing locale preference. 'system' is resolved by the host process. */
+export const CLASSICAL_LOCALE_BASE = {
+  'zh-Hant-x-lzh': 'zh-TW',
+  'zh-Hans-x-lzh': 'zh-CN',
+} as const satisfies Partial<Record<SupportedLocale, SupportedLocale>>;
+export type ClassicalLocale = keyof typeof CLASSICAL_LOCALE_BASE;
+
+export function isClassicalLocale(locale: string | null | undefined): locale is ClassicalLocale {
+  return typeof locale === 'string' && Object.prototype.hasOwnProperty.call(CLASSICAL_LOCALE_BASE, locale);
+}
+
+export function modernLocaleOf(locale: SupportedLocale): SupportedLocale {
+  return isClassicalLocale(locale) ? CLASSICAL_LOCALE_BASE[locale] : locale;
+}
+
 export type LocalePreference = SupportedLocale | 'system';
+
+export const LOCALE_STORAGE_KEY = 'language';
+
+export function isLocalePreference(value: unknown): value is LocalePreference {
+  return value === 'system' || (typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value));
+}
 
 export const DEFAULT_LOCALE: SupportedLocale = 'en';
 
 function normalizeLocaleTag(raw: string | undefined | null): string | null {
-  const tag = raw?.trim().replace(/_/g, '-').replace(/\..*$/, '');
+  const value = raw?.trim();
+  if (!value || /[\r\n\u2028\u2029]/u.test(value)) return null;
+  const tag = value.replace(/_/g, '-').split('.', 1)[0];
   if (!tag) return null;
 
   try {
@@ -57,40 +77,35 @@ function matchSupportedLocale(raw: string | undefined | null): SupportedLocale |
   }
 
   const language = getLanguageCode(raw);
+  if (language === 'pt') {
+    const tag = normalizeLocaleTag(raw);
+    return tag && new Intl.Locale(tag).region === 'BR' ? 'pt-BR' : 'pt-PT';
+  }
   return language ? (UNIQUE_LOCALE_BY_LANGUAGE.get(language) ?? null) : null;
 }
 
 function matchSystemLocale(raw: string | undefined | null): SupportedLocale | null {
   const normalized = normalizeLocaleTag(raw);
   const language = getLanguageCode(raw);
+  const exact = normalized ? LOCALE_BY_TAG.get(normalized.toLowerCase()) : undefined;
+  if (exact) return exact;
   if (language === 'zh') {
     const intlLocale = normalized ? new Intl.Locale(normalized) : null;
     const script = intlLocale?.script?.toLowerCase() ?? '';
     const region = intlLocale?.region?.toLowerCase() ?? '';
-    // An explicit script is stronger than a conflicting region, e.g.
-    // zh-Hans-HK is Simplified Chinese and zh-Hant-CN is Traditional Chinese.
     if (script === 'hans') return 'zh-CN';
     if (script === 'hant') return 'zh-TW';
     if (['cn', 'sg'].includes(region)) return 'zh-CN';
     if (['tw', 'hk', 'mo'].includes(region)) return 'zh-TW';
-    // Bare `zh` follows the mainland default; an explicit Traditional tag is
-    // handled above before this fallback.
     return 'zh-CN';
   }
   return matchSupportedLocale(raw);
 }
 
-/** Map a single OS/browser locale string to an app-supported locale. */
 export function resolveSystemLocale(raw: string | undefined | null): SupportedLocale {
   return matchSystemLocale(raw) ?? DEFAULT_LOCALE;
 }
 
-/**
- * Resolve the user's preferred system languages in priority order.
- *
- * Unlike app.getLocale() / navigator.language, Electron's
- * app.getPreferredSystemLanguages() returns the OS language preference list.
- */
 export function resolvePreferredSystemLocale(
   rawLocales: readonly (string | undefined | null)[],
 ): SupportedLocale {

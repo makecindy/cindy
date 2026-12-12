@@ -76,7 +76,6 @@ describe('分工 presentation', () => {
       steps: plan().steps.map((step, index) => (index === 1 ? { ...step, status: 'failed' as const } : step)),
     });
     expect(botGroupPlanFollowUp(failed)).toMatchObject({ kind: 'retry', failed: { position: 1 } });
-    // Nothing to offer while running, before 开始, or after the last step.
     expect(botGroupPlanFollowUp(plan({ status: 'running' }))).toBeNull();
     expect(botGroupPlanFollowUp(plan({ status: 'proposed', currentStep: null }))).toBeNull();
     expect(
@@ -138,7 +137,7 @@ describe('分工 presentation', () => {
     ).toEqual({ kind: 'proposed', organizerName: '小满' });
     expect(
       botGroupSidebarPlanPreview(
-        summary({ openPlan: openPlan({ status: 'running', currentStep: 1, currentBotName: '小满' }) }),
+        summary({ openPlan: openPlan({ status: 'running', currentStep: 1, currentBotName: '小满', currentStepStatus: 'running' }) }),
       ),
     ).toEqual({ kind: 'running', botName: '小满', step: 2, total: 3 });
     expect(botGroupSidebarPlanPreview(summary({ openPlan: openPlan() }))).toEqual({
@@ -151,7 +150,6 @@ describe('分工 presentation', () => {
     expect(
       botGroupSidebarPlanPreview(summary({ openPlan: openPlan({ currentBotName: null, currentStepStatus: null }) })),
     ).toEqual({ kind: 'waiting' });
-    // The organizer working out a plan wins over the plan it may be revising.
     expect(
       botGroupSidebarPlanPreview(
         summary({ planningBotId: 'mimi', openPlan: openPlan({ status: 'proposed', currentStep: null }) }),

@@ -14,13 +14,11 @@ function between(start: string, end: string) {
   if (from < 0 || to < 0) throw new Error('Missing production scroll block');
   return source.slice(from, to);
 }
-// Run the production restoration callbacks and history effect against measured
-// geometry. Remote details can change total height independently of the anchor.
 const compiled = ts.transpileModule(
   between('  const scrollKeyToViewportTop =', '  const restoreViewportSnapshotOrRebuildWindow =') +
     between(
       '  useEffect(() => {\n    const el = scrollRef.current;\n    if (!el || isLoadingMore) return;',
-      '\n  // ── 删除靠前 message',
+      '\n  useLayoutEffect(() => {\n    const prevVisibleItems = prevVisibleItemsRef.current;',
     ),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
@@ -56,7 +54,7 @@ function run({ targetTop = 42, missing = false, loading = false, exact = false, 
   const bindings = {
     useCallback: (fn: unknown) => fn,
     useEffect: (fn: () => void) => fn(),
-    scrollRef: { current: el },
+    messageViewportRef: { current: null }, scrollRef: { current: el },
     itemsRef: { current: { children: missing ? [] : [target] } },
     visibleRenderItemsRef: { current: items },
     visibleRenderItems: items,
@@ -108,7 +106,7 @@ describe('history viewport compensation', () => {
     };
     const bindings = {
       useCallback: (fn: unknown) => fn,
-      scrollRef: { current: { getBoundingClientRect: () => ({ top: 0, bottom: 700 }) } },
+      messageViewportRef: { current: null }, scrollRef: { current: { getBoundingClientRect: () => ({ top: 0, bottom: 700 }) } },
       itemsRef: { current: { children: [estimatedRow, readingRow] } },
       visibleRenderItemsRef: { current: [{ key: 'null-row' }, { key: 'estimated-row' }, { key: 'reading-row' }] },
       lastViewportTopRef: { current: previous },

@@ -2,9 +2,9 @@ import { createId } from '@paralleldrive/cuid2';
 
 import { readReviewRunOwner, type ReviewRunOwner } from '../../shared/reviewRun.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import { hasReviewOwnerProcessEnded } from '../reviewer/reviewRunRecovery.js';
 
-/** One hidden row per task/process exposes every live turn to shared-userData peers. */
 export const SESSION_TURN_LEASE_CLIENT_ID_PREFIX = 'session:turn-lease:v1:';
 
 export interface SessionTurnLease {
@@ -27,11 +27,6 @@ interface SilentStopTurnState {
   phase: SilentStopTurnPhase;
 }
 
-/**
- * Binds one current-generation silent-stop terminal to one delayed decision.
- * Duplicate terminals never create a second timer, and an older timer cannot
- * claim a newer generation after another provider turn supersedes it.
- */
 export class SilentStopTurnLeaseGate {
   private readonly states = new Map<string, SilentStopTurnState>();
   private readonly eventTurnLeaseIds = new WeakMap<object, string>();
@@ -117,7 +112,6 @@ export function readSessionTurnLeaseFromAgentMeta(value: unknown): SessionTurnLe
   return valueRecord as unknown as SessionTurnLease;
 }
 
-/** The messages(session_id, client_id) unique index is the atomic compare-and-insert. */
 export async function tryAcquireSessionTurnLease(
   dbClient: SessionTurnLeaseDb,
   input: {
@@ -140,7 +134,6 @@ export async function tryAcquireSessionTurnLease(
   return result.changes === 1;
 }
 
-/** Atomically replace one exact generation without exposing a lease-free gap. */
 export async function replaceSessionTurnLease(
   dbClient: Pick<DbClient, 'exec'>,
   input: {
@@ -178,7 +171,6 @@ export async function replaceSessionTurnLease(
   return result.changes === 1;
 }
 
-/** Refresh one live generation's owner proof without changing its turn identity. */
 export async function refreshSessionTurnLeaseOwner(
   dbClient: Pick<DbClient, 'exec'>,
   input: {
@@ -206,7 +198,6 @@ export async function refreshSessionTurnLeaseOwner(
   return result.changes === 1;
 }
 
-/** Delete only the exact turn that acquired the row; a delayed end cannot delete its successor. */
 export async function releaseSessionTurnLease(
   dbClient: Pick<DbClient, 'tx'>,
   input: { sessionId: string; turnId: string; owner: ReviewRunOwner },
@@ -221,7 +212,6 @@ export async function releaseSessionTurnLease(
   return result.changes === 1;
 }
 
-/** Read and recover turn leases only when that exact task needs them. */
 export async function readPersistedSessionTurnLeases(
   dbClient: Pick<DbClient, 'query'>,
   sessionId: string,
@@ -245,7 +235,6 @@ export async function readPersistedSessionTurnLeases(
   }));
 }
 
-/** Remove a malformed row only while its immutable id still identifies the same lease row. */
 export async function discardInvalidSessionTurnLease(
   dbClient: Pick<DbClient, 'tx'>,
   row: Pick<PersistedSessionTurnLeaseRow, 'id' | 'clientId' | 'sessionId'>,
@@ -257,6 +246,14 @@ export async function discardInvalidSessionTurnLease(
     id: row.id,
   });
   return result.changes === 1;
+}
+
+type LeaseRecoveryResult = 'cleared' | 'active-turn-conflict' | 'owner-still-live' | 'exact-release-missed';
+
+class LeaseReplacementError extends Error {
+  constructor(readonly reason: Exclude<LeaseRecoveryResult, 'cleared'> | 'own-row-missing') {
+    super('could not replace the previous turn lease');
+  }
 }
 
 export interface SessionTurnLeaseTrackerDeps {
@@ -271,14 +268,9 @@ export interface SessionTurnLeaseTrackerDeps {
   warn?(message: string, fields: Record<string, unknown>): void;
 }
 
-/**
- * Mirrors the in-memory turn boundary into SQLite for shared-userData peers.
- * Writes for one task stay ordered, so a rapid end/start cannot let an old
- * release delete the new lease. The existing active-turn timestamps remain
- * untouched because they have separate interrupted-turn recovery semantics.
- */
 export class SessionTurnLeaseTracker {
   private readonly activeTurnIds = new Map<string, string>();
+  private readonly uncertainWriteTurnIds = new Map<string, string>();
   private readonly writes = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: SessionTurnLeaseTrackerDeps) {}
@@ -288,6 +280,10 @@ export class SessionTurnLeaseTracker {
     const next = previous.catch(() => undefined).then(action);
     const observed = next
       .catch((error) => {
+        if (error instanceof LeaseReplacementError) {
+          this.deps.warn?.('session turn lease replacement failed', { reason: error.reason });
+          return;
+        }
         this.deps.warn?.('session turn lease write failed', {
           sessionId,
           error: error instanceof Error ? error.message : String(error),
@@ -307,22 +303,21 @@ export class SessionTurnLeaseTracker {
   private async clearRecoverableLease(
     dbClient: SessionTurnLeaseDb,
     row: PersistedSessionTurnLeaseRow,
-  ): Promise<boolean> {
-    if (!row.lease) return discardInvalidSessionTurnLease(dbClient, row);
-    if (row.lease.owner.instanceId === this.deps.owner.instanceId) {
-      if (this.activeTurnIds.get(row.sessionId) === row.lease.turnId) return false;
-      return releaseSessionTurnLease(dbClient, {
-        sessionId: row.sessionId,
-        turnId: row.lease.turnId,
-        owner: row.lease.owner,
-      });
+  ): Promise<LeaseRecoveryResult> {
+    if (!row.lease) {
+      return (await discardInvalidSessionTurnLease(dbClient, row)) ? 'cleared' : 'exact-release-missed';
     }
-    if (!(await this.ownerProcessEnded(row.lease.owner))) return false;
-    return releaseSessionTurnLease(dbClient, {
+    if (row.lease.owner.instanceId === this.deps.owner.instanceId) {
+      if (this.activeTurnIds.get(row.sessionId) === row.lease.turnId) return 'active-turn-conflict';
+    } else if (!(await this.ownerProcessEnded(row.lease.owner))) {
+      return 'owner-still-live';
+    }
+    const released = await releaseSessionTurnLease(dbClient, {
       sessionId: row.sessionId,
       turnId: row.lease.turnId,
       owner: row.lease.owner,
     });
+    return released ? 'cleared' : 'exact-release-missed';
   }
 
   markTurnStarted(sessionId: string, requestedTurnId?: string): Promise<void> {
@@ -333,42 +328,48 @@ export class SessionTurnLeaseTracker {
     return this.enqueue(sessionId, async () => {
       try {
         const dbClient = this.deps.getDbClient();
-        if (
-          previousTurnId &&
-          (await replaceSessionTurnLease(dbClient, {
-            sessionId,
-            previousTurnId,
-            nextTurnId: turnId,
-            owner: this.deps.owner,
-            createdAt: this.deps.now(),
-          }))
-        ) {
-          return;
-        }
-        if (
-          await tryAcquireSessionTurnLease(dbClient, {
-            sessionId,
-            turnId,
-            owner: this.deps.owner,
-            createdAt: this.deps.now(),
-          })
-        ) {
+        const rememberUnknownWrite = (error: unknown): never => {
+          if (isDbTransportOutcomeUnknown(error)) this.uncertainWriteTurnIds.set(sessionId, turnId);
+          throw error;
+        };
+        const replace = (previousTurnId: string) => replaceSessionTurnLease(dbClient, {
+          sessionId,
+          previousTurnId,
+          nextTurnId: turnId,
+          owner: this.deps.owner,
+          createdAt: this.deps.now(),
+        }).catch(rememberUnknownWrite);
+        const acquire = () => tryAcquireSessionTurnLease(dbClient, {
+          sessionId,
+          turnId,
+          owner: this.deps.owner,
+          createdAt: this.deps.now(),
+        }).catch(rememberUnknownWrite);
+
+        if ((previousTurnId && await replace(previousTurnId)) || await acquire()) {
+          this.uncertainWriteTurnIds.delete(sessionId);
           return;
         }
         const rows = await readPersistedSessionTurnLeases(dbClient, sessionId);
         const ownRow = rows.find(
           (row) => row.clientId === sessionTurnLeaseClientId(this.deps.owner),
         );
-        if (!ownRow || !(await this.clearRecoverableLease(dbClient, ownRow))) {
-          throw new Error('could not replace the previous turn lease');
+        if (!ownRow) throw new LeaseReplacementError('own-row-missing');
+        if (
+          previousTurnId === undefined &&
+          this.uncertainWriteTurnIds.get(sessionId) === turnId &&
+          this.activeTurnIds.get(sessionId) === turnId &&
+          ownRow.lease?.turnId === turnId &&
+          ownRow.lease.owner.instanceId === this.deps.owner.instanceId &&
+          await replace(turnId)
+        ) {
+          this.uncertainWriteTurnIds.delete(sessionId);
+          return;
         }
-        const acquired = await tryAcquireSessionTurnLease(dbClient, {
-          sessionId,
-          turnId,
-          owner: this.deps.owner,
-          createdAt: this.deps.now(),
-        });
-        if (!acquired) throw new Error('turn lease changed while it was being replaced');
+        const recovery = await this.clearRecoverableLease(dbClient, ownRow);
+        if (recovery !== 'cleared') throw new LeaseReplacementError(recovery);
+        if (!(await acquire())) throw new Error('turn lease changed while it was being replaced');
+        this.uncertainWriteTurnIds.delete(sessionId);
       } catch (error) {
         if (this.activeTurnIds.get(sessionId) === turnId) {
           this.activeTurnIds.delete(sessionId);
@@ -394,7 +395,6 @@ export class SessionTurnLeaseTracker {
     });
   }
 
-  /** Add newly available exact-instance liveness to this process's active leases only. */
   async refreshActiveLeaseOwners(): Promise<void> {
     const activeTurns = [...this.activeTurnIds.entries()];
     await Promise.all(
@@ -414,7 +414,6 @@ export class SessionTurnLeaseTracker {
     );
   }
 
-  /** End one exact generation and report whether no local/shared successor remains. */
   async markTurnEndedAndCheckIdle(
     sessionId: string,
     expectedTurnId: string,
@@ -424,8 +423,6 @@ export class SessionTurnLeaseTracker {
       await this.markTurnEnded(sessionId, expectedTurnId);
       return !(await this.isTurnActive(sessionId));
     } finally {
-      // Runtime continuation ownership must not leak when durable bookkeeping
-      // fails. The owner callback fences its exact instance and generation.
       onSettled?.();
     }
   }
@@ -437,7 +434,7 @@ export class SessionTurnLeaseTracker {
     const rows = await readPersistedSessionTurnLeases(dbClient, sessionId);
     let active = false;
     for (const row of rows) {
-      if (!(await this.clearRecoverableLease(dbClient, row))) active = true;
+      if ((await this.clearRecoverableLease(dbClient, row)) !== 'cleared') active = true;
     }
     return active;
   }

@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * resetDraftWorkspaceTargets —— 「另起一段干净对话」的共享复位入口。
- *
- * 所有预填入口(/issue、通讯录引导、发送后复位)都走它。这里钉住它真的清干净:
- * 尤其 extraDirs —— 那是单次草稿的**目录读取授权**,漏掉会让新会话悄悄继承对无关
- * 本地目录的访问权(#1103 review:两个入口各自手写字段清单,都漏了它)。
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -16,6 +8,7 @@ import {
   patchCollab,
   patchDraft,
   resetDraftWorkspaceTargets,
+  setNewMakerDraftOwner,
 } from '@/state/newMakerDraft';
 
 beforeEach(() => {
@@ -61,5 +54,18 @@ describe('resetDraftWorkspaceTargets', () => {
     const first = getDraft();
     resetDraftWorkspaceTargets();
     expect(getDraft()).toEqual(first);
+  });
+
+  it('记住明确选择的无项目对话，功能引导保留而发送复位清除该选择', () => {
+    setNewMakerDraftOwner('explicit-dialogue-owner');
+    patchDraft({ workingDir: null, explicitNoProject: true });
+    setNewMakerDraftOwner('other-owner');
+    setNewMakerDraftOwner('explicit-dialogue-owner');
+    expect(getDraft().explicitNoProject).toBe(true);
+
+    resetDraftWorkspaceTargets();
+    expect(getDraft().explicitNoProject).toBe(true);
+    resetDraftWorkspaceTargets({ explicitNoProject: false });
+    expect(getDraft().explicitNoProject).toBe(false);
   });
 });

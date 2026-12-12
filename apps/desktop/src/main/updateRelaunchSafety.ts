@@ -1,4 +1,3 @@
-/** Marker passed only to a macOS app instance launched by the update script. */
 export const MACOS_UPDATE_RELAUNCH_ARG = '--xdt-update-relaunch';
 
 export type UpdateSystemIdleState = 'active' | 'idle' | 'locked' | 'unknown';
@@ -21,11 +20,6 @@ export interface UpdateRelaunchBusyTransition {
   shouldNotify: boolean;
 }
 
-/**
- * Collapse controller-list churn into the only edge the update policy needs.
- * Busy polls refresh the quiet-period timestamp separately; this notification
- * only wakes the policy when remote activity starts or fully stops.
- */
 export function decideUpdateRelaunchBusyTransition(
   previousBusy: boolean,
   nextBusy: boolean,
@@ -36,11 +30,6 @@ export function decideUpdateRelaunchBusyTransition(
   };
 }
 
-/**
- * Scheduler absence is an expected cold-start state, not a busy-query failure.
- * Once storage is initialized, deliberately propagate query failures so the
- * outer unattended-update guard continues to fail closed.
- */
 export async function readUpdateRelaunchScheduleBusy(
   storage: UpdateRelaunchScheduleStorage | null,
 ): Promise<boolean> {
@@ -48,11 +37,6 @@ export async function readUpdateRelaunchScheduleBusy(
   return storage.hasRunningRuns();
 }
 
-/**
- * Fail closed on schedule-storage errors and re-sample synchronous activity
- * after the async query. The second read closes the practical event-loop race
- * where a remote viewer or agent turn appears while SQLite is being queried.
- */
 export async function hasUpdateRelaunchBusyActivity(
   deps: UpdateRelaunchBusyProbeDeps,
 ): Promise<boolean> {
@@ -77,11 +61,6 @@ export interface UpdatePresentationRecoveryDecision {
   focusOnce: boolean;
 }
 
-/**
- * Presentation recovery is deliberately independent from update health.
- * Locked or occluded windows can have a healthy main process and renderer;
- * this state machine grants only one bounded recovery sequence.
- */
 export function decideUpdatePresentationRecovery(
   input: UpdatePresentationRecoveryInput,
 ): UpdatePresentationRecoveryDecision {
@@ -123,11 +102,6 @@ export interface UpdatePresentationRecoveryController {
   dispose: () => void;
 }
 
-/**
- * Build the one-shot presentation controller used only by update-launched
- * macOS candidates. The controller never contributes to update health: it
- * merely delays a bounded focus sequence until the lock screen has gone away.
- */
 export function createUpdatePresentationRecoveryController(
   deps: UpdatePresentationRecoveryControllerDeps,
 ): UpdatePresentationRecoveryController {
@@ -149,9 +123,6 @@ export function createUpdatePresentationRecoveryController(
 
   const refreshScreenState = (): UpdateSystemIdleState => {
     const observed = deps.readScreenState();
-    // lock-screen / unlock-screen events are authoritative. A transient
-    // `unknown` probe must not erase the last explicit event; otherwise the
-    // recovery can consume itself while loginwindow is still in transition.
     if (observed !== 'unknown' || screenState === 'unknown') screenState = observed;
     return screenState;
   };
@@ -167,9 +138,6 @@ export function createUpdatePresentationRecoveryController(
     if (screenState === 'unknown') {
       consecutiveUnknownReads += 1;
       if (consecutiveUnknownReads >= 2) {
-        // Stop polling, but keep the one-shot pending for a later explicit
-        // unlock/focus event. This avoids both infinite retries and permanent
-        // loss of recovery when the platform temporarily reports `unknown`.
         deps.onEvent?.('paused-unknown');
         return;
       }
@@ -189,10 +157,6 @@ export function createUpdatePresentationRecoveryController(
       return;
     }
 
-    // A focus call being accepted is not proof that WindowServer actually
-    // granted frontmost activation. Keep the one-shot pending until either the
-    // browser-window-focus event (or an immediate isFocused() read) confirms
-    // success, then retry only a small bounded number of times.
     deps.onEvent?.('focus-window');
     focusAttempts += 1;
     deps.focusWindow();

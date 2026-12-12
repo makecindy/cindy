@@ -1,14 +1,32 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+vi.mock('@/components/chat/PreviewChrome', () => ({
+  PreviewFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PreviewButton: ({
+    children,
+    onClick,
+    label,
+  }: {
+    children: React.ReactNode;
+    onClick: () => void;
+    label: string;
+  }) => (
+    <button aria-label={label} onClick={onClick}>
+      {children}
+    </button>
+  ),
+}));
+
+const warn = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ warn: vi.fn() }),
+  createLogger: () => ({ warn }),
 }));
 
 vi.mock('../UnrenderablePlaceholder', () => ({
@@ -18,6 +36,12 @@ vi.mock('../UnrenderablePlaceholder', () => ({
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
   getDocument: vi.fn(),
+  TextLayer: class {
+    render() {
+      return Promise.resolve();
+    }
+    cancel() {}
+  },
 }));
 
 import * as pdfjs from 'pdfjs-dist';
@@ -58,7 +82,13 @@ class FakeIntersectionObserver {
 
   emit(target: Element, isIntersecting: boolean, intersectionRatio = isIntersecting ? 1 : 0) {
     this.callback(
-      [{ target, isIntersecting, intersectionRatio } as FakeObserverEntry as IntersectionObserverEntry],
+      [
+        {
+          target,
+          isIntersecting,
+          intersectionRatio,
+        } as FakeObserverEntry as IntersectionObserverEntry,
+      ],
       this as unknown as IntersectionObserver,
     );
   }
@@ -83,6 +113,8 @@ function installElectronApi() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   FakeIntersectionObserver.instances = [];
 });
 
@@ -118,7 +150,6 @@ describe('getPdfRenderPixelRatio', () => {
     [1e308, 1],
   ])('honors the budget after rounding a %s by %s viewport to integer pixels', (width, height) => {
     const ratio = getPdfRenderPixelRatio(width, height, 2);
-    // Match the actual backing-store allocation, including its one-pixel floor.
     const pixels = Math.max(1, Math.floor(width * ratio)) * Math.max(1, Math.floor(height * ratio));
     expect(ratio).toBeGreaterThan(0);
     expect(pixels).toBeGreaterThan(0);
@@ -127,10 +158,270 @@ describe('getPdfRenderPixelRatio', () => {
 });
 
 describe('PdfPreview lazy page rendering', () => {
+  it('reports only the current search failure when an older page read rejects later', async () => {
+    const pending = makeDeferred<{ items: never[] }>();
+    const page = {
+      getViewport: () => ({ width: 600, height: 800, scale: 1 }),
+      getTextContent: vi.fn(() => pending.promise),
+    };
+    const pdf = { numPages: 1, getPage: vi.fn(async () => page) };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve(pdf),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(<PdfPreview workdir="/docs" relPath="test.pdf" size={100} mtimeMs={1} />);
+    fireEvent.click(await view.findByRole('button', { name: 'attachmentPreview.find' }));
+    const input = view.getByRole('textbox', { name: 'attachmentPreview.find' });
+    fireEvent.change(input, { target: { value: 'first' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(page.getTextContent).toHaveBeenCalledTimes(1));
+    pdf.getPage.mockRejectedValueOnce(new Error('page unavailable'));
+    fireEvent.change(input, { target: { value: 'second' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(warn).toHaveBeenCalledWith('pdf search page read failed', {
+      page: 1, error: 'Error: page unavailable',
+    }));
+    await act(async () => pending.reject(new Error('destroyed')));
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('fits lazy placeholders on resize while keeping a manually chosen zoom unchanged', async () => {
+    let width = 632;
+    let height = 848;
+    let resize!: () => void;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockImplementation(() => width);
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockImplementation(() => height);
+    const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: vi.fn(({ scale }: { scale: number }) => ({
+        width: 600 * scale,
+        height: 800 * scale,
+        scale,
+      })),
+      render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
+    };
+    const pdf = {
+      numPages: 61,
+      getPage: vi.fn(async () => page),
+      destroy: vi.fn(async () => undefined),
+    };
+    vi.mocked(pdfjs.getDocument).mockImplementation(
+      () => ({ promise: Promise.resolve(pdf), destroy: vi.fn() }) as never,
+    );
+    const view = render(
+      <PdfPreview workdir="C:/zoom" relPath="lecture.pdf" size={100} mtimeMs={1} />,
+    );
+    await waitFor(() =>
+      expect(view.container.querySelectorAll('[data-pdf-page]')).toHaveLength(61),
+    );
+    expect(view.container.querySelector<HTMLElement>('[data-pdf-page="61"]')!.style.width).toBe(
+      '600px',
+    );
+    width = 332;
+    act(() => resize());
+    await waitFor(() => expect(view.getByText('50%')).toBeTruthy());
+    expect(view.container.querySelector<HTMLElement>('[data-pdf-page="61"]')!.style.width).toBe(
+      '300px',
+    );
+    expect(pdf.getPage).toHaveBeenCalledTimes(1);
+    const first = view.container.querySelector<HTMLElement>('[data-pdf-page="1"]')!;
+    const observer = FakeIntersectionObserver.instances.find((item) => item.targets.has(first))!;
+    await act(async () => observer.emit(first, true));
+    expect(page.render).toHaveBeenCalledTimes(1);
+    height = 748;
+    await act(async () => resize());
+    expect(page.render).toHaveBeenCalledTimes(1);
+    fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.zoomIn' }));
+    await waitFor(() => expect(first.dataset.pdfPagePlaceholder).toBeUndefined());
+    const renderCount = page.render.mock.calls.length;
+    expect(view.getByText('63%')).toBeTruthy();
+    width = 632;
+    await act(async () => resize());
+    expect(view.getByText('63%')).toBeTruthy();
+    height = 448;
+    await act(async () => resize());
+    expect(page.render).toHaveBeenCalledTimes(renderCount);
+    fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.fitPage' }));
+    expect(view.getByText('50%')).toBeTruthy();
+    height = 248;
+    act(() => resize());
+    expect(view.getByText('25%')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.fitWidth' }));
+    expect(view.getByText('100%')).toBeTruthy();
+    view.rerender(<PdfPreview workdir="C:/zoom" relPath="other.pdf" size={100} mtimeMs={1} />);
+    await waitFor(() => expect(view.getByText('100%')).toBeTruthy());
+    widthSpy.mockRestore();
+    heightSpy.mockRestore();
+  });
+
+  it('preserves the reading position when a prefetched page reveals a different paper size', async () => {
+    const makePage = (width: number) => ({
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: ({ scale }: { scale: number }) => ({
+        width: width * scale,
+        height: 800 * scale,
+        scale,
+      }),
+      render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
+    });
+    const portrait = makePage(608);
+    const landscape = makePage(1216);
+    const pending = makeDeferred<typeof landscape>();
+    const pdf = {
+      numPages: 3,
+      getPage: vi.fn((number: number) =>
+        number === 2 ? pending.promise : Promise.resolve(portrait),
+      ),
+      destroy: vi.fn(async () => undefined),
+    };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve(pdf),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(
+      <PdfPreview workdir="C:/zoom" relPath="mixed.pdf" size={100} mtimeMs={1} />,
+    );
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]')).toHaveLength(3));
+    const nodes = [...view.container.querySelectorAll<HTMLElement>('[data-pdf-page]')];
+    const root = nodes[0].parentElement!.parentElement!;
+    nodes.forEach((node, index) =>
+      Object.defineProperties(node, {
+        offsetHeight: { configurable: true, get: () => Number.parseFloat(node.style.height) },
+        offsetTop: {
+          configurable: true,
+          get: () =>
+            24 +
+            nodes.slice(0, index).reduce((sum, previous) => sum + previous.offsetHeight + 16, 0),
+        },
+      }),
+    );
+    root.scrollTop = nodes[2].offsetTop + 120;
+    let observer: FakeIntersectionObserver | undefined;
+    await waitFor(() => {
+      observer = FakeIntersectionObserver.instances.find((item) => item.targets.has(nodes[1]));
+      expect(observer).toBeDefined();
+    });
+    await act(async () => observer!.emit(nodes[1], true));
+    const before = root.scrollTop;
+    await act(async () => pending.resolve(landscape));
+    expect(nodes[1].style.height).toBe('400px');
+    expect(root.scrollTop).toBe(before - 400);
+    expect(root.scrollTop - nodes[2].offsetTop).toBe(120);
+    expect(landscape.render).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([15000, 50])('keeps wheel zoom monotonic for a %spt-wide page', async (width) => {
+    const page = {
+      getViewport: ({ scale }: { scale: number }) => ({
+        width: width * scale,
+        height: 800 * scale,
+        scale,
+      }),
+    };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve({ numPages: 1, getPage: async () => page, destroy: vi.fn() }),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(
+      <PdfPreview workdir="C:/zoom" relPath="extreme.pdf" size={100} mtimeMs={1} />,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-pdf-page]')).not.toBeNull());
+    const node = view.container.querySelector<HTMLElement>('[data-pdf-page]')!;
+    const root = node.parentElement!.parentElement!;
+    const fittedWidth = Number.parseFloat(node.style.width);
+    fireEvent.wheel(root, { ctrlKey: true, deltaY: 100 });
+    expect(Number.parseFloat(node.style.width)).toBeLessThanOrEqual(fittedWidth);
+    fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.fitWidth' }));
+    fireEvent.wheel(root, { metaKey: true, deltaY: -100 });
+    expect(Number.parseFloat(node.style.width)).toBeGreaterThanOrEqual(fittedWidth);
+  });
+
+  it('jumps to bounded page numbers and reserves modified wheel events for PDF zoom', async () => {
+    const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: vi.fn(({ scale }: { scale: number }) => ({
+        width: 608 * scale,
+        height: 800 * scale,
+        scale,
+      })),
+      render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
+    };
+    const pdf = {
+      numPages: 3,
+      getPage: vi.fn(async () => page),
+      destroy: vi.fn(async () => undefined),
+    };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve(pdf),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(
+      <PdfPreview workdir="C:/zoom" relPath="navigate.pdf" size={100} mtimeMs={1} />,
+    );
+    const input = await view.findByRole('textbox', { name: 'attachmentPreview.pageNumber' });
+    const pages = [...view.container.querySelectorAll<HTMLElement>('[data-pdf-page]')];
+    for (const node of pages) node.scrollIntoView = vi.fn();
+    for (const [entered, expected] of [
+      ['2', '2'],
+      ['999', '3'],
+      ['-5', '1'],
+      ['invalid', '1'],
+    ]) {
+      fireEvent.change(input, { target: { value: entered } });
+      fireEvent.submit(input.closest('form')!);
+      if (entered === 'invalid') fireEvent.blur(input);
+      expect((input as HTMLInputElement).value).toBe(expected);
+    }
+    expect(pages[1].scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+    const root = pages[0].parentElement!.parentElement!;
+    const ordinary = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    fireEvent(root, ordinary);
+    expect(ordinary.defaultPrevented).toBe(false);
+    expect(view.getByText('100%')).toBeTruthy();
+    for (const modifier of ['ctrlKey', 'metaKey']) {
+      fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.fitWidth' }));
+      const modified = new WheelEvent('wheel', {
+        [modifier]: true,
+        deltaY: -100,
+        bubbles: true,
+        cancelable: true,
+      });
+      fireEvent(root, modified);
+      expect(modified.defaultPrevented).toBe(true);
+      expect(view.getByText('110%')).toBeTruthy();
+    }
+    Object.defineProperties(root, {
+      scrollHeight: { configurable: true, value: 1200 },
+      clientHeight: { configurable: true, value: 800 },
+    });
+    root.scrollTop = 400;
+    fireEvent.scroll(root);
+    expect((input as HTMLInputElement).value).toBe('3');
+  });
+
   it('keeps mixed-width pages left-aligned while rendering only nearby pages', async () => {
     const widths = [3000, 918, 3000];
     const pages = widths.map((width) => ({
-      getViewport: vi.fn(() => ({ width, height: 1188 })),
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: vi.fn(({ scale }: { scale: number }) => ({
+        width: width * scale,
+        height: 1188 * scale,
+        scale,
+      })),
       render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
     }));
     const pdf = {
@@ -148,9 +439,8 @@ describe('PdfPreview lazy page rendering', () => {
     );
     await waitFor(() => expect(container.querySelectorAll('[data-pdf-page]')).toHaveLength(3));
     const pageNodes = [...container.querySelectorAll<HTMLElement>('[data-pdf-page]')];
-    // jsdom has no layout: lock the cross-axis contract as well as the lazy
-    // lifecycle. Centering these children moves narrow placeholders outside
-    // the horizontal viewport once a wide page establishes the host width.
+    for (let i = 0; i < 30; i++)
+      fireEvent.click(container.querySelector('[aria-label="attachmentPreview.zoomIn"]')!);
     expect(pageNodes[0].parentElement!.classList.contains('items-start')).toBe(true);
     let observer: FakeIntersectionObserver | undefined;
     await waitFor(() => {
@@ -166,8 +456,8 @@ describe('PdfPreview lazy page rendering', () => {
         observer!.emit(pageNodes[index], true);
       });
       await waitFor(() => expect(pageNodes[index].dataset.pdfPagePlaceholder).toBeUndefined());
-      expect(pageNodes[index].style.width).toBe(`${widths[index]}px`);
-      expect(pdf.getPage).toHaveBeenCalledTimes(index + 1);
+      expect(pageNodes[index].style.width).toBe(`${widths[index] * 8}px`);
+      expect(pdf.getPage).toHaveBeenCalledTimes(index + 2);
       expect(pdf.getPage).toHaveBeenLastCalledWith(index + 1);
       expect(container.querySelectorAll('[data-pdf-page] canvas')).toHaveLength(1);
     }
@@ -175,7 +465,12 @@ describe('PdfPreview lazy page rendering', () => {
 
   it('observes any intersection and restores huge pages after leaving the viewport', async () => {
     const page = {
-      getViewport: vi.fn(() => ({ width: 15_000, height: 15_000 })),
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: vi.fn(({ scale }: { scale: number }) => ({
+        width: 15_000 * scale,
+        height: 15_000 * scale,
+        scale,
+      })),
       render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
     };
     const pdf = {
@@ -193,6 +488,8 @@ describe('PdfPreview lazy page rendering', () => {
     );
     await waitFor(() => expect(container.querySelector('[data-pdf-page="1"]')).not.toBeNull());
     const pageNode = container.querySelector<HTMLElement>('[data-pdf-page="1"]')!;
+    for (let i = 0; i < 30; i++)
+      fireEvent.click(container.querySelector('[aria-label="attachmentPreview.zoomIn"]')!);
     let observer: FakeIntersectionObserver | undefined;
     await waitFor(() => {
       observer = FakeIntersectionObserver.instances.find((candidate) =>
@@ -200,8 +497,6 @@ describe('PdfPreview lazy page rendering', () => {
       );
       expect(observer).toBeDefined();
     });
-    // jsdom does not calculate intersections. Lock the native observer contract:
-    // the visible fraction of a huge page can remain below 1% at every position.
     expect(observer!.options?.threshold).toBe(0);
     expect(observer!.options?.root).toBe(pageNode.parentElement?.parentElement);
 
@@ -211,8 +506,8 @@ describe('PdfPreview lazy page rendering', () => {
       });
       await waitFor(() => expect(pageNode.hasAttribute('data-pdf-page-placeholder')).toBe(false));
       const canvas = pageNode.querySelector('canvas')!;
-      expect(pageNode.style.width).toBe('15000px');
-      expect(pageNode.style.height).toBe('15000px');
+      expect(pageNode.style.width).toBe('120000px');
+      expect(pageNode.style.height).toBe('120000px');
       expect(canvas.width * canvas.height).toBeLessThanOrEqual(PDF_PREVIEW_MAX_CANVAS_PIXELS);
       expect(canvas.width * canvas.height).toBeGreaterThan(0);
       expect(page.render).toHaveBeenCalledTimes(cycle);
@@ -223,7 +518,7 @@ describe('PdfPreview lazy page rendering', () => {
       expect(pageNode.querySelector('canvas')).toBeNull();
       expect(canvas.width).toBe(0);
       expect(canvas.height).toBe(0);
-      expect(pageNode.style.height).toBe('15000px');
+      expect(pageNode.style.height).toBe('120000px');
       expect(pageNode.dataset.pdfPagePlaceholder).toBe('true');
     }
   });
@@ -232,6 +527,7 @@ describe('PdfPreview lazy page rendering', () => {
     const renderDeferred = makeDeferred<void>();
     const renderTask = { cancel: vi.fn(), promise: renderDeferred.promise };
     const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => renderTask),
     };
@@ -277,6 +573,7 @@ describe('PdfPreview lazy page rendering', () => {
     const renderDeferred = makeDeferred<void>();
     const renderTask = { cancel: vi.fn(), promise: renderDeferred.promise };
     const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => renderTask),
     };
@@ -317,10 +614,12 @@ describe('PdfPreview lazy page rendering', () => {
 
   it('ignores queued observer callbacks from a replaced document', async () => {
     const oldPage = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
     };
     const nextPage = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
     };
@@ -379,18 +678,21 @@ describe('PdfPreview lazy page rendering', () => {
       promise: renderDeferred.promise,
     };
     const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => renderTask),
+    };
+    const loadingTask = {
+      promise: Promise.resolve({}),
+      destroy: vi.fn(async () => undefined),
     };
     const pdf = {
       numPages: 1,
       getPage: vi.fn(async () => page),
-      destroy: vi.fn(async () => undefined),
+      loadingTask,
     };
-    vi.mocked(pdfjs.getDocument).mockReturnValue({
-      promise: Promise.resolve(pdf),
-      destroy: vi.fn(async () => undefined),
-    } as never);
+    loadingTask.promise = Promise.resolve(pdf);
+    vi.mocked(pdfjs.getDocument).mockReturnValue(loadingTask as never);
 
     const { container, getByTestId } = render(
       <PdfPreview workdir="C:/work" relPath="broken.pdf" size={100} mtimeMs={1} />,
@@ -413,7 +715,7 @@ describe('PdfPreview lazy page rendering', () => {
       renderDeferred.reject(new Error('page render failed'));
     });
     await waitFor(() => expect(getByTestId('unrenderable')).toBeTruthy());
-    await waitFor(() => expect(pdf.destroy).toHaveBeenCalled());
+    await waitFor(() => expect(loadingTask.destroy).toHaveBeenCalled());
     expect(observer!.disconnected).toBe(true);
     expect(renderTask.cancel).toHaveBeenCalled();
   });

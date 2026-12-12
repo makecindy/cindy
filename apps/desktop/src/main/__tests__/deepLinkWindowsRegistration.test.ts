@@ -2,7 +2,6 @@ import { beforeEach, expect, it, vi } from 'vitest';
 
 const execute = vi.hoisted(() => {
   const fn = vi.fn();
-  // Node's execFile has a custom promisifier returning both output streams.
   Object.defineProperty(fn, Symbol.for('nodejs.util.promisify.custom'), {
     value: (...args: unknown[]) => new Promise((resolve, reject) => {
       fn(...args, (error: Error | null, stdout: string, stderr: string) => {

@@ -22,8 +22,9 @@ export interface RemoteControlSessionFixture {
   model: string;
   effort: string;
   permissionMode: string;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
   orcaRole?: 'lead' | 'worker' | null;
+  orcaLeadSessionId?: string;
   parentSessionId?: string | null;
 }
 
@@ -134,6 +135,7 @@ export const SHARED_REMOTE_CONTROL_FIXTURE: SharedRemoteControlFixture = {
       permissionMode: 'ask',
       fastMode: true,
       orcaRole: 'worker',
+      orcaLeadSessionId: 'session-orca-lead',
       parentSessionId: 'session-orca-lead',
     },
   },

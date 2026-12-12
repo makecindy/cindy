@@ -26,6 +26,7 @@ export const REVIEW_TURN_LOCAL_ONLY_ERROR = 'REVIEW_TURN_LOCAL_ONLY';
 
 export interface ReviewSourceData {
   diffs: FileDiff[];
+  turnFileRoots?: ReadonlyMap<string, string>;
   capped: ReviewCappedDiffData | null;
   loading: boolean;
   error: string | null;
@@ -100,26 +101,37 @@ export function useReviewSource(
     hideWhitespace: boolean;
     deviceLinkDeviceId: string | null | undefined;
     remoteHostId: string | null;
+    workdir?: string | null;
+    enabled?: boolean;
   },
 ): ReviewSourceData {
-  const { hideWhitespace, deviceLinkDeviceId, remoteHostId } = opts;
+  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null, enabled = true } = opts;
   const gitDeviceLinkDeviceId = deviceLinkDeviceId ?? null;
   const gitSessionId = descriptor.kind === 'turn-set' ? null : sessionId;
   const branchBaseRef = descriptor.kind === 'branch' ? descriptor.baseRef : null;
   const commitOid = descriptor.kind === 'commit' ? descriptor.commitOid : null;
-  const gitState = useReviewGitState(gitSessionId, hideWhitespace, gitDeviceLinkDeviceId);
+  const gitState = useReviewGitState(
+    gitSessionId,
+    hideWhitespace,
+    gitDeviceLinkDeviceId,
+    workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
+  );
   const commitState = useReviewCommitDiff(
     gitSessionId,
     commitOid,
     hideWhitespace,
     gitDeviceLinkDeviceId,
+    workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
   );
   const branchState = useReviewBranchDiff(
     gitSessionId,
     branchBaseRef,
     hideWhitespace,
-    descriptor.kind === 'branch',
+    descriptor.kind === 'branch' && enabled,
     gitDeviceLinkDeviceId,
+    workdir,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
   const lastTurnPaths = useLastTurnFilter(gitSessionId, gitState.data?.scope.repoRoot ?? null);
@@ -187,6 +199,8 @@ export function useReviewSource(
     gitSessionId,
     lastTurnHydrationRequests,
     gitDeviceLinkDeviceId,
+    workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
   );
   const hydratedLastTurnDiffs = useMemo(
     () =>
@@ -267,6 +281,12 @@ export function useReviewSource(
     turnTargetSessionId,
   ]);
 
+  const turnFileRoots = useMemo(
+    () => new Map(turnState.changeSets.flatMap((changeSet) =>
+      changeSet.diffs.map((diff) => [diff.id, changeSet.cwd] as const),
+    )),
+    [turnState.changeSets],
+  );
   const refreshTurn = useCallback(() => setTurnReloadToken((value) => value + 1), []);
   const refreshGitSource = useCallback(() => {
     gitState.refresh();
@@ -283,6 +303,7 @@ export function useReviewSource(
     const rawDiffs = currentTurnState.changeSets.flatMap((changeSet) => changeSet.diffs);
     return {
       diffs: filterWhitespaceHiddenDiffs(rawDiffs, hideWhitespace),
+      turnFileRoots: turnState.key === turnKey ? turnFileRoots : undefined,
       capped: null,
       loading: currentTurnState.loading,
       error: currentTurnState.error,

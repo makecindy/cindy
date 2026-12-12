@@ -1,9 +1,3 @@
-/**
- * claudeLegacyConfigMigration.test.ts —— 旧版 dev 隔离目录 claude-home 的一次性补拷。
- *
- * 契约:只补缺不覆盖、不删旧目录、保留 mtime、不跟随符号链接、不留临时文件;
- * 全部成功才写标记(之后不再扫描),有失败下次重试;正式版与非 dev 多实例不执行。
- */
 import { mkdtempSync, promises as fs, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
@@ -41,7 +35,6 @@ import {
   resetLegacyClaudeConfigMigrationForTest,
 } from '../claude-legacy-config-migration.js';
 
-// Windows 默认无文件 symlink 权限时跳过真实文件系统用例;有权限的 Windows 与 POSIX 上照常实跑。
 function canCreateFileSymlink(): boolean {
   const probe = mkdtempSync(path.join(os.tmpdir(), 'claude-legacy-link-probe-'));
   try {
@@ -124,7 +117,6 @@ describe('migrateLegacyClaudeConfigDir', () => {
     const copied = path.join(targetDir, 'projects', '-work', 'sid-1.jsonl');
     await expect(fs.readFile(copied, 'utf-8')).resolves.toBe('legacy-1\n');
     expect((await fs.stat(copied)).mtimeMs).toBe(mtime.getTime());
-    // 旧目录原样保留(旧 checkout 仍可能用它),并写上完成标记。
     await expect(fs.readFile(path.join(legacyDir, 'projects', '-work', 'sid-1.jsonl'), 'utf-8'))
       .resolves.toBe('legacy-1\n');
     await expect(fs.stat(path.join(legacyDir, MARKER))).resolves.toBeTruthy();
@@ -172,7 +164,6 @@ describe('migrateLegacyClaudeConfigDir', () => {
     const targetDir = path.join(root, '.claude');
     await writeFileAt(path.join(legacyDir, 'projects', 'blocked', 'sid-1.jsonl'), 'blocked\n');
     await writeFileAt(path.join(legacyDir, 'projects', 'ok', 'sid-2.jsonl'), 'ok\n');
-    // 目标里同名位置是普通文件,旧目录里是目录:建子目录会失败。
     await writeFileAt(path.join(targetDir, 'projects', 'blocked'), 'not a dir');
 
     const stats = await migrateLegacyClaudeConfigDir({ legacyDir, targetDir });
@@ -206,7 +197,6 @@ describe('migrateLegacyClaudeConfigDir', () => {
     const targetDir = path.join(root, '.claude');
     const target = path.join(targetDir, 'projects', '-work', 'sid-1.jsonl');
     await writeFileAt(path.join(legacyDir, 'projects', '-work', 'sid-1.jsonl'), 'legacy\n');
-    // 硬链接失败的同时,目标被并发写入(CLI resume / 分享导入)。
     vi.spyOn(fs, 'link').mockImplementation(async () => {
       await fs.writeFile(target, 'current\n', 'utf-8');
       throw Object.assign(new Error('nope'), { code: 'EPERM' });
@@ -278,20 +268,16 @@ describe('ensureLegacyClaudeConfigMigrated', () => {
     const readdir = vi.spyOn(fs, 'readdir').mockImplementation(() => traversal as never);
     vi.useFakeTimers();
     const firstWait = ensureLegacyClaudeConfigMigrated(5);
-    // 在首次超时前挂一个等待者,用于最后收完同一次后台迁移。
     const migrationFinished = ensureLegacyClaudeConfigMigrated(10_000);
     try {
-      // 同步推进时钟,固定复现文件系统尚未到 readdir 就已超时的 CI 时序。
       expect(readdir).not.toHaveBeenCalled();
       vi.advanceTimersByTime(5);
       await firstWait;
       await ensureLegacyClaudeConfigMigrated(10_000);
-      // 后续调用没有新增等待定时器,仅保留上面的迁移收尾等待者。
       expect(vi.getTimerCount()).toBe(1);
     } finally {
       releaseTraversal();
       try {
-        // 恢复 mock / 删除临时目录前,必须让后台文件系统操作结束。
         await migrationFinished;
         await firstWait;
       } finally {

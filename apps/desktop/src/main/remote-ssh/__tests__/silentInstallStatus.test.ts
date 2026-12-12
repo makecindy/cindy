@@ -6,10 +6,9 @@ import { isIpcErrorCode } from '../../../shared/ipc-errors.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { prepareRemoteAgentInstall } from '../codex-install-lifecycle.js';
 
-// Execute the real orchestration without loading Electron or opening an SSH connection.
 const source = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8');
 const start = source.indexOf('export async function ensureRemoteAgentInstalledOrInstall(');
-const end = source.indexOf('\nfunction remoteConnectionFieldsChanged', start);
+const end = source.indexOf('\nconst pinnedDeviceHostKeys', start);
 const js = transpileModule(source.slice(start, end).replace('export async', 'async'), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;

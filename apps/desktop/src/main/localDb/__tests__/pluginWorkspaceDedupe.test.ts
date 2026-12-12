@@ -1,5 +1,3 @@
-/** pluginWorkspaceDedupe.test — workspace 槽判重纯函数单测。 */
-
 import { describe, expect, it } from 'vitest';
 
 import { pickSessionForWorkdir } from '../pluginWorkspaceDedupe';

@@ -18,9 +18,6 @@ describe('isSupportedRuntimeEffort', () => {
 
 describe('resolveRetainedRuntimeEffort', () => {
   it('keeps the observed live effort even when the target is judged fixed-effort', () => {
-    // The retained process still runs at its live level, so the projection
-    // must describe that state; a catalog-derived fixed-effort guess must not
-    // overwrite it with a sticky null.
     expect(
       resolveRetainedRuntimeEffort({
         targetModelHasFixedEffort: true,

@@ -27,7 +27,6 @@ const alive = (pid: number) => {
 const validId = (id: unknown) =>
   typeof id === 'string' && (id === 'original' || VERSION_ID.test(id));
 
-/** Retire replaced binaries, retaining publication receipts and every live handoff dependency. */
 export async function cleanupPersonalVersions(profile: string): Promise<void> {
   try {
     await withVersionStore(profile, async () => {
@@ -43,13 +42,10 @@ export async function cleanupPersonalVersions(profile: string): Promise<void> {
         const launch = readVersionJson<{ targetId: string; fallbackId: string }>(
           path.join(root, 'launches', pending.id + '.json'),
         );
-        // An incomplete live handoff is not evidence that any generation is disposable.
         if (!launch || !validId(launch.targetId) || !validId(launch.fallbackId)) return;
         keep.add(launch.targetId);
         keep.add(launch.fallbackId);
       }
-      // Ready clears pending.json before the helper actually exits. On Windows that
-      // helper still runs from the fallback bundle; it must remain intact too.
       const launches = path.join(root, 'launches');
       if (fs.existsSync(launches)) {
         assertVersionDirectory(profile, launches);
@@ -73,8 +69,6 @@ export async function cleanupPersonalVersions(profile: string): Promise<void> {
       for (const id of fs.readdirSync(versions)) {
         if (!VERSION_ID.test(id) || keep.has(id)) continue;
         try {
-          // Never touch unpublished builds or unknown directories. The small record stays
-          // usable by history rollback after its bulky runtime has been retired.
           readPersonalVersionRecord(profile, id);
           const runtime = path.join(versionDirectory(profile, id), 'runtime');
           if (!fs.existsSync(runtime)) continue;
@@ -91,7 +85,6 @@ export async function cleanupPersonalVersions(profile: string): Promise<void> {
       }
     });
   } catch {
-    // Publishing/launching has already succeeded. Retry housekeeping on the next build or switch.
     log.warn('Personal application cleanup deferred');
   }
 }

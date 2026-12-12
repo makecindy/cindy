@@ -1,11 +1,3 @@
-/**
- * Resolve the user-facing text behind a message-anchored session deep link.
- *
- * Only conversational rows are eligible. Tool payloads and other structured
- * metadata deliberately have no fallback stringify path: showing raw JSON in
- * a compact reference chip would both leak implementation detail and make the
- * chip look like it references a whole transcript fragment.
- */
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
@@ -15,7 +7,6 @@ function trimmedText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-/** Extract readable message text without serializing tool or SDK metadata. */
 export function sessionMessageDisplayText(message: Message): string | null {
   if (message.role === 'user') {
     const parsed = parseUserContent(message.content);
@@ -35,8 +26,6 @@ export function sessionMessageDisplayText(message: Message): string | null {
     const direct = trimmedText(message.content);
     if (direct) return direct;
 
-    // Defensive compatibility for text-block arrays. Do not stringify any
-    // other object shape: those are SDK/tool metadata rather than prose.
     if (Array.isArray(message.content)) {
       const text = message.content
         .flatMap((block) => {
@@ -55,7 +44,6 @@ export function sessionMessageDisplayText(message: Message): string | null {
   return null;
 }
 
-/** Fetch exactly one anchored row, routed to its owning local/remote device. */
 export async function resolveSessionMessageText(
   sessionId: string,
   clientId: string,

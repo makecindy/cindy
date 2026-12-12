@@ -13,6 +13,7 @@ import {
   readSshConfig,
   readSshConfigDetailed,
   removeManagedHost,
+  renameManagedHost,
   updateManagedHostFields,
 } from '../sshConfig.js';
 import type { HostConfig } from '../types.js';
@@ -64,8 +65,6 @@ function parsedIncludeEntries(raw: string): Array<{ value: string; before: strin
   const visit = (nodes: ParsedNode[]): void => {
     for (const node of nodes) {
       if (node.param?.toLowerCase() === 'include') {
-        // ssh-config preserves escaped Windows backslashes in `value`; decode
-        // the serializer's one level of escaping before comparing path meaning.
         entries.push({
           value: path.normalize((node.value ?? '').replaceAll('\\\\', '\\')),
           before: node.before ?? '',
@@ -320,7 +319,6 @@ describe('OpenSSH config discovery', () => {
     const result = await readSshConfigDetailed(mainConfig);
     expect(result.hosts).toMatchObject([{
       id: 'prod',
-      // Ignored conditional values must never become a usable default endpoint.
       hostname: 'prod',
       user: os.userInfo().username,
       port: 22,
@@ -397,7 +395,6 @@ describe('OpenSSH config discovery', () => {
     const result = await readSshConfigDetailed(mainConfig);
     expect(result.hosts).toMatchObject([{
       id: 'target',
-      // The ignored Match values must never become a usable default endpoint.
       hostname: 'target',
       port: 22,
       user: os.userInfo().username,
@@ -1018,17 +1015,19 @@ describe('managed ownership', () => {
     expect(result.managedConfigWriteToken).toBeUndefined();
   });
 
-  it('keeps managed aliases read-only when duplicated in any other file', async () => {
-    await fs.writeFile(mainConfig, [
-      `Include ${managedConfig}`,
-      'Include external.conf',
-      '',
-    ].join('\n'));
-    await fs.writeFile(managedConfig, 'Host duplicate\n  HostName 192.0.2.21\n');
-    await fs.writeFile(path.join(scratchDir, 'external.conf'), 'Host duplicate\n');
+  it('explains read-only aliases shared by the managed file and an external Include', async () => {
+    await fs.writeFile(mainConfig, `Include ${managedConfig}\nInclude external.conf\n`);
+    await fs.writeFile(managedConfig, `${MANAGED_CONFIG_MARKER}\nHost duplicate\n  HostName 192.0.2.21\nHost managed\n`);
+    await fs.writeFile(path.join(scratchDir, 'external.conf'), 'Host duplicate\nHost external\n');
 
-    await expect(readSshConfig(mainConfig, { managedConfigPath: managedConfig }))
-      .resolves.toMatchObject([{ id: 'duplicate', managedByCindy: false }]);
+    const { hosts } = await readSshConfigDetailed(mainConfig, { managedConfigPath: managedConfig });
+    expect(hosts.map(({ id, managedByCindy, managedAliasConflict }) => ({
+      id, managedByCindy, managedAliasConflict,
+    }))).toEqual([
+      { id: 'duplicate', managedByCindy: false, managedAliasConflict: true },
+      { id: 'managed', managedByCindy: true, managedAliasConflict: undefined },
+      { id: 'external', managedByCindy: false, managedAliasConflict: undefined },
+    ]);
   });
 
   it('marks every host read-only when managedConfigPath is omitted', async () => {
@@ -1467,6 +1466,110 @@ describe('managed config writers', () => {
     await expect(removeManagedHost('lab', managedConfig, token))
       .rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
     await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(external);
+  });
+
+  it('writes a pinned device alias and honours its pin only from the managed block', async () => {
+    const ownConfig = [
+      '# my config',
+      'Host mine',
+      '  HostName 192.0.2.5',
+      '  HostKeyAlias mine-alias',
+      '  StrictHostKeyChecking yes',
+      'Host *',
+      '  StrictHostKeyChecking yes',
+      '  ServerAliveInterval 30',
+      '',
+    ].join('\n');
+    await fs.writeFile(mainConfig, ownConfig);
+    const identityFile = path.join(scratchDir, 'Cindy Data', 'ssh-access', 'id_ed25519');
+    await addManagedHostWithInclude(host({
+      id: 'cindy-studio',
+      hostname: '203.0.113.7',
+      user: 'ubuntu',
+      authMethod: 'key',
+      identityFile,
+      hostKeyAlias: 'cindy-device-abc123',
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts',
+      strictHostKeyChecking: true,
+    }), mainConfig, managedConfig);
+    await addManagedHostWithInclude(host({ id: 'plain' }), mainConfig, managedConfig);
+
+    const main = await fs.readFile(mainConfig, 'utf8');
+    expect(main.replace(/^# my config\nInclude [^\n]+\n/, '# my config\n')).toBe(ownConfig);
+    const managed = await fs.readFile(managedConfig, 'utf8');
+    const block = managed.slice(managed.indexOf('Host cindy-studio'), managed.indexOf('Host plain'));
+    expect(block.split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
+      'Host cindy-studio',
+      'HostName 203.0.113.7',
+      'User ubuntu',
+      'Port 22',
+      '# xdt-maker:auth=key',
+      `IdentityFile "${identityFile.replace(/\\/g, '\\\\')}"`,
+      'IdentitiesOnly yes',
+      'HostKeyAlias cindy-device-abc123',
+      'UserKnownHostsFile ~/.ssh/cindy_known_hosts',
+      'StrictHostKeyChecking yes',
+      'CheckHostIP no',
+    ]);
+
+    const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(hosts.find((entry) => entry.id === 'cindy-studio')).toMatchObject({
+      managedByCindy: true, authMethod: 'key', identityFile, hostKeyAlias: 'cindy-device-abc123', strictHostKeyChecking: true,
+    });
+    for (const id of ['mine', 'plain']) {
+      const entry = hosts.find((candidate) => candidate.id === id)!;
+      expect(entry.hostKeyAlias).toBeUndefined();
+      expect(entry.strictHostKeyChecking).toBeUndefined();
+    }
+  });
+
+  it('keeps the pin through ordinary edits and moves it only with a pinned update', async () => {
+    await fs.writeFile(mainConfig, `Include ${managedConfig}\n`);
+    const pinned = host({
+      id: 'cindy-studio', hostname: '203.0.113.7', authMethod: 'key', identityFile: '/keys/id_ed25519',
+      hostKeyAlias: 'cindy-device-abc123', userKnownHostsFile: '~/.ssh/cindy_known_hosts', strictHostKeyChecking: true,
+    });
+    await addManagedHost(pinned, managedConfig);
+    await updateManagedHostFields({ ...host({ id: 'cindy-studio', authMethod: 'key', identityFile: '/keys/id_ed25519' }), hostname: '198.51.100.2' },
+      managedConfig, await managedWriteToken());
+    let [entry] = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(entry).toMatchObject({ hostname: '198.51.100.2', hostKeyAlias: 'cindy-device-abc123', strictHostKeyChecking: true });
+
+    await updateManagedHostFields({ ...pinned, hostname: '203.0.113.9', port: 2200 }, managedConfig, await managedWriteToken());
+    const raw = await fs.readFile(managedConfig, 'utf8');
+    expect(raw.match(/HostKeyAlias/g)).toHaveLength(1);
+    expect(raw.match(/StrictHostKeyChecking/g)).toHaveLength(1);
+    [entry] = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(entry).toMatchObject({ hostname: '203.0.113.9', port: 2200, hostKeyAlias: 'cindy-device-abc123' });
+  });
+
+  it('moves a pinned device block to a new alias in place and refuses an alias already in the file', async () => {
+    await fs.writeFile(mainConfig, `Include ${managedConfig}\n`);
+    const pinned = host({
+      id: 'cindy-studio', hostname: '203.0.113.7', authMethod: 'key', identityFile: '/keys/id_ed25519',
+      hostKeyAlias: 'cindy-device-abc123', userKnownHostsFile: '~/.ssh/cindy_known_hosts', strictHostKeyChecking: true,
+    });
+    await addManagedHost(host({ id: 'before' }), managedConfig);
+    await addManagedHost(pinned, managedConfig);
+    await addManagedHost(host({ id: 'after' }), managedConfig);
+    await fs.writeFile(managedConfig, (await fs.readFile(managedConfig, 'utf8'))
+      .replace('Host cindy-studio\n', 'Host cindy-studio\n  ServerAliveInterval 15\n'));
+
+    await renameManagedHost('cindy-studio', { ...pinned, id: 'cindy-office' }, managedConfig, await managedWriteToken());
+    const raw = await fs.readFile(managedConfig, 'utf8');
+    expect(raw).not.toContain('cindy-studio');
+    expect(raw.indexOf('Host before')).toBeLessThan(raw.indexOf('Host cindy-office'));
+    expect(raw.indexOf('Host cindy-office')).toBeLessThan(raw.indexOf('Host after'));
+    expect(raw).toContain('ServerAliveInterval 15');
+    const hosts = await readSshConfig(mainConfig, { managedConfigPath: managedConfig });
+    expect(hosts.map((entry) => entry.id)).toEqual(['before', 'cindy-office', 'after']);
+    expect(hosts[1]).toMatchObject({ hostname: '203.0.113.7', hostKeyAlias: 'cindy-device-abc123', strictHostKeyChecking: true });
+
+    await expect(renameManagedHost('cindy-office', { ...pinned, id: 'after' }, managedConfig, await managedWriteToken()))
+      .rejects.toThrow('host already exists');
+    await expect(renameManagedHost('cindy-gone', { ...pinned, id: 'cindy-new' }, managedConfig, await managedWriteToken()))
+      .rejects.toThrow('not found');
+    await expect(fs.readFile(managedConfig, 'utf8')).resolves.toBe(raw);
   });
 
   it('treats a missing managed write token as an internal package contract error', async () => {

@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["maker:orca-saved-teams:apply", "maker:orca-saved-teams:get"],
+  "nativeOwnerPush": [{"channel": "maker:orca-saved-teams:changed", "stampedOnly": true}]
+}

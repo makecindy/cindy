@@ -1,10 +1,3 @@
-/**
- * Opt-in Android/iOS UI acceptance fixture. The screen still uses the real
- * microphone recorder. Only model availability, validation and storage are
- * replaced. No audio, voiceprint or preferences are persisted.
- * Enable with BOTH CINDY_MOBILE_VISUAL_MOCK and CINDY_SPEAKER_ENROLLMENT_SCENARIO
- * EXPO_PUBLIC flags in a development build. Submissions exercise each retry.
- */
 import type { MobileSpeakerEnrollResult, MobileSpeakerFilterSnapshot } from '@/session/mobileSpeakerFilter';
 
 let snapshot: MobileSpeakerFilterSnapshot = {

@@ -9,9 +9,6 @@ export default tseslint.config(
   },
   {
     rules: {
-      // @cindy/maker-scheduler 是零运行时依赖核心包（RFC §3.1 / Phase 7 §「CI 守门」）：
-      // - 不能依赖 Electron / drizzle / better-sqlite3（host 层注入）
-      // - 不能反向依赖任何 host 侧包：maker-core / @cindy/im / @cindy/mcps
       'no-restricted-imports': [
         'error',
         {

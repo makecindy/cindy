@@ -1,11 +1,4 @@
-/**
- * Codex 本地 app-server 的 PID → 职责注册表。
- *
- * 职责来自 maker-core 创建 host 时已经确定的 hostPurpose，不从命令行、proxy
- * endpoint 或凭据模式反推。注册表只驻留 main 内存；renderer 只收到共享契约里的
- * 枚举，不会看到内部 host key、URL 或启动参数。
- */
-
+import { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
@@ -14,8 +7,11 @@ import type { MonitoredAgentKind } from './agent-scan.js';
 interface Registration {
   kind: MonitoredAgentKind;
   role: AgentProcessRole;
+  sessionId: string | null;
+  label: string | null;
   instanceId: string;
   identity: symbol;
+  codexChild?: ChildProcess;
 }
 
 const registrations = new Map<number, Registration>();
@@ -23,27 +19,45 @@ const registrations = new Map<number, Registration>();
 export interface AgentProcessRegistration {
   kind: MonitoredAgentKind;
   role: AgentProcessRole;
+  sessionId: string | null;
+  label?: string | null;
   instanceId: string;
+}
+
+function normalizeProcessLabel(label: string | null | undefined): string | null {
+  if (typeof label !== 'string') return null;
+  const trimmed = label.trim();
+  return trimmed ? trimmed.slice(0, 80) : null;
 }
 
 export function registerAgentProcess(
   pid: number,
   kind: MonitoredAgentKind,
   role: AgentProcessRole,
+  sessionId?: string | null,
+  codexChild?: ChildProcess,
+  label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
-  registrations.set(pid, { kind, role, instanceId: randomUUID(), identity });
+  registrations.set(pid, {
+    kind,
+    role,
+    sessionId: sessionId ?? null,
+    label: normalizeProcessLabel(label),
+    instanceId: randomUUID(),
+    identity,
+    codexChild,
+  });
   let disposed = false;
   return () => {
     if (disposed) return;
     disposed = true;
-    // PID 可能已被复用并重新登记；旧 disposer 不能删掉新进程的职责。
     if (registrations.get(pid)?.identity === identity) registrations.delete(pid);
   };
 }
 
-export function registerCodexProcessRole(pid: number, role: AgentProcessRole): () => void {
-  return registerAgentProcess(pid, 'codex', role);
+export function registerCodexProcessRole(pid: number, role: AgentProcessRole, child?: ChildProcess): () => void {
+  return registerAgentProcess(pid, 'codex', role, null, child);
 }
 
 export function resolveAgentProcessRegistration(pid: number): AgentProcessRegistration | null {
@@ -52,11 +66,12 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
   return {
     kind: registration.kind,
     role: registration.role,
+    sessionId: registration.sessionId,
+    ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
   };
 }
 
-/** 当前仍登记的本地 Codex app-server PID；只代表登记事实，调用方须再核对 PPID。 */
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {
@@ -65,12 +80,24 @@ export function listCodexProcessPids(): number[] {
   return pids;
 }
 
+export function listCodexProcessReapTargets(): Array<{ pid: number; isCurrent: () => boolean }> {
+  return listCodexProcessPids().map(pid => {
+    const registration = registrations.get(pid)!;
+    const child = registration.codexChild;
+    return {
+      pid,
+      isCurrent: () => registrations.get(pid) === registration && child instanceof ChildProcess
+        && child.pid === pid && !!child.spawnfile && !child.killed
+        && child.exitCode === null && child.signalCode === null,
+    };
+  });
+}
+
 export function resolveCodexProcessRole(pid: number): AgentProcessRole | null {
   const registration = registrations.get(pid);
   return registration?.kind === 'codex' ? registration.role : null;
 }
 
-/** 仅测试用。 */
 export function _resetCodexProcessRegistryForTests(): void {
   registrations.clear();
 }

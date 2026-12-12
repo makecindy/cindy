@@ -16,8 +16,6 @@ export function publishedLocalIdentity(local: SkillhubSkill): string | null {
 }
 
 export function publishedMarketIdentity(market: MarketLocalIdentity): string | null {
-  // Native publishing records and their visible catalog projection share an owner.
-  // Never merge arbitrary same-slug installs or organization-owned records by name alone.
   return market.catalogScope && market.isCreator === true && market.canManage && market.authorId
     ? JSON.stringify([market.name, market.authorId]) : null;
 }

@@ -1,12 +1,10 @@
-/**
- * Desktop host wiring for member plugin publishing.
- *
- * Identity is the current org membership. Audience is Host-minted
- * `<orgSlug>:cindy-publisher` and never goes through the plugin resolver.
- */
 import { app, type WebContents } from 'electron';
 
-import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { getClientEndpoint } from '../clientEndpointsService.js';
+import { serverApiFetch } from '../serverApiClient.desktop.js';
+import { pluginAuthorOrganizationScope } from '../plugin-author/host.js';
+import { startInstalledPublish, installedPublishNetwork, captureInstalledPublisher } from './startInstalledPublishCore.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, onAuthStateChange, refresh } from '../authManager.js';
 import {
   getConnectionTokenProvider,
@@ -16,8 +14,19 @@ import {
 import { isReservedConnectionPluginSlug } from '../cindy-brain/connectionAudienceResolver.js';
 import { createLogger } from '../logger.js';
 import { onQuit } from '../lifecycle.js';
-import { PluginMarketApi } from '../plugin-market/api.js';
+import { createDesktopPluginMarketApi } from '../plugin-market/api.desktop.js';
+import { createPluginAuthorApi } from '../plugin-author/host.js';
+import type { PublisherAudienceHint } from '../../shared/pluginPublisher.js';
 import { PluginPublisherApi } from './api.js';
+import { loadPublisherAudienceContext } from './audienceContext.js';
+import type { ContributionInstallationBinding } from '../../shared/pluginContributions.js';
+import {
+  getPreparedContribution,
+  prepareInstalledContribution,
+  readContributionInstallation,
+  releasePreparedContribution,
+} from '../plugin-contributions/prepared.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { PluginPublisherConfirmBridge } from './confirmBridge.js';
 import {
   createPluginPublisherOrchestrator,
@@ -32,7 +41,7 @@ export const PLUGIN_PUBLISHER_PROGRESS_CHANNEL = 'plugin-publisher:progress';
 export const PLUGIN_PUBLISHER_CONFIRM_CHANNEL = 'plugin-publisher:confirm';
 
 const confirmBridge = new PluginPublisherConfirmBridge();
-const trackedConfirmRequesters = new WeakSet<WebContents>();
+const trackedConfirmRequesters = new WeakMap<WebContents, { generation: number }>();
 let orchestratorSingleton: PluginPublisherOrchestrator | null = null;
 let quitHooked = false;
 let authHooked = false;
@@ -65,6 +74,15 @@ export function currentPublisherIdentity(): PluginPublisherIdentity | null {
   };
 }
 
+export function currentPublishTargets(): Array<'organization' | 'public'> | null {
+  const state = getAuthState();
+  const user = state.isAuthenticated ? state.user : null;
+  if (!user) return null;
+  if (user.membershipKind === 'personal') return ['public'];
+  if (user.membershipKind === 'org' && currentPublisherIdentity()) return ['organization', 'public'];
+  return null;
+}
+
 async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | null> {
   const identity = currentPublisherIdentity();
   if (!identity || identity.orgSlug !== null) return identity;
@@ -77,7 +95,7 @@ async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | nul
   if (!refreshed || refreshed.membershipId !== identity.membershipId) return null;
   if (refreshed.orgSlug !== null) return refreshed;
   try {
-    const { currentOrganization } = await new PluginMarketApi(undefined, () => app.getVersion()).listAll();
+    const { currentOrganization } = await createDesktopPluginMarketApi().catalog({ scope: 'public', limit: 1, counts: false });
     if (publisherIdentityContextKey() !== contextKey) return null;
     const current = currentPublisherIdentity();
     if (!current || current.membershipId !== identity.membershipId) return null;
@@ -120,14 +138,19 @@ export function createPluginPublisherApi(): PluginPublisherApi {
 
 export function trackPublisherConfirmRequester(contents: WebContents): void {
   if (trackedConfirmRequesters.has(contents)) return;
-  trackedConfirmRequesters.add(contents);
+  const stamp = { generation: 0 };
+  trackedConfirmRequesters.set(contents, stamp);
   const requesterId = contents.id;
-  const cancelPending = (): void => confirmBridge.cancelRequester(requesterId);
+  const cancelPending = (): void => { stamp.generation++; confirmBridge.cancelRequester(requesterId); };
   contents.once('destroyed', cancelPending);
   contents.on('render-process-gone', cancelPending);
-  contents.on('did-start-navigation', (_event, _url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument) cancelPending();
+  contents.on('did-start-navigation', (details, _url, isSameDocument, isMainFrame) => {
+    if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isSameDocument)) cancelPending();
   });
+}
+
+export function readOwnedPublisherTransfer(id: string, owner: Parameters<PluginPublisherOrchestrator['snapshotForOwner']>[1]) {
+  return orchestratorSingleton?.snapshotForOwner(id, owner) ?? null;
 }
 
 export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
@@ -139,7 +162,7 @@ export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
         const inspected = await getGhostManager().inspect(filePath);
         if ('rejection' in inspected) {
           log.warn('plugin publish inspect rejected', { code: inspected.rejection.code });
-          throw new Error('插件包无法发布');
+          throw new Error(`插件包无法发布：${inspected.rejection.reason}`);
         }
         if (isReservedConnectionPluginSlug(inspected.canonicalManifest.id)) {
           throw new Error('该插件 id 不可发布');
@@ -150,7 +173,7 @@ export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
           version: inspected.canonicalManifest.version,
         };
       },
-      confirm(facts, signal) {
+      confirm(facts, signal, audience) {
         const ownerStamp = getActiveDataOwnerPushStamp();
         return confirmBridge.request(
           0,
@@ -160,7 +183,11 @@ export function getPluginPublisherOrchestrator(): PluginPublisherOrchestrator {
             return sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
           },
           signal,
+          audience,
         );
+      },
+      audienceContext(input, signal) {
+        return loadPublisherAudienceContext({ api: createPluginAuthorApi() }, input, signal);
       },
       onProgress(progress: PluginPublisherProgress) {
         sendToTrustedAppWindows(PLUGIN_PUBLISHER_PROGRESS_CHANNEL, progress);
@@ -208,6 +235,7 @@ export function startPluginPublish(
   filePath: string,
   requester: WebContents | null = null,
   sourceBinding?: PluginPublisherSourceBinding,
+  audienceHint?: PublisherAudienceHint,
 ) {
   const identity = currentPublisherIdentity();
   if (!identity) {
@@ -216,7 +244,8 @@ export function startPluginPublish(
   log.info('plugin publish started');
   return getPluginPublisherOrchestrator().start(filePath, {
     ...(sourceBinding ? { sourceBinding } : {}),
-    confirm: (facts, signal) => {
+    ...(audienceHint ? { audienceHint } : {}),
+    confirm: (facts, signal, audience) => {
       const ownerStamp = getActiveDataOwnerPushStamp();
       const requesterId = requester && !requester.isDestroyed() ? requester.id : 0;
       if (requester && !requester.isDestroyed()) trackPublisherConfirmRequester(requester);
@@ -225,14 +254,48 @@ export function startPluginPublish(
         facts,
         ownerStamp,
         (request) => {
+          sourceBinding?.assertCurrent?.();
           if (requester && !requester.isDestroyed()) {
             requester.send(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request);
             return true;
           }
+          if (sourceBinding?.assertCurrent) return false;
           return sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
         },
         signal,
+        audience,
       );
     },
+  });
+}
+
+export async function startInstalledPluginPublish(
+  instanceId: string,
+  expected: ContributionInstallationBinding | undefined,
+  requester: WebContents,
+) {
+  const { publisher, orgSlug, assertCurrent } = captureInstalledPublisher({
+    publisher: currentPublisherIdentity, owner: publisherIdentityContextKey, pending: isAppSessionBoundaryPending,
+    document: () => {
+      trackPublisherConfirmRequester(requester);
+      const generation = trackedConfirmRequesters.get(requester)!.generation, frame = requester.mainFrame;
+      return () => !requester.isDestroyed() && requester.mainFrame === frame && trackedConfirmRequesters.get(requester)?.generation === generation;
+    },
+  });
+  return startInstalledPublish({
+    instanceId, expected, assertCurrent,
+    sourceKind: (id, binding) => readContributionInstallation(id, binding).source.kind,
+    prepare: (id, binding) => prepareInstalledContribution(id, 'manual', binding, assertCurrent),
+    pin: id => {
+      const entry = getPreparedContribution(id);
+      entry.pinned = true;
+      return entry.filePath;
+    },
+    start: (file, binding) => startPluginPublish(file, requester, { ...binding, network: installedPublishNetwork(assertCurrent, publisher, {
+      fetch: serverApiFetch, pluginBaseUrl: () => getClientEndpoint('pluginApiBaseUrl'), authBaseUrl: () => getClientEndpoint('authApiBaseUrl'),
+      clientVersion: () => app.getVersion(), ownerKey: () => pluginAuthorOrganizationScope()?.lease ?? null,
+      audience: publisherAudience(orgSlug), publisher: deps => new PluginPublisherApi(deps),
+    }) }),
+    release: releasePreparedContribution,
   });
 }

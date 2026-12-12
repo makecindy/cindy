@@ -1,0 +1,138 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
+import { stat } from 'node:fs/promises';
+import { createSourceFileAccessError, isSourceFileAccessError } from './sourceFileError';
+
+interface SourceFileAccessRecovery {
+  selectFile(source: string): Promise<string | null>;
+  assertCurrent(): void;
+  signal?: AbortSignal;
+}
+const recoveryContext = new AsyncLocalStorage<SourceFileAccessRecovery & { attempted: Set<string>; discard: Set<() => void> }>();
+
+export function withSourceFileAccessRecovery<T>(recovery: SourceFileAccessRecovery, operation: () => Promise<T>): Promise<T> {
+  const discard = new Set<() => void>();
+  const discardUploads = () => {
+    for (const cleanup of discard) cleanup();
+    discard.clear();
+  };
+  recovery.signal?.addEventListener('abort', discardUploads, { once: true });
+  return recoveryContext.run({ ...recovery, attempted: new Set(), discard }, async () => {
+    try {
+      return await operation();
+    } catch (error) {
+      discardUploads();
+      try {
+        recovery.assertCurrent();
+      } catch (assertError) {
+        if (isScopeTeardownSymptom(error, recovery.signal)) {
+          attachDiagnosticCause(assertError, error);
+          throw assertError;
+        }
+        attachDiagnosticCause(error, assertError);
+      }
+      throw error;
+    } finally {
+      recovery.signal?.removeEventListener('abort', discardUploads);
+      discard.clear();
+    }
+  });
+}
+
+function attachDiagnosticCause(error: unknown, cause: unknown): void {
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return;
+  try {
+    const current = (error as { cause?: unknown }).cause;
+    if (current === undefined || current === null) (error as { cause?: unknown }).cause = cause;
+  } catch {
+  }
+}
+
+const CANCELLED_SENTINELS = new Set(['UPLOAD_CANCELLED', 'FILE_PEER_CANCELLED']);
+
+function unwrapIpcMessage(message: string): string {
+  const match = /^\[[A-Z0-9_]+\]\s+([\s\S]*)$/.exec(message);
+  return (match ? match[1] : message).trim();
+}
+
+function isCancellationSentinel(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  return CANCELLED_SENTINELS.has(unwrapIpcMessage(message));
+}
+
+function isScopeTeardownSymptom(error: unknown, signal?: AbortSignal): boolean {
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  const candidate = error as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+  if (isAbortMarker(candidate)) return true;
+  if (signal && error === signal.reason) return true;
+  if (signal?.aborted !== true) return false;
+  return chainHasAbortMarker(candidate.cause, 0);
+}
+
+function isAbortMarker(error: { name?: unknown; code?: unknown; message?: unknown }): boolean {
+  if (error.name === 'AbortError' || error.code === 'ABORT_ERR') return true;
+  return isCancellationSentinel(error.message);
+}
+
+function chainHasAbortMarker(cause: unknown, depth: number): boolean {
+  if (depth > 3 || cause === null || (typeof cause !== 'object' && typeof cause !== 'function')) return false;
+  const candidate = cause as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+  if (isAbortMarker(candidate)) return true;
+  return chainHasAbortMarker(candidate.cause, depth + 1);
+}
+
+export function sourceFileAccessTransferOptions(): { assertCurrent?: () => void; signal?: AbortSignal } {
+  const scope = recoveryContext.getStore();
+  return scope ? { assertCurrent: scope.assertCurrent, signal: scope.signal } : {};
+}
+
+export function onSourceFileAccessDiscard(cleanup: () => void): void {
+  const scope = recoveryContext.getStore();
+  if (!scope) return;
+  if (scope.signal?.aborted) cleanup();
+  else scope.discard.add(cleanup);
+}
+
+export function releaseSourceFileAccessUploads(): void {
+  recoveryContext.getStore()?.discard.clear();
+}
+
+async function isSelectedSource(source: string, selected: string): Promise<boolean> {
+  if (selected === source) return true;
+  if (process.platform !== 'win32'
+    || path.win32.normalize(selected).toLowerCase() !== path.win32.normalize(source).toLowerCase()) return false;
+  try {
+    const [original, confirmed] = await Promise.all([stat(source, { bigint: true }), stat(selected, { bigint: true })]);
+    return original.isFile() && confirmed.isFile() && original.ino !== 0n
+      && original.dev === confirmed.dev && original.ino === confirmed.ino;
+  } catch {
+    return false;
+  }
+}
+
+export async function readWithSourceFileAccessRecovery<T>(source: string, read: () => Promise<T>): Promise<T> {
+  const scope = recoveryContext.getStore();
+  scope?.assertCurrent();
+  try {
+    const result = await read();
+    scope?.assertCurrent();
+    return result;
+  } catch (error) {
+    if (!scope || !isSourceFileAccessError(error, source)
+      || !(process.platform === 'win32' ? path.win32 : path).isAbsolute(source) || scope.attempted.has(source)) throw error;
+    try {
+      scope.assertCurrent();
+    } catch (assertError) {
+      attachDiagnosticCause(error, assertError);
+      throw error;
+    }
+    scope.attempted.add(source);
+    const selected = await scope.selectFile(source);
+    scope.assertCurrent();
+    if (!selected || !await isSelectedSource(source, selected)) throw createSourceFileAccessError();
+    scope.assertCurrent();
+    const result = await read();
+    scope.assertCurrent();
+    return result;
+  }
+}

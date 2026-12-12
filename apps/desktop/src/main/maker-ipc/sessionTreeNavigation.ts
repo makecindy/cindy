@@ -1,0 +1,59 @@
+import { createId } from '@paralleldrive/cuid2';
+import type { NavigateSessionTreeResult } from '@cindy/maker-core';
+import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current';
+import { recomputePrRefsForSession } from '../git-context/prRefsStore';
+import { throwIpcError } from '../utils/ipcValidate';
+
+export function assertSessionTreeOwner(
+  owner: CurrentDbClientSnapshot | null,
+): asserts owner is CurrentDbClientSnapshot {
+  if (!owner) throwIpcError('PRECONDITION_FAILED', 'DbClient not ready');
+  if (getCurrentDbClientSnapshot() !== owner) {
+    throwIpcError('PERMISSION_DENIED', 'Session tree account changed');
+  }
+}
+
+export async function navigateAndRehydrateSessionTree(
+  sessionId: string,
+  owner: CurrentDbClientSnapshot,
+  navigate: () => Promise<NavigateSessionTreeResult>,
+  assertWritable?: (committed?: boolean) => void,
+) {
+  assertSessionTreeOwner(owner);
+  assertWritable?.();
+  const result = await navigate();
+  assertWritable?.();
+  assertSessionTreeOwner(owner);
+  const now = Date.now();
+  if (result.cancelled) return { result, hiddenClientIds: [] as string[], now };
+  const args = {
+    sessionId,
+    now,
+    contextTokens: result.contextTokens,
+    contextWindow: result.contextWindow,
+    messages: result.messages.map((message) => ({
+      id: createId(),
+      clientId: message.clientId,
+      role: message.role,
+      content: JSON.stringify(message.content),
+      toolUseId: message.toolUseId ?? null,
+      agentMeta: message.agentMeta ? JSON.stringify(message.agentMeta) : null,
+      agentKind: 'pi',
+      createdAt: message.createdAt,
+    })),
+  };
+  const { hiddenClientIds } = assertWritable
+    ? await owner.client.tx('session.treeRehydrate', args, undefined, () => assertWritable())
+    : await owner.client.tx('session.treeRehydrate', args);
+  assertWritable?.(true);
+  assertSessionTreeOwner(owner);
+  await recomputePrRefsForSession(sessionId, {
+    dbClient: owner.client,
+    isCurrent: () => {
+      assertWritable?.(true);
+      return getCurrentDbClientSnapshot() === owner;
+    },
+  });
+  assertSessionTreeOwner(owner);
+  return { result, hiddenClientIds, now };
+}

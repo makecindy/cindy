@@ -1,17 +1,17 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { utils } from 'ssh2';
+import ssh2 from 'ssh2';
 
 import { sshFingerprint } from './filteredAgent.js';
 import type { HostConfig } from './types.js';
 
 const MAX_PUBLIC_KEY_BYTES = 64 * 1024;
 
-/** The configured/default SSH Agent endpoint is not currently reachable. */
 export const SSH_AGENT_UNAVAILABLE_CODE = 'SSH_AGENT_UNAVAILABLE';
 
-/** Cindy's deliberately bounded default identity subset, not all OpenSSH versions. */
+export type AgentUnavailableReason = 'environment-unset' | 'endpoint-empty' | 'endpoint-unavailable';
+
 export const CINDY_DEFAULT_IDENTITY_NAMES = [
   'id_rsa',
   'id_ecdsa',
@@ -26,7 +26,6 @@ export interface IdentityFingerprintResolution {
   invalid: boolean;
 }
 
-/** Read only public-key-shaped text; never parse/decrypt a private-key body. */
 async function fingerprintPublicKeyFile(filePath: string): Promise<{
   fingerprint?: string;
   missing: boolean;
@@ -49,13 +48,10 @@ async function fingerprintPublicKeyFile(filePath: string): Promise<{
     const buffer = Buffer.alloc(stat.size);
     const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
     const text = buffer.subarray(0, bytesRead).toString('utf8').trim();
-    // utils.parseKey also accepts private keys. Admit only the one-line
-    // OpenSSH public-key form so discovery never decrypts or interprets any
-    // private-key serialization (OpenSSH, PEM, PuTTY, or otherwise).
     if (!/^(?:ssh-|ecdsa-|sk-)[^\s]+\s+[A-Za-z0-9+/=]+(?:\s|$)/.test(text)) {
       return { missing: false, invalid: true };
     }
-    const parsed = utils.parseKey(text);
+    const parsed = ssh2.utils.parseKey(text);
     if (parsed instanceof Error) return { missing: false, invalid: true };
     const key = Array.isArray(parsed) ? parsed[0] : parsed;
     if (!key) return { missing: false, invalid: true };
@@ -67,12 +63,6 @@ async function fingerprintPublicKeyFile(filePath: string): Promise<{
   }
 }
 
-/**
- * Resolve one OpenSSH IdentityFile entry using only the path itself or its
- * conventional `${path}.pub` sibling. An already-public `.pub` path is never
- * extended again, and Cindy intentionally does not guess custom names such as
- * `lab.key -> lab.pub`.
- */
 export async function resolveIdentityFingerprints(
   identityPath: string,
 ): Promise<IdentityFingerprintResolution> {
@@ -128,6 +118,7 @@ export function previewAgentEndpoint(identityAgent?: string): {
   endpoint?: string;
   unsupportedReason?: string;
   unavailableReason?: string;
+  unavailableReasonCode?: AgentUnavailableReason;
   explicit: boolean;
 } {
   if (identityAgent === undefined) {
@@ -147,28 +138,35 @@ export function previewAgentEndpoint(identityAgent?: string): {
   }
   const source = identityAgent === 'SSH_AUTH_SOCK' ? '$SSH_AUTH_SOCK' : identityAgent;
   const expanded = expandEnvironment(source);
-  if (expanded.error) return { unavailableReason: expanded.error, explicit: true };
+  if (expanded.error) {
+    return { unavailableReason: expanded.error, unavailableReasonCode: 'environment-unset', explicit: true };
+  }
   let endpoint = expanded.value!;
   if (endpoint === '~') endpoint = os.homedir();
   else if (endpoint.startsWith('~/') || endpoint.startsWith('~\\')) {
     endpoint = path.join(os.homedir(), endpoint.slice(2).replace(/\\/g, '/'));
   }
   if (!endpoint) {
-    return { unavailableReason: 'the configured IdentityAgent endpoint is empty', explicit: true };
+    return {
+      unavailableReason: 'the configured IdentityAgent endpoint is empty',
+      unavailableReasonCode: 'endpoint-empty', explicit: true,
+    };
   }
   return { endpoint, explicit: true };
 }
 
-function throwAgentUnavailable(reason: string): never {
+function throwAgentUnavailable(reason: string, agentUnavailableReason?: AgentUnavailableReason): never {
   const error = new Error(reason);
-  (error as { code?: string }).code = SSH_AGENT_UNAVAILABLE_CODE;
+  Object.assign(error, { code: SSH_AGENT_UNAVAILABLE_CODE, agentUnavailableReason });
   throw error;
 }
 
 export async function resolveAgentEndpoint(identityAgent?: string): Promise<string> {
   const preview = previewAgentEndpoint(identityAgent);
   if (preview.unsupportedReason) throw new Error(preview.unsupportedReason);
-  if (preview.unavailableReason) throwAgentUnavailable(preview.unavailableReason);
+  if (preview.unavailableReason) {
+    throwAgentUnavailable(preview.unavailableReason, preview.unavailableReasonCode);
+  }
   if (!preview.endpoint) {
     throwAgentUnavailable(
       process.platform === 'win32'
@@ -181,13 +179,12 @@ export async function resolveAgentEndpoint(identityAgent?: string): Promise<stri
       const stat = await fs.stat(preview.endpoint);
       if (!stat.isSocket()) throw new Error('not a socket');
     } catch {
-      throwAgentUnavailable('the configured IdentityAgent endpoint is unavailable');
+      throwAgentUnavailable('the configured IdentityAgent endpoint is unavailable', 'endpoint-unavailable');
     }
   }
   return preview.endpoint;
 }
 
-/** Stable comparison key shared by main connections and Agent Proxy tunnels. */
 export function effectiveAuthenticationFingerprint(host: HostConfig): string {
   if (host.authMethod === 'key') {
     return JSON.stringify({

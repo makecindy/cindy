@@ -1,12 +1,9 @@
-/**
- * 分享来的供应商与电脑给人看的名字(provider-sharing.md §5.1、§6)：只用分享者的昵称，**不用分享者的
- * 电脑名**。服务端仍存着旧链接里的电脑名、旧版本加入供应商组时的快照也可能是电脑名，界面一律不读它们。
- */
 import type { TFunction } from 'i18next';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { providerShareAgentDeviceId } from './providerShareFormat';
 import { useProviderShareReceived } from './providerShareStore';
+import { useReceivedShareNotes } from './receivedShareNotes';
 
 interface ShareNameSource {
   shareId: string;
@@ -14,10 +11,6 @@ interface ShareNameSource {
   owner: { displayName: string };
 }
 
-/**
- * 模型列表等处一条分享的名字：「来自 Magi 的分享」。同一位分享者的同一个供应商分享了不止一份
- * (例如从两台电脑各分享了一次)时，按列表顺序给后面的加序号，免得两项一模一样。
- */
 export function providerShareDisplayNames(
   shares: readonly ShareNameSource[],
   t: TFunction,
@@ -34,10 +27,18 @@ export function providerShareDisplayNames(
   return names;
 }
 
-/**
- * `share:<id>` → 分享者昵称(本账号收到的分享；分享属于账号，同账号各台电脑收到的一样)。
- * 不是分享或还没读到时返回 null。
- */
+export function useProviderShareDisplayNames(shares: readonly ShareNameSource[], t: TFunction) {
+  const notes = useReceivedShareNotes();
+  return useMemo(() => {
+    const names = providerShareDisplayNames(shares, t);
+    for (const { shareId } of shares) {
+      const note = notes.get(shareId);
+      if (note) names.set(shareId, note);
+    }
+    return names;
+  }, [shares, t, notes]);
+}
+
 export function useProviderShareOwnerNameOf(): (agentDeviceId: string | null | undefined) => string | null {
   const { received } = useProviderShareReceived();
   return useCallback(
@@ -50,7 +51,6 @@ export function useProviderShareOwnerNameOf(): (agentDeviceId: string | null | u
   );
 }
 
-/** 供应商组里一台分享来的电脑：「Magi 的电脑」；读不到分享者时写「分享来的电脑」。 */
 export function providerShareComputerName(t: TFunction, ownerName: string | null | undefined): string {
   const name = ownerName?.trim();
   return name

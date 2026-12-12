@@ -33,7 +33,6 @@ const row = (model: string, tokens: number, day = '2026-09-26') => ({
   subscriptionEstimateMoney: money,
 });
 
-// jsdom 没有布局:按元素身份给出可控的视口坐标。
 const rects = new Map<string, Partial<DOMRect>>();
 function rectFor(el: Element): DOMRect {
   const key =
@@ -146,18 +145,15 @@ describe('usage bars tooltip', () => {
     rects.set('2026-09-25', { left: 990, top: 470, width: 10, height: 26 });
 
     fireEvent.pointerOver(bar(view));
-    // centre 505 - 240 / 2 = 385; 400 - 8 - 150 = 242
     expect(tooltipTransform()).toBe('translate3d(385px, 242px, 0)');
     expect(screen.getByTestId('usage-bars-tooltip').dataset.glide).toBeUndefined();
 
     fireEvent.pointerOver(bar(view, '2026-09-25'));
-    // clamped to 1000 - 240 - 8
     expect(tooltipTransform()).toBe('translate3d(752px, 242px, 0)');
     expect(screen.getByTestId('usage-bars-tooltip').dataset.glide).toBe('true');
 
     rects.set('plot', { left: 100, top: 100, width: 800, height: 96 });
     fireEvent.scroll(window);
-    // 100 - 8 - 150 < 8 → below the plot: 196 + 8
     expect(tooltipTransform()).toBe('translate3d(752px, 204px, 0)');
   });
 
@@ -171,12 +167,10 @@ describe('usage bars tooltip', () => {
     rects.set('2026-09-26', { left: 500, top: 130, width: 10, height: 26 });
 
     fireEvent.pointerOver(bar(view));
-    // above: 60 - 8 - 150 < 8; below: 164 + 150 > 192 → clamp to 192 - 150
     expect(tooltipTransform()).toBe('translate3d(385px, 42px, 0)');
 
     rects.set('tooltip', { width: 240, height: 300 });
     fireEvent.scroll(window);
-    // taller than the viewport: pinned to the top margin, max-height clips the rest
     expect(tooltipTransform()).toBe('translate3d(385px, 8px, 0)');
     expect(screen.getByTestId('usage-bars-tooltip').className).toContain('max-h-');
   });
@@ -192,7 +186,6 @@ describe('usage bars tooltip', () => {
     rects.set('2026-09-26', { left: 200, top: 470, width: 6, height: 26 });
 
     fireEvent.pointerOver(bar(view));
-    // 267 - 320 - 8 < 8 → left margin wins; width itself is capped by CSS to the viewport
     expect(tooltipTransform()).toBe('translate3d(8px, 242px, 0)');
     expect(screen.getByTestId('usage-bars-tooltip').className).toContain(
       'max-w-[min(320px,calc(100vw-16px))]',

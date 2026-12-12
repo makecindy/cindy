@@ -1,0 +1,336 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { WechatIlinkError, type WechatTransport } from '@cindy/wechat-ilink';
+import type { DbClient } from '../client/DbClient';
+import { setMainLocale } from '../../i18n.desktop';
+import { encryptWechatContextToken } from '../../im/wechat/contextCrypto';
+import { WechatIM } from '../../im/wechat/WechatIM';
+import { deps, host, fakeDb, blockingLiveTransport } from '../../im/wechat/__tests__/wechatFixtures';
+
+vi.mock('../../im/wechat/mediaStaging', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../im/wechat/mediaStaging')>(),
+  removeReleasedWechatFiles: vi.fn(async () => undefined),
+}));
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
+
+async function openWechatTestDb() {
+  const Database = (await import('better-sqlite3')).default;
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { tx } = await import('../worker/opHandlers/tx');
+  const sql = new Database(':memory:');
+  sql.pragma('foreign_keys = ON');
+  sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+    CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER);
+    CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER);
+    INSERT INTO sessions(id) VALUES('old-session'),('fresh-session');`);
+  sql.exec(readFileSync(path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'), 'utf8').replaceAll('--> statement-breakpoint', ''));
+  const db = fakeDb({
+    query: vi.fn(async (q, params = []) => sql.prepare(q).all(...params)) as DbClient['query'],
+    queryOne: vi.fn(async (q, params = []) => sql.prepare(q).get(...params)) as DbClient['queryOne'],
+    exec: vi.fn(async (q, params = []) => sql.prepare(q).run(...params)) as DbClient['exec'],
+    tx: vi.fn(async (name, args) => tx(sql, { name, args })) as DbClient['tx'],
+  });
+  return { sql, db };
+}
+
+it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'media', 'media-missing', 'media-empty', 'media-too-large', 'media-mixed-missing', 'media-later-missing', 'media-removed-after-notice', 'body-failed', 'body-failed-same-context', 'chunks', 'same-context-refresh', 'localized-time', 'classical-time'] as const)('labels recovered old output and preserves fresh long-task results: %s', async mode => {
+  vi.useFakeTimers();
+  const localizedTime = mode === 'localized-time' || mode === 'classical-time';
+  const timeZone = localizedTime ? 'America/Los_Angeles' : 'Asia/Shanghai';
+  const DateTimeFormat = Intl.DateTimeFormat;
+  const dateTimeFormatSpy = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+    return new DateTimeFormat(locales, { ...options, timeZone: options?.timeZone ?? timeZone });
+  });
+  if (mode === 'classical-time') setMainLocale('zh-Hans-x-lzh');
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const path = await import('node:path');
+  const files = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const isMedia = mode.startsWith('media');
+  const invalidMedia = mode === 'media-missing' || mode === 'media-empty' || mode === 'media-too-large' || mode === 'media-mixed-missing' || mode === 'media-later-missing';
+  const tempDir = isMedia ? await files.mkdtemp(path.join(tmpdir(), 'wechat-delayed-')) : null;
+  const mediaPath = tempDir ? path.join(tempDir, 'example.txt') : null;
+  if (mediaPath) await files.writeFile(mediaPath, 'synthetic file');
+  const key = Buffer.alloc(32, 3);
+  const oldAt = Date.parse(localizedTime ? '2026-11-07T01:14:00Z' : '2026-11-07T15:14:00Z');
+  let now = oldAt + 4 * 24 * 60 * 60 * 1000;
+  const store = new WechatTaskStore(db, key);
+  await store.activateBindingEpoch({ bindingEpoch: 'epoch', expectedActiveEpoch: null, now: oldAt });
+  const seed = (id: string, created: number, attempts: number) => {
+    const encrypted = encryptWechatContextToken(id + '-context', key, 'epoch', id);
+    sql.prepare(`INSERT INTO wechat_inbox(id,binding_epoch,platform_message_id,platform_seq,peer_id,received_at,platform_created_at,expires_at,status,session_id,conversation_epoch,payload_json,context_nonce,context_ciphertext,context_tag)
+      VALUES(?, 'epoch', ?,1,'owner',?,?,?,'delivery_pending',?,0,?,?,?,?)`).run(id,id,oldAt,oldAt,oldAt+1800000,id+'-session',JSON.stringify({ text: id+'-question' }),encrypted.nonce,encrypted.ciphertext,encrypted.tag);
+    sql.prepare(`INSERT INTO wechat_outbox(id,binding_epoch,task_id,client_id,kind,chunk_index,text,media_json,status,attempts,next_retry_at,created_at)
+      VALUES(?, 'epoch', ?, ?, 'final',0,?,'[]','pending',?,?,?)`).run(id+'-out',id,id+'-client',id+'-reply',attempts,now,created);
+  };
+  seed('old', oldAt, 9753);
+  seed('fresh', now, 0);
+  if (mode === 'platform-time') sql.prepare("UPDATE wechat_inbox SET received_at=?, platform_created_at=? WHERE id='old'").run(now, oldAt - 24 * 60 * 60 * 1000);
+  if (mode === 'platform-time-fallback') sql.prepare("UPDATE wechat_inbox SET platform_created_at=0 WHERE id='old'").run();
+  if (mode === 'chunks') {
+    for (let index = 1; index < 3; index += 1) {
+      sql.prepare(`INSERT INTO wechat_outbox(id,binding_epoch,task_id,client_id,kind,chunk_index,text,media_json,status,attempts,next_retry_at,created_at)
+        SELECT ?,binding_epoch,task_id,?,kind,?,?,'[]','pending',attempts,next_retry_at,created_at
+        FROM wechat_outbox WHERE id='old-out'`).run(`old-out-${index}`, `old-client-${index}`, index, `old-reply-${index}`);
+    }
+  }
+  if (mediaPath) sql.prepare("UPDATE wechat_outbox SET text=?, media_json=? WHERE task_id='old'").run(mode === 'media-mixed-missing' ? 'old-reply' : '', JSON.stringify([{ absPath: mediaPath, clientId: 'old-media-client' }]));
+  const credentials = { bindingEpoch: 'epoch', botToken: 'synthetic-token', ilinkBotId: 'wechat-bot', userId: 'owner', baseUrl: 'https://example.invalid', boundAt: oldAt };
+  const transport = blockingLiveTransport();
+  const sends: Array<Parameters<WechatTransport['sendMessage']>[0]> = [];
+  let noticeAckLost = mode === 'notice-unknown';
+  const sameContextRefresh = mode === 'same-context-refresh';
+  const bodyFailureCase = mode.startsWith('body-failed') || sameContextRefresh;
+  let oldBodyBlocked = true;
+  const receivedIds = new Set<string>();
+  const visible: Array<Parameters<WechatTransport['sendMessage']>[0]> = [];
+  const order: string[] = [];
+  transport.uploadMedia = vi.fn<WechatTransport['uploadMedia']>(async () => {
+    order.push('upload');
+    return { ref: { kind: 'file' }, fileName: 'example.txt' };
+  });
+  transport.sendMedia = vi.fn(async input => { order.push('media'); return { clientId: input.clientId }; });
+  transport.sendMessage = vi.fn(async input => {
+    sends.push({ ...input });
+    order.push('text');
+    if (input.contextToken === 'new-question-context' && input.clientId !== 'old-client' && noticeAckLost) {
+      noticeAckLost = false;
+      receivedIds.add(input.clientId);
+      visible.push({ ...input });
+      throw new WechatIlinkError('NETWORK_ERROR', 'synthetic unknown notice result', true);
+    }
+    if (input.contextToken === 'old-context' && (!bodyFailureCase || (input.clientId === 'old-client' && oldBodyBlocked))) {
+      throw new WechatIlinkError('PROTOCOL_ERROR', 'synthetic refusal', true);
+    }
+    if (!receivedIds.has(input.clientId)) {
+      receivedIds.add(input.clientId);
+      visible.push({ ...input });
+    }
+    if (mode === 'media-removed-after-notice' && input.contextToken === 'new-question-context') {
+      await files.rm(mediaPath!);
+    }
+    return { clientId: input.clientId };
+  });
+  const createIM = () => new WechatIM(deps({ host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64') : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }),
+    getDbClient: () => db, createTransport: () => transport, now: () => now }));
+  let im = createIM();
+  try {
+    await im.init();
+    await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_outbox WHERE task_id='fresh'").pluck().get()).toBe('delivered'), { timeout: 4000 });
+    expect(sql.prepare("SELECT status,attempts FROM wechat_outbox WHERE task_id='old'").get()).toMatchObject({ status: 'pending', attempts: 9756 });
+    expect(sends.filter(s => s.contextToken === 'fresh-context')).toEqual([expect.objectContaining({ text: 'fresh-reply', clientId: 'fresh-client' })]);
+    const originalNotice = sends.find(s => s.contextToken === 'old-context');
+    await im.dispose();
+    im = createIM();
+    await im.init();
+    sends.length = 0;
+    order.length = 0;
+    if (sameContextRefresh) {
+      visible.splice(0, visible.length, ...visible.filter(item => item.contextToken === 'old-context'));
+    } else visible.length = 0;
+    now += bodyFailureCase && !sameContextRefresh ? 4 * 24 * 60 * 60 * 1000 : 2000;
+    oldBodyBlocked = false;
+    if (mode === 'media-missing' || mode === 'media-mixed-missing') await files.rm(mediaPath!);
+    if (mode === 'media-later-missing') {
+      sql.prepare("UPDATE wechat_outbox SET media_json=? WHERE id='old-out'").run(JSON.stringify([
+        { absPath: mediaPath, clientId: 'old-media-client' },
+        { absPath: path.join(tempDir!, 'missing.txt'), clientId: 'missing-media-client' },
+      ]));
+    }
+    if (mode === 'media-empty') await files.writeFile(mediaPath!, '');
+    if (mode === 'media-too-large') await files.truncate(mediaPath!, 5 * 1024 * 1024 + 1);
+    if (mode !== 'body-failed-same-context') {
+      await store.refreshPendingOutboxContext({ bindingEpoch: 'epoch', peerId: 'owner', contextToken: sameContextRefresh ? 'old-context' : 'new-question-context', now });
+    }
+    await vi.waitFor(() => expect(['delivered', 'failed_terminal']).toContain(sql.prepare("SELECT status FROM wechat_outbox WHERE task_id='old'").pluck().get()), { timeout: 4000 });
+    expect(sql.prepare("SELECT status FROM wechat_outbox WHERE task_id='old'").pluck().get()).toBe(invalidMedia ? 'failed_terminal' : 'delivered');
+    if (invalidMedia) {
+      if (mode === 'media-mixed-missing') {
+        expect(sends.map(item => item.text)).toEqual([expect.stringContaining('old-question'), 'old-reply']);
+        expect(sends[1]?.clientId).toBe('old-client');
+      } else if (mode === 'media-later-missing') {
+        expect(sends.map(item => item.text)).toEqual([expect.stringContaining('old-question')]);
+        expect(order).toEqual(['text', 'upload', 'media']);
+        expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'old-media-client' }), expect.any(AbortSignal));
+      } else {
+        expect(sends).toEqual([]);
+        expect(visible).toEqual([]);
+      }
+      if (mode !== 'media-later-missing') {
+        expect(transport.uploadMedia).not.toHaveBeenCalled();
+        expect(transport.sendMedia).not.toHaveBeenCalled();
+      }
+      expect(sql.prepare("SELECT attempts,text FROM wechat_outbox WHERE id='old-out'").get()).toEqual({ attempts: 9757, text: mode === 'media-mixed-missing' ? 'old-reply' : '' });
+      return;
+    }
+    if (mode === 'chunks') {
+      await vi.waitFor(() => expect(sql.prepare("SELECT count(*) FROM wechat_outbox WHERE task_id='old' AND status='delivered'").pluck().get()).toBe(3));
+      expect(visible.map(item => item.text)).toEqual([expect.stringContaining('old-question'), 'old-reply', 'old-reply-1', 'old-reply-2']);
+      expect(sends).toHaveLength(4);
+      expect(sends.slice(1).map(item => item.clientId)).toEqual(['old-client', 'old-client-1', 'old-client-2']);
+    }
+    expect(sends).toHaveLength(mode === 'notice-unknown' ? 3 : isMedia ? 1 : mode === 'chunks' ? 4 : 2);
+    if (sameContextRefresh) expect(visible).toHaveLength(2);
+    expect(sends[0]?.text).toContain(localizedTime ? '2026/11/06' : '2026/11/07');
+    expect(sends[0]?.text).toContain(localizedTime ? '17:14:00' : '23:14:00');
+    expect(sends[0]?.text).toContain(localizedTime ? 'GMT-8' : 'GMT+8');
+    if (mode === 'platform-time') {
+      expect(sends[0]?.text).toContain('2026/11/06');
+      expect(sends[0]?.text).not.toContain('2026/11/11');
+    }
+    expect(sends[0]?.text).toContain('old-question');
+    expect(sends[0]?.text).toContain(mode === 'classical-time' ? '迟至' : '延迟');
+    expect(sends[0]?.clientId).not.toBe('old-client');
+    expect(sends[0]?.text).toBe(originalNotice?.text);
+    if (bodyFailureCase) {
+      expect(visible).toHaveLength(2);
+      expect(visible[0]?.text).toContain('old-question');
+      expect(visible[0]?.text).toContain('2026/11/07');
+      expect(visible[0]?.text).toContain('23:14:00');
+      expect(visible[1]?.text).toBe('old-reply');
+    }
+    if (isMedia) {
+      expect(order).toEqual(['text', 'upload', 'media']);
+      expect(transport.sendMedia).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'old-media-client', contextToken: 'new-question-context' }), expect.any(AbortSignal));
+    } else {
+      expect(sends.find(item => item.clientId === 'old-client')).toMatchObject({ text: 'old-reply', contextToken: mode === 'body-failed-same-context' || sameContextRefresh ? 'old-context' : 'new-question-context', clientId: 'old-client' });
+      if (mode === 'notice-unknown') expect(sends[0]).toEqual(sends[1]);
+    }
+    expect(sql.prepare("SELECT attempts,text FROM wechat_outbox WHERE id='old-out'").get()).toEqual({ attempts: mode === 'notice-unknown' ? 9758 : 9757, text: isMedia ? '' : 'old-reply' });
+  } finally {
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    if (tempDir) await files.rm(tempDir, { recursive: true, force: true });
+    dateTimeFormatSpy.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queued image expiry before the accepted turn ends: %s', async order => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const key = Buffer.alloc(32, 3);
+  const store = new WechatTaskStore(db, key);
+  let now = 100;
+  const bindingEpoch = 'epoch';
+  await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now });
+  const payload = (id: string, platformSeq: number) => ({
+    id, platformMessageId: id, platformSeq, peerId: 'owner', receivedAt: now, platformCreatedAt: now,
+    sessionId: 'old-session', conversationEpoch: 0, contextToken: id + '-context',
+    payloadJson: JSON.stringify(id === 'first' ? { text: 'question', attachments: [], unsupportedMedia: [] } : {
+      text: '', unsupportedMedia: [], attachments: [{ kind: 'image', storage: 'cindy-media',
+        absPath: '/synthetic/image.png', originalName: 'image.png', mimeType: 'image/png' }],
+    }),
+  });
+  await store.commitPollBatch({ bindingEpoch, now, expectedCursor: '', nextCursor: '1',
+    messages: [payload('first', 1), payload('image', 2)] });
+  const transport = blockingLiveTransport();
+  let receiveFreshPoll!: () => void;
+  if (order === 'poll before sweep') {
+    vi.mocked(transport.poll).mockImplementationOnce(() => new Promise(resolve => {
+      receiveFreshPoll = () => resolve({ cursor: '2', messages: [{
+        senderId: 'owner', messageId: 'image', text: 'replayed inbound', contextToken: 'new-context', media: [],
+      }] });
+    }));
+  }
+  const send = vi.fn<WechatTransport['sendMessage']>(async input => {
+    if (order === 'refresh during send' && input.contextToken === 'image-context') {
+      await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
+      expect(sql.prepare("SELECT status FROM wechat_outbox WHERE task_id='image'").pluck().get()).toBe('sending');
+      throw new WechatIlinkError('NETWORK_ERROR', 'synthetic stale context', true);
+    }
+    return { clientId: input.clientId };
+  });
+  const publishExpiry = vi.fn();
+  transport.sendMessage = send;
+  const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now };
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+    host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
+      : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
+  let finish!: () => void;
+  const terminal = new Promise<void>(resolve => { finish = resolve; }).then(() => ({ kind: 'done' }));
+  const dispatchAgentTurn = vi.fn(async (args: { beforeProviderStart(): Promise<void> }) => {
+    await args.beforeProviderStart();
+    return { kind: 'accepted', terminal };
+  });
+  im.attachTurnRuntime({ publishExpiry, repo: { prepareNewSession: vi.fn(), findActiveSession: () => ({ id: 'old-session' }) }, runner: { dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+  try {
+    await im.init();
+    await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='first'").pluck().get()).toBe('accepted_running'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(send).not.toHaveBeenCalled();
+    now += 30 * 60_000;
+    if (order === 'poll before sweep') {
+      receiveFreshPoll();
+      await vi.waitFor(() => expect(transport.poll).toHaveBeenCalledTimes(2));
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    const receipt = send.mock.calls[0]![0];
+    expect(publishExpiry).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({
+      id: receipt.clientId, sessionId: 'old-session', text: receipt.text, createdAt: now,
+    })]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const contexts = order === 'poll before sweep' ? ['new-context'] : ['image-context', 'new-context'];
+    expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual(
+      contexts.map(context => [context, receipt.clientId]),
+    );
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='image'").pluck().get()).toBe('expired');
+    expect(sql.prepare('SELECT task_id, status FROM wechat_outbox').all()).toEqual([{ task_id: 'image', status: 'delivered' }]);
+    expect(send.mock.calls[0]![0].text).toContain(
+      new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(100),
+    );
+    await im.commitFinal({ userId: 'owner', terminal: 'error', text: 'First turn failed' });
+    finish();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(contexts.length + 1));
+    expect(send.mock.calls.at(-1)![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
+    expect(dispatchAgentTurn).toHaveBeenCalledOnce();
+  } finally {
+    finish();
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    vi.useRealTimers();
+  }
+});
+
+it('refreshes all 101 queued expiry receipts when the peer sends a new token', async () => {
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const store = new WechatTaskStore(db, Buffer.alloc(32, 3));
+  const bindingEpoch = 'epoch';
+  try {
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now: 1 });
+    let cursor = '';
+    for (let offset = 0; offset < 101; offset += 20) {
+      const messages = Array.from({ length: Math.min(20, 101 - offset) }, (_, index) => {
+        const id = String(offset + index);
+        return { id, platformMessageId: id, platformSeq: offset + index, peerId: 'owner',
+          receivedAt: 100, platformCreatedAt: 100, sessionId: 'old-session', conversationEpoch: 0,
+          payloadJson: '{}', contextToken: 'old-token' };
+      });
+      const nextCursor = String(offset);
+      await store.commitPollBatch({ bindingEpoch, expectedCursor: cursor, nextCursor, now: 100, messages });
+      await db.tx('wechatExpirePendingTasks', { bindingEpoch, now: 1_800_100, expiryNotice: 'Expired' });
+      cursor = nextCursor;
+    }
+    await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'fresh-token', now: 1_800_101 });
+    const first = await store.listDueOutbox(bindingEpoch, 1_800_101, 100);
+    expect(first).toHaveLength(100);
+    for (const item of first) await store.markOutboxDelivered(bindingEpoch, item.id, 1_800_101);
+    const remaining = await store.listDueOutbox(bindingEpoch, 1_800_101);
+    expect(remaining).toHaveLength(1);
+    for (const item of [...first, ...remaining]) {
+      expect((await store.getOutboxTarget(bindingEpoch, item.taskId)).contextToken).toBe('fresh-token');
+    }
+  } finally {
+    store.destroy();
+    sql.close();
+  }
+});

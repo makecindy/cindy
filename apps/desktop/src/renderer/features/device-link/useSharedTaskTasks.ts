@@ -1,30 +1,57 @@
 import { useEffect } from 'react';
-import { sharedTaskHostPeer, parseSharedTaskPeer, type SharedTaskListItem } from '@cindy/device-link';
+import {
+  isDeterministicRemoteRefusalError,
+  isTransientPeerUnreachableError,
+  parseSharedTaskPeer,
+  sharedTaskHostPeer,
+  startSharedTaskListPoller,
+  type SharedTaskListItem,
+} from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { remoteProjectsStore } from './remoteProjectsStore';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
-import { leaveHiddenSharedTask } from './sharedTaskVisibility';
+import {
+  clearAllSharedTaskRemoteDisabled,
+  clearSharedTaskHostRemoteDisabled,
+  clearSharedTaskPeerRemoteDisabled,
+  handleSharedTaskHostPresence,
+  isSharedTaskPeerRemoteDisabledCoolingDown,
+  leaveHiddenSharedTask,
+  recordSharedTaskPeerRemoteDisabled,
+  recordSharedTaskPeerUnreachable,
+  subscribeSharedTaskPeerRecovery,
+} from './sharedTaskVisibility';
+import { forgetLegacySharedTaskCompletions } from './remoteSessionActivityStore';
 
-/** SharedTask peers have their own authority list, independent of the user's device directory. */
+const membershipChangedEvent = 'cindy:shared-task-membership-changed';
+const accessEndedEvent = 'cindy:shared-task-access-ended';
+
+export function notifySharedTaskMembershipChanged(): void {
+  window.dispatchEvent(new Event(membershipChangedEvent));
+}
+
 export function useSharedTaskTasks(): void {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
+  const waitingForAssignment = useIsSecondaryWindowWaitingForAssignment();
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || waitingForAssignment) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
     const currentOwner = () => !disposed && isDataOwnerGenerationCurrent(owner);
-    let busy = false;
     const linked = new Map<string, string>();
-    const poll = async () => {
-      if (busy || !currentOwner()) return;
-      busy = true;
+    let bypassNextPoll = false;
+    const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
+      if (!currentOwner()) return null;
+      const bypassAllCooldown = bypassNextPoll;
+      bypassNextPoll = false;
       try {
-        const sharedTasks = await window.electronAPI.sharedTask.account({ action: 'list' }) as SharedTaskListItem[];
-        if (!currentOwner()) return;
+        const sharedTasks = await window.electronAPI.sharedTask.account({ action: 'list', ...(fresh ? { fresh: true } : {}) }) as SharedTaskListItem[];
+        if (!currentOwner()) return null;
         const current = new Set(sharedTasks.map((sharedTask) => sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId)));
         for (const id of remoteProjectsStore.getAllDeviceIds()) {
           if (!parseSharedTaskPeer(id) || current.has(id)) continue;
@@ -34,45 +61,94 @@ export function useSharedTaskTasks(): void {
           void window.electronAPI.deviceLink.closeLink(id);
         }
         for (const sharedTask of sharedTasks) {
-          if (!currentOwner()) return;
+          if (!currentOwner()) return null;
           const peer = sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId);
           try {
             const known = remoteProjectsStore.getDeviceSessions(peer).find(session => session.id === sharedTask.sessionId);
-            if (!CINDY_MAKE_ENABLED && isCindyMakeSource(known?.source)) {
+            if (!CINDY_MAKE_ENABLED && (isCindyMakeSource(known?.source) || isCindyMakeSource(sharedTask.sessionSource))) {
               await leaveHiddenSharedTask(sharedTask, currentOwner);
               linked.delete(peer);
+              continue;
+            }
+            if (!bypassAllCooldown && isSharedTaskPeerRemoteDisabledCoolingDown(peer)) {
+              remoteProjectsStore.markDeviceDisconnected(peer);
               continue;
             }
             bindSharedTaskPushOwner(peer, sharedTask.ownerAccountId);
             if (!linked.has(peer)) {
               await window.electronAPI.deviceLink.openLink(peer);
-              if (!currentOwner()) return;
+              if (!currentOwner()) return null;
               await window.electronAPI.deviceLink.subscribe(peer, ['session:' + sharedTask.sessionId]);
-              if (!currentOwner()) return;
+              if (!currentOwner()) return null;
               linked.set(peer, sharedTask.sessionId);
             }
             const session = await window.electronAPI.deviceLink.invoke(peer, 'local-db:sessions:get', [sharedTask.sessionId]) as Session;
-            if (!currentOwner()) return;
+            if (!currentOwner()) return null;
             if (session?.id !== sharedTask.sessionId) throw new Error('SharedTask task mismatch');
+            clearSharedTaskPeerRemoteDisabled(peer);
             if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
               await leaveHiddenSharedTask(sharedTask, currentOwner);
               linked.delete(peer);
               continue;
             }
             remoteProjectsStore.setDeviceSessions(peer, sharedTask.title, [session]);
-          } catch {
-            if (!currentOwner()) return;
+          } catch (error) {
+            if (!currentOwner()) return null;
+            if (isDeterministicRemoteRefusalError(error)) {
+              linked.delete(peer);
+              recordSharedTaskPeerRemoteDisabled(peer);
+            } else if (isTransientPeerUnreachableError(error)) {
+              recordSharedTaskPeerUnreachable(peer);
+            }
             remoteProjectsStore.markDeviceDisconnected(peer);
           }
         }
-      } catch { /* No authority response is not evidence of departure. */ }
-      finally { busy = false; }
+        return sharedTasks.length;
+      } catch { return null; }
     };
-    void poll();
-    const timer = setInterval(() => { void poll(); }, 5_000);
+    const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
+    const refresh = () => poller.refresh();
+    const refreshMembershipChanged = () => {
+      bypassNextPoll = true;
+      poller.refresh();
+    };
+    const visibilityChanged = () => poller.visibilityChanged();
+    document.addEventListener('visibilitychange', visibilityChanged);
+    window.addEventListener(membershipChangedEvent, refreshMembershipChanged);
+    window.addEventListener(accessEndedEvent, refreshMembershipChanged);
+    const offRecovery = subscribeSharedTaskPeerRecovery(() => {
+      if (currentOwner()) refresh();
+    });
+    const offStatus = window.electronAPI.deviceLink.onStatusChanged((state) => {
+      if (state.status === 'online') {
+        clearAllSharedTaskRemoteDisabled();
+        refresh();
+      }
+    });
+    const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
+      if (currentOwner()) handleSharedTaskHostPresence(snap);
+    });
+    const forgetReadCompletion = ({ deviceId }: { deviceId: string }) => {
+      if (currentOwner()) forgetLegacySharedTaskCompletions(deviceId);
+    };
+    const handlePeerReopened = ({ deviceId }: { deviceId: string }) => {
+      if (!currentOwner()) return;
+      forgetLegacySharedTaskCompletions(deviceId);
+      clearSharedTaskHostRemoteDisabled(deviceId);
+    };
+    const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.(forgetReadCompletion);
+    const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
     return () => {
       disposed = true;
-      clearInterval(timer);
+      poller.dispose();
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.removeEventListener(membershipChangedEvent, refreshMembershipChanged);
+      window.removeEventListener(accessEndedEvent, refreshMembershipChanged);
+      offRecovery();
+      offStatus();
+      offPresence?.();
+      offPeerReset?.();
+      offPeerReopened?.();
       for (const [peer, sessionId] of linked) {
         if (!isDataOwnerGenerationCurrent(owner)) break;
         void window.electronAPI.deviceLink.unsubscribe(peer, ['session:' + sessionId]).catch(() => undefined);
@@ -80,5 +156,5 @@ export function useSharedTaskTasks(): void {
         resetRemoteDataOwnerPushFence(peer);
       }
     };
-  }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated]);
+  }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated, waitingForAssignment]);
 }

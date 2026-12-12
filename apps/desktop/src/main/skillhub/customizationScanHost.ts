@@ -46,7 +46,6 @@ function registerShutdown(): void {
   }
 }
 
-/** Projection reads user paths only in the same bounded, killable process. */
 export async function projectSkillList(input: SkillListProjectionInput): Promise<ScanResult> {
   registerShutdown();
   return client.request({ kind: 'project', input }, (value): value is ScanResult => {
@@ -56,13 +55,12 @@ export async function projectSkillList(input: SkillListProjectionInput): Promise
     status: { state: 'error', message } }] }));
 }
 
-/** Private snapshots remain on Main; renderer/account checks stay in the IPC handler. */
 export async function inspectSkillListGrants(input: SkillScanGrantInput): Promise<SkillScanGrants> {
   registerShutdown();
   const result = await client.request({ kind: 'grants', input }, (value): value is SkillScanGrants => {
     const result = value as SkillScanGrants | null;
-    return !!result && Array.isArray(result.entries) && Array.isArray(result.records);
-  }, (error) => ({ entries: [], records: [], error }));
+    return !!result && Array.isArray(result.entries) && Array.isArray(result.records) && Array.isArray(result.files);
+  }, (error) => ({ entries: [], records: [], files: [], error }));
   if (result.error) throw new Error(result.error);
   return result;
 }

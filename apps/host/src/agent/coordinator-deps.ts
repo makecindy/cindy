@@ -1,0 +1,397 @@
+import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
+import type { HostOrca } from './orca.js';
+import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
+import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
+import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
+import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
+import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
+import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
+import {
+  notifyRecordedTaskActionDispatchRejected,
+  settleTaskActionInput,
+  TaskActionAuthorizationError,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
+import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import type { HostAutoResume } from './auto-resume.ts';
+import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
+import { explicitPorts } from './explicit-ports.ts';
+import { isScheduledDeviceAgentTask } from './send-preflight.ts';
+import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
+
+type Deps = AgentInputCoordinatorDeps;
+type LiveSession = {
+  agentKind?: string;
+  workDir?: string | null;
+  remoteHostId?: string | null;
+  sessionReadHint?: AgentSessionReadHint;
+  hasAcceptedMcpServer?(name: string): boolean | undefined;
+  capabilities?: { sameTurnSteer?: { supported: boolean } };
+  isTurnRunning?(): boolean;
+  getTurnGeneration?(): number | null;
+  getObservedCurrentTurnTerminal?(): ReturnType<NonNullable<Deps['getObservedCurrentTurnTerminal']>>;
+};
+
+export interface HostCoordinatorQueueDeps {
+  getOrca?: () => HostOrca | null;
+  getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
+  getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
+  readSession(sessionId: string): Promise<{
+    sdkSessionId?: string | null;
+    workingDir?: string | null;
+    projectDir?: string | null;
+    workspaceKind?: string | null;
+    companion?: { taskProjectDir?: string | null } | null;
+    orcaRole?: string | null;
+    orcaRemoteLead?: string | null;
+    source?: string | null;
+    agentDeviceId?: string | null;
+    remoteHostId?: string | null;
+    status?: string | null;
+  }>;
+  persistMessage?: Deps['createUserMessage'];
+  touchUserSend?: Deps['touchUserSend'];
+  interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
+  hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
+  getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
+  hasPendingCredentialSwitch?: Deps['hasPendingCredentialSwitch'];
+  rewindPersistedUserMessageAfterClear?: Deps['rewindPersistedUserMessageAfterClear'];
+  loadQueueSnapshot?: Deps['loadQueueSnapshot'];
+  loadClearBoundary?: Deps['loadClearBoundary'];
+  getPersistedClientIds?: Deps['getPersistedClientIds'];
+  resolveSessionReferences?: Deps['resolveSessionReferences'];
+  supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
+  touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
+  readModelGroupAutoSwitchMode?: (
+    sessionId: string,
+    createOpts: { agentKind?: string | null; providerId?: string | null; model?: string | null },
+  ) => Promise<'enabled' | 'disabled' | null>;
+}
+
+export interface HostCoordinatorExecutor {
+  send: Deps['sendToAgent'];
+  steer: Deps['steerToAgent'];
+  abort(sessionId: string): Promise<void>;
+  isRunning(sessionId: string): boolean;
+  isSettling(sessionId: string): boolean;
+  reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
+  beforeDispatchUserTurn(
+    ...args: [...Parameters<NonNullable<Deps['beforeDispatchUserTurn']>>,
+      (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
+  ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
+  onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
+  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string):
+    ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
+  autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
+  onPersistedSendRejected(sessionId: string, message: string): void;
+}
+
+export interface HostCoordinatorContext {
+  deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
+  executor: HostCoordinatorExecutor;
+  coordinator(): AgentInputCoordinator;
+  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
+  assertCurrent(): void;
+  withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
+  withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
+  onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
+  mayStartQueuedDispatch(id: string): boolean;
+  noteAborting(sessionId: string, aborting: Promise<void>): void;
+  publish: Deps['emitProjection'];
+  persist: NonNullable<Deps['persistQueueSnapshot']>;
+  flushed: NonNullable<Deps['awaitQueuePersistence']>;
+  loadQueueSnapshot: Deps['loadQueueSnapshot'];
+  restoreQueueAttachments: Deps['restoreQueueAttachments'];
+  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
+  afterSnapshot(sessionId: string, action: () => unknown): void;
+  attachmentOwnership: QueuedAttachmentOwnershipRegistry;
+  acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
+  schedulePreparations: Parameters<typeof runSchedulerQueuedPreparation>[1];
+  scheduleDiscardWatchers: Map<string, SchedulerQueuedPromptObserver>;
+  autoResume: HostAutoResume;
+  rollover(): { cancelRecovery(sessionId: string): void } | null | undefined;
+  markModelGroupInput?(createOpts: object, mode: 'enabled' | 'disabled' | null): void;
+  workerInputs?: WeakSet<object>;
+  remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
+  turnNotificationRegistry?: TurnNotificationRegistry;
+}
+
+const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
+
+export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoordinatorDeps {
+  const { deps, executor } = ctx;
+  const finalizeUndispatchedClaimedRetry = (id: string, item: AgentInputQueuedMessage, disposition: 'cancelled' | 'failed') =>
+    disposition === 'failed'
+      ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
+      : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
+  return explicitPorts<AgentInputCoordinatorDeps>({
+    now: Date.now,
+    assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
+    async assertQueuedOrcaAuthority(id, item) {
+      if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+      if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);
+    },
+    sendToAgent: async (id, message, createOpts, sendOpts) => {
+      const clientId = sendOpts.persistUserMessage?.clientId;
+      try {
+        await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
+          () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
+        ctx.assertCurrent();
+        if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+        let scheduledRemoteDeviceId: string | null = null;
+        if (createOpts && typeof createOpts === 'object') {
+          if (ctx.workerInputs || ctx.remoteStartupRecovery) {
+            const row = await deps.readSession(id).catch(() => null);
+            if (ctx.workerInputs) {
+              if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
+              else ctx.workerInputs.delete(createOpts);
+            }
+            if (ctx.remoteStartupRecovery && row && isScheduledDeviceAgentTask(row) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
+              scheduledRemoteDeviceId = row.agentDeviceId;
+            }
+          }
+          if (deps.readModelGroupAutoSwitchMode) {
+            const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
+            ctx.markModelGroupInput?.(createOpts, mode);
+          }
+        }
+        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
+        let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
+        if (
+          scheduledRemoteDeviceId
+          && result.kind === 'host-send'
+          && result.code === 'LAZY_CREATE_FAILED'
+          && !result.remoteAgentDeviceId
+        ) {
+          result = { ...result, remoteAgentDeviceId: scheduledRemoteDeviceId };
+        }
+        await ctx.acceptedCallbacks.settle(id, sendOpts, result);
+        await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
+        return result;
+      } catch (error) {
+        const ids = queuedSendClientIds(sendOpts);
+        for (const clientId of ids.reverse()) {
+          await ctx.acceptedCallbacks.rollback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+          await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+        }
+        throw error;
+      }
+    },
+    steerToAgent: executor.steer,
+    abortSession: id => {
+      ctx.autoResume.resetForExplicitStop(id);
+      const promise = executor.abort(id);
+      ctx.noteAborting(id, promise);
+      return promise;
+    },
+    isTurnRunning: id => executor.isRunning(id),
+    isLiveTurnRunning: id => executor.isSettling(id) ? undefined : deps.getMaker()?.getSession(id)?.isTurnRunning?.(),
+    isLiveSessionPresent: id => !!deps.getMaker()?.getSession(id),
+    supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
+    getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
+    getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
+    getObservedCurrentTurnTerminal: id => deps.getMaker()?.getSession(id)?.getObservedCurrentTurnTerminal?.(),
+    reconcileTurnIdle: executor.reconcileIdle,
+    getAgentKind: id => (makerKind(deps.getMaker()?.getSession(id)?.agentKind) ?? null) as ReturnType<Deps['getAgentKind']>,
+    getSdkSessionId: async id => (await deps.readSession(id)).sdkSessionId || undefined,
+    hasAssistantProgressAfter: deps.hasAssistantProgressAfter,
+    getRecoveryContextSnapshot: deps.getRecoveryContextSnapshot,
+    hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+    hasPendingCredentialSwitch: deps.hasPendingCredentialSwitch,
+    rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
+    createUserMessage: ctx.autoResume.createUserMessage,
+    touchUserSend: deps.touchUserSend ?? (async () => {}) as unknown as Deps['touchUserSend'],
+    emitProjection: ctx.publish,
+    persistQueueSnapshot: ctx.persist,
+    awaitQueuePersistence: ctx.flushed,
+    loadQueueSnapshot: ctx.loadQueueSnapshot,
+    getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
+    restoreQueueAttachments: ctx.restoreQueueAttachments,
+    restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
+      createRestoredLocalTaskActionDeliveryGuard(id, auth, {
+        getSenderClearBoundaryMs: (senderSessionId) => ctx.coordinator().getClearBoundaryMs(senderSessionId),
+        expectedDb: snapshotLoadedDbClient(loadedSnapshot),
+        assertHostOwnerCurrent: () => {
+          try {
+            ctx.assertCurrent();
+          } catch {
+            throw new TaskActionAuthorizationError('The active account changed.');
+          }
+        },
+      }),
+    loadClearBoundary: deps.loadClearBoundary,
+    getPersistedClientIds: deps.getPersistedClientIds,
+    onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
+    onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
+    onUserMessagePersistenceFailed: (id, item, options) => {
+      ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markPersistenceFailed(id, item.clientId, options));
+    },
+    beforeDispatchUserTurn: (id, item, signal) => {
+      ctx.autoResume.autoResumeBookkeeping.markReplacementDispatching(id, item.clientId);
+      return executor.beforeDispatchUserTurn(id, item, signal,
+        snapshots => prepareQueuedPromptSnapshot(snapshots, ctx.scheduleDiscardWatchers, id, item, signal));
+    },
+    onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
+    onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
+    onUndispatchedUserTurn: (id, item, disposition) => {
+      executor.onUndispatchedUserTurn(id, item, disposition);
+      if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);
+      ctx.autoResume.autoResumeBookkeeping.rollbackReplacementPreview(id, item.clientId);
+      const autoResume = item.autoResume === true;
+      if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
+      finalizeUndispatchedClaimedRetry(id, item, disposition);
+      if (!autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
+    },
+    resolveSessionReferences: deps.resolveSessionReferences,
+    assertQueuedInputAdmissible: assertSshQueuedInput,
+    refreshAgentReferencesBeforeDispatch: async (item: AgentInputQueuedMessage) => {
+      if (item.createOpts.remoteHostId) return;
+      const refreshed = await hydrateQueuedAgentReferences(item, {
+        isSessionTurnRunning: target => deps.getMaker()?.getSession(target)?.isTurnRunning?.() ?? false,
+      });
+      Object.assign(item, refreshed);
+      if (refreshed.agentReferences === undefined) delete item.agentReferences;
+    },
+    supersedeRetriedUserTurn: deps.supersedeRetriedUserTurn,
+    persistTerminalSendError: (id, message, attemptToken) => {
+      if (attemptToken !== undefined) {
+        ctx.autoResume.autoResumeBookkeeping.stashSuppressedError(id, { message }, attemptToken);
+        return;
+      }
+      const recovery = ctx.coordinator().getProjection(id).recovery;
+      return executor.persistTerminalSendError(id, message, recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined);
+    },
+    onPersistedSendRejected: (id, message, item, recovering) => {
+      ctx.scheduleBridge().onPersistedSendRejected(id, message, item, recovering);
+      executor.onPersistedSendRejected(id, message);
+    },
+    getSchedulerRunSignal: undefined,
+    onAcceptedQueuedMessage: async (id, item, restoredFromSnapshot) => {
+      ctx.schedulePreparations.delete(item.clientId);
+      ctx.scheduleDiscardWatchers.delete(item.clientId);
+      const liveSession = deps.getMaker()?.getSession?.(id);
+      const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
+      ctx.turnNotificationRegistry?.beginTurn(id, {
+        mode: item.silent === true ? 'silent' : 'notify',
+        presetSilent: item.silent === true,
+        projectKey: sessionHostProjectKey(projectMembership ?? {
+          workingDir: item.workingDir ?? item.createOpts?.workingDir ?? liveSession?.workDir ?? null,
+          remoteHostId: item.createOpts?.remoteHostId ?? liveSession?.remoteHostId ?? null,
+        }),
+        clientId: item.clientId,
+        quietArchive: item.quietArchiveOnSilentComplete,
+        preserveExistingForAutoResume: item.autoResume === true,
+      });
+      const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
+      await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
+      await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
+    },
+    onDiscardedQueuedMessage: (id, item, opts) => {
+      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+        ctx.sealDiscardedInput(id, item);
+      }
+      void settleTaskActionInput(item).catch(() => undefined);
+      ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));
+      ctx.acceptedCallbacks.discard(item.clientId);
+      deps.getOrca?.()?.discardQueued(id, item);
+      ctx.schedulePreparations.delete(item.clientId);
+      const discarded = ctx.scheduleDiscardWatchers.get(item.clientId);
+      ctx.scheduleDiscardWatchers.delete(item.clientId);
+      const autoResume = item.autoResume === true;
+      if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
+      finalizeUndispatchedClaimedRetry(id, item, 'cancelled');
+      if (!autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
+      discarded?.onDiscarded();
+    },
+
+    isResumableTurnErrorCandidate: ctx.autoResume.canRecoverTurn,
+    claimExternalAutomaticRecovery: id =>
+      ctx.autoResume.interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(id).action === 'allow',
+    onResumableTurnErrorDiscarded: ctx.autoResume.onResumableTurnErrorDiscarded,
+    onResumableTurnError: ctx.autoResume.onResumableTurnError,
+    remoteStartupRecovery: ctx.remoteStartupRecovery,
+    onUnconfirmedAutoResumeTurn: ctx.autoResume.onUnconfirmedAutoResumeTurn,
+    onRejectedUserTurn: (id, item) => {
+      if (ctx.turnNotificationRegistry?.getActiveRecord(id)?.clientId === item.clientId) {
+        ctx.turnNotificationRegistry.clearSession(id);
+      }
+      ctx.autoResume.onRejectedUserTurn(id, item);
+    },
+    onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id, preVendorDispatchAt);
+      void settleTaskActionInput(item).catch(() => undefined);
+      const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
+      if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
+    },
+    onSteerAccepted: (id, item) => {
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id);
+      void settleTaskActionInput(item).catch(() => undefined);
+      deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+    },
+    workerInputs: ctx.workerInputs,
+    onUiRetry: (id, clientId, source, attemptToken) => {
+      const bookkeeping = ctx.autoResume.autoResumeBookkeeping;
+      bookkeeping.claimSuppressedErrorForRetry(id, clientId, source);
+      if (source === 'auto' && attemptToken !== undefined) bookkeeping.bindSuppressedErrorToClient(id, attemptToken, clientId);
+      if (source === 'manual') {
+        ctx.rollover()?.cancelRecovery(id);
+        ctx.autoResume.silentStopAutoResumeGuard.noteUserSend(id);
+        ctx.autoResume.interruptedTurnAutoResumeGuard.noteUserSend(id);
+      }
+    },
+    onUserEnqueue: id => {
+      ctx.rollover()?.cancelRecovery(id);
+      ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+    },
+    onAutomaticEnqueue: id => {
+      ctx.rollover()?.cancelRecovery(id);
+      ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
+    },
+    getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),
+
+    screenUserMessage: deps.getTaskRuntimePlugins
+      ? (id, text, item) => deps.getTaskRuntimePlugins!()?.screenUserMessage?.(id, text, item) ?? Promise.resolve({ action: 'allow' })
+      : undefined,
+    onUserMessageBlocked: (...args) => deps.getTaskRuntimePlugins?.()?.onUserMessageBlocked?.(...args),
+    onUserMessageRewritten: (...args) => deps.getTaskRuntimePlugins?.()?.onUserMessageRewritten?.(...args),
+
+    canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
+    sendToSessionHint: undefined,
+    sessionReadHint: id => {
+      const live = deps.getMaker()?.getSession(id);
+      if (!live) return undefined;
+      if (live.sessionReadHint !== undefined) return live.sessionReadHint;
+      const agentKind = makerKind(live.agentKind);
+      return resolveAgentSessionReadHint({
+        agentKind,
+        remoteHostId: live.remoteHostId,
+        supportsRemote: false,
+        supportsTaskDigest: false,
+        hasHelperMcp: agentKind === 'acp'
+          ? live.hasAcceptedMcpServer?.('cindy_helper') === true
+          : undefined,
+      });
+    },
+    onUsageLimitedTurnError: undefined,
+    shouldHoldTurnForSleep: () => false,
+    onNetworkRecoverableError: undefined,
+    isScheduledQuotaInput: undefined,
+    onSchedulerQueueHeadRetryClaim: undefined,
+    onUserAction: (id) => {
+      ctx.turnNotificationRegistry?.onUserAction(id);
+    },
+    providerGroupSwitchCandidate: undefined,
+    onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
+    describeQueueBehindDispatch: undefined,
+    onQueueEmptied: undefined,
+    previewQueuedUserTurn: undefined,
+    onOwnerMessage: undefined,
+    noteSessionClearBoundary: undefined,
+  });
+}

@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const state = vi.hoisted(() => ({ root: '', userData: '' }));
 vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? path.join(state.root, 'app-data') : (state.userData || state.root) } }));
+vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.userData || state.root, getAppDataDir: () => path.join(state.root, 'app-data') }));
 import { newRecycleRecord, recycleJournalRoot, watchRecycleJournal, writeRecycleRecord } from '../worktree/recycleJournal';
 import { withWorktreeResourceLock } from '../worktree/resourceLock';
 
@@ -16,7 +17,6 @@ describe('native worktree journal watcher', () => {
   });
   afterEach(async () => { stop?.(); vi.restoreAllMocks(); await fs.rm(state.root, { recursive: true, force: true }); });
 
-  // Emulate an older client's existing locator format without keeping its reader in production.
   const readPublishedRecords = async (id: string) => {
     const directory = path.join(state.root, 'app-data', 'Cindy', 'shared-worktree-recycle-journals');
     return Promise.all((await fs.readdir(directory)).map(async (name) => {
@@ -55,7 +55,6 @@ describe('native worktree journal watcher', () => {
     stop = await watchRecycleJournal(vi.fn(), vi.fn());
     state.userData = path.join(state.root, 'borrower-profile');
     expect(await readPublishedRecords(record.id)).toEqual([record]);
-    // The owner can finish using the original journal protocol without updating a mirror.
     record.phase = 'restored';
     await fs.writeFile(`${file}.tmp`, JSON.stringify(record));
     await fs.rename(`${file}.tmp`, file);

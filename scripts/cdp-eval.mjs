@@ -1,9 +1,3 @@
-// One-shot CDP injector for renderer JS during Phase 6 E2E.
-// Usage:
-//   node cdp-eval.mjs eval <expression-file>
-//   node cdp-eval.mjs screenshot <out-png-path>
-// Connects to Electron renderer at port 9222, runs Runtime.evaluate or Page.captureScreenshot.
-
 import WebSocket from 'ws';
 import { readFileSync, writeFileSync } from 'node:fs';
 

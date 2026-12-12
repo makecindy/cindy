@@ -1,18 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useSidebarPeek.test.tsx
- * ---------------------------------------------------------------------------
- * 左侧栏「完全隐藏态 hover 临时浮出(peek)」状态机的行为覆盖:
- * - hover intent:悬停触发钮 120ms 内离开不浮出;
- * - 完整链路:peeking → 离开宽限 160ms → peekClosing → 200ms → idle;
- * - 抽屉/触发钮之间移动不误收(drawerEnter 取消、relatedTarget 命中触发钮不收);
- * - pin:peek 中 isCollapsed 翻 false → pinning 冻结 300ms → idle;
- * - hoverLock:收起动作自动上锁,指针离开触发钮(或全局移动落点不在触发钮)解锁;
- * - 全局 pointermove 兜底与窗口失焦收回;
- * - enabled=false / 非收起态的重置与 no-op。
- */
-
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -30,7 +17,6 @@ function advance(ms: number) {
   });
 }
 
-/** 造一个挂在 body 上、带任意属性的元素(relatedTarget / pointermove 落点用)。 */
 function makeElement(attr?: string): HTMLElement {
   const el = document.createElement('div');
   if (attr) el.setAttribute(attr, 'true');
@@ -40,7 +26,6 @@ function makeElement(attr?: string): HTMLElement {
 
 function dispatchPointerMoveFrom(el: HTMLElement) {
   act(() => {
-    // jsdom 无 PointerEvent 构造器;hook 运行时只读 event.target,普通 Event 即可。
     el.dispatchEvent(new Event('pointermove', { bubbles: true }));
   });
 }
@@ -90,7 +75,6 @@ describe('useSidebarPeek', () => {
     const { result } = setup();
     act(() => result.current.triggerProps.onMouseEnter());
     advance(PEEK_OPEN_DELAY_MS);
-    // 从触发钮移向抽屉:leave 排了收回,drawerEnter 及时取消。
     act(() => result.current.triggerProps.onMouseLeave());
     advance(PEEK_CLOSE_GRACE_MS - 40);
     act(() => result.current.drawerProps.onMouseEnter());
@@ -125,13 +109,11 @@ describe('useSidebarPeek', () => {
 
   it('hoverLock:收起动作自动上锁,离开触发钮解锁后才可再 peek', () => {
     const { result, rerender } = setup({ isCollapsed: false, enabled: true });
-    // 展开 → 收起(⌘B / 折叠按钮):上锁。
     rerender({ isCollapsed: true, enabled: true });
     act(() => result.current.triggerProps.onMouseEnter());
     advance(PEEK_OPEN_DELAY_MS + 100);
     expect(result.current.peekState).toBe('idle');
 
-    // 指针真正离开过触发钮 → 解锁,再次悬停可浮出。
     act(() => result.current.triggerProps.onMouseLeave());
     act(() => result.current.triggerProps.onMouseEnter());
     advance(PEEK_OPEN_DELAY_MS);
@@ -141,7 +123,6 @@ describe('useSidebarPeek', () => {
   it('hoverLock 第二解锁路径:全局指针移动落点不在触发钮上', () => {
     const { result, rerender } = setup({ isCollapsed: false, enabled: true });
     rerender({ isCollapsed: true, enabled: true });
-    // ⌘B 收起时指针不在按钮上:任意一次落点在触发钮外的移动即解锁。
     const outside = makeElement();
     dispatchPointerMoveFrom(outside);
     act(() => result.current.triggerProps.onMouseEnter());
@@ -154,13 +135,11 @@ describe('useSidebarPeek', () => {
     act(() => result.current.triggerProps.onMouseEnter());
     advance(PEEK_OPEN_DELAY_MS);
 
-    // 落点在抽屉内(白名单):不收回。
     const drawer = makeElement('data-sidebar-peek-drawer');
     dispatchPointerMoveFrom(drawer);
     advance(5000);
     expect(result.current.peekState).toBe('peeking');
 
-    // 落点在主区(白名单外):经宽限 + 动画收回。
     const outside = makeElement();
     dispatchPointerMoveFrom(outside);
     advance(PEEK_CLOSE_GRACE_MS + PEEK_CLOSE_ANIM_MS);

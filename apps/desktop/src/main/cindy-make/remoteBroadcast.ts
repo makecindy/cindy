@@ -6,7 +6,6 @@ import {
 } from '../device-link/broadcast-tap.js';
 import { makeRemoteRef, MAKE_REMOTE_COLLECTION } from './remoteProjection.js';
 
-/** Invalidate, never duplicate, the host-owned snapshot on remote controllers. */
 export function broadcastMakeRemoteChanged(
   sessionId: string,
   scope = captureDataOwnerBroadcastScope(),
@@ -22,11 +21,9 @@ export function broadcastMakeRemoteChanged(
       scope.ownerStamp,
     );
   } catch {
-    // A disconnected controller must not fail a persisted local operation.
   }
 }
 
-/** Invalidate every Cindy Make resource because its global projection changed. */
 export function broadcastMakeRemoteCollectionChanged(
   scope = captureDataOwnerBroadcastScope(),
 ): void {
@@ -38,6 +35,5 @@ export function broadcastMakeRemoteCollectionChanged(
       scope.ownerStamp,
     );
   } catch {
-    // A disconnected controller must not fail a persisted local operation.
   }
 }

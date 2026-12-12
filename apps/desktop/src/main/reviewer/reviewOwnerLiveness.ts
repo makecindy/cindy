@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 
-import type { ReviewRunOwnerLiveness } from '../../shared/reviewRun.js';
+import type { ReviewRunOwner, ReviewRunOwnerLiveness } from '../../shared/reviewRun.js';
 
 const LOOPBACK_HOST = '127.0.0.1';
 const PROBE_PREFIX = 'cindy-review-owner-v1:';
@@ -14,18 +14,12 @@ export interface ReviewOwnerLivenessHandle {
   close(): Promise<void>;
 }
 
-/**
- * Bind one challenge endpoint to this exact Main-process incarnation.
- * The OS releases the port on crash; a later unrelated port owner cannot pass
- * the random challenge even when the process id or port is reused.
- */
 export async function startReviewOwnerLiveness(): Promise<ReviewOwnerLivenessHandle> {
   const token = randomUUID();
   const expectedReply = `${PROBE_PREFIX}${token}\n`;
   const server = net.createServer((socket) => {
     socket.end(expectedReply);
   });
-  // A post-listen socket error must degrade the probe, not crash Desktop.
   server.on('error', () => undefined);
 
   await new Promise<void>((resolve, reject) => {
@@ -65,10 +59,14 @@ export async function startReviewOwnerLiveness(): Promise<ReviewOwnerLivenessHan
   };
 }
 
-/**
- * Verify an exact owner. Ambiguous transport failures are fail-closed: they
- * preserve the lease instead of risking concurrent Review runs.
- */
+let liveOwner: Promise<ReviewRunOwner> | undefined;
+
+export function getLiveReviewOwner() {
+  return liveOwner ??= startReviewOwnerLiveness().then(({ identity }) => ({
+    instanceId: randomUUID(), processId: process.pid, liveness: identity,
+  })).catch(error => { liveOwner = undefined; throw error; });
+}
+
 const ENDED_CONNECT_ERROR_CODES = new Set([
   'ECONNREFUSED',
   'ENOENT',

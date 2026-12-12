@@ -1,23 +1,26 @@
-import { useContext, useEffect } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { useContext } from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
-import { readMainEntryRoute, rememberMainEntry } from '@/lib/mainEntryPreference';
+import { makeEntryNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
+import { DEFAULT_MAIN_ENTRY_ROUTE, readMainEntryRoute } from '@/lib/mainEntryPreference';
 
-/** Only the unqualified home route restores; explicit routes always win. */
 export function MainEntryRedirect() {
   const { dataOwnerId } = useAuth();
-  return <Navigate to={readMainEntryRoute(dataOwnerId)} replace />;
+  const history = useContext(MainViewHistoryContext);
+  const destination = history?.current.paths[history.current.lastMatchedKey];
+  if (destination) {
+    return <Navigate to={destination} replace />;
+  }
+  const fallback = readMainEntryRoute(dataOwnerId);
+  return (
+    <Navigate
+      to={fallback}
+      state={fallback === DEFAULT_MAIN_ENTRY_ROUTE ? makeEntryNewMakerRouteState(dataOwnerId) : undefined}
+      replace
+    />
+  );
 }
 
 export function useRememberMainEntry(): void {
-  const { dataOwnerId } = useAuth();
-  const location = useLocation();
-  const history = useContext(MainViewHistoryContext);
-  useEffect(() => {
-    // The singleton router can retain the previous account's route while the
-    // new protected tree mounts. It must not seed this account's preference.
-    if (history?.current.ignoredLocationKey === location.key) return;
-    rememberMainEntry(dataOwnerId, location.pathname);
-  }, [dataOwnerId, history, location.key, location.pathname]);
 }

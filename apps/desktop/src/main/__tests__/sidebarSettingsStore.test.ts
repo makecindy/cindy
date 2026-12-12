@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildManualPinnedReorder } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
+
 type TestMode = 'signed-out' | 'local' | 'cloud';
 
 const harness = vi.hoisted(() => ({
@@ -22,7 +24,9 @@ const harness = vi.hoisted(() => ({
   untrustedSend: vi.fn(),
   destroyedSend: vi.fn(),
   assertTrusted: vi.fn(),
+  guardTrustedIpcOn: vi.fn((..._args: unknown[]) => true),
   sharedLegacyExclusive: true,
+  sharedLegacyExclusiveChecks: 0,
   legacyClaimOwner: 'current' as 'current' | 'other' | 'missing',
   loggerInfo: vi.fn(),
   loggerError: vi.fn(),
@@ -72,8 +76,10 @@ vi.mock('../appSessionState.js', () => ({
 }));
 
 vi.mock('../ownerNamespaceMigration.js', () => ({
-  hasExclusiveSharedLegacyUserDataAccess: () =>
-    process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && harness.sharedLegacyExclusive,
+  hasExclusiveSharedLegacyUserDataAccess: () => {
+    harness.sharedLegacyExclusiveChecks += 1;
+    return process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1' && harness.sharedLegacyExclusive;
+  },
   isLegacyOwnerNamespaceClaimOwnedBy: () => harness.legacyClaimOwner === 'current',
   isLegacyOwnerNamespaceClaimedByOtherOwner: () => harness.legacyClaimOwner === 'other',
 }));
@@ -88,6 +94,7 @@ vi.mock('../logger.js', () => ({
 
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: (...args: unknown[]) => harness.assertTrusted(...args),
+  guardTrustedAppRendererIpcOnEvent: (...args: unknown[]) => harness.guardTrustedIpcOn(...args),
   isTrustedAppRendererWindow: (w: { appContent?: boolean; isDestroyed: () => boolean }) =>
     w.appContent === true && !w.isDestroyed() && !harness.navigated,
 }));
@@ -183,7 +190,10 @@ describe('sidebarSettingsStore', () => {
     harness.untrustedSend.mockReset();
     harness.destroyedSend.mockReset();
     harness.assertTrusted.mockReset();
+    harness.guardTrustedIpcOn.mockReset();
+    harness.guardTrustedIpcOn.mockReturnValue(true);
     harness.sharedLegacyExclusive = true;
+    harness.sharedLegacyExclusiveChecks = 0;
     harness.legacyClaimOwner = 'current';
     harness.loggerInfo.mockReset();
     harness.loggerError.mockReset();
@@ -445,6 +455,89 @@ describe('sidebarSettingsStore', () => {
     expect(fs.readFileSync(markerPath, 'utf-8')).toBe(markerBeforePeer);
   });
 
+  it('reuses the stat-validated Renderer legacy marker and avoids double exclusivity scans in steady state', async () => {
+    harness.sharedLegacyExclusiveChecks = 0;
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: false,
+    });
+    expect(harness.sharedLegacyExclusiveChecks).toBeGreaterThanOrEqual(2);
+
+    harness.sharedLegacyExclusiveChecks = 0;
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: false,
+    });
+    expect(harness.sharedLegacyExclusiveChecks).toBeGreaterThanOrEqual(2);
+
+    await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order: [] } }));
+    const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
+    expect(claimLegacyRendererOwner()).toMatchObject({
+      claimed: true,
+      canInitialize: true,
+      pinnedLegacyConsumed: true,
+    });
+
+    const markerStat = fs.lstatSync(markerPath, { bigint: true });
+    const markerStampMs = Math.max(
+      Number(markerStat.mtimeNs / 1_000_000n),
+      Number(markerStat.ctimeNs / 1_000_000n),
+    );
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const readFileSpy = vi.spyOn(fs, 'readFileSync');
+
+      vi.setSystemTime(markerStampMs + 10);
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: true,
+        canInitialize: true,
+        pinnedLegacyConsumed: true,
+      });
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
+
+      vi.setSystemTime(markerStampMs + 200);
+      readFileSpy.mockClear();
+      harness.sharedLegacyExclusiveChecks = 0;
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: true,
+        canInitialize: true,
+        pinnedLegacyConsumed: true,
+      });
+      expect(harness.sharedLegacyExclusiveChecks).toBe(1);
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
+
+      readFileSpy.mockClear();
+      harness.sharedLegacyExclusiveChecks = 0;
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: true,
+        canInitialize: true,
+        pinnedLegacyConsumed: true,
+      });
+      expect(harness.sharedLegacyExclusiveChecks).toBe(1);
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(false);
+
+      const replacementPath = `${markerPath}.replacement`;
+      fs.writeFileSync(
+        replacementPath,
+        JSON.stringify({ version: 1, ownerKey: 'key-owner-b', pinnedLegacyConsumed: true }),
+        'utf-8',
+      );
+      fs.renameSync(replacementPath, markerPath);
+      readFileSpy.mockClear();
+      expect(claimLegacyRendererOwner()).toMatchObject({
+        claimed: false,
+        canInitialize: false,
+        pinnedLegacyConsumed: false,
+      });
+      expect(readFileSpy.mock.calls.some(([file]) => String(file) === markerPath)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not claim the Renderer legacy namespace during an owner boundary', () => {
     harness.boundaryPending = true;
     const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
@@ -453,13 +546,12 @@ describe('sidebarSettingsStore', () => {
     expect(fs.existsSync(markerPath)).toBe(false);
   });
 
-  it('rejects an untrusted Renderer before touching the legacy owner marker', () => {
-    harness.assertTrusted.mockImplementationOnce(() => {
-      throw new Error('untrusted renderer');
-    });
+  it('rejects an untrusted Renderer on sendSync channels with null returnValue and no marker write', () => {
+    harness.guardTrustedIpcOn.mockReturnValueOnce(false).mockReturnValueOnce(false);
     const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
 
-    expect(() => claimLegacyRendererOwner()).toThrow('untrusted renderer');
+    expect(claimLegacyRendererOwner()).toBeNull();
+    expect(loadSnapshot()).toBeNull();
     expect(fs.existsSync(markerPath)).toBe(false);
   });
 
@@ -861,6 +953,68 @@ describe('sidebarSettingsStore', () => {
     });
   });
 
+  it.each([
+    {
+      name: 'moves a ranked pin below the first unranked pin',
+      ranked: ['ranked-a', 'ranked-b'],
+      desired: ['ranked-a', 'unranked-a', 'ranked-b', 'unranked-b'],
+    },
+    {
+      name: 'moves a later unranked pin above the first unranked pin',
+      ranked: ['ranked-a', 'ranked-b'],
+      desired: ['ranked-a', 'ranked-b', 'unranked-b', 'unranked-a'],
+    },
+    {
+      name: 'persists a first drag with no previously ranked pins',
+      ranked: [],
+      desired: ['unranked-b', 'ranked-a', 'ranked-b', 'unranked-a'],
+    },
+  ])('$name', async ({ ranked, desired }) => {
+    const active = ['ranked-a', 'ranked-b', 'unranked-a', 'unranked-b'];
+    await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order: ranked } }));
+    const drag = buildManualPinnedReorder(ranked, active, desired);
+
+    await expect(
+      pinnedHandler(request({ mutation: { kind: 'reorder', ...drag } })),
+    ).resolves.toEqual(desired);
+    expect(loadSnapshot().pinnedOrder).toEqual(desired);
+    expect(JSON.parse(fs.readFileSync(ownerFile(), 'utf-8')).pinnedOrder).toEqual(desired);
+  });
+
+  it('ranks observed pins while preserving hidden slots and concurrent pin changes', async () => {
+    const ranked = ['ranked-pin', 'hidden-pin'];
+    await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order: ranked } }));
+    const drag = buildManualPinnedReorder(
+      ranked,
+      ['ranked-pin', 'hidden-pin', 'observed-a', 'observed-b'],
+      ['observed-b', 'observed-a', 'ranked-pin'],
+    );
+    await pinnedHandler(request({ mutation: { kind: 'promote', entryId: 'concurrent-pin' } }));
+    await pinnedHandler(request({ mutation: { kind: 'remove', entryId: 'ranked-pin' } }));
+
+    const expected = ['concurrent-pin', 'observed-b', 'hidden-pin', 'observed-a'];
+    await expect(
+      pinnedHandler(request({ mutation: { kind: 'reorder', ...drag } })),
+    ).resolves.toEqual(expected);
+    expect(loadSnapshot().pinnedOrder).toEqual(expected);
+  });
+
+  it('preserves ranked pins outside the currently loaded status catalogue', async () => {
+    const ranked = ['ranked-a', 'not-loaded', 'ranked-b'];
+    await pinnedHandler(request({ mutation: { kind: 'migrate-legacy', order: ranked } }));
+    const drag = buildManualPinnedReorder(
+      ranked,
+      ['ranked-a', 'ranked-b', 'observed-pin'],
+      ['ranked-b', 'observed-pin', 'ranked-a'],
+    );
+    const expected = ['ranked-b', 'not-loaded', 'observed-pin', 'ranked-a'];
+
+    await expect(
+      pinnedHandler(request({ mutation: { kind: 'reorder', ...drag } })),
+    ).resolves.toEqual(expected);
+    expect(loadSnapshot().pinnedOrder).toEqual(expected);
+  });
+
   it('rebases a stale drag without losing a pin from another window', async () => {
     await pinnedHandler(
       request({ mutation: { kind: 'migrate-legacy', order: ['session-a', 'session-b'] } }),
@@ -948,13 +1102,19 @@ describe('sidebarSettingsStore', () => {
   });
 
   it('treats repeated hidden intents as no-ops without broadcasting', async () => {
+    const { onProjectCatalogChanged } = await import('../projectCatalogEvents');
+    const catalogChanged = vi.fn();
+    const unsubscribe = onProjectCatalogChanged(catalogChanged);
     await hiddenHandler(request({ projectKey: 'local:/workspace/alpha', hidden: true }));
+    expect(catalogChanged).toHaveBeenCalledTimes(1);
     harness.send.mockClear();
 
     await expect(
       hiddenHandler(request({ projectKey: 'local:/workspace/alpha/', hidden: true })),
     ).resolves.toBe(false);
     expect(harness.send).not.toHaveBeenCalled();
+    expect(catalogChanged).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 
   it('rejects malformed writes before persistence', async () => {
@@ -1104,8 +1264,6 @@ describe('sidebarSettingsStore', () => {
       pinnedHandler(request({ mutation: { kind: 'promote', entryId: 'owner-a-session' } })),
     ).resolves.toEqual(['owner-a-session', 'legacy-session']);
 
-    // The parent release has one global, unowned slot. Recreating it after a
-    // downgrade must not override or contaminate either owner's scoped state.
     const parentState = {
       pinnedOrder: ['changed-by-parent-release'],
       hiddenProjectKeys: ['local:/workspace/from-parent'],
@@ -1625,5 +1783,116 @@ describe('sidebarSettingsStore', () => {
       pinnedHandler(request({ mutation: { kind: 'promote', entryId: 'session-a' } })),
     ).rejects.toThrow('untrusted renderer');
     expect(fs.existsSync(ownerFile())).toBe(false);
+  });
+
+  describe('when the Host reports that it changed the sidebar file', () => {
+    function hostWrite(value: object, ownerId = harness.session.dataOwnerId): void {
+      const file = ownerFile(ownerId);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.host`, JSON.stringify(value));
+      fs.renameSync(`${file}.host`, file);
+    }
+
+    async function seedDesktopState(): Promise<string[]> {
+      await hiddenHandler(request({ projectKey: 'C:/workspace/Alpha', hidden: true }));
+      const hidden = loadSnapshot().hiddenProjectKeys;
+      harness.send.mockClear();
+      harness.sendSecond.mockClear();
+      return hidden;
+    }
+
+    it('rereads the file and pushes all three lists with the Desktop owner stamp', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const hidden = await seedDesktopState();
+      const host = { pinnedOrder: ['session-host'], hiddenMainViewGhostIds: ['xd-sites'] };
+      hostWrite({ ...host, hiddenProjectKeys: hidden });
+
+      broadcastSidebarSettingsFromFile();
+
+      const stamp = { dataOwnerId: 'owner-a', ownerGeneration: harness.session.generation };
+      expect(harness.send.mock.calls).toEqual([
+        ['sidebar-settings:pinned-order-changed', ['session-host'], stamp],
+        ['sidebar-settings:hidden-project-keys-changed', hidden, stamp],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', ['xd-sites'], stamp],
+      ]);
+    });
+
+    it('keeps the displayed settings when the changed file is unreadable', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      await seedDesktopState();
+      fs.writeFileSync(ownerFile(), '{');
+
+      broadcastSidebarSettingsFromFile();
+
+      expect(harness.send).not.toHaveBeenCalled();
+      expect(harness.sendSecond).not.toHaveBeenCalled();
+    });
+
+    it('pushes nothing while the account is switching or signed out', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const hidden = await seedDesktopState();
+      hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: hidden });
+
+      harness.boundaryPending = true;
+      broadcastSidebarSettingsFromFile();
+      harness.boundaryPending = false;
+      setSession('signed-out', null);
+      broadcastSidebarSettingsFromFile();
+
+      expect(harness.send).not.toHaveBeenCalled();
+      expect(harness.sendSecond).not.toHaveBeenCalled();
+    });
+
+    it("reads only the current account's file", async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const hidden = await seedDesktopState();
+      hostWrite(
+        { pinnedOrder: ['owner-b-session'], hiddenMainViewGhostIds: ['owner-b-ghost'] },
+        'owner-b',
+      );
+
+      broadcastSidebarSettingsFromFile();
+
+      const stamp = { dataOwnerId: 'owner-a', ownerGeneration: harness.session.generation };
+      expect(harness.send.mock.calls).toEqual([
+        ['sidebar-settings:pinned-order-changed', [], stamp],
+        ['sidebar-settings:hidden-project-keys-changed', hidden, stamp],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', [], stamp],
+      ]);
+    });
+
+    it('refreshes the project catalog only when the hidden projects changed', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const { onProjectCatalogChanged } = await import('../projectCatalogEvents');
+      const hidden = await seedDesktopState();
+      const catalogChanged = vi.fn();
+      const unsubscribe = onProjectCatalogChanged(catalogChanged);
+
+      hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: hidden });
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).not.toHaveBeenCalled();
+
+      hostWrite({ pinnedOrder: ['session-host'], hiddenProjectKeys: [] });
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    });
+
+    it('refreshes the project catalog when a Desktop read lands between the Host write and the push', async () => {
+      const { broadcastSidebarSettingsFromFile } = await import('../sidebarSettingsStore');
+      const { onProjectCatalogChanged } = await import('../projectCatalogEvents');
+      await seedDesktopState();
+      const catalogChanged = vi.fn();
+      const unsubscribe = onProjectCatalogChanged(catalogChanged);
+
+      hostWrite({ pinnedOrder: [], hiddenProjectKeys: [] });
+      expect(loadSnapshot().hiddenProjectKeys).toEqual([]);
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).toHaveBeenCalledTimes(1);
+
+      broadcastSidebarSettingsFromFile();
+      expect(catalogChanged).toHaveBeenCalledTimes(1);
+      unsubscribe();
+    });
   });
 });

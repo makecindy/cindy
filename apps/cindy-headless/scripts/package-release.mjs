@@ -31,8 +31,6 @@ async function sha(file) {
 }
 async function archive(name, staging) {
   const output = path.join(releaseDir, `${name}.tar.gz`);
-  // Keep drive-letter paths out of tar arguments so both BSD tar and GNU tar
-  // behave consistently on Windows.
   await execFileAsync('tar', ['-czf', path.basename(output), '-C', path.relative(releaseDir, staging), 'cindy-headless'], { cwd: releaseDir });
   return output;
 }

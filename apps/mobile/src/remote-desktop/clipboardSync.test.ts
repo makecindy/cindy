@@ -317,7 +317,6 @@ describe("automatic clipboard synchronization", () => {
     await h.engine.tick();
     expect(h.write).toHaveBeenCalledTimes(1);
     h.request.mockClear();
-    // setPrimaryClip returned its new token before the platform callback ran.
     h.local("4", copied);
     await h.engine.tick();
     await h.engine.tick();
@@ -325,7 +324,6 @@ describe("automatic clipboard synchronization", () => {
     expect(
       h.request.mock.calls.every(([r]) => r.op === "clipboardVersion"),
     ).toBe(true);
-    // A later real copy still propagates after that counter-only notification.
     h.local("5");
     await h.engine.tick();
     expect(
@@ -426,8 +424,6 @@ it("clears both conflict digests so recopying identical local content can recove
       throw new Error("CLIPBOARD_UNSUPPORTED");
     return original(message);
   });
-  // Both changed: both copies are kept, and the user is told rather than the
-  // readable copy silently never arriving.
   await expect(engine.tick()).rejects.toThrow("CLIPBOARD_CONFLICT");
   expect(baseline.localDigest).toBeUndefined();
   expect(baseline.remoteDigest).toBeUndefined();
@@ -447,7 +443,6 @@ it("an unreadable local item next to a new computer copy is a conflict; the next
   const trace = vi.fn();
   const engine = new ClipboardSync({ ...h.deps, trace });
   await engine.tick();
-  // Only the local item is unreadable (several files): skipped quietly.
   vi.mocked(h.deps.readLocal).mockRejectedValueOnce(
     new Error("CLIPBOARD_UNSUPPORTED"),
   );
@@ -457,7 +452,6 @@ it("an unreadable local item next to a new computer copy is a conflict; the next
     "content-skipped",
     "CLIPBOARD_UNSUPPORTED",
   );
-  // Unreadable local item and a new computer copy in the same interval.
   vi.mocked(h.deps.readLocal).mockRejectedValueOnce(
     new Error("CLIPBOARD_UNSUPPORTED"),
   );
@@ -466,7 +460,6 @@ it("an unreadable local item next to a new computer copy is a conflict; the next
   await expect(engine.tick()).rejects.toThrow("CLIPBOARD_CONFLICT");
   expect(h.write).not.toHaveBeenCalled();
   await expect(engine.tick()).resolves.toBeUndefined();
-  // Copying again on the computer brings that copy over.
   h.remote("4", JSON.stringify({ text: "remote-2" }));
   await engine.tick();
   expect(h.write).toHaveBeenCalledTimes(1);
@@ -500,7 +493,7 @@ it.each(["local", "remote"] as const)(
     await h.engine.tick();
     h.request.mockClear();
     h.write.mockClear();
-    h[destination]("4", normalized); // delayed native notification
+    h[destination]("4", normalized);
     await h.engine.tick();
     expect(h.write).not.toHaveBeenCalled();
     expect(
@@ -508,7 +501,7 @@ it.each(["local", "remote"] as const)(
         ([r]) => r.op === "clipboardContent" && r.action === "commit",
       ),
     ).toBe(false);
-    h[destination]("5"); // a real subsequent copy still propagates
+    h[destination]("5");
     await h.engine.tick();
     expect(
       h.write.mock.calls.length +

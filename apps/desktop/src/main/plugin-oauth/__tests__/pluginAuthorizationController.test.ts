@@ -1,5 +1,3 @@
-// Cross-platform tests use the Node host environment; importing Desktop main
-// from Mobile tests pulls Node-only APIs into the React Native type environment.
 import { describe, expect, it, vi } from "vitest";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { OauthTransactions } from "../transactions";
@@ -201,7 +199,6 @@ describe("native plugin configuration exchange", () => {
 });
 
 describe("代输入 screenshot step on the phone", () => {
-  // Distinctive base64 so a plaintext leak in the tunnel would be visible.
   const picture = { mime: "image/jpeg" as const, width: 800, height: 600, data: "c3ludGhldGljLXBpY3R1cmUtYnl0ZXM=" };
   const presentation = {
     requestId: "card",

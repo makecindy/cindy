@@ -1,29 +1,31 @@
 // @vitest-environment jsdom
-import { act, createElement as el } from 'react';
+import { act, createContext, createElement as el, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ awaiting: new Set<string>(), list: {} as any, scrollToOffset: vi.fn() }));
+const selection = createContext<'none' | 'custom'>('none');
+const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
+  listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
-  Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, style }: any) => el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress,
-    style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat().filter(Boolean)) }, children),
-  ActivityIndicator: () => null, RefreshControl: () => null, Image: () => null,
-  Animated: { View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children), Value: class { setValue() {} }, timing: () => ({ start() {}, stop() {} }), loop: () => ({ start() {}, stop() {} }), sequence: () => ({}) },
-  Easing: { inOut: () => undefined, ease: undefined },
+  Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, style }: any) => {
+    if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
+    return el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress,
+      'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
+      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean)) }, children);
+  },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
-  FlatList: ({ ref, ...props }: any) => { if (ref) ref.current = { scrollToOffset: h.scrollToOffset }; h.list = props; const { ListHeaderComponent, ListEmptyComponent, data, renderItem } = props; return el('div', null, ListHeaderComponent, data.length ? data.map((item: any, index: number) => renderItem({ item, index })) : ListEmptyComponent); },
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: async () => ({ blocks: [] }) }) }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
-  subscribe: () => () => {},
+  subscribe: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
+  subscribeHomeStatus: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
   getSessionLiveActivity: (id: string) => h.awaiting.has(id) ? { phase: 'needs-interaction' } : null,
   getPendingInteractions: () => [],
 } }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? el('i', { 'data-testid': 'ring' }) : null }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
-  BotGroupListRow: ({ row, onPress }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, onClick: onPress }, row.item.display.title) }));
+  BotGroupListRow: ({ row, active, onPress, statusOverride }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, 'data-group-status': statusOverride, 'data-active': String(!!active), onClick: onPress }, row.item.display.title) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children), TextInput: ({ testID, autoFocus }: any) => el('input', { 'data-testid': testID, 'data-autofocus': String(autoFocus) }) }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title, copy }: any) => el('div', null, title, copy),
   RemoteListSyncingPlaceholder: ({ testID }: any) => el('div', { 'data-testid': testID }),
@@ -36,78 +38,84 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = { ...tokens.lightColors, statusDone: 'green', statusError: 'red', textTertiary: 'gray' };
-  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors }) };
+  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }) };
 });
+vi.mock('@/theme/wallpaper', async importOriginal => ({ ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: useContext(selection), appearance: { visibility: 100, blur: 0 } }) }));
 vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: any) => el('span', null, text) }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: () => false }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread.has(id),
+  subscribeRemoteResourceCache: () => () => {},
+}));
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
-import { TeammateList } from '../session/TeammateList';
-it('shows the localized cloud configuration error even alongside cached teammate rows', async () => {
-  await act(async () => root.render(el(TeammateList, { items: [item], error: 'CHAT_ENDPOINT_UNAVAILABLE', isOnline: () => false,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
-  expect(node.querySelector('[data-testid="teammates.error"]')?.textContent).toBe('groupChat.server.endpointUnavailable');
-});
+import { palettes } from '@/theme/tokens';
+import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
+import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
+import { groupHomeTeammateTasks } from '../session/teammateWorkspaceTasks';
+import * as markdown from '../session/messageMarkdown';
+function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
+  const entries = useTeammateEntries(props.items, props.groups?.items);
+  const render = useTeammateRowRenderer(props);
+  return el('div', null, entries.map((entry, index) => render(entry, index === entries.length - 1)));
+}
 const item = { key: 'host:bot', host: { deviceId: 'host', deviceName: 'Computer identity' }, item: {
   ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, revision: '1', links: [], display: { title: 'Mimi', preview: 'Last reply' },
 } };
 let root: Root; let node: HTMLDivElement;
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); });
-afterEach(async () => { await act(async () => root.unmount()); });
-async function render(error: string | null, online = true) {
-  await act(async () => root.render(el(TeammateList, { items: [item], error, isOnline: () => online, loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+beforeEach(() => { h.rowRenders = []; h.awaiting.clear(); h.unread.clear(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); });
+afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); });
+async function render(online = true) {
+  await act(async () => root.render(el(selection.Provider, { value: h.selected }, el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() }))));
 }
-it('shows no retry button merely because the list is embedded in a picker', async () => {
-  await render(null);
-  expect(node.querySelector('[data-testid="teammates.refresh"]')).toBeNull();
-  expect(node.textContent).toContain('Last reply');
+it.each(['dark', 'light'] as const)('backs the real companion name and reply preview in %s mode', async mode => {
+  h.mode = mode;
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const row = node.querySelector('button')!;
+    expect(row.textContent).toContain('Mimi');
+    expect(row.textContent).toContain('Last reply');
+    expect(row.getAttribute('data-fill')).toBe(selected === 'none' ? null :
+      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+  }
 });
-it('uses a concise recovery notice, not device IDs or transport diagnostics', async () => {
-  await render('[DEVICE_UNRESPONSIVE] private-device-id is unresponsive (circuit open)', false);
-  expect(node.textContent).toContain('devices.companions.stale');
-  expect(node.textContent).not.toMatch(/private-device-id|DEVICE_UNRESPONSIVE|circuit open|Computer identity/);
-  expect(node.querySelector('[data-testid="teammates.refresh"]')).not.toBeNull();
+it('marks an offline teammate in words, without device identity', async () => {
+  await render(false);
+  expect(node.textContent).not.toMatch(/Computer identity/);
   expect(node.textContent).toContain('devices.resources.hostOffline');
-  // Desktop parity: the cached reply stays readable while the host is offline.
   expect(node.textContent).toContain('Last reply');
 });
 it('shows readable message previews rather than Markdown delimiters or link targets', async () => {
   const formatted = { ...item, item: { ...item.item, display: {
     title: 'Mimi', preview: '**Ready** — [Weekly brief](https://example.com/brief)\n`notes.md`',
   } } };
-  await act(async () => root.render(el(TeammateList, { items: [formatted], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [formatted], isOnline: () => true,
+    onSelect: vi.fn() })));
   expect(node.textContent).toContain('Ready — Weekly brief notes.md');
   expect(node.textContent).not.toMatch(/\*\*|https:\/\/|`/);
 });
 
-it('shows shared public generation instead of raw preview without changing online dot', async () => {
+it('shows shared public generation and one working dot, then offline error', async () => {
   const busy = { ...item, item: { ...item.item, display: { ...item.item.display,
     preview: 'Raw tool commentary', generation: { phase: 'replying', startedAt: 1 } } } };
-  await act(async () => root.render(el(TeammateList, { items: [busy], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [busy], isOnline: () => true,
+    onSelect: vi.fn() })));
   expect(node.textContent).toContain('devices.companions.working.replying');
   expect(node.textContent).not.toContain('Raw tool commentary');
-  expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone')).toBe('ready');
-  await render(null, false);
-  expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone')).toBe('off');
+  expect(node.querySelector('[data-testid="teammate.status.running"]')).not.toBeNull();
+  await render(false);
+  expect(node.querySelector('[data-testid="teammate.status.error"]')).not.toBeNull();
   expect(node.textContent).not.toContain('devices.companions.working.replying');
-  await render('Model error', true);
-  expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone')).toBe('ready');
 });
 
-it('keeps the connection green when the list cannot be used, and unknown neutral', async () => {
+it('does not invent an offline error while the roster is unverified', async () => {
   for (const connected of [true, null]) {
-    await act(async () => root.render(el(TeammateList, { items: [item], error: 'API failed', isOnline: () => false,
-      connectionState: () => connected, loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+    await act(async () => root.render(el(Rows, { items: [item], isOnline: () => false,
+      connectionState: () => connected, onSelect: vi.fn() })));
     expect(node.textContent).not.toContain('devices.resources.hostOffline');
-    const tone = node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone');
-    expect(tone).not.toBe('off');
-    if (connected) expect(tone).toBe('ready');
-    else {
-      expect(tone).toBe('muted');
-      expect(node.textContent).toContain('devices.resources.connectionUnknown');
-    }
+    expect(node.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
+    if (connected === null) expect(node.textContent).toContain('devices.resources.connectionUnknown');
   }
 });
 
@@ -116,11 +124,10 @@ it('falls back to the description, then an invitation, and flags a teammate that
     display: { title: 'Aster', subtitle: 'Weekly reports' } } };
   const empty = { ...item, key: 'host:empty', item: { ...item.item, ref: { ...item.item.ref, id: 'empty' },
     display: { title: 'Nova', status: { label: 'Needs attention', tone: 'warning' } } } };
-  await act(async () => root.render(el(TeammateList, { items: [described, empty], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [described, empty], isOnline: () => true,
+    onSelect: vi.fn() })));
   expect(node.textContent).toContain('Weekly reports');
   expect(node.textContent).toContain('devices.companions.startChat');
-  // Attention reads as words before the preview (no colored flag in the time slot).
   const flags = node.querySelectorAll('[data-testid="teammate.attention"]');
   expect(flags).toHaveLength(1);
   expect(flags[0].textContent).toBe('Needs attention · ');
@@ -128,8 +135,8 @@ it('falls back to the description, then an invitation, and flags a teammate that
 
 it('keeps every row 78pt with the divider on the text column, none under the last row', async () => {
   const second = { ...item, key: 'host:second', item: { ...item.item, ref: { ...item.item.ref, id: 'second' }, display: { title: 'Aster', preview: 'Hi' } } };
-  await act(async () => root.render(el(TeammateList, { items: [item, second], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [item, second], isOnline: () => true,
+    onSelect: vi.fn() })));
   const rows = [...node.querySelectorAll('[data-testid^="teammates.item."]')] as HTMLElement[];
   expect(rows.map((row) => row.style.height)).toEqual(['78px', '78px']);
   const bodies = rows.map((row) => row.children[1] as HTMLElement);
@@ -139,17 +146,31 @@ it('keeps every row 78pt with the divider on the text column, none under the las
 
 it('shows the computer name only when two teammates share a name, on the title line', async () => {
   const twin = { ...item, key: 'other:bot', host: { deviceId: 'other', deviceName: 'Office iMac' } };
-  await act(async () => root.render(el(TeammateList, { items: [item, twin], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [item, twin], isOnline: () => true,
+    onSelect: vi.fn() })));
   expect(node.textContent).toContain('· Computer identity');
   expect(node.textContent).toContain('· Office iMac');
+});
+
+it('distinguishes unnamed teammate hosts in visible and accessible labels', async () => {
+  const rows = ['host-b', 'host-a'].map(deviceId => ({ ...item, key: `${deviceId}:bot`,
+    host: { deviceId, deviceName: deviceId } }));
+  const onSelect = vi.fn();
+  await act(async () => root.render(el(Rows, { items: rows, isOnline: () => true, onSelect })));
+  for (const [id, ordinal] of [['host-a', 1], ['host-b', 2]] as const) {
+    const row = node.querySelector(`[data-testid="teammates.item.${id}.bot"]`) as HTMLButtonElement;
+    expect(row.textContent).toContain(`Unnamed computer (${ordinal})`);
+    expect(row.getAttribute('aria-label')).toContain(`Unnamed computer (${ordinal})`);
+    await act(async () => row.click());
+    expect(onSelect).toHaveBeenLastCalledWith(rows.find(item => item.host.deviceId === id));
+  }
 });
 
 it('prefixes a teammate stopped on a question or permission with 「等你确认」', async () => {
   const waiting = { ...item, item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 's1' } }] } };
   h.awaiting = new Set(['s1']);
-  await act(async () => root.render(el(TeammateList, { items: [waiting], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [waiting], isOnline: () => true,
+    onSelect: vi.fn() })));
   expect(node.textContent).toContain('devices.companions.awaiting · Last reply');
   h.awaiting = new Set();
 });
@@ -159,8 +180,8 @@ it('mixes group chats into the list by latest activity', async () => {
   const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1', links: [],
     display: { title: 'Launch', timestamp: 5 } } };
   const onGroup = vi.fn();
-  await act(async () => root.render(el(TeammateList, { items: [older], error: null, isOnline: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true,
+  await act(async () => root.render(el(Rows, { items: [older], isOnline: () => true,
+    onSelect: vi.fn(),
     groups: { items: [group], isOnline: () => true, onSelect: onGroup } })));
   const order = [...node.querySelectorAll('[data-testid^="teammates.item."], [data-testid^="group."]')].map((entry) => entry.getAttribute('data-testid'));
   expect(order).toEqual(['group.g1', 'teammates.item.host.bot']);
@@ -168,29 +189,34 @@ it('mixes group chats into the list by latest activity', async () => {
   expect(onGroup).toHaveBeenCalledWith(group);
 });
 
-it('reserves the native home bar once for content, scroll indicator and refresh; other routes keep automatic insets', async () => {
-  const props = { items: [item], error: null, isOnline: () => true, loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn() };
-  await act(async () => root.render(el(TeammateList, { ...props, topInset: 106, notice: el('span', null, 'Preference could not be saved') })));
-  expect(Object.assign({}, ...h.list.contentContainerStyle.filter(Boolean)).paddingTop).toBe(106);
-  expect(h.list.contentInsetAdjustmentBehavior).toBe('never');
-  expect(h.list.automaticallyAdjustsScrollIndicatorInsets).toBe(false);
-  expect(h.list.scrollIndicatorInsets).toEqual({ top: 106 });
-  expect(h.list.refreshControl.props.progressViewOffset).toBe(106);
-  expect(node.textContent).toContain('Preference could not be saved');
-  // A kept-alive list may be scrolled past the header; the failure must come into view.
-  expect(h.scrollToOffset).toHaveBeenCalledWith({ offset: 0, animated: true });
-  await act(async () => root.render(el(TeammateList, { ...props,
-    scrollInsetProps: { contentInsetAdjustmentBehavior: 'automatic', automaticallyAdjustsScrollIndicatorInsets: true },
-  })));
-  expect(h.list.contentInsetAdjustmentBehavior).toBe('automatic');
-  expect(h.list.automaticallyAdjustsScrollIndicatorInsets).toBe(true);
-  expect(h.list.scrollIndicatorInsets).toBeUndefined();
+it.each([
+  [false, false, 'idle'],
+  [true, false, 'unread'],
+  [true, true, 'awaiting'],
+] as const)('keeps group status with a failed assistant task (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
+  const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1',
+    links: [{ rel: 'assistant-session', target: { kind: 'session' as const, sessionId: 'assistant' } }],
+    display: { title: 'Launch', teammateActivity: waiting ? { phase: 'needs-interaction' } : undefined } } };
+  const { byGroupId } = groupHomeTeammateTasks({
+    sessions: [{ id: 'assistant', title: 'Group assistant', status: 'active', agentKind: 'codex', deviceLinkDeviceId: 'host',
+      userId: 'owner', workingDir: null, workspaceKind: 'dialogue', model: 'test', effort: 'medium', permissionMode: 'default',
+      fastMode: false, userSendAt: null, createdAt: '2026-12-10T17:00:00Z', updatedAt: '2026-12-10T17:00:00Z' }],
+    groups: [group], teammates: [], cloudIds: new Set(), cindyIds: new Set(), nowMs: Date.now(),
+    signals: { runningSessionIds: new Set(), getLiveActivity: sessionId => ({ sessionId, phase: 'error', compactDetail: '' }) },
+  });
+  expect(byGroupId.get('g1')?.sidebarTasks.map(task => task.status)).toEqual(['error']);
+  if (unread) h.unread.add('g1');
+
+  await act(async () => root.render(el(Rows, { items: [], isOnline: () => true, onSelect: vi.fn(),
+    groups: { items: [group], isOnline: () => true, onSelect: vi.fn() }, groupTaskSummaries: byGroupId })));
+
+  expect(node.querySelector('[data-testid="group.g1"]')?.getAttribute('data-group-status')).toBe(expected);
 });
 
 it.each([false, null, true])('opens cached teammates while connection evidence is %s and the roster is unverified', async connected => {
   const select = vi.fn();
-  await act(async () => root.render(el(TeammateList, { items: [item], error: null, isOnline: () => false,
-    connectionState: () => connected, loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: select, embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [item], isOnline: () => false,
+    connectionState: () => connected, onSelect: select })));
   const button = node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.bot"]')!;
   expect(button.disabled).toBe(false);
   await act(async () => button.click());
@@ -199,8 +225,114 @@ it.each([false, null, true])('opens cached teammates while connection evidence i
 });
 
 it('keeps a cloud companion quiet while its main computer looks offline: no offline text, dot or dimming', async () => {
-  await act(async () => root.render(el(TeammateList, { items: [item], error: null, isOnline: () => false, quietPresence: () => true,
-    loading: false, refreshing: false, onRefresh: vi.fn(), onSelect: vi.fn(), embedded: true })));
+  await act(async () => root.render(el(Rows, { items: [item], isOnline: () => false, quietPresence: () => true,
+    onSelect: vi.fn() })));
   expect(node.textContent).not.toContain('devices.resources.hostOffline');
   expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')).toBeNull();
+});
+
+it('only redraws the changed teammate after a roster refresh and opens the latest resource', async () => {
+  const parse = vi.spyOn(markdown, 'parseMobileMarkdownInlines');
+  const second = { ...item, key: 'host:second', item: { ...item.item,
+    ref: { ...item.item.ref, id: 'second' }, display: { title: 'Aster', preview: 'Unchanged' } } };
+  const firstSelect = vi.fn();
+  await act(async () => root.render(el(Rows, { items: [item, second], isOnline: () => true, onSelect: firstSelect })));
+  h.rowRenders = [];
+  parse.mockClear();
+  const fresh = structuredClone([item, second]);
+  fresh[1].item.revision = '2';
+  fresh[1].item.links = [{ rel: 'conversation', target: { kind: 'session', sessionId: 'latest' } }] as any;
+  const latestSelect = vi.fn();
+  await act(async () => root.render(el(Rows, { items: fresh, isOnline: () => true, onSelect: latestSelect })));
+  expect(h.rowRenders).toEqual([]);
+  expect(parse).not.toHaveBeenCalled();
+  fresh[0] = { ...fresh[0], item: { ...fresh[0].item, display: { title: 'Mimi', preview: '**New reply**' } } };
+  await act(async () => root.render(el(Rows, { items: [...fresh], isOnline: () => true, onSelect: latestSelect })));
+  expect(h.rowRenders).toEqual(['teammates.item.host.bot']);
+  expect(parse).toHaveBeenCalledExactlyOnceWith('**New reply**');
+  expect(node.textContent).toContain('New reply');
+  expect(node.textContent).toContain('Unchanged');
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.second"]')!.click());
+  expect(latestSelect).toHaveBeenCalledExactlyOnceWith(fresh[1]);
+  expect(firstSelect).not.toHaveBeenCalled();
+  const duplicate = { ...fresh[1], item: { ...fresh[1].item, revision: '3' } };
+  await act(async () => root.render(el(Rows, { items: [...fresh, duplicate], isOnline: () => true, onSelect: latestSelect })));
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.item.host.second"]')!.click());
+  expect(latestSelect).toHaveBeenLastCalledWith(duplicate);
+});
+
+it('updates waiting, unread and connection states without reparsing the reply', async () => {
+  const parse = vi.spyOn(markdown, 'parseMobileMarkdownInlines');
+  const waiting = { ...item, item: { ...item.item,
+    links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 's1' } }] } };
+  const props = { items: [waiting], isOnline: () => true, onSelect: vi.fn() };
+  await act(async () => root.render(el(Rows, props)));
+  parse.mockClear();
+  await act(async () => { h.awaiting.add('s1'); h.listeners.forEach(listener => listener()); });
+  expect(node.textContent).toContain('devices.companions.awaiting · Last reply');
+  h.unread.add('bot');
+  await act(async () => root.render(el(Rows, { ...props })));
+  expect(node.querySelector('[data-testid="teammate.status.awaiting"]')).not.toBeNull();
+  expect(node.querySelector('button')?.getAttribute('aria-label')).toContain('devices.companions.unread');
+  h.unread.clear();
+  await act(async () => root.render(el(Rows, { ...props, isOnline: () => false })));
+  expect(node.querySelector('[data-testid="companion.row.unread"]')).toBeNull();
+  expect(node.textContent).toContain('devices.resources.hostOffline · Last reply');
+  expect(node.textContent).not.toContain('devices.companions.awaiting');
+  expect(parse).not.toHaveBeenCalled();
+});
+
+it('does not turn an unreachable computer into a request when asked quietly, yet keeps an unread reply', () => {
+  const state = (quiet: boolean) => teammateRowState(item as never, { online: false, connected: false, quiet,
+    activities: new Map(), userId: 'owner', language: 'en' }).status;
+  expect(state(false)).toBe('error');
+  expect(state(true)).toBe('idle');
+  h.unread.add('bot');
+  expect(state(true)).toBe('unread');
+});
+
+it.each(['light', 'dark'] as const)('highlights only the active bot or group row from HomeActiveSelectionContext in %s mode', async mode => {
+  h.mode = mode;
+  h.selected = 'none';
+  const botWithSession = {
+    ...item,
+    item: {
+      ...item.item,
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'bot-s1' } }],
+    },
+  };
+  const group = {
+    ...item,
+    key: 'host:g1',
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, display: { title: 'Team', timestamp: 20 } },
+  };
+  await act(async () => root.render(
+    el(selection.Provider, { value: 'none' },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', sessionId: 'bot-s1' } },
+        el(Rows, {
+          items: [botWithSession],
+          isOnline: () => true,
+          onSelect: vi.fn(),
+          groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+        }),
+      ),
+    ),
+  ));
+  expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBe(palettes[mode].surfaceChip);
+  expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('false');
+
+  await act(async () => root.render(
+    el(selection.Provider, { value: 'none' },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'g1' } },
+        el(Rows, {
+          items: [botWithSession],
+          isOnline: () => true,
+          onSelect: vi.fn(),
+          groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+        }),
+      ),
+    ),
+  ));
+  expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBeNull();
+  expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('true');
 });

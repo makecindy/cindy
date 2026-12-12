@@ -28,8 +28,6 @@ export function registerIncomingCallsTool(registry: LspToolRegistry): void {
       const items = (await proc.prepareCallHierarchy(uri, toLspPosition(line, character))) ?? [];
       if (items.length === 0) return 'No call hierarchy item found at this position';
 
-      // tsserver returns a single root for an identifier; multi-head only matters
-      // for languages with overload sets exposed as separate items (Java, C#).
       const calls = ((await proc.incomingCalls(items[0])) ?? []).filter(
         (call): call is CallHierarchyIncomingCall => Boolean(call.from),
       );

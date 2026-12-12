@@ -189,8 +189,6 @@ describe('evaluateBundleUpdate', () => {
   });
 
   it('runtimeVersion 相同但低于 minVersion → 仍然强更(门槛不经指纹门闸)', () => {
-    // 服务端可以对某个已发布版本事后下发门槛;此时装机指纹与 /latest 一致,但 version
-    // 低于门槛 —— 必须命中强更,否则发布链写了 minVersion 也拦不住同指纹的旧构建。
     const r = evaluateBundleUpdate({
       currentRuntimeVersion: 'rtv-new',
       currentVersion: '1.0.0',
@@ -198,7 +196,6 @@ describe('evaluateBundleUpdate', () => {
     });
     expect(r.needsUpdate).toBe(true);
     expect(r.forced).toBe(true);
-    // 同指纹强更时 target.runtimeVersion 就等于当前值,消费方不得据此判断"换了指纹"。
     expect(r.target?.runtimeVersion).toBe('rtv-new');
   });
 
@@ -222,14 +219,13 @@ describe('evaluateBundleUpdate', () => {
   });
 
   it('minVersion 高于该记录自己的 version → 不强更(装完仍低于门槛,阻断屏会没有出口)', () => {
-    // 发布链侧 assertMinVersionUsable 已禁止这种记录;客户端兜底手工改过 / 历史遗留的指针。
     const r = evaluateBundleUpdate({
       currentRuntimeVersion: 'rtv-old',
       currentVersion: '1.0.0',
       latest: { ...VALID, version: '1.1.0', minVersion: '1.2.0' },
     });
     expect(r.forced).toBe(false);
-    expect(r.needsUpdate).toBe(true); // 仍是可跳过的普通更新
+    expect(r.needsUpdate).toBe(true);
   });
 
   it('minVersion 等于该记录的 version → 正常强更(边界)', () => {

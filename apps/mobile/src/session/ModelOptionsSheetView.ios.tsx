@@ -1,6 +1,7 @@
+import { orderEffortsForDisplay } from "@cindy/model-providers/effort-resolution";
 import { ComposerNativeSection as Section } from './ComposerNativeSection';
-import { Text, Toggle } from '@expo/ui/swift-ui';
-import { disabled, tint } from "@expo/ui/swift-ui/modifiers";
+import { Text, Toggle, Picker } from '@expo/ui/swift-ui';
+import { disabled, tint, pickerStyle, tag } from "@expo/ui/swift-ui/modifiers";
 import { useTheme } from "@/theme";
 import { useTranslation } from "react-i18next";
 import type { ModelOptionsSheetViewProps } from "./ModelOptionsSheetView";
@@ -50,6 +51,10 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
     fastEditable: p.fastEditable,
     memory: p.modelMemory,
   });
+  const setFast = (value: boolean | 'ultrafast') => {
+    if (p.selected) void p.onChangeSelectedFastMode?.(value);
+    else if (p.providerId) p.modelMemory?.setFast(p.agentKind, p.providerId, p.model.id, value);
+  };
   return (
     <>
       {meta || price ? (
@@ -65,11 +70,24 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
           ) : null}
         </Section>
       ) : null}
-      {p.fastEditable ? (
+      {p.fastEditable && p.agentKind === 'codex' && p.model.supportsUltrafastMode ? (
+        <Section>
+          <Picker
+            label={t("models.options.speed.label")}
+            selection={fast === 'ultrafast' ? 'ultrafast' : fast ? 'fast' : 'standard'}
+            onSelectionChange={(value: string) => setFast(value === 'ultrafast' ? 'ultrafast' : value === 'fast')}
+            modifiers={[pickerStyle("menu"), disabled(!!p.disabled)]}
+          >
+            {(['standard', 'fast', 'ultrafast'] as const).map(value => (
+              <Text key={value} modifiers={[tag(value)]}>{t(`models.options.speed.${value}`)}</Text>
+            ))}
+          </Picker>
+        </Section>
+      ) : p.fastEditable ? (
         <Section>
           <Toggle
             label={t("models.options.fastMode")}
-            isOn={fast}
+            isOn={!!fast}
             onIsOnChange={(value) => {
               if (p.selected) void p.onChangeSelectedFastMode?.(value);
               else if (p.providerId)
@@ -80,7 +98,6 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
                   value,
                 );
             }}
-            // 表单 Toggle 显式用统一开关蓝,不继承 Host 的 textPrimary 黑白 seed。
             modifiers={[disabled(!!p.disabled), tint(colors.inputCaret)]}
             testID={`${p.testID}.fastToggle`}
           />
@@ -88,7 +105,7 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
       ) : null}
       {p.model.efforts.length ? (
         <Section title={t("models.options.reasoningEffort")}>
-          {p.model.efforts.map((id) => (
+          {orderEffortsForDisplay(p.model.efforts).map((id) => (
             <ComposerNativeRow
               key={id}
               title={effortLabelFor(p.model, id, p.capabilities)}

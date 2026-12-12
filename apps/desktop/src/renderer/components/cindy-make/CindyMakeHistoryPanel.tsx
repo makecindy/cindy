@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Select } from '@/components/ui/select';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
@@ -34,9 +34,9 @@ import {
   contributionActionKey,
   useCindyMakeContributions,
 } from './CindyMakeContribution';
+import { Checkbox } from '@/components/ui/checkbox';
 
 type Filter = 'all' | 'pending' | 'integrated' | 'ended';
-/** Historical facts and allowed actions come from Main; an old button cannot authorize a write. */
 export function CindyMakeHistoryPanel({
   active = true,
   hasPersonalVersion = false,
@@ -45,7 +45,6 @@ export function CindyMakeHistoryPanel({
 }: {
   active?: boolean;
   hasPersonalVersion?: boolean;
-  /** Generating is offered for a first personal version too once there is something to use. */
   canGenerate?: boolean;
   onState?: (state: CindyMakeHistoryState) => void;
 }) {
@@ -69,8 +68,6 @@ export function CindyMakeHistoryPanel({
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState(false);
-  // A failed build is persisted so it can still be retried, but an old failure
-  // should not reappear as a fresh red banner every time this panel is opened.
   const [showBuildFailure, setShowBuildFailure] = useState(false);
   const [contributing, setContributing] = useState<string>();
   const contributions = useCindyMakeContributions(active);
@@ -159,7 +156,6 @@ export function CindyMakeHistoryPanel({
   }, [make, active, refresh, pending]);
   useEffect(() => {
     if (!active) return;
-    // Completion state uses the same owner-stamped message broadcast as the task card.
     return window.electronAPI.localDb?.messages?.onCreated?.(({ message }, stamp) => {
       if (
         isDataOwnerGenerationCurrent(owner) &&
@@ -253,7 +249,6 @@ export function CindyMakeHistoryPanel({
       )
     : [];
   if (selected?.canHide && !selectedActions.includes('retry-cleanup')) selectedActions.push('hide');
-  // A finished change can go to the official repository; Main checks it again on draft.
   const contributedRound = selected?.completions.findLast(
     (completion) => completion.tree && completion.baseTree,
   );
@@ -303,7 +298,6 @@ export function CindyMakeHistoryPanel({
     )
       return;
     acting.current = true;
-    // A read started before this action must not restore an obsolete history row.
     request.current += 1;
     const actionId = ++actionGeneration.current;
     setPending(action);
@@ -399,10 +393,6 @@ export function CindyMakeHistoryPanel({
     } catch (error) {
       if (isDataOwnerGenerationCurrent(owner)) {
         const rawReason = extractIpcError(error)?.message;
-        // Electron may preserve the IpcError code on the Error object, in which
-        // case the shared decoder intentionally leaves the `[CODE]` prefix in
-        // the message.  Main's history handler only exposes the stable reason
-        // after that prefix, so normalize both IPC shapes before translating.
         const reason = rawReason?.replace(/^\[PRECONDITION_FAILED\]\s*/, '');
         const knownReason = [
           'busy',
@@ -603,10 +593,10 @@ export function CindyMakeHistoryPanel({
                   setCheckedIds([]);
                 }}
                 disabled={!!pending}
-                className="h-8 w-[168px]"
+                size="compact"
+                width="sm"
               />
-              <Input
-                size="sm"
+              <SearchInput
                 value={query}
                 onChange={search}
                 aria-label={t('settings.cindyMake.tasks.search')}
@@ -652,16 +642,12 @@ export function CindyMakeHistoryPanel({
             {selecting && (
               <div className="flex flex-wrap items-center gap-3 text-12 text-[var(--text-secondary)]">
                 <label className="flex min-h-8 cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={allChecked}
                     disabled={!!pending || !selectable.length}
-                    ref={(node) => {
-                      if (node)
-                        node.indeterminate =
-                          !allChecked && selectable.some((item) => checkedIds.includes(item.runId));
-                    }}
-                    className="size-4 accent-[var(--confirm-btn-primary-bg)]"
+                    indeterminate={
+                      !allChecked && selectable.some((item) => checkedIds.includes(item.runId))
+                    }
                     onChange={() =>
                       setCheckedIds((previous) =>
                         allChecked
@@ -767,14 +753,12 @@ export function CindyMakeHistoryPanel({
             <li key={item.runId} className="flex items-center gap-1">
               {selecting && (
                 <label className="flex min-h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={checked.some((entry) => entry.runId === item.runId)}
                     disabled={!!pending || !item.canSelectForBuild}
                     aria-label={t('cindyMake.history.batch.selectItem', {
                       title: formatCindyMakeTitle(item.title, item.runId),
                     })}
-                    className="size-4 accent-[var(--confirm-btn-primary-bg)]"
                     onChange={(event) =>
                       setCheckedIds((previous) =>
                         event.target.checked

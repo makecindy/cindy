@@ -35,8 +35,12 @@ export function printHelp(log = console.log) {
   log('    pnpm update:codex-package');
   log('    pnpm update:ripgrep');
   log('    pnpm update:pi');
-  log('    # 依次把四种二进制全部升级到上游最新版');
+  log('    # 查看每个运行时的 pin、上游最新版与落后多少（只读）');
+  log('    pnpm vendors:status');
+  log('    # 把 Claude Code／Agent SDK／Codex／Pi／ripgrep 升到发布满 24 小时的上游最新版，冒烟与集成测试通过才保留 pin，失败自动回滚（每日 CI 自动执行并开 pin PR；有版本打包只校验 pin、不执行）');
   log('    pnpm update:vendors');
+  log('    # 只对当前 pin 跑同一套冒烟与集成测试');
+  log('    pnpm vendors:gate');
   log('    # 固定到指定版本：下面是完整示例，会修改 latest.json pin');
   log('    pnpm update:claude 2.1.199');
   log('    pnpm update:codex 0.144.1');
@@ -50,7 +54,9 @@ export function printHelp(log = console.log) {
   log('    pnpm mobile:xcode');
   log('    # 中国大陆版：生成 iOS 工程、打开 Xcode 并启动 Metro');
   log('    pnpm mobile:xcode --region=cn');
-  log('    # Cindy 模拟器：先 rebuild 安装，再 start 启动 Metro');
+  log('    # macOS：一条命令在 iOS 模拟器上启动当前 worktree（只看界面加 -- --mock；可重复运行）');
+  log('    pnpm mobile:sim:up');
+  log('    # 分步：先 rebuild 安装，再 start 启动 Metro');
   log('    pnpm mobile:sim:rebuild');
   log('    pnpm mobile:sim:start');
   log('    # 中国大陆版模拟器：先 rebuild 安装，再 start 启动 Metro');
@@ -61,6 +67,8 @@ export function printHelp(log = console.log) {
   log('    pnpm mobile:sim:start -- --region=cn');
   log('    # 查看当前 Metro 对应的 checkout / branch');
   log('    pnpm mobile:sim:whoami');
+  log('    # 验证后检查 Metro 日志：最近一次打包后的 ERROR 和新 WARN（并行设备加 -- --port 8082）');
+  log('    pnpm mobile:sim:logcheck');
   log('    # macOS：打开唯一已启动设备的 Device Hub / Simulator 窗口（多设备时加 -- --udid <UDID>）');
   log('    pnpm mobile:sim:open');
   log('    # 外部窗口验收：额外检查所选 Xcode 的窗口程序是否运行');

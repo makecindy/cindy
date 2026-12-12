@@ -1,5 +1,3 @@
-//! Local-only, overlapped, bounded byte streams. Cancellation is completed before
-//! dropping OVERLAPPED or its buffer. No raw input/pixels are written to logs.
 use crate::win::*;
 use std::{
     io, mem, ptr,
@@ -31,11 +29,10 @@ impl Pipe {
                 .is_some_and(|stop| stop.load(Ordering::SeqCst))
     }
     pub fn server(name: &str, system_only: bool) -> Result<Self> {
-        // GR/GW would include FILE_CREATE_PIPE_INSTANCE. Explicit data rights only.
         let sddl = wide(if system_only {
             "D:P(A;;GA;;;SY)"
         } else {
-            "D:P(A;;GA;;;SY)(A;;0x00100003;;;IU)"
+            "D:P(A;;GA;;;SY)(A;;0x00100083;;;IU)"
         });
         let mut descriptor = ptr::null_mut();
         if unsafe {
@@ -84,20 +81,35 @@ impl Pipe {
     }
     pub fn client(name: &str) -> Result<Self> {
         let name = wide(name);
-        unsafe {
-            WaitNamedPipeW(name.as_ptr(), 3000);
-        }
-        let handle = Handle::new(unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
-                0,
-                ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                ptr::null_mut(),
-            )
-        })?;
+        let deadline = Instant::now() + Duration::from_millis(3000);
+        let handle = loop {
+            let raw = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    0,
+                    ptr::null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    ptr::null_mut(),
+                )
+            };
+            if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
+                break Handle::new(raw)?;
+            }
+            let code = unsafe { GetLastError() };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || (code != ERROR_FILE_NOT_FOUND && code != ERROR_PIPE_BUSY) {
+                return Err(io::Error::from_raw_os_error(code as i32));
+            }
+            if code == ERROR_PIPE_BUSY {
+                unsafe {
+                    WaitNamedPipeW(name.as_ptr(), remaining.as_millis() as u32);
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(25).min(remaining));
+            }
+        };
         Ok(Self {
             handle,
             buffered: Vec::new(),
@@ -171,8 +183,6 @@ impl Pipe {
     pub fn write(&self, data: &[u8]) -> Result<()> {
         self.write_bounded(data, 240001)
     }
-    /// Both capture-worker and broker responses use the negotiated budget.
-    /// Ordinary requests and unnegotiated responses retain the original limit.
     pub fn write_response(&self, data: &[u8], init: &serde_json::Value) -> Result<()> {
         self.write_bounded(data, crate::capture_protocol::response_limit(init))
     }
@@ -252,14 +262,40 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn interactive_client_can_open_service_pipe_and_exchange_probe() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(
+            r"\\.\pipe\cindy-service-acl-test-{}-{nonce}",
+            std::process::id()
+        );
+        let mut server = Pipe::server(&name, false).unwrap();
+        let mut client = Pipe::client(&name).unwrap();
+        server.accept(1000).unwrap();
+        assert_eq!(server.client_pid().unwrap(), std::process::id());
+        assert_eq!(client.server_pid().unwrap(), std::process::id());
+        client.write(b"{\"mode\":\"probe\"}\n").unwrap();
+        assert_eq!(server.line(1024).unwrap(), b"{\"mode\":\"probe\"}\n");
+        server.write(b"ready\n").unwrap();
+        assert_eq!(client.line(1024).unwrap(), b"ready\n");
+        assert_eq!(
+            Pipe::server(&name, false)
+                .err()
+                .expect("client cannot create a server instance")
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
     fn transfers_large_negotiated_frames_without_raising_other_write_limits() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let name = format!(r"\\.\pipe\cindy-cursor-test-{}-{nonce}", std::process::id());
-        // A caller-owned test pipe needs no SYSTEM/interactive service token.
-        // Keep the production service ACL unchanged; only exercise framing here.
         let handle = Handle::new(unsafe {
             CreateNamedPipeW(
                 wide(&name).as_ptr(),

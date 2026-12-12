@@ -3,10 +3,26 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
+import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '@/lib/ccAgent.types';
 
 import { useScheduleForm } from '../useScheduleForm';
 import { formToProjectConfig } from '../../lib/projectAutomationConfig';
+
+it('restores the saved deadline and validates edits before saving', () => {
+  const expireAt = new Date(2027, 3, 5, 10, 30, 15).getTime();
+  const saved = { id: 'deadline', name: 'Deadline', prompt: 'check', cronExpr: '0 9 * * *',
+    timezone: 'UTC', recurring: true, agentKind: 'claude-code', notify: {}, expireAt } as Schedule;
+  const { result } = renderHook(() => useScheduleForm(saved));
+  expect(result.current.form.deadline).toBe('2027-04-05T10:30');
+  act(() => result.current.setField('name', 'Renamed'));
+  expect(result.current.toInput().expireAt).toBe(expireAt);
+  act(() => result.current.setField('deadline', '2027-02-30T10:00'));
+  expect(result.current.validate()).toEqual({ key: 'scheduler.deadline.invalid' });
+  act(() => result.current.setField('deadline', ''));
+  expect(result.current.toInput().expireAt).toBeNull();
+  expect(result.current.validate()).toBeNull();
+});
 
 it('keeps a blank reminder audible until the user opts into quiet checks', () => {
   const { result } = renderHook(() => useScheduleForm(null));
@@ -15,12 +31,6 @@ it('keeps a blank reminder audible until the user opts into quiet checks', () =>
   expect(result.current.toInput().silentWhenIdle).toBe(true);
 });
 
-/**
- * 回归(codex review #966):script 模式不展示前置检查区块,buildScheduleInput
- * 只保留已有的非空检查。若用户在 agent 模式下开了前置检查、命令留空,
- * 再切到 script,validate 不该沿用那条校验——否则用户看不到该区块、点不到
- * 那个开关,却被挡在保存之外。
- */
 describe('useScheduleForm validate — script 模式跳过隐藏的前置检查校验', () => {
   it('agent 模式下 preRunHookEnabled=true 且命令为空时校验拦下(既有行为不变)', () => {
     const { result } = renderHook(() => useScheduleForm(null));
@@ -51,10 +61,94 @@ describe('useScheduleForm validate — script 模式跳过隐藏的前置检查�
 
 
 describe('saved automation model selection', () => {
+  it('serializes explicit clears when binding a fresh plugin schedule to a buddy', () => {
+    const saved = { id: 'fresh', name: 'Daily', prompt: 'check', cronExpr: '0 9 * * *',
+      timezone: 'UTC', recurring: true, agentKind: 'acp', modelAgentKind: 'acp',
+      model: 'old-model', providerId: 'acp-plugin:test:engine', effort: 'high',
+      agentDeviceId: 'old-device', modelAgentDeviceId: 'old-device', notify: {} } as Schedule;
+    const { result } = renderHook(() => useScheduleForm(saved));
+    expect(result.current.toInput().modelAgentKind).toBe('acp');
+    act(() => result.current.setRunMode('bound'));
+    const buddy = { id: 'buddy', source: 'bot', agentKind: 'acp', providerId: 'acp-plugin:buddy:engine' };
+    act(() => result.current.selectBoundSession(buddy as Session));
+    expect(result.current.validate()).toBeNull();
+    expect(result.current.toInput()).toMatchObject({
+      targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: undefined,
+      agentDeviceId: undefined, modelAgentDeviceId: undefined,
+    });
+  });
+
   const template: ScheduleTemplate = {
     id: 'model-template', name: 'Model template', description: '',
     category: 'code-quality', source: 'builtin',
   };
+
+  it('keeps legacy location semantics until the user explicitly changes the selection', () => {
+    const saved = { id: 'legacy', name: 'Legacy', prompt: 'run', cronExpr: '0 * * * *',
+      timezone: 'UTC', recurring: true, agentKind: 'codex', model: 'remote-model',
+      providerId: 'remote-provider', agentDeviceId: 'studio', persistentSession: true,
+      targetSessionId: 'bound-task', notify: { desktop: true, feishu: false } } as Schedule;
+    const { result } = renderHook(() => useScheduleForm(saved));
+    act(() => result.current.setField('name', 'Renamed'));
+    expect(result.current.toInput()).toMatchObject({ name: 'Renamed', agentDeviceId: 'studio',
+      modelAgentDeviceId: undefined, modelAgentKind: undefined });
+    act(() => result.current.selectModelConfiguration(null));
+    expect(result.current.toInput()).toMatchObject({ agentDeviceId: undefined,
+      modelAgentDeviceId: undefined, model: undefined });
+  });
+
+  it.each([true, false])('keeps a local template complete or blocks saving (catalog ready=%s)', (ready) => {
+    const { result } = renderHook(() => useScheduleForm(null));
+    act(() => {
+      result.current.setField('name', 'Template');
+      result.current.setField('prompt', 'Run');
+      result.current.selectBoundSession({ id: 'remote-task', agentKind: 'codex' } as Session);
+    });
+    act(() => result.current.selectModelConfiguration({ agentKind: 'codex', model: 'remote-model',
+      providerId: 'remote-provider', modelAgentDeviceId: 'shared:owner', effort: 'high', fastMode: false }));
+    const providers = [{ id: 'template-local-provider', name: 'Local', source: 'user', connected: true,
+      agents: ['codex'], models: { codex: [{ id: 'local-model', name: 'Local model' }] },
+      routing: { codex: {} }, auth: { method: 'none' },
+    }] as ProviderView[];
+    act(() => result.current.applyTemplateAgentFields({ ...template, providerId: 'template-local-provider' },
+      ready ? providers : undefined));
+    expect(result.current.toInput()).toMatchObject({ targetSessionId: 'remote-task',
+      modelAgentKind: 'codex', modelAgentDeviceId: '', providerId: 'template-local-provider',
+      model: ready ? 'local-model' : undefined });
+    expect(result.current.validate()).toEqual(ready ? null : {
+      key: 'scheduler.editor.validation.modelUnavailable', values: { model: 'template-local-provider' },
+    });
+  });
+
+  it('keeps the shared route when a template only repeats the current Harness', () => {
+    const { result } = renderHook(() => useScheduleForm(null));
+    const route = { agentKind: 'claude-code' as const, model: 'remote-model', providerId: 'remote-provider',
+      modelAgentDeviceId: 'shared:owner', effort: 'high' as const, fastMode: true };
+    act(() => result.current.selectModelConfiguration(route));
+    act(() => result.current.applyTemplateAgentFields({ ...template, agentKind: route.agentKind }));
+    expect(result.current.toInput()).toMatchObject({ modelAgentDeviceId: route.modelAgentDeviceId,
+      agentKind: route.agentKind, model: route.model, providerId: route.providerId });
+  });
+
+  it.each([
+    { override: { model: 'local-model' }, legacy: false },
+    { override: { providerId: 'local-provider' }, legacy: false },
+    { override: { model: 'local-model' }, legacy: true },
+    { override: { providerId: 'local-provider' }, legacy: true },
+  ])('discards inherited shared fields when applying a local route %j', ({ override, legacy }) => {
+    const { result } = renderHook(() => useScheduleForm(null));
+    act(() => result.current.selectModelConfiguration({ agentKind: 'claude-code', model: 'remote-model',
+      providerId: 'remote-provider', modelAgentDeviceId: 'shared:owner', effort: 'high', fastMode: true }));
+    if (legacy) act(() => {
+      result.current.setField('modelAgentDeviceId', undefined);
+      result.current.setField('agentDeviceId', 'studio');
+    });
+    act(() => result.current.applyTemplateAgentFields({ ...template, ...override }));
+    expect(result.current.form).toMatchObject({ ...override, modelAgentDeviceId: '' });
+    expect(result.current.form.model).not.toBe('remote-model');
+    expect(result.current.form.providerId).not.toBe('remote-provider');
+  });
 
   it.each(['codex', 'pi'] as const)('saves the %s template Harness with its model after binding a task', (agentKind) => {
     const { result } = renderHook(() => useScheduleForm(null));
@@ -167,4 +261,25 @@ describe('saved automation model selection', () => {
     act(() => result.current.selectModelConfiguration(null));
     expect(result.current.toInput()).toMatchObject({ targetSessionId: 'new', agentKind: 'claude-code' });
   });
+});
+
+it('switches between buddy inheritance and a model group without retaining both choices', () => {
+  const { result } = renderHook(() => useScheduleForm(null));
+  act(() => {
+    result.current.setField('model', 'saved-fallback');
+    result.current.setField('providerId', 'saved-provider');
+    result.current.setField('followTeammateModel', true);
+    result.current.selectModelGroup('daily');
+  });
+  expect(formToProjectConfig(result.current.form, 'future-default-task')).toMatchObject({
+    modelGroup: 'daily', followTeammateModel: false, model: 'saved-fallback', providerId: 'saved-provider',
+  });
+  act(() => {
+    result.current.selectModelConfiguration(null);
+    result.current.setField('followTeammateModel', true);
+  });
+  const following = formToProjectConfig(result.current.form, 'future-default-task');
+  expect(following.followTeammateModel).toBe(true);
+  expect(following.modelGroup).toBeUndefined();
+  expect(following.model).toBeUndefined();
 });

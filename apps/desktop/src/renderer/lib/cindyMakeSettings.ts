@@ -1,7 +1,5 @@
 import { useSyncExternalStore } from 'react';
 
-// Test-only view state: survives navigation to chat, resets on reload/restart.
-// Never persisted as a user preference or inherited by a packaged build.
 let forceManagedTools = false;
 const listeners = new Set<() => void>();
 const subscribe = (onChange: () => void) => {

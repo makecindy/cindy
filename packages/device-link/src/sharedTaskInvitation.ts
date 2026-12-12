@@ -1,4 +1,3 @@
-/** Public invitation URLs carry the secret in the fragment, never the HTTP request. */
 export const SHARED_TASK_INVITATION_PATH = '/shared-task/join';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -6,7 +5,6 @@ export function isSharedTaskInvitation(value: unknown): value is string {
   return typeof value === 'string' && TOKEN.test(value);
 }
 
-/** Only compare this value with the configured endpoint; never use it as a request target. */
 export function sharedTaskInvitationServer(value: string): string | null {
   try {
     const url = new URL(value);
@@ -29,14 +27,11 @@ export type SharedTaskInvitationResult =
   | { ok: true; invitation: string }
   | { ok: false; reason: 'invalid' | 'different-server' };
 
-/** Accept one invitation URL in shared text, or an old bare invitation. */
 export function parseSharedTaskInvitation(input: string, server: string): SharedTaskInvitationResult {
   const invalid = { ok: false, reason: 'invalid' } as const;
   if (input.length > 8192) return invalid;
   const text = input.trim();
   if (TOKEN.test(text)) return { ok: true, invitation: text };
-  // Task titles may contain ordinary URLs. Count all invitation-shaped URLs (even
-  // invalid or foreign-server ones) so multiple invitations remain ambiguous.
   const links = text.match(/https?:\/\/[^\s<>"'，。！？、（）「」“”‘’\[\])]+/g)?.filter(link => {
     try { return new URL(link.replace(/[.,;!?]+$/, '')).pathname.endsWith(SHARED_TASK_INVITATION_PATH); }
     catch { return false; }
@@ -57,7 +52,6 @@ export function parseSharedTaskInvitation(input: string, server: string): Shared
 
 export interface SharedTaskInvitationIntent { invitation: string; server: string }
 
-/** Strict custom-scheme handoff. Other deep links remain owned by their existing handlers. */
 export function parseSharedTaskInvitationIntent(value: string): SharedTaskInvitationIntent | null {
   if (value.length > 4096) return null;
   try {
@@ -72,7 +66,6 @@ export function parseSharedTaskInvitationIntent(value: string): SharedTaskInvita
   } catch { return null; }
 }
 
-/** Account names are display metadata. Keep the existing admission label bound. */
 export function sharedTaskAccountName(name: string | null | undefined): string {
   const text = (name ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
   let end = Math.min(text.length, 32);

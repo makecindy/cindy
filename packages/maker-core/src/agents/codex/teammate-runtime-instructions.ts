@@ -5,7 +5,6 @@ import type { RemoteAgentFileOps } from '../base-agent.js';
 const PREFIX = '<!-- teammate-runtime-context:';
 const TAIL_BYTES = 256 * 1024;
 
-/** Native resume config alone does not replace the developer items in a historical thread. */
 export function teammateRuntimeInstructionItem(instructions: string) {
   const hash = createHash('sha256').update(instructions).digest('hex');
   const marker = `${PREFIX}${hash} -->`;
@@ -18,44 +17,56 @@ export function teammateRuntimeInstructionItem(instructions: string) {
   };
 }
 
-function tailHasCurrentInstructions(tail: string, marker: string, truncated: boolean): boolean {
+function tailInstructionState(tail: string, marker: string, truncated: boolean): 'current' | 'stale' | 'unknown' {
   const lines = tail.split('\n');
   if (truncated) lines.shift();
   for (let i = lines.length - 1; i >= 0; i--) {
     let row;
     try { row = JSON.parse(lines[i]); } catch { continue; }
-    if (row?.type === 'compacted') return false;
+    if (row?.type === 'compacted') return 'stale';
     if (row?.type !== 'response_item' || row.payload?.role !== 'developer') continue;
     if (!Array.isArray(row.payload.content)) continue;
     const text = row.payload.content.map((part: { text?: string } | null) =>
       typeof part?.text === 'string' ? part.text : '').join('\n');
-    if (text.startsWith(PREFIX)) return text.startsWith(`${marker}\n`);
+    if (text.startsWith(PREFIX)) return text.startsWith(`${marker}\n`) ? 'current' : 'stale';
   }
-  return false;
+  return 'unknown';
 }
 
-/** Bounded dedupe only. A missing/compacted/unreadable marker means re-deliver, never skip the guide.
- * Passing a remote reader (even without tail support) never falls through to the local filesystem.
- */
+export const DELIVERED_TEAMMATE_INSTRUCTIONS_LIMIT = 256;
+
+export function rememberDeliveredTeammateInstructions(delivered: Map<string, string>, threadId: string, marker: string): void {
+  delivered.delete(threadId);
+  delivered.set(threadId, marker);
+  for (const oldest of delivered.keys()) {
+    if (delivered.size <= DELIVERED_TEAMMATE_INSTRUCTIONS_LIMIT) break;
+    delivered.delete(oldest);
+  }
+}
+
 export async function hasCurrentTeammateInstructions(
   rolloutPath: string | undefined,
   marker: string,
   remote?: Pick<RemoteAgentFileOps, 'readFileTail'>,
+  delivered?: string,
 ): Promise<boolean> {
   if (!rolloutPath) return false;
   let file;
   try {
+    let state: 'current' | 'stale' | 'unknown';
     if (remote) {
       if (!remote.readFileTail) return false;
       const tail = await remote.readFileTail(rolloutPath, TAIL_BYTES);
-      return tailHasCurrentInstructions(tail, marker, Buffer.byteLength(tail, 'utf8') >= TAIL_BYTES);
+      state = tailInstructionState(tail, marker, Buffer.byteLength(tail, 'utf8') >= TAIL_BYTES);
+    } else {
+      file = await open(rolloutPath, 'r');
+      const { size } = await file.stat();
+      const start = Math.max(0, size - TAIL_BYTES);
+      const bytes = Buffer.alloc(size - start);
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, start);
+      state = tailInstructionState(bytes.subarray(0, bytesRead).toString('utf8'), marker, start > 0);
     }
-    file = await open(rolloutPath, 'r');
-    const { size } = await file.stat();
-    const start = Math.max(0, size - TAIL_BYTES);
-    const bytes = Buffer.alloc(size - start);
-    const { bytesRead } = await file.read(bytes, 0, bytes.length, start);
-    return tailHasCurrentInstructions(bytes.subarray(0, bytesRead).toString('utf8'), marker, start > 0);
+    return state === 'current' || (state === 'unknown' && delivered === marker);
   } catch {
     return false;
   } finally {

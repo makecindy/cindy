@@ -40,8 +40,6 @@ type RawUtilityModelSelectionFile = {
   utilityModelProvider?: unknown;
   utilityModel?: unknown;
   utilityModelProviderChain?: unknown;
-  // Compatibility with the first implementation that only exposed this config
-  // through voice input refinement.
   refinerProvider?: unknown;
   refinerModel?: unknown;
   refinerProviderChain?: unknown;

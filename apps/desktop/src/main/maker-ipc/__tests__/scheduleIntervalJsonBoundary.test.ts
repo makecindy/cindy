@@ -1,22 +1,21 @@
-/**
- * schedule IPC 的 device-link JSON 边界翻译。
- *
- * Mobile 清空 intervalMs 只能用可序列化的 null 表达(device-link 经
- * JSON.stringify,值为 undefined 的 key 会被丢掉),而引擎契约是
- * 「带 key 的 undefined = 显式清空;省略 key = 不修改」。desktop IPC 入口的
- * normalizeNullableIntervalMs 负责这一步翻译:null → 带 key 的 undefined,
- * 数值与省略 key 两种形态原样透传。
- *
- * electron mock 头与 scheduleReadiness.test.ts 相同(import '../schedule'
- * 的模块链需要这三个 mock 才能 collect)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import type { Schedule, CreateScheduleInput, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
 import { applyTemplateToMobileScheduleDraft, buildMobileScheduleInput, createMobileScheduleDraft, updateDraftBoundSessionId } from '@cindy/maker-shared/schedule-form';
 
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>());
+const generation = vi.hoisted(() => ({ install: vi.fn(), providers: vi.fn(), sessionProvider: vi.fn() }));
+vi.mock('../../scheduler-host/hook-script-generator.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../scheduler-host/hook-script-generator.js')>(),
+  installHookScript: generation.install,
+}));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
+  getDesktopProviderService: () => ({ listProviders: generation.providers }),
+}));
+vi.mock('../../maker-host/session-provider-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../maker-host/session-provider-store.js')>(),
+  getSessionProvider: generation.sessionProvider,
+}));
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn((name, handler) => handlers.set(name, handler)) },
@@ -33,7 +32,28 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   tapWindowBroadcast: vi.fn(),
 }));
 
-vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: () => true }));
+const invokeSource = vi.hoisted(() => vi.fn(() => true));
+vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: invokeSource, getDeviceLinkInvokeContext: () => ({ controllerDeviceId: 'phone', channel: 'maker:schedule:create-from-template' }) }));
+
+import { captureTemplatePeer } from '../scheduleTemplateCreateCore';
+const device = captureTemplatePeer('phone', () => true, () => true, () => 'original');
+const originalDb = vi.hoisted(() => ({ userId: 'account' }));
+vi.mock('../../localDb/client/current.js', async original => ({
+  ...await original<typeof import('../../localDb/client/current.js')>(), getCurrentDbClientSnapshot: () => originalDb,
+}));
+vi.mock('../../appSessionState.js', async original => ({
+  ...await original<typeof import('../../appSessionState.js')>(), peekCommittedAppSession: () => ({ dataOwnerId: 'account', generation: 1 }),
+}));
+vi.mock('../../localDb/sessionDispatchSnapshot.js', async original => ({
+  ...await original<typeof import('../../localDb/sessionDispatchSnapshot.js')>(), getSessionRowSnapshotStrict: async (id: string) => id === 'bound' ? { id } : null,
+}));
+const invokeTemplate = (payload: unknown) => device.run(() => handlers.get('maker:schedule:create-from-template')!(null, payload));
+const updateLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
+vi.mock('../../logger.js', async (original) => {
+  const logger = await original<typeof import('../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => scope === 'maker-ipc:schedule'
+    ? { ...logger.createLogger(scope), ...updateLog } : logger.createLogger(scope) };
+});
 
 vi.mock('../../agent-island/service.js', () => ({
   getAgentIslandService: () => null,
@@ -72,8 +92,6 @@ describe('normalizeNullableIntervalMs(device-link JSON 边界)', () => {
   });
 
   it('mobile 清空 patch 走完 JSON round-trip 后仍能翻译成清空表达', () => {
-    // 模拟 device-link 真实线上形态:mobile 发 null → JSON.stringify/parse →
-    // desktop 归一化。这条链任何一环丢 key,清空间隔就静默失效。
     const wire = JSON.parse(
       JSON.stringify({ cronExpr: '*/10 * * * *', recurring: true, intervalMs: null }),
     ) as { cronExpr: string; recurring: boolean; intervalMs?: number | null };
@@ -86,8 +104,6 @@ describe('normalizeNullableIntervalMs(device-link JSON 边界)', () => {
 });
 
 describe('normalizeLegacyDeviceLinkIntervalClear(旧版 mobile 的清空兼容)', () => {
-  // 旧版 mobile 全量表单的 wire 形态:带 cronExpr / manual / notify,清空间隔时
-  // 不带 intervalMs key(经 JSON 序列化被丢),靠旧引擎隐式清空表达语义。
   const legacyForm = {
     name: '巡检',
     cronExpr: '0 9 * * *',
@@ -127,10 +143,63 @@ describe('normalizeLegacyDeviceLinkIntervalClear(旧版 mobile 的清空兼容)'
 
 
 describe('scheduled model selection IPC compatibility', () => {
+  it('reports unsupported remote script generation before looking up local credentials', async () => {
+    const getMaker = vi.fn(() => null);
+    registerScheduleHandlers(getMaker);
+    const result = await handlers.get('maker:schedule:generate-pre-run-hook')!(null, {
+      description: 'check changes', modelAgentDeviceId: 'shared:owner', providerId: 'same-id',
+      agentKind: 'codex', model: 'remote-model',
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'no_candidate',
+      attempts: [{ providerId: 'same-id', model: 'remote-model', reason: 'unsupported_transport' }] });
+    expect(getMaker).not.toHaveBeenCalled();
+  });
   const existing = { id: 'bound-schedule', targetSessionId: 'bound', agentKind: 'codex',
     modelAgentKind: 'pi', model: 'pi-model', providerId: 'pi-source', effort: 'high', fastMode: true } as Schedule;
   const fullForm = { cronExpr: '0 9 * * *', manual: false, notify: { desktop: true, feishu: false },
     targetSessionId: 'bound', agentKind: 'codex', model: 'pi-model' } as UpdateScheduleInput;
+
+  it('persists remote model clearing while omitted model fields remain untouched', async () => {
+    let saved = { ...existing, modelAgentDeviceId: 'shared:owner', name: 'Bound', prompt: 'Run',
+      recurring: true, timezone: 'UTC', cronExpr: '0 9 * * *', status: 'active', workspaceKind: 'dialogue' } as Schedule;
+    const storage = {
+      get: vi.fn(async () => ({ ...saved })),
+      update: vi.fn(async (_id: string, patch: Partial<Schedule>) => (saved = { ...saved, ...patch })),
+    };
+    setSchedulerReady(new Scheduler({ storage: storage as never, runner: { fire: vi.fn() } }), storage as never);
+    registerScheduleHandlers();
+    await handlers.get('maker:schedule:update')!(null, saved.id, JSON.parse(JSON.stringify({ name: 'Renamed' })));
+    expect(saved).toMatchObject({ modelAgentDeviceId: 'shared:owner', modelAgentKind: 'pi', model: 'pi-model' });
+    const clear = { modelAgentDeviceId: null, modelAgentKind: null, model: null, providerId: null, effort: null, fastMode: false };
+    await handlers.get('maker:schedule:update')!(null, saved.id, JSON.parse(JSON.stringify(clear)));
+    const reopened = await handlers.get('maker:schedule:get')!(null, saved.id);
+    expect(reopened).toMatchObject({ name: 'Renamed', targetSessionId: 'bound', agentKind: 'codex',
+      modelAgentDeviceId: undefined, modelAgentKind: undefined, model: undefined, providerId: undefined, effort: undefined, fastMode: false });
+  });
+
+  it('resolves an explicit local hook model without inheriting the remote task route', async () => {
+    generation.providers.mockResolvedValue([{ id: 'local-source', source: 'user', connected: true, agents: ['codex'],
+      routing: { codex: {} }, models: { codex: [{ id: 'local-model', name: 'Local', contextWindow: 1000 }] } }]);
+    generation.sessionProvider.mockReturnValue('remote-source');
+    generation.install.mockResolvedValue({ command: 'node check.mjs' });
+    const maker = { getSessionMeta: vi.fn(async () => ({ agentKind: 'claude-code', model: 'remote-model', agentDeviceId: 'studio' })) };
+    registerScheduleHandlers(() => maker as never);
+    const result = await handlers.get('maker:schedule:generate-pre-run-hook')!(null, {
+      description: 'check changes', targetSessionId: 'bound', resolveBoundSessionRoute: true,
+      modelAgentDeviceId: '', agentKind: 'codex', model: 'local-model',
+    });
+    expect(result).toMatchObject({ ok: true, command: 'node check.mjs' });
+    expect(generation.install).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      agentKind: 'codex', model: 'local-model', providerId: 'local-source',
+    }));
+    const calls = generation.install.mock.calls.length;
+    const unavailable = await handlers.get('maker:schedule:generate-pre-run-hook')!(null, {
+      description: 'check changes', targetSessionId: 'bound', resolveBoundSessionRoute: true,
+      modelAgentDeviceId: '', agentKind: 'codex', model: 'missing',
+    });
+    expect(unavailable).toMatchObject({ ok: false, reason: 'no_candidate' });
+    expect(generation.install).toHaveBeenCalledTimes(calls);
+  });
 
   it('normalizes an old Mobile full form inside the update handler before partial merge', async () => {
     const updateFromCurrent = vi.fn(async (_id, update) => ({ ...existing, ...await update(existing) }));
@@ -164,8 +233,10 @@ describe('scheduled model selection IPC compatibility', () => {
 
   it.each([
     { model: '', rebind: false }, { model: '   ', rebind: false }, { model: '', rebind: true },
-  ])('saves and reopens a Mobile bound form after clearing its model: %j', async ({ model, rebind }) => {
-    let saved = { ...existing, ...fullForm, name: 'Bound', prompt: 'Run',
+    { model: '', rebind: false, modelAgentDeviceId: 'shared:owner' },
+    { model: '', rebind: false, modelAgentDeviceId: '' },
+  ])('saves and reopens a Mobile bound form after clearing its model: %j', async ({ model, rebind, modelAgentDeviceId }) => {
+    let saved = { ...existing, ...fullForm, name: 'Bound', prompt: 'Run', modelAgentDeviceId,
       recurring: true, timezone: 'UTC', status: 'active', workspaceKind: 'dialogue' } as Schedule;
     const storage = {
       get: vi.fn(async () => ({ ...saved })),
@@ -177,7 +248,7 @@ describe('scheduled model selection IPC compatibility', () => {
     const scheduler = new Scheduler({ storage: storage as never, runner: { fire: vi.fn() } });
     setSchedulerReady(scheduler, storage as never);
     registerScheduleHandlers();
-    const originalDraft = createMobileScheduleDraft({ ...saved, source: 'user' });
+    const originalDraft = createMobileScheduleDraft({ ...saved, source: 'user' } as Parameters<typeof createMobileScheduleDraft>[0]);
     const draft = rebind
       ? { ...updateDraftBoundSessionId(originalDraft, 'new-codex', 'codex'), persistentSession: true }
       : originalDraft;
@@ -186,9 +257,9 @@ describe('scheduled model selection IPC compatibility', () => {
     expect(wire).not.toHaveProperty('modelAgentKind');
     const result = await handlers.get('maker:schedule:update')!(null, existing.id, wire);
     expect(result).toMatchObject({ agentKind: 'codex', targetSessionId, persistentSession: rebind,
-      modelAgentKind: undefined, model: undefined, providerId: undefined, effort: 'high', fastMode: false });
+      modelAgentKind: undefined, modelAgentDeviceId: undefined, model: undefined, providerId: undefined, effort: 'high', fastMode: false });
     expect(storage.update).toHaveBeenCalledTimes(1);
-    const reopened = createMobileScheduleDraft({ ...saved, source: 'user' });
+    const reopened = createMobileScheduleDraft({ ...saved, source: 'user' } as Parameters<typeof createMobileScheduleDraft>[0]);
     expect(reopened).toMatchObject({ agentKind: 'codex', model: '', modelAgentKind: undefined });
     const unchanged = JSON.parse(JSON.stringify(buildMobileScheduleInput({ ...reopened, name: 'Renamed' })));
     await handlers.get('maker:schedule:update')!(null, existing.id, unchanged);
@@ -206,14 +277,27 @@ describe('scheduled model selection IPC compatibility', () => {
     setSchedulerReady({ create } as never, {} as never);
     registerScheduleHandlers();
     const wire = JSON.parse(JSON.stringify({ templateId: template.id, overrides: input }));
-    await handlers.get('maker:schedule:create-from-template')!(null, wire);
+    await invokeTemplate(wire);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionId: 'bound', agentKind: 'pi', modelAgentKind: 'pi', model: 'pi-model',
       providerId: 'pi-source', effort: 'high', fastMode,
     }));
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a template override whose pre-run hook has a shell syntax error', async () => {
+  it.each(['studio', null, undefined])('preserves template runtime location %s through the JSON handler', async (agentDeviceId) => {
+    const create = vi.fn(async (input: CreateScheduleInput) => input);
+    setSchedulerReady({ create } as never, {} as never);
+    registerScheduleHandlers();
+    const wire = JSON.parse(JSON.stringify({
+      templateId: BUILTIN_TEMPLATES[0]!.id,
+      overrides: { agentDeviceId, agentKind: 'codex', model: 'remote-only', providerId: 'remote-source' },
+    }));
+    const result = await invokeTemplate(wire);
+    expect(result).toMatchObject({ agentKind: 'codex', model: 'remote-only', providerId: 'remote-source' });
+    expect((result as CreateScheduleInput).agentDeviceId).toBe(agentDeviceId ?? undefined);
+  });
+
+  it('rejects an external pre-run hook before checking its syntax', async () => {
     const create = vi.fn(async (input: CreateScheduleInput) => input);
     setSchedulerReady({ create } as never, {} as never);
     registerScheduleHandlers();
@@ -221,8 +305,35 @@ describe('scheduled model selection IPC compatibility', () => {
       templateId: BUILTIN_TEMPLATES[0]!.id,
       overrides: { preRunHook: { command: `node '/a b/x.mjs'//'` } },
     }));
-    await expect(handlers.get('maker:schedule:create-from-template')!(null, wire))
-      .rejects.toThrow(/shell syntax error/);
+    await expect(invokeTemplate(wire))
+      .rejects.toThrow(/Invalid schedule template request/);
     expect(create).not.toHaveBeenCalled();
   });
+});
+
+it('records one redacted outcome for each local edit only', async () => {
+  const saved = { name: 'private fixture' };
+  const failure = Object.assign(new Error('private details'), { code: 'private-code' });
+  const update = vi.fn().mockResolvedValue(saved).mockRejectedValueOnce(failure);
+  setSchedulerReady({ updateFromCurrent: update } as unknown as Scheduler, {} as never);
+  registerScheduleHandlers();
+  const edit = handlers.get('maker:schedule:update')!;
+  invokeSource.mockReturnValue(false);
+  updateLog.info.mockClear();
+  updateLog.warn.mockClear();
+  try {
+    await expect(edit(null, 'fixture', saved)).rejects.toBe(failure);
+    await expect(edit(null, '', saved)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(edit(null, 'fixture', saved)).resolves.toBe(saved);
+    invokeSource.mockReturnValue(true);
+    await expect(edit(null, 'fixture', saved)).resolves.toBe(saved);
+    const durationMs = expect.any(Number);
+    expect(updateLog.warn.mock.calls).toEqual([
+      ['maker:schedule:update', { outcome: 'rejected', durationMs, code: 'UNKNOWN' }],
+      ['maker:schedule:update', { outcome: 'rejected', durationMs, code: 'INVALID_PARAMS' }],
+    ]);
+    expect(updateLog.info.mock.calls).toEqual([['maker:schedule:update', { outcome: 'resolved', durationMs }]]);
+  } finally {
+    invokeSource.mockReturnValue(true);
+  }
 });

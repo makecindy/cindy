@@ -3,6 +3,7 @@ import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 
 import { i18n } from "@/i18n";
 import { createConversationShareAssetGate } from "@/session/conversationShareAssetGate";
+import { conservativeArialGlyphWidthEm } from "@/session/conversationShareRichSvg";
 import {
   buildConversationShareSvgLayout,
   conversationShareSvgRenderSize,
@@ -426,6 +427,58 @@ describe("ConversationShareSvg", () => {
     expect(text).not.toContain("private-secret");
   });
 
+  it.each([1, 2])("keeps wrapped redacted list lines at depth %s", (depth) => {
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m"],
+      colors,
+      width: 280,
+      messages: [{
+        clientId: "m", kind: "assistant",
+        body: `- parent\n${depth === 2 ? "  - middle\n" : ""}${"  ".repeat(depth)}- ${"子".repeat(60)}\n\npassword: private-secret`,
+      }],
+    });
+    const lines = layout.bubbles.flatMap(bubble => bubble.textBlocks.flatMap(block => block.lines));
+    const childLines = lines.filter(line => line.includes("子"));
+    expect(childLines.length).toBeGreaterThan(1);
+    expect(childLines.every(line => line.startsWith("\u2003".repeat(depth)))).toBe(true);
+    expect(childLines.join("").match(/- /g)).toHaveLength(1);
+    expect(lines.join("")).not.toContain("private-secret");
+    expect(lines.join("")).toContain("[REDACTED]");
+    for (const bubble of layout.bubbles) {
+      for (const block of bubble.textBlocks) {
+        for (const line of block.lines) {
+          const units = [...line].reduce((sum, glyph) => sum + conservativeArialGlyphWidthEm(glyph), 0);
+          expect(units * block.fontSize).toBeLessThanOrEqual(bubble.width + 0.001);
+        }
+      }
+    }
+  });
+
+  it.each([1, 2])("keeps nested text after a redacted image at depth %s", (depth) => {
+    const url = "cindy-media://list-image";
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m"],
+      colors,
+      width: 280,
+      messages: [{
+        clientId: "m", kind: "assistant",
+        body: `${depth === 2 ? "- parent\n  - middle" : "- parent"} ![pic](${url})\n${"  ".repeat(depth)}- ${"子".repeat(60)}\n\npassword: private-secret`,
+        images: new Map([[url, { uri: "data:image/png;base64,aGVsbG8=", width: 40, height: 20 }]]),
+      }],
+    });
+    expect(layout.images).toHaveLength(1);
+    const blocks = layout.bubbles.flatMap(bubble => bubble.textBlocks);
+    const child = blocks.find(block => block.lines.some(line => line.includes("子")))!;
+    const childLines = child.lines.filter(line => line.includes("子"));
+    expect(childLines.length).toBeGreaterThan(1);
+    expect(childLines.every(line => line.startsWith("\u2003".repeat(depth)))).toBe(true);
+    expect(child.y).toBeGreaterThan(layout.images[0]!.y + layout.images[0]!.height);
+    expect(childLines.join("").match(/- /g)).toHaveLength(1);
+    const text = blocks.flatMap(block => block.lines).join("");
+    expect(text).toContain("[REDACTED]");
+    expect(text).not.toContain("private-secret");
+  });
+
   it("waits for both footer assets before allowing export", async () => {
     const gate = createConversationShareAssetGate(["character", "logo"]);
     let ready = false;
@@ -484,5 +537,62 @@ describe("ConversationShareSvg 与聊天气泡同款渲染", () => {
     expect(short!.textBlocks[0]!.y - short!.y).toBeLessThan(
       multi!.textBlocks[0]!.y - multi!.y,
     );
+  });
+});
+
+describe("ConversationShareSvg 群聊头像与发言人布局", () => {
+  it("renders left avatars for other members/bots and right avatars for self, collapsing adjacent runs and restoring after gaps", () => {
+    const aliceAvatar = "data:image/png;base64,abc";
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m1", "m2", "m3", "m4", "m5"],
+      colors,
+      messages: [
+        {
+          clientId: "m1",
+          kind: "assistant",
+          body: "Hello from Alice",
+          author: { key: "user:alice", name: "Alice", avatarUri: "https://cdn.example/alice.png", avatarText: "A" },
+          images: new Map([["https://cdn.example/alice.png", { uri: aliceAvatar, width: 64, height: 64 }]]),
+        },
+        {
+          clientId: "m2",
+          kind: "assistant",
+          body: "Adjacent from Alice",
+          author: { key: "user:alice", name: "Alice", avatarText: "A" },
+        },
+        {
+          clientId: "m4",
+          kind: "assistant",
+          body: "After gap from Alice",
+          author: { key: "user:alice", name: "Alice", avatarPreset: "cindy", avatarText: "A" },
+        },
+        {
+          clientId: "m5",
+          kind: "user",
+          ownUserBubble: true,
+          body: "Self reply",
+          author: { key: "self:me", name: "Me", avatarText: "M", isBuddy: true },
+        },
+      ],
+      width: 390,
+    });
+
+    const marked = layout.bubbles.filter(bubble => bubble.buddyIcon);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]!.textBlocks[0]!.lines).toEqual(["Me"]);
+    expect(marked[0]!.buddyIcon!.x).toBeGreaterThan(marked[0]!.textBlocks[0]!.x);
+    expect(layout.avatars).toHaveLength(3);
+    expect(layout.avatars[0]).toMatchObject({ x: 16, size: 28, imageUri: aliceAvatar, text: "A" });
+    expect(layout.avatars[1]).toMatchObject({ x: 16, size: 28, preset: "cindy" });
+    expect(layout.avatars[2]).toMatchObject({ x: 390 - 16 - 28, size: 28, text: "M" });
+    expect(layout.gaps).toHaveLength(1);
+    const renderedNames = layout.bubbles.flatMap((b) =>
+      b.textBlocks.filter((tb) => tb.bold).flatMap((tb) => tb.lines),
+    );
+    expect(renderedNames).toEqual(["Alice", "Alice", "Me"]);
+    const selfNameBlock = layout.bubbles
+      .flatMap((b) => b.textBlocks)
+      .find((tb) => tb.bold && tb.lines[0] === "Me");
+    expect(selfNameBlock?.textAnchor).toBe("end");
   });
 });

@@ -35,7 +35,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-stage-', async (d
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-  // 测试内容显式用 LF 断言;屏蔽全局 autocrlf=true(Windows 默认)对 checkout/apply 的换行改写。
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'file.txt'), 'one\ntwo\nthree\n');
   await runGit(['add', 'file.txt'], { cwd: dir });
@@ -375,16 +374,18 @@ describe('git-review stageOps', () => {
     expect((await runGit(['diff', '--', 'renamed.txt'], { cwd: repoPath })).stdout).toBe('');
   });
 
-  it('discards untracked files by deleting them from the worktree', async () => {
-    await fs.writeFile(path.join(repoPath, 'loose.txt'), 'loose\n');
+  it.each(['loose.txt', 'nested/subdir/loose.txt'])('discards untracked files by deleting %s from the worktree', async (gitPath) => {
+    const loosePath = path.join(repoPath, ...gitPath.split('/'));
+    await fs.mkdir(path.dirname(loosePath), { recursive: true });
+    await fs.writeFile(loosePath, 'loose\n');
 
     const current = await status();
-    const unstaged = (await diffs()).unstaged.find((item) => item.path === 'loose.txt')!;
+    const unstaged = (await diffs()).unstaged.find((item) => item.path === gitPath)!;
     const summary = await applyFileBatch(scope(), current, 'discard', [target(unstaged)]);
 
     expect(summary.failed).toHaveLength(0);
-    await expect(fs.access(path.join(repoPath, 'loose.txt'))).rejects.toThrow();
-    expect((await status()).files.find((file) => file.path === 'loose.txt')).toBeUndefined();
+    await expect(fs.access(loosePath)).rejects.toThrow();
+    expect((await status()).files.find((file) => file.path === gitPath)).toBeUndefined();
   });
 
   it('rejects discard writes while the repository is unborn', async () => {

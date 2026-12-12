@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'owner-a' as string | null,
   isMac: true,
   isFullscreen: false,
+  locationState: undefined as unknown,
 }));
 
 vi.mock('@/hooks/useMacFullscreen', () => ({
@@ -24,6 +25,7 @@ vi.mock('@/hooks/useMacFullscreen', () => ({
 vi.mock('react-router-dom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router-dom')>()),
   useNavigate: () => mocks.navigate,
+  useLocation: () => ({ state: mocks.locationState }),
   useParams: () => ({ ghostId: mocks.ghostId }),
 }));
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
@@ -47,6 +49,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 import { GhostMainViewFeatureLayout } from '../GhostMainViewFeatureLayout';
 import { GhostMainViewHost } from '../GhostMainViewHost';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const manifest = {
   schemaVersion: 2,
@@ -96,6 +100,7 @@ beforeEach(() => {
   mocks.dataOwnerId = 'owner-a';
   mocks.isMac = true;
   mocks.isFullscreen = false;
+  mocks.locationState = undefined;
   mocks.routeCapable = [
     {
       ghostId: 'workspace',
@@ -113,18 +118,39 @@ beforeEach(() => {
 });
 
 describe('GhostMainViewHost', () => {
+  it('records a single explicit view activation, excluding mount, replay and a superseded owner', () => {
+    const previousOwner = getDataOwnerGeneration();
+    const previousApi = window.electronAPI;
+    const recordViewActivation = vi.fn(async () => {});
+    window.electronAPI = { ...previousApi, ghosts: { ...previousApi?.ghosts, recordViewActivation } };
+    try {
+      setDataOwnerGeneration('owner-a', 1);
+      const { rerender, unmount } = render(<GhostMainViewHost />);
+      expect(recordViewActivation).not.toHaveBeenCalled();
+      mocks.locationState = pluginViewNavigationState('workspace', 'main-view');
+      rerender(<GhostMainViewHost />);
+      expect(recordViewActivation).toHaveBeenCalledExactlyOnceWith({
+        eventId: expect.any(String), instanceId: 'workspace', kind: 'main-view', source: 'user', revision: 'revision',
+        owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      });
+      unmount();
+      render(<GhostMainViewHost />);
+      expect(recordViewActivation).toHaveBeenCalledTimes(1);
+      mocks.locationState = pluginViewNavigationState('workspace', 'main-view');
+      setDataOwnerGeneration('owner-b', 2);
+      render(<GhostMainViewHost />);
+      expect(recordViewActivation).toHaveBeenCalledTimes(1);
+    } finally {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+      window.electronAPI = previousApi;
+    }
+  });
   it('loads only the entry resolved from the route-capable manifest', () => {
     render(<GhostMainViewHost />);
     expect(screen.getByTestId('webview').textContent).toBe('main-view.html');
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // Production entry: ContentHeaderSlot + routed GhostMainViewHost. Electron uses
-  // WebkitAppRegion to register drag rectangles; a second band beneath a visible
-  // header reserves an unwanted blank row. Fullscreen needs no drag owner.
-  // The previous host test rendered without the shell and missed that visible-header case.
-  // Minimal unit matrix: mac expanded/hidden, Windows visible, mac collapsed or rail,
-  // mac with the right sidebar toggle keeping the header visible, and mac fullscreen.
   it.each([
     {
       name: 'mac expanded',
@@ -199,12 +225,10 @@ describe('GhostMainViewHost', () => {
       }
       if (band) {
         expect(band.getAttribute('aria-hidden')).toBe('true');
-        // The replacement reserves the same row height before the webview.
         expect(band.style.height).toBe(`${CONTENT_HEADER_HEIGHT_PX}px`);
         expect(band.nextElementSibling).toBe(screen.getByTestId('webview'));
       }
       if (dragOwner === 'none') {
-        // A fullscreen window cannot be dragged; the webview should reach the top.
         const webview = screen.getByTestId('webview');
         expect(webview.parentElement?.firstElementChild).toBe(webview);
       }
@@ -347,5 +371,63 @@ describe('GhostMainViewHost', () => {
     rerender(<GhostMainViewFeatureLayout />);
 
     expect(screen.getByTestId('webview')).not.toBe(ownerAWebview);
+  });
+});
+
+describe('GhostMainViewHost · 单实例视图守卫', () => {
+  const ghostOf = () => mocks.routeCapable[0].installedGhost as InstalledGhost;
+
+  beforeEach(async () => {
+    const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');
+    const { __resetGlobalTabsForTest } = await import('@/features/right-sidebar/globalTabs');
+    const { __resetTabGroupsForTest } = await import('@/features/right-sidebar/tabGroups');
+    window.localStorage.clear();
+    __resetGlobalTabsForTest();
+    __resetTabGroupsForTest();
+    setDataOwnerGeneration('owner-a', 1);
+  });
+
+  it('entering the page removes an existing tab; a tab appearing later makes the page yield', async () => {
+    const { addGlobalPluginTab, getGlobalTabs } = await import('@/features/right-sidebar/globalTabs');
+    const { act } = await import('@testing-library/react');
+    addGlobalPluginTab('workspace', { ghost: ghostOf() });
+    expect(getGlobalTabs()).toHaveLength(1);
+    renderInHeaderSlot();
+    expect(getGlobalTabs()).toHaveLength(0);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    act(() => {
+      addGlobalPluginTab('workspace', { ghost: ghostOf() });
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith('/', { replace: true });
+    expect(getGlobalTabs()).toHaveLength(1);
+  });
+
+  it('does not treat a docked panel tab on a different page as the main view', async () => {
+    const { addGlobalPluginTab, getGlobalTabs } = await import('@/features/right-sidebar/globalTabs');
+    const distinct = { ...manifest, panel: { html: 'panel.html' } };
+    mocks.routeCapable = [
+      { ...mocks.routeCapable[0], manifest: distinct, installedGhost: { ...ghostOf(), manifest: distinct } },
+    ];
+    addGlobalPluginTab('workspace', { ghost: ghostOf() });
+    renderInHeaderSlot();
+    expect(getGlobalTabs()).toHaveLength(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('leaves both alive when the plugin declares mainView.multiple', async () => {
+    const { addGlobalPluginTab, getGlobalTabs } = await import('@/features/right-sidebar/globalTabs');
+    const { act } = await import('@testing-library/react');
+    const multi = { ...manifest, mainView: { html: 'main-view.html', multiple: true } };
+    mocks.routeCapable = [
+      { ...mocks.routeCapable[0], manifest: multi, installedGhost: { ...ghostOf(), manifest: multi } },
+    ];
+    addGlobalPluginTab('workspace', { ghost: ghostOf() });
+    renderInHeaderSlot();
+    expect(getGlobalTabs()).toHaveLength(1);
+    act(() => {
+      addGlobalPluginTab('workspace', { ghost: ghostOf() });
+    });
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 });

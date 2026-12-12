@@ -26,6 +26,28 @@ const items = [
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({ declared: items, routeCapable: items, sidebarVisible: items }),
 }));
+const placementMock = vi.hoisted(() => ({
+  target: 'page' as 'page' | 'sidebar' | 'window',
+  focusExistingPluginTab: vi.fn(() => false),
+  openPluginInSidebar: vi.fn(),
+  openPluginInWindow: vi.fn(),
+  resetPluginPlacementAndReturn: vi.fn(),
+  hasMemory: false,
+}));
+vi.mock('@/features/right-sidebar/globalTabs', () => ({
+  hasPluginPlacementMemory: () => placementMock.hasMemory,
+  useGlobalTabs: () => [],
+}));
+vi.mock('@/features/right-sidebar/tabGroups', () => ({
+  useTabGroupAssignments: () => ({}),
+}));
+vi.mock('@/features/right-sidebar/pluginPlacement', () => ({
+  resolvePluginOpenTarget: () => placementMock.target,
+  focusExistingPluginTab: placementMock.focusExistingPluginTab,
+  openPluginInSidebar: placementMock.openPluginInSidebar,
+  openPluginInWindow: placementMock.openPluginInWindow,
+  resetPluginPlacementAndReturn: placementMock.resetPluginPlacementAndReturn,
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { name?: string }) =>
@@ -75,6 +97,65 @@ describe('GhostMainViewNavEntries', () => {
     expect(manageAlphaButton.querySelector('.lucide-sliders-horizontal')).toBeTruthy();
     fireEvent.click(manageAlphaButton);
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=ghosts&ghost=alpha');
+  });
+
+  it('offers page / sidebar / window from the context menu and resets placement when remembered', () => {
+    placementMock.hasMemory = true;
+    render(
+      <MemoryRouter initialEntries={['/apps/alpha']}>
+        <Routes>
+          <Route path="*" element={<GhostMainViewNavEntries variant="row" />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const entry = screen.getByRole('button', { name: 'Workspace' });
+    fireEvent.contextMenu(entry);
+    fireEvent.click(screen.getByText('ghostMainView.openInSidebar'));
+    expect(placementMock.openPluginInSidebar).toHaveBeenCalledWith(items[1].installedGhost);
+    fireEvent.contextMenu(entry);
+    fireEvent.click(screen.getByText('ghostMainView.openInWindow'));
+    expect(placementMock.openPluginInWindow).toHaveBeenCalledWith(items[1].installedGhost);
+    fireEvent.contextMenu(entry);
+    fireEvent.click(screen.getByText('ghostMainView.resetPlacement'));
+    expect(placementMock.resetPluginPlacementAndReturn).toHaveBeenCalledWith(items[1].installedGhost);
+    placementMock.hasMemory = false;
+  });
+
+  it('routes a click by the resolved open target and focuses an existing tab instead of reopening', () => {
+    const view = render(
+      <MemoryRouter initialEntries={['/apps/alpha']}>
+        <Routes>
+          <Route
+            path="*"
+            element={
+              <>
+                <GhostMainViewNavEntries variant="row" />
+                <LocationProbe />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const entry = () => screen.getByRole('button', { name: 'Workspace' });
+    placementMock.target = 'window';
+    fireEvent.click(entry());
+    expect(placementMock.openPluginInWindow).toHaveBeenCalledWith(items[1].installedGhost);
+    expect(screen.getByTestId('location').textContent).toBe('/apps/alpha');
+
+    placementMock.target = 'sidebar';
+    fireEvent.click(entry());
+    expect(placementMock.openPluginInSidebar).toHaveBeenCalledWith(items[1].installedGhost);
+
+    placementMock.focusExistingPluginTab.mockReturnValueOnce(true);
+    placementMock.openPluginInSidebar.mockClear();
+    fireEvent.click(entry());
+    expect(placementMock.openPluginInSidebar).not.toHaveBeenCalled();
+
+    placementMock.target = 'page';
+    fireEvent.click(entry());
+    expect(screen.getByTestId('location').textContent).toBe('/apps/workspace');
+    view.unmount();
   });
 
   it('uses the native 18px rail icon geometry without a fallback tile', () => {

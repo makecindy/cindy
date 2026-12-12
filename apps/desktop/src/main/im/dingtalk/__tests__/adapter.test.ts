@@ -20,7 +20,12 @@ import {
   dingtalkManagedWorkingDirName,
   dingtalkSessionIdFor,
 } from '../adapter';
+import { receivedHistoryScope, recordReceivedImageMessage } from '../../shared/receivedImageHistory';
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../../shared/channelGroupWindow';
+import { setMainLocale } from '../../../i18n.desktop';
+
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 const CONFIG = {
   agentKind: 'claude-code' as const,
@@ -89,8 +94,17 @@ describe('dingtalk turn permission boundary', () => {
     unsupported: [],
   } satisfies IMMessageEvent;
 
-  it('主人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
+  it('本人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
     expect(adapter.turnPermissionPolicyFor?.(baseEvent)).toBeUndefined();
+  });
+
+  it('directs unsupported permission modes to Cindy, not an unsupported chat command', () => {
+    const copy = adapter.ui.error!.permissionModeUnsupported;
+    const message = typeof copy === 'function' ? copy('bypassPermissions') : copy;
+    expect(message).toContain('尚未执行');
+    expect(message).toContain('Cindy');
+    expect(message).toContain('自动审批');
+    expect(message).not.toContain('/permission');
   });
 
   it('群聊保留逐轮危险操作强确认', () => {
@@ -121,7 +135,6 @@ describe('dingtalk teammate-owned connection', () => {
     expect(adapter.companionLane?.('owner-1')).toEqual({ kind: 'owner-dm' });
     expect(adapter.companionLane?.('stranger')).toEqual({ kind: 'guest-dm', userId: 'stranger' });
     expect(adapter.companionLane?.('g/cid%2F1')).toEqual({ kind: 'group', chatId: 'cid/1', threadId: '' });
-    // 还没人私聊过(TOFU 未发生)时谁都不是主人。
     const unbound = buildDingTalkAdapter({ getOwnerUserId: () => '' } as unknown as DingTalkIM, CONFIG, { companionBotId: 'bot-mia' });
     expect(unbound.companionLane?.('owner-1')).toEqual({ kind: 'guest-dm', userId: 'owner-1' });
   });
@@ -131,10 +144,68 @@ describe('dingtalk teammate-owned connection', () => {
     const personal = buildDingTalkAdapter(im, CONFIG);
     const ownerEvent = { messageId: 'm1', speaker: { id: 'owner-1', name: 'Owner', isOwner: true } } as unknown as IMMessageEvent;
     const guestEvent = { messageId: 'm2', speaker: { id: 'g', name: 'Guest', isOwner: false } } as unknown as IMMessageEvent;
+    const companionGuestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
+    const personalOwnerPolicy = personal.turnPermissionPolicyFor?.(ownerEvent);
+    const personalGuestPolicy = personal.turnPermissionPolicyFor?.(guestEvent);
     expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
-    expect(adapter.turnPermissionPolicyFor?.(guestEvent)).toBeDefined();
-    expect(personal.turnPermissionPolicyFor?.(ownerEvent)).toBeDefined();
+    expect(companionGuestPolicy).toBeDefined();
+    expect(personalOwnerPolicy).toBeDefined();
+    expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalOwnerPolicy!)).toBe(true);
+    expect(personal.turnPolicyOptionalForMode?.('auto', personalOwnerPolicy!)).toBe(false);
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!)).toBe(false);
+  });
+
+  it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {
+    let owner = 'owner-1';
+    let status: { kind: 'connected'; appId: string } | { kind: 'idle' } = { kind: 'connected', appId: 'ding-app' };
+    let companion: string | null = null;
+    let eventCurrent = true;
+    const adapter = buildDingTalkAdapter(
+      { getOwnerUserId: () => owner, getStatus: () => status } as unknown as DingTalkIM,
+      CONFIG,
+      { companionBotId: () => companion },
+    );
+    const dmOwner = adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'owner-1', chatId: 'conv-dm', contextId: 'ding-app', messageId: 'm1',
+      text: 'hi', attachments: [], unsupported: [],
+      assertCurrent: () => { if (!eventCurrent) throw new Error('STALE'); },
+    });
+    expect(dmOwner).toEqual({
+      channel: 'dingtalk', botId: 'ding-app', laneUserId: 'owner-1', chatId: 'conv-dm', chatKind: 'direct',
+      requesterIsOwner: true, companion: false, assertCurrent: expect.any(Function),
+    });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'stranger', chatId: 'conv-guest', contextId: 'ding-app', messageId: 'm2',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'direct', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm3',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm4',
+      text: 'hi', attachments: [], unsupported: [], speaker: { id: 'owner-1', name: 'Owner', isOwner: true },
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: true });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: '   ', chatId: '   ', contextId: 'ding-app', messageId: 'm5',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toBeUndefined();
+
+    expect(() => dmOwner?.assertCurrent?.()).not.toThrow();
+    owner = 'owner-2';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_OWNER_CHANGED');
+    owner = 'owner-1';
+    status = { kind: 'idle' };
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_CONNECTION_CHANGED');
+    status = { kind: 'connected', appId: 'ding-app' };
+    companion = 'bot-mia';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_SCOPE_COMPANION_CHANGED');
+    companion = null;
+    eventCurrent = false;
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('STALE');
   });
 });
 
@@ -143,7 +214,7 @@ describe('dingtalk group window', () => {
 
   beforeEach(async () => {
     const dir = path.resolve(__dirname, '../../../../../drizzle');
-    const sql = ['0083_', '0086_', '0087_', '0088_']
+    const sql = ['0083_', '0086_', '0087_', '0088_', '0136_']
       .map((prefix) => {
         const file = fs.readdirSync(dir).find((name) => name.startsWith(prefix));
         if (!file) throw new Error(`${prefix} migration not found`);
@@ -175,6 +246,21 @@ describe('dingtalk group window', () => {
     unsupported: [],
   });
 
+  it('makes a previously received managed image addressable in the next group turn', async () => {
+    const adapter = buildDingTalkAdapter({ getStatus: () => ({ kind: 'connected', appId: 'ding-app' }) } as unknown as DingTalkIM, CONFIG);
+    const turn = groupEvent('ask', '看看图', '张三', true);
+    await recordReceivedImageMessage({
+      scope: receivedHistoryScope('dingtalk', turn.contextId, turn.chatId),
+      messageId: 'photo-id', text: '', attachments: [{
+        kind: 'image', originalName: 'photo.jpg', mimeType: 'image/jpeg', absPath: '/photo.jpg',
+        url: `cindy-media://blobs/${'a'.repeat(64)}.jpg`,
+      }],
+    });
+    const next = await adapter.prepareAgentTurnText?.(turn);
+    expect(next?.agentText).toContain('[图片消息 #photo-id]');
+    expect(next?.agentText).toContain('get_images');
+  });
+
   it('records member mentions and the bot reply, and the owner turn sees them as the group prefix', async () => {
     const im = {
       getStatus: () => ({ kind: 'connected', appId: 'ding-app' }),
@@ -183,10 +269,8 @@ describe('dingtalk group window', () => {
     const adapter = buildDingTalkAdapter(im, CONFIG);
     if (adapter.output.kind !== 'chunked-text') throw new Error('expected chunked-text output');
 
-    // 成员那一轮没被受理(没有 commit), 这条留在窗口里当下次的背景。
     await adapter.prepareAgentTurnText?.(groupEvent('m-1', '服务器又挂了', '李四', false));
     await adapter.output.commitFinal({ userId: 'g/conv-1', text: '我先看下日志', terminal: 'done' });
-    // 报错终稿不入窗。
     await adapter.output.commitFinal({ userId: 'g/conv-1', text: '运行出错', terminal: 'error' });
 
     expect(
@@ -202,7 +286,7 @@ describe('dingtalk group window', () => {
     expect(text).toContain('[李四]');
     expect(text).toContain('我先看下日志');
     expect(text).not.toContain('运行出错');
-    expect(text.endsWith('[发言人] 张三 · id:张三-id · 主人\n结论呢')).toBe(true);
+    expect(text.endsWith('[发言人] 张三 · id:张三-id · 绑定用户\n结论呢')).toBe(true);
     expect(owner?.contextSnapshot?.groupMessageCount).toBe(2);
   });
 });

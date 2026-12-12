@@ -21,11 +21,9 @@ export interface AppAttentionCountInput {
   runningSessionIds: ReadonlySet<string>;
   localActivities: ReadonlyMap<string, SidebarRightStatusInput['liveActivity']>;
   localSchedules: ReadonlyMap<string, ScheduleAttention>;
-  /** Orca Lead → 其 Worker 汇总的出错 / 等待确认;与侧栏 Lead 行同口径,一个 Lead 只算 1。 */
   orcaLeadWorkerAttention?: ReadonlyMap<string, OrcaLeadWorkerAttentionKind>;
 }
 
-/** 与任务行的红/蓝/绿点同源，不随搜索、折叠或当前机器筛选改变。 */
 export function countAppAttention(input: AppAttentionCountInput): number {
   const attentionIds = new Set<string>();
   for (const session of input.sessions) {
@@ -35,8 +33,7 @@ export function countAppAttention(input: AppAttentionCountInput): number {
       session.source === 'bot' ||
       isOrcaWorkerSession(session) ||
       session.deviceLinkDeviceId !== undefined ||
-      isAutomationGeneratedSession(session) ||
-      session.source === 'learn'
+      isAutomationGeneratedSession(session)
     )
       continue;
     const orcaWorkerAttentionKind = input.orcaLeadWorkerAttention?.get(session.id);
@@ -56,8 +53,6 @@ export function countAppAttention(input: AppAttentionCountInput): number {
         input.attentionKinds.has(session.id) || orcaWorkerAttentionKind !== undefined,
     });
     const status = resolveSidebarRightStatus(activity);
-    // heartbeat 绑普通任务时 runner 保留 desktop 来源，完成会写入 done；
-    // 只压未读自动化 done，不连同之后的 awaiting / error 一起丢掉。
     if (status === 'done' && input.localSchedules.get(session.id)?.hasUnreadRun === true) {
       continue;
     }

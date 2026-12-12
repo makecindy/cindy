@@ -76,9 +76,15 @@ describe('ChatInput voice input Enter-to-send contract', () => {
       'handleKeyDown(view, event) {',
       'return false;\n      },\n    },',
     );
+    const listEnterAt = tiptapKeydownBlock.indexOf('handleComposerListEnter(');
+    const resolveEnterAt = tiptapKeydownBlock.indexOf(
+      'const enterIntent = resolveComposerEnterIntent(',
+    );
+    expect(listEnterAt).toBeGreaterThanOrEqual(0);
+    expect(resolveEnterAt).toBeGreaterThan(listEnterAt);
     const enterBlock = extractBetween(
       tiptapKeydownBlock,
-      '// Resolve the configurable send shortcut after structured list handling.',
+      'const enterIntent = resolveComposerEnterIntent(',
       'void voiceInputStopAndSendRef.current(enterIntent);',
     );
 
@@ -111,10 +117,8 @@ describe('ChatInput voice input Enter-to-send contract', () => {
       "`${t('newChat.chatInput.voiceInput.finishAndSend')} · ${composerSendShortcutLabel}`",
     );
     expect(chatInputSource).toContain(
-      "`${t('newChat.sendButton.send')} · ${composerSendShortcutLabel}`",
+      "`${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`",
     );
-    expect(chatInputSource).toContain("t('newChat.sendButton.queueTooltipSendMode', {");
-    expect(chatInputSource).toContain('shortcut: composerSendShortcutLabel');
     expect(chatInputSource).not.toContain(
       "`${t('newChat.chatInput.voiceInput.finishAndSend')} · Enter`",
     );
@@ -140,15 +144,21 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(handleClickSendBlock).toContain(
       'await handleVoiceInputStop({ waitForRefinement: true });',
     );
-    expect(handleClickSendBlock).toContain('Do not send the pre-existing draft/attachments');
-    expect(handleClickSendBlock).toContain('catch {\n            // Voice stop failures');
+    const stopAndSendTryBlock = extractBetween(
+      handleClickSendBlock,
+      'const stopAndSend = (async () => {',
+      'await dispatchSend(deliveryMode);',
+    );
+    expect(stopAndSendTryBlock).toMatch(
+      /try\s*\{\s*await handleVoiceInputStop\(\{\s*waitForRefinement:\s*true\s*\}\);\s*\}\s*catch\s*\{\s*return;\s*\}/,
+    );
     expect(handleClickSendBlock).toContain('await dispatchSend(deliveryMode);');
     expect(handleClickSendBlock).toContain('!voiceInput.isListening && !currentCanSend');
 
     const restoreEffectBlock = extractBetween(
       chatInputSource,
       'const pendingStopAndSend = voiceInputStopAndSendPromiseRef.current;',
-      '// ── External draft writes for the CURRENT session',
+      '  useEffect(() => {\n    if (!editor || !storageKey) return;\n    const dataOwnerAtSubscription = editorDataOwnerRef.current;',
     );
     expect(restoreEffectBlock).toContain('wasBusyWithoutSend');
     expect(restoreEffectBlock).toContain('mergeDetachedVoiceTextIntoDocument(');
@@ -221,7 +231,11 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(effortSettleBlock).not.toContain(
       'if (!isSessionScopeCurrent(sessionId, currentSessionIdRef.current))',
     );
-    expect(effortSettleBlock).toContain('must not cancel that pinned send');
+    expect(effortSettleBlock).not.toContain('currentSessionIdRef.current');
+    expect(effortSettleBlock).not.toContain('latestStorageKeyRef.current');
+    expect(effortSettleBlock).toContain(
+      'effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;',
+    );
 
     const clearBlock = extractBetween(
       chatInputSource,
@@ -232,7 +246,12 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(clearBlock).toContain('if (!optimisticallyClearRemoteComposer) {');
     expect(clearBlock).toContain('if (editorOwnsSource) {');
     expect(clearBlock).toContain('editor.commands.clearContent(true)');
-    expect(clearBlock).toContain('if (sourceStorageKey) clearComposerDraft(sourceStorageKey);');
+    expect(clearBlock).toContain("if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });");
+    const clearCalls = clearBlock.match(/clearComposerDraft\([^)]*\)/g) ?? [];
+    expect(clearCalls.length).toBeGreaterThanOrEqual(3);
+    for (const call of clearCalls) {
+      expect(call).toContain("reason: 'sent'");
+    }
     const deferredClearStart = clearBlock.indexOf('if (!optimisticallyClearRemoteComposer) {');
     const deferredClearEnd = clearBlock.indexOf(
       'if (!options?.preserveNewerContent || !sourceStorageKey)',
@@ -256,15 +275,17 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     const restoreEffectBlock = extractBetween(
       chatInputSource,
       'const transitionSeq = storageKeyTransitionSeqRef.current + 1;',
-      '// ── External draft writes for the CURRENT session',
+      '  useEffect(() => {\n    if (!editor || !storageKey) return;\n    const dataOwnerAtSubscription = editorDataOwnerRef.current;',
     );
     expect(chatInputSource).toContain(
       'const latestStorageKeyRef = useRef<string | undefined>(storageKey);',
     );
     expect(restoreEffectBlock).toContain('if (!hasHydratedRef.current) return;');
-    expect(restoreEffectBlock).toContain('let cancelled = false;');
+    expect(restoreEffectBlock).toMatch(/\b(?:const|let)\s+cancelled\s*=\s*false\s*;/);
     expect(restoreEffectBlock).toContain('!cancelled');
     expect(restoreEffectBlock).toContain('!editor.isDestroyed');
+    expect(restoreEffectBlock).toContain('isDataOwnerGenerationCurrent(dataOwnerAtTransition)');
+    expect(restoreEffectBlock).toContain('storageKeyTransitionSeqRef.current === transitionSeq');
     expect(restoreEffectBlock).toContain('latestStorageKeyRef.current === storageKey');
     expect(restoreEffectBlock).toContain('if (!isCurrentTransition()) return;');
     expect(restoreEffectBlock).toContain('restoreNextDraft();');

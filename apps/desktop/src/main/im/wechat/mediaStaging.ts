@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { IMAttachment } from '@cindy/im';
 import type { WechatMediaRef, WechatTransport } from '@cindy/wechat-ilink';
 
-import * as blobStore from '../../cindy-media/blobStore';
+import * as blobStore from '../../cindy-media/blobStore.desktop';
 import { ingestMedia } from '../../cindy-media/ingest';
 import type {
   WechatPollFileAttachmentInput,
@@ -75,10 +75,6 @@ export async function stageWechatTaskMedia(args: {
     }
     try {
       if (detected.storage === 'cindy-media') {
-        // Poll commit happens after downloads finish. Ingest with no refs
-        // before exposing the URL so duplicate, overload, stale-cursor, and
-        // interaction-only paths leave a recycler-visible zero-ref ledger row
-        // instead of an untracked content-addressed file.
         const written = await ingestMedia({
           buffer: bytes,
           mimeType: detected.mimeType,

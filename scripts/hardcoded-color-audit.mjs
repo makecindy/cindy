@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-/** Added-line design audit. Report first, then block only the mature colour scope.
- * Explicit refs are compared directly; --worktree includes staged, unstaged and
- * untracked source files. No shell interpolation, index writes or commits. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -17,8 +14,6 @@ export function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
-/** Existing Mobile discipline continues independently; new diff blocking starts
- * with Desktop renderer consumers. Other sources stay visible as report/allowed. */
 export function colorScope(file) {
   if (/\/(?:__tests__|__mocks__|fixtures)\/|\.(?:test|spec)\./.test(file)) return 'test';
   if (file === 'apps/desktop/src/renderer/themes/colors.ts'
@@ -30,7 +25,10 @@ export function colorScope(file) {
 }
 
 export function readExemptions(root) {
-  const data = JSON.parse(fs.readFileSync(path.join(root, 'scripts/hardcoded-color-exemptions.json'), 'utf8'));
+  return validateExemptions(JSON.parse(fs.readFileSync(path.join(root, 'scripts/hardcoded-color-exemptions.json'), 'utf8')));
+}
+
+export function validateExemptions(data) {
   if (!Array.isArray(data) || data.some(e => !e.glob || !e.reason || !e.owner)) {
     throw new Error('Invalid hardcoded-color-exemptions.json; expected glob/reason/owner');
   }
@@ -44,16 +42,20 @@ export function readExemptions(root) {
       }
       new RegExp(rule.before);
     }
+    if (entry.matches !== undefined && !isCalendarDate(entry.reviewDate)) throw new Error(`Invalid reviewDate: ${entry.glob}`);
   }
   return data;
 }
 
-/** Key path of the object literals enclosing index, outermost first — e.g.
- * ['VARIANT_MAP', 'info'] for a colour inside `VARIANT_MAP = { info: { … } }`.
- * Anonymous blocks (function bodies, call arguments, array literals) add no
- * segment; string contents are skipped. Lexical, like the rest of this
- * scanner: unbalanced braces inside regex literals can only fail closed
- * (the binding stops matching and the hit is reported). */
+export function isCalendarDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export const currentDate = () => new Date().toISOString().slice(0, 10);
+export const isExpired = (entry, today) => Boolean(entry.reviewDate) && entry.reviewDate < today;
+
 export function objectPathAt(source, index) {
   const stack = [];
   let quote = '';
@@ -67,9 +69,6 @@ export function objectPathAt(source, index) {
     if (char === '"' || char === "'" || char === '`') { quote = char; continue; }
     if (char === '{') {
       const head = source.slice(Math.max(0, i - 200), i);
-      // `key: {` (optionally quoted), `NAME = {` and `NAME: Type = {`; the
-      // type annotation may not cross statement or block boundaries, and the
-      // 200-char window bounds how far back we look for the declared name.
       const prop = /["']?([A-Za-z_$][\w$]*)["']?\s*:\s*$/.exec(head);
       const decl = /([A-Za-z_$][\w$]*)\s*(?::[^;{}=]*)?=\s*$/.exec(head);
       stack.push(prop ? prop[1] : decl ? decl[1] : null);
@@ -79,11 +78,10 @@ export function objectPathAt(source, index) {
 }
 
 export function approvedColor(file, source, hit, exemptions) {
-  let enclosing; // lazy: object key path at the hit, shared by every rule below
+  let enclosing;
   return exemptions.find(entry => {
     const glob = new RegExp('^' + entry.glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
     if (!glob.test(file)) return false;
-    // Old broad entries are historical records, never consumer-file bypasses.
     return (entry.matches ?? []).some(rule => {
       if (hit.value.toLowerCase().replace(/\s/g, '') !== rule.value.toLowerCase().replace(/\s/g, '')) return false;
       if (!new RegExp(`(?:^|[^\\w-])(?:${rule.before})$`).test(source.slice(0, hit.index))) return false;
@@ -93,9 +91,6 @@ export function approvedColor(file, source, hit, exemptions) {
         const normalize = value => value.replace(/'/g, '"').replace(/\s+/g, ' ').trim();
         if (normalize(source.slice(prevClose + 1, open)) !== normalize(rule.selector)) return false;
       }
-      // Bind the exception to the approved object (and variant/skin): the same
-      // value under the same property in any other object of the file stays a
-      // violation. Without this, a new object could reuse an approved colour.
       if (rule.object) {
         enclosing ??= objectPathAt(source, hit.index).join('.');
         const objects = Array.isArray(rule.object) ? rule.object : [rule.object];
@@ -109,18 +104,53 @@ export function approvedColor(file, source, hit, exemptions) {
 export function addedLines(diff) {
   const lines = new Set();
   let current = null;
+  let removed = [];
+  let added = [];
+  const flush = () => {
+    if (added.length === 0) {
+      removed = [];
+      return;
+    }
+    const removedCounts = new Map();
+    if (removed.length > 0) {
+      for (const text of maskColorComments(removed.join('\n')).split('\n')) {
+        const key = text.trim();
+        if (key) removedCounts.set(key, (removedCounts.get(key) ?? 0) + 1);
+      }
+    }
+    const maskedAdded = maskColorComments(added.map(entry => entry.raw).join('\n')).split('\n');
+    for (let i = 0; i < added.length; i++) {
+      const key = (maskedAdded[i] ?? '').trim();
+      const remaining = key ? (removedCounts.get(key) ?? 0) : 0;
+      if (remaining > 0) {
+        removedCounts.set(key, remaining - 1);
+        continue;
+      }
+      lines.add(added[i].lineNum);
+    }
+    removed = [];
+    added = [];
+  };
   for (const line of diff.split('\n')) {
     if (line.startsWith('@@')) {
+      flush();
       const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       if (!match) throw new Error('Malformed diff hunk');
       current = Number(match[1]);
-    } else if (current !== null && line.startsWith('+')) lines.add(current++);
-    else if (current !== null && line.startsWith(' ')) current++;
+    } else if (current !== null && line.startsWith('-')) {
+      removed.push(line.slice(1));
+    } else if (current !== null && line.startsWith('+')) {
+      added.push({ lineNum: current++, raw: line.slice(1) });
+    } else if (current !== null && line.startsWith(' ')) {
+      flush();
+      current++;
+    }
   }
+  flush();
   return lines;
 }
 
-export function inspectFile(file, source, changed, exemptions, spacingVariables) {
+export function inspectFile(file, source, changed, exemptions, spacingVariables, today = currentDate()) {
   const starts = [0];
   for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
   const locate = index => {
@@ -136,27 +166,28 @@ export function inspectFile(file, source, changed, exemptions, spacingVariables)
     const addedLine = [...changed].filter(line => line >= pos.line && line <= end).sort((a, b) => a - b)[0];
     if (addedLine === undefined) return [];
     const candidatePos = addedLine === pos.line ? pos : { line: addedLine, column: 1 };
-    const exemption = approvedColor(file, clean, hit, exemptions);
+    const matched = approvedColor(file, clean, hit, exemptions);
+    const expired = matched && isExpired(matched, today) ? matched : null;
+    const exemption = expired ? null : matched;
     const disposition = exemption || scope === 'source' || scope === 'test' ? 'allowed' : scope;
     return [{ file, ...candidatePos, literalStart: pos, rule: 'bare-color', value: hit.value, disposition,
-      reason: exemption?.reason ?? (scope === 'source' ? 'Governed colour source; existing theme guards still apply.'
+      reason: exemption?.reason ?? (expired && scope !== 'source' && scope !== 'test'
+        ? `Exemption for ${expired.glob} expired on ${expired.reviewDate}; renew it through design review (new reviewDate) or use a theme role.`
+        : scope === 'source' ? 'Governed colour source; existing theme guards still apply.'
         : scope === 'test' ? 'Test/fixture colour, not a production consumer.'
         : scope === 'report' ? 'Literal colour outside the newly blocking scope; inspect its role (documentation, asset, runtime or future UI scope), not automatically a violation.'
         : 'Literal colour bypasses semantic Light/Dark theme roles (including literal fallbacks).'),
       suggestion: 'Desktop: find the matching role in themes/colors.ts and consume var(--role) / hsl(var(--role)); preserve local aliases. Mobile: use ThemeColors. If no role fits, request a design decision; do not guess a token.',
     }];
   });
-  const layers = scope === 'block' ? reportDesignLayers(file, clean, changed, locate, spacingVariables) : [];
+  const layers = scope === 'block' ? reportDesignLayers(file, clean, changed, locate, spacingVariables, source) : [];
   return [...colors, ...layers];
 }
 
-export function audit({ root = ROOT, baseRef = 'origin/main', headRef = 'HEAD', worktree = false } = {}) {
+export function audit({ root = ROOT, baseRef = 'origin/main', headRef = 'HEAD', worktree = false, today = currentDate() } = {}) {
   const resolve = ref => git(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).trim();
   const base = resolve(baseRef), head = resolve(headRef);
   const exemptions = readExemptions(root);
-  // Load and validate the spacing contract from the audited root on every
-  // run: a docs- or colour-only diff never reaches the lazy read inside
-  // classifySpacing, and hashing alone would accept a corrupt contract.
   const spacingVariables = readSpacingVariables(root);
   const range = worktree ? [base] : [base, head];
   const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
@@ -168,23 +199,21 @@ export function audit({ root = ROOT, baseRef = 'origin/main', headRef = 'HEAD', 
     let source;
     if (worktree) {
       const absolute = path.join(root, ...file.split('/'));
-      if (!fs.existsSync(absolute)) continue; // deleted file
+      if (!fs.existsSync(absolute)) continue;
       if (!fs.lstatSync(absolute).isFile()) throw new Error(`Not a regular source file: ${file}`);
       source = fs.readFileSync(absolute, 'utf8');
     } else {
       const entry = git(root, ['ls-tree', head, '--', file]);
       if (!entry) continue;
-      if (!/^100(?:644|755) blob /.test(entry)) continue; // symlink/gitlink is not source
+      if (!/^100(?:644|755) blob /.test(entry)) continue;
       source = git(root, ['show', `${head}:${file}`]);
     }
     const changed = untracked.includes(file) ? new Set(source.split('\n').map((_, i) => i + 1))
       : addedLines(git(root, [...diffArgs, '--unified=0', ...range, '--', file]));
     sources.push({ file, sha256: hash(source), addedLines: [...changed] });
-    try { findings.push(...inspectFile(file, source, changed, exemptions, spacingVariables)); }
+    try { findings.push(...inspectFile(file, source, changed, exemptions, spacingVariables, today)); }
     catch (error) { throw new Error(`${file}: ${error.message}`); }
   }
-  // Code hashes bind the running scripts; input hashes bind the audited
-  // root's contract inputs, so audit({root}) reports that checkout's inputs.
   const scriptFiles = ['scripts/hardcoded-color-audit.mjs', 'scripts/shared/hardcoded-color-match.mjs',
     'scripts/shared/design-layer-report.mjs'];
   const inputFiles = ['scripts/hardcoded-color-exemptions.json', 'packages/design-tokens/src/desktop-bindings.json',
@@ -194,10 +223,12 @@ export function audit({ root = ROOT, baseRef = 'origin/main', headRef = 'HEAD', 
     ...inputFiles.map(f => [f, hash(fs.readFileSync(path.join(root, f)))]),
   ]);
   const colors = findings.filter(f => f.rule === 'bare-color');
+  const expiredExemptions = exemptions.filter(e => e.matches && isExpired(e, today))
+    .map(e => ({ glob: e.glob, reviewDate: e.reviewDate, owner: e.owner }));
   return { schemaVersion: 1, base, head, candidate: worktree ? 'worktree (staged + unstaged + untracked)' : 'commit',
-    scriptHashes, candidateHash: hash(JSON.stringify(sources)), sources,
+    scriptHashes, candidateHash: hash(JSON.stringify(sources)), sources, today, expiredExemptions,
     counts: { raw: colors.length, allowed: colors.filter(f => f.disposition === 'allowed').length,
-      unexpected: colors.filter(f => f.disposition === 'block').length,
+      unexpected: findings.filter(f => f.disposition === 'block').length,
       report: findings.filter(f => f.disposition === 'report').length }, findings };
 }
 
@@ -218,6 +249,9 @@ export function main(args = process.argv.slice(2)) {
   if (json) console.log(JSON.stringify(result, null, 2));
   else {
     console.log(`BASE ${result.base} HEAD ${result.head} ${result.candidate}\n${JSON.stringify(result.counts)}`);
+    for (const e of result.expiredExemptions) {
+      console.log(`[expired-exemption] ${e.glob} reviewDate ${e.reviewDate} (owner ${e.owner}): no longer approves new lines; renew through design review or remove.`);
+    }
     for (const f of result.findings.filter(f => f.disposition !== 'allowed')) {
       console.log(`${f.file}:${f.line}:${f.column} [${f.disposition}/${f.rule}] ${f.value}\n  ${f.reason}\n  ${f.suggestion}`);
     }

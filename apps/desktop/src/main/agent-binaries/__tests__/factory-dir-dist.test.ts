@@ -1,19 +1,10 @@
-/**
- * factory.ts tar-gz-dir(整目录分发,pi 形态)回归。
- *
- * 覆盖:
- *  - CDN 约定布局(归档根即完整 dist):解压后主执行文件 + 旁侧资产就位,
- *    写 .verified,归档中间文件被清理;
- *  - 上游 Unix 包嵌套布局(dist 包在与主执行文件同名的目录里):容错上移;
- *  - 归档缺主执行文件:prepare 失败,不写 .verified;
- *  - optionalAsset:manifest 缺字段时 peekNeedsDownload 返回 false(可选资产
- *    不计入 splash 下载步数),非 optional 保持保守 true。
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { create as createTar } from 'tar';
+import { createHash, randomUUID } from 'node:crypto';
+import { app } from 'electron';
 
 import type { VendorAsset } from '../manifest.js';
 
@@ -21,9 +12,9 @@ const FAKE_SHA = 'b'.repeat(64);
 
 const mocks = vi.hoisted(() => ({
   download: vi.fn(),
+  backgroundDownload: vi.fn(),
   fetchManifest: vi.fn(async () => ({ app: {} })),
   cachedManifest: { current: { app: {} } as { app: Record<string, never> } | null },
-  // 每个用例把要打包进 tar.gz 的源目录塞进来,download mock 现打包成归档落盘。
   archiveState: { srcDir: '' },
   asset: {
     current: {
@@ -37,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../downloader/index.js', () => ({
   download: mocks.download,
+  createDownloader: () => mocks.backgroundDownload,
   DownloadError: class DownloadError extends Error {
     code: string;
     constructor(code: string, message: string) {
@@ -64,7 +56,6 @@ const BIN_NAME = 'pi-test-bin';
 
 interface DownloadOpts { targetPath: string; signal?: AbortSignal }
 
-/** download mock 成功实现:把 archiveState.srcDir 打成真实 tar.gz 落到 targetPath。 */
 async function fulfillDownloadWithTarGz(opts: DownloadOpts) {
   fs.mkdirSync(path.dirname(opts.targetPath), { recursive: true });
   await createTar(
@@ -92,7 +83,6 @@ function makeProvisioner(overrides?: { optionalAsset?: boolean; binaryName?: str
   });
 }
 
-/** 造一个临时源目录;layout 'flat' = dist 平铺在根, 'nested' = 包在同名子目录里。 */
 function stageDist(layout: 'flat' | 'nested', withBinary = true): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-dist-src-'));
   const distDir = layout === 'flat' ? root : path.join(root, BIN_NAME);
@@ -118,6 +108,45 @@ beforeEach(() => {
 });
 
 describe('createBinaryProvisioner tar-gz-dir', () => {
+  it('adopts a prefetched directory package with a nested entrypoint without downloading on startup', async () => {
+    const source = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-prefetch-'));
+    const binaryName = path.join('bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
+    const installSubdir = 'prefetch-dist-' + randomUUID();
+    const installRoot = path.join(app.getPath('userData'), installSubdir);
+    let cacheDirectory: string | undefined;
+    try {
+      fs.mkdirSync(path.join(source, 'bin'));
+      fs.writeFileSync(path.join(source, binaryName), 'codex-runtime', { mode: 0o755 });
+      fs.writeFileSync(path.join(source, 'codex-package.json'), '{}');
+      const archivePath = path.join(source, 'payload.tar.gz');
+      await createTar({ gzip: true, cwd: source, file: archivePath }, ['bin', 'codex-package.json']);
+      const bytes = fs.readFileSync(archivePath);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      mocks.asset.current = { version: '9.0.0', file: 'codex-package/9.0.0/darwin-arm64/dist.tar.gz', sha256, size: bytes.length };
+      cacheDirectory = path.join(app.getPath('userData'), 'agent-binary-downloads', 'codex', sha256);
+      mocks.backgroundDownload.mockImplementation(async ({ targetPath }: DownloadOpts) => {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, bytes);
+        return { path: targetPath, sha256, size: bytes.length };
+      });
+      const provisioner = createBinaryProvisioner({
+        vendorKey: 'codex', manifestField: 'codexPackage', installSubdir,
+        artifact: { kind: 'tar-gz-dir', binaryName },
+      });
+      await expect(provisioner.prefetch({ manifest: { app: { version: '1.0.0' } } })).resolves.toBe(true);
+      const result = await provisioner.prepare({ checkForUpdates: false });
+      expect(result).toEqual({ ready: true, binaryPath: path.join(installRoot, '9.0.0', binaryName) });
+      expect(fs.readFileSync(result.binaryPath, 'utf8')).toBe('codex-runtime');
+      expect(fs.readFileSync(path.join(installRoot, '9.0.0', 'codex-package.json'), 'utf8')).toBe('{}');
+      expect(mocks.download).not.toHaveBeenCalled();
+      expect(fs.existsSync(cacheDirectory)).toBe(false);
+    } finally {
+      fs.rmSync(source, { recursive: true, force: true });
+      fs.rmSync(installRoot, { recursive: true, force: true });
+      if (cacheDirectory) fs.rmSync(cacheDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('平铺归档:解压出完整目录、写 .verified、清理归档中间文件', async () => {
     mocks.archiveState.srcDir = stageDist('flat');
     mocks.download.mockImplementation(fulfillDownloadWithTarGz);
@@ -175,7 +204,6 @@ describe('createBinaryProvisioner tar-gz-dir', () => {
     const versionDir = path.dirname(result.binaryPath);
     expect(fs.statSync(result.binaryPath).isFile()).toBe(true);
     expect(fs.existsSync(path.join(versionDir, 'theme', 'dark.json'))).toBe(true);
-    // 嵌套壳目录不残留
     expect(fs.existsSync(path.join(versionDir, '.dist-extract-tmp'))).toBe(false);
   });
 

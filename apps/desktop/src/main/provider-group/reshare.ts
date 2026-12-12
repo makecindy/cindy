@@ -1,15 +1,3 @@
-/**
- * 供应商组的转分享(组所在电脑这一边；docs/product-rules/provider-sharing.md §4.3)。
- *
- * 组里有别人分享来的电脑，而组所在的这个供应商又分享给了别人：别人的任务要经组跑到那台电脑上，必须先由那台的
- * 主人逐人同意。这里按本机的组设置与本机分享出去的人，算出每台分享来的电脑该报上哪些人，经远程 Agent 的
- * op `reshare` 整体报给那台(本机是那台的受邀者)，记下每个人此刻的结果；给受邀者选电脑时只选同意过这个人的那台。
- *
- * 结果只在内存里，以那台电脑为准：组或分享的人变化后马上报一次；还有人等着、或那台读不到时每分钟再问一次，
- * 其余每 10 分钟核对一次；那台拒绝了某个人的任务时马上重问。没问到之前一律当作没同意(不分给那台)。
- * 本机分享出去的人还没读到时不报：整体替换会把那台上已有的同意清掉。
- * 移出全部组的清理与组设置一起持久保存，空名单确认后才删除；离线每分钟重试，重启与重新加入都先完成清理。
- */
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -25,40 +13,43 @@ import {
 import type { ProviderGroupConfig, ProviderGroupReshareGuest, ProviderGroupReshareSummary } from '../../shared/providerGroup.js';
 import { reshareKeyFor } from '../remote-agent/host/groupRelay.js';
 
-/** 还有人等着同意、或那台读不到时，多久再问一次。 */
 export const PROVIDER_GROUP_RESHARE_PENDING_POLL_MS = 60_000;
-/** 都有结果时多久核对一次(主人可能撤回)。 */
+const RETRY_DELAYS_MS = [60_000, 60_000, 5 * 60_000, 10 * 60_000, 20 * 60_000, 30 * 60_000];
 export const PROVIDER_GROUP_RESHARE_IDLE_POLL_MS = 10 * 60_000;
-/** 变化后合并成一次报告的等待。 */
 export const PROVIDER_GROUP_RESHARE_DEBOUNCE_MS = 1_000;
-/** 设置页打开时，上次核对超过这么久就再问一次。 */
 export const PROVIDER_GROUP_RESHARE_VIEW_REFRESH_MS = 15_000;
 
 export interface ProviderGroupReshareDeps {
   listGroups(): Record<string, ProviderGroupConfig>;
-  /** 本机分享出去的供应商与其成员；还没读到(或读不到)时为 null。 */
   ownedShares(): readonly ProviderShareOwned[] | null;
-  /** 与移出组一起持久保存的清理代次；重新加入也须先清空旧同意。 */
   pendingCleanups(): Readonly<Record<string, string>>;
+  shareAvailability?(agentDeviceId: string): ShareAvailability;
   completeCleanup(agentDeviceId: string, token: string): Promise<void>;
   readCaps(agentDeviceId: string): Promise<RemoteAgentCaps>;
-  /** 经远程 Agent 通道发给那台电脑(本机是那台的受邀者)，返回回包；失败抛错。 */
   invoke(agentDeviceId: string, request: unknown): Promise<unknown>;
-  /** 结果有变化(设置页重读)。 */
   changed?(): void;
   now(): number;
-  log: { info?(message: string, meta?: Record<string, unknown>): void; warn(message: string, meta?: Record<string, unknown>): void };
+  log: {
+    info?(message: string, meta?: Record<string, unknown>): void;
+    debug?(message: string, meta?: Record<string, unknown>): void;
+    warn(message: string, meta?: Record<string, unknown>): void;
+  };
 }
 
 type DeviceSupport = 'supported' | 'needs-update' | 'unknown';
+type ShareAvailability = 'unknown' | 'online' | 'offline' | 'paused' | 'removed';
 
 interface DeviceState {
   support: DeviceSupport;
   states: Map<string, ProviderGroupReshareGuest['state']>;
-  /** 上次成功报上去的内容；变了才需要立即再报。 */
   sentSignature: string | null;
+  attemptedSignature: string | null;
   checkedAt: number;
   failed: boolean;
+  failureCount: number;
+  retryAt: number;
+  lastError?: string;
+  availability: ShareAvailability;
   cleanupToken?: string;
 }
 
@@ -70,19 +61,12 @@ interface DesiredGuest {
 }
 
 export interface ProviderGroupReshare {
-  /** 分享来的那台电脑的主人是否同意过这个受邀者。 */
   allows(agentDeviceId: string, reshareKey: string | undefined): boolean;
-  /** 那台给不出同意(版本太旧)。 */
   needsUpdate(agentDeviceId: string): boolean;
-  /** 设置页：这个供应商的组里这台分享来的电脑对本机分享的每个人的结果；本机没分享给任何人时为 null。 */
   summary(providerId: string, agentDeviceId: string): ProviderGroupReshareSummary | null;
-  /** 组或分享的人变了：合并后报一次。 */
   kick(reason: string): void;
-  /** 设置页打开：上次核对较久时再问一次。 */
   refreshIfStale(): void;
-  /** 那台拒绝了这个人的任务：先当作没同意，马上重问。 */
   noteDenied(agentDeviceId: string, reshareKey: string): void;
-  /** 立即报一次(测试与调用方需要等结果时)。force：每台都现问。 */
   sync(reason: string, options?: { force?: boolean }): Promise<void>;
   stop(): void;
 }
@@ -93,16 +77,47 @@ function signatureOf(entries: readonly RemoteAgentReshareEntry[]): string {
 
 export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): ProviderGroupReshare {
   const devices = new Map<string, DeviceState>();
-  /** 下一次定时核对。 */
   let timer: ReturnType<typeof setTimeout> | null = null;
-  /** 变化后合并成一次报告(与定时核对分开：报告结束时重排定时核对不能吞掉刚来的变化)。 */
   let kickTimer: ReturnType<typeof setTimeout> | null = null;
   let running: Promise<void> | null = null;
   let again = false;
   let againForce = false;
+  const forcedDevices = new Set<string>();
   let stopped = false;
 
-  /** 每台分享来的电脑该报上的人(按转分享键去重)；本机分享出去的人还没读到时为 null。 */
+  function stateFor(agentDeviceId: string): DeviceState {
+    let state = devices.get(agentDeviceId);
+    if (!state) {
+      state = {
+        support: 'unknown', states: new Map(), sentSignature: null, attemptedSignature: null,
+        checkedAt: 0, failed: false, failureCount: 0, retryAt: 0, availability: 'unknown',
+      };
+      devices.set(agentDeviceId, state);
+    }
+    return state;
+  }
+
+  function canSync(agentDeviceId: string): boolean {
+    const state = stateFor(agentDeviceId);
+    const availability = deps.shareAvailability?.(agentDeviceId) ?? 'unknown';
+    if (availability === 'online' && state.availability !== 'online' && state.availability !== 'unknown') {
+      state.failureCount = 0;
+      state.retryAt = 0;
+      state.attemptedSignature = null;
+      state.checkedAt = 0;
+    }
+    state.availability = availability;
+    return availability !== 'removed' && availability !== 'paused';
+  }
+
+  function recovered(agentDeviceId: string, state: DeviceState): void {
+    if (state.lastError !== undefined) deps.log.info?.('provider group: reshare sync recovered', { device: agentDeviceId });
+    state.failed = false;
+    state.failureCount = 0;
+    state.retryAt = 0;
+    state.lastError = undefined;
+  }
+
   function desired(): Map<string, Map<string, DesiredGuest>> | null {
     const owned = deps.ownedShares();
     if (!owned) return null;
@@ -132,13 +147,12 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
   }
 
   async function syncDevice(agentDeviceId: string, entries: RemoteAgentReshareEntry[], cleanupToken?: string): Promise<boolean> {
-    const state: DeviceState = devices.get(agentDeviceId) ?? {
-      support: 'unknown', states: new Map(), sentSignature: null, checkedAt: 0, failed: false,
-    } satisfies DeviceState;
-    devices.set(agentDeviceId, state);
+    const state = stateFor(agentDeviceId);
     const before = JSON.stringify([state.support, [...state.states]]);
     const signature = signatureOf(entries);
+    state.attemptedSignature = signature;
     if (cleanupToken) {
+      if (state.cleanupToken !== cleanupToken) state.failureCount = 0;
       state.cleanupToken = cleanupToken;
       state.states.clear();
       state.sentSignature = null;
@@ -148,10 +162,8 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
       if (stopped) return false;
       if (!cleanupToken && deps.pendingCleanups()[agentDeviceId]) return false;
       if (caps.reshareConsent !== true || (entries.length > REMOTE_AGENT_MAX_RESHARE_ENTRIES && caps.reshareBatch !== true)) {
-        // 旧版本给不出同意：这台不分给受邀者，设置页提示那台需要更新。
         state.support = 'needs-update';
         state.states = new Map();
-        // 降级的电脑不能确认已清空；保留清理，升级或恢复后再报。
         if (cleanupToken) throw new Error('The shared computer cannot confirm reshare cleanup yet');
       } else {
         const batchId = entries.length > REMOTE_AGENT_MAX_RESHARE_ENTRIES ? randomUUID() : null;
@@ -178,8 +190,6 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
             if (!result.batch || result.batch.id !== current.batch.id || result.batch.index !== current.batch.index || result.batch.count !== current.batch.count) {
               throw new Error('Invalid reshare batch response');
             }
-            // 重试已完成批次时，接收端会对任意重复片段回 complete=true；只要求最后一片
-            // 的正常回包必须表示已整体替换，不能把幂等重试误判成协议错误。
             if (current.batch.index === current.batch.count - 1 && !result.batch.complete) {
               throw new Error('Incomplete reshare batch response');
             }
@@ -191,6 +201,7 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
         if (cleanupToken) {
           await deps.completeCleanup(agentDeviceId, cleanupToken);
           if (stopped) return false;
+          recovered(agentDeviceId, state);
           devices.delete(agentDeviceId);
           return true;
         }
@@ -202,24 +213,31 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
         state.states = new Map(result.entries.map((entry) => [entry.key, entry.state]));
       }
       state.sentSignature = signature;
-      state.failed = false;
+      recovered(agentDeviceId, state);
     } catch (error) {
-      // 读不到(离线、分享暂停等)：保留上次的结果(那台本来也选不上)，稍后再问。
+      if (stopped) return false;
       state.failed = true;
-      deps.log.info?.('provider group: reshare sync failed', {
+      state.failureCount = Math.min(state.failureCount + 1, RETRY_DELAYS_MS.length);
+      state.retryAt = deps.now() + RETRY_DELAYS_MS[state.failureCount - 1];
+      const message = error instanceof Error ? error.message : String(error);
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      const errorKey = JSON.stringify([code, message]);
+      const meta = {
         device: agentDeviceId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+        error: message, code, retryInMs: state.retryAt - deps.now(),
+      };
+      if (state.lastError !== errorKey) deps.log.info?.('provider group: reshare sync failed', meta);
+      else deps.log.debug?.('provider group: reshare sync failed', meta);
+      state.lastError = errorKey;
     }
     state.checkedAt = deps.now();
     if (!devices.has(agentDeviceId)) return false;
     return JSON.stringify([state.support, [...state.states]]) !== before;
   }
 
-  /** 这台多久再问一次：还有人等着、或上次读不到时每分钟，其余每 10 分钟。 */
   function intervalFor(agentDeviceId: string, guests: ReadonlyMap<string, DesiredGuest>): number {
     const state = devices.get(agentDeviceId);
-    if (!state || state.failed) return PROVIDER_GROUP_RESHARE_PENDING_POLL_MS;
+    if (!state) return PROVIDER_GROUP_RESHARE_PENDING_POLL_MS;
     if (state.support === 'supported') {
       for (const key of guests.keys()) {
         const value = state.states.get(key);
@@ -234,17 +252,19 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
     const cleanups = deps.pendingCleanups();
     for (const [agentDeviceId, token] of Object.entries(cleanups)) {
       const state = devices.get(agentDeviceId);
+      if (state?.availability === 'removed' || state?.availability === 'paused') continue;
       const elapsed = state?.cleanupToken === token ? deps.now() - state.checkedAt : Infinity;
-      const remaining = Math.max(0, PROVIDER_GROUP_RESHARE_PENDING_POLL_MS - elapsed);
+      const remaining = Math.max(0, state?.cleanupToken === token && state.failed
+        ? state.retryAt - deps.now() : PROVIDER_GROUP_RESHARE_PENDING_POLL_MS - elapsed);
       delay = delay === null ? remaining : Math.min(delay, remaining);
     }
     for (const [agentDeviceId, guests] of want ?? []) {
       if (cleanups[agentDeviceId]) continue;
       const state = devices.get(agentDeviceId);
-      // 空名单已确认后无须轮询；失败的空名单仍按一分钟重试。
+      if (state?.availability === 'removed' || state?.availability === 'paused') continue;
       if (guests.size === 0 && state?.sentSignature === signatureOf([]) && !state.failed) continue;
       const elapsed = state ? deps.now() - state.checkedAt : Infinity;
-      const remaining = Math.max(0, intervalFor(agentDeviceId, guests) - elapsed);
+      const remaining = Math.max(0, state?.failed ? state.retryAt - deps.now() : intervalFor(agentDeviceId, guests) - elapsed);
       delay = delay === null ? remaining : Math.min(delay, remaining);
     }
     return delay;
@@ -261,16 +281,16 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
     (timer as { unref?: () => void }).unref?.();
   }
 
-  /** force：每台都现问(设置页打开、那台刚拒绝了人)；否则只问报上的人变了的、或到了核对时间的。 */
-  async function runOnce(force: boolean): Promise<void> {
+  async function runOnce(force: boolean, forceDevices: ReadonlySet<string>): Promise<void> {
     let changed = false;
-    // 清理先于重新报人；即使分享名单尚未读到，也能继续已持久保存的清理。
     const cleanups = Object.entries(deps.pendingCleanups());
     if (cleanups.length > 0) {
       await Promise.all(cleanups.map(async ([agentDeviceId, token]) => {
+        if (!canSync(agentDeviceId)) return;
         const state = devices.get(agentDeviceId);
-        if (!force && state?.cleanupToken === token
-          && deps.now() - state.checkedAt < PROVIDER_GROUP_RESHARE_PENDING_POLL_MS) return;
+        if (!force && !forceDevices.has(agentDeviceId) && state?.cleanupToken === token
+          && (state.failed ? deps.now() < state.retryAt
+            : deps.now() - state.checkedAt < PROVIDER_GROUP_RESHARE_PENDING_POLL_MS)) return;
         if (await syncDevice(agentDeviceId, [], token)) changed = true;
       }));
     }
@@ -281,7 +301,6 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
       schedule(nextDelay(null));
       return;
     }
-    // 待清理的电脑必须继续留在调度里；其余已移出的缓存不再保留。
     for (const agentDeviceId of devices.keys()) {
       if (want.has(agentDeviceId) || deps.pendingCleanups()[agentDeviceId]) continue;
       devices.delete(agentDeviceId);
@@ -289,13 +308,14 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
     }
     await Promise.all([...want].map(async ([agentDeviceId, guests]) => {
       if (deps.pendingCleanups()[agentDeviceId]) return;
+      if (!canSync(agentDeviceId)) return;
       const entries = [...guests.values()].map((guest) => guest.entry);
       const state = devices.get(agentDeviceId);
       const signature = signatureOf(entries);
-      // 没有分享给任何人、空名单也已报过：没有要问的。
-      if (!force && entries.length === 0 && state?.sentSignature === signature && !state.failed) return;
-      const due = force || !state || state.sentSignature !== signature
-        || deps.now() - state.checkedAt >= intervalFor(agentDeviceId, guests);
+      const forceDevice = force || forceDevices.has(agentDeviceId);
+      if (!forceDevice && entries.length === 0 && state?.sentSignature === signature && !state.failed) return;
+      const due = forceDevice || !state || state.attemptedSignature !== signature
+        || (state.failed ? deps.now() >= state.retryAt : deps.now() - state.checkedAt >= intervalFor(agentDeviceId, guests));
       if (!due) return;
       if (await syncDevice(agentDeviceId, entries)) changed = true;
     }));
@@ -304,8 +324,9 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
     schedule(nextDelay(desired()));
   }
 
-  async function sync(reason: string, options: { force?: boolean } = {}): Promise<void> {
+  async function sync(reason: string, options: { force?: boolean; forceDevices?: string[] } = {}): Promise<void> {
     if (stopped) return;
+    for (const device of options.forceDevices ?? []) forcedDevices.add(device);
     if (running) {
       again = true;
       againForce ||= options.force === true;
@@ -317,7 +338,9 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
         do {
           again = false;
           againForce = false;
-          await runOnce(force);
+          const forceDevices = new Set(forcedDevices);
+          forcedDevices.clear();
+          await runOnce(force, forceDevices);
           force = againForce;
         } while (again && !stopped);
       } catch (error) {
@@ -368,9 +391,9 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
     },
     refreshIfStale() {
       const now = deps.now();
-      const stale = [...devices.values()].some((state) => now - state.checkedAt >= PROVIDER_GROUP_RESHARE_VIEW_REFRESH_MS);
-      if (stale) void sync('view', { force: true });
-      else if (devices.size === 0) void sync('view');
+      const stale = [...devices].filter(([, state]) => !state.failed
+        && now - state.checkedAt >= PROVIDER_GROUP_RESHARE_VIEW_REFRESH_MS).map(([device]) => device);
+      void sync('view', { forceDevices: stale });
     },
     noteDenied(agentDeviceId, reshareKey) {
       const state = devices.get(agentDeviceId);
@@ -378,7 +401,7 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
         state.states.delete(reshareKey);
         deps.changed?.();
       }
-      void sync('denied', { force: true });
+      void sync('denied', { forceDevices: [agentDeviceId] });
     },
     sync,
     stop() {
@@ -388,6 +411,7 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
       timer = null;
       kickTimer = null;
       devices.clear();
+      forcedDevices.clear();
     },
   };
 }

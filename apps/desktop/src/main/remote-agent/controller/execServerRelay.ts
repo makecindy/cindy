@@ -1,15 +1,5 @@
-/**
- * Codex exec-server 中继(控制端)。
- *
- * 对方电脑上的 Codex 把本机当成一个远程执行环境(Codex 原生的 environment/exec-server 机制)：
- * 它连到对方本机隧道的 WebSocket，帧经设备互联到达这里，本机为每条连接起一个
- * `codex exec-server --listen stdio://`，命令、读写文件、补丁都在本机执行。
- *
- * 每个请求转给 exec-server 之前先过本机权限上限(与 Claude Code / Pi 同一个闸门)：
- * 凭证类路径与高危命令只认本机用户批准过的同一操作；不通过就直接回 JSON-RPC 错误。供应商分享的
- * 受邀者任务里，凭证类操作没有批准时先在本机弹确认卡，等待期间这条连接后面的消息排在它后面。
- */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +8,7 @@ import {
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
   REMOTE_AGENT_MAX_PUSH_CHARS,
   REMOTE_AGENT_MAX_PUSH_FRAMES,
+  type RemoteAgentWalkApproval,
   type RemoteAgentPushFrame,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
@@ -25,34 +16,29 @@ import {
 import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
-import type { ExecutorWorkspace } from '../executor/workspace';
+import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
+import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
-/** exec-server 单行(一条 JSON-RPC 消息)上限：大文件读写的 base64 也在这里面。 */
 const MAX_LINE_CHARS = 48 * 1024 * 1024;
-/** 单帧数据上限，留出 JSON 包装余量。 */
 const FRAME_CHARS = REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS - 1024;
-/** 一次回推超过这么久算慢链路(每个 Codex 文件请求都要等一次回推)。 */
 const SLOW_PUSH_MS = 2_000;
+const SLOW_FIRST_REPLY_MS = 2_000;
 
 export interface ExecServerRelayDeps {
   codexPath: string;
   cwd: string;
   workspace: ExecutorWorkspace;
   authorize(action: ExecutorAction): ExecutorGateDecision;
-  /** 凭证类操作在本机补问(供应商分享的受邀者任务)；允许后再 authorize 一次即放行。 */
-  confirm?(action: ExecutorAction): Promise<boolean>;
+  confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
   push(frames: RemoteAgentPushFrame[]): Promise<void>;
   env?: NodeJS.ProcessEnv;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   now?: () => number;
+  onProcessesEnded?(): void;
+  managedSkillOverlays?(): readonly ManagedSkillOverlay[];
 }
 
-/**
- * 中继的往来统计(只含计数与耗时)。任务结束时有慢回推或闸门拒绝就记一条日志：前者说明链路慢
- * (托管 Codex 启动要等几十次回推，#5764)，后者说明 Agent 有文件或命令没拿到(如任务在子目录时
- * 上级目录的 Skill 遍历)。
- */
 export interface ExecServerRelayStats {
   requests: number;
   rejected: number;
@@ -62,15 +48,27 @@ export interface ExecServerRelayStats {
   slowPushes: number;
 }
 
+const READ_STALL_MS = 15_000;
+const MAX_TRACKED_READS = 128;
+interface PendingRead {
+  phase: 'awaiting-admission' | 'awaiting-child-reply' | 'preparing-reply' | 'awaiting-push';
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface Connection {
+  abort: AbortController;
+  walkApproval?: RemoteAgentWalkApproval;
+  reads: Map<string | number, PendingRead>;
   child: ChildProcessWithoutNullStreams;
   buffer: string;
   closed: boolean;
-  /** 有消息在等本机确认时，后面的消息按顺序排在它后面。 */
   queue?: Promise<void>;
+  output?: Promise<void>;
+  processes: Set<string>;
+  starting: Map<string, string>;
+  overlays: Map<string, ManagedSkillOverlayRequest>;
 }
 
-/** `["/bin/zsh","-lc","cmd"]` → `cmd`；其它形态按空格拼接。 */
 export function execServerCommand(argv: unknown): string | null {
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
   const parts = argv as string[];
@@ -92,18 +90,10 @@ function fromFileUrl(value: unknown, base: string): string | null {
   return path.isAbsolute(value) ? value : path.resolve(base, value);
 }
 
-// exec-server 的只读操作按读取过闸门；不在下面几组里的 `fs/` 方法一律按写入处理(新版 Codex 新增的
-// 方法先从严)。`fs/walk`、`fs/canonicalize`、`fs/open` 曾落进写入：计划模式下工作区里的项目 Skill
-// 加载被拒，工作区外的单文件读取也被当成区外写入拒掉(#5764)。
-
-/** 读单个文件或单层目录；fs/open 的显式写入模式在下方按写入处理。 */
 const READ_METHODS = new Set(['fs/readFile', 'fs/open', 'fs/readDirectory', 'fs/readDir', 'fs/listDirectory']);
-/** 递归遍历：按目录级读取过闸门，根在工作区外与本机任务的搜索一样要本机确认。 */
 const TREE_READ_METHODS = new Set(['fs/walk']);
-/** 只看元数据、不读内容的操作不过闸门(`fs/canonicalize` 只解析真实路径)。 */
 const METADATA_METHODS = new Set(['fs/getMetadata', 'fs/exists', 'fs/stat', 'fs/canonicalize']);
 
-/** 把一个 exec-server 请求换成要过闸门的操作。 */
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
@@ -116,15 +106,11 @@ export function execServerActions(method: string, params: unknown, cwd: string):
     .map((key) => fromFileUrl(record[key], cwd))
     .filter((value): value is string => !!value);
   if (TREE_READ_METHODS.has(method)) return paths.map((target) => ({ kind: 'read', path: target, scope: 'tree' }));
-  // Pinned Codex 0.159.2 uses a read-only fs/open and writes through fs/writeFile.
-  // Keep explicit non-read modes fail-closed for newer protocols; they are not evidence that
-  // their later handle-based write methods are supported by this relay.
   const readOnlyOpen = method !== 'fs/open' || record.mode === undefined || record.mode === 'read';
   const kind = READ_METHODS.has(method) && readOnlyOpen ? 'read' : 'write';
   return paths.map((target) => ({ kind, path: target }) as ExecutorAction);
 }
 
-/** 映射协议路径、命令和可逆的 UTF-8 文件数据；二进制内容保持原样。 */
 export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
@@ -137,7 +123,10 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
       result[key] = pathToFileURL(workspace.resolve(foreign)).href;
     } else result[key] = workspace.resolve(item);
   }
-  if (Array.isArray(result.argv)) result.argv = result.argv.map((part) => typeof part === 'string' ? workspace.mapCommand(part, resolveExecutorShell().dialect) : part);
+  if (Array.isArray(result.argv)) result.argv = result.argv.map((part, index) => {
+    if (typeof part !== 'string') return part;
+    return index === 0 ? workspace.mapAlias(part) : workspace.mapCommand(part, resolveExecutorShell().dialect);
+  });
   if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
   return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
@@ -149,47 +138,35 @@ function asJsonRecord(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
 }
 
-/**
- * 本机能用的绝对路径：任务电脑是 Windows 时必须带盘符或是 UNC，以 `/` 开头的 POSIX 路径不算；
- * 是 POSIX 时 `//server/share` 是 Windows 网络路径(本机 exec-server 不认带主机名的 file URI)，也不算。
- */
 function isLocalAbsolutePath(value: string): boolean {
   return process.platform === 'win32'
     ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(value)
     : path.posix.isAbsolute(value) && !/^[\\/]{2}/.test(value);
 }
 
-/** 转换沙箱用到的 Agent 一侧信息：它的路径约定按虚拟工作区(Agent 主机上的路径)判断，不按单个 URI 的长相猜。 */
 interface SandboxMapping {
   workspace: ExecutorWorkspace;
   windowsAgent: boolean;
 }
 
-/** Agent 发来的 file URI 还原成它那边的路径写法(Windows Agent：`file:///C:/x` → `C:/x`；UNC 带回主机名)。 */
 function agentPathFromUri(value: unknown, windowsAgent: boolean): string | null {
   if (typeof value !== 'string' || !value.startsWith('file://')) return null;
   try {
     const url = new URL(value);
     const pathname = decodeURIComponent(url.pathname);
     if (url.host) return `//${url.host}${pathname}`;
-    // POSIX 上 `/C:/secret` 是根目录下的普通路径，只有 Windows Agent 才去掉盘符前的 `/`。
     return windowsAgent ? pathname.replace(/^\/([A-Za-z]:)/, '$1') : pathname;
   } catch {
     return null;
   }
 }
 
-/** 虚拟工作区内的 file URI 换成本机 file URI；Agent 主机自己的路径返回 null。 */
 function localUriFromAgent(value: unknown, { workspace, windowsAgent }: SandboxMapping): string | null {
   const agentPath = agentPathFromUri(value, windowsAgent);
   const local = agentPath === null ? null : workspace.localPathFromAgent(agentPath);
   return local === null ? null : pathToFileURL(local).href;
 }
 
-/**
- * 沙箱上下文里解释权限条目用的目录(policyContext 里同名字段同样处理)。用户目录对不上时用本机的：
- * Codex 缺了它会把 `~/…` 规则当作解析失败、一律拒绝读取。
- */
 function mapSandboxDirs(record: JsonRecord, mapping: SandboxMapping): JsonRecord {
   const result = { ...record };
   if (result.cwd !== undefined) {
@@ -207,13 +184,6 @@ function mapSandboxDirs(record: JsonRecord, mapping: SandboxMapping): JsonRecord
   return result;
 }
 
-/**
- * 一条文件权限：虚拟工作区内的路径换成本机路径。Agent 主机自己的路径(如它的 Codex 记忆目录)在本机
- * 没有对应位置，读写授权直接丢掉，只收不放。禁止规则不因转换失效：路径条目在本机也是合法绝对路径时
- * 原样保留(不合法的会让本机 exec-server 拒绝整个请求)；没映射上的禁止 glob 一律原样保留——相对的由本机
- * 按工作目录解释，Agent 主机的绝对路径在本机匹配不到东西，无需判断它是不是绝对路径。特殊路径(`:tmpdir`、
- * 项目根等)由本机 exec-server 按映射后的目录解释。
- */
 function mapSandboxEntry(entry: unknown, mapping: SandboxMapping): unknown[] {
   const record = asJsonRecord(entry);
   const target = asJsonRecord(record?.path);
@@ -228,17 +198,11 @@ function mapSandboxEntry(entry: unknown, mapping: SandboxMapping): unknown[] {
   if (target.type === 'glob_pattern' && typeof target.pattern === 'string') {
     const local = mapping.workspace.localGlobFromAgent(target.pattern);
     if (local !== null) return [{ ...record, path: { ...target, pattern: local } }];
-    // 读写 glob 只有明确是绝对路径(盘符加分隔符、`/` 开头、`\\server`)才是 Agent 主机的路径，丢掉；判断不准只会少放。
     return deny || !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(target.pattern) ? [entry] : [];
   }
   return [entry];
 }
 
-/**
- * Codex 请求(process/start、fs/*)里的 `sandbox`：权限条目和解释它们用的目录都是 Agent 主机上看到的
- * file URI。原样转给本机 exec-server，两端系统不同时会因路径不属于本机被拒(`invalid sandbox
- * permission path URI`)，相同时则放行的是本机不存在的虚拟目录。这里换成本机路径，规则见 mapSandboxEntry。
- */
 function mapExecServerSandbox(value: unknown, workspace: ExecutorWorkspace): unknown {
   const record = asJsonRecord(value);
   const agentPrefixes = workspace.agentPathPrefixes();
@@ -248,6 +212,10 @@ function mapExecServerSandbox(value: unknown, workspace: ExecutorWorkspace): unk
   const policyContext = asJsonRecord(sandbox.policyContext);
   if (policyContext) sandbox.policyContext = mapSandboxDirs(policyContext, mapping);
   const permissions = asJsonRecord(sandbox.permissions);
+  if (process.platform === 'win32' && !mapping.windowsAgent
+    && sandbox.windowsSandboxLevel === 'disabled' && permissions?.type === 'managed') {
+    sandbox.windowsSandboxLevel = 'restricted-token';
+  }
   const fileSystem = asJsonRecord(permissions?.file_system);
   if (permissions && fileSystem && Array.isArray(fileSystem.entries)) {
     const entries = fileSystem.entries.flatMap((entry) => mapSandboxEntry(entry, mapping));
@@ -256,10 +224,6 @@ function mapExecServerSandbox(value: unknown, workspace: ExecutorWorkspace): unk
   return sandbox;
 }
 
-/**
- * 授权通过后、实际转发前才读写入目标的原内容，排队中的请求也在出队后读取最新内容。
- * 路径与命令的映射仍在权限检查前完成，确保 gate 检查的是实际执行的操作。
- */
 function mapExecServerFileData(value: unknown, workspace: ExecutorWorkspace, method?: string): unknown {
   if (!method?.startsWith('fs/write') || !value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = value as Record<string, unknown>;
@@ -268,7 +232,6 @@ function mapExecServerFileData(value: unknown, workspace: ExecutorWorkspace, met
     existingTextFor(result.path, workspace)).toString('base64') };
 }
 
-/** 旧内容仅用于还原写入路径的原写法，不回给 Agent；凭证类文件不预读。 */
 function existingTextFor(target: unknown, workspace: ExecutorWorkspace): string | null {
   if (typeof target !== 'string') return null;
   let local: string;
@@ -280,51 +243,92 @@ function existingTextFor(target: unknown, workspace: ExecutorWorkspace): string 
   return workspace.isSensitive(local) ? null : readExistingTextSync(local);
 }
 
-/** JSON 层逐字符串投影；文件 base64 数据保持原始字节，进程输出单独解码。 */
-export function mapExecServerResult(value: unknown, workspace: ExecutorWorkspace, method?: string): unknown {
+export async function mapExecServerResult(value: unknown, workspace: ExecutorWorkspace, method?: string): Promise<unknown> {
+  const root = asJsonRecord(value);
+  const result = asJsonRecord(root?.result);
+  const info = asJsonRecord(result?.environmentInfo);
+  const shell = asJsonRecord(info?.shell);
+  const agentPrefixes = workspace.agentPathPrefixes();
+  if (process.platform === 'win32' && agentPrefixes.length > 0
+    && !/^(?:[A-Za-z]:|[\\/]{2})/.test(agentPrefixes[0])
+    && info?.platformOs === 'windows' && shell?.name === 'powershell'
+    && typeof shell.path === 'string' && /[\\/]WindowsApps[\\/]/i.test(shell.path)
+    && /[\\/]pwsh\.exe$/i.test(shell.path)) {
+    const candidates = [
+      process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'PowerShell', '7', 'pwsh.exe'),
+      process.env.SystemRoot && path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      try {
+        const executable = await fsp.realpath(candidate);
+        if (/[\\/]WindowsApps[\\/]/i.test(executable) || !(await fsp.stat(executable)).isFile()) continue;
+        value = { ...root, result: { ...result, environmentInfo: { ...info, shell: { ...shell, path: executable } } } };
+        break;
+      } catch { }
+    }
+  }
+  const directories: string[] = [];
+  const collect = (item: unknown): void => {
+    if (!item || typeof item !== 'object') return;
+    if (Array.isArray(item)) { item.forEach(collect); return; }
+    const record = item as Record<string, unknown>;
+    if (record.environmentInfo && typeof record.environmentInfo === 'object') {
+      const info = record.environmentInfo as Record<string, unknown>;
+      for (const dir of [info.userHomeDir, info.tempDir, ...(Array.isArray(info.temporaryDirectories) ? info.temporaryDirectories : [])]) {
+        if (typeof dir !== 'string') continue;
+        try { directories.push(dir.startsWith('file://') ? fileURLToPath(dir) : dir); } catch { }
+      }
+    }
+    Object.values(record).forEach(collect);
+  };
+  collect(value);
+  if (directories.length) await workspace.virtualizeDirsAsync(directories);
+  return projectExecServerResult(value, await workspace.prepareAgentProjection(), method);
+}
+
+function projectExecServerResult(value: unknown, projection: ExecutorAgentProjection, method?: string): unknown {
   if (typeof value === 'string') {
     if (value.startsWith('file://')) {
       try {
         const uri = new URL(value);
         const real = fileURLToPath(uri);
-        const virtual = workspace.toAgentPath(real);
+        const virtual = projection.toAgentPath(real);
         if (virtual === real) return value;
         uri.host = '';
         uri.pathname = virtual.replace(/\\/g, '/');
         return uri.href;
       } catch { return value; }
     }
-    return workspace.mapTextForAgent(value);
+    return projection.mapTextForAgent(value);
   }
-  if (Array.isArray(value)) return value.map((item) => mapExecServerResult(item, workspace, method));
+  if (Array.isArray(value)) return value.map((item) => projectExecServerResult(item, projection, method));
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
-  // 初始化里的 HOME / temp 同样只暴露本机虚拟目录；这些别名不增加执行权限。
-  if (record.environmentInfo && typeof record.environmentInfo === 'object') {
-    const info = record.environmentInfo as Record<string, unknown>;
-    const directories = [info.userHomeDir, info.tempDir, ...(Array.isArray(info.temporaryDirectories) ? info.temporaryDirectories : [])];
-    workspace.virtualizeDirs(directories.flatMap((dir) => {
-      if (typeof dir !== 'string') return [];
-      try { return [dir.startsWith('file://') ? fileURLToPath(dir) : dir]; } catch { return []; }
-    }));
-  }
   const currentMethod = typeof record.method === 'string' ? record.method : method;
   return Object.fromEntries(Object.entries(record).map(([key, item]) => {
     if (currentMethod === 'process/output' && key === 'chunk' && typeof item === 'string') {
-      return [key, workspace.mapOutputForAgent(Buffer.from(item, 'base64')).toString('base64')];
+      return [key, projection.mapOutputForAgent(Buffer.from(item, 'base64')).toString('base64')];
     }
-    return [key, mapExecServerResult(item, workspace, currentMethod)];
+    return [key, projectExecServerResult(item, projection, currentMethod)];
   }));
 }
 
 export class ExecServerRelay {
   private readonly connections = new Map<string, Connection>();
   private outbox: RemoteAgentPushFrame[] = [];
+  private readonly readCompletions = new WeakMap<RemoteAgentPushFrame, () => void>();
   private flushing: Promise<void> | null = null;
   private closed = false;
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
+
+  walkApproval(): RemoteAgentWalkApproval | undefined {
+    for (const connection of this.connections.values()) {
+      if (connection.walkApproval) return connection.walkApproval;
+    }
+  }
 
   stats(): ExecServerRelayStats {
     const { requests, rejected, pushes, pushTotalMs, pushMaxMs, slowPushes } = this.counts;
@@ -344,6 +348,24 @@ export class ExecServerRelay {
         this.dropConnection(item.connId, false);
         return;
     }
+  }
+
+  busy(): boolean {
+    return this.outbox.length > 0 || Boolean(this.flushing) || this.hasWork()
+      || [...this.connections.values()].some((connection) => Boolean(connection.output));
+  }
+
+  private hasWork(): boolean {
+    for (const connection of this.connections.values()) {
+      if (connection.processes.size || connection.starting.size || connection.queue) return true;
+    }
+    return false;
+  }
+
+  reset(): void {
+    if (this.closed) return;
+    this.outbox = [];
+    for (const connId of [...this.connections.keys()]) this.dropConnection(connId, false);
   }
 
   close(): void {
@@ -372,26 +394,53 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
-    const connection: Connection = { child, buffer: '', closed: false };
+    const connection: Connection = { abort: new AbortController(), child, buffer: '', closed: false, processes: new Set(), starting: new Map(), overlays: new Map(), reads: new Map() };
     this.connections.set(connId, connection);
+    const now = this.deps.now ?? Date.now;
+    const openedAt = now();
+    let firstReplyMs: number | undefined;
+    let stderrBytes = 0;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
+      if (firstReplyMs === undefined) {
+        firstReplyMs = now() - openedAt;
+        if (firstReplyMs >= SLOW_FIRST_REPLY_MS) this.deps.log?.warn('remote agent: exec-server first reply slow', { connId, firstReplyMs });
+      }
+      if (connection.closed) return;
       connection.buffer += chunk;
       for (;;) {
         const index = connection.buffer.indexOf('\n');
         if (index < 0) break;
         const line = connection.buffer.slice(0, index);
         connection.buffer = connection.buffer.slice(index + 1);
-        if (line.trim()) this.sendMessage(connId, this.projectOutbound(line));
+        if (line.trim()) {
+          this.trackOutbound(connection, line);
+          this.enqueueOutput(connId, connection, line);
+        }
       }
       if (connection.buffer.length > MAX_LINE_CHARS) {
         this.deps.log?.warn('remote agent: exec-server line too long; closing', { connId });
         this.dropConnection(connId, true);
       }
     });
-    child.stderr.resume();
-    child.on('error', () => this.dropConnection(connId, true));
-    child.on('exit', () => this.dropConnection(connId, true));
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+    });
+    child.on('error', (error) => {
+      if (this.connections.get(connId) !== connection) return;
+      this.deps.log?.warn('remote agent: exec-server process error', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
+      this.dropConnection(connId, true);
+    });
+    child.on('close', (exitCode, signal) => {
+      if (!connection.closed) {
+        this.deps.log?.warn('remote agent: exec-server exited', {
+          connId, exitCode, signal, stderrBytes, uptimeMs: now() - openedAt, answered: firstReplyMs !== undefined,
+        });
+      }
+      void (connection.output ?? Promise.resolve()).then(() => {
+        if (this.connections.get(connId) === connection) this.dropConnection(connId, true);
+      });
+    });
   }
 
   private forward(connId: string, data: string): void {
@@ -406,16 +455,30 @@ export class ExecServerRelay {
       message = null;
     }
     let actions: ExecutorAction[] = [];
+    let read: PendingRead | undefined;
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
-      message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+      const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
+      if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
+      try {
+        message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+      } catch (error) {
+        if (!(error instanceof ExecutorPathError)) throw error;
+        this.rejectInvalidPath(connId, message.id, error.message);
+        return;
+      }
+      if (message.method === 'fs/readFile') read = this.trackRead(connection, message.id);
       data = JSON.stringify(message);
       actions = execServerActions(message.method, message.params, this.deps.cwd);
+      if (message.method === 'process/start') {
+        const processId = (message.params as { processId?: unknown } | undefined)?.processId;
+        if (typeof processId === 'string') connection.starting.set(JSON.stringify(message.id), processId);
+      }
     }
     const id = message?.id;
-    // 延迟到所有 action 获准之后，不能为了内容保真提前读取被拒绝的目标。
     const line = () => {
       if (message && typeof message.method === 'string' && message.id !== undefined) {
+        if (read) read.phase = 'awaiting-child-reply';
         return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, this.deps.workspace, message.method) }) + '\n';
       }
       return data + '\n';
@@ -431,12 +494,27 @@ export class ExecServerRelay {
         this.reject(connId, id, decision);
         return;
       }
-      // 等本机用户确认(凭证类)：这一条与之后的消息都按顺序等它。已放行的操作不再检查(批准只能用一次)。
       const rest = actions.slice(index);
       this.enqueue(connection, () => this.deliver(connId, connection, id, line, rest));
       return;
     }
     connection.child.stdin.write(line());
+  }
+
+  private trackRead(connection: Connection, id: unknown): PendingRead | undefined {
+    const log = this.deps.log;
+    if (!log || (typeof id !== 'number' && typeof id !== 'string') || connection.reads.has(id)
+      || connection.reads.size >= MAX_TRACKED_READS) return;
+    const now = this.deps.now ?? Date.now;
+    const started = now();
+    const timer = setTimeout(() => {
+      log.warn('remote agent: exec-server fs/readFile pending', { phase: read.phase, elapsedMs: now() - started });
+      connection.reads.delete(id);
+    }, READ_STALL_MS);
+    timer.unref();
+    const read: PendingRead = { phase: 'awaiting-admission', timer };
+    connection.reads.set(id, read);
+    return read;
   }
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {
@@ -445,14 +523,28 @@ export class ExecServerRelay {
     });
     connection.queue = next;
     void next.then(() => {
-      if (connection.queue === next) connection.queue = undefined;
+      if (connection.queue !== next) return;
+      const hadWork = this.hasWork();
+      connection.queue = undefined;
+      this.settleWork(hadWork);
     });
   }
 
   private async deliver(connId: string, connection: Connection, id: unknown, line: () => string, actions: ExecutorAction[]): Promise<void> {
     for (const action of actions) {
+      if (connection.closed) return;
       let decision = this.deps.authorize(action);
-      if (!decision.ok && this.deps.confirm && await this.deps.confirm(action)) decision = this.deps.authorize(action);
+      if (!decision.ok && this.deps.confirm) {
+        const onPrompt = action.kind === 'read' && action.scope === 'tree'
+          && ((typeof id === 'number' && Number.isSafeInteger(id)) || (typeof id === 'string' && id.length <= 128))
+          ? () => { connection.walkApproval = { connId, requestId: id }; } : undefined;
+        try {
+          const allowed = await this.deps.confirm(action, connection.abort.signal, onPrompt);
+          if (allowed && !connection.closed) decision = this.deps.authorize(action);
+        } finally {
+          connection.walkApproval = undefined;
+        }
+      }
       if (connection.closed) return;
       if (!decision.ok) {
         this.reject(connId, id, decision);
@@ -462,46 +554,147 @@ export class ExecServerRelay {
     if (!connection.closed) connection.child.stdin.write(line());
   }
 
+  private trackOutbound(connection: Connection, line: string): void {
+    if (!line.includes('"process/') && !(connection.starting.size && line.length < 64 * 1024)) return;
+    let message: { id?: unknown; method?: unknown; params?: { processId?: unknown }; result?: unknown; error?: unknown };
+    try {
+      message = JSON.parse(line) as typeof message;
+    } catch {
+      return;
+    }
+    if (!message || typeof message !== 'object') return;
+    if (message.id !== undefined && message.method === undefined) {
+      const key = JSON.stringify(message.id);
+      const processId = connection.starting.get(key);
+      if (processId === undefined) return;
+      const hadWork = this.hasWork();
+      connection.starting.delete(key);
+      if (message.error === undefined) connection.processes.add(processId);
+      this.settleWork(hadWork);
+      return;
+    }
+    if ((message.method === 'process/closed' || message.method === 'process/exited') && typeof message.params?.processId === 'string') {
+      const processId = message.params.processId;
+      const hadWork = this.hasWork();
+      connection.processes.delete(processId);
+      for (const [key, starting] of connection.starting) if (starting === processId) connection.starting.delete(key);
+      this.settleWork(hadWork);
+    }
+  }
+
+  private settleWork(hadWork: boolean): void {
+    if (hadWork && !this.hasWork()) this.deps.onProcessesEnded?.();
+  }
+
   private reject(connId: string, id: unknown, decision: ExecutorGateDecision): void {
     this.counts.rejected += 1;
+    const connection = this.connections.get(connId);
+    connection?.starting.delete(JSON.stringify(id));
+    connection?.overlays.delete(JSON.stringify(id));
     this.sendMessage(connId, JSON.stringify({
       id,
       error: { code: -32001, message: this.deps.workspace.mapTextForAgent(decision.reason ?? 'Not allowed in this workspace.') },
-    }));
+    }), this.observePush(connection, id));
   }
 
-  private projectOutbound(line: string): string {
-    try {
-      return JSON.stringify(mapExecServerResult(JSON.parse(line), this.deps.workspace));
-    } catch {
-      return this.deps.workspace.mapTextForAgent(line);
+  private observePush(connection: Connection | undefined, id: unknown): (() => void) | undefined {
+    if (!connection || (typeof id !== 'string' && typeof id !== 'number')) return;
+    const read = connection.reads.get(id);
+    if (!read) return;
+    read.phase = 'awaiting-push';
+    return () => {
+      clearTimeout(read.timer);
+      if (connection.reads.get(id) === read) connection.reads.delete(id);
+    };
+  }
+
+  private rejectInvalidPath(connId: string, id: unknown, message: string): void {
+    this.counts.rejected += 1;
+    this.connections.get(connId)?.overlays.delete(JSON.stringify(id));
+    this.sendMessage(connId, JSON.stringify({ id, error: { code: -32602, message: this.deps.workspace.mapTextForAgent(message) } }));
+  }
+
+  private enqueueOutput(connId: string, connection: Connection, line: string): void {
+    let value: unknown;
+    if (connection.reads.size) {
+      try { value = JSON.parse(line); } catch { }
     }
+    const reply = asJsonRecord(value);
+    const id = reply?.id;
+    const read = (typeof id === 'string' || typeof id === 'number') && reply?.method === undefined
+      ? connection.reads.get(id) : undefined;
+    if (read) read.phase = 'preparing-reply';
+    connection.child.stdout.pause();
+    const next = (connection.output ?? Promise.resolve()).then(async () => {
+      if (connection.closed) return;
+      const projected = await this.projectOutbound(line, connId, connection, value);
+      if (connection.closed) return;
+      this.sendMessage(connId, projected, read && connection.reads.get(id as string | number) === read ? this.observePush(connection, id) : undefined);
+    }).catch(() => {
+      if (!connection.closed) {
+        this.deps.log?.warn('remote agent: exec-server output projection failed; closing connection', { connId });
+        this.dropConnection(connId, true);
+      }
+    });
+    connection.output = next;
+    void next.then(() => {
+      if (connection.output !== next) return;
+      connection.output = undefined;
+      if (!connection.closed) connection.child.stdout.resume();
+    });
+  }
+
+  private async projectOutbound(line: string, connId: string, connection: Connection, value: unknown): Promise<string> {
+    if (value === undefined) {
+      try { value = JSON.parse(line); } catch {
+        const projection = await this.deps.workspace.prepareAgentProjection();
+        return projection.mapTextForAgent(line);
+      }
+    }
+    const reply = asJsonRecord(value);
+    const error = asJsonRecord(reply?.error);
+    if (error?.code === -32602 && error.message === 'sandbox intent cannot be enforced on this executor') {
+      this.deps.log?.warn('remote agent: exec-server cannot enforce sandbox', {
+        connId, platform: process.platform, code: error.code,
+      });
+      error.message += '. Check sandbox support and the Codex version on the executing computer before retrying with the requested restrictions.';
+    }
+    const projected = await mapExecServerResult(value, this.deps.workspace);
+    const key = reply && reply.method === undefined && reply.id !== undefined ? JSON.stringify(reply.id) : undefined;
+    const overlay = key === undefined ? undefined : connection.overlays.get(key);
+    if (!overlay || !key) return JSON.stringify(projected);
+    connection.overlays.delete(key);
+    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>));
   }
 
   private dropConnection(connId: string, notifyRemote: boolean): void {
     const connection = this.connections.get(connId);
     if (!connection || connection.closed) return;
+    const hadWork = this.hasWork();
+    for (const read of connection.reads.values()) clearTimeout(read.timer);
+    connection.reads.clear();
     connection.closed = true;
+    connection.abort.abort();
     this.connections.delete(connId);
     try {
       connection.child.stdin.end();
       connection.child.kill();
     } catch {
-      // 进程已退出。
     }
     if (notifyRemote) this.send({ connId, kind: 'close' });
+    this.settleWork(hadWork);
   }
 
-  /** 一条消息：超过单帧上限时拆成多段(除最后一段外带 more)。 */
-  private sendMessage(connId: string, data: string): void {
+  private sendMessage(connId: string, data: string, onDelivered?: () => void): void {
     for (let offset = 0; offset < data.length; offset += FRAME_CHARS) {
       const part = data.slice(offset, offset + FRAME_CHARS);
       const more = offset + FRAME_CHARS < data.length;
-      this.send({ connId, kind: 'message', data: part, ...(more ? { more: true as const } : {}) });
+      const frame: RemoteAgentPushFrame = { connId, kind: 'message', data: part, ...(more ? { more: true as const } : {}) };
+      if (!more && onDelivered) this.readCompletions.set(frame, onDelivered);
+      this.send(frame);
     }
   }
 
-  /** 发往对方的帧按顺序成批推送(一次只有一个 push 在途)。 */
   private send(frame: RemoteAgentPushFrame): void {
     if (this.closed && frame.kind === 'message') return;
     this.outbox.push(frame);
@@ -532,19 +725,16 @@ export class ExecServerRelay {
       const startedAt = now();
       try {
         await this.deps.push(batch);
+        for (const frame of batch) this.readCompletions.get(frame)?.();
         const elapsed = now() - startedAt;
         this.counts.pushes += 1;
         this.counts.pushTotalMs += elapsed;
         this.counts.pushMaxMs = Math.max(this.counts.pushMaxMs, elapsed);
         if (elapsed >= SLOW_PUSH_MS) {
           this.counts.slowPushes += 1;
-          // 第一次慢就记一条(任务可能要很久才结束，汇总那条来得晚)。
           if (this.counts.slowPushes === 1) this.deps.log?.warn('remote agent: exec-server push slow', { pushMs: elapsed, frames: batch.length });
         }
       } catch (error) {
-        // 批次已从 outbox 取出但交付失败(push 同序号重试耗尽)：不能只记日志就继续发后续帧
-        // ——远端 Codex 会永久缺这条 JSON-RPC 回复卡住，丢失的中间分片还会把后续分片拼成
-        // 损坏消息。丢弃未发帧并关掉全部 exec-server 连接，让对方按连接断开明确恢复。
         this.deps.log?.warn('remote agent: exec-server frames could not be delivered; closing connections', { error: String(error) });
         this.dropAll();
         return;
@@ -552,7 +742,6 @@ export class ExecServerRelay {
     }
   }
 
-  /** 交付链路断了：丢掉未发帧，关掉全部连接触发对方的明确恢复。 */
   private dropAll(): void {
     this.outbox = [];
     for (const connId of [...this.connections.keys()]) this.dropConnection(connId, true);

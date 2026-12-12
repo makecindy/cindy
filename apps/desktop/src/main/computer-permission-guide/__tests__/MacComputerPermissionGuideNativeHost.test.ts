@@ -83,9 +83,23 @@ describe('MacComputerPermissionGuideNativeHost', () => {
     expect(source).toContain(
       'if let desiredFrame = attachedSwitchGuideFrame(settingsFrame: settingsFrame)',
     );
-    expect(source).toContain(
-      '// until a precise switch target becomes available.',
+    const switchCaseStart = source.indexOf('case .switchGuide:');
+    const dragCaseStart = source.indexOf('case .drag:', switchCaseStart);
+    expect(switchCaseStart).toBeGreaterThan(-1);
+    expect(dragCaseStart).toBeGreaterThan(switchCaseStart);
+    const switchCaseBody = source.slice(switchCaseStart, dragCaseStart);
+    const fallbackStart = switchCaseBody.indexOf('} else {');
+    expect(fallbackStart).toBeGreaterThan(-1);
+    const fallbackBranch = switchCaseBody.slice(fallbackStart);
+    expect(fallbackBranch).toContain('switchGuideController.prepareForDismissal()');
+    expect(fallbackBranch).toContain('switchPanel.orderOut(nil)');
+    expect(fallbackBranch).not.toContain('return');
+    expect(fallbackBranch).not.toContain('panel.orderOut(nil)');
+    const panelAttachAfterSwitch = source.indexOf(
+      'let desiredFrame = attachedPanelFrame(settingsFrame: settingsFrame)',
+      dragCaseStart,
     );
+    expect(panelAttachAfterSwitch).toBeGreaterThan(dragCaseStart);
     expect(source).not.toContain(
       'guard let desiredFrame = attachedSwitchGuideFrame(settingsFrame: settingsFrame) else',
     );
@@ -177,8 +191,6 @@ describe('MacComputerPermissionGuideNativeHost', () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expect(h.spawn).toHaveBeenCalledWith(
-      // 实现用 path.join 拼 helper 路径,分隔符跟随宿主平台;这里同样用 path.join,
-      // 让本用例在 Windows 开发机上跑单测门禁时不因 '/' vs '\\' 假红。
       path.join(
         '/Applications/XDMaker.app/Contents/Resources',
         'tools',

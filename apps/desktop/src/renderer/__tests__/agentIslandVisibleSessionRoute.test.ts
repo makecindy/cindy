@@ -7,12 +7,10 @@ import {
   isAgentIslandVisibleSessionOwnedByWorkdirBrowseRoute,
   isAgentIslandVisibleSessionOwnedByBotRoute,
   resolveAgentIslandVisibleSessionsFromPath,
-  resolveAgentIslandVisibleSessionFromRouteTarget,
   resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail,
   resolveAgentIslandVisibleSessionIdFromPath,
 } from '@/lib/agentIslandVisibleSessionRoute';
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, '\n');
 
@@ -41,6 +39,8 @@ describe('bot and split route visibility', () => {
   it.each([
     ['/bots/bot-a/session/chat-a', true],
     ['/bots/bot-a/history/history-a', true],
+    ['/bots/remote/device-a/bot-a/session/chat-a', true],
+    ['/bots/remote/device-a/bot-a', true],
     ['/bots/bot-a', false],
     ['/bots', false],
     ['/bots/roster', false],
@@ -49,14 +49,19 @@ describe('bot and split route visibility', () => {
     expect(isAgentIslandVisibleSessionOwnedByBotRoute(pathname)).toBe(expected);
   });
 
-  it('keeps stale splits out of bot pages across navigation and settings', () => {
+  it.each(['/bots/mate', '/bots/mate/session/chat', '/bots/groups/group', '/bots/remote/mac/mate'])(
+    'keeps one visible task protected on %s', path => {
+      expect(resolveAgentIslandVisibleSessionsFromPath(path, ['task-a'])).toEqual(['task-a']);
+    },
+  );
+
+  it('protects mounted task splits across companion navigation while excluding hidden layouts', () => {
     const splits = ['task-a', 'task-b'];
     const targets = [
       '/cc-agent/task-a',
       '/bots/bot-a',
       '/bots/bot-a?settings=1',
       '/bots/bot-a/session/chat-a',
-      // The session settings drawer keeps the chat mounted underneath it.
       '/bots/bot-a/session/chat-a?settings=1',
       '/bots/bot-a/history/history-a',
       '/settings',
@@ -67,7 +72,7 @@ describe('bot and split route visibility', () => {
       new URL(target, 'https://cindy.invalid').pathname,
       splits,
     ))).toEqual([
-      ['task-a', 'task-b'], null, null, null, null, null, null, null,
+      ['task-a', 'task-b'], splits, splits, splits, splits, null, null, null,
       ['task-a', 'task-b'],
     ]);
     expect(resolveAgentIslandVisibleSessionsFromPath('/cc-agent/task-a', [])).toBe('task-a');
@@ -91,19 +96,6 @@ describe('resolveAgentIslandVisibleSessionIdFromPath', () => {
     expect(resolveAgentIslandVisibleSessionIdFromPath('/cc-agent/scheduled')).toBeNull();
     expect(resolveAgentIslandVisibleSessionIdFromPath('/cc-agent/files/session-a')).toBeNull();
     expect(resolveAgentIslandVisibleSessionIdFromPath('/cc-agent/orca/new')).toBeNull();
-  });
-
-  it('preserves Orca worker targets when acknowledging a complete route target', () => {
-    expect(
-      resolveAgentIslandVisibleSessionFromRouteTarget(
-        '/cc-agent/lead-a?worker=worker-b&source=notification',
-      ),
-    ).toEqual(['lead-a', 'worker-b']);
-    expect(resolveAgentIslandVisibleSessionFromRouteTarget('/cc-agent/lead-a')).toBe('lead-a');
-    expect(resolveAgentIslandVisibleSessionFromRouteTarget('/cc-agent/lead-a?worker=new')).toBe(
-      'lead-a',
-    );
-    expect(resolveAgentIslandVisibleSessionFromRouteTarget('/settings?worker=worker-b')).toBeNull();
   });
 
   it('lets the workdir browse route own visible-session reports for doc-mode rails', () => {
@@ -153,15 +145,6 @@ describe('resolveAgentIslandVisibleSessionIdFromPath', () => {
     expect(orcaWorkerPanelSource).toContain(
       'workerConversationVisible && workerSessionId && workerSessionId !== leadSessionId',
     );
-  });
-
-  it('acknowledges notification focus navigation to collapse Agent Island after jumping', () => {
-    expect(mainLayoutSource).toContain(
-      'const visibleSession = resolveAgentIslandVisibleSessionFromRouteTarget(target);',
-    );
-    expect(mainLayoutSource).toContain(`if (isAgentIslandSupported()) {
-          void window.electronAPI.agentIsland?.setVisibleSession?.(visibleSession);
-        }`);
   });
 
   it('routes plugin setup navigation through the owning session view', () => {

@@ -1,21 +1,3 @@
-/**
- * hook-control/telegramCardOps.ts
- * ---------------------------------------------------------------------------
- * 官方 Telegram 一轮里的**执行中交互卡**(ask / plan / 权限): 双方协商
- * `telegram-card-ops-v1` 后由本端用与个人 bot 同一份卡片渲染(@cindy/im
- * `layoutTelegramCard`: 粗体标题 + markdown 正文 → HTML、正文上限、短按钮成对排布)
- * 经 msg.op(`purpose: 'interaction-card'`)发布与收口。
- *
- * 分工: 卡片的**语义**(选项、按钮文案、决策映射、超时默认)仍在 `interactions.ts`,
- * 不因载体改变; 本模块只负责把那张卡渲染成 Telegram 形态并驱动发布 / 收口。按钮回调
- * 仍由服务端收入站(它铸 callback_data、记 buttonId 映射), 照旧回 interaction.decision;
- * 群里的卡改投 owner 私聊也仍由服务端按现行规则决定。
- *
- * 回落: 卡片 op 拿到明确失败(含 HTML 被拒)时改发旧的 interaction.request, 交服务端
- * 渲染 —— 卡片是这一轮能否继续的关键路径, 不能因为新载体失败就让用户看不到。之后同一张
- * 卡的收口也走旧路径(interaction.cancel), 两条路径不混用。
- */
-
 import {
   makeMessageOp,
   type InteractionButton,
@@ -34,7 +16,6 @@ import {
   type MsgOpSendFn,
 } from './telegramMsgOp.js';
 
-/** 一张执行中交互卡(与 interaction.request 同一份内容)。 */
 export interface OfficialInteractionCard {
   interactionId: string;
   kind: string;
@@ -51,7 +32,6 @@ export interface OfficialTelegramCardPublisherDeps {
   externalKey: string;
   getSend: () => MsgOpSendFn | undefined;
   router: MsgOpResultRouter;
-  /** 旧路径: interaction.request / interaction.cancel(服务端渲染)。 */
   legacy: {
     open(card: OfficialInteractionCard): void;
     close(interactionId: string, reason: string): void;
@@ -62,18 +42,11 @@ export interface OfficialTelegramCardPublisherDeps {
 
 export interface OfficialTelegramCardPublisher {
   open(card: OfficialInteractionCard): void;
-  /** 卡片已决 / 超时 / 撤销: 把正文改成收口说明并清键盘。 */
   close(interactionId: string, reason: string): void;
-  /**
-   * 等在途的发卡 / 收口编辑结束(有界)。dispatcher 在发 turn.end 之前调用: 收口编辑要
-   * 先于 turn.end 到达服务端, 否则服务端的收口清扫会先把卡片当成未收口处理。
-   */
   drain(timeoutMs?: number): Promise<void>;
-  /** 换账号 / dispose: 停止一切出站(在途发布照常收口但不再发后续 op)。 */
   dispose(): void;
 }
 
-/** drain 的默认上限: 只为等已交出的编辑拿回执, 不为它无限推迟 turn.end。 */
 const CARD_DRAIN_TIMEOUT_MS = 5_000;
 
 export function createOfficialTelegramCardPublisher(
@@ -81,7 +54,6 @@ export function createOfficialTelegramCardPublisher(
 ): OfficialTelegramCardPublisher {
   const { connectionId, requestId, externalKey, router, log } = deps;
   const cards = new Map<string, Promise<CardState>>();
-  /** 在途的发卡与收口编辑(drain 等它们)。 */
   const inflight = new Set<Promise<unknown>>();
   const track = <T>(promise: Promise<T>): Promise<T> => {
     inflight.add(promise);
@@ -171,7 +143,6 @@ export function createOfficialTelegramCardPublisher(
       const unknown =
         err instanceof TelegramMsgOpError && err.errorCode === undefined && !err.serverCode;
       if (unknown || !isLive()) {
-        // 不知道它落没落地: 再走旧路径可能出现两张卡, 宁可只留这一张(30 分钟超时照常收口)。
         log.warn(`telegram card ${card.interactionId} outcome unknown; not falling back`);
         return { mode: 'lost' };
       }

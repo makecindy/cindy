@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  isCodexBucketStale,
   nextCodexBucketStaleAtMs,
   resolveCodexBucketTable,
   selectCodexUsageForModel,
@@ -31,6 +32,23 @@ describe('shared session usage summaries', () => {
     });
   });
 
+  it('carries a rounded token count into the next unit instead of printing 1000k', () => {
+    const detail = (totalTokenUsage: number) => summarizeSessionSpend({ totalTokenUsage }).detail;
+    expect(detail(999_949)).toBe('999.9k tokens');
+    expect(detail(999_950)).toBe('1M tokens');
+    expect(detail(999_999)).toBe('1M tokens');
+    expect(detail(1_000_000)).toBe('1M tokens');
+    expect(detail(1_500_000)).toBe('1.5M tokens');
+    expect(detail(999_999_999)).toBe('1B tokens');
+    expect(detail(1_500_000_000)).toBe('1.5B tokens');
+  });
+
+  it('applies the same carry rule to the context window pair', () => {
+    expect(summarizeSessionSpend({ contextTokens: 999_950, contextWindow: 999_999 }).detail).toBe(
+      '上下文 1M / 1M · 100%',
+    );
+  });
+
   it('summarizes context usage payloads with graceful fallbacks', () => {
     expect(summarizeContextUsage(null)).toEqual({
       title: 'Context usage',
@@ -45,6 +63,19 @@ describe('shared session usage summaries', () => {
       title: 'Context usage',
       detail: '90,000 / 200,000 tokens · 45%',
     });
+  });
+
+  it('labels estimated sources independently and ignores unknown estimate methods', () => {
+    const base = { totalTokens: 100, maxTokens: 1000 };
+    const textEstimate = { method: 'text-heuristic', items: [{ source: 'tools', tokens: 300 }] };
+    const result = summarizeContextUsage({ ...base, textEstimate });
+    expect(result.detail).toBe('100 / 1,000 tokens · 10%');
+    expect(result.rows).toContainEqual({ label: 'Tool definitions', value: '≈ 300 tokens' });
+    expect(summarizeContextUsage({ ...base, textEstimate: { ...textEstimate, method: 'future' } }).rows).toEqual([]);
+    const translated = summarizeContextUsage({ ...base, textEstimate }, {
+      translate: (key, fallback) => key.endsWith('.tools') ? '工具定义' : fallback,
+    });
+    expect(translated.rows).toContainEqual({ label: '工具定义', value: '≈ 300 tokens' });
   });
 });
 
@@ -88,11 +119,11 @@ describe('summarizeCodexRateLimitReset', () => {
     });
   });
 
-  it('does not offer reset before exhaustion and leaves offer expiry to desktop', () => {
+  it('allows manual reset before exhaustion and leaves offer expiry to desktop', () => {
     expect(summarizeCodexRateLimitReset({
       ...base,
       rateLimits: { primary: { usedPercent: 99.9 } },
-    }, NOW_MS)).toMatchObject({ shouldPrompt: false, canReset: false });
+    }, NOW_MS)).toMatchObject({ shouldPrompt: false, canReset: true });
     expect(summarizeCodexRateLimitReset({
       ...base,
       resetOffer: { ...base.resetOffer, validUntil: NOW_MS },
@@ -111,7 +142,7 @@ describe('summarizeCodexRateLimitReset', () => {
         primary: { usedPercent: 100 },
         rateLimitReachedType: 'workspace_owner_credits_depleted',
       },
-    }, NOW_MS)).toMatchObject({ shouldPrompt: false, canReset: false });
+    }, NOW_MS)).toMatchObject({ shouldPrompt: false, canReset: true });
   });
 
   it('omits the reset count when credit availability was not returned', () => {
@@ -133,7 +164,6 @@ describe('summarizeCodexRateLimitReset', () => {
 });
 
 describe('summarizeAccountRateLimits', () => {
-  // 2026-07-12 12:00:00 UTC 固定基准,避免用例受运行时钟影响。
   const NOW_MS = Date.UTC(2026, 6, 12, 12, 0, 0);
 
   it('renders window rows with labels derived from upstream windowMinutes (5h + weekly)', () => {
@@ -164,7 +194,6 @@ describe('summarizeAccountRateLimits', () => {
       { label: '2小时', value: '剩余 60% · 已用 40%' },
       { label: '周', value: '剩余 90% · 已用 10%' },
     ]);
-    // The window length reaches the label so a countdown can cap at it.
     expect(resetLabel).toHaveBeenCalledWith(resetsAt, 300);
     expect(resetLabel).toHaveBeenCalledWith(resetsAt + 1, 10080);
   });
@@ -176,7 +205,6 @@ describe('summarizeAccountRateLimits', () => {
       secondary: { usedPercent: 10, windowMinutes: 10080 },
     }, NOW_MS, undefined, () => 'unused');
     expect(summary!.rows).toEqual([{ label: '周', value: '剩余 90% · 已用 10%' }]);
-    // Without countdown labels the existing reset-time rendering is unchanged.
     const legacy = summarizeAccountRateLimits({
       primary: { usedPercent: 40, windowMinutes: 300, resetsAt: past },
     }, NOW_MS);
@@ -222,8 +250,6 @@ describe('summarizeAccountRateLimits', () => {
 });
 
 describe('selectCodexUsageForModel (per-model bucket selection)', () => {
-  // 与 desktop 同源的问题: 账号同时有主配额桶与模型专属促销桶时, 手机端的
-  // 用量详情不能显示别的模型的桶(PR #379 / issue #382)。
   const NOW = 1_785_000_000_000;
   const future = Math.floor((NOW + 3 * 24 * 60 * 60 * 1000) / 1000);
   const MAIN = { limitId: 'codex', primary: { usedPercent: 63, resetsAt: future } };
@@ -289,8 +315,6 @@ describe('generic bucket alias priority', () => {
   const future = Math.floor((NOW + 3 * 24 * 60 * 60 * 1000) / 1000);
 
   it('prefers the explicit codex bucket over the legacy __default__ alias', () => {
-    // 旧快照没带 limitId → 落到 __default__; 之后真正的 codex 通知新建第二个通用桶。
-    // 按插入序查找会一直返回旧的缺省桶(review 反馈)。
     const legacyDefault = { primary: { usedPercent: 5, resetsAt: future } };
     const currentCodex = { limitId: 'codex', primary: { usedPercent: 71, resetsAt: future } };
     const picked = selectCodexUsageForModel({
@@ -317,6 +341,30 @@ describe('generic bucket alias priority', () => {
     expect(nextCodexBucketStaleAtMs(null, NOW)).toBeNull();
     expect(nextCodexBucketStaleAtMs({}, NOW)).toBeNull();
   });
+
+  it('keeps the transition armed at the exact stale instant', () => {
+    const resetsAt = Math.floor(NOW / 1000);
+    const staleAt = resetsAt * 1000 + 24 * 60 * 60 * 1000;
+    const promo = {
+      limitId: 'codex_bengalfox',
+      limitName: 'GPT-5.3-Codex-Spark',
+      primary: { usedPercent: 100, resetsAt },
+    };
+    expect(isCodexBucketStale(promo, staleAt)).toBe(false);
+    expect(isCodexBucketStale(promo, staleAt + 1)).toBe(true);
+    expect(nextCodexBucketStaleAtMs({ codex_bengalfox: promo }, staleAt)).toBe(staleAt);
+    expect(nextCodexBucketStaleAtMs({ codex_bengalfox: promo }, staleAt + 1)).toBeNull();
+    expect(selectCodexUsageForModel({
+      byLimitId: { codex_bengalfox: promo },
+      modelId: 'gpt-5.3-codex-spark',
+      nowMs: staleAt,
+    })).toBe(promo);
+    expect(selectCodexUsageForModel({
+      byLimitId: { codex_bengalfox: promo },
+      modelId: 'gpt-5.3-codex-spark',
+      nowMs: staleAt + 1,
+    })).toBeNull();
+  });
 });
 
 describe('overlapping bucket names', () => {
@@ -326,7 +374,6 @@ describe('overlapping bucket names', () => {
   const SPARK = { limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 0, resetsAt: future } };
 
   it('prefers the longest matching bucket name over insertion order', () => {
-    // 'GPT-5.3-Codex' 先插入时不得抢走 Spark 会话(review 反馈)
     const picked = selectCodexUsageForModel({
       byLimitId: { codex_base: BASE, codex_bengalfox: SPARK },
       modelId: 'gpt-5.3-codex-spark',
@@ -361,7 +408,6 @@ describe('resolveCodexBucketTable (selector / timer must agree)', () => {
   const MAIN = { limitId: 'codex', primary: { usedPercent: 40, resetsAt: future } };
 
   it('falls back past an empty authoritative table (not just null/undefined)', () => {
-    // `a ?? b` 会把 {} 当有效表 —— 选桶与定时器就此漂移(review 反馈)
     const table = resolveCodexBucketTable({ byLimitId: {}, appServerBuckets: { codex: MAIN } });
     expect(table).not.toBeNull();
     expect(Object.keys(table ?? {})).toEqual(['codex']);
@@ -381,3 +427,4 @@ describe('resolveCodexBucketTable (selector / timer must agree)', () => {
     expect(resolveCodexBucketTable({ byLimitId: [], appServerBuckets: 'nope' })).toBeNull();
   });
 });
+

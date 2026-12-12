@@ -1,7 +1,6 @@
 import ExpoModulesCore
 import UIKit
 
-/// Transparent probe sharing the React container's bounds and window.
 final class CindyWindowLayoutView: ExpoView {
   let onGeometryChange = EventDispatcher()
   private let geometry = CindyWindowGeometry()

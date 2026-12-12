@@ -1,5 +1,3 @@
-/** Privacy-minimised recent-session source for session-picker-v1. */
-
 import path from 'node:path';
 
 import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
@@ -7,6 +5,7 @@ import type { QuerySessionEntry } from '@cindy/slack-hook-protocol';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
+import { isProvisionalSession } from '../localDb/provisionalSessions.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { isPathWithin } from './paths.js';
@@ -19,13 +18,11 @@ interface RecentSessionRow {
   title: string;
   workingDir: string | null;
   workspaceKind: 'project' | 'dialogue';
-  /** Kept as string so legacy/internal database values fail the allowlist closed. */
   source: string;
   userSendAt: number | null;
   updatedAt: number;
 }
 
-/** Convert rows without ever returning a local path or conversation content. */
 export function minimiseRecentSessions(
   rows: readonly RecentSessionRow[],
   workspaces: Readonly<Record<string, string>>,
@@ -55,7 +52,6 @@ export function minimiseRecentSessions(
   return result;
 }
 
-/** Current account DB is selected by the lifecycle manager before hook ingress opens. */
 export async function listRecentHookSessions(
   workspaces: Readonly<Record<string, string>>,
 ): Promise<QuerySessionEntry[]> {
@@ -77,12 +73,10 @@ export async function listRecentHookSessions(
         isNull(sessions.remoteHostId),
         or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
         inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
-        // 插件后台隐藏任务不出现在最近任务中。
         isNull(sessions.hiddenAt),
       ),
     )
     .orderBy(desc(sql`COALESCE(${sessions.userSendAt}, ${sessions.updatedAt})`))
-    // Fetch extra rows because sessions outside the configured workspace allowlist are removed.
     .limit(100);
-  return minimiseRecentSessions(rows, workspaces);
+  return minimiseRecentSessions(rows.filter((row) => !isProvisionalSession(row.id)), workspaces);
 }

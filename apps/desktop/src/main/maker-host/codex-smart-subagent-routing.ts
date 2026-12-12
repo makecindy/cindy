@@ -123,6 +123,18 @@ function reasoningLevels(model: CatalogModel): unknown {
   }));
 }
 
+const STORED_PARENT_EFFORTS = new Set([
+  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+]);
+
+export function parentReasoningEffortForSmartRoute(
+  effort: string | null | undefined,
+): CodexSubagentRouteSnapshot['reasoningEffort'] {
+  const normalized = effort?.trim();
+  if (!normalized || !STORED_PARENT_EFFORTS.has(normalized)) return undefined;
+  return normalized as NonNullable<CodexSubagentRouteSnapshot['reasoningEffort']>;
+}
+
 export function buildCodexSmartModelCatalog(
   rawCatalog: unknown,
   candidates: readonly SmartCandidate[],
@@ -149,8 +161,6 @@ export function buildCodexSmartModelCatalog(
   const nextModels = models.map((record) => {
     const candidate = candidateBySlug.get(record.slug);
     if (!candidate) return record;
-    // Native subscription models already carry their own multi-agent contract.
-    // In particular, max_context_window can exceed the default context_window.
     if (candidate.providerId === oauthProviderId && record.multi_agent_version === 'v2') return record;
     return {
       ...record,
@@ -203,6 +213,17 @@ export function buildCodexSmartModelCatalog(
   };
 }
 
+export function withParentReasoningEffort(
+  routes: readonly CodexSubagentRouteSnapshot[],
+  effort: string | null | undefined,
+): CodexSubagentRouteSnapshot[] {
+  const reasoningEffort = parentReasoningEffortForSmartRoute(effort);
+  if (reasoningEffort === undefined) {
+    return routes.map(({ providerId, catalogModel }) => ({ providerId, catalogModel }));
+  }
+  return routes.map((route) => ({ ...route, reasoningEffort }));
+}
+
 export function prepareCodexSmartSubagentConfig(args: {
   codexHome: string;
   providerViews: readonly ProviderView[];
@@ -220,7 +241,15 @@ export function prepareCodexSmartSubagentConfig(args: {
   const built = buildCodexSmartModelCatalog(raw, candidates, args.oauthProviderId);
   if (!built || built.routes.length === 0) return null;
   const catalogPath = path.join(args.codexHome, SMART_CATALOG_FILE);
-  atomicWriteFileSync(catalogPath, `${JSON.stringify({ models: built.models }, null, 2)}\n`);
+  const nextContent = `${JSON.stringify({ models: built.models }, null, 2)}\n`;
+  let unchanged = false;
+  try {
+    unchanged = fs.readFileSync(catalogPath, 'utf8') === nextContent;
+  } catch {
+  }
+  if (!unchanged) {
+    atomicWriteFileSync(catalogPath, nextContent);
+  }
   return {
     catalogPath,
     modelCatalog: { models: built.models },

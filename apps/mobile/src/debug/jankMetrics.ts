@@ -1,28 +1,22 @@
-/**
- * Interval counters for the local diagnostic log, aimed at "the app got slower the longer it ran".
- *
- * A `js stall` alone cannot tell which work starved the JS thread. While diagnostics are recording,
- * this keeps per-channel push handling time, business request counts and the remote session store's
- * retained size, and the diagnostic tick logs and resets them. Only fixed channel names and numbers
- * are kept: no payloads, arguments, device ids or session ids.
- *
- * Field names must survive `serializeMobileDebugRecord`, which redacts keys such as `messages` and
- * anything containing `token`; channel names are therefore values, never object keys.
- *
- * Disabled (the default) every record call is a single boolean check.
- */
+export type DeviceThermalState = 'nominal' | 'fair' | 'serious' | 'critical' | 'unknown';
+
+export interface JsHeapSnapshot {
+  usedMb: number;
+  heapMb: number;
+  gcCount?: number;
+}
+
+export interface RuntimeHealthMetrics {
+  thermalState?: DeviceThermalState | null;
+  heap?: JsHeapSnapshot | null;
+}
 
 export interface RemoteSessionStoreSizeMetrics {
-  /** Sessions holding an in-memory message window. */
   sessionCount: number;
   messageCount: number;
-  /** Largest single in-memory window, the one every push to that task re-sorts. */
   maxSessionMessageCount: number;
-  /** Full-store subscribers: every store change notifies each of them. */
   subscriberCount: number;
-  /** Home rows' status channel, separate from the full store. */
   homeStatusSubscriberCount: number;
-  /** Per-task message preview listeners, summed across tasks. */
   previewSubscriberCount: number;
 }
 
@@ -40,16 +34,37 @@ const TOP_CHANNELS = 6;
 let enabled = false;
 let pushes = new Map<string, ChannelTiming>();
 let invokes = new Map<string, number>();
-type TransferCounters = { sent: number; results: number; payloadBytes: number; notModified: number; gzip: number };
+type TransferCounters = { sent: number; results: number; payloadBytes: number; notModified: number; gzip: number; delta?: number };
 let transfers = new Map<string, TransferCounters>();
 let storeSizeSource: (() => RemoteSessionStoreSizeMetrics) | null = null;
+let runtimeHealthSource: (() => RuntimeHealthMetrics | null) | null = null;
+
+type DecodeTiming = { count: number; inflateMs: number; parseMs: number };
+let decodes = new Map<string, DecodeTiming>();
+
+const emptyGunzip = () => ({ offThread: 0, onThread: 0, onThreadMs: 0, fallbacks: 0 });
+const emptyLoopLag = () => ({ maxMs: 0, over250: 0, over1000: 0 });
+const emptyUiThread = () => ({ pings: 0, maxLagMs: 0, over250: 0 });
+let gunzip = emptyGunzip();
+let loopLag = emptyLoopLag();
+let uiThread = emptyUiThread();
+let presenceUpdates = 0;
+
+function resetCounters(): void {
+  pushes = new Map();
+  invokes = new Map();
+  transfers = new Map();
+  decodes = new Map();
+  gunzip = emptyGunzip();
+  loopLag = emptyLoopLag();
+  uiThread = emptyUiThread();
+  presenceUpdates = 0;
+}
 
 export function setJankMetricsEnabled(next: boolean): void {
   if (enabled === next) return;
   enabled = next;
-  pushes = new Map();
-  invokes = new Map();
-  transfers = new Map();
+  resetCounters();
 }
 
 export function jankMetricsEnabled(): boolean {
@@ -70,12 +85,17 @@ export function recordInvokeSent(channel: string): void {
   invokes.set(channel, (invokes.get(channel) ?? 0) + 1);
 }
 
-/** Relay requests that actually wrote to the socket, and encoded response payloads.
- * Excludes peer-direct traffic, frame headers and retransmissions; not a wire-byte total.
- */
-export function recordInvokeTransfer(event: { channel: string; phase: 'sent' | 'result';
-  payloadBytes?: number; notModified?: boolean; gzip?: boolean }): void {
+export function recordInvokeTransfer(event: { channel: string; phase: 'sent' | 'result' | 'decoded';
+  payloadBytes?: number; notModified?: boolean; gzip?: boolean; delta?: boolean; inflateMs?: number; parseMs?: number }): void {
   if (!enabled) return;
+  if (event.phase === 'decoded') {
+    const timing = decodes.get(event.channel) ?? { count: 0, inflateMs: 0, parseMs: 0 };
+    timing.count++;
+    timing.inflateMs += event.inflateMs ?? 0;
+    timing.parseMs += event.parseMs ?? 0;
+    decodes.set(event.channel, timing);
+    return;
+  }
   const entry = transfers.get(event.channel) ?? { sent: 0, results: 0, payloadBytes: 0, notModified: 0, gzip: 0 };
   if (event.phase === 'sent') entry.sent++;
   else {
@@ -83,15 +103,67 @@ export function recordInvokeTransfer(event: { channel: string; phase: 'sent' | '
     entry.payloadBytes += event.payloadBytes ?? 0;
     if (event.notModified) entry.notModified++;
     if (event.gzip) entry.gzip++;
+    if (event.delta) entry.delta = (entry.delta ?? 0) + 1;
   }
   transfers.set(event.channel, entry);
 }
 
-/** The store registers itself so this module does not import the store's module graph. */
+const KNOWN_COLLECTIONS: ReadonlySet<string> = new Set([
+  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'session-import', 'companion-import',
+]);
+const KNOWN_ACTIONS: ReadonlySet<string> = new Set([
+  'create', 'import', 'cancel', 'delete', 'archive', 'hide', 'mask-mentions', 'nickname', 'avatar',
+  'transfer', 'bot-access', 'set-member-role', 'remove-member', 'enable', 'disable',
+  'management:settings', 'settings:open', 'todo-update', 'todo-daily-check', 'close', 'suspend', 'answer',
+]);
+const KNOWN_OPS: ReadonlySet<string> = new Set(['caps', 'channels.im.list', 'channels.im.listLanes']);
+const known = (set: ReadonlySet<string>, value: unknown) =>
+  typeof value === 'string' && set.has(value) ? value : '?';
+
+export function invokeMetricLabel(channel: string, args: unknown[] | undefined): string {
+  if (channel !== 'maker:remote-resources:invoke') return channel;
+  const request = args?.[0] as { collectionId?: unknown; actionId?: unknown; input?: { op?: unknown } } | undefined;
+  const op = request?.input?.op;
+  return `${channel}#${known(KNOWN_COLLECTIONS, request?.collectionId)}/${known(KNOWN_ACTIONS, request?.actionId)}`
+    + (op === undefined ? '' : `/${known(KNOWN_OPS, op)}`);
+}
+
+export function recordGunzip(event: { offThread: boolean; onThreadMs?: number; fallback?: boolean }): void {
+  if (!enabled) return;
+  if (event.offThread) gunzip.offThread++;
+  else gunzip.onThread++;
+  gunzip.onThreadMs += event.onThreadMs ?? 0;
+  if (event.fallback) gunzip.fallbacks++;
+}
+
+export function recordLoopLag(lagMs: number): void {
+  if (!enabled) return;
+  loopLag.maxMs = Math.max(loopLag.maxMs, lagMs);
+  if (lagMs > 250) loopLag.over250++;
+  if (lagMs > 1000) loopLag.over1000++;
+}
+
+export function recordPresenceUpdate(): void {
+  if (enabled) presenceUpdates++;
+}
+
+export function recordUiThreadLag(lagMs: number): void {
+  if (!enabled) return;
+  uiThread.pings++;
+  uiThread.maxLagMs = Math.max(uiThread.maxLagMs, lagMs);
+  if (lagMs > 250) uiThread.over250++;
+}
+
 export function setRemoteSessionStoreSizeSource(
   source: () => RemoteSessionStoreSizeMetrics,
 ): void {
   storeSizeSource = source;
+}
+
+export function setRuntimeHealthSource(
+  source: (() => RuntimeHealthMetrics | null) | null,
+): void {
+  runtimeHealthSource = source;
 }
 
 function topChannels<T extends { channel: string }>(
@@ -103,7 +175,6 @@ function topChannels<T extends { channel: string }>(
     .slice(0, TOP_CHANNELS);
 }
 
-/** Read and reset the interval counters. */
 export function takeJankMetrics(): {
   store: RemoteSessionStoreSizeMetrics | null;
   pushCount: number;
@@ -140,8 +211,6 @@ export function takeJankMetrics(): {
     pushes: topChannels(pushRows, (row) => row.totalMs),
     invokeCount,
     invokes: topChannels(invokeRows, (row) => row.count),
-    // Six rows per list keep the complete record below the writer's 120-value
-    // budget. Rank by bytes so a late large response cannot disappear behind noise.
     relayTransfers: topChannels(
       [...transfers].map(([channel, counts]) => ({ channel, ...counts })),
       (row) => row.payloadBytes,
@@ -151,5 +220,34 @@ export function takeJankMetrics(): {
   pushes = new Map();
   invokes = new Map();
   transfers = new Map();
+  return snapshot;
+}
+
+export function takeSyncWorkMetrics() {
+  let health: RuntimeHealthMetrics | null = null;
+  try {
+    health = runtimeHealthSource?.() ?? null;
+  } catch {
+    health = null;
+  }
+  const snapshot = {
+    decodes: topChannels(
+      [...decodes].map(([channel, timing]) => ({
+        channel, count: timing.count, inflateMs: Math.round(timing.inflateMs), parseMs: Math.round(timing.parseMs),
+      })),
+      (row) => row.inflateMs + row.parseMs,
+    ),
+    gunzip: { ...gunzip, onThreadMs: Math.round(gunzip.onThreadMs) },
+    loopLag: { ...loopLag, maxMs: Math.round(loopLag.maxMs) },
+    uiThread: { ...uiThread, maxLagMs: Math.round(uiThread.maxLagMs) },
+    presenceUpdates,
+    ...(health?.thermalState ? { thermalState: health.thermalState } : {}),
+    ...(health?.heap ? { heap: health.heap } : {}),
+  };
+  decodes = new Map();
+  gunzip = emptyGunzip();
+  loopLag = emptyLoopLag();
+  uiThread = emptyUiThread();
+  presenceUpdates = 0;
   return snapshot;
 }

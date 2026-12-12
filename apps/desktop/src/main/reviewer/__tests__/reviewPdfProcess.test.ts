@@ -65,8 +65,6 @@ describe('isolated Review PDF extraction', () => {
   });
 });
 
-// inspect 与 extract 共用同一个一次性进程(同一个 forge entry,pdfjs 只打包一份),
-// 所以超时/崩溃/kill 的语义必须完全一致 —— 这组用例守住这一点。
 describe('isolated PDF structure inspection', () => {
   it('把页码与上限透传给子进程,并接收结构结果', async () => {
     const child = new FakePdfUtility();
@@ -91,8 +89,9 @@ describe('isolated PDF structure inspection', () => {
                 textPreview: '',
                 drawOps: 0,
                 imageOps: 0,
-                blank: true,
-                visibilityUnverified: false,
+                blank: false,
+                visibilityUnverified: true,
+                textError: "Cannot read properties of null (reading 'name')",
               },
             ],
           },
@@ -109,7 +108,11 @@ describe('isolated PDF structure inspection', () => {
         pages: [2],
         fork: () => child,
       }),
-    ).resolves.toMatchObject({ numPages: 3, pagesInspected: 1 });
+    ).resolves.toMatchObject({
+      numPages: 3,
+      pagesInspected: 1,
+      pages: [{ textError: "Cannot read properties of null (reading 'name')" }],
+    });
 
     expect(sent).toMatchObject({ kind: 'inspect', pages: [2], maxPages: 5, previewChars: 100 });
     expect(child.kill).toHaveBeenCalledTimes(1);
@@ -124,7 +127,6 @@ describe('isolated PDF structure inspection', () => {
           kind: 'result',
           id: request.id,
           ok: true,
-          // pagesInspected 与 pages.length 对不上 —— 校验必须拦下来。
           result: { numPages: 2, pagesInspected: 2, pages: [] },
         });
       });

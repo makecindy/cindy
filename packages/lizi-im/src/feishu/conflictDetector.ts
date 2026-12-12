@@ -1,27 +1,7 @@
-/**
- * feishu/conflictDetector.ts
- * ---------------------------------------------------------------------------
- * Heuristic for "the feishu App credential is already used on another device".
- *
- * @larksuiteoapi/node-sdk's WSClient has no dedicated "kicked"/"replaced"
- * event — multi-device conflicts surface as "WS close → schedule reconnect →
- * close again". We disambiguate by:
- *
- *   - if `onReady` does NOT fire within `readyTimeoutMs` (default 8s), AND
- *   - we saw ≥ `reconnectThreshold` (default 2) `onReconnecting` events,
- *
- * → verdict `conflict`. If `onReady` fires in time → `connected`. If `onError`
- * fires (SDK gives up) → `error`.
- *
- * Single-use: each `start()` constructs a fresh detector.
- */
-
 import type { ConnectVerdict } from './internal-types.js';
 
 interface ConflictDetectorOptions {
-  /** How long to wait for onReady before judging conflict/error. Default 8000ms. */
   readyTimeoutMs?: number;
-  /** Number of onReconnecting events that count as a conflict signal. Default 2. */
   reconnectThreshold?: number;
 }
 

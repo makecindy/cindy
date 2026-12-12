@@ -1,29 +1,23 @@
-/**
- * 草稿默认模型的可用性校准。
- *
- * 回归的是「全新用户首屏就撞墙」：种子默认模型写死在产品默认里（cc → Opus），与本机
- * 连了哪些来源无关；可连来源不提供那个 id 时，Send 直接禁用、只能弹「当前模型没有已
- * 连接的来源」。校准只作用于**没被显式选过**的默认值。
- */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
 import { resolveNewMakerDefaultTuple } from '../lib/newMakerDefaultTuple';
+import { getDraft, getDraftForPreferenceSync, setNewMakerDraftOwner } from '../state/newMakerDraft';
 
 import {
   calibrateDraftModel,
+  filterHealthyDraftProviders,
   pickConnectedModelForAgent,
   pickFirstConnectedModelForAgent,
+  resolveDraftEffectiveProviderId,
+  resolveDraftFastProviderId,
+  resolveDraftProviderForModel,
   resolveDraftSessionProviderId,
   resolveNewTaskDefaultRoute,
   type DraftModelCalibrationInput,
 } from '../lib/draftModelCalibration';
 
-/**
- * 两个只取 model id 的薄壳 —— 校准现在同时给出 (模型, 来源)，而绝大多数用例只关心挑中了
- * 哪个模型。来源那一维由本文件末尾的「校准结果要带上供应商」一组用例直接断言原函数。
- */
 const pickId = (
   ...args: Parameters<typeof pickConnectedModelForAgent>
 ): string | null => pickConnectedModelForAgent(...args)?.model ?? null;
@@ -49,7 +43,6 @@ function provider(
   id: string,
   connected: boolean,
   models: Record<string, CatalogModel[]>,
-  /** 供应商准入类型；'subscription' 参与「优先订阅」排序（见 providersByPreference）。 */
   access: 'subscription' | 'managed' | 'api' = 'managed',
 ): ProviderView {
   const agents = Object.keys(models);
@@ -59,7 +52,6 @@ function provider(
     source: 'builtin',
     agents,
     models,
-    // Provider availability now requires an enabled runtime, not only an entry in `agents`.
     routing: Object.fromEntries(
       agents.map((agent) => [
         agent,
@@ -78,7 +70,6 @@ const gatewayWithoutOpus = provider('xd', true, {
 const disconnectedAnthropic = provider('anthropic', false, {
   'claude-code': [model('claude-opus-4-8')],
 });
-/** 已连接但零模型 —— 正是动态发现失败的 anthropic 的形态。 */
 const connectedButEmpty = provider('anthropic', true, { 'claude-code': [] });
 
 describe('pickConnectedModelForAgent', () => {
@@ -103,7 +94,6 @@ describe('pickConnectedModelForAgent', () => {
     expect(
       pickId([connectedButEmpty], 'claude-code', 'claude-opus-4-8'),
     ).toBeNull();
-    // 同时存在一个真有模型的来源时,挑那个。
     expect(
       pickId(
         [connectedButEmpty, gatewayWithoutOpus],
@@ -126,15 +116,11 @@ describe('pickConnectedModelForAgent', () => {
         model('claude-sonnet-5'),
       ],
     });
-    // preferredModelId 本身就是非聊天模型 → 不接受,落到第一个聊天模型
     expect(pickId([withNonChat], 'claude-code', 'gpt-image-2')).toBe('claude-sonnet-5');
-    // 首个可用模型兜底同样跳过非聊天模型
     expect(pickId([withNonChat], 'claude-code', 'claude-opus-4-8')).toBe('claude-sonnet-5');
   });
 
   it('用户自定义供应商显式配置的模型不被 id 启发式误杀(2026-07 review 第 25 轮)', () => {
-    // flux-image-x 的 id 撞上 /image/ 启发式,但它来自 source:'user' 的自定义供应商且
-    // group 是未知的 custom:*,isAgentSelectableModel 有意放行 —— 校准不得把它当能力模型跳过。
     const userProvider = {
       ...provider('custom-p', true, {
         'claude-code': [model('flux-image-x', { group: 'custom:custom-p' })],
@@ -146,7 +132,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('取该供应商模型里排序第一个,而不是清单里排前面的那个', () => {
-    // 产品定稿：「可用的里面选第一个」= 目录排序第一，不是数组顺序第一。
     const gateway = provider('xd', true, {
       'claude-code': [
         model('claude-haiku-4-5', { sortOrder: 9 }),
@@ -160,8 +145,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('供应商优先订阅的 —— 网关折扣路由排得再靠前也不当默认', () => {
-    // 折扣路由（codex/ 前缀）在目录里 sortOrder 比官方原版小。拍平所有模型排序会让默认
-    // 落到它：那要网关已连接才可用，计费也走网关而不是用户已经付过钱的订阅额度。
     const subscription = provider(
       'openai',
       true,
@@ -191,7 +174,6 @@ describe('pickConnectedModelForAgent', () => {
       'subscription',
     );
 
-    // 目录序 anthropic → openai，两家都是订阅 → 取 anthropic。
     expect(
       pickId([anthropic, openai], 'claude-code', 'claude-opus-4-8'),
     ).toBe('claude-opus-5');
@@ -207,8 +189,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('默认收起的模型不当默认 —— 用户在清单里看不到它', () => {
-    // 这正是旧代码写死 gpt-5.5 / gpt-5.4 的实际后果：两个值不一致，且都是目录里
-    // defaultEnabled:false 的条目，于是种子默认模型压根不在选择器里。
     const gateway = provider('xd', true, {
       codex: [
         model('gpt-5.4', { sortOrder: 1, defaultEnabled: false }),
@@ -229,7 +209,6 @@ describe('pickConnectedModelForAgent', () => {
   });
 
   it('默认模型可用时,排序与订阅优先都不得抢走它', () => {
-    // 第 1 步的优先级不能被择优逻辑破坏 —— 否则首屏会莫名换模型。
     const gateway = provider('xd', true, {
       'claude-code': [
         model('claude-opus-4-8', { sortOrder: 2 }),
@@ -245,7 +224,6 @@ describe('pickConnectedModelForAgent', () => {
     const models = [model('b', { sortOrder: 9 }), model('a', { sortOrder: 0 })];
     const gateway = provider('xd', true, { codex: models });
     pickId([gateway], 'codex', 'nonexistent');
-    // 展示层依赖 ProviderView 里的原始顺序，原地 sort 会把选择器的分组顺序搅乱。
     expect(models.map((m) => m.id)).toEqual(['b', 'a']);
   });
 });
@@ -284,7 +262,6 @@ describe('pickConnectedModelForAgent — newSessionDefault 标记优先（步骤
         ],
       }),
     ];
-    // 种子是可用的 opus-5，但目录/服务端把 deepseek 标为新对话默认 → 落到 deepseek。
     expect(pickId(providers, 'claude-code', 'claude-opus-5')).toBe('deepseek');
   });
 
@@ -472,14 +449,11 @@ describe('calibrateDraftModel', () => {
   });
 
   it('候选来源由调用方先过滤 —— SSH 草稿不该被推荐仅本地可桥接的来源', () => {
-    // 调用方(NewMakerDraftRoute)按 filterChatBridgedCodexProviders 先剔除 chat-bridged
-    // codex 来源;校准只在剩下的候选里挑,不会把远端根本路由不出去的模型选成默认。
     const localOnlyBridge = provider('chatgpt', true, {
       codex: [model('gpt-5.5-bridge')],
     });
     const routableEverywhere = provider('xd', true, { codex: [model('gpt-5.5')] });
 
-    // 未过滤(本地草稿):bridge 来源可用。
     expect(
       calibratedId({
         providers: [localOnlyBridge, routableEverywhere],
@@ -490,7 +464,6 @@ describe('calibrateDraftModel', () => {
       }),
     ).toBe('gpt-5.5-bridge');
 
-    // 已过滤(SSH 草稿):只会落到远端也能路由的来源。
     expect(
       calibratedId({
         providers: [routableEverywhere],
@@ -503,9 +476,6 @@ describe('calibrateDraftModel', () => {
   });
 
   it('候选须由调用方逐模型预过滤 —— 供应商级过滤盖不住同一供应商里的混合清单', () => {
-    // 同一个已连接供应商里既有订阅直连模型(远端 bridge 不可达)又有可路由模型。
-    // 过滤放在候选构造上而不是这里:同一份候选还要喂给来源解析,只在挑模型时过滤会让
-    // 来源解析仍看见被剔除的条目,从而选中一个用户已排除掉该模型的来源。
     const models = [model('chatgpt/gpt-5.5'), model('claude-sonnet-5')];
     const input = {
       agent: 'claude-code' as const,
@@ -514,7 +484,6 @@ describe('calibrateDraftModel', () => {
       providersLoading: false,
     };
 
-    // 本地草稿:候选未剔除,取清单里的第一个。
     expect(
       calibratedId({
         ...input,
@@ -522,7 +491,6 @@ describe('calibrateDraftModel', () => {
       }),
     ).toBe('chatgpt/gpt-5.5');
 
-    // SSH 草稿:候选已剔除订阅直连,落到真正可路由的模型。
     expect(
       calibratedId({
         ...input,
@@ -549,7 +517,6 @@ describe('calibrateDraftModel', () => {
   });
 
   it('某来源的模型被剔光后整条来源不再是候选,不会被解析成生效来源', () => {
-    // 调用方会把「过滤后零模型」的来源整条丢掉;这里断言即便传进来也不会被选中。
     const emptied = provider('xd', true, { 'claude-code': [] });
     const usable = provider('anthropic', true, { 'claude-code': [model('claude-sonnet-5')] });
     expect(
@@ -565,9 +532,6 @@ describe('calibrateDraftModel', () => {
 });
 
 describe('校准结果要带上供应商', () => {
-  // 回归 PR #1076 review:只交出 model id 时,下游 nativeDefaultSourceId 对 claude-code
-  // 无条件优先 XD 网关 —— 校准好的「anthropic 订阅提供的模型」会被重新指回网关,计费落
-  // 网关而不是用户已付费的订阅额度,「订阅优先」在最后一步被推翻。
   const anthropicSub = provider(
     'anthropic',
     true,
@@ -612,10 +576,6 @@ describe('校准结果要带上供应商', () => {
   });
 
   it('存量草稿里持久化的隐藏默认模型要被校准掉,而不是因「有来源提供」就留下', () => {
-    // 回归 PR #1076 review 第三轮:存量用户的草稿存着旧代码写死的 gpt-5.4 / gpt-5.5,
-    // 而这两个 id 在目录里都是 defaultEnabled:false。modelChosenByVendor 仍为 false,
-    // 正是这套校准要迁移的那批;只判「某来源提供它」会把它们原样留下,用户继续用一个
-    // 在默认选择器里看不到的模型。
     const gateway = provider('xd', true, {
       codex: [
         model('gpt-5.4', { sortOrder: 21, defaultEnabled: false }),
@@ -636,7 +596,6 @@ describe('校准结果要带上供应商', () => {
   });
 
   it('用户真选过的模型即便默认收起也一律不动', () => {
-    // chosenByUser 在 calibrateDraftModel 里更早短路 —— 上一条的收紧不能连坐到它。
     const gateway = provider('xd', true, {
       codex: [
         model('gpt-5.4', { sortOrder: 21, defaultEnabled: false }),
@@ -905,9 +864,9 @@ describe('factory defaults survive send-time calibration', () => {
   });
 
   it.each([null, 'openai'])('keeps startup visibility switches during calibration (source %s)', preferredProviderId => {
-    const openai = provider('openai', true, { codex: [model('gpt-6.1-sol'), model('gpt-6-astra')] }, 'subscription');
+    const openai = provider('openai', true, { codex: [model('gpt-6.2-sol'), model('gpt-6-astra')] }, 'subscription');
     const isModelEnabled = (agent: AgentKind, providerId: string, candidate: { id: string }) =>
-      !(agent === 'codex' && providerId === 'openai' && candidate.id === 'gpt-6.1-sol');
+      !(agent === 'codex' && providerId === 'openai' && candidate.id === 'gpt-6.2-sol');
     const startup = resolveNewMakerDefaultTuple({ providers: [openai], providersLoading: false,
       availableAgents: new Set(['codex']), availableAgentsLoaded: true, isModelEnabled });
     expect(startup).toMatchObject({ model: 'gpt-6-astra', providerId: 'openai' });
@@ -915,13 +874,10 @@ describe('factory defaults survive send-time calibration', () => {
       chosenByUser: false, preferredProviderId, providersLoading: false };
     expect(calibrateDraftModel({ ...input, isModelEnabled }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
-    // Reopening the switch makes the factory recommendation eligible again.
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => true }))
-      .toEqual({ model: 'gpt-6.1-sol', providerId: 'openai' });
-    // A hidden model explicitly selected by the user still wins.
-    expect(calibrateDraftModel({ ...input, model: 'gpt-6.1-sol', chosenByUser: true, isModelEnabled }))
-      .toEqual({ model: 'gpt-6.1-sol', providerId: null });
-    // Hiding every model must not disable the existing usable-route fallback.
+      .toEqual({ model: 'gpt-6.2-sol', providerId: 'openai' });
+    expect(calibrateDraftModel({ ...input, model: 'gpt-6.2-sol', chosenByUser: true, isModelEnabled }))
+      .toEqual({ model: 'gpt-6.2-sol', providerId: null });
     expect(calibrateDraftModel({ ...input, isModelEnabled: () => false }))
       .toEqual({ model: 'gpt-6-astra', providerId: 'openai' });
   });
@@ -943,5 +899,570 @@ describe('factory defaults survive send-time calibration', () => {
       .toEqual({ model: 'z-ai/glm-5.3-flash', providerId: null });
     expect(resolveNewTaskDefaultRoute({ providers: [gateway], agent: 'pi' }))
       .toEqual({ model: 'auto', providerId: 'xd' });
+  });
+});
+
+describe('模型组 Auto：服务端决定默认与来源', () => {
+  const pool = (
+    id: string,
+    models: CatalogModel[],
+    source: ProviderView['source'] = 'organization',
+  ) => ({ ...provider(id, true, { pi: models }), source }) as ProviderView;
+  const groupAuto = (marked: boolean) =>
+    model('auto/group-1', marked ? { newSessionDefault: ['pi'] } : {});
+
+  const oldPoolDraft = { model: 'pool-model', providerId: 'org-pool', chosenByUser: false };
+  const expectedPoolRoute = { model: 'pool-model', providerId: 'org-pool' };
+  const routesForDraft = (providers: ProviderView[], draft = oldPoolDraft) => ({
+    calibration: calibrateDraftModel({
+      providers,
+      agent: 'pi',
+      model: draft.model,
+      chosenByUser: draft.chosenByUser,
+      preferredProviderId: draft.providerId,
+      providersLoading: false,
+    }),
+    unattended: resolveNewTaskDefaultRoute({ providers, agent: 'pi', draft }),
+  });
+
+  it('旧目录只有预设 auto 时，两个入口都保留未手选的号池草稿来源', () => {
+    const providers = [
+      provider('xd', true, { pi: [model('auto', { newSessionDefault: ['pi'] })] }),
+      pool('org-pool', [model('pool-model')]),
+    ];
+    expect(routesForDraft(providers)).toEqual({
+      calibration: expectedPoolRoute,
+      unattended: expectedPoolRoute,
+    });
+  });
+
+  it.each([
+    ['未标默认', {}, {}],
+    ['只标其它引擎', { newSessionDefault: ['codex'] }, {}],
+    ['模型停用', { newSessionDefault: ['pi'], disabled: true }, {}],
+    ['模型退役', { newSessionDefault: ['pi'], status: 'retired' }, {}],
+    ['默认不可见', { newSessionDefault: ['pi'], defaultEnabled: false }, {}],
+    ['不可用于聊天', { newSessionDefault: ['pi'], mode: 'image_generation' }, {}],
+    ['需要付费', { newSessionDefault: ['pi'], availability: 'requires_payment' }, {}],
+    ['来源未连接', { newSessionDefault: ['pi'] }, { connected: false }],
+    ['来源停用', { newSessionDefault: ['pi'] }, { suspended: true }],
+  ] satisfies Array<[string, Partial<CatalogModel>, Partial<ProviderView>]>)(
+    '%s的组 Auto 不授权跨来源校准',
+    (_label, modelPatch, providerPatch) => {
+      const providers = [
+        provider('xd', true, { pi: [model('auto')] }),
+        pool('org-pool', [model('pool-model')]),
+        { ...pool('org-other', [model('auto/group-1', modelPatch)]), ...providerPatch },
+      ];
+      expect(routesForDraft(providers)).toEqual({
+        calibration: expectedPoolRoute,
+        unattended: expectedPoolRoute,
+      });
+    },
+  );
+
+  it('本地隐藏的组 Auto 不授权校准，用户重新显示后才跟随其默认', () => {
+    const providers = [
+      provider('xd', true, { pi: [model('auto'), groupAuto(true)] }),
+      pool('org-pool', [model('pool-model')]),
+    ];
+    for (const visible of [false, true]) {
+      expect(
+        calibrateDraftModel({
+          providers,
+          agent: 'pi',
+          ...oldPoolDraft,
+          preferredProviderId: 'org-pool',
+          providersLoading: false,
+          isModelEnabled: (_agent, _provider, candidate) =>
+            candidate.id !== 'auto/group-1' || visible,
+        }),
+      ).toEqual(visible ? { model: 'auto/group-1', providerId: 'xd' } : expectedPoolRoute);
+    }
+  });
+
+  it.each([false, true])(
+    '平台组默认生效，双来源标记=%s 时仍按平台与 sortOrder 取舍',
+    (poolMarked) => {
+      const providers = [
+        pool('org-pool', [model('pool-model'), ...(poolMarked ? [groupAuto(true)] : [])]),
+        provider('xd', true, {
+          pi: [
+            model('auto/platform-later', { newSessionDefault: ['pi'], sortOrder: 20 }),
+            model('auto/platform-first', { newSessionDefault: ['pi'], sortOrder: 10 }),
+            model('auto'),
+          ],
+        }),
+      ];
+      const expected = { model: 'auto/platform-first', providerId: 'xd' };
+      expect(routesForDraft(providers)).toEqual({ calibration: expected, unattended: expected });
+      expect(
+        resolveNewTaskDefaultRoute({
+          providers,
+          agent: 'pi',
+          draft: oldPoolDraft,
+          requiredProviderId: 'org-pool',
+        }),
+      ).toEqual(poolMarked ? { model: 'auto/group-1', providerId: 'org-pool' } : expectedPoolRoute);
+    },
+  );
+
+  it('草稿已记着组 Auto 时，撤销组默认仍能跨来源回退到预设 auto', () => {
+    const providers = [
+      provider('xd', true, { pi: [model('auto')] }),
+      pool('org-pool', [model('pool-model')]),
+    ];
+    const expected = { model: 'auto', providerId: 'xd' };
+    expect(routesForDraft(providers, { ...oldPoolDraft, model: 'auto/group-removed' })).toEqual({
+      calibration: expected,
+      unattended: expected,
+    });
+  });
+
+  it.each(['缺少手选标记', '空手选标记'])(
+    '旧版持久化草稿（%s）经过真实读取和规范化后仍保留号池',
+    (snapshotKind) => {
+      const owner = `legacy-pool-${snapshotKind}`;
+      const key = `xdt:newMakerDraft:v1:${encodeURIComponent(owner)}`;
+      const raw = JSON.stringify({
+        vendor: 'pi',
+        lastByVendor: { pi: { model: 'pool-model', providerId: 'org-pool' } },
+        ...(snapshotKind === '空手选标记' ? { modelChosenByVendor: {} } : {}),
+      });
+      vi.stubGlobal('window', {
+        localStorage: { getItem: (name: string) => (name === key ? raw : null) },
+      });
+      try {
+        setNewMakerDraftOwner(owner);
+        const providers = [
+          provider('xd', true, { pi: [model('auto')] }),
+          pool('org-pool', [model('pool-model')]),
+        ];
+        for (const stored of [getDraft(), getDraftForPreferenceSync()]) {
+          expect(stored.modelChosenByVendor.pi).toBeUndefined();
+          expect(
+            routesForDraft(providers, {
+              model: stored.lastByVendor.pi.model,
+              providerId: stored.lastByVendor.pi.providerId!,
+              chosenByUser: stored.modelChosenByVendor.pi === true,
+            }),
+          ).toEqual({ calibration: expectedPoolRoute, unattended: expectedPoolRoute });
+        }
+      } finally {
+        setNewMakerDraftOwner(null);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('上次自动落点不钉住默认：服务端改标号池里的组 Auto 后，校准与无人值守入口同步跟随', () => {
+    const gateway = provider('xd', true, { pi: [model('auto')] });
+    const byok = pool('org-pool', [model('pool-model'), groupAuto(true)]);
+    const providers = [gateway, byok];
+    const expected = { model: 'auto/group-1', providerId: 'org-pool' };
+    expect(
+      calibrateDraftModel({
+        providers,
+        agent: 'pi',
+        model: 'auto',
+        chosenByUser: false,
+        preferredProviderId: 'xd',
+        providersLoading: false,
+      }),
+    ).toEqual(expected);
+    expect(
+      resolveNewTaskDefaultRoute({
+        providers,
+        agent: 'pi',
+        draft: { model: 'auto', providerId: 'xd', chosenByUser: false },
+      }),
+    ).toEqual(expected);
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'pi' })).toEqual(expected);
+  });
+
+  it('组 Auto 从号池挪到 Cindy AI 后，按新来源继续，不退成号池里的其它模型', () => {
+    const gateway = provider('xd', true, { pi: [model('auto'), groupAuto(true)] });
+    const byok = pool('org-pool', [model('pool-model')]);
+    const providers = [gateway, byok];
+    const expected = { model: 'auto/group-1', providerId: 'xd' };
+    expect(
+      calibrateDraftModel({
+        providers,
+        agent: 'pi',
+        model: 'auto/group-1',
+        chosenByUser: false,
+        preferredProviderId: 'org-pool',
+        providersLoading: false,
+      }),
+    ).toEqual(expected);
+    expect(
+      resolveNewTaskDefaultRoute({
+        providers,
+        agent: 'pi',
+        draft: { model: 'auto/group-1', providerId: 'org-pool', chosenByUser: false },
+      }),
+    ).toEqual(expected);
+    expect(
+      resolveNewTaskDefaultRoute({
+        providers,
+        agent: 'pi',
+        draft: { model: 'auto/group-1', providerId: 'org-pool', chosenByUser: true },
+      }),
+    ).toEqual(expected);
+  });
+
+  it('用户自己接的供应商不参与 Cindy 来源之间的改道', () => {
+    const gateway = provider('xd', true, { pi: [model('auto'), groupAuto(true)] });
+    const custom = pool('custom-litellm', [model('custom-model')], 'user');
+    expect(
+      calibrateDraftModel({
+        providers: [gateway, custom],
+        agent: 'pi',
+        model: 'custom-model',
+        chosenByUser: false,
+        preferredProviderId: 'custom-litellm',
+        providersLoading: false,
+      }),
+    ).toEqual({ model: 'custom-model', providerId: 'custom-litellm' });
+  });
+
+  it('用户手动选过的模型不被服务端默认覆盖', () => {
+    const gateway = provider('xd', true, { pi: [model('auto'), groupAuto(true)] });
+    const byok = pool('org-pool', [model('pool-model')]);
+    const providers = [gateway, byok];
+    expect(
+      calibrateDraftModel({
+        providers,
+        agent: 'pi',
+        model: 'pool-model',
+        chosenByUser: true,
+        preferredProviderId: 'org-pool',
+        providersLoading: false,
+      }),
+    ).toEqual({ model: 'pool-model', providerId: null });
+    expect(
+      resolveNewTaskDefaultRoute({
+        providers,
+        agent: 'pi',
+        draft: { model: 'pool-model', providerId: 'org-pool', chosenByUser: true },
+      }),
+    ).toEqual({ model: 'pool-model', providerId: 'org-pool' });
+  });
+
+  it('Auto 从两份目录都消失：不崩，落到记着的来源里仍可用的模型', () => {
+    const gateway = provider('xd', true, { pi: [model('z-ai/glm-5.3-flash')] });
+    const byok = pool('org-pool', [model('pool-model')]);
+    const providers = [gateway, byok];
+    for (const chosenByUser of [false, true]) {
+      expect(
+        resolveNewTaskDefaultRoute({
+          providers,
+          agent: 'pi',
+          draft: { model: 'auto/group-1', providerId: 'org-pool', chosenByUser },
+        }),
+      ).toEqual({ model: 'pool-model', providerId: 'org-pool' });
+    }
+    expect(
+      calibrateDraftModel({
+        providers,
+        agent: 'pi',
+        model: 'auto/group-1',
+        chosenByUser: false,
+        preferredProviderId: 'org-pool',
+        providersLoading: false,
+      }),
+    ).toEqual({ model: 'pool-model', providerId: 'org-pool' });
+  });
+
+  it('回归：订阅、自定义供应商、个人用户与预设 auto 的默认不变', () => {
+    const personal = provider('xd', true, {
+      pi: [model('z-ai/glm-5.3-flash', { newSessionDefault: ['pi'] }), model('auto')],
+    });
+    expect(resolveNewTaskDefaultRoute({ providers: [personal], agent: 'pi' })).toEqual({
+      model: 'auto',
+      providerId: 'xd',
+    });
+    const openai = provider('openai', true, { codex: [model('gpt-6.2-sol')] }, 'subscription');
+    expect(resolveNewTaskDefaultRoute({ providers: [openai, personal], agent: 'codex' })).toEqual({
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+    });
+    const custom = pool('custom-litellm', [model('custom-model')], 'user');
+    expect(
+      resolveNewTaskDefaultRoute({
+        providers: [personal, custom],
+        agent: 'pi',
+        draft: { model: 'custom-model', providerId: 'custom-litellm', chosenByUser: true },
+      }),
+    ).toEqual({ model: 'custom-model', providerId: 'custom-litellm' });
+  });
+
+  it('新建任务提交时，Auto 已挪走的旧来源换成解析出的新来源；其它显式来源原样提交', () => {
+    const gateway = provider('xd', true, { pi: [model('auto'), groupAuto(true)] });
+    const byok = pool('org-pool', [model('pool-model')]);
+    const custom = pool('custom-litellm', [model('custom-model')], 'user');
+    const providers = [gateway, byok, custom];
+    expect(
+      resolveDraftSessionProviderId({
+        providers,
+        agent: 'pi',
+        model: 'auto/group-1',
+        explicitProviderId: 'org-pool',
+        effectiveProviderId: 'xd',
+      }),
+    ).toBe('xd');
+    expect(
+      resolveDraftSessionProviderId({
+        providers,
+        agent: 'pi',
+        model: 'auto/group-1',
+        explicitProviderId: 'org-pool',
+        effectiveProviderId: null,
+      }),
+    ).toBe('org-pool');
+    expect(
+      resolveDraftSessionProviderId({
+        providers,
+        agent: 'pi',
+        model: 'auto/group-1',
+        explicitProviderId: 'custom-litellm',
+        effectiveProviderId: 'xd',
+      }),
+    ).toBe('custom-litellm');
+  });
+});
+
+describe('resolveDraftEffectiveProviderId', () => {
+  const sonnet = model('claude-sonnet-5-5');
+  const anthropic = provider('anthropic', true, { 'claude-code': [sonnet] }, 'subscription');
+  const xd = provider('xd', true, { 'claude-code': [sonnet] }, 'managed');
+
+  it('草稿没存来源时按校准结果(订阅优先)解析，而不是按模型 id 直接取原生默认的 XD', () => {
+    const args = {
+      providers: [xd, anthropic],
+      agent: 'claude-code' as AgentKind,
+      model: 'claude-sonnet-5-5',
+      providerId: null,
+      chosenByUser: false,
+    };
+    expect(resolveDraftEffectiveProviderId(args)).toBe('anthropic');
+  });
+
+  it('草稿存了仍然可用的来源时原样返回', () => {
+    expect(
+      resolveDraftEffectiveProviderId({
+        providers: [xd, anthropic],
+        agent: 'claude-code',
+        model: 'claude-sonnet-5-5',
+        providerId: 'xd',
+        chosenByUser: true,
+      }),
+    ).toBe('xd');
+  });
+
+  it('用户隐藏了出厂推荐模型时跟随新建页的可见性谓词，落到下一个可用来源', () => {
+    const base = {
+      providers: [
+        provider('anthropic', true, { 'claude-code': [model('claude-opus-5-5')] }, 'subscription'),
+        provider('xai', true, { 'claude-code': [model('grok-4.6')] }, 'subscription'),
+      ],
+      agent: 'claude-code' as AgentKind,
+      model: 'claude-opus-5-5',
+      providerId: null,
+      chosenByUser: false,
+    };
+    const hideOpus = (_agent: AgentKind, _providerId: string, m: { id: string }) =>
+      m.id !== 'claude-opus-5-5';
+    expect(resolveDraftEffectiveProviderId(base)).toBe('anthropic');
+    expect(resolveDraftEffectiveProviderId({ ...base, isModelEnabled: hideOpus })).toBe('xai');
+  });
+
+  it('没有任何来源提供该模型时返回 null', () => {
+    expect(
+      resolveDraftEffectiveProviderId({
+        providers: [],
+        agent: 'claude-code',
+        model: 'claude-sonnet-5-5',
+        providerId: null,
+        chosenByUser: false,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('resolveDraftProviderForModel', () => {
+  const healthySource = provider('healthy', true, { 'claude-code': [model('claude-sonnet-5')] });
+  const otherSource = provider('other', true, { 'claude-code': [model('claude-opus-5-5')] });
+  const offlineSource = provider('offline', false, { 'claude-code': [model('claude-sonnet-5')] });
+  const disabledModelSource = provider('disabled-model', true, {
+    'claude-code': [{ ...model('claude-sonnet-5'), disabled: true } as unknown as CatalogModel],
+  });
+
+  it('播种来源确实提供最终型号时保留它', () => {
+    expect(
+      resolveDraftProviderForModel('healthy', 'claude-sonnet-5', [healthySource, otherSource], 'claude-code'),
+    ).toBe('healthy');
+  });
+
+  it('播种来源不提供最终型号时不保留它(发送侧会原样带上这个来源)', () => {
+    expect(
+      resolveDraftProviderForModel('healthy', 'claude-opus-5-5', [healthySource, otherSource], 'claude-code'),
+    ).toBeNull();
+    expect(
+      resolveDraftProviderForModel('other', 'claude-opus-5-5', [healthySource, otherSource], 'claude-code'),
+    ).toBe('other');
+  });
+
+  it('来源断连时保留它:连接状态不是「不提供」,丢掉就会静默换成另一家账号', () => {
+    expect(
+      resolveDraftProviderForModel('offline', 'claude-sonnet-5', [offlineSource], 'claude-code'),
+    ).toBe('offline');
+  });
+
+  it('该型号条目被停用时不保留它(目录明确说这家不提供这个型号)', () => {
+    expect(
+      resolveDraftProviderForModel(
+        'disabled-model',
+        'claude-sonnet-5',
+        [disabledModelSource],
+        'claude-code',
+      ),
+    ).toBeNull();
+  });
+
+  it('目录里查不到这个来源时保留它(旧被控端没有目录,无法证明它不提供)', () => {
+    expect(
+      resolveDraftProviderForModel('healthy', 'claude-sonnet-5', [], 'claude-code'),
+    ).toBe('healthy');
+    expect(
+      resolveDraftProviderForModel('gone', 'claude-sonnet-5', [healthySource], 'claude-code'),
+    ).toBe('gone');
+  });
+
+  it('型号或来源为空时返回 null', () => {
+    expect(resolveDraftProviderForModel(null, 'claude-sonnet-5', [healthySource], 'claude-code')).toBeNull();
+    expect(resolveDraftProviderForModel('healthy', null, [healthySource], 'claude-code')).toBeNull();
+  });
+});
+
+describe('filterHealthyDraftProviders', () => {
+  const healthySource = provider('healthy', true, { 'claude-code': [model('claude-sonnet-5')] });
+  const brokenSource = {
+    ...provider('broken', true, { 'claude-code': [model('claude-haiku-4-5')] }),
+    modelDiscoveryFailure: { kind: 'unauthorized' },
+  } as unknown as ProviderView;
+
+  it('发现失败的来源不参与默认值(首条消息必然失败)', () => {
+    expect(
+      filterHealthyDraftProviders([brokenSource, healthySource]).map((provider) => provider.id),
+    ).toEqual(['healthy']);
+  });
+
+  it('用户为这个目标记下的来源照旧保留(他选的就该生效)', () => {
+    expect(
+      filterHealthyDraftProviders([brokenSource, healthySource], 'broken').map((provider) => provider.id),
+    ).toEqual(['broken', 'healthy']);
+  });
+
+  it('全部来源都在失败态时退回完整候选(没有更好的选择)', () => {
+    expect(filterHealthyDraftProviders([brokenSource]).map((provider) => provider.id)).toEqual(['broken']);
+  });
+});
+
+describe('resolveDraftFastProviderId', () => {
+  const healthySource = provider('healthy', true, { 'claude-code': [model('claude-sonnet-5')] });
+  const otherSource = provider('other', true, { 'claude-code': [model('claude-opus-5-5')] });
+
+  it('播种来源提供最终型号时按它判定(Fast 是 per-provider 能力)', () => {
+    expect(
+      resolveDraftFastProviderId('healthy', 'claude-sonnet-5', [healthySource, otherSource], 'claude-code', 'other'),
+    ).toBe('healthy');
+  });
+
+  it('播种来源不提供最终型号时用最终算出来的那家,而不是把别家的结论带过来', () => {
+    expect(
+      resolveDraftFastProviderId('healthy', 'claude-opus-5-5', [healthySource, otherSource], 'claude-code', 'other'),
+    ).toBe('other');
+  });
+
+  it('播种来源与最终来源都没有时返回 null', () => {
+    expect(
+      resolveDraftFastProviderId('healthy', 'claude-opus-5-5', [healthySource], 'claude-code', null),
+    ).toBeNull();
+  });
+});
+
+describe('xAI Grok fallback-only default policy', () => {
+  const xaiSub = {
+    ...provider(
+      'xai',
+      true,
+      {
+        'claude-code': [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+        codex: [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+        pi: [
+          model('grok-4.6', { sortOrder: 2 }),
+          model('grok-4.7', { sortOrder: 1 }),
+        ],
+      },
+      'subscription',
+    ),
+    auth: { method: 'oauth', native: 'xai' },
+  } as unknown as ProviderView;
+  const gateway = provider(
+    'xd',
+    true,
+    {
+      'claude-code': [model('claude-sonnet-4-6', { sortOrder: 1 })],
+      codex: [model('gpt-5.4', { sortOrder: 1 })],
+      pi: [model('auto', { sortOrder: 1 })],
+    },
+    'managed',
+  );
+  const customApi = provider(
+    'custom-api',
+    true,
+    {
+      'claude-code': [model('custom-claude', { sortOrder: 1 })],
+    },
+    'api',
+  );
+
+  it('never picks xAI Grok automatically when Cindy Gateway or another provider is connected', () => {
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const picked = pickConnectedModelForAgent([xaiSub, gateway], agent, 'nonexistent-model');
+      expect(picked?.providerId).toBe('xd');
+      expect(picked?.model).not.toContain('grok');
+    }
+
+    const withApi = pickConnectedModelForAgent([xaiSub, customApi], 'claude-code', 'nonexistent-model');
+    expect(withApi).toEqual({ providerId: 'custom-api', model: 'custom-claude' });
+  });
+
+  it('falls back to xAI using catalog sortOrder only when no other provider has selectable models', () => {
+    const sole = pickConnectedModelForAgent([xaiSub], 'claude-code', 'grok-4.6');
+    expect(sole).toEqual({ providerId: 'xai', model: 'grok-4.7' });
+  });
+
+  it.each([null, 'xai'])('replaces an old automatic Grok selection with provider %s', (providerId) => {
+    const providers = [xaiSub, customApi];
+    const draft = { model: 'grok-4.6', providerId, chosenByUser: false };
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', draft }))
+      .toEqual({ providerId: 'custom-api', model: 'custom-claude' });
+  });
+
+  it('keeps Grok when the user chose it or the route requires xAI', () => {
+    const providers = [xaiSub, customApi];
+    const draft = { model: 'grok-4.6', providerId: 'xai', chosenByUser: true };
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', draft }))
+      .toEqual({ providerId: 'xai', model: 'grok-4.6' });
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', requiredProviderId: 'xai' }))
+      .toEqual({ providerId: 'xai', model: 'grok-4.7' });
   });
 });

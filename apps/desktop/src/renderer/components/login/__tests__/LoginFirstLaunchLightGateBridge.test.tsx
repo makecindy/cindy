@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * LoginFirstLaunchLightGateBridge 回归测试(主题跟随 §16.5 / Greptile Finding 2):
- * 认证恢复后已登录(canEnterApp)时结束首启亮色门,避免 renderer localStorage 被清空
- * 但主进程仍持有会话时整个已登录会话被永久锁亮色;未登录或 auth 未恢复时不结束门,
- * 保持登录全程亮色的设计语义(门仍由 LoginPage 卸载结束)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
 

@@ -315,7 +315,57 @@
 -}
 --- a/src/responses/custom-tool-compat.ts
 +++ b/src/responses/custom-tool-compat.ts
-@@ -153,7 +153,9 @@
+@@ -13,8 +13,9 @@
+ function routedCustomToolPassesThrough(
+   name: string,
+   supportsResponsesCustomTools: boolean | undefined,
++  passthroughNames: ReadonlySet<string> = ROUTED_CUSTOM_TOOL_PASSTHROUGH,
+ ): boolean {
+-  return supportsResponsesCustomTools !== false && ROUTED_CUSTOM_TOOL_PASSTHROUGH.has(name);
++  return supportsResponsesCustomTools !== false && passthroughNames.has(name);
+ }
+
+ function isPlainObject(value: unknown): value is Record<string, unknown> {
+@@ -88,6 +89,7 @@
+   body: unknown,
+   supportsResponsesCustomTools?: boolean,
+   passthrough = false,
++  passthroughNames?: ReadonlySet<string>,
+ ): Set<string> {
+   const names = new Set<string>();
+   const groups = collectResponsesToolGroups(body);
+@@ -108,7 +110,7 @@
+       if (
+         tool.type === "custom"
+         && typeof tool.name === "string"
+-        && routedCustomToolPassesThrough(tool.name, supportsResponsesCustomTools) === passthrough
++        && routedCustomToolPassesThrough(tool.name, supportsResponsesCustomTools, passthroughNames) === passthrough
+       ) {
+         names.add(tool.name);
+         continue;
+@@ -121,7 +123,7 @@
+           isPlainObject(child)
+           && child.type === "custom"
+           && typeof child.name === "string"
+-          && routedCustomToolPassesThrough(child.name, supportsResponsesCustomTools) === passthrough
++          && routedCustomToolPassesThrough(child.name, supportsResponsesCustomTools, passthroughNames) === passthrough
+           && (!passthrough || tool.name === BUILTIN_FUNCTIONS_NAMESPACE)
+           && !(tool.name === BUILTIN_FUNCTIONS_NAMESPACE && bareWireNames.has(child.name))
+         ) names.add(customToolWireName(tool.name, child.name));
+@@ -138,6 +140,7 @@
+ export function collectRoutedCustomToolNames(
+   body: unknown,
+   supportsResponsesCustomTools?: boolean,
++  passthroughNames?: ReadonlySet<string>,
+ ): Set<string> {
+   const names = new Set<string>();
+   const visit = (value: unknown): void => {
+@@ -149,11 +152,13 @@
+     if (
+       value.type === "custom"
+       && typeof value.name === "string"
+-      && !routedCustomToolPassesThrough(value.name, supportsResponsesCustomTools)
++      && !routedCustomToolPassesThrough(value.name, supportsResponsesCustomTools, passthroughNames)
      ) {
        names.add(value.name);
      }
@@ -326,16 +376,16 @@
    };
    visit(body);
    return names;
-@@ -173,7 +175,7 @@
+@@ -173,7 +178,7 @@
    ) {
      out.add(value.call_id);
    }
 -  for (const entry of Object.values(value)) collectConvertedCallIds(entry, names, out);
 +  if (Array.isArray(value.input)) collectConvertedCallIds(value.input, names, out);
  }
- 
+
  function rewriteForUpstream(
-@@ -234,7 +236,8 @@
+@@ -234,7 +239,8 @@
    let changed = false;
    const next: Record<string, unknown> = {};
    for (const [key, entry] of Object.entries(value)) {
@@ -345,6 +395,23 @@
      next[key] = rewritten;
      changed ||= rewritten !== entry;
    }
+@@ -244,13 +250,14 @@
+ export function rewriteRoutedCustomToolsForUpstream(
+   body: unknown,
+   supportsResponsesCustomTools?: boolean,
++  passthroughNames?: ReadonlySet<string>,
+ ): {
+   body: unknown;
+   names: Set<string>;
+   repairNames: Set<string>;
+ } {
+-  const conversionNames = collectRoutedCustomToolNames(body, supportsResponsesCustomTools);
+-  const names = collectRoutedCustomToolWireNames(body, supportsResponsesCustomTools);
++  const conversionNames = collectRoutedCustomToolNames(body, supportsResponsesCustomTools, passthroughNames);
++  const names = collectRoutedCustomToolWireNames(body, supportsResponsesCustomTools, false, passthroughNames);
+   const repairNames = collectRoutedCustomToolWireNames(body, supportsResponsesCustomTools, true);
+   for (const name of repairNames) {
+     if (!toolChoiceAllowsRoutedCustomTool(body, name, repairNames)) repairNames.delete(name);
 --- a/src/server/relay.ts
 +++ b/src/server/relay.ts
 @@ -1,1484 +1,2 @@
@@ -1959,3 +2026,337 @@
 -} from "./types/accounts";
 +export * from "./types/tools";
 +export type * from "./types/provider";
+--- a/src/responses/namespace-tool-compat.ts
++++ b/src/responses/namespace-tool-compat.ts
+@@ -1,6 +1,6 @@
+ import { dottedToolName, namespacedToolName } from "../types";
+ import { collectResponsesToolGroups } from "./tool-groups";
+-import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous } from "./tool-name-aliases";
++import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous, wireToolInnerName } from "./tool-name-aliases";
+
+ export interface RoutedNamespaceToolIdentity {
+   namespace: string;
+@@ -107,22 +107,50 @@
+ /** Two distinct logical tools would occupy one wire name; the caller maps this to a 400. */
+ export class NamespaceToolCollisionError extends Error {}
+
+-function buildRewritePlan(groups: readonly unknown[][]): NamespaceRewritePlan {
++function buildRewritePlan(groups: readonly unknown[][], disambiguate: boolean): NamespaceRewritePlan {
+   const aliases = new Map<string, RoutedNamespaceToolIdentity>();
+   const bareWireNames = new Set<string>();
++  const canonicalWireNames = new Set<string>();
+   const identities = new Map<string, string>();
+   const selectors = new Map<string, string | null>();
+   const wireOwners = new Map<string, string>();
++  const reserved = new Set<string>();
++
++  // Reserve every natural spelling before allocating aliases, including declarations in
++  // later additional_tools groups. An alias must not steal another tool's ordinary name.
++  for (const group of groups) for (const tool of group) {
++    const name = wireToolInnerName(tool);
++    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) reserved.add(name);
++    const parsed = parseNamespaceGroup(tool);
++    if (parsed) for (const child of parsed.children) {
++      // Bare tool_choice references can name a child by its original logical name.
++      reserved.add(child.name as string);
++      reserved.add(loweredWireName(parsed.namespace, child.name as string));
++    }
++  }
+
+   for (const group of groups) {
+     for (const tool of group) {
+-      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(tool.name)) {
++      const name = wireToolInnerName(tool);
++      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) {
+         // A bare declaration is the reserved group's flattened form, so it claims that identity:
+         // declaring the same tool both ways is the duplicate the parser already tolerates, not a
+         // collision, and `promoteClientLoadedTools` produces exactly that shape.
+-        wireOwners.set(tool.name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, tool.name));
+-        bareWireNames.add(tool.name);
+-        addSelector(selectors, tool.name, tool.name);
++        wireOwners.set(name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name));
++        bareWireNames.add(name);
++        canonicalWireNames.add(name);
++        addSelector(selectors, name, name);
++      }
++      // Codex's reserved group is another representation of bare tools. Claim its
++      // names before ordinary namespaces, but do not mark its declarations emitted.
++      const parsed = disambiguate ? parseNamespaceGroup(tool) : undefined;
++      if (parsed?.namespace === BUILTIN_FUNCTIONS_NAMESPACE) {
++        for (const child of parsed.children) {
++          const name = child.name as string;
++          wireOwners.set(name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name));
++          canonicalWireNames.add(name);
++          addSelector(selectors, name, name);
++        }
+       }
+     }
+   }
+@@ -134,18 +162,29 @@
+       for (const child of parsed.children) {
+         const childName = child.name as string;
+         const identity = loweredIdentity(parsed.namespace, childName);
+-        const wireName = loweredWireName(parsed.namespace, childName);
++        let wireName = identities.get(identity) ?? loweredWireName(parsed.namespace, childName);
+         const owner = wireOwners.get(wireName);
+         if (owner !== undefined && owner !== identity) {
+-          throw new NamespaceToolCollisionError(
+-            `namespace tool wire-name collision for "${wireName}"; rename one of the colliding tools`,
+-          );
++          if (!disambiguate) {
++            throw new NamespaceToolCollisionError(
++              `namespace tool wire-name collision for "${wireName}"; rename one of the colliding tools`,
++            );
++          }
++          const prefix = wireName;
++          let suffix = 2;
++          do {
++            const tail = `_${suffix++}`;
++            wireName = `${prefix.slice(0, 64 - tail.length)}${tail}`;
++          } while (reserved.has(wireName));
++          reserved.add(wireName);
+         }
+         wireOwners.set(wireName, identity);
+         identities.set(identity, wireName);
++        // A bare declaration owns its literal selector even if a namespace child's
++        // original flattened spelling collides with it.
+         addSelector(selectors, wireName, wireName);
+         addSelector(selectors, `${parsed.namespace}.${childName}`, wireName);
+-        addSelector(selectors, childName, wireName);
++        if (!disambiguate || !canonicalWireNames.has(childName)) addSelector(selectors, childName, wireName);
+         if (parsed.namespace !== BUILTIN_FUNCTIONS_NAMESPACE) {
+           // A child declared `custom` stays custom; everything else lowers to a
+           // function, which is how `buildTools` flattens it upstream.
+@@ -192,12 +231,13 @@
+       }
+       continue;
+     }
+-    if (isPlainObject(tool) && isRepresentableName(tool.name)) {
+-      if (emitted.has(tool.name)) {
++    const name = wireToolInnerName(tool);
++    if (isRepresentableName(name)) {
++      if (emitted.has(name)) {
+         changed = true;
+         continue;
+       }
+-      emitted.add(tool.name);
++      emitted.add(name);
+     }
+     rewritten.push(tool);
+   }
+@@ -344,13 +384,16 @@
+ export function rewriteRoutedNamespaceToolsForUpstream(
+   body: unknown,
+   convertedCustomToolNames?: ReadonlySet<string>,
++  disambiguate = false,
+ ): {
+   body: unknown;
+   aliases: Map<string, RoutedNamespaceToolIdentity>;
++  declarations: Map<string, RoutedNamespaceToolIdentity>;
+ } {
+-  if (!isPlainObject(body)) return { body, aliases: new Map() };
++  if (!isPlainObject(body)) return { body, aliases: new Map(), declarations: new Map() };
+   const groups = collectResponsesToolGroups(body);
+-  const plan = buildRewritePlan(groups);
++  const plan = buildRewritePlan(groups, disambiguate);
++  const declarations = new Map(plan.aliases);
+
+   // Deliberately not gated on the plan being non-empty: a turn whose catalog is absent can still
+   // replay call items carrying a private `namespace`.
+@@ -392,17 +435,20 @@
+       ...(toolChoice !== body.tool_choice ? { tool_choice: toolChoice } : {}),
+     },
+     aliases,
++    declarations,
+   };
+ }
+
+ export function restoreRoutedNamespaceCalls(
+   value: unknown,
+   aliases: RoutedNamespaceToolAliases,
++  originalCoordinates: ReadonlySet<string> = new Set([...aliases.values()].map(identity =>
++    namespaceIdentity(identity.namespace, identity.name))),
+ ): { value: unknown; changed: boolean } {
+   if (Array.isArray(value)) {
+     let changed = false;
+     const restored = value.map(entry => {
+-      const result = restoreRoutedNamespaceCalls(entry, aliases);
++      const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
+       changed ||= result.changed;
+       return result.value;
+     });
+@@ -413,7 +459,7 @@
+   let changed = false;
+   const restored: Record<string, unknown> = {};
+   for (const [key, entry] of Object.entries(value)) {
+-    const result = restoreRoutedNamespaceCalls(entry, aliases);
++    const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
+     restored[key] = result.value;
+     changed ||= result.changed;
+   }
+@@ -421,6 +467,9 @@
+   if (
+     (value.type === "function_call" || value.type === "custom_tool_call")
+     && typeof value.name === "string"
++    // An explicit declared coordinate wins over another tool's alias spelling.
++    && !(typeof value.namespace === "string"
++      && originalCoordinates.has(namespaceIdentity(value.namespace, value.name)))
+   ) {
+     const identity = aliases.get(value.name);
+     if (identity
+--- a/src/responses/function-call-compat.ts
++++ b/src/responses/function-call-compat.ts
+@@ -1,5 +1,4 @@
+ import { coerceIntegerToolArguments } from "../lib/tool-argument-integers";
+-import { namespacedToolName } from "../types/tools";
+ import { rewriteRoutedNamespaceToolsForUpstream } from "./namespace-tool-compat";
+ import { collectResponsesToolGroups } from "./tool-groups";
+
+@@ -33,10 +32,14 @@
+   return typeof value === "string" && value !== "functions" ? value : undefined;
+ }
+
++function schemaKey(namespace: string | undefined, name: string): string {
++  return JSON.stringify([namespace ?? "", name]);
++}
++
+ function selectorAllows(
+   selector: unknown,
+   lowered: unknown,
+-  wireName: string,
++  wireName: string | undefined,
+   identity: FunctionCallRepairSchema,
+ ): boolean {
+   if (!isObject(selector) || selector.type !== "function" || typeof selector.name !== "string") return false;
+@@ -60,7 +63,8 @@
+   // Reuse namespace selector resolution, retaining schemas from the original objects below.
+   // This local catalog view includes loaded definitions without revisiting replay history or
+   // teaching the shared tool-group collector a new transport-wide interpretation.
+-  const lowered = rewriteRoutedNamespaceToolsForUpstream({ ...body, tools: groups.flat(), input: [] }).body;
++  const namespacePlan = rewriteRoutedNamespaceToolsForUpstream({ ...body, tools: groups.flat(), input: [] }, undefined, true);
++  const lowered = namespacePlan.body;
+   const choice = body.tool_choice;
+   const loweredChoice = isObject(lowered) ? lowered.tool_choice : undefined;
+   const occupied = new Map<string, { kind: unknown; identity: FunctionCallRepairSchema } | null>();
+@@ -71,7 +75,7 @@
+       ...(namespace ? { namespace } : {}),
+       ...(isObject(tool.parameters) ? { parameters: tool.parameters } : {}),
+     };
+-    const key = namespacedToolName(namespace, tool.name);
++    const key = schemaKey(namespace, tool.name);
+     if (occupied.has(key)) {
+       const previous = occupied.get(key);
+       // Conflicting duplicate declarations cannot choose a schema by insertion order.
+@@ -98,10 +102,13 @@
+     if (!entry || entry.kind !== "function") continue;
+     let allowed = choice === undefined || choice === "auto" || choice === "required";
+     if (isObject(choice)) {
++      const wireName = entry.identity.namespace
++        ? [...namespacePlan.aliases].find(([, identity]) => identity.namespace === entry.identity.namespace && identity.name === entry.identity.name)?.[0]
++        : entry.identity.name;
+       if (choice.type === "allowed_tools" && Array.isArray(choice.tools)) {
+         const selectors = isObject(loweredChoice) && Array.isArray(loweredChoice.tools) ? loweredChoice.tools : [];
+-        allowed = choice.tools.some((selector, index) => selectorAllows(selector, selectors[index], key, entry.identity));
+-      } else allowed = selectorAllows(choice, loweredChoice, key, entry.identity);
++        allowed = choice.tools.some((selector, index) => selectorAllows(selector, selectors[index], wireName, entry.identity));
++      } else allowed = selectorAllows(choice, loweredChoice, wireName, entry.identity);
+     }
+     if (allowed) schemas.set(key, entry.identity);
+   }
+@@ -114,7 +121,7 @@
+   if (item.status !== "completed" && !(item.status === undefined && completed)) return item;
+   if ("namespace" in item && (typeof item.namespace !== "string" || !item.namespace)) return item;
+   const namespace = namespaceOf(item.namespace);
+-  const schema = schemas.get(namespacedToolName(namespace, item.name));
++  const schema = schemas.get(schemaKey(namespace, item.name));
+   if (!schema) return item;
+   // An explicit namespace is an identity coordinate, not another spelling to guess at.
+   if ("namespace" in item && (schema.namespace !== namespace || schema.name !== item.name)) return item;
+--- a/src/server/responses-self-named-namespace-scrub.ts
++++ b/src/server/responses-self-named-namespace-scrub.ts
+@@ -9,12 +9,15 @@
+   functionCallNames: ReadonlySet<string>;
+ }
+
++type NamespaceToolAllowed = (namespace: string, name: string, kind: string) => boolean;
++
+ function collectBareToolSpecs(
+   bareCustomNames: Set<string>,
+   bareFunctionNames: Set<string>,
+   sameNameNamespacedCustomNames: Set<string>,
+   sameNameNamespacedFunctionNames: Set<string>,
+   specs: unknown,
++  namespaceToolAllowed?: NamespaceToolAllowed,
+ ): void {
+   if (!Array.isArray(specs)) return;
+   for (const spec of specs) {
+@@ -23,7 +26,8 @@
+       const namespace = typeof spec.name === "string" ? spec.name : undefined;
+       for (const inner of spec.tools) {
+         if (!isPlainObject(inner) || typeof inner.name !== "string") continue;
+-        if (namespace !== "functions" && namespace === inner.name) {
++        if (namespace !== "functions" && namespace === inner.name
++          && (!namespaceToolAllowed || namespaceToolAllowed(namespace, inner.name, String(inner.type)))) {
+           if (inner.type === "custom") sameNameNamespacedCustomNames.add(inner.name);
+           else if (inner.type === "function") sameNameNamespacedFunctionNames.add(inner.name);
+         }
+@@ -46,7 +50,8 @@
+         : undefined;
+     if (!name) continue;
+     const namespace = typeof spec.namespace === "string" ? spec.namespace : undefined;
+-    if (namespace !== "functions" && namespace === name) {
++    if (namespace !== "functions" && namespace === name
++      && (!namespaceToolAllowed || namespaceToolAllowed(namespace, name, String(spec.type)))) {
+       if (spec.type === "custom") sameNameNamespacedCustomNames.add(name);
+       else if (spec.type === "function") sameNameNamespacedFunctionNames.add(name);
+     }
+@@ -62,21 +67,27 @@
+   body: unknown,
+   authorizedBareCustomToolNames: ReadonlySet<string>,
+   authorizedBareFunctionToolNames: ReadonlySet<string>,
++  originalBody?: unknown,
++  namespaceToolAllowed?: NamespaceToolAllowed,
+ ): SelfNamedNamespaceScrubAuthorization {
+   const bareCustomNames = new Set<string>();
+   const bareFunctionNames = new Set<string>();
+   const sameNameNamespacedCustomNames = new Set<string>();
+   const sameNameNamespacedFunctionNames = new Set<string>();
+-  if (isPlainObject(body)) {
++  // Lowered catalogs authorize wire spellings; original catalogs retain genuine
++  // same-name namespace collisions that must never be scrubbed into bare calls.
++  for (const catalog of [body, originalBody]) {
++    if (!isPlainObject(catalog)) continue;
+     collectBareToolSpecs(
+       bareCustomNames,
+       bareFunctionNames,
+       sameNameNamespacedCustomNames,
+       sameNameNamespacedFunctionNames,
+-      body.tools,
++      catalog.tools,
++      namespaceToolAllowed,
+     );
+-    if (Array.isArray(body.input)) {
+-      for (const item of body.input) {
++    if (Array.isArray(catalog.input)) {
++      for (const item of catalog.input) {
+         if (
+           isPlainObject(item)
+           && (item.type === "additional_tools" || item.type === "tool_search_output")
+@@ -87,6 +98,7 @@
+             sameNameNamespacedCustomNames,
+             sameNameNamespacedFunctionNames,
+             item.tools,
++            namespaceToolAllowed,
+           );
+         }
+       }
+@@ -103,7 +115,8 @@
+       authorizedCustomNames.filter(name => !sameNameNamespacedCustomNames.has(name)),
+     ),
+     functionCallNames: new Set(
+-      [...authorizedFunctionNames].filter(name => !sameNameNamespacedFunctionNames.has(name)),
++      [...authorizedFunctionNames].filter(name =>
++        !sameNameNamespacedFunctionNames.has(name) && !sameNameNamespacedCustomNames.has(name)),
+     ),
+   };
+ }

@@ -1,0 +1,16 @@
+{
+  "cindy-brain/index.ts / retryLegacyGhostRecoveryForActiveSession.restoreGhostRuntimes / spawn": 1,
+  "cindy-brain/index.ts / retryLegacyGhostRecoveryForActiveSession.restoreGhostRuntimes / startForRecovery": 1,
+  "cindy-brain/index.ts / getGhostCardActionDispatcher.wake / spawn": 1,
+  "cindy-brain/index.ts / getGhostChangeChecks.wake / spawn": 1,
+  "cindy-brain/index.ts / getGhostBrowserExtensionSlot.wake / spawn": 1,
+  "cindy-brain/index.ts / withLibrariesHeld.restartRuntime / spawn": 1,
+  "cindy-brain/index.ts / withLibrariesHeld.restartRuntime / startForRecovery": 1,
+  "cindy-brain/index.ts / spawnIfResident / resumeHarnesses": 1,
+  "cindy-brain/index.ts / spawnIfResident / spawnResidentGhost": 1,
+  "cindy-brain/index.ts / spawnIfResident.startNode / startResident": 1,
+  "cindy-brain/index.ts / spawnIfResident.spawnBrowser / spawn": 1,
+  "cindy-brain/nodeRuntimeBroker.ts / startResident / resumeHarnesses": 1,
+  "cindy-brain/nodeRuntimeBroker.ts / startForRecovery / resumeHarnesses": 1,
+  "cindy-brain/runtimePluginHostCore.ts / createSubscriptionGatewayReader.getGhostSubscriptionGateway.wake / spawn": 1
+}

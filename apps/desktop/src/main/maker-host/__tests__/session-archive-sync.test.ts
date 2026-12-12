@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createSessionArchiveSync, prepareArchiveSessions, type ArchiveSessionRow } from '../session-archive-sync.js';
-import { projectNativeSessionMetadata } from '../native-session-metadata.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 
@@ -54,7 +53,6 @@ describe('task archive projection', () => {
     await f.coordinator.request();
     expect(f.sync).not.toHaveBeenCalled();
     expect(live.closeIfIdle).not.toHaveBeenCalled();
-    // Turn completion writes no status, so the backed-off tick must pick it up.
     live.isTurnRunning.mockReturnValue(false);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(live.closeIfIdle).toHaveBeenCalledTimes(1);
@@ -70,9 +68,7 @@ describe('task archive projection', () => {
     await f.coordinator.request();
     expect(nativeArchived).toBe(status === 'archived');
 
-    // Another native client changes the thread; Cindy's row is unchanged.
     nativeArchived = !nativeArchived;
-    // Unchanged rows must not spawn a native control process on every tick.
     await vi.advanceTimersByTimeAsync(59 * 60_000);
     expect(f.sync).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -107,7 +103,6 @@ describe('task archive projection', () => {
     await f.coordinator.request();
     expect(f.warn).toHaveBeenCalledWith(1);
     expect(f.sync).toHaveBeenCalledTimes(1);
-    // Unrelated requests before the backoff expires must not retry native work.
     await f.coordinator.request();
     expect(f.sync).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -150,25 +145,5 @@ describe('task archive projection', () => {
     f.sync.mockImplementationOnce(async () => { f.assertCurrent.mockImplementation(() => { throw new Error('changed'); }); });
     await f.coordinator.request();
     expect(f.sync).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['cc', 'codex'] as const)('overlays %s archive and project scope onto CLI scan results', async kind => {
-    const f = fixture(); f.insert('task', kind, 'archived', 'native');
-    const candidate = { id: 'native', cwd: '/old-project', archived: false };
-    expect(await projectNativeSessionMetadata(kind, [candidate])).toEqual([
-      { ...candidate, archived: true, cwd: '/project', workspaceKind: 'project', extraDirs: ['/reference'], writableDirs: ['/output'] },
-    ]);
-    f.db.prepare("UPDATE sessions SET status='active'").run();
-    expect(await projectNativeSessionMetadata(kind, [{ ...candidate, archived: true }])).toEqual([
-      expect.objectContaining({ archived: false }),
-    ]);
-    f.db.prepare("UPDATE sessions SET status='deleted'").run();
-    expect(await projectNativeSessionMetadata(kind, [candidate])).toEqual([candidate]);
-  });
-
-  it('does not overlay another harness or SSH task with an identical native ID', async () => {
-    const f = fixture(); f.insert('cc', 'cc', 'archived', 'same'); f.insert('remote', 'codex', 'archived', 'same', 'ssh');
-    const candidate = { id: 'same', cwd: '/cli', archived: false };
-    expect(await projectNativeSessionMetadata('codex', [candidate])).toEqual([candidate]);
   });
 });

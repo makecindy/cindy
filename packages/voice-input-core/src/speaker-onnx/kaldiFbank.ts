@@ -1,14 +1,3 @@
-/**
- * Log mel filterbank features, computed exactly as sherpa-onnx feeds its
- * speaker embedding models (kaldi-native-fbank with sherpa's defaults):
- * 16 kHz, 25 ms frames every 10 ms, edges reflected instead of snipped,
- * DC removed, pre-emphasis 0.97, Povey window, 512-point FFT, power
- * spectrum, 80 mel bins between 20 Hz and 7600 Hz, natural log.
- *
- * Desktop runs sherpa-onnx itself; mobile runs the same ONNX models through
- * onnxruntime with these features, so both produce the same voiceprints.
- */
-
 const SAMPLE_RATE = 16_000;
 const FRAME_LENGTH = 400;
 const FRAME_SHIFT = 160;
@@ -22,7 +11,6 @@ const FLT_EPSILON = 1.1920928955078125e-7;
 export const KALDI_FBANK_DIM = 80;
 
 export type FbankFeatures = {
-  /** Row-major [numFrames, KALDI_FBANK_DIM]. */
   data: Float32Array;
   numFrames: number;
 };
@@ -93,7 +81,6 @@ function fftTables() {
   return twiddles;
 }
 
-/** In-place radix-2 FFT of a real frame; writes the power spectrum into `power`. */
 function powerSpectrum(frame: Float64Array, re: Float64Array, im: Float64Array, power: Float64Array): void {
   const { cos, sin, bitReverse } = fftTables();
   for (let i = 0; i < FFT_SIZE; i += 1) {
@@ -121,12 +108,10 @@ function powerSpectrum(frame: Float64Array, re: Float64Array, im: Float64Array, 
   for (let i = 0; i <= NUM_FFT_BINS; i += 1) power[i] = re[i] * re[i] + im[i] * im[i];
 }
 
-/** Number of frames for `numSamples` once input is finished (kaldi, snip_edges=false). */
 export function fbankFrameCount(numSamples: number): number {
   return Math.floor((numSamples + FRAME_SHIFT / 2) / FRAME_SHIFT);
 }
 
-/** Fbank features of 16 kHz mono samples in [-1, 1]. */
 export function computeKaldiFbank(samples: Float32Array): FbankFeatures {
   const numSamples = samples.length;
   const numFrames = numSamples === 0 ? 0 : fbankFrameCount(numSamples);
@@ -145,7 +130,6 @@ export function computeKaldiFbank(samples: Float32Array): FbankFeatures {
     let mean = 0;
     for (let s = 0; s < FRAME_LENGTH; s += 1) {
       let index = begin + s;
-      // Reflect around the edges, as kaldi does when not snipping them.
       while (index < 0 || index >= numSamples) {
         index = index < 0 ? -index - 1 : 2 * numSamples - 1 - index;
       }
@@ -172,7 +156,6 @@ export function computeKaldiFbank(samples: Float32Array): FbankFeatures {
   return { data, numFrames };
 }
 
-/** Subtracts each mel bin's mean over all frames (3D-Speaker "global-mean"). */
 export function subtractFbankMean(features: FbankFeatures): void {
   const { data, numFrames } = features;
   if (numFrames === 0) return;

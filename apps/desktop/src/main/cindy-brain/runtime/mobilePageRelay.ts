@@ -2,11 +2,10 @@ import type { PluginPageEvent } from '@cindy/device-link';
 
 export type MobileRelayOperation =
   | { op: 'connect'; pageId: string; channels: string[] }
-  | { op: 'post'; pageId: string; channel: string; data: unknown }
+  | { op: 'post'; pageId: string; channel: string; data: unknown; sourceId?: string }
   | { op: 'poll'; pageId: string; after: number }
   | { op: 'disconnect'; pageId: string };
 
-/** Runs in the existing, owner-scoped logic sandbox. No new process or plugin API. */
 function relay(operation: MobileRelayOperation) {
   type Page = {
     channels: Map<string, BroadcastChannel>;
@@ -41,7 +40,6 @@ function relay(operation: MobileRelayOperation) {
         } catch {
           return;
         }
-        // A slow controller must recover its page state; never silently skip an ACK.
         if (bytes > 49_152 || target.events.length >= 256 || target.bytes + bytes > 1_048_576) {
           target.overflow = true;
           return;
@@ -77,10 +75,9 @@ function relay(operation: MobileRelayOperation) {
   const channel = page.channels.get(operation.channel);
   if (!channel) throw new Error('PLUGIN_CHANNEL_UNAVAILABLE');
   const data = operation.data;
-  // Plugins forward this opaque origin when requesting a host confirmation.
   channel.postMessage(
     data && typeof data === 'object' && !Array.isArray(data)
-      ? { ...data, mobilePageId: operation.pageId }
+      ? { ...data, mobilePageId: operation.sourceId ?? operation.pageId }
       : data,
   );
 }

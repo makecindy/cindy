@@ -57,6 +57,7 @@ export interface AgentIslandNativeScreenMetrics {
   displayId: number;
   frame: Rectangle;
   hasNotch: boolean;
+  hasSystemIsland: boolean;
   notchWidth: number;
   topBarHeight: number;
   menuBarHeight: number;
@@ -70,6 +71,7 @@ interface MacAgentIslandNativeHostOptions {
   onExpand: (displayId?: number | null) => void;
   onCollapse: (displayId?: number | null) => void;
   onFocusSession: (sessionId: string) => void;
+  onCompletionAction?: (sessionId: string, action: 'mark-read' | 'archive', completionToken: string) => Promise<boolean>;
   onOpenSettings: () => void;
   onNewMessage: () => void;
   onToggleSound: () => void;
@@ -121,6 +123,7 @@ type NativePayload = {
   panel?: unknown;
   sessionId?: unknown;
   requestId?: unknown;
+  completionToken?: unknown;
   action?: unknown;
   active?: unknown;
   centerXRatio?: unknown;
@@ -147,11 +150,6 @@ type NativeUpdate = {
   statesByDisplayId?: Record<string, AgentIslandDisplayState>;
 };
 
-/**
- * Spawns the macOS Swift/AppKit island renderer and speaks a newline-delimited
- * JSON protocol over stdio. Product state stays in TypeScript; the helper owns
- * the NSPanel, SwiftUI path, shadow and native hover tracking.
- */
 export class MacAgentIslandNativeHost {
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
@@ -172,6 +170,10 @@ export class MacAgentIslandNativeHost {
 
   get failed(): boolean {
     return this.permanentlyFailed;
+  }
+
+  get available(): boolean {
+    return this.ready && this.child !== null && !this.permanentlyFailed;
   }
 
   publish(
@@ -223,10 +225,6 @@ export class MacAgentIslandNativeHost {
     this.suspend();
   }
 
-  /**
-   * Temporarily tears down the helper when Agent Island is disabled.
-   * Unlike stop(), this keeps the host reusable so a later publish can respawn.
-   */
   suspend(): void {
     this.lifecycleToken += 1;
     this.clearRestartTimer();
@@ -244,7 +242,6 @@ export class MacAgentIslandNativeHost {
     try {
       child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
     } catch {
-      // ignore, the process may already be gone
     }
     child.kill();
   }
@@ -511,6 +508,27 @@ export class MacAgentIslandNativeHost {
     }
 
     if (
+      payload.type === 'completion-action' && this.child === child
+      && typeof payload.sessionId === 'string' && payload.sessionId.length > 0
+      && (payload.action === 'mark-read' || payload.action === 'archive')
+      && typeof payload.completionToken === 'string' && payload.completionToken.length > 0 && payload.completionToken.length <= 128
+    ) {
+      const { sessionId, action, requestId, completionToken } = payload;
+      const reply = (success: boolean): void => {
+        if (this.child !== child || typeof requestId !== 'string') return;
+        try {
+          child.stdin.write(`${JSON.stringify({ type: 'completion-action-result', requestId, success })}\n`);
+        } catch (error) {
+          log.warn('failed to send completion action result', { error });
+        }
+      };
+      void Promise.resolve()
+        .then(() => this.options.onCompletionAction?.(sessionId, action, completionToken) ?? false)
+        .then(reply, () => reply(false));
+      return;
+    }
+
+    if (
       payload.type === 'permission-action'
       && this.child === child
       && typeof payload.requestId === 'string'
@@ -722,6 +740,7 @@ function parseNativeScreenMetrics(input: unknown): AgentIslandNativeScreenMetric
       displayId: record.displayId,
       frame,
       hasNotch: record.hasNotch,
+      hasSystemIsland: record.hasSystemIsland === true,
       notchWidth: record.notchWidth,
       topBarHeight: record.topBarHeight,
       menuBarHeight: record.menuBarHeight,
@@ -785,8 +804,6 @@ async function buildDevMacAgentIslandHelper(): Promise<void> {
     return;
   }
   fs.mkdirSync(path.dirname(binary), { recursive: true });
-  // Cold -O compile of the single-file helper is ~20s+ on this machine;
-  // a 20s cap kills the first build and permanently hides the island.
   await execFilePromise('swiftc', [source, '-O', '-o', binary], 120_000);
   fs.chmodSync(binary, 0o755);
   fs.writeFileSync(hashFile, `${sourceHash}\n`, 'utf8');

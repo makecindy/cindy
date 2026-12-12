@@ -11,11 +11,6 @@ export interface RemoteSyncReopenCoordinator {
   reopenAfter(failedAtVersion: number): Promise<void>;
 }
 
-/**
- * 同一轮 session sync 按「故障发生时看到的恢复版本」合并 peer 重开。
- * 同一旧代上错峰返回的失败共用一次 reopen；reopen 后真正发出的请求若再次失败，
- * 会携带新版本触发下一次 reopen。失败的 reopen 不推进版本，允许后续继续自愈。
- */
 export function createRemoteSyncReopenCoordinator(
   reopen: () => Promise<void>,
 ): RemoteSyncReopenCoordinator {
@@ -45,11 +40,6 @@ export function createRemoteSyncReopenCoordinator(
   };
 }
 
-/**
- * Coalesces repeated resync triggers into one in-flight run plus at most one
- * follow-up run. This matches mobile foreground/reconnect behavior where
- * pull-to-refresh, status changes, and push reseed can fire close together.
- */
 export function createRemoteSyncRunner(task: () => Promise<void>): RemoteSyncRunner {
   let inFlight: Promise<void> | null = null;
   let runAgain = false;
@@ -95,21 +85,17 @@ export function useRemoteSyncTask(task: () => Promise<void>): () => Promise<void
 
 export interface RemoteSyncRequest {
   reason: string;
-  /** 权威整窗替换(如 rewind commit):使当前在途普通读取失效,并在后续轮次胜出。 */
   replaceMessages?: boolean;
 }
 
 export interface RemoteSyncRun {
   reasons: readonly string[];
   replaceMessages: boolean;
-  /** 请求发起后 sync identity / 权威替换发生变化时,旧结果不得再提交。 */
   isStale(): boolean;
   signal: AbortSignal;
-  /** A successful snapshot may cover a notification queued while it was starting. */
   satisfy(reason: string): void;
 }
 
-/** Cancels the local wait; late transport replies remain fenced by isStale/authority. */
 export function waitForRemoteSync<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   if (signal.aborted) return Promise.reject(new Error('Remote sync superseded'));
   return new Promise<T>((resolve, reject) => {
@@ -124,7 +110,6 @@ export function waitForRemoteSync<T>(signal: AbortSignal, operation: () => Promi
   });
 }
 
-/** Invalidation interrupts both an in-flight read and retry backoff, without reopening a stale peer. */
 export function retryRemoteSyncRead<T>(run: Pick<RemoteSyncRun, 'signal' | 'isStale'>, read: () => Promise<T>): Promise<T> {
   return waitForRemoteSync(run.signal, () => withTransientRemoteRetry(() => {
     if (run.isStale()) throw new Error('Remote sync superseded');
@@ -138,9 +123,6 @@ export interface RemoteSyncCoordinator {
   isRunning(): boolean;
 }
 
-/** Cached reading can coalesce with ACK, but a broken subscription must not stall snapshots.
- * This is only a validation grace period; cold reads and the subscription retry loop remain independent.
- */
 export async function waitForCachedSubscription(
   run: Pick<RemoteSyncRun, 'signal'>,
   cached: boolean,
@@ -161,9 +143,6 @@ export async function waitForCachedSubscription(
       const check = () => {
         if (stopped) return;
         if (timer !== undefined) clearTimeout(timer);
-        // Promise completion can belong to an old connection. Only the current
-        // ACK table proves both topics are ready. This samples local state only,
-        // for at most two seconds; it never sends or retries a subscription.
         if (failed || isSubscribed() || Date.now() >= deadline) {
           stopped = true;
           resolve();
@@ -193,11 +172,6 @@ function mergeRemoteSyncRequest(
   return next;
 }
 
-/**
- * Session sync coordinator:同一时刻最多一轮有效读取,被动触发合并成至多一轮 follow-up。
- * context 变化会使旧轮次失效;权威整窗替换还会立即废弃同 context 的旧普通读取,
- * 防止 rewind 后迟到的 reopen 结果把已删除消息重新写回。
- */
 export function createRemoteSyncCoordinator(
   task: (run: RemoteSyncRun) => Promise<void>,
 ): RemoteSyncCoordinator {
@@ -212,8 +186,6 @@ export function createRemoteSyncCoordinator(
     while (pending) {
       const next = pending;
       pending = null;
-      // A sibling of a failed Promise.all may still be settling when the next
-      // run starts, even without a connection change. It cannot commit over it.
       const capturedGeneration = ++generation;
       const runController = new AbortController();
       controller = runController;
@@ -229,7 +201,6 @@ export function createRemoteSyncCoordinator(
             if (pending.reasons.size === 0 && !pending.replaceMessages) pending = null;
           },
         };
-        // Start synchronously so callers can enqueue a follow-up in this same turn.
         const result = task(run);
         void result.catch(() => undefined);
         await waitForRemoteSync(runController.signal, () => result);
@@ -250,12 +221,10 @@ export function createRemoteSyncCoordinator(
       contextKey = nextContextKey;
       generation += 1;
       controller?.abort();
-      // 旧 identity 尚未执行的 follow-up 没有提交资格;新 identity 的调用方会立即 request。
       pending = null;
     },
     request(request: RemoteSyncRequest): Promise<void> {
       if (request.replaceMessages === true) {
-        // 权威替换必须让已经发出的普通窗口读取失效,并独占下一轮 pending options。
         generation += 1;
         controller?.abort();
         pending = null;
@@ -265,8 +234,6 @@ export function createRemoteSyncCoordinator(
       inFlight = drain().finally(() => {
         inFlight = null;
       });
-      // Passive refresh callers intentionally do not await. Observe the rejection
-      // without changing the promise returned to rewind/navigation callers.
       void inFlight.catch(() => undefined);
       return inFlight;
     },

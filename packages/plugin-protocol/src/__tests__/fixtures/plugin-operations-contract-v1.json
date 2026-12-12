@@ -1,0 +1,576 @@
+{
+  "capabilities": {
+    "schemaVersion": 1,
+    "bucketFormat": "usage-buckets-v2",
+    "authorUsageSchemaVersion": 1,
+    "operationsSchemaVersion": 1,
+    "failedCountSchemaVersion": 1
+  },
+  "installSources": [
+    "market_home_recommendation",
+    "market_list",
+    "market_search",
+    "market_detail_related",
+    "task_scene_recommendation",
+    "composer_plugin_suggestion",
+    "composer_skill_setup",
+    "official_model_setup",
+    "gemini_subscription_setup",
+    "computer_use_guide",
+    "live_screen_guide",
+    "schedule_recovery_guide",
+    "retired_feature_replacement",
+    "market_share",
+    "agent_recommendation",
+    "remote_management",
+    "migration_restore",
+    "default_install",
+    "organization_assignment",
+    "update",
+    "reinstall",
+    "source_replacement",
+    "market_detail",
+    "unknown"
+  ],
+  "operations": {
+    "request": {
+      "format": "usage-operations-v1",
+      "events": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000001",
+          "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "day": "2026-12-04",
+          "kind": "install",
+          "installSource": "market_detail_related"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000002",
+          "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "day": "2026-12-04",
+          "kind": "uninstall"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000003",
+          "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "day": "2026-12-04",
+          "kind": "disable"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000004",
+          "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "day": "2026-12-04",
+          "kind": "enabled"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000005",
+          "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "day": "2026-12-04",
+          "kind": "install",
+          "installSource": "search"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000006",
+          "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "day": "2026-12-02",
+          "kind": "enabled"
+        }
+      ]
+    },
+    "ack": {
+      "format": "usage-operations-v1",
+      "accepted": [
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000004"
+      ],
+      "duplicate": [
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "rejected": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000005",
+          "code": "INVALID_EVENT"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000006",
+          "code": "OCCURRED_AT_OUT_OF_RANGE"
+        }
+      ]
+    }
+  },
+  "usage": {
+    "request": {
+      "format": "usage-buckets-v2",
+      "buckets": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000011",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "bucketStart": "2026-12-04T14:00:00.000Z",
+          "count": 12,
+          "kind": "tool",
+          "source": "user",
+          "failedCount": 0
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000012",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "bucketStart": "2026-12-04T14:00:00.000Z",
+          "count": 12,
+          "kind": "execution",
+          "source": "user",
+          "failedCount": 2
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000013",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "bucketStart": "2026-12-04T14:00:00.000Z",
+          "count": 12,
+          "kind": "tool",
+          "source": "user"
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000014",
+          "releaseId": "cbbbbbbbbbbbbbbbbbbbbbbbb",
+          "bucketStart": "2026-12-04T14:00:00.000Z",
+          "count": 12,
+          "kind": "main-view",
+          "source": "automatic"
+        }
+      ]
+    },
+    "ack": {
+      "format": "usage-buckets-v2",
+      "accepted": [
+        {
+          "eventId": "00000000-0000-4000-8000-000000000011",
+          "count": 12
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000012",
+          "count": 12
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000013",
+          "count": 12
+        },
+        {
+          "eventId": "00000000-0000-4000-8000-000000000014",
+          "count": 12
+        }
+      ],
+      "duplicate": [],
+      "rejected": []
+    }
+  },
+  "statistics": {
+    "schemaVersion": 1,
+    "pluginId": "caaaaaaaaaaaaaaaaaaaaaaaa",
+    "cohort": "personal",
+    "timeZone": "UTC",
+    "endDay": "2026-12-04",
+    "asOf": "2026-12-06T00:00:10.000Z",
+    "windows": [
+      {
+        "windowDays": 1,
+        "startDay": "2026-12-04",
+        "coverage": "complete",
+        "growth": {
+          "installs": {
+            "state": "suppressed"
+          },
+          "byInstallSource": {
+            "market_home_recommendation": {
+              "state": "exact",
+              "value": "8"
+            },
+            "market_list": {
+              "state": "unavailable"
+            },
+            "market_search": {
+              "state": "unavailable"
+            },
+            "market_detail_related": {
+              "state": "below_minimum"
+            },
+            "task_scene_recommendation": {
+              "state": "unavailable"
+            },
+            "composer_plugin_suggestion": {
+              "state": "unavailable"
+            },
+            "composer_skill_setup": {
+              "state": "unavailable"
+            },
+            "official_model_setup": {
+              "state": "unavailable"
+            },
+            "gemini_subscription_setup": {
+              "state": "unavailable"
+            },
+            "computer_use_guide": {
+              "state": "unavailable"
+            },
+            "live_screen_guide": {
+              "state": "unavailable"
+            },
+            "schedule_recovery_guide": {
+              "state": "unavailable"
+            },
+            "retired_feature_replacement": {
+              "state": "unavailable"
+            },
+            "market_share": {
+              "state": "unavailable"
+            },
+            "agent_recommendation": {
+              "state": "unavailable"
+            },
+            "remote_management": {
+              "state": "unavailable"
+            },
+            "migration_restore": {
+              "state": "unavailable"
+            },
+            "default_install": {
+              "state": "unavailable"
+            },
+            "organization_assignment": {
+              "state": "unavailable"
+            },
+            "update": {
+              "state": "unavailable"
+            },
+            "reinstall": {
+              "state": "unavailable"
+            },
+            "source_replacement": {
+              "state": "unavailable"
+            },
+            "market_detail": {
+              "state": "unavailable"
+            },
+            "unknown": {
+              "state": "unavailable"
+            }
+          },
+          "uninstalls": {
+            "state": "below_minimum"
+          },
+          "disables": {
+            "state": "unavailable"
+          }
+        },
+        "activity": {
+          "enabled": {
+            "state": "exact",
+            "value": "16"
+          },
+          "real": {
+            "state": "suppressed"
+          },
+          "realBySource": {
+            "user": {
+              "state": "exact",
+              "value": "7"
+            },
+            "automatic": {
+              "state": "below_minimum"
+            },
+            "unspecified": {
+              "state": "unavailable"
+            }
+          }
+        },
+        "quality": {
+          "callCount": {
+            "state": "exact",
+            "value": "30"
+          },
+          "observedCalls": {
+            "state": "exact",
+            "value": "30"
+          },
+          "failedCalls": {
+            "state": "below_minimum"
+          },
+          "failureRate": {
+            "state": "suppressed"
+          }
+        }
+      },
+      {
+        "windowDays": 7,
+        "startDay": "2026-11-28",
+        "coverage": "complete",
+        "growth": {
+          "installs": {
+            "state": "exact",
+            "value": "24"
+          },
+          "byInstallSource": {
+            "market_home_recommendation": {
+              "state": "exact",
+              "value": "15"
+            },
+            "market_list": {
+              "state": "unavailable"
+            },
+            "market_search": {
+              "state": "unavailable"
+            },
+            "market_detail_related": {
+              "state": "exact",
+              "value": "9"
+            },
+            "task_scene_recommendation": {
+              "state": "unavailable"
+            },
+            "composer_plugin_suggestion": {
+              "state": "unavailable"
+            },
+            "composer_skill_setup": {
+              "state": "unavailable"
+            },
+            "official_model_setup": {
+              "state": "unavailable"
+            },
+            "gemini_subscription_setup": {
+              "state": "unavailable"
+            },
+            "computer_use_guide": {
+              "state": "unavailable"
+            },
+            "live_screen_guide": {
+              "state": "unavailable"
+            },
+            "schedule_recovery_guide": {
+              "state": "unavailable"
+            },
+            "retired_feature_replacement": {
+              "state": "unavailable"
+            },
+            "market_share": {
+              "state": "unavailable"
+            },
+            "agent_recommendation": {
+              "state": "unavailable"
+            },
+            "remote_management": {
+              "state": "unavailable"
+            },
+            "migration_restore": {
+              "state": "unavailable"
+            },
+            "default_install": {
+              "state": "unavailable"
+            },
+            "organization_assignment": {
+              "state": "unavailable"
+            },
+            "update": {
+              "state": "unavailable"
+            },
+            "reinstall": {
+              "state": "unavailable"
+            },
+            "source_replacement": {
+              "state": "unavailable"
+            },
+            "market_detail": {
+              "state": "unavailable"
+            },
+            "unknown": {
+              "state": "unavailable"
+            }
+          },
+          "uninstalls": {
+            "state": "exact",
+            "value": "10"
+          },
+          "disables": {
+            "state": "below_minimum"
+          }
+        },
+        "activity": {
+          "enabled": {
+            "state": "exact",
+            "value": "40"
+          },
+          "real": {
+            "state": "exact",
+            "value": "20"
+          },
+          "realBySource": {
+            "user": {
+              "state": "exact",
+              "value": "15"
+            },
+            "automatic": {
+              "state": "exact",
+              "value": "5"
+            },
+            "unspecified": {
+              "state": "unavailable"
+            }
+          }
+        },
+        "quality": {
+          "callCount": {
+            "state": "exact",
+            "value": "100"
+          },
+          "observedCalls": {
+            "state": "exact",
+            "value": "80"
+          },
+          "failedCalls": {
+            "state": "exact",
+            "value": "12"
+          },
+          "failureRate": {
+            "state": "exact",
+            "value": "0.1500"
+          }
+        }
+      },
+      {
+        "windowDays": 30,
+        "startDay": "2026-11-05",
+        "coverage": "unavailable",
+        "growth": {
+          "installs": {
+            "state": "unavailable"
+          },
+          "byInstallSource": {
+            "market_home_recommendation": {
+              "state": "unavailable"
+            },
+            "market_list": {
+              "state": "unavailable"
+            },
+            "market_search": {
+              "state": "unavailable"
+            },
+            "market_detail_related": {
+              "state": "unavailable"
+            },
+            "task_scene_recommendation": {
+              "state": "unavailable"
+            },
+            "composer_plugin_suggestion": {
+              "state": "unavailable"
+            },
+            "composer_skill_setup": {
+              "state": "unavailable"
+            },
+            "official_model_setup": {
+              "state": "unavailable"
+            },
+            "gemini_subscription_setup": {
+              "state": "unavailable"
+            },
+            "computer_use_guide": {
+              "state": "unavailable"
+            },
+            "live_screen_guide": {
+              "state": "unavailable"
+            },
+            "schedule_recovery_guide": {
+              "state": "unavailable"
+            },
+            "retired_feature_replacement": {
+              "state": "unavailable"
+            },
+            "market_share": {
+              "state": "unavailable"
+            },
+            "agent_recommendation": {
+              "state": "unavailable"
+            },
+            "remote_management": {
+              "state": "unavailable"
+            },
+            "migration_restore": {
+              "state": "unavailable"
+            },
+            "default_install": {
+              "state": "unavailable"
+            },
+            "organization_assignment": {
+              "state": "unavailable"
+            },
+            "update": {
+              "state": "unavailable"
+            },
+            "reinstall": {
+              "state": "unavailable"
+            },
+            "source_replacement": {
+              "state": "unavailable"
+            },
+            "market_detail": {
+              "state": "unavailable"
+            },
+            "unknown": {
+              "state": "unavailable"
+            }
+          },
+          "uninstalls": {
+            "state": "unavailable"
+          },
+          "disables": {
+            "state": "unavailable"
+          }
+        },
+        "activity": {
+          "enabled": {
+            "state": "unavailable"
+          },
+          "real": {
+            "state": "unavailable"
+          },
+          "realBySource": {
+            "user": {
+              "state": "unavailable"
+            },
+            "automatic": {
+              "state": "unavailable"
+            },
+            "unspecified": {
+              "state": "unavailable"
+            }
+          }
+        },
+        "quality": {
+          "callCount": {
+            "state": "unavailable"
+          },
+          "observedCalls": {
+            "state": "unavailable"
+          },
+          "failedCalls": {
+            "state": "unavailable"
+          },
+          "failureRate": {
+            "state": "unavailable"
+          }
+        }
+      }
+    ],
+    "stickiness7Day": {
+      "enabled": {
+        "state": "exact",
+        "value": "0.4000"
+      },
+      "real": {
+        "state": "suppressed"
+      }
+    }
+  }
+}

@@ -9,43 +9,57 @@ import { useLoginHandoff } from '@/contexts/LoginHandoffContext';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { OpenLogsRow, UploadLogsActionRow } from './LogSupportActions';
 import { useManualLogUpload } from './useManualLogUpload';
+import { useStartupGateStallReport } from './useStartupGateStallReport';
 
-/** Outside startup/auth/database gates so the failure being diagnosed cannot hide the entry. */
 export function StartupLogSupport() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const upload = useManualLogUpload();
-  const { canEnterApp, isInitializing } = useAuth();
-  const { localDbGateStatus } = useAppShellCover();
+  const { canEnterApp, isInitializing, isAuthenticated, mode } = useAuth();
+  const { localDbGateStatus, coverHeld, startupTarget } = useAppShellCover();
   const { status } = useEnvCheck();
-  const { brandStageMounted } = useLoginHandoff();
+  const { brandStageMounted, phase, branch, panelRevealed, startSignals } = useLoginHandoff();
   const visible =
     isInitializing ||
     !canEnterApp ||
     status !== 'passed' ||
     localDbGateStatus !== 'ready' ||
     brandStageMounted;
+  const awaitingUserLogin = startSignals.loginPanelMounted && panelRevealed;
+  const showingFullscreenRouteError =
+    startupTarget === 'route-error' && !coverHeld && !brandStageMounted;
+  useStartupGateStallReport(visible && !awaitingUserLogin && !showingFullscreenRouteError, {
+    authInitializing: isInitializing,
+    authMode: mode,
+    authenticated: isAuthenticated,
+    canEnterApp,
+    envStatus: status,
+    localDbGate: localDbGateStatus,
+    coverHeld,
+    handoffPhase: phase,
+    handoffBranch: branch ?? 'none',
+    brandStageMounted,
+    ...startSignals,
+  });
 
   return (
     <>
       {visible && (
         <div
-          className="pointer-events-none fixed inset-x-0 bottom-2 z-[9999] flex justify-center"
+          className="pointer-events-none fixed inset-x-0 bottom-2 z-fullscreen flex justify-center"
           style={WINDOW_NO_DRAG_STYLE}
         >
-          {/* Login's bare-text action treatment; only the label's padded hit area is interactive. */}
           <button
             type="button"
             aria-haspopup="dialog"
             aria-expanded={open}
-            className="pointer-events-auto flex h-8 items-center justify-center border-0 bg-transparent px-4 text-12 font-normal leading-4 text-[var(--login-secondary-text)] underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--login-link-text)]"
+            className="pointer-events-auto flex h-8 items-center justify-center border-0 bg-transparent px-4 text-12 font-normal leading-4 text-[var(--login-secondary-text)] underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             onClick={() => setOpen(true)}
           >
             {t('logSupport.title')}
           </button>
         </div>
       )}
-      {/* Only the entry follows startup readiness; an opened dialog stays until explicitly dismissed. */}
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}

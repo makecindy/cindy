@@ -1,17 +1,12 @@
 use crate::win::*;
-use std::os::windows::fs::MetadataExt;
 use std::{
     mem,
     path::{Path, PathBuf},
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::*,
-    Security::Authorization::*,
-    Security::*,
-    Storage::FileSystem::*,
-    System::{Com::*, SystemServices::*},
-    UI::Shell::*,
+    Foundation::*, Security::Authorization::*, Security::*, Storage::FileSystem::*,
+    System::SystemServices::*,
 };
 
 pub fn same_file(a: &Path, b: &Path) -> bool {
@@ -24,37 +19,38 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-// Retain non-delete-sharing handles through caller authorization / worker spawn.
-// Reject ACLs that we cannot prove safe rather than interpreting a path prefix as
-// an integrity boundary. Installation does not silently repair administrator ACLs.
-pub fn protected_install() -> Result<Vec<Handle>> {
-    let mut raw = ptr::null_mut();
-    if unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, ptr::null_mut(), &mut raw) } < 0 || raw.is_null() {
-        return denied();
+fn last_os() -> i32 {
+    unsafe { GetLastError() as i32 }
+}
+
+pub fn protected_staging(staged: &Path) -> Staged<Vec<Handle>> {
+    let root = crate::naming::program_files()?;
+    if !staged.starts_with(&root) || staged == root {
+        return refuse(Step::ProtectedRoot);
     }
-    let root = unsafe {
-        let mut len = 0;
-        while *raw.add(len) != 0 {
-            len += 1;
+    let mut paths = vec![
+        staged.join(crate::naming::HOST_EXE),
+        staged.join(crate::naming::INPUT_EXE),
+        staged.join(crate::naming::INSTALL_RECORD),
+        staged.to_owned(),
+    ];
+    ancestors(&mut paths, staged, &root);
+    verify_protected(paths)
+}
+
+pub fn ancestors(paths: &mut Vec<PathBuf>, from: &Path, root: &Path) {
+    let mut directory = from.parent();
+    while let Some(path) = directory {
+        paths.push(path.to_owned());
+        if path == root {
+            break;
         }
-        let result = PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(
-            raw, len,
-        )));
-        CoTaskMemFree(raw.cast());
-        result
-    };
-    let executable = std::env::current_exe()?;
-    let install = executable
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or_else(error)?;
-    if !install.starts_with(&root) || install == root {
-        return denied();
+        directory = path.parent();
     }
+}
+
+pub fn verify_protected(paths: Vec<PathBuf>) -> Staged<Vec<Handle>> {
     let mut trusted_installer = ptr::null_mut();
-    // Exact Windows servicing identity, not all service SIDs.
     if unsafe {
         ConvertStringSidToSidW(
             wide("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464").as_ptr(),
@@ -62,7 +58,7 @@ pub fn protected_install() -> Result<Vec<Handle>> {
         )
     } == 0
     {
-        return Err(error());
+        return Err(Failure::new(Step::ProtectedOpen, last_os()));
     }
     struct LocalSid(PSID);
     impl Drop for LocalSid {
@@ -73,51 +69,6 @@ pub fn protected_install() -> Result<Vec<Handle>> {
         }
     }
     let trusted_installer = LocalSid(trusted_installer);
-    let mut paths = vec![
-        install.join("resources/app.asar"),
-        executable.clone(),
-        executable.with_file_name("cindy-windows-desktop-host.node"),
-        executable.with_file_name("cindy-windows-desktop-input.exe"),
-    ];
-    // Packaged exe identity is discovered only from the protected app directory.
-    // No caller-selected executable or command line is accepted by the broker.
-    for item in std::fs::read_dir(install)? {
-        let path = item?.path();
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
-        {
-            paths.push(path);
-        }
-    }
-    // Unpacked native code is part of the executable trust boundary too.
-    let unpacked = install.join("resources/app.asar.unpacked");
-    if unpacked.exists() {
-        let mut pending = vec![unpacked];
-        while let Some(path) = pending.pop() {
-            let metadata = std::fs::symlink_metadata(&path)?;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return denied();
-            }
-            if metadata.is_dir() {
-                for item in std::fs::read_dir(&path)? {
-                    pending.push(item?.path());
-                }
-            }
-            paths.push(path);
-            if paths.len() + pending.len() > 100_000 {
-                return denied();
-            }
-        }
-    }
-    let mut directory = executable.parent();
-    while let Some(path) = directory {
-        paths.push(path.to_owned());
-        if path == root {
-            break;
-        }
-        directory = path.parent();
-    }
     let mut handles = Vec::new();
     for path in paths {
         let handle = Handle::new(unsafe {
@@ -130,12 +81,14 @@ pub fn protected_install() -> Result<Vec<Handle>> {
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                 ptr::null_mut(),
             )
-        })?;
+        })
+        .stage(Step::ProtectedOpen)?;
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0
-            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            return denied();
+        if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 {
+            return Err(Failure::new(Step::ProtectedOpen, last_os()));
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return refuse(Step::ProtectedReparse);
         }
         let mut owner = ptr::null_mut();
         let mut acl = ptr::null_mut();
@@ -153,18 +106,21 @@ pub fn protected_install() -> Result<Vec<Handle>> {
             )
         };
         if code != ERROR_SUCCESS {
-            return denied();
+            return Err(Failure::new(Step::ProtectedOpen, code as i32));
         }
         if acl.is_null() || owner.is_null() || unsafe { IsValidAcl(acl) } == 0 {
-            unsafe { LocalFree(descriptor); }
-            return denied();
+            unsafe {
+                LocalFree(descriptor);
+            }
+            return refuse(Step::ProtectedAcl);
         }
         let trusted = |sid| unsafe {
             IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
                 || EqualSid(sid, trusted_installer.0) != 0
         };
-        let mut safe = trusted(owner);
+        let mut failed = (!trusted(owner)).then_some(Step::ProtectedOwner);
+        let mut safe = failed.is_none();
         if safe {
             unsafe {
                 for i in 0..(*acl).AceCount as u32 {
@@ -212,14 +168,14 @@ pub fn protected_install() -> Result<Vec<Handle>> {
             LocalFree(descriptor);
         }
         if !safe {
-            return denied();
+            return refuse(failed.take().unwrap_or(Step::ProtectedAcl));
         }
         handles.push(handle);
     }
     Ok(handles)
 }
 
-pub fn authorize_client(pid: u32) -> Result<(Handle, u32)> {
+pub fn authorize_client(pid: u32, install: &Path, development: bool) -> Result<(Handle, u32)> {
     let client = process(pid)?;
     let session = session(token(client.0)?.0)?;
     if session == 0
@@ -229,19 +185,21 @@ pub fn authorize_client(pid: u32) -> Result<(Handle, u32)> {
         return denied();
     }
     let client_image = image(client.0)?;
-    let executable = std::env::current_exe()?;
-    let install = executable
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or_else(error)?;
-    if !client_image.parent().is_some_and(|p| same_file(p, install))
-        || !client_image.file_name().is_some_and(|n| {
+    let packaged = client_image.parent().is_some_and(|p| same_file(p, install))
+        && client_image.file_name().is_some_and(|n| {
             n.eq_ignore_ascii_case("Cindy.exe") || n.eq_ignore_ascii_case("CindyDev.exe")
-        })
-    {
+        });
+    let development_electron = development
+        && client_image
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("electron.exe"));
+    if !packaged && !development_electron {
         return denied();
     }
     Ok((client, session))
+}
+
+pub fn same_contents(a: &Path, b: &Path) -> Result<bool> {
+    let (a, b) = (std::fs::read(a)?, std::fs::read(b)?);
+    Ok(a == b)
 }

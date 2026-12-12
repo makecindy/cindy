@@ -27,7 +27,6 @@ interface UsageShape {
   total_tokens?: number;
   input_tokens?: number;
   output_tokens?: number;
-  /** DeepSeek-compatible cache counters exposed alongside prompt_tokens. */
   prompt_cache_hit_tokens?: number;
   prompt_cache_miss_tokens?: number;
   prompt_tokens_details?: { cached_tokens?: number };
@@ -119,7 +118,6 @@ function customInput(argumentsText: string): string {
     const parsed: unknown = JSON.parse(argumentsText);
     if (isPlainObject(parsed) && typeof parsed.input === 'string') return parsed.input;
   } catch {
-    // A provider may return a raw freeform argument buffer.
   }
   return argumentsText;
 }
@@ -133,10 +131,6 @@ function toolSearchArguments(argumentsText: string): Record<string, unknown> {
   }
 }
 
-/**
- * Chat Completions SSE → OpenAI Responses SSE state machine. The state is deliberately
- * request-scoped so flattened namespace/custom/tool-search names can be restored exactly.
- */
 export class ChatSseTranslator {
   private responseId = '';
   private model: string;

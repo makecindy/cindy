@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, BrowserWindow, ipcMain, powerMonitor, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, utilityProcess } from 'electron';
 
 import { createLogger } from '../logger.js';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { createWorkLouderSdkResolver, queryWorkLouderStoreInstallRoots } from './sdkResolver.js';
 import { WindowsMicroHost, WINDOWS_MICRO_NATIVE_ENTRY } from './WindowsMicroHost.js';
 import type { WorkLouderCodexChildLike } from './WorkLouderCodexHostClient.js';
@@ -108,15 +109,6 @@ const hostClient = new WorkLouderCodexHostClient({
 });
 const codexMicroGuardService = new CodexMicroGuardService();
 
-/**
- * Tasks as the sidebar currently shows them, published by the renderer.
- *
- * The local table is not the whole picture: sessions on a linked machine live
- * only in the renderer's remote store, so a machine driving someone else's
- * sessions would show six empty agent keys. The renderer is also the only side
- * that knows which machine filter is applied, so what it sends is what the user
- * sees. Null until it reports — until then the local table is the best guess.
- */
 let rendererTaskCatalog: WorkLouderCodexTaskCatalogInput[] | null = null;
 let rendererTaskCatalogScope: string | null = null;
 
@@ -185,8 +177,8 @@ workLouderAccessories.subscribe(() => {
 let settingsIpcRegistered = false;
 let inputDeviceRegistered = false;
 let permissionSettingsRetryPending = false;
+let disposeUnlockScreenListener: (() => void) | null = null;
 
-/** Register each Work Louder board as its own input-device adapter. */
 export function registerWorkLouderCodexInputDevice(): void {
   if (inputDeviceRegistered) return;
   inputDeviceRegistered = true;
@@ -223,6 +215,8 @@ export function registerWorkLouderCodexInputDevice(): void {
       dispose:
         model === 'codex-micro'
           ? async () => {
+              disposeUnlockScreenListener?.();
+              disposeUnlockScreenListener = null;
               await Promise.all([
                 workLouderCodexLightingController.dispose(),
                 codexMicroGuardService.dispose(),
@@ -233,16 +227,14 @@ export function registerWorkLouderCodexInputDevice(): void {
   }
 }
 
-/** Registers the local-desktop-only device settings bridge after Electron is ready. */
 export function registerWorkLouderCodexSettingsIpc(): void {
   if (settingsIpcRegistered) return;
   settingsIpcRegistered = true;
 
-  // macOS can report the same HID denial while the screen is locked. The
-  // client keeps that failure circuit-broken until unlock, then makes one
-  // bounded recovery attempt instead of relying on the settings poller to
-  // recreate the host every two seconds.
-  powerMonitor.on('unlock-screen', () => hostClient.retryPermission());
+  disposeUnlockScreenListener?.();
+  disposeUnlockScreenListener = onPowerMonitorEvent('unlock-screen', () =>
+    hostClient.retryPermission(),
+  );
   app.on('browser-window-focus', () => {
     if (!permissionSettingsRetryPending) return;
     permissionSettingsRetryPending = false;
@@ -388,13 +380,6 @@ const windowRevealGates = new WeakMap<
   ReturnType<typeof createWorkLouderCodexWindowRevealGate>
 >();
 
-/**
- * Flash the keyboard when this Cindy window becomes visible.
- *
- * Hide / minimize / Dock close all count. Focus while already visible
- * does not. Seed from the current visibility so a show that already
- * fired is not treated as still hidden.
- */
 export function attachWorkLouderCodexWindowReveal(win: BrowserWindow): void {
   if (windowRevealGates.has(win)) return;
   const gate = createWorkLouderCodexWindowRevealGate();

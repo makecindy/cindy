@@ -15,7 +15,6 @@ export interface WorkLouderCodexTaskActionHost {
   t(key: string): string;
 }
 
-/** Fork the current task at its latest assistant reply, then open the new one. */
 export async function forkCurrentTaskFromKeyboard(
   sessionId: string,
   host: WorkLouderCodexTaskActionHost,
@@ -40,7 +39,6 @@ export async function forkCurrentTaskFromKeyboard(
   }
 }
 
-/** Copy the current task as readable Markdown. */
 export async function copyCurrentTaskMarkdown(
   sessionId: string,
   host: WorkLouderCodexTaskActionHost,
@@ -68,7 +66,6 @@ export async function copyCurrentTaskMarkdown(
 
 const MESSAGE_PAGE_LIMIT = 100;
 
-/** Newest-first pages from `listMessagesFor`, walking older with `before`. */
 async function listRecentMessages(
   sessionId: string,
 ): Promise<Awaited<ReturnType<typeof listMessagesFor>>> {

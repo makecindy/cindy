@@ -1,23 +1,6 @@
-/**
- * hdrAvatarToSdr.ts — 头像入口的 HDR → SDR 归一化。
- * ---------------------------------------------------------------------------
- * 头像会在列表、通知、手机端等大量 SDR 语境里与其它界面元素并排显示；HDR 头像
- * 在 HDR 屏上会比周围 UI 亮出一截（高光刺眼），在不同端又各自走不同的色调映射。
- * 因此用户上传的头像在入库 / 上传前就转成真正的 SDR 字节，而不是靠 CSS 调暗。
- *
- * 只处理头像白名单（PNG / JPEG / WebP）里浏览器会按 HDR 渲染的两类信号：
- *   1. 增益图（gain map）JPEG：以 libvips 从文件结构解析出的增益图为准（Ultra HDR /
- *      ISO 21496-1，即 sharp `metadata.gainMap`），不按元数据里的字符串猜测。
- *      主图本身就是 SDR 版本，丢弃增益图与相关元数据后按主图重编码即可；
- *   2. PQ / HLG 传递函数：PNG `cICP` 块或 ICC v4.4 `cicp` 标签声明 transfer=16/18。
- *      这类像素本身是 HDR 编码，需解码到线性光 → 转 BT.709 色域 → 高光压缩 →
- *      sRGB 编码为 8-bit。
- * 其它输入（含一切 SDR 图片、无法解析头部的字节）原样返回，保证既有 SDR 头像的
- * 字节、颜色、方向、透明度与尺寸行为完全不变。
- */
-
-import sharp, { type Metadata, type Sharp } from 'sharp';
+import type { Metadata, Sharp } from 'sharp';
 import { throwIpcError } from './utils/ipcValidate';
+import { getSharp } from './utils/lazySharp.js';
 
 export interface AvatarImageBytes {
   buffer: Buffer;
@@ -33,27 +16,14 @@ interface Cicp {
   fullRange: boolean;
 }
 
-/** H.273 TransferCharacteristics：16 = SMPTE ST 2084 (PQ)，18 = ARIB STD-B67 (HLG)。 */
 const H273_TRANSFER_PQ = 16;
 const H273_TRANSFER_HLG = 18;
 
-/** BT.2408 的 HDR 参考白（203 cd/m²）对应 SDR 的 1.0。 */
 const HDR_REFERENCE_WHITE_NITS = 203;
-/** 无 cLLI 时 PQ 内容的假定峰值，及 HLG 的标称显示峰值（BT.2100 Lw = 1000）。 */
 const DEFAULT_HDR_PEAK_NITS = 1000;
-/** 线性 SDR 中低于该值的部分保持不变，只把以上到峰值的高光平滑压进 (knee, 1]。 */
 const TONE_MAP_KNEE = 0.8;
-/**
- * 两条转换路径的输出像素上限；超出先等比缩小。头像展示远小于 2048²，按此上限单次
- * PQ / HLG 转换在 main 进程持有的像素缓冲 ≤ 48 MiB（16-bit RGBA 32 MiB + 8-bit 输出 16 MiB）。
- */
 const HDR_MAX_PIXELS = 2048 * 2048;
-/**
- * 源图像素上限：≤5 MB 的 PNG / WebP 也能声明上亿像素，超出时在解码前按头部尺寸拒绝，
- * 并作为每次解码的 limitInputPixels 兜底（sharp 默认上限约 2.7 亿）。覆盖 4800 万像素手机原片。
- */
 const HDR_MAX_INPUT_PIXELS = 64_000_000;
-/** 每处理这么多像素让出一次事件循环，避免长时间阻塞 main。 */
 const PIXELS_PER_YIELD = 1 << 18;
 
 function sniffFormat(buffer: Buffer): AvatarFormat | null {
@@ -76,10 +46,6 @@ function sniffFormat(buffer: Buffer): AvatarFormat | null {
   return null;
 }
 
-/**
- * 读取 IDAT 之前的 cICP / cLLI 块，以及标记 APNG 的 acTL 块（PNG / APNG 规范要求三者
- * 都出现在 IDAT 之前）。
- */
 export function readPngHdrChunks(buffer: Buffer): {
   cicp: Cicp | null;
   maxCllNits: number | null;
@@ -101,7 +67,6 @@ export function readPngHdrChunks(buffer: Buffer): {
         fullRange: buffer[data + 3] !== 0,
       };
     } else if (type === 'cLLI' && length === 8) {
-      // MaxCLL 单位 0.0001 cd/m²；0 表示未知。
       const value = buffer.readUInt32BE(data) / 10_000;
       maxCllNits = value > 0 ? value : null;
     } else if (type === 'acTL') {
@@ -112,7 +77,6 @@ export function readPngHdrChunks(buffer: Buffer): {
   return { cicp, maxCllNits, animated };
 }
 
-/** 读取 ICC v4.4 的 `cicp` 标签；没有或结构不完整时返回 null。 */
 export function readIccCicp(icc: Buffer | undefined): Cicp | null {
   if (!icc || icc.length < 132) return null;
   const count = icc.readUInt32BE(128);
@@ -144,8 +108,6 @@ function hdrTransferOf(cicp: Cicp | null): HdrTransfer | null {
   return null;
 }
 
-// ── 色彩数学 ────────────────────────────────────────────────────────────────
-
 type Mat3 = [number, number, number, number, number, number, number, number, number];
 type Chromaticities = {
   r: [number, number];
@@ -155,10 +117,8 @@ type Chromaticities = {
 };
 
 const D65: [number, number] = [0.3127, 0.329];
-/** CIE 标准光源 C（BT.470 System M 与通用胶片原色的白点）。 */
 const ILLUMINANT_C: [number, number] = [0.31, 0.316];
 const BT709: Chromaticities = { r: [0.64, 0.33], g: [0.3, 0.6], b: [0.15, 0.06], white: D65 };
-/** BT.601 525 行（SMPTE 170M / 240M）。 */
 const SMPTE_170M: Chromaticities = {
   r: [0.63, 0.34],
   g: [0.31, 0.595],
@@ -172,14 +132,9 @@ const BT2020: Chromaticities = {
   white: D65,
 };
 const P3_D65: Chromaticities = { r: [0.68, 0.32], g: [0.265, 0.69], b: [0.15, 0.06], white: D65 };
-/** SMPTE ST 431-2：与 P3-D65 同原色，但白点是 DCI 白。 */
 const DCI_P3: Chromaticities = { ...P3_D65, white: [0.314, 0.351] };
 const BRADFORD: Mat3 = [0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296];
 
-/**
- * H.273 ColourPrimaries → 色度。2（未指定）按 HDR 惯例视为 BT.2020；10（ST 428-1 XYZ）
- * 与保留值无法用 RGB 原色表达，返回 null 由调用方拒绝，不猜色域。
- */
 const PRIMARIES_BY_CODE: Record<number, Chromaticities> = {
   1: BT709,
   2: BT2020,
@@ -244,10 +199,6 @@ function diagonal([a, b, c]: [number, number, number]): Mat3 {
   return [a, 0, 0, 0, b, 0, 0, 0, c];
 }
 
-/**
- * 由 RGB 原色与其白点推导线性 RGB → XYZ 矩阵；白点不是 D65 时再经 Bradford 色适应到 D65，
- * 与后续 BT.709 / sRGB 的 D65 目标对齐。
- */
 function rgbToXyz({ r, g, b, white }: Chromaticities): Mat3 {
   const [rx, ry, rz] = xyToXyz(r);
   const [gx, gy, gz] = xyToXyz(g);
@@ -271,7 +222,6 @@ function pqToNits(encoded: number): number {
   return 10_000 * Math.pow(Math.max(p - c1, 0) / (c2 - c3 * p), 1 / m1);
 }
 
-/** BT.2100 HLG 逆 OETF：非线性信号 → 归一化场景线性光 [0, 1]。 */
 function hlgToSceneLinear(encoded: number): number {
   const a = 0.17883277;
   const b = 1 - 4 * a;
@@ -284,7 +234,6 @@ function srgbEncode(linear: number): number {
   return linear <= 0.0031308 ? 12.92 * linear : 1.055 * Math.pow(linear, 1 / 2.4) - 0.055;
 }
 
-/** maxRGB 高光压缩：knee 以下恒等，(knee, peak] 用扩展 Reinhard 平滑压进 (knee, 1]。 */
 function toneMapMax(max: number, peak: number): number {
   if (max <= TONE_MAP_KNEE || peak <= 1) return Math.min(max, 1);
   if (max >= peak) return 1;
@@ -295,8 +244,6 @@ function toneMapMax(max: number, peak: number): number {
 
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-// ── 转换 ────────────────────────────────────────────────────────────────────
-
 async function encode(pipeline: Sharp, format: AvatarFormat): Promise<AvatarImageBytes> {
   if (format === 'png') return { buffer: await pipeline.png().toBuffer(), mimeType: 'image/png' };
   if (format === 'webp')
@@ -304,12 +251,8 @@ async function encode(pipeline: Sharp, format: AvatarFormat): Promise<AvatarImag
   return { buffer: await pipeline.jpeg({ quality: 90 }).toBuffer(), mimeType: 'image/jpeg' };
 }
 
-/**
- * 两条转换路径共用的解码入口：EXIF 方向烘焙进像素，源图受 HDR_MAX_INPUT_PIXELS 约束，
- * 按旋转后的尺寸超出 HDR_MAX_PIXELS 时等比缩小。
- */
 function openHdrSource(buffer: Buffer, metadata: Metadata, ignoreIcc: boolean): Sharp {
-  const pipeline = sharp(buffer, {
+  const pipeline = getSharp()(buffer, {
     ignoreIcc,
     autoOrient: true,
     limitInputPixels: HDR_MAX_INPUT_PIXELS,
@@ -325,10 +268,6 @@ function openHdrSource(buffer: Buffer, metadata: Metadata, ignoreIcc: boolean): 
   );
 }
 
-/**
- * 增益图 JPEG：主图即 SDR 版本。sharp 默认不保留增益图、XMP 与 MPF 次图，
- * 保留主图 ICC（常见为 Display P3）以免改变 SDR 颜色。
- */
 async function dropGainMap(buffer: Buffer, metadata: Metadata): Promise<AvatarImageBytes> {
   return encode(openHdrSource(buffer, metadata, false).keepIccProfile(), 'jpeg');
 }
@@ -343,7 +282,6 @@ async function toneMapToSdr(
   maxCllNits: number | null,
 ): Promise<AvatarImageBytes> {
   const wide = metadata.depth === 'ushort';
-  // ignoreIcc：像素必须保持 PQ / HLG 编码原值，不能先被 lcms 按 ICC 转成 sRGB（会过曝裁切）。
   const { data, info } = await openHdrSource(buffer, metadata, true)
     .toColourspace(wide ? 'rgb16' : 'srgb')
     .raw({ depth: wide ? 'ushort' : 'uchar' })
@@ -355,7 +293,6 @@ async function toneMapToSdr(
     : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   const maxCode = wide ? 65535 : 255;
 
-  // 码值 → 线性：PQ 直接到「相对参考白」的显示线性；HLG 先到场景线性，OOTF 需逐像素亮度。
   const narrowScale = wide ? 256 : 1;
   const decode = new Float32Array(maxCode + 1);
   for (let code = 0; code <= maxCode; code++) {
@@ -389,7 +326,6 @@ async function toneMapToSdr(
       let g = decode[source[i + 1]!]!;
       let b = decode[source[i + 2]!]!;
       if (transfer === 'hlg') {
-        // BT.2100 OOTF（γ = 1.2，Lw = 1000）后再相对参考白归一。
         const ys = yr * r + yg * g + yb * b;
         const gain =
           (DEFAULT_HDR_PEAK_NITS * Math.pow(Math.max(ys, 0), 0.2)) / HDR_REFERENCE_WHITE_NITS;
@@ -405,25 +341,17 @@ async function toneMapToSdr(
       out[i] = encodeLut[Math.round(Math.min(lr * scale, 1) * 65535)]!;
       out[i + 1] = encodeLut[Math.round(Math.min(lg * scale, 1) * 65535)]!;
       out[i + 2] = encodeLut[Math.round(Math.min(lb * scale, 1) * 65535)]!;
-      // Alpha 为直通（非预乘）通道，只做位深缩放。
       if (channels === 4)
         out[i + 3] = wide ? Math.round((source[i + 3]! * 255) / 65535) : source[i + 3]!;
     }
     if (end < pixels) await yieldToEventLoop();
   }
-  // 输出不带 ICC / cICP / EXIF，即隐式 sRGB 8-bit；方向已在解码时烘焙。
   return encode(
-    sharp(out, { raw: { width: info.width, height: info.height, channels: channels as 3 | 4 } }),
+    getSharp()(out, { raw: { width: info.width, height: info.height, channels: channels as 3 | 4 } }),
     format,
   );
 }
 
-/**
- * 头像入口统一调用：HDR 输入返回转换后的 SDR 字节与真实 MIME，其它输入原样返回
- * 同一对象。头部无法解析且字节中没有 HDR 信号时按既有行为放行；带 HDR 信号却无法
- * 解析、超限、为多帧动画或转换失败时一律拒绝，不把 HDR 字节静默落库或上传，也不把
- * 动画静默压成首帧。
- */
 export async function toSdrAvatarImage(image: AvatarImageBytes): Promise<AvatarImageBytes> {
   const format = sniffFormat(image.buffer);
   if (!format) return image;
@@ -433,20 +361,17 @@ export async function toSdrAvatarImage(image: AvatarImageBytes): Promise<AvatarI
       : { cicp: null, maxCllNits: null, animated: false };
   let metadata: Metadata;
   try {
-    // 只读头部、不解码像素：关闭默认像素上限，超大 HDR 才能被识别并在下方按尺寸拒绝。
-    metadata = await sharp(image.buffer, { limitInputPixels: false }).metadata();
+    metadata = await getSharp()(image.buffer, { limitInputPixels: false }).metadata();
   } catch {
     if (hdrTransferOf(png.cicp)) {
       throwIpcError('INVALID_PARAMS', 'HDR avatar could not be converted to SDR');
     }
     return image;
   }
-  // PNG 规范：cICP 优先于 iCCP；其它格式只有 ICC 能声明传递函数。
   const cicp = png.cicp ?? readIccCicp(metadata.icc);
   const transfer = hdrTransferOf(cicp);
   const gainMap = format === 'jpeg' && Boolean(metadata.gainMap);
   if (!transfer && !gainMap) return image;
-  // 转换只处理单帧：动画 WebP（pages > 1）与 APNG（acTL；libvips 只读首帧）都会丢帧。
   if ((metadata.pages ?? 1) > 1 || png.animated) {
     throwIpcError('INVALID_PARAMS', 'Animated HDR avatars cannot be converted to SDR');
   }

@@ -1,9 +1,3 @@
-/**
- * Unit coverage for the update-all batch model: row extraction, transitions,
- * settlement predicates, and the ignore-round identity key.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
@@ -109,7 +103,6 @@ describe('updateRoundKey', () => {
     expect(updateRoundKey(a)).toBe(updateRoundKey(b));
     const c = [a[0], marketItem({ pluginId: 'p2', ghostId: 'g2', version: '2.0.1' })];
     expect(updateRoundKey(c)).not.toBe(updateRoundKey(a));
-    // 非可更新项不参与身份键。
     expect(
       updateRoundKey([...a, marketItem({ ghostId: 'g9', installState: 'installed' })]),
     ).toBe(updateRoundKey(a));
@@ -120,6 +113,15 @@ describe('updateRoundKey', () => {
     expect(updateRoundKey(sameGhost)).toContain('public-helper');
     expect(updateRoundKey(sameGhost)).toContain('org-helper');
   });
+
+  it('keeps the saved market-only key and adds GitHub Release updates to the round', () => {
+    const market = [marketItem({ pluginId: 'p1', ghostId: 'g1', version: '1.1.0' })];
+    expect(updateRoundKey(market, [])).toBe('p1@1.1.0');
+    const zcode = { instanceId: 'local~zcode', version: '0.1.1' };
+    const withGithub = updateRoundKey(market, [zcode]);
+    expect(withGithub).not.toBe('p1@1.1.0');
+    expect(updateRoundKey(market, [{ ...zcode, version: '0.1.2' }])).not.toBe(withGithub);
+  });
 });
 
 describe('ignoredRoundStorageKey', () => {
@@ -128,10 +130,8 @@ describe('ignoredRoundStorageKey', () => {
     const cloudB = ignoredRoundStorageKey('cloud', 'owner-b');
     const local = ignoredRoundStorageKey('local', null);
 
-    // 账号 A 忽略本轮,不得静默压掉账号 B 或本地模式的更新横幅。
     expect(new Set([cloudA, cloudB, local]).size).toBe(3);
     expect(ignoredRoundStorageKey('cloud', 'owner-a')).toBe(cloudA);
-    // 未登录/本地无 owner 时也有稳定桶,不回落到共享键。
     expect(local).toContain('anonymous');
   });
 });

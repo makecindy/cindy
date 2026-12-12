@@ -1,8 +1,3 @@
-/**
- * WatcherHostCore.test.ts — watcher utility process 核心簿记的单测。
- * 假 parcel 注入,覆盖:订阅/退订幂等、win32 backend 选择、事件与错误转发、
- * subscribe 失败的 ok:false 响应。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { WatcherHostCore, type ParcelLike, type SubscriptionLike } from '../WatcherHostCore';

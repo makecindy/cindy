@@ -1,41 +1,38 @@
 import { StyleSheet } from 'react-native';
-import { MonitorOff, MonitorSmartphone } from 'lucide-react-native';
-import { Text } from '@/components/AppText';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, iconSize, iconStroke, lineHeight, typeScale } from '@/theme/tokens';
+import { MonitorOff } from 'lucide-react-native';
+import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
+import { useTheme, useThemedStyles } from '@/theme';
+import { iconSize, iconStroke } from '@/theme/tokens';
 import type { HomeProjectMachineIdentity } from './homeProjectMachineIdentity';
 
-/** Desktop ProjectNode / RemoteProjectIcon: icon stays even when the heading owns the label. */
+export function isHomeProjectMachineLabelVisible(identity?: HomeProjectMachineIdentity): boolean {
+  return Boolean(identity && (!identity.hideLabel || identity.disconnected));
+}
+
 export function HomeProjectMachineLabel({ identity }: { identity: HomeProjectMachineIdentity }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const Icon = identity.disconnected ? MonitorOff : MonitorSmartphone;
-  return (
-    <>
-      <Icon
+  if (!isHomeProjectMachineLabelVisible(identity)) return null;
+  if (identity.disconnected) {
+    return (
+      <MonitorOff
         color={colors.textSecondary}
         size={iconSize.sm}
         strokeWidth={iconStroke.regular}
-        style={identity.disconnected ? styles.disconnected : styles.icon}
+        style={styles.disconnected}
       />
-      {!identity.hideLabel ? (
-        <Text style={styles.label} numberOfLines={1} ellipsizeMode="tail">
-          {identity.displayLabel}
-        </Text>
-      ) : null}
-    </>
+    );
+  }
+  return (
+    <LinkedMobileDeviceIcon
+      deviceId={identity.deviceId}
+      name={identity.displayLabel}
+      size={iconSize.sm}
+      color={colors.textSecondary}
+    />
   );
 }
 
-const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  icon: { flexShrink: 0 },
+const makeStyles = () => StyleSheet.create({
   disconnected: { flexShrink: 0, opacity: 0.75 },
-  label: {
-    color: colors.textSecondary,
-    flexShrink: 1,
-    fontSize: typeScale.micro,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.caption,
-    maxWidth: '45%',
-  },
 });

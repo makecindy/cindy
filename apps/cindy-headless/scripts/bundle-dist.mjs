@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-/** A release can only use the CLI files bound to its bundle manifest. */
 export async function requireBundleDist(bundleDir, manifest) {
   const directory = path.join(bundleDir, 'dist');
   if (!(await lstat(directory)).isDirectory()) throw new Error('bundle dist must be a regular directory; rebuild the bundle');

@@ -1,25 +1,24 @@
-// Test-only single-page host. Never imports Cindy bootstrap, auth, stores or agent runtimes.
 const { app, BrowserWindow, session } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const profile = process.env.CINDY_UI_PROFILE;
 const bundleDir = process.env.CINDY_UI_BUNDLE_DIR;
 const evidenceDir = process.env.CINDY_UI_EVIDENCE_DIR;
+const preview = process.env.CINDY_UI_PREVIEW === '1';
 if (![profile, bundleDir, evidenceDir].every((dir) => dir && path.isAbsolute(dir)))
   throw new Error('Missing isolated UI profile, bundle or evidence directory');
-// Same policy the runner sends with the page document in Chromium mode.
 const csp =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('Cindy UI Check');
-// Fixed 2x density regardless of the attached display, matching a Retina Mac.
 app.commandLine.appendSwitch('force-device-scale-factor', '2');
 const origin = 'http://cindy-ui.test';
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -33,12 +32,39 @@ const types = {
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
 };
-// Background checks must not take focus or add a Dock icon to the user's desktop.
-if (process.env.CINDY_UI_PREVIEW !== '1') app.dock?.hide();
+if (!preview) app.dock?.hide();
+const ownerPid = Number(process.env.CINDY_UI_OWNER_PID);
+if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
+  const parentPid = process.ppid;
+  const ownerGone = () => {
+    if (process.platform !== 'win32' && process.ppid !== parentPid) return true;
+    try {
+      process.kill(ownerPid, 0);
+      return false;
+    } catch (error) {
+      return error.code === 'ESRCH';
+    }
+  };
+  setInterval(() => {
+    if (ownerGone()) app.exit(0);
+  }, 1000);
+}
 app.whenReady().then(() => {
   const ownSession = session.fromPartition('ui-check');
-  ownSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  ownSession.setPermissionCheckHandler(() => false);
+  const allowsFullscreen = (wc, permission, requestingUrl) => {
+    if (permission !== 'fullscreen' || !wc) return false;
+    try {
+      return new URL(requestingUrl).origin === origin && new URL(wc.getURL()).origin === origin;
+    } catch {
+      return false;
+    }
+  };
+  ownSession.setPermissionRequestHandler((wc, permission, callback, details) =>
+    callback(allowsFullscreen(wc, permission, details.requestingUrl)),
+  );
+  ownSession.setPermissionCheckHandler((wc, permission, requestingOrigin) =>
+    Boolean(allowsFullscreen(wc, permission, requestingOrigin)),
+  );
   ownSession.on('will-download', (event) => event.preventDefault());
   ownSession.webRequest.onBeforeRequest((details, callback) => {
     const url = new URL(details.url);
@@ -46,8 +72,6 @@ app.whenReady().then(() => {
       cancel: !['about:', 'data:', 'blob:'].includes(url.protocol) && url.origin !== origin,
     });
   });
-  // Everything on the test origin is a file the runner wrote for this run: variant documents,
-  // bundle files, and (for the overview) evidence screenshots. Other http requests are refused.
   ownSession.protocol.handle('http', async (request) => {
     const url = new URL(request.url);
     const pathname = decodeURIComponent(url.pathname);
@@ -69,30 +93,41 @@ app.whenReady().then(() => {
       return new Response(null, { status: 404 });
     }
   });
-  const win = new BrowserWindow({
+  const createWindow = (size) => {
+    const win = new BrowserWindow({
+      width: size.width,
+      height: size.height,
+      useContentSize: true,
+      frame: preview,
+      show: preview,
+      title: 'Cindy UI Check',
+      webPreferences: {
+        offscreen: !preview && process.platform === 'win32',
+        disableHtmlFullscreenWindowResize: !preview,
+        session: ownSession,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        nodeIntegrationInWorker: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        experimentalFeatures: false,
+        plugins: false,
+        navigateOnDragDrop: false,
+      },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+    void win.loadURL('about:blank');
+    return win;
+  };
+  app.on('ui-check:create-window', createWindow);
+  createWindow({
     width: Number(process.env.CINDY_UI_WIDTH),
     height: Number(process.env.CINDY_UI_HEIGHT),
-    useContentSize: true,
-    show: process.env.CINDY_UI_PREVIEW === '1',
-    title: 'Cindy UI Check',
-    webPreferences: {
-      session: ownSession,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      nodeIntegrationInWorker: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      experimentalFeatures: false,
-      plugins: false,
-      navigateOnDragDrop: false,
-    },
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, url) => {
-    if (new URL(url).origin !== origin) event.preventDefault();
-  });
-  void win.loadURL('about:blank');
 });
 app.on('window-all-closed', () => app.quit());

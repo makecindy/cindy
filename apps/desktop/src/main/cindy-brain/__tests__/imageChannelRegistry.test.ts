@@ -1,9 +1,3 @@
-/**
- * imageChannelRegistry.test.ts — 图像执行通道注册表的纯函数单测。
- * 重点锁住乱序安全兜底:未注册的 providerId 视为不就绪(目录数据先于通道代码
- * 合入时,新模型只是不进白名单,绝不错发到别家通道)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { ImageChannelRegistry, decodeImageResponse, assertLibraryEditImageSource, type ImageChannel } from '../imageChannelRegistry';
@@ -41,11 +35,21 @@ describe('ImageChannelRegistry', () => {
     expect(() => registry.register('xd', channel(true))).toThrow(/already registered/);
   });
 
+  it('reads Guide protocol metadata before credentials are ready while execution stays blocked', () => {
+    const registry = new ImageChannelRegistry();
+    const ready = vi.fn(() => false);
+    registry.register('gemini', { ...channel(false), ready, imageProtocol: 'gemini' });
+    expect(registry.protocolForProvider('gemini')).toBe('gemini');
+    expect(registry.protocolForProvider('unknown')).toBeUndefined();
+    expect(ready).not.toHaveBeenCalled();
+    expect(() => registry.resolve('gemini')).toThrow(/凭证未就绪/);
+  });
+
   it('isProviderEditReady: supportsEdit: false 的来源不进编辑就绪', () => {
     const registry = new ImageChannelRegistry();
-    registry.register('xd', channel(true));            // 省略 supportsEdit → true
-    registry.register('xai', channel(true, false));    // 仅生成
-    registry.register('gemini', channel(true, true));  // 明示支持编辑
+    registry.register('xd', channel(true));
+    registry.register('xai', channel(true, false));
+    registry.register('gemini', channel(true, true));
     expect(registry.isProviderEditReady('xd')).toBe(true);
     expect(registry.isProviderEditReady('xai')).toBe(false);
     expect(registry.isProviderEditReady('gemini')).toBe(true);
@@ -82,7 +86,6 @@ describe('decodeImageResponse', () => {
   const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
 
   it('mime 由字节魔数决定,不信任上游声明的 output_format', () => {
-    // 上游谎报 webp,字节实为 JPEG → 按魔数落 image/jpeg。
     const decoded = decodeImageResponse({
       data: [{ b64_json: JPEG_MAGIC.toString('base64') }],
       output_format: 'webp',

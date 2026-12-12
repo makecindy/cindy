@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { CODEX_POOL_RESET_PREFIX } from '../../shared/subscriptionAccounts';
 
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 
@@ -32,33 +33,49 @@ function readCodexAuthStateSubscriber(): CodexAuthStateSubscriber | undefined {
   }).electronAPI?.maker?.auth?.onStateChanged;
 }
 
-/** Missing/older preload and failed app-server reads both degrade to no extra tooltip rows. */
+const CODEX_RATE_LIMIT_READ_TIMEOUT_MS = 15_000;
+
 export async function readCodexRateLimitsSafely(
   reader: CodexRateLimitsReader | undefined,
   providerId?: string,
+  onFailure?: () => void,
 ): Promise<MobileCodexRateLimitsResult | null> {
   if (!reader) return null;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await (providerId && providerId !== 'openai' ? reader(providerId) : reader());
+    const read = providerId && providerId !== 'openai' ? reader(providerId) : reader();
+    const result = await Promise.race([
+      read,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Codex quota read timed out')), CODEX_RATE_LIMIT_READ_TIMEOUT_MS);
+      }),
+    ]);
     return providerId && providerId !== 'openai' && result.providerId !== providerId ? null : result;
   } catch {
+    onFailure?.();
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-export interface CodexRateLimitsState {
+interface CodexRateLimitsReadState {
   snapshot: MobileCodexRateLimitsResult | null;
-  /** Best-effort authoritative refetch, used when the tooltip is opened again. */
+  failed: boolean;
+  refreshing: boolean;
+}
+
+export interface CodexRateLimitsState extends CodexRateLimitsReadState {
   refresh: () => void;
 }
 
-/** Display cache shared by settings and task details, scoped to one owner/connection.
- * Memory only: reset offers are never persisted, and Main still validates actions.
- */
 interface CachedRateLimits {
-  snapshot: MobileCodexRateLimitsResult | null;
+  state: CodexRateLimitsReadState;
   version: number;
   pendingReads: number;
+  liveObservers: number;
+  hasLiveObservation: boolean;
+  queuedRefreshes: Set<{ version: number; manual?: true }>;
   listeners: Set<() => void>;
   unsubscribe: Array<() => void>;
   providerId: string;
@@ -67,23 +84,30 @@ interface CachedRateLimits {
 }
 const snapshots = new Map<string, CachedRateLimits>();
 let cacheOwner = getDataOwnerGeneration();
+const EMPTY_STATE: CodexRateLimitsReadState = { snapshot: null, failed: false, refreshing: false };
 
-function publish(entry: CachedRateLimits, value: MobileCodexRateLimitsResult | null): void {
-  entry.snapshot = value;
+function publish(entry: CachedRateLimits, patch: Partial<CodexRateLimitsReadState>): void {
+  entry.state = { ...entry.state, ...patch };
   for (const listener of entry.listeners) listener();
 }
 
 function refreshEntry(entry: CachedRateLimits): void {
-  // A manual/hover refresh can still read the old auth.json during re-login.
-  // Wait for the main-process post-commit signal before allowing any read.
   if (entry.awaitingAuthCompletion) return;
+  entry.queuedRefreshes.clear();
   const version = ++entry.version;
   entry.pendingReads++;
-  void readCodexRateLimitsSafely(readCodexRateLimitsReader(), entry.providerId).then(next => {
+  publish(entry, { refreshing: true });
+  let failed = false;
+  void readCodexRateLimitsSafely(readCodexRateLimitsReader(), entry.providerId, () => { failed = true; }).then(next => {
     if (entry.version !== version || !isDataOwnerGenerationCurrent(entry.owner)) return;
-    // An unavailable read is not a logout. Explicit identity clears come by push.
-    if (next !== null) publish(entry, next);
-  }).finally(() => { entry.pendingReads--; });
+    publish(entry, { ...(next !== null ? { snapshot: next } : {}), failed, refreshing: false });
+  }).finally(() => {
+    entry.pendingReads--;
+    if (entry.pendingReads !== 0) return;
+    const queued = [...entry.queuedRefreshes].some(request => request.version === entry.version);
+    entry.queuedRefreshes.clear();
+    if (queued && entry.listeners.size > 0 && isDataOwnerGenerationCurrent(entry.owner)) refreshEntry(entry);
+  });
 }
 
 function cachedRateLimits(providerId: string): CachedRateLimits {
@@ -99,24 +123,29 @@ function cachedRateLimits(providerId: string): CachedRateLimits {
   const cached = snapshots.get(providerId);
   if (cached) return cached;
   const entry: CachedRateLimits = {
-    providerId, owner, snapshot: null, version: 0, pendingReads: 0, listeners: new Set(), unsubscribe: [],
+    providerId, owner, state: EMPTY_STATE, version: 0, pendingReads: 0, liveObservers: 0, hasLiveObservation: false, queuedRefreshes: new Set(), listeners: new Set(), unsubscribe: [],
     awaitingAuthCompletion: false,
   };
   snapshots.set(providerId, entry);
   const clear = () => {
     entry.version++;
-    publish(entry, null);
+    publish(entry, EMPTY_STATE);
   };
-  // Stay subscribed while panels are unmounted, so a replaced account cannot
-  // seed the next panel with the previous identity's cached quota.
   const usageUnsubscribe = window.electronAPI?.maker?.usage?.onCodexAccountChanged?.(payload => {
     if (payload === null) clear();
-    // The authoritative read itself emits a usage push. Suppress those echoes
-    // while any read is pending rather than scheduling a recursive refresh.
     else if (!entry.awaitingAuthCompletion && entry.listeners.size > 0 && entry.pendingReads === 0
       && isDataOwnerGenerationCurrent(entry.owner)) refreshEntry(entry);
   }, providerId);
   if (usageUnsubscribe) entry.unsubscribe.push(usageUnsubscribe);
+  if (providerId.startsWith(CODEX_POOL_RESET_PREFIX)) {
+    const poolUnsubscribe = window.electronAPI?.subscriptionAccounts?.onChanged?.(payload => {
+      if (payload.providerId !== 'openai' || !payload.resetAccountId
+        || `${CODEX_POOL_RESET_PREFIX}${payload.resetAccountId}` !== providerId || entry.pendingReads > 0) return;
+      if (entry.listeners.size > 0 && isDataOwnerGenerationCurrent(entry.owner)) refreshEntry(entry);
+      else clear();
+    });
+    if (poolUnsubscribe) entry.unsubscribe.push(poolUnsubscribe);
+  }
   if (providerId !== 'openai') {
     const authStartedUnsubscribe = window.electronAPI?.maker?.usage?.onCodexAccountAuthStarted?.(() => {
       entry.awaitingAuthCompletion = true;
@@ -124,7 +153,6 @@ function cachedRateLimits(providerId: string): CachedRateLimits {
     }, providerId);
     if (authStartedUnsubscribe) entry.unsubscribe.push(authStartedUnsubscribe);
     const authReadyUnsubscribe = window.electronAPI?.maker?.usage?.onCodexAccountAuthReady?.(() => {
-      // Main emits this only when the explicit account replacement has settled.
       entry.awaitingAuthCompletion = false;
       if (entry.listeners.size > 0) refreshEntry(entry);
     }, providerId);
@@ -141,18 +169,57 @@ function cachedRateLimits(providerId: string): CachedRateLimits {
   return entry;
 }
 
-export function useCodexRateLimits(enabled: boolean, providerId = 'openai'): CodexRateLimitsState {
+export function requestCodexRateLimitsRefresh(providerId = 'openai'): void {
   const entry = cachedRateLimits(providerId);
+  if (entry.pendingReads === 0) refreshEntry(entry);
+}
+
+export function useCodexRateLimits(
+  enabled: boolean,
+  providerId = 'openai',
+  options: { live?: boolean } = {},
+): CodexRateLimitsState {
+  const live = options.live === true;
+  const entry = cachedRateLimits(providerId);
+  const lastLiveEntry = useRef<CachedRateLimits | null>(null);
   const subscribe = useCallback((listener: () => void) => {
     if (!enabled) return () => {};
     entry.listeners.add(listener);
     return () => { entry.listeners.delete(listener); };
   }, [entry, enabled]);
-  const readSnapshot = useCallback(() => enabled ? entry.snapshot : null, [entry, enabled]);
-  const snapshot = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
+  const readSnapshot = useCallback(() => enabled ? entry.state : EMPTY_STATE, [entry, enabled]);
+  const state = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
   const refresh = useCallback(() => {
-    if (enabled) refreshEntry(entry);
+    if (!enabled || entry.awaitingAuthCompletion) return;
+    if (entry.pendingReads === 0) {
+      refreshEntry(entry);
+      return;
+    }
+    if (![...entry.queuedRefreshes].some(request => request.manual && request.version === entry.version)) {
+      entry.queuedRefreshes.add({ version: entry.version, manual: true });
+    }
+    publish(entry, { refreshing: true });
   }, [enabled, entry]);
-  useEffect(refresh, [refresh]);
-  return { snapshot, refresh };
+  useEffect(() => {
+    if (!enabled) return;
+    const resumed = live && (lastLiveEntry.current === entry ||
+      (entry.hasLiveObservation && entry.liveObservers === 0));
+    if (live) {
+      entry.liveObservers++;
+      entry.hasLiveObservation = true;
+      lastLiveEntry.current = entry;
+    }
+    let request: { version: number } | undefined;
+    if (live && entry.pendingReads > 0) {
+      if (resumed) {
+        request = { version: entry.version };
+        entry.queuedRefreshes.add(request);
+      }
+    } else refreshEntry(entry);
+    return () => {
+      if (live) entry.liveObservers--;
+      if (request) entry.queuedRefreshes.delete(request);
+    };
+  }, [enabled, entry, live]);
+  return { ...state, refresh };
 }

@@ -18,8 +18,6 @@ public class CindyHtmlPreviewModule: Module {
       ViewName("AppSlot")
       Prop("surfaceId") { (view, id: String) in view.surfaceId = id }
     }
-    // Separate from the four ordinary HTML previews: four live Apps can each
-    // use two origins, with a bounded allowance for their retiring Views.
     AsyncFunction("startApp") { (root: String, entry: String, token: String, csp: String, files: [[String]], promise: Promise) in
       do {
         guard self.foreground, self.appServers.count < 16, self.appServers[token] == nil,
@@ -86,8 +84,6 @@ public class CindyHtmlPreviewModule: Module {
     OnAppEntersBackground { self.queue.async {
       self.foreground = false
       self.stopPreviews()
-      // Keep only this background generation available for bounded teardown.
-      // A quick foreground/reopen must not be stopped by an old timer.
       let tokens = Array(self.appServers.keys)
       self.queue.asyncAfter(deadline: .now() + 1) {
         for token in tokens { self.appServers.removeValue(forKey: token)?.stop() }

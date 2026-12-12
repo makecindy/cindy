@@ -35,12 +35,6 @@ import { CINDY_PERSONAL_BRANCH, makeSourceCheckoutPath, makeSourceRoot } from '.
 import { runSourceGit } from '../sourceGit';
 import type { CindyMakeSyncState } from '../../../shared/cindyMakeSync';
 
-/**
- * End-to-end journeys of the single Sync with real Git and the real controllers: an
- * official repository that publishes releases, the user's fork on GitHub (a bare
- * repository) and one or two computers. Only the conflict task's Agent is played by
- * the test, the way a resolver works in its isolated folder.
- */
 const OFFICIAL_URL = 'https://github.com/makecindy/cindy.git';
 const FORK_URL = 'https://github.com/octo/cindy.git';
 const TOKEN = 'gho_fake-token-for-tests';
@@ -82,9 +76,7 @@ async function world() {
     ['-c', 'user.name=Official', '-c', 'user.email=official@example.invalid', 'commit', '-m', 'v1'],
     official,
   );
-  // The user's fork of the official repository, before any personal version is saved.
   await raw(['clone', '--bare', official, fork], root);
-  /** The official project publishes a release; Sync targets it. */
   const release = async (ref: string, file: string, lines: string[]) => {
     await writeFile(path.join(official, file), text(lines));
     await raw(['add', '-A'], official);
@@ -110,12 +102,6 @@ async function world() {
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-/**
- * One computer: its managed source, the shared source-operation lifecycle, GitHub and Sync.
- * `realGeneration` wires the real pending-generation facts (see `pendingBuild`): the
- * device-level record beside the source, this device's generated versions and a real
- * build history for the changes `change` integrates.
- */
 async function computer(w: World, name: string, options: { realGeneration?: boolean } = {}) {
   const userData = path.join(w.root, name);
   const source = makeSourceCheckoutPath(userData);
@@ -159,7 +145,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
       },
     );
 
-  // Durable records survive a restart; the controllers are rebuilt from them.
   let record: PersonalRemoteRecord = { schema: 1 };
   let saved: SavedUpstreamMerge | undefined;
   let syncRecord: PersonalSyncRecord = {};
@@ -206,8 +191,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
         saved = structuredClone(next);
       },
       publish: (state) => {
-        // Every adopted update or combine is lineage for the next upload (as in the app),
-        // and a combine's fork tip is unverified here until a version covers it.
         const rewrite = state && adoptedRewrite(state);
         if (rewrite) {
           if (state.remote?.commit) remote.recordUnverifiedRemote(state.remote.commit);
@@ -217,8 +200,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
               commit: state.commit,
               tree: state.tree,
             });
-            // A combine carried in a GitHub version: its changes are not
-            // generated on this computer yet.
             if (state.remote?.commit)
               recordPendingBuild(recordRoot, { commit: state.commit, tree: state.tree });
           }
@@ -260,7 +241,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
               keep: (side) => remote.keepSide(side),
             }
           : undefined,
-      // Like the app's target lookup, the returned commit is available locally.
       target: async () => {
         await w.raw(['fetch', '--no-tags', '--no-write-fetch-head', w.official, target.commit], source);
         return target;
@@ -294,7 +274,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
 
   let at = 1_700_000_000 + name.charCodeAt(0) * 100_000;
   let changes = 0;
-  /** A finished task's change, committed like Cindy Make does. */
   const change = async (file: string, lines: string[]) => {
     const before = await w.head(source);
     const beforeTree = (await w.raw(['rev-parse', `${before}^{tree}`], source)).trim();
@@ -314,8 +293,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
     );
     const tip = await w.head(source);
     if (options.realGeneration) {
-      // As `recordAppliedMerge` does when a task's change is integrated: the
-      // pending-generation fact lands with (actually before) its receipt.
       const runId = `change-${++changes}`;
       const tree = (await w.raw(['rev-parse', `${tip}^{tree}`], source)).trim();
       history.seed({
@@ -346,7 +323,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
     await sync!.settled();
     return sync!.state();
   };
-  /** The conflict task's Agent: resolve the files, finish the rebase, end its turn. */
   const resolve = async (file: string, lines: string[] | 'skip') => {
     const state = operation()!;
     const worktree = mergeWorktree(userData, state.id);
@@ -376,12 +352,10 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
     operation,
     reminders,
     states,
-    /** Generate the application from the current source: this device's own build. */
     buildIt: async () => {
       settlePendingBuilds(recordRoot);
       generated.add(await w.head(source));
     },
-    /** A failed generation rolls its unbuilt integrations back, as build cleanup does. */
     failGeneration: () =>
       rollbackUnbuiltHistory(
         history,
@@ -396,7 +370,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
         isPublished,
         recordRoot,
       ),
-    /** The pending-generation judgement for the current personal version. */
     unbuiltState: async () => {
       const commit = await w.head(source);
       const tree = (await w.raw(['rev-parse', `${commit}^{tree}`], source)).trim();
@@ -405,7 +378,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
     target: (next: { ref: string; commit: string }) => {
       target = next;
     },
-    /** Save to GitHub through the consent card (also uses an existing personal version). */
     save: async () => {
       remote.save();
       await remote.settled();
@@ -417,7 +389,6 @@ async function computer(w: World, name: string, options: { realGeneration?: bool
     accept: () => run(() => sync!.accept()),
     keep: (side: 'github' | 'local') => run(() => sync!.keep(side)),
     state: () => sync!.state(),
-    /** Cindy quits and starts again: everything is rebuilt from the durable records. */
     restart: () => build(),
   };
 }
@@ -445,7 +416,6 @@ journey('without GitHub: Sync moves the personal version to a new official relea
   expect(await a.read('personal.txt')).toBe('mine\n');
   expect(await a.read('official.txt')).toBe('new\n');
   expect(await a.base()).toBe(v2.commit);
-  // Already there: a second Sync changes nothing.
   const tip = await a.tip();
   expect(await a.sync()).toEqual({ done: { at: 1, ref: 'v2' } });
   expect(await a.tip()).toBe(tip);
@@ -457,7 +427,6 @@ journey('without GitHub: a fused conflict waits for confirmation, then Sync cont
   const v2 = await w.release('v2', 'feature.txt', set(2, 'official'));
   a.target(v2);
   expect((await a.sync()).waiting).toMatchObject({ kind: 'official', reason: 'working' });
-  // Nothing moved on this computer while it waits.
   expect(await a.read('feature.txt')).toBe(text(set(2, 'mine')));
   await a.resolve('feature.txt', set(2, 'official and mine'));
   expect(a.reminders).toHaveLength(1);
@@ -477,11 +446,9 @@ journey('a dropped change is noticed, the task is reminded once, then the user d
   const v2 = await w.release('v2', 'feature.txt', set(2, 'official'));
   a.target(v2);
   await a.sync();
-  // The Agent gives the conflicting change up instead of combining it.
   await a.resolve('feature.txt', 'skip');
   expect(a.reminders).toHaveLength(1);
   expect(a.state().waiting).toMatchObject({ reason: 'working' });
-  // It ends its next turn without putting it back: the user decides.
   await a.turnEnds();
   expect(a.state().waiting).toMatchObject({ reason: 'missing', missing: 1 });
   expect(await a.read('feature.txt')).toBe(text(set(2, 'mine')));
@@ -498,7 +465,6 @@ journey('a restart while the conflict is handled continues from the same task', 
   await a.sync();
   a.restart();
   expect(a.state().waiting).toMatchObject({ kind: 'official', reason: 'interrupted' });
-  // The user says "continue" in the task; its Agent finishes the work.
   await a.resolve('feature.txt', set(2, 'mine'));
   expect(a.state()).toEqual({ done: { at: 1, ref: 'v2' } });
   expect(await a.read('feature.txt')).toBe(text(set(2, 'mine')));
@@ -513,7 +479,6 @@ journey('Abandon leaves the personal version exactly as it was', async (w) => {
   expect(await a.abandon()).toEqual({ error: 'cancelled', abandoned: 'official' });
   expect(await a.tip()).toBe(tip);
   expect(a.operation()).toMatchObject({ status: 'cancelled', hasWorkspace: false });
-  // Sync can be tried again later.
   expect((await a.sync()).waiting).toMatchObject({ kind: 'official' });
 });
 
@@ -535,16 +500,12 @@ journey(
   async (w) => {
     const a = await computer(w, 'a', { realGeneration: true });
     await a.change('mine.txt', ['mine']);
-    // Not generated yet: binding GitHub publishes nothing of it.
     expect(await a.save()).toMatchObject({ repository: 'octo/cindy', sync: 'pendingBuild' });
     expect(await w.forkTip()).toBeUndefined();
-    // This computer generates its own application: the change is established and shared.
     await a.buildIt();
     expect(await a.sync()).toMatchObject({ done: { ref: 'v1' } });
     expect(await w.forkTip()).toBe(await a.tip());
 
-    // The second computer takes the same source over — without this computer's
-    // build history — and generates its own application from it.
     const b = await computer(w, 'b', { realGeneration: true });
     expect(await b.save()).toMatchObject({ repository: 'octo/cindy', sync: 'retrieved' });
     expect(await b.tip()).toBe(await a.tip());
@@ -563,17 +524,14 @@ journey('a failed generation rolls back without publishing or replacing the GitH
   expect(await a.sync()).toMatchObject({ done: { ref: 'v1' } });
   expect(await w.forkTip()).toBe(first);
 
-  // A second change waits for its generation: nothing replaces the GitHub version.
   await a.change('second.txt', ['second']);
   const failed = await a.tip();
   expect(await a.sync()).toMatchObject({ done: { uploadAfterBuild: true } });
   expect(await w.forkTip()).toBe(first);
 
-  // The generation fails and its unbuilt integrations are rolled back…
   await a.failGeneration();
   expect(await a.tip()).toBe(first);
   expect(await a.unbuiltState()).toBe(false);
-  // …the failed change never reached GitHub and the version there is untouched.
   expect(await w.forkTip()).toBe(first);
   expect(await a.sync()).toMatchObject({ done: { ref: 'v1' } });
   expect(await w.forkTip()).toBe(first);
@@ -632,7 +590,6 @@ journey('both computers changed the same line: the conflict task keeps both, the
   await a.sync();
   await b.change('feature.txt', set(4, 'from b'));
   expect((await b.sync()).waiting).toMatchObject({ kind: 'combine', reason: 'working' });
-  // GitHub keeps the other computer's version until the result is adopted.
   expect(await w.forkTip()).toBe(await a.tip());
   await b.resolve('feature.txt', set(4, 'from a and b'));
   expect(b.reminders).toHaveLength(1);
@@ -640,8 +597,6 @@ journey('both computers changed the same line: the conflict task keeps both, the
   expect(b.state().waiting).toMatchObject({ reason: 'missing', missing: 1 });
   await b.accept();
   expect(b.state()).toEqual({ done: { at: 1, ref: 'v1' } });
-  // The combine adopted the fork's tip through the shared merge lifecycle: its
-  // content is unverified on this computer until a generated version covers it.
   expect(b.record().unverifiedRemote ?? []).toContain(await a.tip());
   expect(await w.forkTip()).toBe(await b.tip());
   await a.sync();
@@ -661,13 +616,10 @@ journey('a combine that cannot be settled: give it up, then keep one side (backe
   expect(await b.tip()).toBe(fromB);
   expect(await w.forkTip()).toBe(fromA);
 
-  // B keeps its own version; the version on GitHub is backed up there first.
   expect(await b.keep('local')).toEqual({ done: { at: 1, ref: 'v1' } });
   expect(await w.forkTip()).toBe(fromB);
   expect(await w.forkTip(`refs/heads/cindy-personal-backup/${fromA.slice(0, 12)}`)).toBe(fromA);
 
-  // A, with a new change of its own, meets the conflict too, gives it up and keeps the
-  // GitHub version instead; its own version stays in a local backup.
   const a2 = await a.change('a2.txt', ['a2']);
   await a.sync();
   expect(a.state().waiting).toMatchObject({ kind: 'combine' });
@@ -689,7 +641,6 @@ journey('a computer with nothing new follows the version the other computer chos
   await b.sync();
   await b.abandon();
   await b.keep('local');
-  // A changed nothing since it uploaded: it takes the chosen version, keeping a backup.
   expect(await a.sync()).toEqual({ done: { at: 1, ref: 'v1' } });
   expect(await a.tip()).toBe(fromB);
   expect(await w.head(a.source, `refs/cindy-make/backups/personal-remote-local/${fromA}`)).toBe(
@@ -707,10 +658,8 @@ journey('an official release reaches both computers through one update and GitHu
   a.target(v2);
   b.target(v2);
   expect(await a.sync()).toEqual({ done: { at: 1, ref: 'v2' } });
-  // The rewritten version replaces the old one on GitHub, with its new official base.
   expect(await w.forkTip()).toBe(await a.tip());
   expect(await w.forkTip('refs/heads/cindy-personal-base')).toBe(v2.commit);
-  // The other computer takes it in instead of updating again.
   expect(await b.sync()).toEqual({ done: { at: 1, ref: 'v2' } });
   expect(await b.tip()).toBe(await a.tip());
   expect(await b.base()).toBe(v2.commit);
@@ -734,7 +683,6 @@ journey('a conflicting official release is resolved once; the other computer tak
   await a.accept();
   expect(a.state()).toEqual({ done: { at: 1, ref: 'v2' } });
   expect(await w.forkTip()).toBe(await a.tip());
-  // No second conflict on the other computer: it uses the resolved version.
   expect(await b.sync()).toEqual({ done: { at: 1, ref: 'v2' } });
   expect(b.operation()).toBeUndefined();
   expect(await b.read('feature.txt')).toBe(text(set(2, 'official and mine')));
@@ -749,7 +697,6 @@ journey('a change made while the other computer updated is combined onto the new
   const v2 = await w.release('v2', 'official.txt', ['new']);
   a.target(v2);
   b.target(v2);
-  // A moves to v2 and shares it; B meanwhile adds a change on v1.
   expect(await a.sync()).toEqual({ done: { at: 1, ref: 'v2' } });
   await b.change('b.txt', ['b']);
   expect(await b.sync()).toEqual({ done: { at: 1, ref: 'v2' } });

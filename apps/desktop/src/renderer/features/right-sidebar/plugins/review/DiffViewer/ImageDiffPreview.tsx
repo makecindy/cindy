@@ -31,7 +31,6 @@ function extensionOf(gitPath: string | null | undefined): string {
 }
 
 export function isPreviewableRasterPath(gitPath: string | null | undefined): boolean {
-  // 清单与 main 侧 imageReader 共用 shared/reviewImageExts(SVG 有意排除,见该文件注释)。
   return REVIEW_IMAGE_RASTER_MIME_BY_EXT.has(extensionOf(gitPath));
 }
 
@@ -82,7 +81,7 @@ function ImageSidePanel({
   return (
     <div
       className={cn(
-        'min-w-0 overflow-hidden rounded-[8px] border border-[var(--border-default)] bg-[var(--surface)]',
+        'min-w-0 overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--surface)]',
         muted && 'opacity-85',
       )}
     >
@@ -127,8 +126,6 @@ export function ImageDiffPreview({
 
   useEffect(() => {
     let cancelled = false;
-    // 审查数据刷新会换掉 diff 对象引用;同一文件重取时保留已加载内容静默替换,
-    // 避免每次刷新都闪一帧 loading(规则 7:获取期间界面不变)。
     setState((prev) => (prev.status === 'loaded' && prev.data.diffId === diff.id ? prev : { status: 'loading' }));
     loadImagePreview(diff)
       .then((data) => {
@@ -172,7 +169,7 @@ export function ImageDiffPreview({
 
   if (state.status === 'loading') {
     return (
-      <div className="flex min-h-[160px] items-center justify-center gap-2 rounded-[8px] border border-[var(--border-default)] bg-[var(--surface)] text-12 text-[var(--text-tertiary)]">
+      <div className="flex min-h-[160px] items-center justify-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] text-12 text-[var(--text-tertiary)]">
         <Spinner size={16} />
         <span>{t('rightSidebar.review.imagePreview.loading')}</span>
       </div>
@@ -181,7 +178,7 @@ export function ImageDiffPreview({
 
   if (state.status === 'error') {
     return (
-      <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-[8px] border border-[var(--border-default)] bg-[var(--surface)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
+      <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
         <ImageIcon size={18} />
         <span>{t('rightSidebar.review.imagePreview.loadFailed')}</span>
         <span className="max-w-full truncate text-11">{state.message}</span>
@@ -191,7 +188,7 @@ export function ImageDiffPreview({
 
   if (panels.length === 0) {
     return (
-      <div className="flex min-h-[160px] items-center justify-center gap-2 rounded-[8px] border border-[var(--border-default)] bg-[var(--surface)] text-12 text-[var(--text-tertiary)]">
+      <div className="flex min-h-[160px] items-center justify-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] text-12 text-[var(--text-tertiary)]">
         <ImageIcon size={18} />
         <span>{t('rightSidebar.review.imagePreview.missing')}</span>
       </div>

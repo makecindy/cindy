@@ -9,7 +9,6 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const PAGE_SIZE = 200;
 const DENIED = 'Review refused this read: invalid arguments, unavailable file, or outside the approved read scope.';
 
-/** Also used before startup so an unreadable network scope never starts Review. */
 export function isWindowsReviewLocalPath(rawPath: string, workingDir: string): boolean {
   try {
     const value = rawPath.trim();
@@ -43,7 +42,6 @@ export function reviewReadDenied(): DynamicToolCallResponse {
   return { success: false, contentItems: [{ type: 'inputText', text: DENIED }] };
 }
 
-/** No subprocess, general host tool, or network capability is available here. */
 export async function callReviewReadTool(
   name: string,
   args: unknown,
@@ -58,8 +56,6 @@ export async function callReviewReadTool(
     || Number(offset) > 1_000_000 || Object.keys(input).some((key) => key !== 'path' && key !== 'offset')) {
     return reviewReadDenied();
   }
-  // Reject Windows device paths, network shares and alternate data streams
-  // before making any filesystem request (including realpath).
   if (process.platform === 'win32' && !isWindowsReviewLocalPath(input.path, workingDir)) {
     return reviewReadDenied();
   }
@@ -98,7 +94,6 @@ export async function callReviewReadTool(
       const opened = await file.stat();
       if (!opened.isFile() || !before.ino || opened.ino !== before.ino || opened.dev !== before.dev
         || opened.nlink !== before.nlink || !(await unchanged())) return reviewReadDenied();
-      // Bounded descriptor reads, even if another process grows the file.
       const buffer = Buffer.alloc(maxBytes + 1);
       let size = 0;
       while (size < buffer.length) {
@@ -125,7 +120,6 @@ export async function callReviewReadTool(
     let text = '';
     let end = start;
     for (; end < Math.min(lines.length, start + PAGE_SIZE); end++) {
-      // Bound single-line/minified files too. Never silently truncate evidence.
       if (text.length + lines[end].length > 64 * 1024) {
         if (end === start) return reviewReadDenied();
         break;
@@ -134,7 +128,6 @@ export async function callReviewReadTool(
     }
     return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ text, nextOffset: end < lines.length ? end : null }) }] };
   } catch {
-    // Do not disclose filesystem errors or paths outside the read scope.
     return reviewReadDenied();
   }
 }

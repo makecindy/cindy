@@ -11,14 +11,10 @@ export function isUnavailableFilesystemError(error: unknown): boolean {
     .includes((error as NodeJS.ErrnoException | null)?.code ?? '');
 }
 
-/** Reuse recovery artifacts when Git restoration still fails after a restart.
- * Its identity includes the original binding; changing projects cannot reuse it.
- */
 export function worktreeConversationFallbackDir(dialoguesRoot: string, sessionId: string, workingDir: string): string {
   return path.join(dialoguesRoot, 'worktree-recovery', recoveryDirectoryKey(sessionId, workingDir));
 }
 
-/** Ordinary recovery also survives date changes, independently of the original volume. */
 export function dialogueConversationFallbackDir(dialoguesRoot: string, sessionId: string, workingDir: string): string {
   return path.join(dialoguesRoot, 'dialogue-recovery', recoveryDirectoryKey(sessionId, workingDir));
 }
@@ -27,15 +23,81 @@ function recoveryDirectoryKey(sessionId: string, workingDir: string): string {
   return createHash('sha256').update(JSON.stringify([sessionId, path.resolve(workingDir)])).digest('hex');
 }
 
-/** Local directory recovery; failed Git restores may explicitly request conversation fallback. */
+export function worktreeFreshStartNote(notice: {
+  worktreePath: string;
+  branch: string;
+  baseLabel: string;
+  head: string;
+  previousHead: string;
+}): string {
+  return [
+    '[Task worktree started fresh]',
+    `This task's worktree at ${JSON.stringify(notice.worktreePath)} had been cleaned up. Everything on its branch ${JSON.stringify(notice.branch)} was already included in ${notice.baseLabel} and there were no uncommitted changes, so Cindy recreated the worktree and moved the branch to ${notice.baseLabel} (${notice.head.slice(0, 12)}).`,
+    `Earlier work on the task branch is already in ${notice.baseLabel}; treat new work on that branch as starting from this base and check the state of any earlier pull request before pushing to it. The previous branch tip was ${notice.previousHead.slice(0, 12)} and remains in the branch reflog.`,
+  ].join('\n');
+}
+
+export function canRecreateOwnerWorkingDirectory(
+  userDataRoot: string,
+  activeOwnerRoot: string,
+  workingDir: string,
+  paths: Pick<typeof path, 'relative' | 'sep' | 'join' | 'isAbsolute'> = path,
+): boolean {
+  const contains = (root: string, dir: string) => {
+    const relative = paths.relative(root, dir);
+    return relative === '' || (relative !== '..' && !relative.startsWith('..' + paths.sep) && !paths.isAbsolute(relative));
+  };
+  const ownersRoot = paths.join(userDataRoot, 'owners');
+  return !contains(ownersRoot, workingDir) || contains(activeOwnerRoot, workingDir);
+}
+
+export type WorkingDirectoryRecoveryMode = 'ordinary' | 'unrestored-worktree' | 'missing-directory';
+
 export function createWorkingDirectoryRecovery(io: {
   stat(dir: string): Promise<{ isDirectory(): boolean; dev?: number }>;
-  mkdir(dir: string, opts: { recursive: true }): Promise<unknown>;
+  mkdir(dir: string, opts: { recursive: true }, isCurrent: () => boolean): Promise<unknown>;
   realpath?(dir: string): Promise<string>;
   requiredRoot?(dir: string): string | undefined;
   findFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
-} = fsp, allocateFallback?: (sessionId: string, workingDir: string, mode: 'ordinary' | 'unrestored-worktree') => Promise<string>, log?: WorkdirDiagnosticLogger) {
-  const pending = new Map<string, { workingDir: string; note: string | null; device?: number; fallback?: string; observationDeferred?: boolean }>();
+  findMissingFallback?(sessionId: string, workingDir: string): Promise<string | undefined>;
+  isLinkedGitWorktree?(dir: string): Promise<boolean>;
+  resolveLinkedGitWorktreeRoot?(dir: string): Promise<
+    | { status: 'linked'; root: string; isRoot: boolean }
+    | { status: 'ordinary' }
+    | { status: 'unavailable' }
+  >;
+  recordExternalWorktreeMarker?(
+    sessionId: string,
+    worktreeRoot: string,
+    observedWorkingDir: string,
+    observedIsWorktreeRoot: boolean,
+    assertWritable?: () => void,
+  ): Promise<boolean>;
+  clearExternalWorktreeMarker?(
+    sessionId: string,
+    assertWritable?: () => void,
+  ): Promise<boolean>;
+  probeExternalWorktree?(sessionId: string, workingDir: string): Promise<'worktree-missing' | 'ordinary' | 'unavailable'>;
+  canRecreateDirectory?(dir: string): boolean;
+} = fsp, allocateFallback?: (
+  sessionId: string,
+  workingDir: string,
+  mode: WorkingDirectoryRecoveryMode,
+  assertWritable?: () => void,
+) => Promise<string>, log?: WorkdirDiagnosticLogger) {
+  const pending = new Map<string, {
+    workingDir: string;
+    note: string | null;
+    device?: number;
+    fallback?: string;
+    observationDeferred?: boolean;
+    wasLinkedWorktree?: boolean;
+    linkedWorktreeRoot?: string;
+    linkedWorktreeIsRoot?: boolean;
+    worktreeObservationStatus?: 'linked' | 'ordinary';
+    worktreeProbeInFlight?: boolean;
+    markerSyncDone?: boolean;
+  }>();
   function entryFor(sessionId: string, dir: string) {
     const entry = pending.get(sessionId);
     if (entry && entry.workingDir !== path.resolve(dir) && entry.fallback !== path.resolve(dir)) {
@@ -65,8 +127,6 @@ export function createWorkingDirectoryRecovery(io: {
       const volume = canonical.split('/').slice(0, 3).join('/');
       try {
         const [mounted, parent] = await Promise.all([io.stat(volume), io.stat('/Volumes')]);
-        // A bare mount-point directory is on the parent filesystem. Exclude
-        // aliases such as /Volumes/Macintosh HD -> / before classifying it.
         if (mounted.dev !== undefined && mounted.dev === parent.dev &&
           await io.realpath?.(volume).catch(() => null) === volume) {
           report({ reason: 'bare-mount-point', probedDirectoryRef: workdirDiagnosticId(volume) });
@@ -106,9 +166,6 @@ export function createWorkingDirectoryRecovery(io: {
     }
   }
   return {
-    // The send preflight already spent its deadline. Bootstrap must not probe
-    // again just to collect device metadata. A later successful preflight can
-    // supply its stat; this flag never bypasses the next send's existence check.
     deferObservationUntilNextProbe(sessionId: string, workingDir: string): void {
       const entry = entryFor(sessionId, workingDir) ?? { workingDir: path.resolve(workingDir), note: null };
       pending.set(sessionId, { ...entry, observationDeferred: true });
@@ -118,15 +175,107 @@ export function createWorkingDirectoryRecovery(io: {
       workingDir: string,
       observedStat?: { isDirectory(): boolean; dev?: number },
     ): Promise<void> {
+      const syncMarker = async (
+        targetEntry: NonNullable<ReturnType<typeof pending.get>>,
+      ): Promise<void> => {
+        if (targetEntry.markerSyncDone || io.canRecreateDirectory?.(workingDir) === false) return;
+        if (
+          targetEntry.worktreeObservationStatus === 'linked' &&
+          targetEntry.linkedWorktreeRoot &&
+          io.recordExternalWorktreeMarker
+        ) {
+          const persisted = await io.recordExternalWorktreeMarker(
+            sessionId,
+            targetEntry.linkedWorktreeRoot,
+            targetEntry.workingDir,
+            targetEntry.linkedWorktreeIsRoot ?? true,
+            () => {
+              if (pending.get(sessionId) !== targetEntry || io.canRecreateDirectory?.(workingDir) === false) {
+                throw new Error('Working directory recovery admission lost');
+              }
+            },
+          ).catch(() => false);
+          if (persisted && pending.get(sessionId) === targetEntry) {
+            targetEntry.markerSyncDone = true;
+          }
+          return;
+        }
+        if (targetEntry.worktreeObservationStatus === 'ordinary' && io.clearExternalWorktreeMarker) {
+          const cleared = await io.clearExternalWorktreeMarker(
+            sessionId,
+            () => {
+              if (pending.get(sessionId) !== targetEntry || io.canRecreateDirectory?.(workingDir) === false) {
+                throw new Error('Working directory recovery admission lost');
+              }
+            },
+          ).catch(() => false);
+          if (cleared && pending.get(sessionId) === targetEntry) {
+            targetEntry.markerSyncDone = true;
+          }
+        }
+      };
+
+      const observeWorktree = async (
+        targetEntry: NonNullable<ReturnType<typeof pending.get>>,
+      ): Promise<void> => {
+        if (targetEntry.worktreeObservationStatus !== undefined) {
+          await syncMarker(targetEntry);
+          return;
+        }
+        if (io.resolveLinkedGitWorktreeRoot) {
+          if (targetEntry.worktreeProbeInFlight) return;
+          targetEntry.worktreeProbeInFlight = true;
+          let observation:
+            | { status: 'linked'; root: string; isRoot: boolean }
+            | { status: 'ordinary' }
+            | { status: 'unavailable' };
+          try {
+            observation = await io.resolveLinkedGitWorktreeRoot(workingDir)
+              .catch((): { status: 'unavailable' } => ({ status: 'unavailable' }));
+          } finally {
+            targetEntry.worktreeProbeInFlight = false;
+          }
+          if (pending.get(sessionId) !== targetEntry) return;
+          if (observation.status === 'linked') {
+            targetEntry.wasLinkedWorktree = true;
+            targetEntry.linkedWorktreeRoot = observation.root;
+            targetEntry.linkedWorktreeIsRoot = observation.isRoot;
+            targetEntry.worktreeObservationStatus = 'linked';
+            await syncMarker(targetEntry);
+          } else if (observation.status === 'ordinary') {
+            targetEntry.worktreeObservationStatus = 'ordinary';
+            await syncMarker(targetEntry);
+          }
+        } else if (!targetEntry.wasLinkedWorktree && io.isLinkedGitWorktree) {
+          const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
+          if (linked && pending.get(sessionId) === targetEntry) {
+            targetEntry.wasLinkedWorktree = true;
+            targetEntry.linkedWorktreeIsRoot = true;
+          }
+        }
+      };
+
       const existing = entryFor(sessionId, workingDir);
-      if (existing?.device !== undefined || existing?.fallback) return;
+      if (existing?.fallback) return;
+      if (existing?.device !== undefined) {
+        if (existing.worktreeObservationStatus !== undefined) {
+          await syncMarker(existing);
+        } else if (io.resolveLinkedGitWorktreeRoot && observedStat?.isDirectory() !== false) {
+          await observeWorktree(existing);
+        }
+        return;
+      }
       if (existing?.observationDeferred && !observedStat) return;
       const entry = existing ?? { workingDir: path.resolve(workingDir), note: null };
       pending.set(sessionId, entry);
       const stat = observedStat ?? await io.stat(workingDir);
-      // Do not revive a record cleared while observing the filesystem.
       if (pending.get(sessionId) !== entry) return;
-      pending.set(sessionId, { workingDir: path.resolve(workingDir), note: existing?.note ?? null, device: stat.dev });
+      entry.workingDir = path.resolve(workingDir);
+      entry.device = stat.dev;
+      entry.observationDeferred = false;
+      if (stat.isDirectory()) {
+        await observeWorktree(entry);
+      }
     },
     resolve(sessionId: string, workingDir: string): string {
       return entryFor(sessionId, workingDir)?.fallback ?? workingDir;
@@ -134,13 +283,23 @@ export function createWorkingDirectoryRecovery(io: {
     isFallback(sessionId: string, workingDir: string): boolean {
       return !!entryFor(sessionId, workingDir)?.fallback;
     },
-    async recover(sessionId: string, workingDir: string, similarPath?: string | null | (() => Promise<string | null>), candidates: { id: string; workingDir: string }[] = [], mode: 'ordinary' | 'unrestored-worktree' = 'ordinary', options?: { existingFallbackOnly?: boolean }): Promise<boolean> {
+    async recover(
+      sessionId: string,
+      workingDir: string,
+      similarPath?: string | null | (() => Promise<string | null>),
+      candidates: { id: string; workingDir: string }[] = [],
+      mode: WorkingDirectoryRecoveryMode = 'ordinary',
+      options?: {
+        existingFallbackOnly?: boolean;
+        preferFallbackOnMissing?: boolean;
+        assertWritable?: () => void;
+      },
+    ): Promise<boolean> {
       entryFor(sessionId, workingDir);
       const sessions = new Map(candidates.map((session) => [session.id, session.workingDir]));
       sessions.set(sessionId, workingDir);
       const entries = [...sessions].map(([id, dir]) => {
         const previous = pending.get(id);
-        // Preserve unrelated recovery notes until physical identity is known.
         const entry = previous ?? { workingDir: path.resolve(dir), note: null };
         pending.set(id, entry);
         return { id, dir, entry };
@@ -149,26 +308,69 @@ export function createWorkingDirectoryRecovery(io: {
       const startedAt = Date.now();
       const context = workdirDiagnosticContext(sessionId, workingDir);
       let stage = 'mount-check';
+      let admissionError: unknown;
+      let hasAdmissionError = false;
+      const assertAdmitted = (): void => {
+        if (!options?.assertWritable) return;
+        try {
+          options.assertWritable();
+        } catch (error) {
+          admissionError = error;
+          hasAdmissionError = true;
+          throw error;
+        }
+      };
+      const canRecreate = (dir: string): boolean => {
+        if (!own || pending.get(sessionId) !== own) return false;
+        if (io.canRecreateDirectory?.(dir) === false) {
+          log?.warn('workdir recovery rejected', { ...context, stage, reason: 'directory-recreation-disallowed' });
+          return false;
+        }
+        return true;
+      };
+      const canCommitMkdir = (dir: string): boolean => {
+        if (!canRecreate(dir)) return false;
+        if (!options?.assertWritable) return true;
+        try {
+          options.assertWritable();
+          return true;
+        } catch (error) {
+          admissionError = error;
+          hasAdmissionError = true;
+          return false;
+        }
+      };
       const reportFailure = (error: unknown) => log?.warn('workdir recovery attempt failed', {
         ...context, stage, code: workdirDiagnosticErrorCode(error),
         usingFallback: !!own?.fallback, elapsedMs: Date.now() - startedAt,
       });
-      const useFallback = async (selectedFallback?: string): Promise<boolean> => {
+      const useFallback = async (
+        selectedFallback?: string,
+        noteMode: WorkingDirectoryRecoveryMode = mode,
+      ): Promise<boolean> => {
         stage = 'fallback-allocation';
+        assertAdmitted();
         if (!own || (!selectedFallback && !allocateFallback) || pending.get(sessionId) !== own) {
           log?.warn('workdir recovery fallback skipped', {
             ...context, reason: !allocateFallback ? 'allocator-missing' : 'stale-recovery',
           });
           return false;
         }
-        const fallback = path.resolve(selectedFallback ?? await allocateFallback!(sessionId, workingDir, mode));
+        const fallback = path.resolve(
+          selectedFallback ?? await allocateFallback!(sessionId, workingDir, noteMode, assertAdmitted),
+        );
+        assertAdmitted();
         if (pending.get(sessionId) !== own) return false;
         pending.set(sessionId, { ...own, fallback, note: [
           '[Working directory recovery]',
-          ...(mode === 'unrestored-worktree' ? [
+          ...(noteMode === 'unrestored-worktree' ? [
             `Cindy could not restore the task worktree at ${JSON.stringify(workingDir)}. Cindy is using ${JSON.stringify(fallback)} as a temporary conversation workspace; the task remains associated with its original project and worktree.`,
             'The original code, branch and uncommitted changes have not been restored or copied. Do not create an empty replacement at the original path or continue editing in the project root as if it were the original worktree. Investigate the original branch and snapshots before resuming project edits.',
             'Continue responding to the user and explain the unavailable worktree. Files created in this conversation workspace remain here; do not move them or switch workspaces without discussing it with the user. No folder-selection interface is required just to continue the conversation.',
+          ] : noteMode === 'missing-directory' ? [
+            `The original directory ${JSON.stringify(workingDir)} does not exist on disk and was not recreated at the original path. Cindy is using ${JSON.stringify(fallback)} as a temporary conversation workspace; the task remains associated with its original directory.`,
+            'The original directory and files have not been restored or copied. Do not create an empty replacement directory at the original path so a removed git worktree or project directory can still be recreated cleanly at that location.',
+            'Continue responding. If this task needs the original project files or worktree, inspect or recreate them before resuming project edits. Files created in this temporary workspace remain here; do not move them or switch workspaces without discussing it with the user. No folder-selection interface is required just to continue the conversation.',
           ] : [
             selectedFallback
               ? `Cindy is continuing to use the previously selected conversation workspace ${JSON.stringify(fallback)} for ${JSON.stringify(workingDir)}, even if the original filesystem is available again.`
@@ -197,7 +399,10 @@ export function createWorkingDirectoryRecovery(io: {
             }
           }
           stage = 'fallback-mkdir';
-          await io.mkdir(own.fallback, { recursive: true });
+          assertAdmitted();
+          if (!canRecreate(own.fallback)) return false;
+          await io.mkdir(own.fallback, { recursive: true }, () => canCommitMkdir(own.fallback!));
+          assertAdmitted();
           if (pending.get(sessionId) !== own) return false;
           pending.set(sessionId, { ...own, note: [
             own.note ?? '[Working directory recovery]',
@@ -209,25 +414,24 @@ export function createWorkingDirectoryRecovery(io: {
           });
           return true;
         }
-        // Git restoration already failed. Never probe/mkdir the original path as
-        // an ordinary directory: an empty folder is not a restored worktree.
         if (mode === 'unrestored-worktree') return await useFallback();
-        // The existing account/session/original-path directory records an earlier
-        // selection. Reconnection must not silently abandon files written there.
         stage = 'fallback-lookup';
         const selectedFallback = await io.findFallback?.(sessionId, workingDir);
-        if (selectedFallback) return await useFallback(selectedFallback);
-        // Preflight can restore a saved selection before touching the original
-        // path, without allocating storage or bypassing the caller's DB repair.
+        if (selectedFallback) return await useFallback(selectedFallback, 'ordinary');
         if (options?.existingFallbackOnly) return pending.get(sessionId) === own;
+        if (mode === 'missing-directory') {
+          assertAdmitted();
+          if (!canRecreate(workingDir)) return false;
+        }
         stage = 'mount-check';
         if (own && allocateFallback && await mountUnavailable(workingDir, own, (details) => {
           log?.warn('workdir recovery unavailable', { ...context, ...details });
         })) {
-          return await useFallback();
+          return await useFallback(undefined, 'ordinary');
         }
-        // A stale probe must not mistake a file, permission error, or a directory
-        // restored by someone else for a missing directory.
+        if (mode === 'missing-directory') {
+          return await useFallback(undefined, 'missing-directory');
+        }
         stage = 'original-stat';
         try {
           const stat = await io.stat(workingDir);
@@ -237,18 +441,67 @@ export function createWorkingDirectoryRecovery(io: {
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
+        stage = 'missing-fallback-lookup';
+        const existingMissingFallback = await io.findMissingFallback?.(sessionId, workingDir);
+        if (existingMissingFallback) {
+          assertAdmitted();
+          if (!canRecreate(workingDir)) return false;
+          return await useFallback(existingMissingFallback, 'missing-directory');
+        }
+        if (options?.preferFallbackOnMissing) {
+          stage = 'fallback-allocation';
+          assertAdmitted();
+          if (!canRecreate(workingDir)) return false;
+          return await useFallback(undefined, 'missing-directory');
+        }
+        if (own?.wasLinkedWorktree) {
+          let linkedRootSurvives = false;
+          if (!own.linkedWorktreeIsRoot && own.linkedWorktreeRoot) {
+            stage = 'linked-worktree-root-stat';
+            try {
+              linkedRootSurvives = (await io.stat(own.linkedWorktreeRoot)).isDirectory();
+            } catch {
+              linkedRootSurvives = false;
+            }
+          }
+          if (!linkedRootSurvives) {
+            stage = 'fallback-allocation';
+            assertAdmitted();
+            if (!canRecreate(workingDir)) return false;
+            return await useFallback(undefined, 'missing-directory');
+          }
+        }
+        if (io.probeExternalWorktree) {
+          stage = 'external-worktree-probe';
+          const probe = await io.probeExternalWorktree(sessionId, workingDir);
+          if (probe === 'worktree-missing') {
+            stage = 'fallback-allocation';
+            assertAdmitted();
+            if (!canRecreate(workingDir)) return false;
+            return await useFallback(undefined, 'missing-directory');
+          }
+          if (probe === 'unavailable') {
+            log?.warn('workdir recovery external worktree probe unavailable', { ...context, stage });
+            if (!allocateFallback) return false;
+            stage = 'fallback-allocation';
+            assertAdmitted();
+            if (!canRecreate(workingDir)) return false;
+            return await useFallback(undefined, 'missing-directory');
+          }
+        }
         stage = 'similar-path';
         const similar = typeof similarPath === 'function' ? await similarPath() : similarPath;
         stage = 'original-mkdir';
-        await io.mkdir(workingDir, { recursive: true });
+        assertAdmitted();
+        if (!canRecreate(workingDir)) return false;
+        await io.mkdir(workingDir, { recursive: true }, () => canCommitMkdir(workingDir));
+        assertAdmitted();
         log?.info('workdir recovery directory created', {
           ...context, action: 'directory-recreated', code: 'ENOENT',
           similarPathFound: !!similar, elapsedMs: Date.now() - startedAt,
         });
         stage = 'alias-resolution';
         const canonical = await io.realpath?.(workingDir).catch(() => null);
-        // Cleanup may have removed this entry while filesystem IO was pending.
-        // Do not repopulate it after a clear, archive, delete, or owner change.
         const note = [
           '[Working directory recovery]',
           `The working directory was missing. Cindy recreated the directory at ${JSON.stringify(workingDir)} so this conversation can continue.`,
@@ -267,17 +520,32 @@ export function createWorkingDirectoryRecovery(io: {
         }));
         return true;
       } catch (error) {
+        if (hasAdmissionError) throw admissionError;
         reportFailure(error);
-        // The share may disappear after stat, including during mkdir. Reuse the
-        // same fallback transition; never retry a timed-out write on the share.
-        if (stage !== 'fallback-lookup' && !own?.fallback && isUnavailableFilesystemError(error)) {
-          return useFallback().catch((fallbackError) => {
+        if (
+          stage !== 'fallback-lookup' &&
+          stage !== 'missing-fallback-lookup' &&
+          !own?.fallback &&
+          isUnavailableFilesystemError(error)
+        ) {
+          return useFallback(undefined, 'ordinary').catch((fallbackError) => {
+            if (hasAdmissionError) throw admissionError;
             reportFailure(fallbackError);
             return false;
           });
         }
         return false;
       }
+    },
+    attachNote(sessionId: string, workingDir: string, note: string): void {
+      const entry = entryFor(sessionId, workingDir);
+      const context = entry?.fallback
+        ? `${note}\nThe branch update did not switch this conversation out of ${JSON.stringify(entry.fallback)}. Keep using that workspace and do not move its files without discussing it with the user.`
+        : note;
+      pending.set(sessionId, {
+        ...(entry ?? { workingDir: path.resolve(workingDir) }),
+        note: entry?.note ? `${entry.note}\n${context}` : context,
+      });
     },
     peek(sessionId: string, workingDir?: string): string | null {
       const entry = workingDir === undefined ? pending.get(sessionId) : entryFor(sessionId, workingDir);

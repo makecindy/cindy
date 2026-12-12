@@ -49,7 +49,6 @@ async function writeStore(entries: Record<string, string>): Promise<void> {
   await writeFile(file, JSON.stringify({ version: 1, entries }), 'utf8');
 }
 
-/** 等 rememberAccountCurrency 的串行写链跑完（它是 fire-and-forget）。 */
 async function flushWrites(): Promise<void> {
   await __flushAccountCurrencyStoreForTesting();
 }
@@ -71,16 +70,6 @@ afterEach(async () => {
 });
 
 describe('hydrate across an account switch', () => {
-  // 不变量：跨越 await 的账号相关写入，只有在这段 await 期间**账号身份一次都没变过**
-  // 时才允许提交。
-  //
-  // 判据必须是账号代际号而不是「当前 userId 是否还等于发起时的 userId」——后者挡得住
-  // A→B，挡不住 A→B→A：切回来之后 userId 重新相等，一份在 B 期间就已过期的读取结果
-  // 会被当成有效值写进 lastKnown。
-  //
-  // 表驱动交错序列而不是逐条孤立用例：ABA 与 ABCA 两行对「只比 userId」的实现必然
-  // 失败，「期间重复 note 同一账号」一行则对「每次 note 都递增代际」的实现失败 ——
-  // 两个方向都能把错误修法区分出来。
   const interleavings: Array<{ name: string; during: string[]; committed: boolean }> = [
     { name: '期间无任何账号事件', during: [], committed: true },
     { name: '期间重复 note 同一账号', during: ['user-a', 'user-a'], committed: true },
@@ -94,14 +83,12 @@ describe('hydrate across an account switch', () => {
       await writeStore({ 'user-a': 'CNY', 'user-b': 'USD', 'user-c': 'USD' });
 
       const pending = hydrateAccountCurrency('user-a');
-      // await 期间的账号事件（真实链路里是 replaceGatewayModelPricing 的同步 noteActiveAccount）。
       for (const userId of during) noteActiveAccount(userId);
 
       await expect(pending).resolves.toBe(committed ? 'CNY' : null);
       if (committed) {
         expect(currentLedgerCurrency()).toBe('CNY');
       } else {
-        // 丢弃时绝不能把 A 的币种留在账本上，回退链要回到「上次已知 → USD」。
         expect(isLedgerCurrencyKnown()).toBe(false);
         expect(currentLedgerCurrency()).toBe('USD');
       }
@@ -133,8 +120,6 @@ describe('hydrate across an account switch', () => {
 
 describe('persistence durability', () => {
   it('writes atomically and leaves no temp file behind', async () => {
-    // 直接覆盖写会在崩溃 / 断电时留下截断 JSON，readEntries 解析失败后把 entries 当空，
-    // 整份币种快照丢失 —— 冷启动退回兜底币种，正是本 PR 要修的那类错账。
     rememberAccountCurrency('user-a', 'CNY');
     await flushWrites();
 
@@ -148,9 +133,6 @@ describe('persistence durability', () => {
   });
 
   it('retries after a transient write failure instead of giving up for the process', async () => {
-    // memo 表示「磁盘上是什么」。抢在落位前更新它，会让同值短路把后续同步一并跳过 ——
-    // 一次瞬时写失败就变成本进程再也不重试，重启后报价缓存又恰好失效时，CNY 账号会
-    // 丢掉这份独立快照并回落 USD。
     const fsp = await import('node:fs/promises');
     const renameSpy = vi
       .spyOn(fsp.default, 'rename')
@@ -161,7 +143,6 @@ describe('persistence durability', () => {
     expect(renameSpy).toHaveBeenCalledTimes(1);
     await expect(readFile(storeFile(), 'utf8').catch(() => null)).resolves.toBeNull();
 
-    // 同一账号同一币种再来一次：不能被同值短路吃掉。
     renameSpy.mockRestore();
     rememberAccountCurrency('user-a', 'CNY');
     await flushWrites();

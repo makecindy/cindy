@@ -28,11 +28,6 @@ function findMatchingProjectKey(
   );
 }
 
-/**
- * The sidebar owns both the hidden-project snapshot and the active Project
- * filter. Creation routes live in a sibling React tree, so they delegate the
- * restore transaction here instead of duplicating those two pieces of state.
- */
 export function registerSidebarProjectRestoreHandler(
   handler: SidebarProjectRestoreHandler,
 ): () => void {
@@ -51,6 +46,7 @@ type RestoreVendorPredicate = (session: { agentKind?: string | null }) => boolea
 
 interface CollectRestorableProjectKeysOptions {
   sessions: readonly Session[];
+  provisionalDraftTaskId?: string | null;
   persistentLocalProjects?: readonly PersistentLocalProject[];
   lastActivityCutoff: number | null;
   pinnedProjectKeys: ReadonlySet<string>;
@@ -58,17 +54,9 @@ interface CollectRestorableProjectKeysOptions {
   localPlatform?: string;
 }
 
-/**
- * Returns project keys that can actually appear in the current renderer after
- * the hidden overlay and explicit Project filter are removed.
- *
- * Callers provide sessions already scoped by machine, status, and Orca role.
- * Vendor and activity filters mirror the sidebar selectors. Individually
- * pinned sessions and pinned projects keep the sidebar's existing behavior of
- * bypassing the last-activity cutoff.
- */
 export function collectRestorableProjectKeys({
   sessions,
+  provisionalDraftTaskId,
   persistentLocalProjects = [],
   lastActivityCutoff,
   pinnedProjectKeys,
@@ -92,11 +80,13 @@ export function collectRestorableProjectKeys({
     lastActivityCutoff,
   );
   const activityGroups = groupSessions(activitySessions, {
+    provisionalDraftTaskId,
     includePinnedInProjects: true,
     persistentLocalProjects: activityProjects,
     localPlatform,
   });
   const allGroups = groupSessions(sessions, {
+    provisionalDraftTaskId,
     includePinnedInProjects: true,
     persistentLocalProjects,
     localPlatform,
@@ -125,7 +115,6 @@ export function collectRestorableProjectKeys({
 
 interface RestoreHiddenProjectIfPresentOptions {
   projectKey: string;
-  /** Whether this project was hidden before the directory picker opened. */
   wasHiddenAtPickerOpen: boolean;
   setProjectHidden: (projectKey: string, hidden: boolean) => Promise<boolean>;
   getCurrentProjectKeys: () => ReadonlySet<string>;
@@ -133,15 +122,6 @@ interface RestoreHiddenProjectIfPresentOptions {
   localPlatform: string;
 }
 
-/**
- * Restores an existing hidden project after the directory picker resolves.
- *
- * The project catalogue is read only after the main-process update completes:
- * tasks may have moved or disappeared while the picker or IPC request was open.
- * The picker-open snapshot distinguishes a normal visible-project selection
- * from a concurrent restore whose main-process update already became a no-op.
- * Returning false tells the caller to continue with normal draft creation.
- */
 export async function restoreHiddenProjectIfPresent({
   projectKey,
   wasHiddenAtPickerOpen,
@@ -162,8 +142,6 @@ export async function restoreHiddenProjectIfPresent({
   );
   if (currentProjectKey == null) return false;
 
-  // A restored project must also be admitted by an explicit Project filter.
-  // This operation is idempotent, unlike the user-facing filter toggle.
   ensureProjectIncluded(currentProjectKey);
   return true;
 }
@@ -177,16 +155,6 @@ interface RestoreSelectedHiddenProjectOptions {
   localPlatform: string;
 }
 
-/**
- * Restore a project explicitly selected from the new-task folder picker.
- *
- * Unlike the old sidebar "New Project" action, selection must continue into
- * the draft after restoring. The chosen path itself is therefore the future
- * project key even when the restored project currently has no visible tasks.
- * Every explicit selection is admitted by the current Project filter, while
- * the persisted hidden-project state is only touched when the snapshot says
- * this project is actually hidden.
- */
 export async function restoreSelectedHiddenProject({
   projectKey,
   hiddenProjectKeys,

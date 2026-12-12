@@ -1,8 +1,13 @@
 import { HeaderHeightContext } from 'expo-router/react-navigation';
-import { useContext } from 'react';
+import { useContext, useRef } from 'react';
 
-// The home surface also renders inside the session drawer, where no screen
-// header context exists. Only the native-header layout consumes this height.
+const MIN_VISIBLE_BAR_HEIGHT = 32;
+
 export function useOptionalHeaderHeight(): number {
-  return useContext(HeaderHeightContext) ?? 0;
+  const reported = useContext(HeaderHeightContext) ?? 0;
+  const lastVisible = useRef(0);
+  if (reported >= MIN_VISIBLE_BAR_HEIGHT) lastVisible.current = reported;
+  return reported > 0 && reported < MIN_VISIBLE_BAR_HEIGHT && lastVisible.current > 0
+    ? lastVisible.current
+    : reported;
 }

@@ -1,4 +1,3 @@
-/** Task labels belong to the owner database of the device hosting the task. */
 export const TASK_TAG_COLORS = [
   'red',
   'orange',
@@ -17,15 +16,12 @@ export type TaskTagColor = (typeof TASK_TAG_COLORS)[number] | 'none';
 export interface TaskTag {
   id: string;
   name: string;
-  /** Explicit rename, including renaming a localized preset to its canonical name. */
   nameCustomized?: boolean;
   color: TaskTagColor;
   favoriteOrder: number | null;
-  /** Missing on older hosts; legacy favorite ordering remains the fallback. */
   sortOrder?: number | null;
   revision: number;
 }
-/** Default names are localized for display until the user renames the tag. */
 export const TASK_TAG_PRESETS = [
   {
     id: 'preset:important',
@@ -68,7 +64,6 @@ export type TaskTagRequest =
       name: string;
       color: TaskTagColor;
       favorite?: boolean;
-      /** Explicit preset creation; name and color must match its canonical definition. */
       presetId?: (typeof TASK_TAG_PRESETS)[number]['id'];
     }
   | {
@@ -76,7 +71,6 @@ export type TaskTagRequest =
       tagId: string;
       revision: number;
       name?: string;
-      /** Additive intent; legacy clients also send unchanged names when recoloring. */
       nameCustomized?: true;
       color?: TaskTagColor;
       favorite?: boolean;
@@ -93,7 +87,6 @@ export interface TaskTagResult {
   deletion?: { tagId: string; revision: number; count: number };
   hasMore?: boolean;
 }
-/** Wire/cache guard: old hosts omit the field, malformed data never becomes a color. */
 export function normalizeTaskTags(value: unknown, limit = 32): TaskTag[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -116,7 +109,6 @@ export function normalizeTaskTags(value: unknown, limit = 32): TaskTag[] {
     .sort(compareTaskTags);
 }
 
-/** Same deterministic color-ball order for SQL snapshots, pushes and caches. */
 export function compareTaskTags(a: TaskTag, b: TaskTag): number {
   const rank = (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER);
   if (rank) return rank;
@@ -131,7 +123,6 @@ export function compareTaskTags(a: TaskTag, b: TaskTag): number {
     }
     return a.length - b.length;
   };
-  // Match SQLite BINARY (UTF-8/codepoint), including supplementary-plane names.
   return order || compareText(a.name, b.name) || compareText(a.id, b.id);
 }
 export function reconcileTaskTags(
@@ -142,7 +133,6 @@ export function reconcileTaskTags(
   return catalog.filter((tag) => ids.has(tag.id)).sort(compareTaskTags);
 }
 
-/** Association/order changes advance the version without changing the edit baseline. */
 export function taskTagEditRevision(editing: TaskTag, catalog: readonly TaskTag[]): number {
   const latest = catalog.find((tag) => tag.id === editing.id);
   return latest && latest.name === editing.name && latest.color === editing.color &&
@@ -151,7 +141,6 @@ export function taskTagEditRevision(editing: TaskTag, catalog: readonly TaskTag[
     : editing.revision;
 }
 
-/** Device-link errors carry code separately from Error.message. */
 export function taskTagErrorKey(error: unknown, action: TaskTagRequest['action']): string {
   const value = error as {
     code?: unknown;

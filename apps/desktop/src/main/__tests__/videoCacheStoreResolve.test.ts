@@ -1,13 +1,3 @@
-/**
- * videoCacheStoreResolve.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the contract for `resolveSafe()` on the xdt-video:// scheme —
- * security-critical URL→path resolver behind the videoProtocol handler.
- *
- * Mirrors imageCacheStoreResolve.test.ts. If video is added under a new
- * reserved host later (kling/luma/wan), add a case here.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';

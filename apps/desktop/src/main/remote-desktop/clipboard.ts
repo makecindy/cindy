@@ -12,8 +12,11 @@ import {
   readLinuxClipboardSnapshot,
   writeLinuxClipboard,
   supportsLinuxClipboard,
+  stopLinuxClipboardWriter,
 } from './linuxClipboardNative';
 
+import { isX11Clipboard } from './linuxX11Clipboard';
+import { gnomeClipboardReady } from './linuxGnomeClipboard';
 import {
   CLIPBOARD_IMAGE_BYTES as IMAGE_BYTES,
   CLIPBOARD_IMAGE_PIXELS as IMAGE_PIXELS,
@@ -30,7 +33,6 @@ function checkImageSize(width: number, height: number): void {
     throw new Error('CLIPBOARD_TOO_LONG');
 }
 
-/** Bound native encoding before PNG allocation, and Base64/hash copies afterwards. */
 function clipboardPng(image: Electron.NativeImage): Buffer {
   if (image.isEmpty()) return Buffer.alloc(0);
   const size = image.getSize(1);
@@ -55,12 +57,12 @@ function incomingPng(encoded: string): Buffer {
   return bytes;
 }
 
-/** Explicit selection/text transfer. No background sync, logging or persistence. */
 export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void,
+  input: (events: DesktopInput[]) => void | Promise<unknown>,
+  { transient = false }: { transient?: boolean } = {},
 ): Promise<string | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -75,9 +77,6 @@ export async function transferDesktopClipboard(
       else clipboard.writeText(selected);
       return selected;
     }
-    // Only a confirmed empty selection opts into the computer clipboard.
-    // Permission errors, unsupported selection APIs and oversized selections
-    // remain errors rather than silently returning unrelated clipboard text.
     const before = await readDesktopClipboardVersion();
     check();
     const existing = supportsLinuxClipboard()
@@ -90,28 +89,59 @@ export async function transferDesktopClipboard(
     if (before !== after) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     return existing;
   }
-  await readDesktopClipboardVersion(); // Refuse secure/locked desktop clipboard access.
+  await readDesktopClipboardVersion();
   check();
   if (!text || text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
     throw new Error('DESKTOP_CLIPBOARD_INVALID');
-  if (supportsLinuxClipboard()) await writeLinuxClipboard({ text }, isCurrent);
-  else clipboard.writeText(text);
-  const writtenText = supportsLinuxClipboard()
-    ? (await readLinuxClipboardSnapshot()).content.text
-    : clipboard.readText();
-  check();
-  if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
-  const modifier = process.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
-  input([
-    { kind: 'release' },
-    { kind: 'key', code: modifier, down: true },
-    { kind: 'key', code: 'KeyV', down: true },
-    { kind: 'key', code: 'KeyV', down: false },
-    { kind: 'key', code: modifier, down: false },
-  ]);
+  let ended: Promise<void> | undefined;
+  if (transient)
+    ended = new Promise((resolve) => {
+      endTransientPaste = () => {
+        clearPastedText(text);
+        resolve();
+      };
+    });
+  try {
+    if (supportsLinuxClipboard()) await writeLinuxClipboard({ text }, isCurrent);
+    else clipboard.writeText(text);
+    const writtenText = supportsLinuxClipboard()
+      ? (await readLinuxClipboardSnapshot()).content.text
+      : clipboard.readText();
+    check();
+    if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    const delivered = input(clipboardPasteShortcut());
+    if (ended) {
+      await Promise.race([delivered, ended]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        new Promise((resolve) => (timer = setTimeout(resolve, TRANSIENT_PASTE_SETTLE_MS))),
+        ended,
+      ]);
+      clearTimeout(timer);
+    }
+  } finally {
+    if (transient) {
+      endTransientPaste = null;
+      clearPastedText(text);
+    }
+  }
 }
 
-/** Portable formats are written together so HTML/image alternatives survive. */
+const TRANSIENT_PASTE_SETTLE_MS = 600;
+let endTransientPaste: (() => void) | null = null;
+
+export function clearTransientPaste(): void {
+  endTransientPaste?.();
+}
+
+function clearPastedText(text: string): void {
+  try {
+    if (supportsLinuxClipboard() && !isX11Clipboard()) stopLinuxClipboardWriter();
+    else if (clipboard.readText() === text) clipboard.clear();
+  } catch {
+  }
+}
+
 export async function transferDesktopClipboardContent(
   action: 'copy' | 'paste',
   content: RemoteClipboardContent | undefined,
@@ -135,8 +165,6 @@ export async function transferDesktopClipboardContent(
     const linux = supportsLinuxClipboard() ? await readLinuxClipboardSnapshot() : null;
     check();
     const formats = linux?.formats ?? clipboard.availableFormats();
-    // A file-backed image may also expose a portable bitmap. Never read the
-    // file flavor or dereference its path; a file alone remains unsupported.
     const fileBacked = formats.some((format) =>
       /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(format),
     );
@@ -144,7 +172,6 @@ export async function transferDesktopClipboardContent(
     if (fileBacked && image.isEmpty() && !linux?.content.png)
       throw new Error('CLIPBOARD_UNSUPPORTED');
     const snapshot: RemoteClipboardContent = { ...linux?.content };
-    // File-manager text/HTML can be a local path rather than image content.
     const text = fileBacked ? '' : linux ? linux.content.text : clipboard.readText();
     const html = fileBacked ? '' : linux ? linux.content.html : clipboard.readHTML();
     const rtf = fileBacked ? '' : linux ? linux.content.rtf : clipboard.readRTF();
@@ -182,7 +209,10 @@ export async function transferDesktopClipboardContent(
       (value.text || value.url || undefined) !== actual.text ||
       value.html !== actual.html ||
       value.rtf !== actual.rtf ||
-      value.png !== actual.png
+      (isX11Clipboard() && value.png && actual.png
+        ? !clipboardPng(nativeImage.createFromBuffer(incomingPng(value.png)))
+          .equals(clipboardPng(nativeImage.createFromBuffer(incomingPng(actual.png))))
+        : value.png !== actual.png)
     )
       throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     if (options?.sync) {
@@ -226,12 +256,22 @@ export async function transferDesktopClipboardContent(
       return { version };
     }
   }
-  const modifier = process.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
-  input([
+  input(clipboardPasteShortcut());
+}
+
+function clipboardPasteShortcut(): DesktopInput[] {
+  const shiftInsert = isX11Clipboard() || gnomeClipboardReady();
+  const modifier = shiftInsert
+    ? 'ShiftLeft'
+    : process.platform === 'darwin'
+      ? 'MetaLeft'
+      : 'ControlLeft';
+  const key = shiftInsert ? 'Insert' : 'KeyV';
+  return [
     { kind: 'release' },
     { kind: 'key', code: modifier, down: true },
-    { kind: 'key', code: 'KeyV', down: true },
-    { kind: 'key', code: 'KeyV', down: false },
+    { kind: 'key', code: key, down: true },
+    { kind: 'key', code: key, down: false },
     { kind: 'key', code: modifier, down: false },
-  ]);
+  ];
 }

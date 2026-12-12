@@ -48,7 +48,6 @@ describe('validateTitleOutput', () => {
     expect(validateTitleOutput(value, 40)).toBeNull();
   });
 
-  // one-shot 路径先用 256 上限校验再截 40 字,整行 prompt 回显必须在该口径下也被拒。
   it.each([
     ['Generate a concise title for the user message below.', 'verbatim auto-title prompt line'],
     ['Generate a concise title for the conversation below', 'verbatim regenerate prompt line'],
@@ -96,7 +95,6 @@ describe('validateTitleOutput', () => {
   it('keeps titles that merely mention titles', () => {
     expect(validateTitleOutput('修复标题生成 bug', 40)).toBe('修复标题生成 bug');
     expect(validateTitleOutput('优化会话标题样式', 40)).toBe('优化会话标题样式');
-    // 尾部标点仅在回显探测时剥离,非回显标题原样保留。
     expect(validateTitleOutput('优化会话标题样式。', 40)).toBe('优化会话标题样式。');
   });
 

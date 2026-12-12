@@ -48,7 +48,6 @@ import { marketLocalCopies } from './lib/marketLocalCopies';
 
 type Detail = { localId?: string; market?: MarketSkill; showingMarket: boolean };
 
-/** The normal Skill pages, with a target-scoped store and fixed remote executors. */
 export function RemoteSkillsPage({
   device,
   online,
@@ -56,6 +55,7 @@ export function RemoteSkillsPage({
   active = true,
   deviceControl,
   onSelectCatalogTab,
+  hideManagingNotice = false,
 }: {
   device: CatalogDevice;
   online: boolean;
@@ -63,6 +63,7 @@ export function RemoteSkillsPage({
   active?: boolean;
   deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
+  hideManagingNotice?: boolean;
 }) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<RemoteSkillsSnapshot | null>(null);
@@ -389,6 +390,7 @@ export function RemoteSkillsPage({
   );
   const target = useMemo<SkillhubTarget>(() => {
     return {
+      deviceId: device.deviceId,
       name: device.name,
       ready: online && capabilities.catalog,
       writable: online && capabilities.management && !operation.current,
@@ -422,6 +424,7 @@ export function RemoteSkillsPage({
     snapshot,
     state,
     projects,
+    device.deviceId,
     device.name,
     online,
     capabilities,
@@ -433,7 +436,8 @@ export function RemoteSkillsPage({
     rootFor,
     receipt,
   ]);
-  const notice = (
+  const managingOnly = online && !status && !(checked && !capabilities.catalog) && !!snapshot;
+  const notice = hideManagingNotice && managingOnly ? null : (
     <CatalogManagementNotice
       className="mb-0"
       title={t('settings.ghosts.remote.managingTarget', { device: device.name })}
@@ -507,7 +511,6 @@ export function RemoteSkillsPage({
   );
 }
 
-/** Source switching and management use the same detail components as this computer. */
 function RemoteSkillDetail({
   detail,
   onChange,

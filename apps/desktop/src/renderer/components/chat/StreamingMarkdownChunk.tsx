@@ -32,10 +32,6 @@ function sourceLineAttr(node?: Element): { 'data-source-line'?: number } {
   return typeof line === 'number' ? { 'data-source-line': line } : {};
 }
 
-/**
- * 单个流式 Markdown 分片。React.memo 让内容不再变化的前缀保留解析结果和 DOM，
- * 只有最后一个增长分片会随 token 到达重新进入 Markdown 处理链。
- */
 export const StreamingMarkdownChunk = memo(function StreamingMarkdownChunk({
   sourceKey,
   content,

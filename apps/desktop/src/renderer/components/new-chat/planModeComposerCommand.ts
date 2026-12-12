@@ -58,7 +58,6 @@ export function shouldPreservePlanModeComposerDraft(
   return attachmentCount > 0 || browserCommentCount > 0;
 }
 
-/** Capture text before consuming `/plan` clears the live editor. */
 export function planModeComposerDraftText(
   editorOwnsSource: boolean,
   editorText: JSONContent | null | undefined,

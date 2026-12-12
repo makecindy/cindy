@@ -1,9 +1,11 @@
+import { withAuxiliaryUsage } from '../usage/auxiliaryUsage.js';
+import { parseAuxiliaryResponse } from '../../shared/auxiliaryUsage.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { createLogger } from '../logger.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
-import { outboundFetch } from '../maker-host/outbound-fetch.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import {
   matchesDeterministicUsageExhaustionText,
   redactSensitiveText,
@@ -13,11 +15,19 @@ export const CINDY_SEARCH_MODEL_NAME = 'cindy/web-search';
 const CINDY_SEARCH_WEB_TOOL_TYPE = 'web_search_20250305';
 const CINDY_SEARCH_MAX_TOKENS = 2_048;
 const CINDY_SEARCH_TIMEOUT_MS = 30_000;
+const CINDY_SEARCH_MAX_SNIPPET_CHARS = 500;
 
-/**
- * Join the Anthropic-compatible Messages endpoint for either a gateway root or
- * a `/v1` base returned by the logged-in Cindy gateway configuration.
- */
+function buildSearchSystemPrompt(limit: number): string {
+  return [
+    'You are a web search backend. Call web_search exactly once with the user query, then stop searching.',
+    `After the search, output one line for each of the first ${limit} results, in result order, formatted exactly as:`,
+    '<url> | <one or two sentences stating what that page says about the query>',
+    'Copy each URL verbatim from the search result.',
+    'Write each summary in the same language as the user query (English query -> English, Chinese query -> Chinese).',
+    'Output nothing else.',
+  ].join('\n');
+}
+
 export function buildCindySearchUrl(baseUrl: string): string {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, '');
   try {
@@ -34,8 +44,6 @@ export function buildCindySearchUrl(baseUrl: string): string {
     url.hash = '';
     return url.toString();
   } catch {
-    // The caller validates configured URLs; retaining the old path makes this
-    // helper harmless for injected unit-test values as well.
   }
   const suffix = normalizedBaseUrl.endsWith('/v1') ? '/messages' : '/v1/messages';
   return `${normalizedBaseUrl}${suffix}`;
@@ -68,7 +76,6 @@ export type CindyProxySearchOutcome =
       ok: false;
       errorCode: CindyProxySearchErrorCode;
       message: string;
-      /** true 表示已进入 fetch，不能证明本次请求未消耗上游配额。 */
       requestStarted: boolean;
       status?: number;
       requestId?: string;
@@ -82,7 +89,6 @@ export interface CindyProxySearchDeps {
   getBaseUrl(): string;
   getApiKey(): string | null;
   fetchImpl: typeof fetch;
-  /** 网关以 401 拒绝本次请求携带的 Cindy AI Key 时调用,入参为该 Key。 */
   onKeyRejected?(apiKey: string): void;
   timeoutMs?: number;
   log?: {
@@ -108,11 +114,6 @@ function classifyHttpFailure(
       message: 'Cindy AI 搜索鉴权失败，请重新登录或稍后再试',
     };
   }
-  // 余额耗尽(#4024):网关的预算闸用 HTTP 429 + `ExceededBudget` 正文拒绝,与瞬时限流
-  // 共用状态码。先按仓库共享的严格判定(与对话 Error Banner / 终端限流重试同一 SSoT)
-  // 识别明确的额度耗尽,再落普通 429 —— 否则用户会被引导「稍后再试」而永远不会恢复。
-  // 429 只认严格信号:宽松措辞(quota/credit/balance…)留给非 429 状态,避免把
-  // 「rate limit exceeded, credits refill soon」这类瞬时限流误判成需要充值。
   const deterministicExhaustion = matchesDeterministicUsageExhaustionText(body.slice(0, 1024));
   const looksLikeQuota =
     status === 429
@@ -170,18 +171,12 @@ function classifyHttpFailure(
 const DIGEST_TOKEN_MAX_CHARS = 64;
 const DIGEST_TOKEN_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-/** 结构化诊断摘要:只收允许名单里的字段,绝不把任意上游正文落盘。 */
 export interface SearchResponseBodyDigest {
-  /** 正文是否为 JSON 对象;非 JSON 只记长度,不记内容。 */
   json: boolean;
-  /** 原始正文字符数(用于判断是否被网关截断/是否为空)。 */
   length: number;
-  /** 顶层 `error`(字符串或对象的 `code`/`type`)——仅当形如 `ExceededBudget` 的短标识才记录。 */
   error?: string;
-  /** 顶层 / `error.` 下的 `code`、`type`,同样只收短标识。 */
   code?: string;
   type?: string;
-  /** 网关预算闸附带的数值,用于复盘「预算闸拒绝」而非「真限流」。 */
   spend?: number;
   budget?: number;
 }
@@ -190,7 +185,6 @@ function digestToken(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!DIGEST_TOKEN_PATTERN.test(trimmed)) return undefined;
-  // 标识形态本不该含凭证,再过一遍共享脱敏兜底(例如 `key:...` 形态)。
   return redactSensitiveText(trimmed).slice(0, DIGEST_TOKEN_MAX_CHARS);
 }
 
@@ -198,11 +192,6 @@ function digestNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/**
- * 非 2xx 响应体的诊断摘要(#4024):区分「预算闸拒绝」与「真限流」靠的是正文,但上游
- * 正文可能回显 query、以非标准字段携带凭证或含其他敏感内容,通用脱敏器不保证识别 ——
- * 因此不记任意文本,只按允许名单抽取短标识与数值,其余只记长度。
- */
 function responseBodyDigest(body: string): SearchResponseBodyDigest {
   const digest: SearchResponseBodyDigest = { json: false, length: body.length };
   let decoded: unknown;
@@ -238,9 +227,20 @@ function normalizedHttpUrl(value: unknown): string | null {
   try {
     const url = new URL(value.trim());
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (/^#\d+$/.test(url.hash)) url.hash = '';
+    url.pathname = url.pathname.replace(/(?:%0A|%0D|%09|%20)+$/i, '');
     return url.toString();
   } catch {
     return null;
+  }
+}
+
+function sourceMatchKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}${parsed.hash}`;
+  } catch {
+    return url;
   }
 }
 
@@ -249,6 +249,36 @@ function fallbackTitle(url: string): string {
     return new URL(url).hostname;
   } catch {
     return url;
+  }
+}
+
+const HTML_TAG_PATTERN = new RegExp(
+  '<[a-z][a-z0-9-]*\\s+[^<>]*=[^<>]*>|' +
+    '</?(?:p|div|span|a|b|i|u|em|strong|br|hr|img|center|h[1-6]|ul|ol|li|table|tr|td|th|' +
+    'section|article|header|footer|nav|main|font|small|code|pre|html|head|body|title|meta|link|script|style)' +
+    '(?:\\s[^<>]*)?/?>',
+  'gi',
+);
+
+function cleanTitle(value: unknown, url: string): string {
+  const title =
+    typeof value === 'string'
+      ? value.replace(HTML_TAG_PATTERN, ' ').replace(/\s+/g, ' ').trim()
+      : '';
+  return title || fallbackTitle(url);
+}
+
+const SNIPPET_LINE_PATTERN =
+  /^\s*(?:[-*>]|\d+[.)]|\[\d+\])?\s*<?(https?:\/\/[^\s|<>]+)>?\s*\|\s*(.+?)\s*$/;
+
+function collectSnippetLines(text: string, into: Map<string, string>): void {
+  for (const line of text.split('\n')) {
+    const match = SNIPPET_LINE_PATTERN.exec(line);
+    if (!match) continue;
+    const url = normalizedHttpUrl(match[1]);
+    if (!url) continue;
+    const key = sourceMatchKey(url);
+    if (!into.has(key)) into.set(key, match[2].slice(0, CINDY_SEARCH_MAX_SNIPPET_CHARS));
   }
 }
 
@@ -272,10 +302,7 @@ type ParsedSearchResponse =
 function sourceFromRecord(value: Record<string, unknown>): SearchSource | null {
   const url = normalizedHttpUrl(value.url);
   if (!url) return null;
-  const title =
-    typeof value.title === 'string' && value.title.trim().length > 0
-      ? value.title.trim()
-      : fallbackTitle(url);
+  const title = cleanTitle(value.title, url);
   const snippet =
     typeof value.cited_text === 'string'
       ? value.cited_text.trim()
@@ -344,6 +371,9 @@ function parseSearchResponse(raw: unknown, limit: number): ParsedSearchResponse 
     if (!existing.snippet && source.snippet) existing.snippet = source.snippet;
   };
 
+  let toolError: { errorCode: unknown } | null = null;
+  const snippetLines = new Map<string, string>();
+
   for (const block of raw.content) {
     if (!isRecord(block)) continue;
 
@@ -351,32 +381,44 @@ function parseSearchResponse(raw: unknown, limit: number): ParsedSearchResponse 
       if (Array.isArray(block.content)) {
         if (block.content.length > 0) sawCandidate = true;
         for (const item of block.content) {
-          if (!isRecord(item) || item.type !== 'web_search_result') continue;
+          if (!isRecord(item)) continue;
+          if (item.type === 'web_search_tool_result_error') {
+            toolError ??= { errorCode: item.error_code };
+            continue;
+          }
+          if (item.type !== 'web_search_result') continue;
           const source = sourceFromRecord(item);
           if (source) mergeSource(source);
         }
       } else if (isRecord(block.content) && block.content.type === 'web_search_tool_result_error') {
-        return searchToolFailure(block.content.error_code);
+        toolError ??= { errorCode: block.content.error_code };
       } else {
         return invalidSearchResponse();
       }
     }
 
-    if (block.type === 'text' && Array.isArray(block.citations)) {
-      if (block.citations.length > 0) sawCandidate = true;
-      for (const citation of block.citations) {
-        if (!isRecord(citation)) continue;
-        const source = sourceFromRecord(citation);
-        if (source) mergeSource(source);
+    if (block.type === 'text') {
+      if (typeof block.text === 'string') collectSnippetLines(block.text, snippetLines);
+      if (Array.isArray(block.citations)) {
+        if (block.citations.length > 0) sawCandidate = true;
+        for (const citation of block.citations) {
+          if (!isRecord(citation)) continue;
+          const source = sourceFromRecord(citation);
+          if (source) mergeSource(source);
+        }
       }
     }
   }
 
-  if (sawCandidate && sources.size === 0) return invalidSearchResponse();
-  return {
-    ok: true,
-    results: Array.from(sources.values()).slice(0, limit),
-  };
+  if (sources.size === 0) {
+    if (toolError) return searchToolFailure(toolError.errorCode);
+    if (sawCandidate) return invalidSearchResponse();
+  }
+  const results = Array.from(sources.values()).slice(0, limit);
+  for (const result of results) {
+    if (!result.snippet) result.snippet = snippetLines.get(sourceMatchKey(result.url)) ?? '';
+  }
+  return { ok: true, results };
 }
 
 function webSearchRequestsOf(raw: unknown): number | undefined {
@@ -390,6 +432,7 @@ function webSearchRequestsOf(raw: unknown): number | undefined {
 export function createCindyProxySearchService(deps: CindyProxySearchDeps): CindyProxySearchService {
   return {
     async search({ query, limit }): Promise<CindyProxySearchOutcome> {
+      return withAuxiliaryUsage({ source: 'web-search', providerId: 'xd', model: CINDY_SEARCH_MODEL_NAME, transport: 'anthropic-messages' }, async record => {
       const baseUrl = deps.getBaseUrl().trim().replace(/\/+$/, '');
       const apiKey = deps.getApiKey();
       if (!baseUrl || !apiKey) {
@@ -415,6 +458,7 @@ export function createCindyProxySearchService(deps: CindyProxySearchDeps): Cindy
           body: JSON.stringify({
             model: CINDY_SEARCH_MODEL_NAME,
             max_tokens: CINDY_SEARCH_MAX_TOKENS,
+            system: buildSearchSystemPrompt(limit),
             messages: [{ role: 'user', content: query }],
             tools: [
               {
@@ -447,7 +491,6 @@ export function createCindyProxySearchService(deps: CindyProxySearchDeps): Cindy
       }
 
       const requestId = requestIdOf(response);
-      // 拿到状态码就上报,不依赖后续正文读取成功(读正文中断时也不能漏报)。
       if (response.status === 401) deps.onKeyRejected?.(apiKey);
       let body: string;
       try {
@@ -472,6 +515,8 @@ export function createCindyProxySearchService(deps: CindyProxySearchDeps): Cindy
           ...(requestId ? { requestId } : {}),
         };
       }
+      const observed = parseAuxiliaryResponse(body, 'anthropic-messages');
+      if (observed.tokens) await record(observed.tokens, observed.model ? { model: observed.model } : {});
       const latencyMs = Date.now() - startedAt;
       if (!response.ok) {
         const failure = classifyHttpFailure(response.status, body);
@@ -483,8 +528,6 @@ export function createCindyProxySearchService(deps: CindyProxySearchDeps): Cindy
           latencyMs,
           ...(requestId ? { requestId } : {}),
           errorCode: failure.errorCode,
-          // 允许名单式的结构化正文摘要,只进本机诊断日志(不回传插件 / 用户):
-          // 区分「预算闸拒绝」与「真限流」靠的正是正文,此前日志只有状态码无从复盘(#4024)。
           bodyDigest: responseBodyDigest(body),
         });
         return {
@@ -541,6 +584,7 @@ export function createCindyProxySearchService(deps: CindyProxySearchDeps): Cindy
         ...(webSearchRequests !== undefined ? { webSearchRequests } : {}),
         ...(requestId ? { requestId } : {}),
       };
+      });
     },
   };
 }

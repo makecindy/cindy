@@ -147,7 +147,6 @@ describe('PluginPublisherOrchestrator', () => {
       (progress) => progress.transferId === rejected.transferId && progress.stage === 'failed',
     );
 
-    // Excludes both an unbounded confirmation map and a quota placed after open().
     expect(failed.errorCode).toBe('SERVER_BUSY');
     expect(openFile).toHaveBeenCalledTimes(2);
     expect(confirmations).toHaveLength(2);
@@ -177,7 +176,6 @@ describe('PluginPublisherOrchestrator', () => {
     owner = { ...owner, dataOwnerId: 'member-b' };
     const otherOwner = orch.start(filePath);
 
-    // Excludes a global cap that lets one owner exhaust another owner's allowance.
     await vi.waitFor(() => expect(confirmations).toHaveLength(3));
     expect(orch.snapshot(otherOwner.transferId)?.stage).toBe('confirming');
     orch.abortAll();
@@ -211,9 +209,6 @@ describe('PluginPublisherOrchestrator', () => {
       await vi.waitFor(() => expect(confirmations).toHaveLength(2));
       if (outcome === 'accepted') {
         confirmations[0].resolve(true);
-        // Acceptance continues through hashing and prepare in the background. The
-        // quota under test is released as soon as the transfer leaves confirmation,
-        // so do not couple this assertion to the duration of those later stages.
         await vi.waitFor(() =>
           expect(orch.snapshot(first.transferId)?.stage).not.toBe('confirming'),
         );
@@ -228,7 +223,6 @@ describe('PluginPublisherOrchestrator', () => {
       }
 
       const next = orch.start(filePath);
-      // Excludes a leaked counter on the accept, reject, and abort exits respectively.
       await vi.waitFor(() => expect(confirmations).toHaveLength(3));
       expect(orch.snapshot(next.transferId)?.stage).toBe('confirming');
 
@@ -255,7 +249,6 @@ describe('PluginPublisherOrchestrator', () => {
     const started = orch.start(filePath);
     const differentOwner = { ...owner, generation: owner.generation + 1 };
 
-    // Excludes leaking whether a transferId exists after an owner switch.
     expect(orch.snapshotForOwner(started.transferId, differentOwner)).toBeNull();
     expect(orch.cancelForOwner(started.transferId, differentOwner)).toEqual({
       cancelled: false,
@@ -324,6 +317,112 @@ describe('PluginPublisherOrchestrator', () => {
     const done = await waitFor(snapshots, (progress) => progress.stage === 'succeeded');
     expect(done.uploadId).toBe('upload-1');
     expect(statusCalls).toBeGreaterThanOrEqual(3);
+  });
+
+  it('sends the chosen audience only when it changes and never retries a rejected one without it', async () => {
+    const editable = {
+      kind: 'editable' as const, isNew: false,
+      current: { type: 'matchAny' as const, departmentIds: ['d1'] },
+      initial: { type: 'matchAny' as const, departmentIds: ['d1'] },
+      members: [], unresolved: [],
+    };
+    const narrowed = { type: 'matchAny' as const, departmentIds: ['d1'], emails: ['a@example.com'] };
+    const cases = [
+      { decision: { confirmed: true, visibilityAudience: { type: 'matchAny' as const, departmentIds: ['d1'] } }, sent: undefined },
+      { decision: { confirmed: true, visibilityAudience: narrowed }, sent: narrowed },
+      { decision: { confirmed: true }, sent: undefined },
+    ];
+    for (const { decision, sent } of cases) {
+      const filePath = await packagePath();
+      const snapshots: PluginPublisherProgress[] = [];
+      const prepare = vi.fn(async (_input: unknown) => prepared);
+      const orch = createPluginPublisherOrchestrator({
+        api: {
+          prepare,
+          commit: async () => ({ uploadId: 'upload-1', status: 'expired' }),
+          status: vi.fn(),
+        } as unknown as PluginPublisherApi,
+        inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+        audienceContext: async () => editable,
+        confirm: async (_facts, _signal, audience) => {
+          expect(audience).toEqual(editable);
+          return decision;
+        },
+        identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+        putFile: async () => ({ bytesSent: 24 }),
+        onProgress: (progress) => snapshots.push({ ...progress }),
+      });
+      orch.start(filePath);
+      await waitFor(snapshots, (progress) => progress.stage === 'expired');
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0]?.[0]).toEqual({
+        sizeBytes: 24, sha256: expect.any(String), ...(sent ? { visibilityAudience: sent } : {}),
+      });
+    }
+
+    for (const [confirmed, reason, text] of [[true, 'legacyRoles', '旧的角色'], [false, 'locked', '不能修改']] as const) {
+      const blockedPath = await packagePath();
+      const blockedSnapshots: PluginPublisherProgress[] = [];
+      const blockedPrepare = vi.fn(async () => prepared);
+      const blocked = createPluginPublisherOrchestrator({
+        api: { prepare: blockedPrepare, commit: vi.fn(), status: vi.fn() } as unknown as PluginPublisherApi,
+        inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+        audienceContext: async () => ({ kind: 'blocked', reason }),
+        confirm: async () => ({ confirmed }),
+        identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+        putFile: async () => ({ bytesSent: 24 }),
+        onProgress: (progress) => blockedSnapshots.push({ ...progress }),
+      });
+      blocked.start(blockedPath);
+      const stopped = await waitFor(blockedSnapshots, (progress) => progress.stage === 'failed');
+      expect(stopped.errorCode).toBe('AUDIENCE_INTENT_UNAVAILABLE');
+      expect(stopped.message).toContain(text);
+      expect(blockedPrepare).not.toHaveBeenCalled();
+    }
+
+    for (const [confirmed, reason, code] of [
+      [true, 'forbidden', 'FORBIDDEN'], [false, 'archived', 'PLUGIN_ARCHIVED'],
+      [false, 'commonManaged', 'COMMON_PLUGIN_MANAGED'], [false, 'repositoryManaged', 'PLUGIN_REPOSITORY_MANAGED'],
+    ] as const) {
+      const deniedSnapshots: PluginPublisherProgress[] = [];
+      const deniedPrepare = vi.fn(async () => prepared);
+      const denied = createPluginPublisherOrchestrator({
+        api: { prepare: deniedPrepare, commit: vi.fn(), status: vi.fn() } as unknown as PluginPublisherApi,
+        inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+        audienceContext: async () => ({ kind: 'denied', reason }),
+        confirm: async () => ({ confirmed }),
+        identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+        putFile: async () => ({ bytesSent: 24 }),
+        onProgress: (progress) => deniedSnapshots.push({ ...progress }),
+      });
+      denied.start(await packagePath());
+      const stopped = await waitFor(deniedSnapshots, (progress) => progress.stage === 'failed');
+      expect(stopped.errorCode).toBe(code);
+      expect(stopped.message).toContain('无法发布');
+      if (reason === 'commonManaged') expect(stopped.message).toBe('无法发布：这个插件由管理员统一管理，不能在这里发布或修改。');
+      expect(deniedPrepare).not.toHaveBeenCalled();
+    }
+
+    const filePath = await packagePath();
+    const snapshots: PluginPublisherProgress[] = [];
+    const prepare = vi.fn(async () => {
+      throw new PluginPublisherApiError('INVALID_PARAMS', 400, '请求失败 (400)');
+    });
+    const putFile = vi.fn(async () => ({ bytesSent: 24 }));
+    const orch = createPluginPublisherOrchestrator({
+      api: { prepare, commit: vi.fn(), status: vi.fn() } as unknown as PluginPublisherApi,
+      inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+      audienceContext: async () => editable,
+      confirm: async () => ({ confirmed: true, visibilityAudience: narrowed }),
+      identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+      putFile,
+      onProgress: (progress) => snapshots.push({ ...progress }),
+    });
+    orch.start(filePath);
+    const failed = await waitFor(snapshots, (progress) => progress.stage === 'failed');
+    expect(failed.errorCode).not.toBe('AUDIENCE_UNSUPPORTED');
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(putFile).not.toHaveBeenCalled();
   });
 
   it('reads commit body.status expired instead of treating HTTP 202 as success', async () => {
@@ -492,7 +591,6 @@ describe('PluginPublisherOrchestrator', () => {
 
     orch.start(filePath);
     await waitFor(snapshots, (progress) => progress.stage === 'succeeded');
-    // Excludes restarting the original five-second relative timeout on retry.
     expect(budgets).toEqual([5_000, 2_000]);
   });
 

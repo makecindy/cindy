@@ -1,3 +1,8 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -5,6 +10,7 @@ import {
   applySetModelThenCancelAgentSwitchIntent,
   createPendingAgentSwitchRegistry,
   performSessionAgentSwitch,
+  prepareCleanSafetyRebuildForSession,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
   settleSystemRouteSwitchIntent,
@@ -12,11 +18,21 @@ import {
   type MakerSessionAgentSwitchHandlerDeps,
   type PendingAgentSwitchIntent,
 } from '../sessionAgentSwitchHandler';
-import { createAgentHandoffPendingRegistry } from '../agentHandoff';
+import { createAgentHandoffPendingRegistry, prependHandoffToUserMessage } from '../agentHandoff';
 import { MAKER_INVOKE } from '../channels';
 import { remoteAgentLinkError } from '../../remote-agent/controller/runClient';
 import { IpcHarness } from './helpers/ipcHarness';
-import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import {
+  applyScheduledModelSelection,
+  reconcileScheduledModelRouteBeforeBaseline,
+  type ScheduledModelSelection,
+} from '../scheduledModelSelection';
+import { authorizeSharedTaskOperation } from '@cindy/device-link';
+import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch';
+import { createSharedTaskSettingGuard } from '../sharedTaskSetting';
+import { isTrustedAppRendererEventForLocation } from '../../security/trustedAppRenderer';
+import { throwIpcError } from '../../utils/ipcValidate';
 
 function makeRow(overrides: Partial<AgentSwitchSessionRow> = {}): AgentSwitchSessionRow {
   return {
@@ -79,6 +95,1160 @@ const validParams = {
   model: 'gpt-5.5',
   providerId: null,
 };
+
+it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
+  'restores only the last remote picker choice after restart (%s)',
+  async (change) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-model-choice-'));
+    let owner = 'owner-1';
+    const getOwner = vi.spyOn(ownerContext, 'activeDataOwnerId').mockImplementation(() => owner);
+    const getPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((name) => path.join(root, owner, name!));
+    const store = testModelChoiceStore(() => owner);
+    const registry = () => createPendingAgentSwitchRegistry(store);
+    const row = makeRow({ agentKind: 'pi', model: 'model-a', providerId: 'a', agentDeviceId: 'computer-b', sdkSessionId: null });
+    let remoteGrant = true;
+    const probe = vi.fn(async (_device: string, _agent: string, _model: string, _provider: string | null, options?: { live: true }) => {
+      if (options?.live && !remoteGrant) throw new Error('remote access revoked');
+    });
+    const current = () => {
+      const pendingSwitches = registry();
+      const { deps } = makeDeps({
+        pendingSwitches, getSessionRow: async () => row,
+        assertAgentDeviceRouteUsable: probe,
+        selectSameAgentModel: async (sessionId, intent, apply) => {
+          if (apply) {
+            row.model = intent.model;
+            row.providerId = intent.providerId ?? null;
+          } else {
+            await pendingSwitches.set(sessionId, {
+              ...intent, targetAgentDeviceId: row.agentDeviceId!, rememberRemoteSelection: true,
+            });
+          }
+          return { deferred: !apply };
+        },
+      });
+      const ipc = new IpcHarness();
+      registerMakerSessionAgentSwitchHandler(ipc, deps);
+      return { ipc, deps, pendingSwitches };
+    };
+    const pick = (ipc: IpcHarness, deviceId: string, model: string, provider: string) =>
+      ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, row.id, 'pi', model, provider, undefined, undefined, { agentDeviceId: deviceId });
+    const read = (ipc: IpcHarness) => ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, row.id);
+    try {
+      const first = current();
+      await pick(first.ipc, 'computer-b', 'model-b1', 'b');
+      const deviceId = change === 'another-computer' ? 'computer-c' : 'computer-b';
+      await pick(first.ipc, deviceId, 'model-b2', 'b');
+      if (change === 'canceled') await first.pendingSwitches.clear(row.id);
+
+      owner = 'owner-2';
+      expect(await read(first.ipc)).toBeNull();
+      owner = 'owner-1';
+      const restarted = current();
+      expect(row.model).toBe('model-a');
+      if (change === 'canceled') {
+        expect(await read(restarted.ipc)).toBeNull();
+        return;
+      }
+      expect(await read(restarted.ipc)).toMatchObject({ model: 'model-b2', providerId: 'b', agentDeviceId: deviceId });
+      remoteGrant = false;
+      await expect(applyPendingAgentSwitchIfIdle(restarted.deps, row.id)).rejects.toThrow('remote access revoked');
+      expect(row.model).toBe('model-a');
+      expect(restarted.deps.closeSession).not.toHaveBeenCalled();
+      expect(restarted.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      expect(restarted.deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+      remoteGrant = true;
+      await applyPendingAgentSwitchIfIdle(restarted.deps, row.id);
+      expect(probe).toHaveBeenLastCalledWith(deviceId, 'pi', 'model-b2', 'b', { live: true });
+      if (change === 'another-computer') {
+        expect(restarted.deps.applyAgentSwitchToDb).toHaveBeenCalledOnce();
+      } else {
+        expect(row.model).toBe('model-b2');
+      }
+      expect(await read(current().ipc)).toBeNull();
+    } finally {
+      getOwner.mockRestore();
+      getPath.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+describe('manual SWITCH_SESSION_AGENT takeover', () => {
+  it.each([
+    { selection: 'engine-only', options: undefined },
+    { selection: 'computer', options: { agentDeviceId: 'another-computer' } },
+  ])('notifies recovery before waiting for the send lock for a manual $selection selection', async ({ options }) => {
+    const order: string[] = [];
+    const afterLock = new Error('locked route application');
+    const withSessionLock = vi.fn(async () => { order.push('lock'); throw afterLock; });
+    const { deps } = makeDeps({ withSessionLock });
+    const notify = vi.fn(() => { order.push('takeover'); });
+    const ipc = new IpcHarness();
+    registerMakerSessionAgentSwitchHandler(ipc, deps, notify);
+
+    await expect(ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, 's1', 'codex', 'gpt-5.5', null,
+      undefined, undefined, options)).rejects.toBe(afterLock);
+
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(Object), 's1');
+    expect(withSessionLock).toHaveBeenCalledExactlyOnceWith('s1', expect.any(Function));
+    expect(order).toEqual(['takeover', 'lock']);
+  });
+
+  it('rejects a frame-less local caller before it can supersede recovery', async () => {
+    const withSessionLock = vi.fn(async () => { throw new Error('unexpected lock'); });
+    const cancelStart = vi.fn();
+    const { deps } = makeDeps({ withSessionLock, cancelPendingRemoteStart: cancelStart });
+    const noteUserAction = vi.fn();
+    const ipc = new IpcHarness();
+    registerMakerSessionAgentSwitchHandler(ipc, deps, (event, sessionId) => {
+      if (!isTrustedAppRendererEventForLocation(event as Parameters<typeof isTrustedAppRendererEventForLocation>[0],
+        { devServerUrl: null, packagedRendererFile: '/app/index.html' })) {
+        throwIpcError('PERMISSION_DENIED', 'untrusted sender');
+      }
+      noteUserAction(sessionId);
+    });
+
+    await expect(ipc.invokeFrom(42, MAKER_INVOKE.SWITCH_SESSION_AGENT, 's1', 'codex', 'gpt-5.5', null))
+      .rejects.toThrow('PERMISSION_DENIED');
+    expect(noteUserAction).not.toHaveBeenCalled();
+    expect(cancelStart).not.toHaveBeenCalled();
+    expect(withSessionLock).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  { agentDeviceId: null, resolved: false },
+  { agentDeviceId: null, resolved: true },
+  { agentDeviceId: 'mini', resolved: false },
+  { agentDeviceId: 'mini', resolved: true },
+])('rebuilds a same-device group route for the selected subscription ($agentDeviceId, resolved=$resolved)', async ({ agentDeviceId, resolved }) => {
+  let row = makeRow({ agentKind: 'codex', model: 'gpt-5.5', agentDeviceId, providerId: 'openai-sub-aaaaaaaa' });
+  const bootstrapRoutes: AgentSwitchSessionRow[] = [];
+  const { deps, calls } = makeDeps({
+    getSessionRow: vi.fn(async () => ({ ...row })),
+    findParkedEngineSession: vi.fn(async () => ({ sdkSessionId: 'wrong-account', watermarkCreatedAt: 1, watermarkRowid: 1 })),
+    relocateNativeHistory: vi.fn(async () => 'wrong-account'),
+    assertAgentDeviceRouteUsable: vi.fn(async () => undefined),
+    ...(resolved ? { resolveProviderGroupTarget: vi.fn(async () => ({ agentDeviceId, providerId: 'openai-sub-bbbbbbbb' })) } : {}),
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+    bootstrapSwitchedSession: vi.fn(async () => { bootstrapRoutes.push({ ...row }); }),
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    ...validParams, agentDeviceId: resolved ? null : agentDeviceId,
+    providerId: resolved ? 'openai' : 'openai-sub-bbbbbbbb', applyNow: true,
+    ...(!resolved ? { providerGroupRelocation: true } : {}),
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: true });
+  expect(calls[0]).toBe('close');
+  expect(bootstrapRoutes).toEqual([expect.objectContaining({ agentDeviceId, providerId: 'openai-sub-bbbbbbbb', sdkSessionId: null })]);
+  expect(deps.findParkedEngineSession).not.toHaveBeenCalled();
+  expect(deps.relocateNativeHistory).not.toHaveBeenCalled();
+  if (agentDeviceId) {
+    expect(deps.assertAgentDeviceRouteUsable).toHaveBeenCalledWith(agentDeviceId, 'codex', 'gpt-5.5', 'openai-sub-bbbbbbbb');
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ agentDeviceId }));
+  }
+  const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0]![1];
+  expect(boundary).toMatchObject({ fromProviderId: 'openai-sub-aaaaaaaa', toProviderId: 'openai-sub-bbbbbbbb', resumed: false });
+  expect(boundary).not.toHaveProperty('toAgentDeviceId');
+  expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+});
+
+it('rebuilds a same-engine route when Smart Routing moves the task to another local account', async () => {
+  let row = makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', agentDeviceId: null });
+  const order: string[] = [];
+  const { deps, calls } = makeDeps({
+    getSessionRow: vi.fn(async () => ({ ...row })),
+    findParkedEngineSession: vi.fn(async () => ({ sdkSessionId: 'old-account-history', watermarkCreatedAt: 1, watermarkRowid: 1 })),
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { order.push('db'); row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+    bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
+  });
+  const commit = vi.fn(async () => { order.push('bind-account'); });
+  const result = await performSessionAgentSwitch(deps, {
+    ...validParams, model: 'gpt-5.5', providerId: 'openai', applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: true });
+  expect(calls[0]).toBe('close');
+  expect(deps.findParkedEngineSession).not.toHaveBeenCalled();
+  expect(row).toMatchObject({ providerId: 'openai', model: 'gpt-5.5', sdkSessionId: null });
+  expect(order).toEqual(['db', 'bind-account', 'bootstrap']);
+  expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+});
+
+it.each([
+  ['Smart Routing local account', { configStaged: true, preserveModelGroupBinding: true, localSubscriptionAccount: { changes: true, commit: async () => {} } }],
+  ['scheduled model override', { configStaged: true, scheduledModelSwitch: true }],
+  ['staged config alignment', { configStaged: true }],
+] as const)('keeps an internally decided route on its chosen computer: %s', async (_name, internal) => {
+  let row = makeRow({ agentKind: 'claude-code', model: 'opus', providerId: 'anthropic', agentDeviceId: null });
+  const resolveProviderGroupTarget = vi.fn(async () => ({ agentDeviceId: 'mini', providerId: 'openai-remote' }));
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => ({ ...row })),
+    resolveProviderGroupTarget,
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, ...internal,
+  });
+  expect(result).toMatchObject({ switched: true });
+  expect(resolveProviderGroupTarget).not.toHaveBeenCalled();
+  expect(row).toMatchObject({ agentKind: 'codex', providerId: 'openai', agentDeviceId: null });
+});
+
+it('leaves the old runtime and account binding intact if handoff admission expires during history read', async () => {
+  let authorized = true;
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' })),
+    listMessagesForHandoff: vi.fn(async () => {
+      authorized = false;
+      return [{ role: 'user', content: '继续', createdAt: 1 }];
+    }),
+  });
+  const expired = new Error('Worker control expired');
+  const commit = vi.fn(async () => {});
+
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+    beforeMutation: async () => {
+      if (!authorized) throw expired;
+    },
+  })).rejects.toBe(expired);
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
+it.each(['landed', 'commit-rejected'] as const)('settles an older Worker model choice after an account handoff (%s)', async (outcome) => {
+  const store = testModelChoiceStore(() => 'owner');
+  const pendingSwitches = createPendingAgentSwitchRegistry(store);
+  const olderChoice: PendingAgentSwitchIntent = {
+    targetAgentKind: 'pi',
+    targetAgentDeviceId: 'other-computer',
+    model: 'old-target',
+    providerId: 'old-provider',
+    rememberRemoteSelection: true,
+  };
+  await pendingSwitches.set('s1', olderChoice);
+  const expected = (await store.read('s1'))!.raw;
+  const binding = { selection: { type: 'route' as const, id: 'new-group' }, pickedKey: 'new-candidate' };
+  const commitError = new Error('runtime write failed');
+  const { deps } = makeDeps({
+    pendingSwitches,
+    getSessionRow: async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' }),
+    applyAgentSwitchToDb: async (id, _patch, choice) => {
+      if (outcome === 'commit-rejected') throw commitError;
+      if (choice) store.land(id, choice);
+    },
+  });
+  const switching = performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    supersedePendingSelection: true,
+    modelChoiceCommit: { expected, binding },
+    localSubscriptionAccount: { changes: true, commit: async () => {} },
+  });
+  if (outcome === 'commit-rejected') {
+    await expect(switching).rejects.toBe(commitError);
+    expect(pendingSwitches.get('s1')).toBe(olderChoice);
+    expect((await store.read('s1'))?.raw).toBe(expected);
+    return;
+  }
+
+  await expect(switching).resolves.toMatchObject({ switched: true });
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  await pendingSwitches.restore!('s1');
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  expect(await store.read('s1')).toMatchObject({ choice: { kind: 'applied', binding } });
+});
+
+it('rejects an unavailable same-device connection before closing or changing the source', async () => {
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', agentDeviceId: 'mini', providerId: 'openai-sub-aaaaaaaa' })),
+    assertAgentDeviceRouteUsable: vi.fn(async () => { throw new Error('ACCESS_REVOKED'); }),
+  });
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, agentDeviceId: 'mini', providerId: 'openai-sub-bbbbbbbb', applyNow: true, providerGroupRelocation: true,
+  })).rejects.toThrow('ACCESS_REVOKED');
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+});
+
+it('automatically replays history when same-device quota balancing changes connections', async () => {
+  const row = makeRow({ agentKind: 'codex', model: 'gpt-5.5', agentDeviceId: 'mini', providerId: 'openai-sub-aaaaaaaa' });
+  const { deps } = makeDeps({ getSessionRow: vi.fn(async () => row) });
+  await performSessionAgentSwitch(deps, {
+    ...validParams, agentDeviceId: 'mini', providerId: 'openai-sub-bbbbbbbb', applyNow: true,
+    providerGroupRelocation: true, providerGroupSwitchReason: 'quota-rebalance',
+  });
+  expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+    handoffCoverage: 'complete',
+    toProviderId: 'openai-sub-bbbbbbbb',
+  }));
+});
+
+
+describe('same-harness native relocation', () => {
+  it.each(['missing', 'rejected', 'silent'] as const)('automatically replays after %s native history', async failure => {
+    let row = makeRow({ workingDir: '/project', sdkSessionId: 'source-native', agentDeviceId: null });
+    const original = { ...row };
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      relocateNativeHistory: vi.fn(async () => failure === 'missing' ? null : 'transferred'),
+      closeSession: vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error('DEVICE_LINK_NOT_CONNECTED')),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        if (patch.agentDeviceId === 'mini' && patch.sdkSessionId === null) {
+          expect(row).toMatchObject({ sdkSessionId: original.sdkSessionId, agentDeviceId: original.agentDeviceId });
+        }
+        row = { ...row, ...patch, providerId: patch.providerId ?? null };
+      }),
+      getLiveSession: () => ({ isTurnRunning: () => false, sdkSessionId: failure === 'silent' ? 'fresh' : row.sdkSessionId ?? undefined }),
+      bootstrapSwitchedSession: vi.fn(async () => { if (failure === 'rejected') throw new Error('cannot resume'); }),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini',
+      applyNow: true, skipBootstrap: true, providerGroupSwitchReason: 'quota-rebalance' });
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
+      nativeHistory: 'fallback', handoffCoverage: 'complete', handoff: expect.stringContaining('你好'),
+    }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
+    expect(row).toMatchObject({ sdkSessionId: null, agentDeviceId: 'mini' });
+  });
+
+  it.each([
+    '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] remote task limit for this device reached',
+    '[REMOTE_AGENT_DEVICE_UNREACHABLE] the other computer is offline',
+    '[REMOTE_AGENT_MODEL_UNAVAILABLE] model is not offered',
+    ...['INVOKE_TIMEOUT', 'BACKPRESSURE', 'DEVICE_UNRESPONSIVE', 'DEVICE_OFFLINE', 'ACCESS_REVOKED']
+      .map(code => remoteAgentLinkError(Object.assign(new Error('transport failed'), { code })).message),
+  ])('stays on the source without asking when the target cannot take the task: %s', async message => {
+    let row = makeRow({ workingDir: '/project', sdkSessionId: 'source-native', agentDeviceId: null });
+    const original = { ...row };
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+      getLiveSession: () => ({ isTurnRunning: () => false, sdkSessionId: row.sdkSessionId ?? undefined }),
+      bootstrapSwitchedSession: vi.fn(async () => { throw new Error(message); }),
+    });
+    await expect(performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini',
+      applyNow: true, skipBootstrap: true, providerGroupSwitchReason: 'quota-rebalance' })).rejects.toThrow(message);
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledOnce();
+    expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(row).toEqual(original);
+  });
+
+  it.each([false, true])('publishes an automatic native switch or replay fallback (%s)', async resumeFails => {
+    let row = makeRow({ workingDir: '/project', sdkSessionId: 'source-native' });
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+      getLiveSession: () => ({ isTurnRunning: () => false, sdkSessionId: row.sdkSessionId ?? undefined }),
+      bootstrapSwitchedSession: vi.fn(async () => { if (resumeFails) throw new Error('cannot resume'); }),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini',
+      applyNow: true, skipBootstrap: true, providerGroupSwitchReason: 'quota-rebalance' });
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledOnce();
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: resumeFails ? 'fallback' : 'restored' }));
+    expect(row.agentDeviceId).toBe('mini');
+    expect(row.sdkSessionId).toBe(resumeFails ? null : 'transferred');
+  });
+
+  it('restores the source on cancellation during the native probe without asking', async () => {
+    let row = makeRow({ workingDir: '/project', sdkSessionId: 'source-native' });
+    const controller = new AbortController();
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+      bootstrapSwitchedSession: vi.fn(async () => { controller.abort(); }),
+    });
+    await expect(performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini',
+      applyNow: true, providerGroupSwitchReason: 'quota-rebalance', signal: controller.signal })).rejects.toThrow();
+    expect(row.sdkSessionId).toBe('source-native');
+    expect(row.agentDeviceId).toBeNull();
+  });
+
+  it.each(['closed', 'close-rejected', 'account-changed', 'history-cleared'] as const)('rolls back a successful quota probe when the final route write fails (%s)', async state => {
+    let row = makeRow({ workingDir: '/project', sdkSessionId: 'source-native', agentDeviceId: 'source' });
+    const original = { ...row };
+    let owner = 1;
+    let generation = 0;
+    let targetWrites = 0;
+    let live = true;
+    const { deps } = makeDeps({
+      readOwnerGeneration: () => owner,
+      readPendingHandoffGeneration: () => generation,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      getLiveSession: () => live ? { isTurnRunning: () => false, sdkSessionId: row.sdkSessionId ?? undefined } : undefined,
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        if (patch.sdkSessionId === 'transferred' && ++targetWrites === 2) throw new Error('route write failed');
+        row = { ...row, ...patch, providerId: patch.providerId ?? null };
+      }),
+      bootstrapSwitchedSession: vi.fn(async () => { live = true; }),
+      closeSession: vi.fn(async () => {
+        live = false;
+        if (targetWrites < 2) return;
+        if (state === 'account-changed') owner++;
+        if (state === 'history-cleared') generation++;
+        if (state !== 'closed') throw new Error('DEVICE_LINK_NOT_CONNECTED');
+      }),
+    });
+    await expect(performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini',
+      applyNow: true, providerGroupSwitchReason: 'quota-rebalance', effort: 'high', fastMode: true })).rejects.toThrow('route write failed');
+    expect(live).toBe(false);
+    expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    if (state === 'account-changed' || state === 'history-cleared') {
+      expect(deps.applyAgentSwitchToDb).toHaveBeenCalledTimes(2);
+      expect(deps.setSessionProvider).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(row).toEqual(original);
+    expect(deps.setSessionProvider).toHaveBeenLastCalledWith('s1', original.providerId);
+  });
+
+  it.each([
+    ['claude-code', 'cc', null, 'mini'], ['codex', 'codex', 'mini', null], ['pi', 'pi', 'mini', 'studio'],
+  ] as const)('restores %s history from %s between computers before dispatch', async (kind, dbKind, from, to) => {
+    let nativeId = 'original';
+    const row = makeRow({ agentKind: dbKind, agentDeviceId: from, workingDir: '/project', sdkSessionId: nativeId });
+    const relocateNativeHistory = vi.fn(async () => 'transferred');
+    const { deps, calls } = makeDeps({
+      getSessionRow: vi.fn(async () => row), relocateNativeHistory,
+      getLiveSession: () => ({ isTurnRunning: () => false, sdkSessionId: nativeId }),
+      applyAgentSwitchToDb: vi.fn(async (_sessionId, patch) => { calls.push('db'); nativeId = patch.sdkSessionId!; }),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: kind, agentDeviceId: to, applyNow: true, skipBootstrap: true });
+    expect(relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({ fromDevice: from, toDevice: to, nativeId: 'original', workingDir: '/project' }));
+    expect(vi.mocked(deps.closeSession).mock.invocationCallOrder[0]).toBeLessThan(relocateNativeHistory.mock.invocationCallOrder[0]);
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'transferred' }));
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledOnce();
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ resumed: true, handoff: expect.not.stringContaining('你好') }));
+    expect(deps.applyResumeFallbackAtomically).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('falls back with visible handoff metadata when restore fails or silently starts fresh (%s)', async (silent) => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project' })),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      bootstrapSwitchedSession: silent ? vi.fn(async () => {}) : vi.fn().mockRejectedValueOnce(new Error('native format unavailable')).mockResolvedValue(undefined),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini', applyNow: true });
+    expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledWith('s1', 'boundary-client-1', expect.objectContaining({ resumed: false, handoff: expect.stringContaining('你好') }));
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['current', 'account-changed', 'history-cleared'] as const)('settles native resume fallback despite failed target cleanup (%s)', async state => {
+    let owner = 1;
+    let generation = 0;
+    let row = makeRow({ workingDir: '/project', sdkSessionId: 'source-native' });
+    let boundary: unknown;
+    const { deps } = makeDeps({
+      readOwnerGeneration: () => owner,
+      readPendingHandoffGeneration: () => generation,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      getLiveSession: () => ({ isTurnRunning: () => false, sdkSessionId: row.sdkSessionId ?? undefined }),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+      insertBoundaryMessage: vi.fn(async (_id, content) => { boundary = content; return 'boundary-client-1'; }),
+      applyResumeFallbackAtomically: vi.fn(async (_id, _clientId, content) => { row.sdkSessionId = null; boundary = content; }),
+      closeSession: vi.fn().mockResolvedValueOnce(undefined).mockImplementation(async () => {
+        if (state === 'account-changed') owner++;
+        if (state === 'history-cleared') generation++;
+        throw new Error('DEVICE_LINK_NOT_CONNECTED');
+      }),
+      bootstrapSwitchedSession: vi.fn().mockRejectedValueOnce(new Error('cannot resume')).mockResolvedValue(undefined),
+    });
+    const switching = performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini', applyNow: true });
+    if (state !== 'current') {
+      await expect(switching).rejects.toThrow(state === 'account-changed' ? 'REMOTE_AGENT_ACCOUNT_CHANGED' : 'history changed');
+      expect(deps.applyResumeFallbackAtomically).not.toHaveBeenCalled();
+      expect(deps.bootstrapSwitchedSession).toHaveBeenCalledOnce();
+      return;
+    }
+    await expect(switching).resolves.toMatchObject({ switched: true, engineReady: true });
+    expect(row.sdkSessionId).toBeNull();
+    expect(boundary).toMatchObject({ resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好') });
+    expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), 0);
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not commit native history after clear or cancellation during transfer', async () => {
+    let generation = 0;
+    const { deps } = makeDeps({
+      readPendingHandoffGeneration: () => generation,
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project' })),
+      relocateNativeHistory: vi.fn(async input => { generation++; input.assertCurrent(); return 'transferred'; }),
+    });
+    await expect(performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini', applyNow: true })).rejects.toThrow('history changed');
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('keeps context from a previous switch that has not reached the native session yet', async () => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project' })),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      peekPendingHandoff: vi.fn(async () => 'Important context waiting for the first native send'),
+      getLiveSession: () => ({ isTurnRunning: () => false, sdkSessionId: 'transferred' }),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini', applyNow: true });
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Important context waiting for the first native send'), undefined);
+    expect(deps.applyResumeFallbackAtomically).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an account switch during transfer as an ordinary fallback', async () => {
+    let owner = 1;
+    const { deps } = makeDeps({
+      readOwnerGeneration: () => owner,
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project' })),
+      relocateNativeHistory: vi.fn(async () => { owner++; throw new Error('owner changed'); }),
+    });
+    await expect(performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: 'claude-code', agentDeviceId: 'mini', applyNow: true })).rejects.toThrow('REMOTE_AGENT_ACCOUNT_CHANGED');
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('resumes native history on startup relocation and atomically falls back if opening it fails', async () => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', agentDeviceId: 'target' })),
+      relocateNativeHistory: vi.fn(async () => 'restored-native'),
+    });
+    const result = await relocateForFreshStart(deps, { sessionId: 's1', agentDeviceId: 'target', providerId: null,
+      from: { agentDeviceId: 'source', providerId: null } });
+    expect(result.nativeId).toBe('restored-native');
+    expect(deps.relocateNativeHistory).toHaveBeenCalledWith(expect.objectContaining({ fromDevice: 'source', toDevice: 'target' }));
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: 'restored-native' }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ nativeHistory: 'restored', resumed: true }));
+    await result.fallback!();
+    expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledWith('s1', 'boundary-client-1', expect.objectContaining({
+      resumed: false, nativeHistory: 'fallback', handoff: expect.stringContaining('你好'),
+    }));
+    expect(deps.setPendingHandoff).toHaveBeenLastCalledWith('s1', expect.stringContaining('你好'), undefined);
+  });
+
+  it('replays user attachment references through the real session-agent-switch handoff', async () => {
+    const history = [
+      {
+        role: 'user',
+        content: {
+          text: '这个改服务端能兼容吗',
+          images: [{
+            originalName: 'clipboard-shot.png',
+            url: 'cindy-media://blobs/abc.png',
+            data: 'base64-should-not-be-read',
+          }],
+          files: [],
+        },
+        createdAt: 1,
+      },
+    ];
+    const { deps } = makeDeps({
+      listMessagesForHandoff: vi.fn(async () => history),
+    });
+
+    await performSessionAgentSwitch(deps, {
+      ...validParams,
+      targetAgentKind: 'claude-code',
+      agentDeviceId: 'mini',
+      applyNow: true,
+    });
+
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0]![1];
+    expect(boundary.handoff).toContain('[User]');
+    expect(boundary.handoff).toContain('这个改服务端能兼容吗');
+    expect(boundary.handoff).toContain('clipboard-shot.png');
+    expect(boundary.handoff).toContain('cindy-media://blobs/abc.png');
+    expect(boundary.handoff).toContain('resolve_local_path');
+    expect(boundary.handoff).not.toContain('base64-should-not-be-read');
+  });
+
+  it('keeps attachment names without local paths in shared relocation', async () => {
+    const inside = '/guest/project/draft;  [v2]/spec.md';
+    const outside = '/guest/elsewhere/raw; [v1].txt';
+    const aliased = '/guest/extra/draft; [v3]/report.md';
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentDeviceId: 'share:owner', providerId: 'anthropic' })),
+      listMessagesForHandoff: vi.fn(async () => [{
+        role: 'user',
+        content: {
+          text: '请看附件',
+          images: [{ originalName: 'screen.png', url: 'cindy-media://blobs/guest-hash.png' }],
+          files: [
+            { name: 'spec.md', path: inside },
+            { name: 'raw.txt', filePath: outside },
+            { name: 'report.md', localPath: aliased },
+          ],
+        },
+        createdAt: 1,
+      }]),
+    });
+
+    await relocateForFreshStart(deps, {
+      sessionId: 's1',
+      agentDeviceId: 'share:owner',
+      providerId: 'anthropic',
+      from: { agentDeviceId: 'share:owner', providerId: 'anthropic' },
+      sharedRelocation: true,
+    });
+
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0]![1];
+    const pending = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    expect(pending).toBe(boundary.handoff);
+    const next = prependHandoffToUserMessage({ type: 'user', content: '继续' }, pending);
+    if (typeof next === 'string' || typeof next.content !== 'string') throw new Error('expected a text send');
+    for (const name of ['spec.md', 'raw.txt', 'report.md']) expect(next.content).toContain('file ' + name);
+    for (const path of [inside, outside, aliased]) expect(next.content).not.toContain(path);
+    expect(next.content).toContain('screen.png · cindy-media://blobs/guest-hash.png');
+  });
+
+  it.each([false, true])('preserves engineering work ledger while stripping thinking and internal host rows (parked=%s)', async parked => {
+    const history = [
+      { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
+      { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
+      { role: 'thinking', content: { text: 'internal reasoning fixture' }, createdAt: 3 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/repo/fruits.ts' } }, createdAt: 4 },
+      { role: 'tool_result', content: 'edit ok', createdAt: 5 },
+      { role: 'user', agentMeta: { autoResume: true }, content: 'hidden continuation fixture', createdAt: 6 },
+      { role: 'assistant', agentMeta: { parent_tool_use_id: 'nested-call' }, content: 'hidden subagent text', createdAt: 7 },
+      { role: 'user', clientId: 'remote-exec-bg:job', content: 'hidden wakeup fixture', createdAt: 8 },
+    ];
+    const { deps } = makeDeps({
+      listMessagesForHandoff: vi.fn(async () => history),
+      findParkedEngineSession: vi.fn(async () => parked
+        ? { sdkSessionId: 'parked', watermarkCreatedAt: 0, watermarkRowid: 0 } : null),
+    });
+    const result = await performSessionAgentSwitch(deps, validParams);
+    expect(result).toMatchObject({ switched: true, engineReady: true });
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    expect(handoff).toContain('Sort the fruit names.');
+    expect(handoff).toContain('Collected names: pear, apple');
+    expect(handoff).toContain('== Work ledger (auto-extracted) ==');
+    expect(handoff).toContain('/repo/fruits.ts');
+    expect(handoff).toContain('search_chat_history');
+    expect(handoff).toContain(parked ? 'switching back to you' : 'previously driven by the Claude Code engine');
+    for (const internal of ['internal reasoning fixture', 'hidden continuation fixture', 'hidden subagent text', 'hidden wakeup fixture']) {
+      expect(handoff).not.toContain(internal);
+    }
+    const wire = prependHandoffToUserMessage('Print the names alphabetically.', handoff);
+    if (typeof wire !== 'string') throw new Error('expected a text send');
+    const [historyText, newInput] = wire.split("== End of handoff note; the user's new message follows ==\n\n");
+    expect(newInput).toBe('Print the names alphabetically.');
+    const names = /^Collected names: (.+)$/m.exec(historyText!)?.[1];
+    expect(names?.split(', ').sort()).toEqual(['apple', 'pear']);
+  });
+
+  it('projects card rows, JSON receipts and legacy channel input as displayed', async () => {
+    const envelope = JSON.stringify({ text: 'Read the list.', images: [], files: [{ name: 'list.csv', path: '/private/list' }] });
+    const blocks = JSON.stringify([{ type: 'text', text: 'Next input.' }, { type: 'image', data: 'private pixels' }]);
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'assistant', content: 'private dispatch body', agentMeta: { botCollaboration: { v: 1, role: 'delegation-request' } }, createdAt: 1 },
+      { role: 'assistant', content: 'private model trace', agentMeta: { samplingAttemptPending: true }, createdAt: 2 },
+      { role: 'assistant', content: 'I collected the list.\n{"goal_status":"done","note":"private protocol"}', createdAt: 3 },
+      { role: 'user', content: envelope, agentMeta: { autoReviewUserText: envelope }, createdAt: 4 },
+      { role: 'user', content: blocks, agentMeta: { autoReviewUserText: blocks }, createdAt: 5 },
+      { role: 'user', content: '<thread_context>private thread</thread_context>Sort by name.',
+        agentMeta: { hookSource: { im: 'slack', userText: 'Sort by name.' } }, createdAt: 6 },
+      { role: 'user', content: '{"example":true}', createdAt: 7 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    for (const visible of ['I collected the list.', 'Read the list.', 'file list.csv', 'Next input.', 'Sort by name.', '{"example":true}']) {
+      expect(handoff).toContain(visible);
+    }
+    expect(handoff).not.toMatch(/private|goal_status|thread_context/);
+  });
+
+  it('preserves prior normal history and strips refused turn fragments when switching engines to retry a safety refusal', async () => {
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', clientId: 'u1', content: 'Summarize the config.', createdAt: 1 },
+      { role: 'assistant', content: 'Config uses port 8080.', createdAt: 2 },
+      { role: 'user', clientId: 'fruit', content: 'Audit the firewall rules.', createdAt: 3 },
+      { role: 'assistant', content: 'Partial refused answer', createdAt: 4 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'This content was flagged for possible cybersecurity risk.' }, createdAt: 5 },
+    ]) });
+    const result = await performSessionAgentSwitch(deps, { ...validParams, retryClientId: 'fruit' });
+    expect(result.switched).toBe(true);
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Summarize the config.');
+    expect(call[1]).toContain('Config uses port 8080.');
+    expect(call[1]).toContain('Audit the firewall rules.');
+    expect(call[1]).not.toContain('Partial refused answer');
+    expect(call[1]).not.toContain('cybersecurity risk');
+    expect(call[3]?.userClientId).toBe('fruit');
+    expect(call[3]?.text).toContain('Summarize the config.');
+    expect(call[3]?.text).not.toContain('Audit the firewall rules.');
+    expect(call[3]?.text).not.toContain('Partial refused answer');
+  });
+
+  it('rebuilds a clean session on same-engine safety switch and strips refused fragments', async () => {
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', clientId: 'u1', content: 'Earlier normal turn.', createdAt: 1 },
+      { role: 'assistant', content: 'Earlier normal reply.', createdAt: 2 },
+      { role: 'user', clientId: 'u2', content: 'Refused request.', createdAt: 3 },
+      { role: 'assistant', content: 'Partial refused output.', createdAt: 4 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 5 },
+    ]) });
+    const result = await performSessionAgentSwitch(deps, {
+      ...validParams,
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      applyNow: true,
+      cleanSafetyRebuild: true,
+    });
+    expect(result.switched).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Earlier normal turn.');
+    expect(call[1]).toContain('Earlier normal reply.');
+    expect(call[1]).not.toContain('Partial refused output.');
+    expect(call[3]?.userClientId).toBe('u2');
+    expect(call[3]?.text).not.toContain('Refused request.');
+  });
+
+  it('skips relocateNativeHistory and strips unpersisted refused fragments on same-engine cross-computer cleanSafetyRebuild', async () => {
+    const relocateNativeHistory = vi.fn(async () => 'transferred-native-id');
+    const { deps } = makeDeps({
+      relocateNativeHistory,
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.3',
+        providerId: 'openai',
+        workingDir: '/project',
+        sdkSessionId: 'codex-thread-with-refusal',
+        agentDeviceId: null,
+      })),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal earlier task.', createdAt: 1 },
+        { role: 'assistant', content: 'Normal earlier reply.', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused question.', createdAt: 3 },
+        { role: 'assistant', content: 'Suppressed refusal partial output.', createdAt: 4 },
+      ]),
+    });
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: 'studio-mac',
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    });
+    expect(result.switched).toBe(true);
+    expect(relocateNativeHistory).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      sdkSessionId: null,
+      agentDeviceId: 'studio-mac',
+    }));
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Normal earlier reply.');
+    expect(call[1]).not.toContain('Suppressed refusal partial output.');
+    expect(call[3]?.userClientId).toBe('u2');
+    expect(call[3]?.text).toContain('Normal earlier reply.');
+    expect(call[3]?.text).not.toContain('Refused question.');
+    expect(call[3]?.text).not.toContain('Suppressed refusal partial output.');
+  });
+
+  it('rebuilds same-engine sessions cleanly via prepareCleanSafetyRebuildForSession and skips when already clean or non-refusal', async () => {
+    const history = [
+      { role: 'user', clientId: 'u1', content: 'Normal turn.', createdAt: 1 },
+      { role: 'assistant', content: 'Normal answer.', createdAt: 2 },
+      { role: 'user', clientId: 'u2', content: 'Refused prompt.', createdAt: 3 },
+      { role: 'assistant', content: 'Leaked partial refusal.', createdAt: 4 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 5 },
+    ];
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        sdkSessionId: 'old-codex-thread',
+      })),
+      listMessagesForHandoff: vi.fn(async () => history),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+
+    const rebuilt = await prepareCleanSafetyRebuildForSession(deps, 's1', {
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    });
+    expect(rebuilt).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledWith('s1');
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      sdkSessionId: null,
+    }));
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+    const call = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(call[1]).toContain('Normal answer.');
+    expect(call[1]).not.toContain('Leaked partial refusal.');
+    expect(call[3]?.userClientId).toBe('u2');
+    expect(call[3]?.text).not.toContain('Refused prompt.');
+    expect(call[4]).toEqual({ cleanSafetyRebuild: true });
+
+    const { deps: nonCleanPendingDeps } = makeDeps({
+      getLiveSession: vi.fn(() => undefined),
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        sdkSessionId: 'kept-native-thread',
+      })),
+      listMessagesForHandoff: vi.fn(async () => history),
+      peekPendingHandoff: vi.fn(async () => 'normal-relocation-handoff'),
+      hasCleanSafetyRebuild: vi.fn(() => false),
+    });
+    expect(await prepareCleanSafetyRebuildForSession(nonCleanPendingDeps, 's1', { retryClientId: 'u2' })).toBe(true);
+    expect(nonCleanPendingDeps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+
+    const { deps: alreadyCleanDeps } = makeDeps({
+      peekPendingHandoff: vi.fn(async () => 'already-clean'),
+      hasCleanSafetyRebuild: vi.fn(() => true),
+    });
+    expect(await prepareCleanSafetyRebuildForSession(alreadyCleanDeps, 's1', { retryClientId: 'u2' })).toBe(false);
+    expect(alreadyCleanDeps.closeSession).not.toHaveBeenCalled();
+
+    const { deps: nonRefusalDeps } = makeDeps({
+      getLiveSession: vi.fn(() => undefined),
+      getSessionRow: vi.fn(async () => makeRow({ sdkSessionId: 'native-1' })),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Hi', createdAt: 1 },
+        { role: 'error', content: { reason: 'upstream-overload', message: '529 overloaded' }, createdAt: 2 },
+      ]),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+    expect(await prepareCleanSafetyRebuildForSession(nonRefusalDeps, 's1', { onlyIfTrailingRefusal: true })).toBe(false);
+    expect(nonRefusalDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  });
+
+  it('forwards cleanSafetyRebuild through applyPendingAgentSwitchIfIdle so staged cross-computer switches skip native relocation', async () => {
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const pendingHandoff = createAgentHandoffPendingRegistry(async () => null);
+    const relocateNativeHistory = vi.fn(async () => 'relocated-native-with-refusal');
+    let row = makeRow({
+      agentKind: 'codex',
+      model: 'gpt-5.3',
+      providerId: 'openai',
+      workingDir: '/project',
+      sdkSessionId: 'codex-thread-refused',
+      agentDeviceId: null,
+    });
+    const { deps } = makeDeps({
+      pendingSwitches,
+      relocateNativeHistory,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      getLiveSession: vi.fn(() => undefined),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        row = { ...row, ...patch, providerId: patch.providerId ?? null, sdkSessionId: patch.sdkSessionId ?? null };
+      }),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Earlier completed turn.', createdAt: 1 },
+        { role: 'assistant', content: 'Earlier completed reply.', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused question.', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked partial reply.', createdAt: 4 },
+      ]),
+      setPendingHandoff: (id, text, gen, replay, opts) => pendingHandoff.set(id, text, gen, replay, opts),
+      readPendingHandoffGeneration: (id) => pendingHandoff.readGeneration(id),
+      peekPendingHandoff: (id) => pendingHandoff.peek(id),
+      hasCleanSafetyRebuild: (id) => pendingHandoff.hasCleanSafetyRebuild(id),
+    });
+
+    await pendingSwitches.set('s1', {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      targetAgentDeviceId: 'studio-mac',
+    });
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1', {
+      cleanSafetyRebuild: { retryClientId: 'u2', refusedTurnClientId: 'u2' },
+    });
+
+    expect(relocateNativeHistory).not.toHaveBeenCalled();
+    expect(row.sdkSessionId).toBeNull();
+    expect(pendingHandoff.hasCleanSafetyRebuild('s1')).toBe(true);
+    expect(await pendingHandoff.peek('s1', 'u2')).toContain('Earlier completed reply.');
+    expect(await pendingHandoff.peek('s1', 'u2')).not.toContain('Blocked partial reply.');
+    expect(await prepareCleanSafetyRebuildForSession(deps, 's1', { retryClientId: 'u2' })).toBe(false);
+  });
+
+  it('preserves completed work from an earlier user turn when a safety refusal occurs on an auto-resume continuation', async () => {
+    const history = [
+      { role: 'user', clientId: 'u1', content: 'Refactor auth module and run tests.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm test auth' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'all auth tests passed', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Refactored auth module cleanly.', createdAt: 4 },
+      {
+        role: 'user',
+        clientId: 'u-cont',
+        content: '[UI_ACTION_TRIGGER] Please continue from where you left off.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 5,
+      },
+      { role: 'assistant', content: 'Blocked partial continuation output.', createdAt: 6 },
+    ];
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.3',
+        providerId: 'openai',
+        sdkSessionId: 'codex-thread-cont',
+      })),
+      listMessagesForHandoff: vi.fn(async () => history),
+    });
+
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u1',
+      refusedTurnClientId: 'u-cont',
+      routeChangeAttribution: { by: 'model-group', reason: 'provider_safety_refusal' },
+    });
+
+    expect(result.switched).toBe(true);
+    const handoffCall = vi.mocked(deps.setPendingHandoff).mock.calls[0]!;
+    expect(handoffCall[1]).toContain('Refactor auth module and run tests.');
+    expect(handoffCall[1]).toContain('Refactored auth module cleanly.');
+    expect(handoffCall[1]).toContain('pnpm test auth');
+    expect(handoffCall[1]).not.toContain('Blocked partial continuation output.');
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ refusedTurnClientId: 'u-cont' }),
+    );
+  });
+
+  it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+      providerId: target.providerId,
+      engineName: 'Antigravity',
+      model: target.model,
+      effort: target.effort ?? '',
+      permissionMode: target.permissionMode ?? 'ask',
+    }));
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-3-pro',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        effort: 'max',
+        sdkSessionId: 'acp-thread-1',
+        source: 'desktop',
+      })),
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal turn.', createdAt: 1 },
+        { role: 'assistant', content: 'Normal reply.', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused prompt.', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked partial reply.', createdAt: 4 },
+      ]),
+      admitPluginEngineTarget,
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+
+    expect(await prepareCleanSafetyRebuildForSession(deps, 's1', {
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    })).toBe(true);
+    expect(admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-3-pro',
+      effort: 'max',
+    }));
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'acp',
+      model: 'gemini-3-pro',
+      effort: 'max',
+      sdkSessionId: null,
+    }));
+  });
+
+  it('allows same-engine cleanSafetyRebuild on SSH sessions while rejecting cross-engine and normal SSH switches', async () => {
+    const assertModelRouteUsable = vi.fn(async () => undefined);
+    const resolveProviderGroupTarget = vi.fn(async () => null);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'cc',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        remoteHostId: 'ssh-host-1',
+        sdkSessionId: 'ssh-sdk-old',
+      })),
+      assertModelRouteUsable,
+      resolveProviderGroupTarget,
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal turn', createdAt: 1 },
+        { role: 'assistant', content: 'Normal answer', createdAt: 2 },
+        { role: 'user', clientId: 'u2', content: 'Refused turn', createdAt: 3 },
+        { role: 'assistant', content: 'Blocked fragment', createdAt: 4 },
+      ]),
+      peekPendingHandoff: vi.fn(async () => null),
+    });
+
+    const rebuilt = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    });
+    expect(rebuilt).toMatchObject({ switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true });
+    expect(assertModelRouteUsable).toHaveBeenCalledWith('claude-code', 'claude-sonnet-4-6', 'anthropic', 's1', null, 'ssh-host-1');
+    expect(resolveProviderGroupTarget).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'cc',
+      model: 'claude-sonnet-4-6',
+      sdkSessionId: null,
+    }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith(
+      's1',
+      expect.not.stringContaining('Blocked fragment'),
+      undefined,
+      expect.anything(),
+      { cleanSafetyRebuild: true },
+    );
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+      applyNow: true,
+      cleanSafetyRebuild: true,
+    })).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      applyNow: true,
+    })).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
+
+    expect(await prepareCleanSafetyRebuildForSession(deps, 's1', {
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    })).toBe(true);
+  });
+
+  it('revalidates SSH safety rebuild route before closing the live remote session', async () => {
+    const order: string[] = [];
+    let routeChecks = 0;
+    const assertModelRouteUsable = vi.fn(async () => {
+      routeChecks += 1;
+      order.push(`check:${routeChecks}`);
+      if (routeChecks === 2) {
+        throw new Error('SSH codex model list unavailable');
+      }
+      return undefined;
+    });
+    const closeSession = vi.fn(async () => {
+      order.push('close');
+    });
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        remoteHostId: 'ssh-host-1',
+        sdkSessionId: 'ssh-codex-1',
+      })),
+      getLiveSession: vi.fn(() => ({ isTurnRunning: () => false })),
+      assertModelRouteUsable,
+      closeSession,
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal turn', createdAt: 1 },
+        { role: 'user', clientId: 'u2', content: 'Refused turn', createdAt: 2 },
+      ]),
+    });
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3',
+      providerId: 'openai',
+      agentDeviceId: null,
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    })).rejects.toThrow(/SSH codex model list unavailable/);
+
+    expect(order).toEqual(['check:1', 'check:2']);
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('strips refused turn fragments while preserving normal history for later independent work', async () => {
+    const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', content: 'Earlier fixture input', createdAt: 1 },
+      { role: 'assistant', content: 'Earlier fixture progress', createdAt: 2 },
+      { role: 'error', content: { stopReason: 'refusal', message: 'private diagnostic' }, createdAt: 3 },
+      { role: 'user', content: 'Sort the names.', createdAt: 4 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+    expect(handoff).toContain('Earlier fixture input');
+    expect(handoff).toContain('Sort the names.');
+    expect(handoff).not.toContain('Earlier fixture progress');
+    expect(handoff).not.toContain('private diagnostic');
+  });
+
+  it.each([null, 'lead'] as const)('keeps early constraints in the cross-harness handoff (role=%s)', async (orcaRole) => {
+    const relocateNativeHistory = vi.fn();
+    const initial = `${'background '.repeat(25)}Review only; do not modify files.${'context '.repeat(25)}`;
+    const history = [
+      { role: 'user', content: initial, createdAt: 1 },
+      ...Array.from({ length: 4 }, (_, i) => [
+        { role: 'user', content: `Progress ${i}`, createdAt: 2 + i * 2 },
+        { role: 'assistant', content: 'Checking', createdAt: 3 + i * 2 },
+      ]).flat(),
+    ];
+    const { deps } = makeDeps({ relocateNativeHistory,
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', orcaRole })),
+      listMessagesForHandoff: vi.fn(async () => history),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, agentDeviceId: 'mini', applyNow: true });
+    expect(relocateNativeHistory).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({ sdkSessionId: null }));
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({ handoff: expect.stringContaining(initial) }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining(initial), undefined);
+  });
+
+  it('restores the source before opening a native copy whose fallback boundary could not be saved', async () => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project', sdkSessionId: 'source-native', agentDeviceId: 'source' })),
+      relocateNativeHistory: vi.fn(async () => 'transferred'),
+      insertBoundaryMessage: vi.fn(async () => { throw new Error('boundary write failed'); }),
+    });
+    await expect(relocateForFreshStart(deps, { sessionId: 's1', agentDeviceId: 'target', providerId: null }))
+      .rejects.toThrow('boundary write failed');
+    expect(deps.applyAgentSwitchToDb).toHaveBeenLastCalledWith('s1', expect.objectContaining({
+      sdkSessionId: 'source-native', agentDeviceId: 'source', providerId: 'xd',
+    }));
+    expect(deps.setSessionProvider).toHaveBeenLastCalledWith('s1', 'xd');
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  });
+});
 
 const orcaAgents = [
   { kind: 'claude-code', dbKind: 'cc', model: 'claude-fable-5', providerId: 'anthropic' },
@@ -172,6 +1342,100 @@ describe('same-engine selection at send', () => {
     return { deps, pending, apply, calls, row: () => row };
   }
 
+  function sharedSelectionHarness(sessionId = 's1') {
+    const h = selectionHarness();
+    let current = true;
+    const capture: SharedTaskPeerCapture = {
+      author: { sharedTaskId: 'shared', sessionId, memberId: 'guest', accountId: 'guest', displayName: 'Guest' },
+      isCurrent: () => current,
+      authorize: (operation) => authorizeSharedTaskOperation({
+        sharedTaskId: 'shared', sessionId: 's1', ownerAccountId: 'owner', hostDeviceId: 'host',
+        status: 'active', revision: 1,
+        guests: current ? [{ memberId: 'guest', accountId: 'guest', version: 1, deviceIds: ['phone'] }] : [],
+      }, { accountId: 'guest', deviceId: 'phone' }, 's1', operation).allowed,
+    };
+    const context = { controllerDeviceId: 'phone', channel: 'maker:input:enqueue', sharedTask: capture,
+      sharedTaskSetting: { admitted: false } };
+    const preflight = vi.fn(async () => false);
+    const select = h.deps.selectSameAgentModel!;
+    h.deps.selectSameAgentModel = async (id, intent, applyNow, assertSelectionCurrent, beforeMutation, pendingSelectionAccess) => {
+      if (!applyNow) return select(id, intent, false);
+      const invoke = getDeviceLinkInvokeContext();
+      const guard = pendingSelectionAccess ?? createSharedTaskSettingGuard(invoke?.sharedTask, id, invoke?.sharedTaskSetting ?? { admitted: false });
+      assertSelectionCurrent?.();
+      guard();
+      await preflight();
+      await beforeMutation?.();
+      assertSelectionCurrent?.();
+      guard.admit();
+      return select(id, intent, true);
+    };
+    return { ...h, capture, context, preflight, revoke: () => { current = false; } };
+  }
+
+  it('applies the owner choice on the first guest send without granting the guest model access', async () => {
+    const h = sharedSelectionHarness();
+    await performSessionAgentSwitch(h.deps, { ...validParams, model: 'gpt-5.6-sol' });
+    await runDeviceLinkInvokeContext(h.context, async () => {
+      await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+      expect(h.row().model).toBe('gpt-5.6-sol');
+      expect(h.pending.get('s1')).toBeUndefined();
+      expect(getDeviceLinkInvokeContext()).toBe(h.context);
+      expect(h.context.sharedTaskSetting.admitted).toBe(false);
+      const ipc = new IpcHarness();
+      registerMakerSessionAgentSwitchHandler(ipc, h.deps);
+      await expect(ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, 's1', 'codex', 'guest-model', null))
+        .rejects.toThrow('PERMISSION_DENIED');
+      expect(h.row().model).toBe('gpt-5.6-sol');
+      expect(h.pending.get('s1')).toBeUndefined();
+    });
+    expect(h.apply).toHaveBeenCalledOnce();
+  });
+
+  it('rejects unauthorized or malformed switch requests before notifying recovery', async () => {
+    const h = sharedSelectionHarness();
+    const withSessionLock = vi.fn(async () => { throw new Error('unexpected lock'); });
+    h.deps.withSessionLock = withSessionLock;
+    const cancelStart = vi.fn();
+    h.deps.cancelPendingRemoteStart = cancelStart;
+    const ipc = new IpcHarness();
+    const onUserSwitchRequested = vi.fn();
+    registerMakerSessionAgentSwitchHandler(ipc, h.deps, onUserSwitchRequested);
+    const select = (agentDeviceId?: string, model = 'gpt-6-astra') => ipc.invoke(
+      MAKER_INVOKE.SWITCH_SESSION_AGENT, 's1', 'codex', model, 'openai', undefined, undefined,
+      agentDeviceId === undefined ? undefined : { agentDeviceId },
+    );
+    await expect(runDeviceLinkInvokeContext(h.context, () => select('another-computer')))
+      .rejects.toThrow('shared task guests cannot move');
+    await expect(runDeviceLinkInvokeContext(h.context, () => select())).rejects.toThrow('PERMISSION_DENIED');
+    await expect(select('invalid device!')).rejects.toThrow('INVALID_PARAMS');
+    await expect(select(undefined, '')).rejects.toThrow('INVALID_PARAMS');
+    expect(h.context.sharedTaskSetting.admitted).toBe(false);
+    expect(onUserSwitchRequested).not.toHaveBeenCalled();
+    expect(cancelStart).not.toHaveBeenCalled();
+    expect(withSessionLock).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoked', 'other-task', 'during-preflight'] as const)(
+    'keeps the owner choice pending when guest access fails (%s)', async (failure) => {
+      const h = sharedSelectionHarness(failure === 'other-task' ? 'other-task' : 's1');
+      await performSessionAgentSwitch(h.deps, { ...validParams, model: 'gpt-5.6-sol' });
+      if (failure === 'revoked') h.revoke();
+      if (failure === 'during-preflight') h.preflight.mockImplementationOnce(async () => {
+        h.revoke();
+        return false;
+      });
+      await expect(runDeviceLinkInvokeContext(h.context, () => applyPendingAgentSwitchIfIdle(h.deps, 's1')))
+        .rejects.toThrow('PERMISSION_DENIED');
+      expect(h.row().model).toBe('gpt-6-astra');
+      expect(h.apply).not.toHaveBeenCalled();
+      expect(h.pending.get('s1')?.model).toBe('gpt-5.6-sol');
+      await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+      expect(h.row().model).toBe('gpt-5.6-sol');
+      expect(h.pending.get('s1')).toBeUndefined();
+    },
+  );
+
   it('keeps the source thread untouched while selecting away and back, and applies only the final choice on send', async () => {
     const h = selectionHarness();
     for (const [model, providerId] of [['gpt-5.6-sol', 'xd'], ['gpt-6-astra', 'openai']]) {
@@ -188,6 +1452,37 @@ describe('same-engine selection at send', () => {
     expect(h.apply).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-6-astra', providerId: 'openai' }));
     expect(h.pending.get('s1')).toBeUndefined();
     expect(h.calls).toEqual([]);
+  });
+
+  it('keeps the staged thinking intent when a later edit only changes effort or fast', async () => {
+    const h = selectionHarness();
+    await performSessionAgentSwitch(h.deps, {
+      sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai',
+      effort: 'high', fastMode: false, thinking: true,
+    });
+    expect(h.pending.get('s1')?.thinking).toBe(true);
+    await performSessionAgentSwitch(h.deps, {
+      sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai',
+      effort: 'max', fastMode: false,
+    });
+    expect(h.pending.get('s1')).toMatchObject({ effort: 'max', thinking: true });
+    await performSessionAgentSwitch(h.deps, {
+      sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai',
+      effort: 'max', fastMode: false, thinking: false,
+    });
+    expect(h.pending.get('s1')?.thinking).toBe(false);
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledWith(expect.objectContaining({ thinking: false }));
+  });
+
+  it('does not inherit a staged thinking intent when the target model changes', async () => {
+    const h = selectionHarness();
+    await performSessionAgentSwitch(h.deps, { ...validParams, thinking: false });
+    expect(h.pending.get('s1')?.thinking).toBe(false);
+
+    await performSessionAgentSwitch(h.deps, { ...validParams, model: 'gpt-7-nova' });
+    expect(h.pending.get('s1')?.model).toBe('gpt-7-nova');
+    expect(h.pending.get('s1')?.thinking).toBeUndefined();
   });
 
   it('keeps an internal cross-engine apply that already reached its target as a no-op', async () => {
@@ -209,6 +1504,69 @@ describe('same-engine selection at send', () => {
     expect(h.row().providerId).toBe('openai');
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.row().providerId).toBe('xd');
+  });
+
+  it('holds a rejected Pi selection and lets the next pick land', async () => {
+    const h = selectionHarness();
+    const invalid: PendingAgentSwitchIntent = { sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B' };
+    h.pending.set('s1', invalid);
+    h.apply.mockRejectedValueOnce(Object.assign(new Error('missing model'), { code: 'MODEL_SELECTION_UNAVAILABLE' }));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'MODEL_SELECTION_UNAVAILABLE');
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'MODEL_SELECTION_UNAVAILABLE');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'pi', model: 'b', providerId: 'B' });
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it('holds a rejected non-Pi selection after a window mismatch and lets the next pick land', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B',
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('confirmed context window 200000 cannot be verified for model "a"'),
+      { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'b', providerId: 'B' });
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it('keeps a plain INVALID_PARAMS selection retryable until the model returns', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B' });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('model "a" is unavailable from provider "B"'),
+      { code: 'INVALID_PARAMS' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'INVALID_PARAMS');
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(2);
+    expect(h.row()).toMatchObject({ model: 'a', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'agent', code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' as const, overrides: { runtimeSource: 'agent' as const } },
+    { label: 'config-staged', code: 'MODEL_SELECTION_UNAVAILABLE' as const, overrides: { configStaged: true as const } },
+  ])('drops a $label deterministic failure ($code) instead of blocking later sends', async ({ code, overrides }) => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B', ...overrides,
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { code }));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', code);
+    expect(h.pending.get('s1')).toBeUndefined();
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply before a running turn settles, or when send has been canceled', async () => {
@@ -241,10 +1599,90 @@ describe('same-engine selection at send', () => {
 });
 
 describe('performSessionAgentSwitch', () => {
+  it('stages and forwards the Pi thinking intent across an engine switch', async () => {
+    let row = makeRow();
+    const bootstraps: Array<{ thinkingEnabled?: boolean } | undefined> = [];
+    const remembered: Array<{
+      agentKind: string;
+      providerId: string | null;
+      model: string;
+      thinking: boolean;
+    }> = [];
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const { deps } = makeDeps({
+      pendingSwitches,
+      rememberThinkingIntent: (input) => {
+        remembered.push(input);
+      },
+      getSessionRow: async () => ({ ...row }),
+      applyAgentSwitchToDb: async (_id, patch) => {
+        row = {
+          ...row,
+          agentKind: patch.agentKind,
+          model: patch.model,
+          providerId: patch.providerId ?? null,
+        };
+      },
+      bootstrapSwitchedSession: async (_id, opts) => {
+        bootstraps.push(opts);
+      },
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'pi',
+      model: 'deepseek-v4.1-flash',
+      providerId: 'opencode-go',
+      thinking: true,
+    });
+    expect(deps.pendingSwitches?.get('s1')?.thinking).toBe(true);
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(bootstraps.at(-1)).toEqual({ thinkingEnabled: true });
+    expect(remembered.at(-1)).toEqual({
+      agentKind: 'pi',
+      providerId: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      thinking: true,
+    });
+  });
+
+  it('inherits the staged Pi thinking intent when a same-target cross-engine intent is re-registered', async () => {
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const { deps } = makeDeps({
+      pendingSwitches,
+      getSessionRow: async () => ({ ...makeRow() }),
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'pi',
+      model: 'deepseek-v4.1-flash',
+      providerId: 'opencode-go',
+      thinking: false,
+    });
+    expect(pendingSwitches.get('s1')?.thinking).toBe(false);
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'pi',
+      model: 'deepseek-v4.1-flash',
+      providerId: 'opencode-go',
+      effort: 'high',
+    });
+    expect(pendingSwitches.get('s1')?.thinking).toBe(false);
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'pi',
+      model: 'deepseek-v4.2-flash',
+      providerId: 'opencode-go',
+      effort: 'high',
+    });
+    expect(pendingSwitches.get('s1')?.thinking).toBeUndefined();
+  });
+
   it('keeps the config-staged identity through resume-fallback recovery re-entry', async () => {
-    // 渠道默认触发的跨引擎切换若走 resume 回落恢复, 恢复意图必须保留 configStaged ——
-    // 否则被通用路径消费时当成用户选择打上 manual 墓碑, 任务永久脱离跟随
-    // (chatgpt-codex-connector P2, PR #5155)。
     let row = makeRow();
     let failFallback = true;
     const onUserRouteSelectionLanded = vi.fn();
@@ -272,7 +1710,6 @@ describe('performSessionAgentSwitch', () => {
     expect(pending.get('s1')?.resumeFallbackRecovery).toBeDefined();
     expect(onUserRouteSelectionLanded).not.toHaveBeenCalled();
 
-    // 恢复尾段重试成功后被消费: 仍然是系统配置切换, 不立碑。
     failFallback = false;
     await applyPendingAgentSwitchIfIdle(deps, 's1');
     expect(onUserRouteSelectionLanded).not.toHaveBeenCalled();
@@ -351,7 +1788,6 @@ describe('performSessionAgentSwitch', () => {
     expect(boundary.resumed).toBe(false);
     expect(boundary.consumed).toBe(false);
     expect(boundary.handoff).toContain('Claude Code');
-    // close→bootstrap 全程在抑制窗口内(切换的瞬态 close 不得触发 worktree 回收)
     expect(deps.withCloseSuppressed).toHaveBeenCalledTimes(1);
   });
 
@@ -475,7 +1911,7 @@ describe('performSessionAgentSwitch', () => {
 
   it('远程会话仍拒绝切换，Orca Lead/Worker 复用跨引擎交接事务', async () => {
     const remote = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ remoteHostId: 'host-1' })) });
-    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    await expect(performSessionAgentSwitch(remote.deps, validParams)).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED/);
     const orca = makeDeps({ getSessionRow: vi.fn(async () => makeRow({ orcaRole: 'lead' })) });
     await expect(performSessionAgentSwitch(orca.deps, validParams)).resolves.toMatchObject({
       switched: true,
@@ -633,18 +2069,22 @@ describe('performSessionAgentSwitch', () => {
 });
 
 describe('deferred switch (turn running)', () => {
+  it('refuses to apply a newer intent using an older switch receipt', async () => {
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const { deps } = makeDeps({ pendingSwitches });
+    const first = await performSessionAgentSwitch(deps, validParams);
+    const second = await performSessionAgentSwitch(deps, { ...validParams, effort: 'high' });
+    expect(first.pendingSwitchRevision).toBe(1);
+    expect(second.pendingSwitchRevision).toBe(2);
+    expect(() => applyPendingAgentSwitchIfIdle(deps, 's1', { expectedRevision: first.pendingSwitchRevision }))
+      .toThrow('HARNESS_SWITCH_NOT_READY');
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(pendingSwitches.get('s1')?.effort).toBe('high');
+  });
+
   function makeDepsWithPending(overrides: Partial<MakerSessionAgentSwitchHandlerDeps> = {}) {
     const base = makeDeps(overrides);
-    const store = new Map<
-      string,
-      {
-        targetAgentKind: 'claude-code' | 'codex' | 'pi';
-        model: string;
-        providerId: string | null | undefined;
-        effort?: string;
-        fastMode?: boolean;
-      }
-    >();
+    const store = new Map<string, PendingAgentSwitchIntent>();
     base.deps.pendingSwitches = {
       set: (id, intent) => void store.set(id, intent),
       get: (id) => store.get(id),
@@ -752,7 +2192,6 @@ describe('deferred switch (turn running)', () => {
     store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' });
     await applyPendingAgentSwitchIfIdle(deps, 's1');
     expect(store.has('s1')).toBe(false);
-    // skipBootstrap:不含 'bootstrap'
     expect(calls).toEqual(['close', 'db', 'provider', 'boundary', 'pending']);
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', {
       agentKind: 'codex',
@@ -859,7 +2298,7 @@ describe('deferred switch (turn running)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('applyPendingAgentSwitchIfIdle:执行失败吞掉不抛(不阻塞发送),pending 保留供下次重试', async () => {
+  it('applyPendingAgentSwitchIfIdle:执行失败继续发送，公开失败原因并保留目标供重试', async () => {
     const { deps, store } = makeDepsWithPending({
       applyAgentSwitchToDb: vi.fn(async () => {
         throw new Error('db locked');
@@ -868,7 +2307,43 @@ describe('deferred switch (turn running)', () => {
     store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null });
     await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).resolves.toBeUndefined();
     expect(store.has('s1')).toBe(true);
+    expect(store.get('s1')).toMatchObject({ preparation: 'failed', preparationError: 'db locked' });
     expect(deps.log.warn).toHaveBeenCalled();
+  });
+
+  it('times out read-only preparation and ignores its late result after re-selection', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const read = new Promise<string | undefined>(resolve => { release = () => resolve(undefined); });
+    const { deps, store } = makeDepsWithPending({ assertModelRouteUsable: vi.fn(() => read),
+      onPendingSwitchChanged: vi.fn() });
+    store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' });
+    try {
+      const applying = applyPendingAgentSwitchIfIdle(deps, 's1');
+      expect(store.get('s1')?.preparation).toBe('preparing');
+      await vi.advanceTimersByTimeAsync(120_000);
+      await applying;
+      expect(store.get('s1')).toMatchObject({ preparation: 'failed', preparationError: expect.stringContaining('timed out') });
+      const newer = { targetAgentKind: 'pi' as const, model: 'newer', providerId: 'xd' };
+      store.set('s1', newer);
+      release();
+      await read;
+      expect(store.get('s1')).toBe(newer);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    } finally { release(); vi.useRealTimers(); }
+  });
+
+  it('Stop cancels read-only preparation without starting or committing a switch', async () => {
+    const controller = new AbortController();
+    const { deps, store } = makeDepsWithPending({ assertModelRouteUsable: vi.fn(() => new Promise<string | undefined>(() => {})) });
+    store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' });
+    const applying = applyPendingAgentSwitchIfIdle(deps, 's1', { signal: controller.signal });
+    controller.abort(new Error('Stopped by user'));
+    await expect(applying).rejects.toThrow('Stopped by user');
+    expect(store.get('s1')?.preparation).toBeUndefined();
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('applyPendingAgentSwitchIfIdle:同 session 并发调用复用同一 in-flight,只执行一次切换', async () => {
@@ -907,7 +2382,7 @@ describe('deferred switch (turn running)', () => {
     });
     store.set('s1', { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null });
 
-    await applyPendingAgentSwitchIfIdle(deps, 's1', { signal: controller.signal });
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1', { signal: controller.signal })).rejects.toThrow();
 
     expect(calls).toEqual(['close', 'db', 'provider', 'boundary', 'pending']);
     expect(store.has('s1')).toBe(false);
@@ -1000,25 +2475,125 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     const { deps } = makeResumeDeps();
     const result = await performSessionAgentSwitch(deps, validParams);
     expect(result).toMatchObject({ switched: true, engineReady: true });
-    expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'codex');
+    expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'codex', null);
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', {
       agentKind: 'codex',
       model: 'gpt-5.5',
       providerId: null,
       sdkSessionId: 'sdk-parked-codex',
     });
-    // 增量素材按水位线取
-    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', {
-      createdAt: 100,
-      rowid: 7,
-    });
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1');
     const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
     expect(boundary.resumed).toBe(true);
-    // 增量 framing(归位续接),且工作状态区来自全量历史
+    expect(boundary.fromAgentDeviceId).toBeNull();
+    expect(boundary).not.toHaveProperty('toAgentDeviceId');
     expect(boundary.handoff).toContain('now it is switching back to you');
-    expect(boundary.handoff).toContain('- /repo/a.ts');
+    expect(boundary.handoff).not.toContain('/repo/a.ts');
+    expect(boundary.handoffWorkLedgerCount).toBe(0);
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it.each([
+    { overflowRowid: 8, coverage: 'condensed' },
+    { overflowRowid: 7, coverage: 'complete' },
+  ])('compares the newest omitted row to the parked watermark ($coverage)', async ({ overflowRowid, coverage }) => {
+    const { deps } = makeResumeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [
+          { role: 'plan_review', content: { status: 'approved', plan: 'Older decision' }, createdAt: 1, rowid: 1 },
+          { role: 'user', content: 'Request in the contiguous page', createdAt: 101, rowid: 10 },
+        ],
+        truncated: true,
+        overflowCursor: { createdAt: 100, rowid: overflowRowid },
+      })),
+    });
+    await performSessionAgentSwitch(deps, validParams);
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({ resumed: true, handoffCoverage: coverage });
+    expect(boundary.handoff).toContain('Request in the contiguous page');
+    expect(boundary.handoff?.includes('Some records omitted or abbreviated')).toBe(coverage === 'condensed');
+  });
+
+  it('downgrades an overfull parked session to fresh full handoff', async () => {
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'sdk-parked-full',
+        watermarkCreatedAt: 100,
+        watermarkRowid: 7,
+        parkedContextTokens: 170_000,
+      })),
+      resolveHandoffWindow: vi.fn(async () => 200_000),
+    });
+    const result = await performSessionAgentSwitch(deps, validParams);
+    expect(result).toMatchObject({ switched: true, engineReady: true });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.resumed).toBe(false);
+    expect(boundary.parkedDowngradedToFresh).toBe(true);
+    expect(boundary.handoff).toContain('最早的问题');
+    expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it('downgrades a parked session when providerId changed', async () => {
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'sdk-parked-other-provider',
+        watermarkCreatedAt: 100,
+        watermarkRowid: 7,
+        parkedProviderId: 'provider-old',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, providerId: 'provider-new' });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.resumed).toBe(false);
+    expect(boundary.parkedDowngradedToFresh).toBe(true);
+  });
+
+  it('writes empty handoff as consumed when switching an empty session and honors sqlTruncated', async () => {
+    const empty = makeDeps({ listMessagesForHandoff: vi.fn(async () => []) });
+    await performSessionAgentSwitch(empty.deps, validParams);
+    const emptyBoundary = vi.mocked(empty.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(emptyBoundary.handoff).toBe('');
+    expect(emptyBoundary.consumed).toBe(true);
+
+    const truncated = makeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [{ role: 'user', content: 'Recent ask', createdAt: 1 }],
+        truncated: true,
+      })),
+    });
+    await performSessionAgentSwitch(truncated.deps, validParams);
+    const truncBoundary = vi.mocked(truncated.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(truncBoundary.handoffCoverage).toBe('condensed');
+    expect(truncBoundary.handoff).toContain('Some records omitted');
+  });
+
+  it('uses rowid to place a delivered answer in the departure millisecond', async () => {
+    const { deps } = makeResumeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'ask_user', content: { requestId: 'q', status: 'answered', question: 'Which fruit?', reply: 'Apple' },
+        createdAt: 1, rowid: 1 },
+      { role: 'assistant', content: 'Before departure', createdAt: 100, rowid: 6 },
+      { role: 'user', clientId: 'question-reply:answered:q:a', content: '', createdAt: 100, rowid: 8 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1].handoff;
+    expect(handoff.match(/Apple/g)).toHaveLength(1);
+    expect(handoff).not.toContain('Before departure');
+  });
+
+  it('passes the task device so a thread parked on another computer is not resumed', async () => {
+    const { deps } = makeResumeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentDeviceId: 'device-remote' })),
+    });
+    await performSessionAgentSwitch(deps, validParams);
+    expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'codex', 'device-remote');
   });
 
   it('无停泊绑定(查询返回 null):v1 全量行为不变', async () => {
@@ -1046,12 +2621,10 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     const { deps } = makeResumeDeps({ bootstrapSwitchedSession: bootstrap });
     const result = await performSessionAgentSwitch(deps, validParams);
     expect(result).toMatchObject({ switched: true, engineReady: true });
-    // 同一原子事务清掉失效 id并改写边界为全量交接 + resumed:false
     const rewritten = vi.mocked(deps.applyResumeFallbackAtomically).mock.calls[0];
     expect(rewritten[1]).toBe('boundary-client-1');
     expect(rewritten[2].resumed).toBe(false);
     expect(rewritten[2].handoff).toContain('最早的问题');
-    // pending 最终是全量交接
     const lastPending = vi.mocked(deps.setPendingHandoff).mock.calls.at(-1)![1];
     expect(lastPending).toContain('最早的问题');
     expect(bootstrap).toHaveBeenCalledTimes(2);
@@ -1129,9 +2702,6 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
   });
 
   it('回落覆盖走真实 registry:第二次写入不被自己先前那次的代次挡掉', async () => {
-    // mock deps 的 setPendingHandoff 不带代次语义,挡不住这个回归:同一流程内第一次
-    // 写入会 bump 代次,第二次若仍拿最初的代次就会被 registry 静默丢弃,引擎只剩缺
-    // 早期历史的增量交接。这里接真 registry 验证最终留下的是全量交接。
     const registry = createAgentHandoffPendingRegistry(async () => null);
     const bootstrap = vi.fn(async () => {
       throw new Error('spawn failed');
@@ -1152,6 +2722,35 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
 
 describe('settleSystemRouteSwitchIntent', () => {
   const intent = { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' };
+
+  it('reports a swallowed cross-engine apply failure during scheduled baseline preparation', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const assertModelRouteUsable = vi.fn(async () => undefined);
+    const { deps } = makeDeps({ pendingSwitches: pending, assertModelRouteUsable });
+    await performSessionAgentSwitch(deps, validParams);
+    const staged = pending.get('s1');
+    expect(staged).toBeDefined();
+    assertModelRouteUsable.mockRejectedValueOnce(new Error('target model disabled'));
+    await expect(reconcileScheduledModelRouteBeforeBaseline({
+      reconcile: async () => {},
+      hasPendingRoute: () => !!pending.get('s1'),
+      hasPendingSwitch: () => !!pending.get('s1'),
+      isIdle: () => true,
+      applyPendingSwitch: async () => {
+        const stagedIntent = pending.get('s1');
+        await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+        return settleSystemRouteSwitchIntent({
+          stagedIntent, remainingIntent: pending.get('s1'), sessionIdle: true,
+        });
+      },
+    })).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
+    expect(pending.get('s1')).toBe(staged);
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.log.warn).toHaveBeenCalledWith(
+      'agent-switch: pending apply failed; intent retained for next send',
+      expect.objectContaining({ err: 'target model disabled' }),
+    );
+  });
 
   it('reports applied once the intent is gone', () => {
     expect(
@@ -1177,8 +2776,6 @@ describe('settleSystemRouteSwitchIntent', () => {
   });
 
   it('flags a swallowed apply failure so the caller withdraws the intent', () => {
-    // fail-continue 的跨引擎应用失败会把意图原样留着 —— 不能当「任务正忙」上报,
-    // 否则后续消息会反复重试同一个必然失败的切换(PR #5155 review P1)。
     expect(
       settleSystemRouteSwitchIntent({ stagedIntent: intent, remainingIntent: intent, sessionIdle: true }),
     ).toBe('failed');
@@ -1207,7 +2804,6 @@ describe('landed user route selection', () => {
 
   it('reports a user pick when it lands — 同值重选也要永久脱离跟随', async () => {
     const h = pickHarness();
-    // 同引擎 picker 选择(sameAgentSelection)。
     await performSessionAgentSwitch(h.deps, {
       sessionId: 's1',
       targetAgentKind: 'claude-code',
@@ -1225,12 +2821,10 @@ describe('landed user route selection', () => {
     expect(h.landed).toEqual(['s1']);
 
     h.landed.length = 0;
-    // 系统配置对齐(IM 渠道默认跟随 / 伙伴模型对齐)的意图落地不算用户改路由。
     await performSessionAgentSwitch(h.deps, { ...validParams, configStaged: true });
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.landed).toEqual([]);
 
-    // Agent 自选同样由默认变化覆盖, 不得脱离。
     await performSessionAgentSwitch(h.deps, {
       ...validParams,
       model: 'gpt-6',
@@ -1241,8 +2835,6 @@ describe('landed user route selection', () => {
   });
 
   it('keeps the intent when the manual-override marker cannot be persisted', async () => {
-    // 同值重选的唯一证据就是墓碑: 写入失败不得把选择当成功消费 —— 意图保留、
-    // 下一条消息重试(PR #5155 review P2)。
     const pending = createPendingAgentSwitchRegistry();
     const { deps } = makeDeps({
       pendingSwitches: pending,
@@ -1269,8 +2861,6 @@ describe('landed user route selection', () => {
   });
 
   it('blocks the send for a cross-engine pick too when the marker cannot be persisted', async () => {
-    // 跨引擎用户意图的 fail-continue 不适用于墓碑失败: 发送继续 + 进程退出会把
-    // 同值重选的唯一证据一起丢掉(PR #5155 review P2)。
     const pending = createPendingAgentSwitchRegistry();
     const { deps } = makeDeps({
       pendingSwitches: pending,
@@ -1286,6 +2876,85 @@ describe('landed user route selection', () => {
 });
 
 describe('远程 Agent:选模型时换 Agent 所在电脑', () => {
+  it.each(['handoff-expired', 'drained-expired', 'no-live-expired', 'closing-expired',
+    'runtime-replaced', 'own-close', 'user-takeover'] as const)(
+    'admits forced shared relocation at its first actual mutation: %s', async mode => {
+      let clock = 0, grantActive = true, inputCurrent = true, admitted = false;
+      let historyRead = false, checksAfterHistory = 0;
+      const source = { isTurnRunning: () => false, hasStartedClosing: () => mode === 'closing-expired' };
+      let live: typeof source | null = mode === 'no-live-expired' ? null : source;
+      const mutations: string[] = [];
+      const assertCurrent = () => {
+        if (!inputCurrent || (!admitted && (!grantActive || clock >= 10))) throw new Error('recovery is not current');
+      };
+      const { deps } = makeDeps({
+        getSessionRow: vi.fn(async () => makeRow({ source: 'bot', agentDeviceId: 'share:owner' })),
+        getLiveSession: () => live,
+        listMessagesForHandoff: vi.fn(async () => {
+          historyRead = true;
+          if (mode === 'handoff-expired') clock = 11;
+          if (mode === 'drained-expired') live = null;
+          if (mode === 'runtime-replaced') live = { ...source };
+          return [{ role: 'user', content: 'continue', createdAt: 1 }];
+        }),
+        closeSession: vi.fn(async () => {
+          if (!live || live.hasStartedClosing()) return;
+          mutations.push('close'); live = null; grantActive = false;
+          if (mode === 'user-takeover') inputCurrent = false;
+        }),
+        applyAgentSwitchToDb: vi.fn(async () => { mutations.push('db'); }),
+      });
+      const result = performSessionAgentSwitch(deps, {
+        sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-fable-5',
+        providerId: 'xd', agentDeviceId: 'share:owner', applyNow: true,
+        providerGroupRelocation: true, forceRelocation: true, assertSelectionCurrent: assertCurrent,
+        beforeMutation: async () => {
+          if (historyRead && ++checksAfterHistory === 2
+            && ['drained-expired', 'no-live-expired', 'closing-expired'].includes(mode)) clock = 11;
+        },
+        onRelocationMutationStart: () => { assertCurrent(); admitted = true; },
+      });
+      if (mode === 'own-close') await expect(result).resolves.toMatchObject({ switched: true, engineReady: true });
+      else await expect(result).rejects.toThrow(mode === 'runtime-replaced' ? 'runtime changed' : 'not current');
+      expect(mutations).toEqual(mode === 'own-close' ? ['close', 'db'] : mode === 'user-takeover' ? ['close'] : []);
+      expect(deps.insertBoundaryMessage).toHaveBeenCalledTimes(mode === 'own-close' ? 1 : 0);
+      expect(deps.setPendingHandoff).toHaveBeenCalledTimes(mode === 'own-close' ? 1 : 0);
+      expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(mode === 'own-close' ? 1 : 0);
+    },
+  );
+
+  it.each(['handoff', 'native-transfer', 'route-recheck'] as const)(
+    'stops companion relocation when eligibility is revoked during %s', async phase => {
+      let eligible = true;
+      let routeChecks = 0;
+      const { deps } = makeDeps({
+        getSessionRow: vi.fn(async () => makeRow({ source: 'bot', workingDir: '/project', agentDeviceId: 'source' })),
+        listMessagesForHandoff: vi.fn(async () => {
+          if (phase === 'handoff') eligible = false;
+          return [{ role: 'user', content: 'continue the task', createdAt: 1 }];
+        }),
+        relocateNativeHistory: vi.fn(async () => {
+          if (phase === 'native-transfer') eligible = false;
+          return 'transferred';
+        }),
+        assertModelRouteUsable: vi.fn(async () => {
+          if (++routeChecks > 1 && phase === 'route-recheck') eligible = false;
+          return undefined;
+        }),
+      });
+      await expect(performSessionAgentSwitch(deps, {
+        sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-fable-5',
+        providerId: 'xd', agentDeviceId: 'target', applyNow: true, providerGroupRelocation: true,
+        beforeMutation: async () => { if (!eligible) throw new Error('companion is no longer eligible'); },
+      })).rejects.toThrow('companion is no longer eligible');
+      expect(deps.closeSession).toHaveBeenCalledTimes(phase === 'handoff' ? 0 : 1);
+      expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
+      expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+      expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+    },
+  );
+
   function relocationHarness(rowOverrides: Partial<AgentSwitchSessionRow> = {}) {
     const pending = createPendingAgentSwitchRegistry();
     const row = makeRow({ agentDeviceId: 'studio-mac', providerId: 'anthropic', ...rowOverrides });
@@ -1323,7 +2992,6 @@ describe('远程 Agent:选模型时换 Agent 所在电脑', () => {
     const result = await performSessionAgentSwitch(h.deps, backToTaskComputer);
     expect(result).toMatchObject({ deferred: true, switched: false });
     expect(h.selectSameAgentModel).not.toHaveBeenCalled();
-    // 改回本机不需要问那台电脑。
     expect(h.assertAgentDeviceRouteUsable).not.toHaveBeenCalled();
     expect(h.pending.get('s1')).toMatchObject({ model: 'anthropic/claude-opus-5-5[1m]', targetAgentDeviceId: null });
     expect(h.calls).toEqual([]);
@@ -1354,7 +3022,23 @@ describe('远程 Agent:选模型时换 Agent 所在电脑', () => {
       resumed: false,
     });
     expect(boundary.handoff).toContain('Claude Code (on a different computer)');
+    expect(boundary).not.toHaveProperty('switchReason');
     expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it('供应商组按用户确认、为了先用那台的配额换电脑：分隔条写明原因(provider-groups.md §6.2)', async () => {
+    const h = relocationHarness();
+    await performSessionAgentSwitch(h.deps, {
+      ...backToTaskComputer,
+      applyNow: true,
+      providerGroupRelocation: true,
+      providerGroupSwitchReason: 'quota-rebalance',
+    });
+    expect(vi.mocked(h.deps.insertBoundaryMessage).mock.calls[0][1]).toMatchObject({
+      fromAgentDeviceId: 'studio-mac',
+      toAgentDeviceId: null,
+      switchReason: 'quota-rebalance',
+    });
   });
 
   it('挪到另一台电脑:登记前与落地前都按那台的目录校验', async () => {
@@ -1495,18 +3179,23 @@ describe('远程 Agent:选模型时换 Agent 所在电脑', () => {
   it.each([
     { orcaRole: null, orcaRemoteLead: JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'lead-1', workerLabel: 'worker' }) },
     { orcaRole: null, orcaRemoteLead: JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'lead-1', workerLabel: 'worker', releasedAt: 1 }) },
-  ])('execution-device Worker rejects user relocation while preserving harness/model selection: %j', async (identity) => {
+  ])('execution-device Worker moves its Agent like a normal task (2026-11-12): %j', async (identity) => {
     const row = { ...identity, model: 'anthropic/claude-opus-5-5[1m]' };
     const { agentDeviceId: _omit, ...withoutLocation } = backToTaskComputer;
     const userMove = relocationHarness(row);
-    await expect(performSessionAgentSwitch(userMove.deps, { ...backToTaskComputer, agentDeviceId: 'office-pc' }))
-      .rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
-    const staged = relocationHarness(row);
-    await expect(performSessionAgentSwitch(staged.deps, {
-      ...backToTaskComputer,
-      agentDeviceId: 'office-pc',
-      providerGroupRelocation: true,
-    })).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    await expect(performSessionAgentSwitch(userMove.deps, { ...backToTaskComputer, agentDeviceId: 'share:s-1' }))
+      .resolves.toMatchObject({ deferred: true, switched: false });
+    expect(userMove.assertAgentDeviceRouteUsable).toHaveBeenCalled();
+    expect(userMove.pending.get('s1')).toMatchObject({ targetAgentDeviceId: 'share:s-1' });
+    expect(userMove.calls).toEqual([]);
+    await applyPendingAgentSwitchIfIdle(userMove.deps, 's1');
+    expect(userMove.findParkedEngineSession).not.toHaveBeenCalled();
+    expect(userMove.calls).toEqual(['close', 'db', 'provider', 'boundary', 'pending']);
+    expect(userMove.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentDeviceId: 'share:s-1',
+      sdkSessionId: null,
+    }));
+    expect(userMove.pending.get('s1')).toBeUndefined();
     const otherModel = relocationHarness(row);
     await expect(performSessionAgentSwitch(otherModel.deps, {
       ...withoutLocation,
@@ -1519,8 +3208,32 @@ describe('远程 Agent:选模型时换 Agent 所在电脑', () => {
       targetAgentKind: 'codex',
       applyNow: true,
       })).resolves.toMatchObject({ switched: true });
-    expect(userMove.calls).toEqual([]);
-    expect(staged.calls).toEqual([]);
+  });
+
+  it.each([undefined, null, 'office-pc'])('scheduled execution-device Worker applies the saved location: %j', async (agentDeviceId) => {
+    const h = relocationHarness({ agentDeviceId: null, orcaRole: null,
+      orcaRemoteLead: JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'lead-1', workerLabel: 'worker' }),
+    });
+    const choice: ScheduledModelSelection = { agentKind: 'codex', agentDeviceId,
+      model: 'gpt-5.5', providerId: 'openai', effort: null, fastMode: false };
+    const applyModel = vi.fn(async () => {});
+    const result = applyScheduledModelSelection(choice, {
+      getTarget: async () => ({ agentKind: 'claude-code', agentDeviceId: null, status: 'active' }),
+      isBusy: () => false,
+      resolveSelection: async (value) => value,
+      switchHarness: (value) => performSessionAgentSwitch({ ...h.deps, pendingSwitches: undefined }, {
+        sessionId: 's1', targetAgentKind: value.agentKind, model: value.model,
+        agentDeviceId: value.agentDeviceId, providerId: value.providerId,
+        effort: value.effort, fastMode: value.fastMode, applyNow: true, configStaged: true,
+      }),
+      applyModel,
+    });
+    const expected = agentDeviceId ?? null;
+    await expect(result).resolves.toMatchObject({ agentKind: 'codex', agentDeviceId: expected });
+    expect(h.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentKind: 'codex', ...(agentDeviceId ? { agentDeviceId } : {}),
+    }));
+    expect(applyModel).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'codex', agentDeviceId: expected }));
   });
 
   it('协同 Lead 离开远程电脑:关闭旧远程会话遇链路错误仍提交新位置', async () => {
@@ -1840,24 +3553,24 @@ describe('换到供应商组那一项：由组选一台能用的电脑(provider-
 
     await applyPendingAgentSwitchIfIdle(deps, 's1');
     expect(resolveProviderGroupTarget).toHaveBeenCalledWith('s1', expect.objectContaining({ agentDeviceId: 'group-host' }));
-    // 组把位置选回了当前电脑(agentDeviceId: null)，但这次提交要落地的是新模型；必须走过
-    // selectSameAgentModel 真正应用，不能让 performSessionAgentSwitch 内部的 no-op 分支将其丢弃。
-    // chosen.providerId 是组按它自己状态选定的（本例仍是 'xd'，和用户点选的 'anthropic' 不同），
-    // 重点是新模型必须走过 selectSameAgentModel 真正落地。
     expect(selectSameAgentModel).toHaveBeenCalledWith(
       's1',
       expect.objectContaining({ model: 'claude-opus-5-5', providerId: 'xd' }),
       true,
-      undefined,
+      expect.any(Function),
       undefined,
     );
     expect(row.model).toBe('claude-opus-5-5');
     expect(pending.get('s1')).toBeUndefined();
   });
 
-  it.each(['lead', 'worker'])('协同任务 %s:组选回当前位置时按交接重建,不走需要点选窗口确认的原地换模型', async (orcaRole) => {
+  it.each(['lead', 'worker', 'remote-worker'])('协同任务 %s:组选回当前位置时按交接重建,不走需要点选窗口确认的原地换模型', async (role) => {
+    const orcaRole = role === 'remote-worker' ? null : role;
+    const orcaRemoteLead = role === 'remote-worker'
+      ? JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'lead-1', workerLabel: 'worker' })
+      : null;
     const pending = createPendingAgentSwitchRegistry();
-    const row = makeRow({ agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd', agentDeviceId: null, orcaRole });
+    const row = makeRow({ agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd', agentDeviceId: null, orcaRole, orcaRemoteLead });
     const selectSameAgentModel = vi.fn(async () => ({ deferred: false }));
     const commitBinding = vi.fn(async () => undefined);
     const { deps } = makeDeps({
@@ -1905,12 +3618,116 @@ describe('换到供应商组那一项：由组选一台能用的电脑(provider-
       sdkSessionId: null,
     }));
   });
+
+  it('clears stale provider-group binding after DB commit and before bootstrap when switching to a standalone builtin route', async () => {
+    const order: string[] = [];
+    const pending = createPendingAgentSwitchRegistry();
+    let row = makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini' });
+    const clearProviderGroupBinding = vi.fn(async () => { order.push('clear'); });
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        order.push('db');
+        row = { ...row, ...patch, providerId: patch.providerId ?? null, agentDeviceId: patch.agentDeviceId ?? null };
+      }),
+      bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null,
+    });
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+    expect(order).toEqual(['db', 'clear', 'bootstrap']);
+  });
+
+  it('clears stale provider-group binding for internal Smart Routing switches off a remote group, while preserving DB rollback on failure', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini' })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+    });
+
+    vi.mocked(deps.applyAgentSwitchToDb).mockRejectedValueOnce(new Error('db write failed'));
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    })).rejects.toThrow('db write failed');
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+  });
+
+  it('preserves provider-group binding on internal group relocation, group-resolved target, and same-device same-provider engine switch', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const makeSwitchDeps = (rowOverride: Partial<AgentSwitchSessionRow>, resolved?: { agentDeviceId: string | null; providerId: string | null }) => makeDeps({
+      getSessionRow: vi.fn(async () => makeRow(rowOverride)),
+      assertAgentDeviceRouteUsable: vi.fn(async () => undefined),
+      resolveProviderGroupTarget: vi.fn(async () => resolved ?? null),
+      clearProviderGroupBinding,
+    }).deps;
+
+    await performSessionAgentSwitch(makeSwitchDeps({ agentDeviceId: 'mac-mini', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, providerGroupRelocation: true,
+    });
+    await performSessionAgentSwitch(makeSwitchDeps({ agentDeviceId: 'mac-mini', providerId: 'anthropic' }, { agentDeviceId: 'office-pc', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: 'group-host', applyNow: true,
+    });
+    await performSessionAgentSwitch(makeSwitchDeps({ agentKind: 'cc', agentDeviceId: 'mac-mini', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'pi', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: 'mac-mini', applyNow: true,
+    });
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+  });
+
+  it('passes keepLocalBinding when an implicit same-device provider becomes explicit and clears on same-engine provider switch', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const { deps: implicitDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', agentDeviceId: null, providerId: null })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+    });
+    await performSessionAgentSwitch(implicitDeps, {
+      sessionId: 's1', targetAgentKind: 'pi', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1', {
+      keepLocalBinding: { agentDeviceId: null, providerId: 'anthropic' },
+    });
+
+    clearProviderGroupBinding.mockClear();
+    const { deps: sameEngineDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', agentDeviceId: null, providerId: 'anthropic' })),
+      selectSameAgentModel: vi.fn(async () => ({ deferred: false })),
+      clearProviderGroupBinding,
+    });
+    await performSessionAgentSwitch(sameEngineDeps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic-2', agentDeviceId: null,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+  });
 });
 
 describe('relocateForFreshStart (opening a task elsewhere when its own computer failed to start)', () => {
   it('drops the native session, records the move from the failed computer and leaves a full handoff for the next send', async () => {
     const { deps, calls } = makeDeps({
-      // 调用方已把任务记录改到了目标位置；from 给出真正失败的那台。
       getSessionRow: vi.fn(async () => makeRow({ agentDeviceId: 'studio', providerId: 'anthropic-1' })),
       describeAgentDevice: vi.fn((id: string | null) => (id ? `PC ${id}` : null)),
     });
@@ -1921,7 +3738,6 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
       from: { agentDeviceId: 'mini', providerId: 'anthropic' },
     });
 
-    // 不关会话、不 bootstrap：启动重试自己接着打开。
     expect(calls).toEqual(['db', 'provider', 'boundary', 'pending']);
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', {
       agentKind: 'cc',
@@ -1965,6 +3781,80 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
   });
 
+  it('rechecks the deferred handoff generation at publication, before publishing its pending text', async () => {
+    let generation = 0;
+    const { deps } = makeDeps({
+      readPendingHandoffGeneration: () => generation,
+      insertBoundaryMessage: vi.fn(async (_id, _body, publication) => {
+        generation++;
+        publication!.beforePublish();
+        publication!.onPublished();
+        return 'boundary';
+      }),
+    });
+    const relocation = await relocateForFreshStart(deps, {
+      sessionId: 's1', agentDeviceId: 'share:s1', providerId: 'anthropic',
+      sharedRelocation: true, deferSharedCommit: true,
+    });
+    await expect(relocation.commit!()).rejects.toThrow('Session history changed during agent relocation');
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('allows shared fresh-start handoff for a shared plugin engine while keeping non-shared acp relocation rejected', async () => {
+    const shared = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'share:s-agy',
+        sdkSessionId: 'old-agy-native',
+      })),
+      resolveHandoffWindow: vi.fn(async () => 200_000),
+      describePluginEngine: vi.fn(() => 'Antigravity'),
+    });
+    const res = await relocateForFreshStart(shared.deps, {
+      sessionId: 's1',
+      agentDeviceId: 'share:s-agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      sharedRelocation: true,
+    });
+    expect(res.nativeId).toBeNull();
+    expect(shared.deps.resolveHandoffWindow).not.toHaveBeenCalled();
+    expect(shared.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', {
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      sdkSessionId: null,
+      agentDeviceId: 'share:s-agy',
+    });
+    const boundary = vi.mocked(shared.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({
+      fromAgentKind: 'acp',
+      toAgentKind: 'acp',
+      fromSdkSessionId: 'old-agy-native',
+      fromEngineName: 'Antigravity',
+      toEngineName: 'Antigravity',
+      fromAgentDeviceName: null,
+      toAgentDeviceName: null,
+    });
+    expect(shared.deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+
+    const nonShared = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'studio-mac',
+      })),
+    });
+    await expect(relocateForFreshStart(nonShared.deps, {
+      sessionId: 's1',
+      agentDeviceId: 'other-mac',
+      providerId: 'acp-plugin:antigravity:agy',
+    })).rejects.toThrow('plugin engine');
+  });
+
   it('still leaves the handoff when the boundary row cannot be written', async () => {
     const { deps, calls } = makeDeps({
       insertBoundaryMessage: vi.fn(async () => {
@@ -1984,4 +3874,112 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
       .rejects.toBeTruthy();
     expect(noModel.deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
+
+  it('persists routeChangeAttribution on agent_switch boundary and records runtime lastRouteChange', async () => {
+    const { clearSessionRuntimeControlState, getSessionRuntimeControlSnapshot } = await import('../sessionRuntimeControl.js');
+    clearSessionRuntimeControlState('s1');
+    const pending = createPendingAgentSwitchRegistry();
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null })),
+      assertAgentDeviceRouteUsable: vi.fn(async () => null),
+    });
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.6',
+      providerId: 'openai',
+      agentDeviceId: 'mac-studio',
+      runtimeSource: 'agent',
+      routeChangeAttribution: { by: 'model-group', reason: 'provider_safety_refusal' },
+    });
+    expect(getSessionRuntimeControlSnapshot('s1').lastRouteChange).toBeNull();
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.attribution).toMatchObject({
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      at: expect.any(String),
+    });
+    expect(getSessionRuntimeControlSnapshot('s1').lastRouteChange).toMatchObject({
+      by: 'model-group',
+      reason: 'provider_safety_refusal',
+      from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'mac-studio' },
+    });
+    clearSessionRuntimeControlState('s1');
+  });
+
+  it('clears persisted deferred smart-route choices on direct concrete model selection and notifies projection', async () => {
+    const store = testModelChoiceStore(() => 'owner-1');
+    const onDeferredRouteCleared = vi.fn();
+    const pending = createPendingAgentSwitchRegistry({
+      ...store,
+      onDeferredRouteCleared,
+    });
+
+    await store.write('s1', { kind: 'route', selection: { type: 'route', id: 'auto:antigravity' }, options: {} });
+    expect(await pending.clearDeferredRoute?.('s1')).toBe(true);
+    expect(await store.read('s1')).toBeNull();
+    expect(await pending.clearDeferredRoute?.('s1')).toBe(false);
+
+    await pending.set('s1', {
+      targetAgentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity',
+      targetAgentDeviceId: 'seoul-desktop',
+      rememberRemoteSelection: true,
+    });
+    expect(await pending.clearDeferredRoute?.('s1')).toBe(false);
+    expect((await store.read('s1'))?.choice.kind).toBe('manual');
+
+    await store.write('s2', { kind: 'route', selection: { type: 'route', id: 'coding' }, options: {} });
+    await pending.set('s2', {
+      targetAgentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity',
+      targetAgentDeviceId: 'seoul-desktop',
+      rememberRemoteSelection: true,
+    });
+    expect((await store.read('s2'))?.choice.kind).toBe('manual');
+    expect(onDeferredRouteCleared).toHaveBeenCalledWith('s2');
+  });
+});
+
+it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {
+  const clearProviderGroupBinding = vi.fn(async () => {});
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      source: 'desktop', agentKind: 'acp', providerId: 'acp-plugin:example:ag', model: 'test',
+      agentDeviceId: null, sdkSessionId: 'native-local',
+    })),
+    admitRemotePluginEngineTarget: vi.fn(async () => ({
+      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+    })),
+    listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
+      { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/repo/fruits.ts' } }, createdAt: 3 },
+      { role: 'tool_result', content: 'edit ok', createdAt: 4 },
+    ]),
+    clearProviderGroupBinding,
+    hasCindyHelper: () => true,
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    sessionId: 's1', targetAgentKind: 'acp', model: 'test', providerId: 'acp-plugin:_root__example:ag',
+    agentDeviceId: 'mini', applyNow: true, providerGroupRelocation: group, skipBootstrap: true,
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: true });
+  expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+    agentKind: 'acp', providerId: 'acp-plugin:_root__example:ag', agentDeviceId: 'mini', sdkSessionId: null,
+  }));
+  const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+  expect(handoff).toContain('Sort the fruit names.');
+  expect(handoff).toContain('Collected names: pear, apple');
+  expect(handoff).toContain('/repo/fruits.ts');
+  expect(handoff).toContain('search_chat_history');
+  expect(handoff).toContain('"session_ids":["s1"]');
+  expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  expect(clearProviderGroupBinding).toHaveBeenCalledTimes(group ? 0 : 1);
 });

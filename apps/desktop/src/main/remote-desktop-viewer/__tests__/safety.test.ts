@@ -144,13 +144,11 @@ it('authority invalidation keeps a stopped read from updating the notice or fail
     const stale = safety.tick(sync);
     await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(1));
     const paused = safety.pause();
-    // Pausing stops the in-flight read, which then reports the clipboard as unavailable.
     fail(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
     expect((await stale).notice).toBeNull();
     await paused;
     expect(safety.snapshot().notice).toBeNull();
 
-    // The stale result was not counted: the first real failure backs off 1.5s, not 3s.
     expect((await safety.tick(sync)).notice).toBe('clipboardSyncFailed');
     now.mockReturnValue(12000);
     await safety.tick(sync);
@@ -193,7 +191,24 @@ it('background passes keep the computer sync enabled without reading clipboard c
   }
 });
 
-it('a locked computer waits at a fixed interval with its own status, never growing the backoff', async () => {
+it('a locked computer clears an earlier sync failure instead of keeping it on screen', async () => {
+  const { safety, sync } = syncFixture();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(10000);
+  const tick = vi
+    .spyOn(ClipboardSync.prototype, 'tick')
+    .mockRejectedValueOnce(new Error('DESKTOP_UNKNOWN_FAILURE'))
+    .mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
+  try {
+    expect((await safety.tick(sync)).notice).toBe('clipboardSyncFailed');
+    now.mockReturnValue(20000);
+    expect((await safety.tick(sync)).notice).toBeNull();
+  } finally {
+    now.mockRestore();
+    tick.mockRestore();
+  }
+});
+
+it('a locked computer waits silently at a fixed interval, never growing the backoff', async () => {
   const { safety, sync, clipboardEnables } = syncFixture();
   const now = vi.spyOn(Date, 'now').mockReturnValue(10000);
   const tick = vi
@@ -203,7 +218,7 @@ it('a locked computer waits at a fixed interval with its own status, never growi
     .mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'))
     .mockResolvedValue(undefined);
   try {
-    expect((await safety.tick(sync)).notice).toBe('clipboardSyncWaiting');
+    expect((await safety.tick(sync)).notice).toBeNull();
     for (const [at, calls] of [
       [11000, 1],
       [11500, 2],
@@ -216,7 +231,6 @@ it('a locked computer waits at a fixed interval with its own status, never growi
       expect(tick).toHaveBeenCalledTimes(calls);
     }
     expect(safety.snapshot().notice).toBeNull();
-    // The computer refused sync while locked, so each attempt re-enabled it first.
     expect(clipboardEnables()).toHaveLength(4);
   } finally {
     now.mockRestore();
@@ -237,7 +251,6 @@ it('a copy mid-read keeps the status; other failures back off to 5s at most and 
     .mockResolvedValue(undefined);
   try {
     expect((await safety.tick(sync)).notice).toBeNull();
-    // 1.5s later the unexplained failures start: 1.5s, 3s, then capped at 5s.
     for (const [at, calls, notice] of [
       [11500, 2, 'clipboardSyncFailed'],
       [12900, 2, 'clipboardSyncFailed'],
@@ -250,7 +263,6 @@ it('a copy mid-read keeps the status; other failures back off to 5s at most and 
       expect((await safety.tick(sync)).notice).toBe(notice);
       expect(tick).toHaveBeenCalledTimes(calls);
     }
-    // Regained focus or a shortcut: no waiting, and the failure count starts over.
     safety.wake();
     expect((await safety.tick(sync)).notice).toBe('clipboardSyncFailed');
     expect(tick).toHaveBeenCalledTimes(5);
@@ -380,11 +392,9 @@ it.each([
     expect((await safety.tick(options)).notice).toBe('clipboardSyncConflict');
     expect(safety.snapshot().clipboardNoticeVersion).toBe(1);
 
-    // An idle poll cannot pick a winner or clear the conflict on its own.
     safety.wake();
     expect((await safety.tick(options)).notice).toBe('clipboardSyncConflict');
     expect(safety.snapshot().clipboardNoticeVersion).toBe(1);
-    // Another pair of copies is a new conflict, even if its notice is identical.
     local.version++;
     remote.version++;
     expect((await safety.tick(options)).notice).toBe('clipboardSyncConflict');
@@ -396,7 +406,7 @@ it.each([
 
     const source = chosen === 'local' ? local : remote;
     const selected = source.json;
-    source.version++; // Recopy exactly the same readable content, changing only its counter.
+    source.version++;
     safety.wake();
     expect((await safety.tick(options)).notice).toBeNull();
     expect(local.json).toBe(selected);
@@ -404,7 +414,6 @@ it.each([
     expect(write).toHaveBeenCalledTimes(chosen === 'remote' ? 1 : 0);
     expect(paste).toHaveBeenCalledTimes(chosen === 'local' ? 1 : 0);
 
-    // Once resolved, normal identical-content deduplication is restored.
     source.version++;
     await safety.tick(options);
     expect(write).toHaveBeenCalledTimes(chosen === 'remote' ? 1 : 0);

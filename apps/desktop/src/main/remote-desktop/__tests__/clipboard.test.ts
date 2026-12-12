@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../linuxClipboardNative', () => ({ supportsLinuxClipboard: () => false }));
 
 const mocks = vi.hoisted(() => ({
@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     readHTML: vi.fn(),
     readRTF: vi.fn(),
     write: vi.fn(),
+    writeText: vi.fn(),
+    clear: vi.fn(),
   },
   version: vi.fn(),
   selection: vi.fn(),
@@ -22,7 +24,11 @@ vi.mock('../inputHost', () => ({
   readDesktopClipboardVersion: mocks.version,
   readDesktopSelection: mocks.selection,
 }));
-import { transferDesktopClipboardContent } from '../clipboard';
+import {
+  clearTransientPaste,
+  transferDesktopClipboard,
+  transferDesktopClipboardContent,
+} from '../clipboard';
 
 const png = Buffer.from('iVBORw0KGgo=', 'base64');
 const image = { isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), toPNG: () => png };
@@ -168,4 +174,46 @@ it('also bounds image encoding during post-write synchronization verification', 
     }),
   ).rejects.toThrow('CLIPBOARD_TOO_LONG');
   expect(encode).not.toHaveBeenCalled();
+});
+
+describe('handoff paste', () => {
+  let held: string;
+  const paste = (transient: boolean) =>
+    transferDesktopClipboard('paste', 'secret', () => true, vi.fn(), { transient });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    held = 'earlier copy';
+    mocks.clipboard.writeText.mockImplementation((text: string) => (held = text));
+    mocks.clipboard.readText.mockImplementation(() => held);
+    mocks.clipboard.clear.mockImplementation(() => (held = ''));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('takes the pasted secret off this computer once the window has read it', async () => {
+    await paste(false);
+    expect(held).toBe('secret');
+    const done = paste(true);
+    await vi.advanceTimersByTimeAsync(599);
+    expect(held).toBe('secret');
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(held).toBe('');
+  });
+
+  it('clears at once when the handoff ends during the wait', async () => {
+    const done = paste(true);
+    await vi.advanceTimersByTimeAsync(100);
+    clearTransientPaste();
+    expect(held).toBe('');
+    await done;
+  });
+
+  it('keeps whatever was copied after the paste', async () => {
+    const done = paste(true);
+    await vi.advanceTimersByTimeAsync(300);
+    held = 'copied later';
+    await vi.advanceTimersByTimeAsync(300);
+    await done;
+    expect(held).toBe('copied later');
+  });
 });

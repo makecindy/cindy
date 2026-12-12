@@ -16,7 +16,6 @@ import {
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { RenderItem } from '@/components/chat/messageWorkGroups';
 
-/** Synthetic history only. Explicit benchmark mode reports timings, never gates CI on wall time. */
 function history(turns: number, longText: boolean, session: number): ChatMessage[] {
   const rows: ChatMessage[] = [];
   for (let turn = 0; turn < turns; turn++) {
@@ -77,7 +76,6 @@ describe('streaming projection replay', () => {
       });
       const results = { baseline: stats(), firstRound: stats(), secondRound: stats() };
       for (let round = 0; round < rounds; round++) {
-        // Rotate all three paths in the same process with identical histories and deltas.
         const order = ['baseline', 'firstRound', 'secondRound'] as const;
         const offset = round % order.length;
         const modes = [...order.slice(offset), ...order.slice(0, offset)];
@@ -121,7 +119,6 @@ describe('streaming projection replay', () => {
               return mode === 'firstRound' ? view.groups(grouped) : grouped;
             });
             if (round > 0) result.samples.push(performance.now() - start);
-            // Assertions and identity accounting are deliberately outside the timer.
             projections.forEach((grouped, index) => {
               const view = views[index];
               if (round > 0) {
@@ -169,8 +166,6 @@ describe('streaming projection replay', () => {
   }
 });
 
-// Same histories/deltas as the core projection replay above. This timer covers
-// navigation + gallery + previous-question derivation only, not core projection.
 describe('streaming derived-consumer replay', () => {
   for (const scenario of scenarios) {
     it(scenario.name, () => {

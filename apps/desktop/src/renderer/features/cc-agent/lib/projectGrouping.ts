@@ -1,46 +1,13 @@
-/**
- * projectGrouping — CC Agent Sidebar 分组算法（纯函数）
- * ---------------------------------------------------------------------------
- * 给定 Session 列表，输出 Sidebar 三段渲染所需结构：
- *   - pinned        ：所有 pinnedAt != null，先按 status (active 优先) 再按 pinnedAt desc
- *   - dialogues     ：workspaceKind === 'dialogue' 的非置顶会话，按 status 再按 sortTime desc
- *   - unclassified  ：草稿（workingDir 缺失，或非 scheduler / 非 Orca lead 且
- *                    userSendAt 与 _count.messages 都空）的会话，先按 status 再按 sortTime desc
- *   - projects      ：按 normalize 后的 workingDir 分组、同名消歧后排序
- *                    组内 sessions 先按 status (active 在 archived 之上) 再按 sortTime desc
- *
- * 时间轴：
- *   - 排序唯一字段是 `sortTime = userSendAt ?? updatedAt`
- *     · userSendAt = "用户最近一次按下发送" 的瞬间，由 sendMessage 入口同步 bump，
- *       不会被 model/effort/title 等字段类改动污染
- *     · 老数据 / 未发过消息的草稿 userSendAt 可能为 null —— 回落到 updatedAt 兜底
- *
- * 草稿识别（归未分类）：
- *   - workingDir 缺失 OR
- *     (userSendAt == null AND _count.messages === 0 AND source !== 'scheduler' AND 非 Orca lead)
- *     · 主判定：userSendAt == null —— 用户从未按下发送
- *     · 兜底：messages 表零 row —— 防止 SDK echo 失败 / 老数据 backfill 漏掉时
- *       把"有消息但 userSendAt 没写上"的孤儿 session 错判成草稿。userSendAt
- *       依赖 sendMessage → SDK echo → main 落库这条链，链中任一环出错（API Key
- *       失效 / 子进程崩 / 网络中断）都会留下 user 行没落但 assistant/tool 行
- *       已落的孤儿，物理上 _count.messages > 0 是更可靠的"非空"证据
- *     · scheduler 会话的归属来自自动化任务配置；刚绑定 session 时 message
- *       count 可能还没写入，不应按用户草稿规则归未分类
- *
- * 设计要点：
- *   - 路径归一化：Windows 反斜杠 → POSIX 斜杠；去尾部斜杠（保留根/盘符根）
- *   - 同名消歧：多个 workingDir basename 相同时，从父目录开始往上拼，最多 3 段
- *   - 排序：
- *       · 组内 session：status === 'active' 排在 'archived' 之上，同状态按时间 desc
- *       · Project 间按"组内任意 session 的最大 sortTime" desc —— 按真实最近活跃时间，
- *         避免 active-first 排序把 latest 字段污染成"最新 active"
- *
- * 全部纯函数；输入为空 / 异常 → 静默返回合理默认。
- */
+import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+
+import { splitPathSegments, tailJoin } from '../../../../shared/projectDisplayName';
+export { extractDisplayName } from '../../../../shared/projectDisplayName';
 
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
-import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { isArchivedOrcaWorkerSession, isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
+import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
   deviceLinkProjectKey,
   normalizeProjectKey,
@@ -52,139 +19,122 @@ import type { RemoteProjectMachineIdentity } from './remoteProjectIdentity';
 
 export { deviceLinkProjectKey, normalizeProjectKey, projectKeyComparisonKey, projectIdentityKey };
 
-/* ============================== Types ============================== */
-
 export interface ProjectIdentity {
   scope: ProjectScope;
   workingDir: string;
   remoteHostId: string | null;
-  /**
-   * device-link 跨设备远程控制:被控设备 deviceId。非 null ⟺ 这是一个 device-link
-   * 远程项目(scope 仍为 'remote',复用隐藏本机 FS 入口的分支;但与 SSH 的
-   * `remoteHostId` 互斥,二者不会同时非 null)。
-   */
   deviceLinkDeviceId: string | null;
   deviceLinkDeviceName: string | null;
   deviceLinkConnectionStatus: DeviceLinkConnectionStatus | null;
 }
 
 export interface ProjectNode {
-  /** Stable project identity key. Legacy bare workingDir keys are local. */
   projectKey: string;
   scope: ProjectScope;
-  /** 归一化后的 workingDir（POSIX 斜杠，无 trailing slash） */
   workingDir: string;
   remoteHostId: string | null;
-  /** device-link 远程项目:被控设备 deviceId（非 null ⟺ device-link 项目，渲染设备 icon）。 */
   deviceLinkDeviceId: string | null;
-  /** device-link 远程项目:被控设备友好名（sidebar tooltip）。 */
   deviceLinkDeviceName: string | null;
-  /** device-link 远程项目:当前连接状态。断线时仍显示最近一次快照。 */
   deviceLinkConnectionStatus: DeviceLinkConnectionStatus | null;
-  /** 当前 registry 解析出的远程机器身份;undefined 表示调用方尚未执行富化。 */
   remoteMachineIdentity?: RemoteProjectMachineIdentity | null;
-  /** 显示名：basename，必要时含父目录段消歧（如 `parent/basename`） */
   displayName: string;
-  /** displayName 中包含的路径段数 */
   segments: number;
-  /** 该 Project 下所有 session，已按 status 然后 sortTime desc 排序 */
   sessions: Session[];
-  /** 组内任意 session 的最大 sortTime（userSendAt ?? updatedAt），用于 Project 间排序 */
+  searchableExtraSessionIds?: readonly string[];
   latestActivityAt: string;
-  /** 来自本地持久项目目录；即使当前视图没有匹配会话也应保留项目节点。 */
   isPersistentLocal?: boolean;
-  /** 该持久项目在全量本地会话中出现过的 agentKind；空数组表示真正零会话。 */
-  persistentLocalKnownAgentKinds?: readonly string[];
+  isPersistentRemote?: boolean;
+  persistentKnownAgentKinds?: readonly string[];
 }
 
-/**
- * 一个伙伴名下的全部任务。
- *
- * 与项目分组并列而不是嵌进去:**项目是磁盘上的实体目录,伙伴名是用户自己起的**,
- * 两套键天然不冲突。同一个伙伴可以在多个项目里干活,同一个项目也可以有多个伙伴,
- * 硬塞进一棵树只会两头都别扭。
- */
-export interface BotGroupNode {
-  botId: string;
-  /** 用户给伙伴起的名字。 */
-  displayName: string;
-  avatar: string;
-  avatarColor: string;
-  /** 该伙伴名下所有任务,已按 status 然后 sortTime desc 排序。 */
-  sessions: Session[];
-  latestActivityAt: string;
+export function withProjectSessions(project: ProjectNode, sessions: Session[]): ProjectNode {
+  return sessions.length === project.sessions.length &&
+    sessions.every((session, index) => session === project.sessions[index])
+    ? project
+    : { ...project, sessions };
 }
 
-/** 分组时用来认伙伴的最小信息。渲染层从 botStore 的会话投影现拼。 */
-export interface BotSessionOwner {
-  botId: string;
-  displayName: string;
-  avatar: string;
-  avatarColor: string;
+export function attachArchivedWorkerSearchSessionIds(
+  projects: readonly ProjectNode[],
+  sessions: readonly Session[],
+  localPlatform = '',
+): ProjectNode[] {
+  if (projects.length === 0 || sessions.length === 0) return projects as ProjectNode[];
+  const extraIdsByComparisonKey = new Map<string, string[]>();
+  for (const session of sessions) {
+    if (
+      !isArchivedOrcaWorkerSession(session) ||
+      session.deviceLinkDeviceId != null ||
+      (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir)
+    ) {
+      continue;
+    }
+    const projectKey = projectIdentityKeyForSession(session);
+    const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
+    if (!comparisonKey) continue;
+    let list = extraIdsByComparisonKey.get(comparisonKey);
+    if (!list) {
+      list = [];
+      extraIdsByComparisonKey.set(comparisonKey, list);
+    }
+    list.push(session.id);
+  }
+  if (extraIdsByComparisonKey.size === 0) return projects as ProjectNode[];
+  return projects.map((project) => {
+    if (project.deviceLinkDeviceId != null) return project;
+    const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+    const extraIds = comparisonKey ? extraIdsByComparisonKey.get(comparisonKey) : undefined;
+    if (!extraIds || extraIds.length === 0) return project;
+    return { ...project, searchableExtraSessionIds: extraIds };
+  });
+}
+
+export function projectSearchSessionIds(
+  project: Pick<ProjectNode, 'sessions' | 'searchableExtraSessionIds'>,
+): string[] {
+  const baseIds = project.sessions.map((session) => session.id);
+  if (!project.searchableExtraSessionIds?.length) return baseIds;
+  return [...new Set([...baseIds, ...project.searchableExtraSessionIds])];
 }
 
 export interface ProjectGroupsResult {
   pinned: Session[];
   dialogues: Session[];
-  /** 按伙伴分的组,按最近活动倒序。 */
-  bots: BotGroupNode[];
   unclassified: Session[];
   projects: ProjectNode[];
 }
 
 export interface GroupSessionsOptions {
   projectAliases?: ReadonlyMap<string, string> | Record<string, string>;
-  /**
-   * Build a project catalogue that also contains individually pinned sessions.
-   * The normal sidebar keeps this false so a pinned conversation only appears
-   * once; project pinning uses true so the project itself does not disappear
-   * when every conversation inside it is pinned.
-   */
+  remoteProjectAliases?: ProjectAliasesByDevice;
+  projectAliasMembers?: readonly Session[];
   includePinnedInProjects?: boolean;
-  /** Resource catalogues include created project sessions even before their first message. */
   includeDraftsInProjects?: boolean;
-  /** 与会话生命周期解耦的本地项目目录，用于保留零会话项目。 */
+  provisionalDraftTaskId?: string | null;
   persistentLocalProjects?: readonly PersistentLocalProject[];
-  /** 本地路径身份比较所需的平台；Windows 盘符与 UNC 路径忽略大小写。 */
+  persistentRemoteProjects?: readonly PersistentRemoteProject[];
+  includeEmptyRemoteProjects?: boolean;
   localPlatform?: string;
-  /**
-   * sessionId → 它属于哪个伙伴。
-   *
-   * 不给(或某条会话不在表里)时,伙伴任务按普通会话走原来的分组 —— 这是刻意的
-   * 降级:伙伴档案还没加载完的那一瞬间,宁可让任务落到未分类,也不能让它**整个
-   * 消失**。会话本身不带 botId,归属只有伙伴档案知道。
-   */
-  botOwnerBySessionId?: ReadonlyMap<string, BotSessionOwner>;
 }
 
 export interface PersistentLocalProject {
   workingDir: string;
   lastUsedAt: string;
-  /** 全量本地会话历史中的 agentKind；用于区分真正空项目与 vendor 不匹配。 */
   knownAgentKinds: readonly string[];
+}
+
+export interface PersistentRemoteProject extends PersistentLocalProject {
+  deviceLinkDeviceId: string;
+  deviceLinkDeviceName: string;
+  deviceLinkConnectionStatus: NonNullable<Session['deviceLinkConnectionStatus']>;
 }
 
 export interface RecentLocalProjectEntry {
   path: string;
   lastUsedAt: string;
-  /** 持久层从包含软删除行的会话历史聚合出的 agentKind。 */
   knownAgentKinds?: readonly string[];
 }
 
-/* ============================== normalize ============================== */
-
-/**
- * 归一化 workingDir。
- * - null/undefined/空字符串 → null
- * - 反斜杠 → 正斜杠
- * - 去除末尾 `/`，但保留单一根（`/` 或 `D:/`）
- * - **worktree 归一**：`<repo>/.cindy-worktrees/<name>`（兼容历史
- *   `.xdt-worktrees`）/ `<repo>/.worktrees/<name>` /
- *   `<repo>/.claude/worktrees/<name>` → `<repo>`
- *   （schedule / issue-triage / imported Codex session 的实际 cwd 可能是 worktree
- *    子目录，sidebar 分组应当归到 baseRepo，否则每个 worktree 一个独立 group。
- *    本函数仅用于 displayName / 分组键，IO 路径仍读 session.workingDir 原值。）
- */
 export const normalizeWorkingDir = normalizeWorkingDirForGrouping;
 
 export function buildPersistentLocalProjects(
@@ -195,7 +145,7 @@ export function buildPersistentLocalProjects(
   const knownKindsByComparisonKey = new Map<string, Set<string>>();
   for (const session of sessions) {
     if (
-      session.workspaceKind === 'dialogue' ||
+      (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) ||
       isOrcaWorkerSession(session) ||
       session.remoteHostId != null ||
       session.deviceLinkDeviceId != null
@@ -232,24 +182,25 @@ export function filterPersistentLocalProjectsByLastActivity(
   cutoffMs: number | null,
 ): readonly PersistentLocalProject[] {
   if (cutoffMs === null) return projects;
-  // With an activity filter, only matching tasks may introduce a project group.
-  // A recently registered directory alone is not evidence of task activity.
   return [];
 }
 
 export function persistentProjectMatchesVendor(
-  project: Pick<ProjectNode, 'isPersistentLocal' | 'persistentLocalKnownAgentKinds'>,
-  vendor: string,
+  project: Pick<ProjectNode, 'isPersistentLocal' | 'isPersistentRemote' | 'persistentKnownAgentKinds'>,
+  vendor: string | ((session: { agentKind: string }) => boolean),
 ): boolean {
-  if (!project.isPersistentLocal) return false;
-  const knownKinds = project.persistentLocalKnownAgentKinds ?? [];
-  return knownKinds.length === 0 || knownKinds.includes(vendor);
+  if (!project.isPersistentLocal && !project.isPersistentRemote) return false;
+  const knownKinds = project.persistentKnownAgentKinds ?? [];
+  if (knownKinds.length === 0) return true;
+  return typeof vendor === 'string'
+    ? knownKinds.includes(vendor)
+    : knownKinds.some((agentKind) => vendor({ agentKind }));
 }
 
 export function projectIdentityKeyForSession(
-  session: Pick<Session, 'workingDir' | 'remoteHostId' | 'deviceLinkDeviceId'>,
+  session: Pick<Session, 'workingDir' | 'projectDir' | 'companion' | 'remoteHostId' | 'deviceLinkDeviceId'>,
 ): string | null {
-  const workingDir = normalizeWorkingDir(session.workingDir);
+  const workingDir = normalizeWorkingDir(sessionTaskProjectDirectory(session));
   if (workingDir == null) return null;
   if (session.deviceLinkDeviceId)
     return deviceLinkProjectKey(session.deviceLinkDeviceId, workingDir);
@@ -261,7 +212,7 @@ export function projectIdentityKeyForSession(
 }
 
 export function getProjectIdentity(session: Session): ProjectIdentity | null {
-  const workingDir = normalizeWorkingDir(session.workingDir);
+  const workingDir = normalizeWorkingDir(sessionTaskProjectDirectory(session));
   if (workingDir == null) return null;
   if (session.deviceLinkDeviceId) {
     return {
@@ -281,60 +232,6 @@ export function getProjectIdentity(session: Session): ProjectIdentity | null {
     deviceLinkDeviceName: null,
     deviceLinkConnectionStatus: null,
   };
-}
-
-/* ============================== displayName ============================== */
-
-/**
- * 根据 workingDir 与全集，提取最短可识别的 displayName。
- * 算法（按 prod_spec F-PJ-2 扩展）：
- *   1. 取 basename
- *   2. 若全集内无其他 workingDir 的 basename 与之相同 → 1 段
- *   3. 否则逐步加上父目录段，直到不冲突；若完整路径仍冲突，则接受完整路径
- *
- * minSegments：从该段数起步搜索（默认 1）。groupSessions 在"先创建保留 basename"
- * 规则下，会把后创建的同名 Project 传 minSegments=2，强制至少加上 parent 段。
- */
-export function extractDisplayName(
-  workingDir: string,
-  allWorkingDirs: readonly string[],
-  minSegments: number = 1,
-): { name: string; segments: number } {
-  const segs = splitPathSegments(workingDir);
-  const ownSegs = segs;
-  const ownBasename = ownSegs[ownSegs.length - 1] ?? workingDir;
-
-  // 收集其它 workingDir 的逐段拆分
-  const others: string[][] = [];
-  let maxSegments = Math.max(1, ownSegs.length, minSegments);
-  for (const w of allWorkingDirs) {
-    if (w === workingDir) continue;
-    const parts = splitPathSegments(w);
-    if (parts.length > 0) {
-      others.push(parts);
-      maxSegments = Math.max(maxSegments, parts.length);
-    }
-  }
-
-  for (let n = minSegments; n <= maxSegments; n += 1) {
-    const myTail = tailJoin(ownSegs, n);
-    const collision = others.some((parts) => tailJoin(parts, n) === myTail);
-    if (!collision) {
-      return { name: myTail || ownBasename, segments: n };
-    }
-  }
-
-  const fallback = tailJoin(ownSegs, maxSegments) || ownBasename;
-  return { name: fallback, segments: maxSegments };
-}
-
-function splitPathSegments(workingDir: string): string[] {
-  return workingDir.split('/').filter(Boolean);
-}
-
-// 取从尾部往前 N 段（如 segments=2 → `parent/basename`）。
-function tailJoin(parts: readonly string[], n: number): string {
-  return parts.slice(Math.max(0, parts.length - n)).join('/');
 }
 
 interface DisplayNameIndex {
@@ -391,7 +288,7 @@ function extractDisplayNameFromIndex(
   return { name: fallback, segments: maxSegments };
 }
 
-function normalizeProjectAliases(
+export function normalizeProjectAliases(
   raw: GroupSessionsOptions['projectAliases'],
   localPlatform: string,
 ): Map<string, string> {
@@ -416,25 +313,16 @@ function getRequiredMapValue<K, V>(map: ReadonlyMap<K, V>, key: K, label: string
   return value;
 }
 
-/* ============================== comparators ============================== */
-
 const toMs = (iso: string | null | undefined): number => {
   if (!iso) return 0;
   const t = new Date(iso).getTime();
   return Number.isFinite(t) ? t : 0;
 };
 
-/**
- * 排序时间轴：以 userSendAt（用户最近一次按下发送）为主键。
- * - userSendAt 存在时只认它 —— agent 回复 / /clear 等只 bump
- *   updatedAt 的路径不再重排列表，会话顺序稳定跟随"用户上次发送"。
- * - userSendAt == null 时回落到 updatedAt：兼容 touchUserSendInDb 失败的 scheduler fire
- *   与从未发送过的草稿会话，避免这类会话因取 0 沉到列表最底。
- */
 const sortTimeMs = (s: Session): number =>
-  s.userSendAt != null ? toMs(s.userSendAt) : toMs(s.updatedAt);
+  toMs(getSessionListActivityAt(s));
 
-const sortTimeIso = (s: Session): string => s.userSendAt ?? s.updatedAt;
+const sortTimeIso = (s: Session): string => getSessionListActivityAt(s);
 
 export const compareSessionsBySortTimeDesc = (a: Session, b: Session): number =>
   sortTimeMs(b) - sortTimeMs(a);
@@ -445,39 +333,24 @@ export const comparePinnedByPinnedAtDesc = (a: Session, b: Session): number =>
 export const compareProjectsByLatestSessionDesc = (a: ProjectNode, b: ProjectNode): number =>
   toMs(b.latestActivityAt) - toMs(a.latestActivityAt);
 
-/**
- * Status 优先级：active < archived < deleted（数字越小越靠前）。
- * 'deleted' 通常已被服务端过滤掉不出现在列表里，给它最低优先级只是兜底。
- */
 const statusRank = (s: Session): number => {
   if (s.status === 'active') return 0;
   if (s.status === 'archived') return 1;
   return 2;
 };
 
-/** 组内 session 排序：active 在 archived 之上，同状态按 sortTime desc。 */
 export const compareSessionsByStatusThenSortTimeDesc = (a: Session, b: Session): number => {
   const r = statusRank(a) - statusRank(b);
   if (r !== 0) return r;
   return sortTimeMs(b) - sortTimeMs(a);
 };
 
-/** Pinned 排序：active 在 archived 之上，同状态按 pinnedAt desc。 */
 export const comparePinnedByStatusThenPinnedDesc = (a: Session, b: Session): number => {
   const r = statusRank(a) - statusRank(b);
   if (r !== 0) return r;
   return toMs(b.pinnedAt) - toMs(a.pinnedAt);
 };
 
-/**
- * 全量置顶 session 的 id,按**置顶段同一排序**(active 优先 → pinnedAt desc)。
- * 供侧边栏拖拽落定时计算持久化顺序的 baseline:必须与用户看到的置顶段顺序一致,否则首次在
- * 过滤态(按机器 / vendor)拖拽、manualPinnedOrder 还空时,被过滤掉的隐藏置顶项会因 baseline
- * 顺序(原始 sessions 是 updatedAt desc)≠ 展示顺序而在切回时跳位。
- * 入参传**未过滤**的会话(本地 + 全部远程)。**含归档置顶**(status=All/Archived 视图下置顶段会
- * 展示归档置顶,排除它们会让在这些视图拖拽时丢掉归档置顶的持久化顺序);comparePinnedByStatusThenPinnedDesc
- * 已把 active 排在 archived 之前,与 groupSessions 的 pinned 段口径一致。仅排除 orca worker。
- */
 export function pinnedSessionIdsInDisplayOrder(sessions: readonly Session[]): string[] {
   return sessions
     .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
@@ -486,64 +359,79 @@ export function pinnedSessionIdsInDisplayOrder(sessions: readonly Session[]): st
     .map((s) => s.id);
 }
 
-/* ============================== aggregator ============================== */
-
-/**
- * 主聚合函数：把扁平 sessions 切成三段。
- *
- * 排序合约：
- *   - pinned          按 status → pinnedAt desc
- *   - dialogues       按 status → sortTime desc
- *   - unclassified    按 status → sortTime desc (sortTime = userSendAt ?? updatedAt)
- *   - projects        按 latestActivityAt desc；组内 sessions 按 status → sortTime desc
- *
- * 草稿判定：workingDir 缺失 OR
- *   (非 scheduler / 非 plugin / 非 Orca lead 且 userSendAt == null AND _count.messages === 0)
- *   → 归未分类。scheduler session 的归属由自动化任务配置决定，刚绑定时可能
- *   还没落 user prompt/message count，不能按用户手动草稿处理。plugin session
- *   是插件经 workspace 槽为指定目录创建的空会话入口——"零消息落在项目分组"
- *   正是它的产品目的，套草稿规则会让它掉未分类、功能不成立。
- *
- * 异常输入：
- *   - 空数组 / 全 null → 各段返回空数组
- *   - workingDir 异常 → 归到 unclassified
- */
-/**
- * 一组任务里"最近一次活动"。
- *
- * 取全员 sortTime 的最大值,不受组内 active-first 排序影响 —— 否则一个只剩归档
- * 任务的组会被按它较旧的 active 时间下沉,与"最近用过的排前面"这个预期不符。
- */
-function latestActivityOf(list: readonly Session[]): string {
-  let latestMs = 0;
-  let latestIso = '';
-  for (const s of list) {
-    const t = sortTimeMs(s);
-    if (t > latestMs) {
-      latestMs = t;
-      latestIso = sortTimeIso(s);
-    }
-  }
-  return latestIso;
-}
-
 export function groupSessions(
   sessions: readonly Session[],
   options: GroupSessionsOptions = {},
 ): ProjectGroupsResult {
   const localPlatform = options.localPlatform ?? '';
   const aliases = normalizeProjectAliases(options.projectAliases, localPlatform);
-  if ((!sessions || sessions.length === 0) && !options.persistentLocalProjects?.length) {
-    return { pinned: [], dialogues: [], bots: [], unclassified: [], projects: [] };
+  if ((!sessions || sessions.length === 0) && !options.persistentLocalProjects?.length
+    && !options.persistentRemoteProjects?.length) {
+    return { pinned: [], dialogues: [], unclassified: [], projects: [] };
   }
 
-  // 1. Pinned —— active 在 archived 之上，同状态按 pinnedAt desc
+  const remoteComparisonKey = (deviceId: string, workingDir: string) => {
+    const platform = options.remoteProjectAliases?.get(deviceId)?.platform
+      ?? (/^[A-Za-z]:\//.test(workingDir) ? 'win32' : '');
+    const normalized = projectKeyComparisonKey(`local:${workingDir}`, platform);
+    return deviceLinkProjectKey(deviceId, normalized?.slice('local:'.length) ?? workingDir);
+  };
+  const remoteRepresentativeByComparison = new Map<
+    string,
+    { projectKey: string; workingDir: string }
+  >();
+  for (const project of options.persistentRemoteProjects ?? []) {
+    const workingDir = normalizeWorkingDir(project.workingDir);
+    if (!workingDir) continue;
+    const deviceId = project.deviceLinkDeviceId;
+    const comparisonKey = remoteComparisonKey(deviceId, workingDir);
+    if (!remoteRepresentativeByComparison.has(comparisonKey)) {
+      remoteRepresentativeByComparison.set(comparisonKey, {
+        projectKey: deviceLinkProjectKey(deviceId, workingDir),
+        workingDir,
+      });
+    }
+  }
+  const aliasMembers = options.projectAliasMembers ?? sessions;
+  const legacyUncKeys = new Set<string>();
+  for (const member of aliasMembers) {
+    const deviceId = member.deviceLinkDeviceId;
+    if (!deviceId || options.remoteProjectAliases?.get(deviceId)?.platform !== 'win32'
+      || member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir)
+      || isOrcaWorkerSession(member)) continue;
+    const workingDir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
+    if (!workingDir?.startsWith('//')) continue;
+    const comparisonKey = remoteComparisonKey(deviceId, workingDir);
+    if (!remoteRepresentativeByComparison.has(comparisonKey) || legacyUncKeys.has(comparisonKey)) continue;
+    legacyUncKeys.add(comparisonKey);
+    remoteRepresentativeByComparison.set(comparisonKey, {
+      projectKey: deviceLinkProjectKey(deviceId, workingDir),
+      workingDir,
+    });
+  }
+  const remoteRepresentative = (deviceId: string, workingDir: string) =>
+    remoteRepresentativeByComparison.size > 0
+      ? remoteRepresentativeByComparison.get(remoteComparisonKey(deviceId, workingDir))
+      : undefined;
+
+  const aliasMembersByProject = new Map<string, Session[]>();
+  for (const member of aliasMembers) {
+    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || isOrcaWorkerSession(member)
+      || !member.deviceLinkDeviceId) continue;
+    const dir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
+    if (!dir) continue;
+    const key = remoteRepresentative(member.deviceLinkDeviceId, dir)?.projectKey
+      ?? deviceLinkProjectKey(member.deviceLinkDeviceId, dir);
+    const members = aliasMembersByProject.get(key);
+    if (members) members.push(member);
+    else aliasMembersByProject.set(key, [member]);
+  }
+
   const pinned = sessions
-    .filter((s) => s.pinnedAt != null)
+    .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
     .slice()
     .sort(comparePinnedByStatusThenPinnedDesc);
 
-  // 2. 剩余 = 未 pin 的
   const remaining = options.includePinnedInProjects
     ? sessions
     : sessions.filter((s) => s.pinnedAt == null);
@@ -562,41 +450,21 @@ export function groupSessions(
     }
   }
 
-  // 3. 按 normalize 后 workingDir 分组
-  // 草稿判定主线：userSendAt == null（用户从未按下发送）。
-  // 兜底：_count.messages === 0 —— userSendAt 依赖 sendMessage → SDK echo →
-  // main 落库这条链，链中任一环出错（API Key 失效 / 子进程崩 / 老数据漏 backfill）
-  // 都会留下"有消息但 userSendAt 没写上"的孤儿。物理上 messages 表有 row 是更
-  // 可靠的"非空"证据，避免把这类孤儿错判成草稿堆到未分类。
-  // scheduler 会话不套这条草稿规则：它由自动化任务显式绑定 workingDir，且
-  // session-bound 事件可能早于 user prompt/message count 落库。
-  // plugin 会话(workspace 槽)同样豁免:它就是插件为目录准备的零消息会话
-  // 入口,创建时目录已经过用户授权,落项目分组是功能本身。
   const unclassified: Session[] = [];
   const dialogues: Session[] = [];
-  const botSessions = new Map<string, Session[]>();
-  const botOwners = new Map<string, BotSessionOwner>();
   const groups = new Map<string, Session[]>();
   const identityByKey = new Map<string, ProjectIdentity>();
   for (const s of remaining) {
-    if (s.workspaceKind === 'dialogue') {
+    if (isOrcaWorkerSession(s)) continue;
+    if (s.workspaceKind === 'dialogue' && !s.companion?.taskProjectDir) {
       dialogues.push(s);
       continue;
     }
-    // 伙伴的任务归伙伴,不按工作目录散进项目组 —— 一个伙伴可以在多个项目里干活,
-    // 按目录分只会把同一个伙伴的对话切碎到几个组里。
-    const owner = options.botOwnerBySessionId?.get(s.id);
-    if (owner) {
-      const arr = botSessions.get(owner.botId);
-      if (arr) arr.push(s);
-      else botSessions.set(owner.botId, [s]);
-      if (!botOwners.has(owner.botId)) botOwners.set(owner.botId, owner);
-      continue;
-    }
-    const dir = normalizeWorkingDir(s.workingDir);
+    const dir = normalizeWorkingDir(sessionTaskProjectDirectory(s));
     const noPhysicalMessages = (s._count?.messages ?? 0) === 0;
     const isOrcaLead = isOrcaLeadSession(s);
-    const isAutoPlacedSession = s.source === 'scheduler' || s.source === 'plugin';
+    const isAutoPlacedSession =
+      !!s.companion?.taskProjectDir || s.source === 'scheduler' || s.source === 'plugin' || s.id === options.provisionalDraftTaskId;
     if (
       dir == null ||
       (!options.includeDraftsInProjects &&
@@ -607,12 +475,10 @@ export function groupSessions(
     ) {
       unclassified.push(s);
     } else {
-      const isDeviceLink = !!s.deviceLinkDeviceId;
-      // device-link 远程会话也归 'remote' scope(复用隐藏本机 FS 入口的渲染分支),
-      // 但用独立 device: key,且不带 remoteHostId(与 SSH 维度互斥)。
-      const scope: ProjectScope = isDeviceLink || s.remoteHostId ? 'remote' : 'local';
-      let projectKey = isDeviceLink
-        ? deviceLinkProjectKey(s.deviceLinkDeviceId as string, dir)
+      const deviceId = s.deviceLinkDeviceId;
+      const scope: ProjectScope = deviceId || s.remoteHostId ? 'remote' : 'local';
+      let projectKey = deviceId
+        ? deviceLinkProjectKey(deviceId, dir)
         : projectIdentityKey(scope, dir, s.remoteHostId ?? null);
       let identityWorkingDir = dir;
       if (scope === 'local') {
@@ -624,8 +490,13 @@ export function groupSessions(
           projectKey = representative.projectKey;
           identityWorkingDir = representative.workingDir;
         } else if (comparisonKey) {
-          // Filtered views have no persistent seeds; tasks still share path identity.
           localRepresentativeByComparison.set(comparisonKey, { projectKey, workingDir: dir });
+        }
+      } else if (deviceId) {
+        const representative = remoteRepresentative(deviceId, dir);
+        if (representative) {
+          projectKey = representative.projectKey;
+          identityWorkingDir = representative.workingDir;
         }
       }
       const arr = groups.get(projectKey);
@@ -635,10 +506,10 @@ export function groupSessions(
         identityByKey.set(projectKey, {
           scope,
           workingDir: identityWorkingDir,
-          remoteHostId: isDeviceLink ? null : (s.remoteHostId ?? null),
-          deviceLinkDeviceId: isDeviceLink ? (s.deviceLinkDeviceId as string) : null,
-          deviceLinkDeviceName: isDeviceLink ? (s.deviceLinkDeviceName ?? null) : null,
-          deviceLinkConnectionStatus: isDeviceLink
+          remoteHostId: deviceId ? null : (s.remoteHostId ?? null),
+          deviceLinkDeviceId: deviceId || null,
+          deviceLinkDeviceName: deviceId ? (s.deviceLinkDeviceName ?? null) : null,
+          deviceLinkConnectionStatus: deviceId
             ? (s.deviceLinkConnectionStatus ?? 'connected')
             : null,
         });
@@ -649,6 +520,16 @@ export function groupSessions(
   const persistentProjectKeys = new Set<string>();
   const persistentLastUsedByKey = new Map<string, string>();
   const persistentKnownAgentKindsByKey = new Map<string, Set<string>>();
+  const registerProject = (key: string, project: PersistentLocalProject) => {
+    persistentProjectKeys.add(key);
+    const current = persistentLastUsedByKey.get(key);
+    if (!current || toMs(project.lastUsedAt) > toMs(current)) {
+      persistentLastUsedByKey.set(key, project.lastUsedAt);
+    }
+    const knownKinds = persistentKnownAgentKindsByKey.get(key) ?? new Set<string>();
+    for (const agentKind of project.knownAgentKinds) knownKinds.add(agentKind);
+    persistentKnownAgentKindsByKey.set(key, knownKinds);
+  };
   const localProjectKeyByComparison = new Map<string, string>();
   for (const [projectKey, identity] of identityByKey) {
     if (identity.scope !== 'local') continue;
@@ -673,53 +554,37 @@ export function groupSessions(
       });
       if (comparisonKey) localProjectKeyByComparison.set(comparisonKey, projectKey);
     }
-    persistentProjectKeys.add(projectKey);
-    const current = persistentLastUsedByKey.get(projectKey);
-    if (!current || toMs(project.lastUsedAt) > toMs(current)) {
-      persistentLastUsedByKey.set(projectKey, project.lastUsedAt);
+    registerProject(projectKey, project);
+  }
+  for (const project of options.persistentRemoteProjects ?? []) {
+    const workingDir = normalizeWorkingDir(project.workingDir);
+    if (!workingDir) continue;
+    const representative = remoteRepresentative(project.deviceLinkDeviceId, workingDir);
+    if (!representative) continue;
+    const key = representative.projectKey;
+    if (!groups.has(key)) {
+      if (options.includeEmptyRemoteProjects === false) continue;
+      groups.set(key, []);
+      identityByKey.set(key, { ...project, workingDir: representative.workingDir, scope: 'remote', remoteHostId: null });
     }
-    let knownKinds = persistentKnownAgentKindsByKey.get(projectKey);
-    if (!knownKinds) {
-      knownKinds = new Set<string>();
-      persistentKnownAgentKindsByKey.set(projectKey, knownKinds);
+    if (options.includeEmptyRemoteProjects !== false) {
+      registerProject(key, project);
+      const knownKinds = persistentKnownAgentKindsByKey.get(key);
+      for (const member of aliasMembersByProject.get(key) ?? []) {
+        knownKinds?.add(member.agentKind ?? 'cc');
+      }
     }
-    for (const agentKind of project.knownAgentKinds) knownKinds.add(agentKind);
   }
 
-  // 4. unclassified 排序 —— active 在 archived 之上，同状态按 sortTime desc
   dialogues.sort(compareSessionsByStatusThenSortTimeDesc);
   unclassified.sort(compareSessionsByStatusThenSortTimeDesc);
 
-  // 4b. 伙伴组:组内与项目组同一套排序,组间按最近活动倒序。
-  const bots: BotGroupNode[] = [];
-  for (const [botId, list] of botSessions) {
-    const owner = botOwners.get(botId);
-    if (!owner) continue;
-    list.sort(compareSessionsByStatusThenSortTimeDesc);
-    bots.push({
-      botId,
-      displayName: owner.displayName,
-      avatar: owner.avatar,
-      avatarColor: owner.avatarColor,
-      sessions: list,
-      latestActivityAt: latestActivityOf(list),
-    });
-  }
-  bots.sort(
-    (a, b) => toMs(b.latestActivityAt) - toMs(a.latestActivityAt) || a.botId.localeCompare(b.botId),
-  );
-
-  // 5. 同名消歧 — "先创建优先"：在每个 basename 相同的 dir 集合里，按
-  //    "该 dir 下最早 createdAt 的 Session 升序"排序，排序第一的获胜者保留纯
-  //    basename（minSegments=1），其余强制 minSegments=2 触发 parent 追溯。
-  //    createdAt 缺失时回退到 dir 字符串字典序，保证确定性。
   const allProjectKeys = Array.from(groups.keys());
   const allDisplayDirs = allProjectKeys.map(
     (projectKey) => identityByKey.get(projectKey)?.workingDir ?? projectKey,
   );
   const minSegByDir = new Map<string, number>();
 
-  // 5a. 先按 basename 分桶
   const dirsByBasename = new Map<string, string[]>();
   for (const projectKey of allProjectKeys) {
     const identity = identityByKey.get(projectKey);
@@ -731,14 +596,11 @@ export function groupSessions(
     else dirsByBasename.set(basename, [projectKey]);
   }
 
-  // 5b. 每个 basename 桶内确定获胜者
   for (const [, dirsInBucket] of dirsByBasename) {
     if (dirsInBucket.length === 1) {
-      // 唯一 basename，无需消歧；走默认 minSegments=1
       minSegByDir.set(dirsInBucket[0], 1);
       continue;
     }
-    // 计算每个 dir 下"最早 createdAt"
     const earliestCreatedByDir = new Map<string, number>();
     for (const dir of dirsInBucket) {
       const sess = getRequiredMapValue(groups, dir, 'session group');
@@ -747,7 +609,6 @@ export function groupSessions(
         const t = toMs(s.createdAt);
         if (t > 0 && t < earliest) earliest = t;
       }
-      // createdAt 全缺失 → Infinity，会被排到最后；用 dir 字典序作为 tie-breaker
       earliestCreatedByDir.set(dir, earliest);
     }
     const sortedBucket = dirsInBucket.slice().sort((a, b) => {
@@ -756,27 +617,17 @@ export function groupSessions(
       if (da !== db) return da - db;
       return a < b ? -1 : a > b ? 1 : 0;
     });
-    // 第一名获胜：保留 basename
     minSegByDir.set(sortedBucket[0], 1);
-    // 其余：强制至少 2 段
     for (let i = 1; i < sortedBucket.length; i += 1) {
       minSegByDir.set(sortedBucket[i], 2);
     }
   }
 
-  // 5c. 构造 ProjectNode
-  //  - 获胜者 (minSeg=1)：即使 basename 与其他 dir 冲突也强制保留 1 段（先创建优先）
-  //  - 非获胜者 (minSeg=2)：通过 extractDisplayName 走至少 2 段的消歧
-  //  - 唯一 basename (minSeg=1)：走默认 1 段（无冲突自然 1 段返回）
   const displayNameIndex = buildDisplayNameIndex(allDisplayDirs);
   const projects: ProjectNode[] = [];
   for (const [projectKey, sess] of groups) {
     const identity = identityByKey.get(projectKey);
-    // 组内排序：active 优先 + sortTime desc（filter='all' 下 archived 自然沉到底）
     const sorted = sess.slice().sort(compareSessionsByStatusThenSortTimeDesc);
-    // latestActivityAt 取"全员里 sortTime 最大"——project 间排序按真实最近活跃时间，
-    // 不被 active-first 的组内排序污染（否则只有 archived 的 project 会被强行按
-    // 较旧的 active 时间下沉，与用户预期不符）。
     let latestIso = persistentLastUsedByKey.get(projectKey) ?? '';
     let latestMs = toMs(latestIso);
     for (const s of sess) {
@@ -788,8 +639,6 @@ export function groupSessions(
     }
     const minSeg = minSegByDir.get(projectKey) ?? 1;
 
-    // 同名桶里被标记为获胜者的 dir：直接给 1 段 basename，绕过 extractDisplayName
-    // 的"冲突自动升段"行为。判断方式：minSeg=1 且 basename 在桶中数量 >1（同名）
     const workingDir = identity?.workingDir ?? projectKey;
     const segsArr = splitPathSegments(workingDir);
     const ownBasename = segsArr[segsArr.length - 1] ?? workingDir;
@@ -798,7 +647,13 @@ export function groupSessions(
 
     let name: string;
     let segments: number;
-    const alias = aliases.get(projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey);
+    const aliasMembers = aliasMembersByProject.get(projectKey) ?? sess;
+    const alias = aliases.get(projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey)
+      ?? (options.remoteProjectAliases
+        ? resolveProjectAliasForSessions(aliasMembers.length > 0 || !identity?.deviceLinkDeviceId
+          ? aliasMembers
+          : [{ workingDir, deviceLinkDeviceId: identity.deviceLinkDeviceId }], options.remoteProjectAliases)
+        : null);
     if (alias) {
       name = alias;
       segments = 0;
@@ -823,15 +678,15 @@ export function groupSessions(
       segments,
       sessions: sorted,
       latestActivityAt: latestIso,
-      isPersistentLocal: persistentProjectKeys.has(projectKey) || undefined,
-      persistentLocalKnownAgentKinds: persistentProjectKeys.has(projectKey)
+      isPersistentLocal: (identity?.scope === 'local' && persistentProjectKeys.has(projectKey)) || undefined,
+      isPersistentRemote: (identity?.scope === 'remote' && persistentProjectKeys.has(projectKey)) || undefined,
+      persistentKnownAgentKinds: persistentProjectKeys.has(projectKey)
         ? Array.from(persistentKnownAgentKindsByKey.get(projectKey) ?? []).sort()
         : undefined,
     });
   }
 
-  // 6. Project 间排序
   projects.sort(compareProjectsByLatestSessionDesc);
 
-  return { pinned, dialogues, bots, unclassified, projects };
+  return { pinned, dialogues, unclassified, projects };
 }

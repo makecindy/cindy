@@ -28,7 +28,6 @@ function outputIndexOf(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-/** Ordinary deltas remain upstream previews; only authoritative completions are repaired. */
 export function createResponsesFunctionToolRepairBlockRewrite(
   schemas: FunctionCallRepairSchemas,
   budget?: TranslatorBudget,
@@ -73,7 +72,6 @@ export function createResponsesFunctionToolRepairBlockRewrite(
   const register = (item: Record<string, unknown>, index: number | undefined): Identity | undefined => {
     const itemId = typeof item.id === "string" && item.id ? item.id : undefined;
     if (itemId === undefined && index === undefined) return undefined;
-    // Repeated snapshots replace metadata; never retain provider argument bodies here.
     const previous = new Set<Identity>();
     if (itemId !== undefined && byId.has(itemId)) previous.add(byId.get(itemId)!);
     if (index !== undefined && byIndex.has(index)) previous.add(byIndex.get(index)!);

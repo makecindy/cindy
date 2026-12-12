@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CLIENT_PRIMITIVES, botGroupChatDataFromResource } from '@/session/botGroupRemote';
 
 import {
   MOBILE_REMOTE_RESOURCE_PRIMITIVES,
@@ -8,6 +10,8 @@ import {
   listRemoteCollection,
   loadRemoteResourceManifest,
   discoverRemoteHomeCollections,
+  planRemoteHomeCollectionDiscovery,
+  remoteResourceDiscoveryKey,
   remoteResourceDiscoveryTargets,
   isRemoteResourcesUnsupported,
   mergeRemoteCollectionHostShards,
@@ -23,6 +27,99 @@ const targets = [
 ];
 
 describe('remote resource discovery', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('forwards scoped card discovery and paging without changing legacy list requests', async () => {
+    const invoke = vi.fn<RemoteInvoke>().mockResolvedValue({ collectionId: 'plugin-results', revision: '1', items: [] });
+    await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results', undefined, '["s","root"]', 'root::sp1');
+    expect(invoke).toHaveBeenCalledWith('mac-1', 'maker:remote-resources:list', [expect.objectContaining({
+      collectionId: 'plugin-results', query: '["s","root"]', cursor: 'root::sp1', limit: 200,
+    })]);
+    await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results');
+    expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('cursor');
+    expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('query');
+  });
+
+  it('publishes healthy hosts immediately and retries only the failed host until recovery', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let failures = 0;
+    const invoke = vi.fn(async (deviceId: string) => {
+      if (deviceId === 'mac-2' && failures++ < 2) throw new DeviceLinkError('INVOKE_TIMEOUT', 'timed out');
+      return { protocolVersion: 1, collections: [{ id: 'teammates', resourceKind: 'bot', placement: 'home-scope', title: 'Buddies' }] };
+    });
+    const progress = vi.fn();
+    const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, targets, 'en', [], progress, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ targets: [targets[0]] })],
+      expect.objectContaining({ target: targets[0] }));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toEqual([expect.objectContaining({ targets })]);
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['mac-1', 'mac-2', 'mac-2', 'mac-2']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops after three delayed retries when all manifest reads keep timing out', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn(async () => { throw new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'); });
+    const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, [targets[0]], 'en', [], undefined, new AbortController().signal);
+    const rejected = expect(result).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(0);
+    for (const delay of [5000, 15000, 60000]) {
+      const calls = invoke.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(invoke).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoke).toHaveBeenCalledTimes(calls + 1);
+    }
+    await rejected;
+    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['CHANNEL_NOT_ALLOWED', 'ACCESS_REVOKED', 'REMOTE_DISABLED'])('does not retry %s', async (code) => {
+    vi.useFakeTimers();
+    const invoke = vi.fn(async () => { throw new DeviceLinkError(code as 'CHANNEL_NOT_ALLOWED', code); });
+    await discoverRemoteHomeCollections(invoke as RemoteInvoke, [targets[0]], 'en', [], undefined, new AbortController().signal).catch(() => undefined);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['before-start', 'waiting', 'in-flight'] as const)('cancels %s recovery without publishing stale entries', async (phase) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let finish!: (value: unknown) => void;
+    const invoke = vi.fn(async () => {
+      if (phase === 'waiting') throw new DeviceLinkError('INVOKE_TIMEOUT', 'timed out');
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const progress = vi.fn();
+    if (phase === 'before-start') controller.abort();
+    const result = discoverRemoteHomeCollections(invoke as RemoteInvoke, [targets[0]], 'en', [], progress, controller.signal).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    if (phase === 'waiting') expect(vi.getTimerCount()).toBe(1);
+    controller.abort();
+    if (phase === 'in-flight') finish({ protocolVersion: 1, collections: [{ id: 'teammates', resourceKind: 'bot', placement: 'home-scope', title: 'Stale' }] });
+    await result;
+    await vi.advanceTimersByTimeAsync(100000);
+    expect(invoke).toHaveBeenCalledTimes(phase === 'before-start' ? 0 : 1);
+    expect(progress).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retains bounded collection capability actions from the Host manifest', async () => {
+    const invoke = vi.fn(async () => ({ protocolVersion: 1, collections: [{
+      id: 'plugins', resourceKind: 'plugin', title: 'Plugins', actions: [{ id: 'management:snapshot', label: 'Manage' }],
+    }] })) as RemoteInvoke;
+    const manifest = await loadRemoteResourceManifest(invoke, targets[0]);
+    expect(manifest?.collections[0].actions).toEqual([{ id: 'management:snapshot', label: 'Manage' }]);
+  });
   it('omits desktop routines from live discovery and offline fallback while keeping other collections', async () => {
     const collections = [
       { id: 'routines', title: '例行任务', resourceKind: 'routine', placement: 'home-scope', targets },
@@ -51,7 +148,7 @@ describe('remote resource discovery', () => {
   });
 
   it('keeps a discovered offline host while excluding revoked and disabled hosts', async () => {
-    const previous = [{ id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets }];
+    const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets }];
     const selected = remoteResourceDiscoveryTargets([
       { deviceId: 'mac-1', name: 'Studio', canOpen: false, state: 'offline' },
       { deviceId: 'mac-2', name: 'Laptop', canOpen: false, state: 'access_revoked' },
@@ -64,8 +161,35 @@ describe('remote resource discovery', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each(['offline', 'recent', 'removed'] as const)('reconciles unlinked hosts without network calls when survivors are %s', async (state) => {
+    const remaining = { deviceId: 'mac-1', deviceName: 'Renamed Studio' };
+    const visible = state === 'removed' ? [] : [{
+      deviceId: remaining.deviceId,
+      name: remaining.deviceName,
+      canOpen: state === 'recent',
+      state: state === 'offline' ? 'offline' : 'online',
+    }];
+    const previous = [
+      { id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets },
+      { id: 'plugin-results', title: 'Results', resourceKind: 'result', placement: 'home-scope', targets: [targets[1]] },
+    ];
+    const planned = planRemoteHomeCollectionDiscovery(
+      remoteResourceDiscoveryTargets(visible, previous), previous, new Map([['mac-1', 10_000]]), 25_000, 30_000,
+    );
+    expect(planned).toEqual(state === 'removed' ? [] : [{ ...remaining, offline: true }]);
+    const invoke = vi.fn(async () => { throw new Error('Unexpected manifest request'); });
+    const publish = vi.fn();
+    const reconciled = await discoverRemoteHomeCollections(invoke, planned!, 'en', previous, publish);
+    expect(reconciled).toEqual(state === 'removed' ? [] : [{ ...previous[0], targets: [remaining] }]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(reconciled, null);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(planRemoteHomeCollectionDiscovery(
+      remoteResourceDiscoveryTargets(visible, reconciled), reconciled, new Map([['mac-1', 10_000]]), 25_000, 30_000,
+    )).toBeNull();
+  });
+
   it('refreshes an offline cached host when it comes online and removes an empty manifest', async () => {
-    const previous = [{ id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets }];
+    const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets }];
     const selected = remoteResourceDiscoveryTargets([
       { deviceId: 'mac-1', name: 'Studio', canOpen: true, state: 'online' },
       { deviceId: 'mac-2', name: 'Laptop', canOpen: false, state: 'offline' },
@@ -75,6 +199,23 @@ describe('remote resource discovery', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith('mac-1', 'maker:remote-resources:manifest', expect.any(Array));
     expect(collections).toEqual([{ ...previous[0], iconName: undefined, targets: [targets[1]] }]);
+  });
+
+  it('asks the same computers again only when the discovery targets can differ', () => {
+    const previous = [{ id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets }];
+    const ready = [
+      { deviceId: 'mac-1', name: 'Studio', canOpen: true, state: 'ready', statusDetail: 'now' },
+      { deviceId: 'mac-2', name: 'Laptop', canOpen: false, state: 'offline', statusDetail: '1 min' },
+    ];
+    const busyLater = [{ ...ready[0]!, state: 'busy', statusDetail: 'working' }, { ...ready[1]!, statusDetail: '2 min' }];
+    expect(remoteResourceDiscoveryKey(busyLater)).toBe(remoteResourceDiscoveryKey(ready));
+    expect(remoteResourceDiscoveryTargets(busyLater, previous)).toEqual(remoteResourceDiscoveryTargets(ready, previous));
+    for (const changed of [
+      [{ ...ready[0]!, canOpen: false, state: 'offline' }, ready[1]!],
+      [ready[0]!, { ...ready[1]!, canOpen: true, state: 'ready' }],
+      [{ ...ready[0]!, name: 'Renamed' }, ready[1]!],
+      [ready[0]!],
+    ]) expect(remoteResourceDiscoveryKey(changed)).not.toBe(remoteResourceDiscoveryKey(ready));
   });
 
   it('advertises only primitives implemented by the current mobile shell', () => {
@@ -89,7 +230,7 @@ describe('remote resource discovery', () => {
         resourceKind: 'bot',
         placement: 'home-scope',
         title: {
-          fallback: 'Teammates',
+          fallback: "Buddies",
           translations: { 'zh-CN': '所有伙伴' },
         },
         futureField: deviceId,
@@ -120,10 +261,10 @@ describe('remote resource discovery', () => {
       if (deviceId === 'mac-2') throw new Error('temporarily offline');
       return { protocolVersion: 1, collections: [] };
     }) as RemoteInvoke;
-    const previous = [{ id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets: [targets[0]] }];
+    const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets: [targets[0]] }];
     const progress = vi.fn();
     await expect(discoverRemoteHomeCollections(invoke, targets, 'en', previous, progress)).resolves.toEqual([]);
-    expect(progress).toHaveBeenLastCalledWith([]);
+    expect(progress).toHaveBeenLastCalledWith([], { target: targets[0], manifest: { protocolVersion: 1, collections: [] } });
   });
 
   it('treats an old host as unsupported while retaining collections from newer hosts', async () => {
@@ -166,7 +307,7 @@ describe('remote resource discovery', () => {
     }) as RemoteInvoke;
     const previous = [{
       id: 'teammates',
-      title: 'Teammates',
+      title: "Buddies",
       resourceKind: 'bot',
       placement: 'home-scope',
       targets: [targets[0]],
@@ -300,6 +441,20 @@ it('preserves additive public generation state without interpreting unknown futu
   expect(normalizeRemoteCollectionItems(input({ phase: {}, startedAt: Infinity }), 'teammates')[0].display.generation).toBeUndefined();
 });
 
+it('keeps a teammate conversation snooze only when every time is null or a valid date', () => {
+  const input = (inboxSnooze?: unknown) => ({ items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' },
+    display: { title: 'Cindy', inboxSnooze }, links: [], revision: '1' }] });
+  const read = (value?: unknown) => normalizeRemoteCollectionItems(input(value), 'teammates')[0].display.inboxSnooze;
+  const none = { snoozedUntil: null, snoozedAt: null, userSendAt: null };
+  const set = { snoozedUntil: '9999-12-31T23:59:59.999Z', snoozedAt: '2026-11-20T08:00:00.000Z', userSendAt: null };
+  expect(read(none)).toEqual(none);
+  expect(read({ ...set, extra: 1 })).toEqual(set);
+  expect(read()).toBeUndefined();
+  expect(read({ ...set, snoozedAt: 'soon' })).toBeUndefined();
+  expect(read({ snoozedUntil: set.snoozedUntil })).toBeUndefined();
+  expect(read({ ...set, userSendAt: 1 })).toBeUndefined();
+});
+
 describe('bot group chat block', () => {
   const ref = { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' };
   const response = {
@@ -320,4 +475,52 @@ describe('bot group chat block', () => {
     const resource = await getRemoteResource(invoke, targets[0], ref);
     expect(resource.blocks?.[0]).toEqual({ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '**阿布**: 写好了' });
   });
+
+  it('advertises G2 on group reads and actions and keeps a G1 reply read-only', async () => {
+    const responseFor = (primitive: string, enabled: boolean) => ({ ...response, blocks: [{ ...response.blocks[0],
+      primitive, data: { id: 'g1', name: 'Design review', supportsGroupExecution: enabled, members: [], messages: [] },
+    }] });
+    const transport = vi.fn(async () => responseFor(BOT_GROUP_EXECUTION_PRIMITIVE, true));
+    const invoke = transport as RemoteInvoke;
+    const group = await getRemoteResource(invoke, targets[0], ref, 'en', BOT_GROUP_CLIENT_PRIMITIVES);
+    expect(botGroupChatDataFromResource(group)?.supportsGroupExecution).toBe(true);
+    await invokeRemoteResourceAction(invoke, targets[0], { collectionId: 'bot-groups', resourceRef: ref, actionId: 'stop' });
+    for (const call of transport.mock.calls as unknown as Array<[string, string, [{ client: { primitives: string[] } }]]>) {
+      expect(call[2][0].client.primitives).toContain(BOT_GROUP_EXECUTION_PRIMITIVE);
+    }
+    transport.mockResolvedValueOnce(responseFor(BOT_GROUP_READ_ONLY_PRIMITIVE, false));
+    const oldGroup = await getRemoteResource(invoke, targets[0], ref, 'en', BOT_GROUP_CLIENT_PRIMITIVES);
+    expect(botGroupChatDataFromResource(oldGroup)?.supportsGroupExecution).toBe(false);
+  });
+});
+
+it('preserves optional teammate activity, without interpreting unknown phases', () => {
+  const input = (teammateActivity?: unknown) => ({ items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' },
+    display: { title: 'Cindy', teammateActivity }, links: [], revision: '1' }] });
+  for (const phase of ['needs-interaction', 'completed', 'future-state']) {
+    expect(normalizeRemoteCollectionItems(input({ phase }), 'teammates')[0].display.teammateActivity).toEqual({ phase });
+  }
+  expect(normalizeRemoteCollectionItems(input(), 'teammates')[0].display.teammateActivity).toBeUndefined();
+  expect(normalizeRemoteCollectionItems(input({ phase: {} }), 'teammates')[0].display.teammateActivity).toBeUndefined();
+});
+
+it('skips recently validated targets during home collection discovery while probing new or stale ones', () => {
+  const validatedAt = new Map([['mac-1', 10_000], ['mac-2', 5_000]]);
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 25_000, 30_000)).toBeNull();
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 35_000, 30_000)).toEqual([
+    { ...targets[0], offline: true },
+    targets[1],
+  ]);
+  const third = { deviceId: 'mac-3', deviceName: 'Mini' };
+  expect(planRemoteHomeCollectionDiscovery(
+    [...targets, third],
+    [],
+    validatedAt,
+    25_000,
+    30_000,
+  )).toEqual([
+    { ...targets[0], offline: true },
+    { ...targets[1], offline: true },
+    third,
+  ]);
 });

@@ -1,8 +1,5 @@
 #!/usr/bin/env node
 /* global process, URL, window, Image, Blob, document, Buffer, console */
-// Real production components + Mermaid + browser decoding/canvas. Only the
-// native clipboard sink is replaced. No Electron, account, disk media or network.
-// node apps/desktop/scripts/check-mermaid-copy.mjs [Chromium path] [source file] [evidence directory]
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -13,6 +10,7 @@ import postcss from 'postcss';
 import tailwind from 'tailwindcss';
 import loadConfig from 'tailwindcss/loadConfig.js';
 import { chromium } from 'playwright-core';
+import { urlAssets } from './ui-page/build.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const renderer = path.join(desktop, 'src/renderer');
@@ -47,8 +45,10 @@ try {
     platform: 'browser',
     jsx: 'automatic',
     tsconfig: path.join(desktop, 'tsconfig.json'),
+    plugins: [urlAssets()],
     loader: {
       '.svg': 'dataurl',
+      '.gif': 'dataurl',
       '.png': 'dataurl',
       '.woff2': 'dataurl',
       '.woff': 'dataurl',
@@ -56,7 +56,9 @@ try {
     },
     define: { 'import.meta.env.PROD': 'true', 'import.meta.env.DEV': 'false' },
   });
-  const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
+  const script = bundle.outputFiles.find(
+    (file) => path.basename(file.path) === 'mermaid-copy.js',
+  ).text;
   const styles =
     css +
     bundle.outputFiles
@@ -70,8 +72,6 @@ try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 1000 } });
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
-  // This is stricter than production network policy; same data: image allowance,
-  // no inline scripts and no bypassCSP / disable-web-security / clipboard grants.
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== 'http://fixture.local') return route.abort();
@@ -126,8 +126,6 @@ try {
           ctx.drawImage(image, 0, 0);
           const svg = document.querySelector(selector);
           const svgRect = svg.getBoundingClientRect();
-          // Each HTML label's interior must contain actual rendered glyphs, not
-          // just an empty rectangle. Compare pixel variation inside its bounds.
           const labelPixels = [...svg.querySelectorAll('.nodes foreignObject')].map((node) => {
             const r = node.getBoundingClientRect();
             const x = Math.max(
@@ -182,8 +180,6 @@ try {
   for (const simplified of [false, true]) {
     for (const dark of [false, true]) {
       await mount(simplified, dark);
-      // Independent control: the old raw HTML-as-SVG algorithm fails before
-      // clipboard access. No mocked Mermaid/image/canvas success path.
       const oldFailure = await page.evaluate(async (selector) => {
         const rawSvg = document.querySelector(selector).outerHTML;
         const image = new Image();
@@ -237,7 +233,6 @@ try {
       await page.waitForFunction(() => document.body.style.overflow !== 'hidden');
     }
   }
-  // Native failures remain localized, never become false copied feedback.
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko']) {
     await mount(true, false, locale);
     await page.evaluate(() => window.fixture.setRejectCopy(true));
@@ -279,7 +274,6 @@ try {
     ),
   );
   await page.evaluate(() => window.fixture.setDecodeFailure(false));
-  // The third shared consumer: actual CodeMirror Mermaid preview toolbar.
   await mount();
   await page.evaluate((raw) => window.fixture.renderEditor(raw), raw);
   await page.waitForSelector('#editor svg .nodes foreignObject');
@@ -292,6 +286,44 @@ try {
     .click();
   await copyCount(1);
   await validatePng('#editor svg[viewBox]:not([class*="lucide"])');
+  await page.evaluate(() => window.fixture.render('not-a-diagram'));
+  await page.getByText(await label('chat.mermaid.renderFailed'), { exact: true }).waitFor();
+  await page.evaluate(() =>
+    window.fixture.render(`flowchart LR
+      A[Start] --> B{Ready?} --> C{Done?}
+      B --> D{{Hexagon}} --> E[/Input/] --> F[/Output\\]
+      B --> G{Linked?} --> H{Outlined?}:::accent
+      click G "https://example.org/"
+      click H "https://example.org/"
+      classDef accent stroke:tomato
+      style C fill:gold`),
+  );
+  const flowchart = page.locator('#root [data-chat-mermaid] svg.flowchart');
+  await flowchart.locator('rect.decision').first().waitFor();
+  assert.equal(
+    await flowchart.locator('.node rect.basic').evaluate((el) => window.getComputedStyle(el).rx),
+    '14px',
+  );
+  const colors = (text) =>
+    flowchart
+      .locator('.node')
+      .filter({ hasText: text })
+      .locator('.label-container')
+      .evaluate((el) => {
+        const { fill, stroke } = window.getComputedStyle(el);
+        return { fill, stroke };
+      });
+  const step = await colors('Start');
+  const decision = await colors('Ready?');
+  assert.notEqual(decision.fill, step.fill);
+  assert.notEqual(decision.stroke, step.stroke);
+  assert.equal(await flowchart.locator('a .label-container').count(), 2);
+  assert.deepEqual(await colors('Linked?'), decision);
+  assert.deepEqual(await colors('Done?'), { ...decision, fill: 'rgb(255, 215, 0)' });
+  assert.deepEqual(await colors('Outlined?'), { ...decision, stroke: 'rgb(255, 99, 71)' });
+  for (const text of ['Hexagon', 'Input', 'Output']) {
+    assert.deepEqual(await colors(text), step);
+  }
   assert.deepEqual(pageErrors, []);
   console.log(
     JSON.stringify(

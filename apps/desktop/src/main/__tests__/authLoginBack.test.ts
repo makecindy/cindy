@@ -4,8 +4,12 @@ import { AuthApiError, reduceAuthFlow, type ProviderConfig } from '@cindy/auth-c
 import { describe, expect, it, vi } from 'vitest';
 import { loginPreparingErrorState, parseDesktopLoginAction } from '../../shared/authIpc';
 
-// Exercise production flow functions without initializing Electron or credentials.
 const source = readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
+const instanceHostSource = readFileSync(new URL('../instance-runtime/host.ts', import.meta.url), 'utf8');
+const identityGuardSource = instanceHostSource.slice(
+  instanceHostSource.indexOf('export function assertInstanceAuthMutationAllowed('),
+  instanceHostSource.indexOf('export function instanceLoginRequired('),
+).replace('export function', 'function');
 function functionSource(start: string, end: string): string {
   const offset = source.indexOf(start);
   return source
@@ -39,11 +43,18 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     reduceAuthFlow,
     parseDesktopLoginAction,
     loginPreparingErrorState,
+    getInstanceConfig: () => null,
     createAuthClient: () => ({ getProviders }),
     awaitLoginProvidersWithPreparingGate: (promise: Promise<ProviderConfig>) => promise,
     browserAuthorizationSlot: { cancelActive },
     isLoginFlowCommitSealed: () => sealed,
     isOwnerChangeShellPending: () => false,
+    hostNotStartedInClientMode: () => false,
+    stopColdStartRecovery: () => {},
+    coldStartAuthInFlight: null,
+    readPersistedAuthSession: () => null,
+    hasPotentiallyPersistedAuthCredentials: () => false,
+    notifyRenderer: () => {},
     credentialStoreUnavailable,
     log: { warn: vi.fn() },
     cachedProviders: cached ? providers : null,
@@ -53,6 +64,9 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     let loginFlowEpoch = 1, loginFlowState = { step: 'error', code: 'REQUEST_TIMEOUT', recoverTo: 'identifier' };
     let providerConfig = cachedProviders, sessionInvalidationPromise = null;
     let loginActionPromise = null, loginActionPromiseEpoch = null, accessToken = null;
+    let authRefreshOverride = null;
+    const session = null;
+    ${identityGuardSource}
     const AUTH_REGION = 'global', activeAuthRealm = 'global';
     const credentialStoreHealth = { unavailable: credentialStoreUnavailable };
     let handledLoginEmail = null, pendingPersonalLogin = null, discoveredMethods = [];
@@ -78,18 +92,21 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
 }
 
 describe('login Back without an auth-server round trip', () => {
-  it.each([false, true])('preserves credential recovery and private progress (cached=%s)', async (cached) => {
-    const main = setup({ cached, credentialStoreUnavailable: true });
-    expect(await main.dispatch({ type: 'back' })).toEqual({
-      success: false,
-      code: 'CREDENTIAL_STORE_UNAVAILABLE',
-      state: { step: 'error', code: 'CREDENTIAL_STORE_UNAVAILABLE', recoverTo: 'identifier' },
-    });
-    expect(main.snapshot().ticket).toBe('old-ticket');
-    expect(main.snapshot().epoch).toBe(1);
-    expect(main.cancelActive).not.toHaveBeenCalled();
-    expect(main.getProviders).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'preserves credential recovery and private progress (cached=%s)',
+    async (cached) => {
+      const main = setup({ cached, credentialStoreUnavailable: true });
+      expect(await main.dispatch({ type: 'back' })).toEqual({
+        success: false,
+        code: 'CREDENTIAL_STORE_UNAVAILABLE',
+        state: { step: 'error', code: 'CREDENTIAL_STORE_UNAVAILABLE', recoverTo: 'identifier' },
+      });
+      expect(main.snapshot().ticket).toBe('old-ticket');
+      expect(main.snapshot().epoch).toBe(1);
+      expect(main.cancelActive).not.toHaveBeenCalled();
+      expect(main.getProviders).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([false, true])(
     'returns locally and clears private progress (cached=%s)',

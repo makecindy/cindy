@@ -1,7 +1,3 @@
-/**
- * 协同 Worker 换电脑期间先不回报给 Lead 的那次终态(provider-groups.md §6.1「协同任务」)：换成了丢掉，
- * 没换成恰好回报一次；结算只认自己那次登记，换了账号不再回报。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { createProviderGroupHeldWorkerTerminals } from '../heldWorkerTerminals';
@@ -59,7 +55,6 @@ describe('provider group held Worker terminals', () => {
     held.discard('w1', 1);
     const next: Terminal = { status: 'error', diagnostic: 'second failure' };
     held.stash('w1', 2, next);
-    // 上一趟迟到的结算。
     held.release('w1', 1);
     held.discard('w1', 1);
     expect(deps.deliver).not.toHaveBeenCalled();

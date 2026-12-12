@@ -1,11 +1,7 @@
-/**
- * networkSlot · OAuth 凭证注入(source:'oauth')单测。独立文件(不并入
- * networkSlot.test.ts):覆盖 access token 现取注入、authAccount 透传、
- * 结构化错误折叠成人话、401 作废重刷整链重试一次、令牌不回流沙箱。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot';
+import { GhostOauthAccountManager } from '../ghostOauthAccounts';
 import type { GhostNetworkNeeds, InstalledGhost } from '../../../shared/ghost';
 
 const HOSTS = ['api.example.com', 'accounts.example.com'];
@@ -55,6 +51,7 @@ function fakeResponse(status = 200, body = '{"ok":1}'): Response {
 function makeSlot(params: {
   fetchImpl?: ReturnType<typeof vi.fn>;
   oauthTokens?: NetworkSlotDeps['oauthTokens'];
+  deps?: Partial<NetworkSlotDeps>;
 }): { slot: GhostNetworkSlot; fetchImpl: ReturnType<typeof vi.fn> } {
   const fetchImpl = params.fetchImpl ?? vi.fn(async () => fakeResponse());
   const deps: NetworkSlotDeps = {
@@ -69,6 +66,7 @@ function makeSlot(params: {
     takeDirDeposit: () => null,
     writeSaveDeposit: async () => null,
     oauthTokens: params.oauthTokens,
+    ...params.deps,
   };
   return { slot: new GhostNetworkSlot(deps), fetchImpl };
 }
@@ -76,6 +74,68 @@ function makeSlot(params: {
 const API_URL = 'https://api.example.com/v1/data';
 
 describe('networkSlot · oauth 凭证注入', () => {
+  it.each(['refreshed', 'cached'] as const)('closes a stream after its directly owned %s OAuth account disconnects', async mode => {
+    const values = new Map([
+      ['acct-client-id', 'synthetic-client'], ['acct-client-secret', 'synthetic-client-secret'],
+      ['acct-accounts', JSON.stringify({ defaultAccountId: 'own', accounts: [{ id: 'own', label: 'Synthetic', status: 'connected', createdAt: 1 }] })],
+      ['acct-rt-own', 'synthetic-refresh'],
+    ]);
+    const manager = new GhostOauthAccountManager({
+      vault: { read: (_id, key) => values.get(key) ?? null,
+        store: (_id, key, value) => { values.set(key, value); return true; }, remove: (_id, key) => { values.delete(key); } },
+      fetchImpl: vi.fn(async () => Response.json({ access_token: 'synthetic-access', expires_in: 3600 })),
+      openExternal: vi.fn(),
+    });
+    if (mode === 'cached') await manager.getFreshAccessToken('g-oauth', 'acct', oauthGhost().manifest.network!.secrets![0]!.oauth!);
+    const cancel = vi.fn();
+    const { slot } = makeSlot({ oauthTokens: manager,
+      fetchImpl: vi.fn(async () => new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/event-stream' } })),
+    });
+    try {
+      const opened = await slot.handleFetchRequest('g-oauth', { url: API_URL, as: 'stream' });
+      expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+      if (!opened.ok || !('connectionId' in opened)) return;
+      expect(manager.disconnectAccount('g-oauth', 'acct', 'own')).toBe(true);
+      expect(await slot.handleNetworkRequest('g-oauth', { op: 'read', connectionId: opened.connectionId }))
+        .toMatchObject({ ok: false, errorCode: 'NETWORK_CONNECTION_UNAVAILABLE' });
+      expect(slot.hasInFlightRequests('g-oauth')).toBe(false);
+    } finally {
+      await slot.disposeAll();
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('does not dispatch after a referenced account is revoked during upload preparation', async () => {
+    let current = true;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const { slot, fetchImpl } = makeSlot({
+      oauthTokens: { getFreshAccessToken: async () => ({ ok: true, accessToken: 'at-host-only', accountId: 'ref', reused: true, assertCurrent: () => { if (!current) throw new Error('OAUTH_REFERENCE_CHANGED'); } }), invalidateAccessToken: vi.fn() },
+      deps: { readGhostMedia: async () => { start(); await gate; return { buffer: new Uint8Array([1]), mimeType: 'image/png', ext: '.png' }; } },
+    });
+    const pending = slot.handleFetchRequest('g-oauth', { url: API_URL, method: 'POST', upload: { hashes: ['a'.repeat(64)] } });
+    await started; current = false; finish();
+    expect(await pending).toMatchObject({ ok: false });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('closes an active stream when its referenced account is revoked', async () => {
+    let current = true;
+    const cancel = vi.fn();
+    const { slot } = makeSlot({
+      fetchImpl: vi.fn(async () => new Response(new ReadableStream({ cancel }), { headers: { 'content-type': 'text/event-stream' } })),
+      oauthTokens: { getFreshAccessToken: async () => ({ ok: true, accessToken: 'at-host-only', accountId: 'ref', reused: true, assertCurrent: () => { if (!current) throw new Error('OAUTH_REFERENCE_CHANGED'); } }), invalidateAccessToken: vi.fn() },
+    });
+    const opened = await slot.handleFetchRequest('g-oauth', { url: API_URL, as: 'stream' });
+    expect(opened).toMatchObject({ ok: true, connectionId: expect.any(String) });
+    if (!opened.ok || !('connectionId' in opened)) return;
+    current = false;
+    expect(await slot.handleNetworkRequest('g-oauth', { op: 'read', connectionId: opened.connectionId })).toMatchObject({ ok: false });
+    await slot.disposeAll();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
   it('现取 access token 注入 Authorization;accountId 缺省不传', async () => {
     const getFreshAccessToken = vi.fn(async () => ({ ok: true as const, accessToken: 'at-live', accountId: 'acc-1' }));
     const { slot, fetchImpl } = makeSlot({
@@ -89,7 +149,6 @@ describe('networkSlot · oauth 凭证注入', () => {
     }), undefined);
     const [, init] = fetchImpl.mock.calls[0] as [string, { headers: Record<string, string> }];
     expect(init.headers.Authorization).toBe('Bearer at-live');
-    // 令牌不回流沙箱(响应体是服务端 JSON,不含令牌)。
     if (r.ok && 'body' in r) expect(String((r as { body?: string }).body ?? '')).not.toContain('at-live');
   });
 
@@ -141,7 +200,6 @@ describe('networkSlot · oauth 凭证注入', () => {
       accountId: 'acc-1',
     }));
     const invalidateAccessToken = vi.fn();
-    // 第一单 401,重试后 200。
     const fetchImpl = vi.fn(async () => (fetchImpl.mock.calls.length <= 1 ? fakeResponse(401, '{"e":1}') : fakeResponse()));
     const { slot } = makeSlot({ fetchImpl, oauthTokens: { getFreshAccessToken, invalidateAccessToken } });
 
@@ -152,7 +210,6 @@ describe('networkSlot · oauth 凭证注入', () => {
     const [, init2] = fetchImpl.mock.calls[1] as unknown as [string, { headers: Record<string, string> }];
     expect(init2.headers.Authorization).toBe('Bearer at-2');
 
-    // 一直 401:只重试一次,最终把 401 原样回给意识。
     const always401 = vi.fn(async () => fakeResponse(401, '{"e":1}'));
     const { slot: slot2 } = makeSlot({
       fetchImpl: always401,

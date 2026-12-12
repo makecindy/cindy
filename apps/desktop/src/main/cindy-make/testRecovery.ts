@@ -23,7 +23,6 @@ import { captureMakeHistoryStore } from './historyOwner.js';
 import { captureMakeHistoryCompletion } from './historyCapture.js';
 import { broadcastMakeRemoteChanged } from './remoteBroadcast.js';
 
-/** Capture current files only for an explicit test/build click, never on opening the editor. */
 export async function prepareCindyMakeTest(
   sessionId: string,
   messageId: string,

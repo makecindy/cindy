@@ -8,15 +8,17 @@ export type MobileAttachmentCategory = RemoteSerializedAttachment['category'];
 
 export const MOBILE_MAX_ATTACHMENTS = 20;
 
-/**
- * 与桌面一致,附件不设产品层体积上限。直连只受电脑磁盘空间约束;只有 OSS 保底中转有
- * 服务端单对象上限,超过它的附件没有保底、只能直连发送。
- */
+const FALLBACK_UPLOAD_MIME = 'application/octet-stream';
+
+export function effectiveUploadMimeType(mimeType: string | undefined): string {
+  const trimmed = mimeType?.trim();
+  return trimmed ? trimmed : FALLBACK_UPLOAD_MIME;
+}
+
 export function isWithinMobileOssAttachmentLimit(size: number): boolean {
   return size <= OSS_ATTACHMENT_MAX_BYTES;
 }
 
-/** 走 OSS 中转前的体积校验:超限时说明只能直连发送。 */
 export function assertMobileOssAttachmentSize(size: number): void {
   if (!isWithinMobileOssAttachmentLimit(size)) {
     throw new Error(i18n.t('composer.upload.fileTooLarge', {
@@ -29,12 +31,11 @@ const SUPPORTED_IMAGE_EXTS = new Set(['.jpeg', '.jpg', '.png', '.gif', '.webp'])
 const SUPPORTED_DOC_EXTS = new Set(['.pdf']);
 const SUPPORTED_OFFICE_EXTS = new Set(['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx']);
 
-// Mirrors desktop shared/textFileExts.ts; only refines the category, never gates sending.
 const SUPPORTED_TEXT_EXTS = new Set([
   '.js', '.ts', '.tsx', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java',
   '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.hh', '.cs', '.rb', '.php',
   '.swift', '.kt', '.kts', '.scala', '.groovy', '.coffee',
-  '.lua', '.dart', '.r', '.pl', '.pm', '.ex', '.exs', '.elm',
+  '.sol', '.lua', '.dart', '.r', '.pl', '.pm', '.ex', '.exs', '.elm',
   '.clj', '.cljs', '.cljc', '.fs', '.fsi', '.fsx', '.ml', '.mli',
   '.hs', '.erl', '.hrl', '.zig', '.nim', '.vim', '.applescript',
   '.sh', '.bash', '.zsh', '.fish', '.ps1', '.psm1', '.bat', '.cmd',
@@ -50,6 +51,14 @@ const SUPPORTED_TEXT_EXTS = new Set([
   '.srt', '.vtt',
   '.po', '.pot',
   '.sln', '.csproj', '.vbproj', '.fsproj', '.gemspec', '.podspec', '.cabal',
+  '.vbhtml', '.vb', '.csx', '.cake', '.linq', '.props',
+  '.targets', '.slnx', '.slnf', '.config', '.resx', '.settings',
+  '.manifest', '.nuspec', '.runsettings', '.globalconfig', '.http', '.rest',
+  '.xaml', '.axaml', '.resw', '.rdlc', '.rdl', '.pubxml',
+  '.ruleset', '.dotsettings', '.testsettings', '.filters', '.gql', '.graphqls',
+  '.psd1', '.ps1xml', '.psql', '.bicep', '.fbs', '.thrift',
+  '.capnp', '.avsc', '.csproj.user', '.fsproj.user', '.vbproj.user',
+  '.razor', '.cshtml',
   '.sql', '.graphql', '.proto', '.dockerfile',
   '.rss', '.atom',
   '.gitignore', '.gitattributes', '.gitconfig', '.gitmodules', '.gitkeep',
@@ -60,7 +69,7 @@ const SUPPORTED_TEXT_EXTS = new Set([
   '.nvmrc', '.node-version', '.python-version', '.ruby-version', '.tool-versions',
 ]);
 
-const COMPOUND_EXTS = ['.env.example', '.env.local', '.env.development', '.env.production'];
+const COMPOUND_EXTS = ['.env.example', '.env.local', '.env.development', '.env.production', '.csproj.user', '.fsproj.user', '.vbproj.user'];
 const KNOWN_TEXT_FILENAMES = new Set([
   'dockerfile',
   'makefile',
@@ -72,16 +81,6 @@ const KNOWN_TEXT_FILENAMES = new Set([
   'cmakelists',
 ]);
 
-/**
- * 附件按 id 去重合并,前者优先,受托盘上限截断。
- *
- * **溢出必须由调用方处理**:回收中转对象 + 告知用户。上限是「每条消息」的产品约束,而
- * 创建失败的恢复路径要把 N 条待发消息的附件并进**一条**草稿——只要有两条带附件的消息
- * 就可能超,静默截断等于把用户已上传的附件连同它在 OSS 的中转对象一起吞掉(review P1)。
- * 返回 dropped 而不是内部丢弃,是为了让「丢了什么」在类型上无法被忽略。
- *
- * preferred 自身超限时原样保留:那是调用方自己的内容,该由它决定,这里不越权截断。
- */
 export function mergeAttachmentsWithinLimit(
   preferred: readonly RemoteSerializedAttachment[],
   extra: readonly RemoteSerializedAttachment[],
@@ -99,7 +98,6 @@ export function mergeAttachmentsWithinLimit(
   return { merged, dropped };
 }
 
-/** 本机文件附件的空文件校验(乐观上传后台任务里执行,throw 由失败回调呈现)。 */
 export function assertMobileDocumentSize(size: number): void {
   if (!Number.isFinite(size) || size <= 0) {
     throw new Error(i18n.t('composer.upload.emptyFile'));
@@ -128,7 +126,6 @@ export function extractRemoteFileExt(name: string): string {
   return lower.slice(dotIdx);
 }
 
-/** 与桌面 fileTypes 同口径:认不出的类型归为通用 'file',不拒收。 */
 export function categorizeMobileAttachment(name: string): MobileAttachmentCategory {
   const ext = extractRemoteFileExt(name);
   if (SUPPORTED_IMAGE_EXTS.has(ext)) return 'image';
@@ -238,9 +235,6 @@ export function buildAttachmentPersistFileRefs(
 export function buildAttachmentPersistImageRefs(
   attachments: readonly RemoteSerializedAttachment[],
 ): RemoteImageRef[] {
-  // 字段名必须是 originalName:桌面 renderer 的 isValidImageRef 按 desktop
-  // ImageRef schema 校验 persisted content,历史上这里写 `name` 导致手机贴图
-  // 在桌面版被静默过滤不渲染。
   return attachments
     .filter((item) => item.category === 'image')
     .map((item) => ({
@@ -255,7 +249,6 @@ export function attachmentDisplayLabel(attachment: RemoteSerializedAttachment): 
   return attachment.size > 0 ? `${attachment.name} · ${formatBytes(attachment.size)}` : attachment.name;
 }
 
-/** 乐观上传中的 pending 卡文案(与 attachmentDisplayLabel 同格式)。 */
 export function pendingUploadDisplayLabel(pending: { name: string; size: number }): string {
   return pending.size > 0 ? `${pending.name} · ${formatBytes(pending.size)}` : pending.name;
 }

@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["companion-wallpapers:get", "maker:android:get-config", "maker:lsp-mode:get", "provider-share:read-received-notes", "wechatBot:get-channel-settings"]
+}

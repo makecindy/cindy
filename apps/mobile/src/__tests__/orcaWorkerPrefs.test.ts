@@ -41,7 +41,6 @@ describe('Worker creation preferences', () => {
       lastAgent: 'nope',
       agents: { pi: { model: 'my-model', effort: '', fast: 'yes' } },
       workerPermissionMode: 'auto',
-      // unit：sanitize 旧记录缺少位置/来源时丢弃完整路线；原有覆盖仅检查逐 Agent 字段。
       modelSelectionByHost: { host: { agent: 'pi', model: { id: 'model', effort: 'high' } } },
     });
     expect(prefs.modelSelectionByHost).toEqual({});
@@ -79,7 +78,6 @@ describe('Worker creation preferences', () => {
     vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('disk busy'));
     await expect(readOrcaWorkerCreationPrefs('user-1')).resolves.toEqual(defaultOrcaWorkerCreationPrefs());
     expect(hasLoadedOrcaWorkerCreationPrefs('user-1')).toBe(false);
-    // 下次打开再读,拿到的是真正存过的选择。
     await expect(readOrcaWorkerCreationPrefs('user-1')).resolves.toMatchObject({ workerPermissionMode: 'auto' });
     expect(hasLoadedOrcaWorkerCreationPrefs('user-1')).toBe(true);
   });
@@ -88,7 +86,6 @@ describe('Worker creation preferences', () => {
     storage.set('cindy:orcaWorkerCreationPrefs:v1:user-1', JSON.stringify({
       ...defaultOrcaWorkerCreationPrefs(), lastAgent: 'pi',
     }));
-    // 预读还在路上时就提交了一次选择。
     const preload = readOrcaWorkerCreationPrefs('user-1');
     const remembered = rememberOrcaWorkerChoice('user-1', {
       agent: 'codex', permissionMode: 'auto', model: { id: 'codex/gpt-5.5', effort: 'low', fast: false },

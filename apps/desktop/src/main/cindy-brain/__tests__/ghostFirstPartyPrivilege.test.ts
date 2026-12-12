@@ -6,6 +6,7 @@ import {
   authorizeGhostHostPrimitive,
   authorizeGhostTokenBroker,
   resolveGhostFirstPartyPrivilege,
+  byokModelRelayOrganization,
   type GhostFirstPartyFacts,
   type GhostFirstPartyMarketRecord,
 } from '../ghostFirstPartyPrivilege.js';
@@ -66,6 +67,12 @@ function market(
 }
 
 describe('resolveGhostFirstPartyPrivilege', () => {
+  it.each(['cindy-art', 'xd-feishu', 'helper'])('does not grant Broker to a local copy named %s', ghostId => {
+    expect(authorizeGhostTokenBroker(ghostId, { kind: 'ready', facts: facts({
+      ghostId, namespace: 'local', builtin: true, installOrigin: 'agent-forge', currentOrganization: CURRENT_ORG,
+      marketRecord: market({ scope: 'public' }),
+    }) })).toBe(false);
+  });
   it('does not treat pluginPrefix as the organization namespace', () => {
     const currentOrganization = { organizationId: 'org-1', orgSlug: 'org-abcdefgh', pluginPrefix: 'acme' };
     const marketRecord = market({ scope: 'organization', organizationId: 'org-1' });
@@ -108,61 +115,10 @@ describe('resolveGhostFirstPartyPrivilege', () => {
     expect(isTrustedMivoSecretAlias({ ...trusted, marketRecord: market({ scope: 'organization', organizationId: 'org-xd', source: 'legacy-adopted' }) }, false)).toBe(false);
     expect(isTrustedMivoSecretAlias({ ...trusted, marketRecord: market({ scope: 'organization', organizationId: 'org-xd', approvedPackageSha256: null }) }, false)).toBe(false);
   });
-  // 纯函数分支测试:用 xd-feishu / xd-atlassian 作为代表性官方前缀 id，验证
-  // builtin + 官方前缀会同时得到 Broker 与宿主原语；这不表示它们随发行包分发。
-  // `currentOrganization: null` 与 `marketRecord: null` 在这里**显式写出**,不吃
-  // `facts()` 的默认值:否则将来有人为省事把默认改成"有组织",这条依然会通过
-  // (优先级 1 本就不看 org),但"个人身份"这个场景就悄悄没人守了。
-  it('gives builtin official plugins broker and host primitives with no ledger and no organization', () => {
-    for (const ghostId of ['xd-feishu', 'xd-atlassian']) {
-      expect(
-        resolveGhostFirstPartyPrivilege(
-          facts({ ghostId, builtin: true, marketRecord: null, currentOrganization: null }),
-        ),
-        ghostId,
-      ).toEqual({
-        brokerEligible: true,
-        hostPrimitiveEligible: true,
-        basis: 'builtin-official',
-      });
-    }
-  });
-
-  // 事实供给层(`ghostFirstPartyFacts.ts` 的 `builtinOnlyFacts`)在「身份是组织、但前缀
-  // 缓存取不到」时会给随包插件填 `currentOrganization: null`——那不是真事实，只是输入
-  // 类型没有「是组织但前缀未知」的表示。它安全的唯一依据就是这条不变量:
-  // **优先级 1 在返回前不读 `currentOrganization` 与 `marketRecord`。**
-  // 这条测试就是那个填充值的护栏:哪天有人让优先级 1 开始读这两个字段,这里会红,
-  // 提醒他去修供给层,而不是让一个假事实静默生效。
-  it('priority 1 is independent of ledger and organization facts', () => {
-    const expected = {
-      brokerEligible: true,
-      hostPrimitiveEligible: true,
-      basis: 'builtin-official',
-    };
-    const ledgerShapes = [
-      null,
-      market({ scope: 'personal' }),
-      market({ scope: 'organization', organizationId: 'org-other' }),
-      market({ scope: 'public', source: 'legacy-adopted' }),
-      market({ scope: 'public', installed: false }),
-    ];
-    const orgShapes = [
-      null,
-      CURRENT_ORG,
-      { organizationId: 'org-acme', pluginPrefix: null },
-      { organizationId: 'org-other', pluginPrefix: 'other' },
-    ];
-    for (const marketRecord of ledgerShapes) {
-      for (const currentOrganization of orgShapes) {
-        expect(
-          resolveGhostFirstPartyPrivilege(
-            facts({ ghostId: 'xd-feishu', builtin: true, marketRecord, currentOrganization }),
-          ),
-          JSON.stringify({ marketRecord, currentOrganization }),
-        ).toEqual(expected);
-      }
-    }
+  it.each(['xd-feishu', 'xd-atlassian', 'cindy-art'])('rejects bundled %s without enterprise binding', ghostId => {
+    expect(resolveGhostFirstPartyPrivilege(facts({ ghostId, builtin: true }))).toMatchObject({
+      brokerEligible: false, hostPrimitiveEligible: false, basis: 'denied-unknown-origin',
+    });
   });
 
   it('denies bundled plugins that miss the static official table, including x-manager reclaimPort', () => {
@@ -186,15 +142,15 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       expect(resolveGhostFirstPartyPrivilege(facts({ ghostId }))).toEqual({
         brokerEligible: false,
         hostPrimitiveEligible: false,
-        basis: 'denied-alias',
+        basis: 'denied-unknown-origin',
       });
     }
     expect(
       resolveGhostFirstPartyPrivilege(facts({ ghostId: 'xd-mivo', builtin: true })),
-    ).toMatchObject({ basis: 'builtin-official', brokerEligible: true });
+    ).toMatchObject({ basis: 'denied-unknown-origin', brokerEligible: false });
   });
 
-  it('trusts server-market public installs only with approved official resource evidence', () => {
+  it('rejects public market packages regardless of official resource evidence', () => {
     expect(
       resolveGhostFirstPartyPrivilege(
         facts({
@@ -203,9 +159,9 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         }),
       ),
     ).toEqual({
-      brokerEligible: true,
-      hostPrimitiveEligible: true,
-      basis: 'market-public',
+      brokerEligible: false,
+      hostPrimitiveEligible: false,
+      basis: 'denied-unknown-origin',
     });
     expect(
       resolveGhostFirstPartyPrivilege(
@@ -299,7 +255,7 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       ),
     ).toEqual({
       brokerEligible: true,
-      hostPrimitiveEligible: true,
+      hostPrimitiveEligible: false,
       basis: 'market-organization-current',
     });
   });
@@ -325,8 +281,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       approvedPackageSha256: 'b'.repeat(64),
     });
 
-    // Both hashes are package identities. No manifest digest participates, so
-    // keeping ghost.json identical cannot make these different bytes eligible.
     expect(
       authorizeGhostTokenBroker('acme-feishu', {
         kind: 'ready',
@@ -493,11 +447,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
     }
   });
 
-  // 台账里有这条 id 但 installed 为 false 时,曾经会整段跳过市场分支、落到末尾那条
-  // 「本地包 + 本组织前缀 → 放行」的兜底。于是同一条 `scope: 'personal'` 记录
-  // (明确不可信)把 installed 从 true 改成 false,结论就从 deny 翻成 allow ——
-  // **把一个字段置 false 反而提权**,安全判据里的 fail-open。
-  // 而且这条路正是冒名场景:市场台账里已经有这个 id,本地却装了个同名手搓包。
   it('does not let a not-installed ledger row fall through to the local-package tail', () => {
     for (const scope of ['personal', 'public', 'organization'] as const) {
       expect(
@@ -515,7 +464,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         basis: 'denied-unknown-origin',
       });
     }
-    // 手动本地包不能借一个 installed=false 的市场行取得资格。
   });
 
   it('fails closed when facts are unavailable, even for official-looking ids', () => {
@@ -579,11 +527,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         scope,
       ).toMatchObject({ brokerEligible: false, hostPrimitiveEligible: false });
     }
-    // ⚠️ 上面那组用的 id 是 `cindy-art`,而当前组织前缀是 `acme`——它其实死在
-    // 「前缀不匹配」那一步,**根本没走到 source 判断**,所以单靠它会给出假信心
-    // (reviewer 指出)。下面这组前缀真的匹配,才是实际验证 organization 分支
-    // 必须同时要求 `source === 'market'` 的用例:少了那个检查,`legacy-adopted`
-    // 与自定义来源的 organization 行都会被判成「本组织市场安装」而拿到 Broker。
     for (const source of ['legacy-adopted', 'git-market', 'local-market'] as const) {
       expect(
         resolveGhostFirstPartyPrivilege(
@@ -600,7 +543,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         basis: 'denied-unknown-origin',
       });
     }
-    // 同一个 id 只要 builtin 事实为真就走优先级 1,台账怎么写都不影响。
     expect(
       resolveGhostFirstPartyPrivilege(
         facts({
@@ -610,9 +552,9 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         }),
       ),
     ).toEqual({
-      brokerEligible: true,
-      hostPrimitiveEligible: true,
-      basis: 'builtin-official',
+      brokerEligible: false,
+      hostPrimitiveEligible: false,
+      basis: 'denied-unknown-origin',
     });
   });
 
@@ -678,5 +620,73 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       hostPrimitiveEligible: false,
       basis: 'denied-unknown-origin',
     });
+  });
+});
+
+it('only admits current enterprise market bytes and explicitly installed current-org Forge plugins', () => {
+  const orgMarket = market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId });
+  const base = { ghostId: 'engine-fixture', currentOrganization: CURRENT_ORG, namespace: CURRENT_ORG.orgSlug };
+  expect(byokModelRelayOrganization(facts({ ...base, marketRecord: orgMarket }))).toBe(CURRENT_ORG.organizationId);
+  expect(byokModelRelayOrganization(facts({ ...base, installOrigin: 'agent-forge' }))).toBe(CURRENT_ORG.organizationId);
+  for (const input of [
+    { ...base },
+    { ...base, namespace: null, marketRecord: orgMarket, legacyPendingNamespace: true },
+    { ...base, namespace: 'local', installOrigin: 'agent-forge' as const },
+    { ...base, namespace: 'another-org', marketRecord: orgMarket },
+    { ...base, marketRecord: { ...orgMarket, approvedPackageSha256: null } },
+    { ...base, marketRecord: { ...orgMarket, scope: 'public' as const, organizationId: null } },
+    { ...base, marketRecord: { ...orgMarket, source: 'legacy-adopted' as const } },
+  ]) expect(byokModelRelayOrganization(facts(input))).toBeNull();
+});
+
+describe('public official slack token broker eligibility', () => {
+  it('authorizes verified public-market slack package only for broker slug slack, for personal and org users', () => {
+    const publicSlack = facts({
+      ghostId: 'slack',
+      namespace: null,
+      marketRecord: market({ scope: 'public', organizationId: null }),
+    });
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: { ...publicSlack, currentOrganization: CURRENT_ORG } }, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'feishu')).toBe(false);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'jira')).toBe(false);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack })).toBe(false);
+  });
+
+  it('rejects untrusted, tampered, custom-market, local, enterprise, or non-slack packages for slack broker', () => {
+    const orgMarket = facts({
+      ghostId: 'acme-slack',
+      namespace: CURRENT_ORG.orgSlug,
+      marketRecord: market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId }),
+      currentOrganization: CURRENT_ORG,
+    });
+    const orgMarketNamedSlack = facts({
+      ghostId: 'slack',
+      namespace: CURRENT_ORG.orgSlug,
+      marketRecord: market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId }),
+      currentOrganization: CURRENT_ORG,
+    });
+    const orgForge = facts({
+      ghostId: 'acme-forge',
+      namespace: CURRENT_ORG.orgSlug,
+      installOrigin: 'agent-forge',
+      currentOrganization: CURRENT_ORG,
+    });
+    const cases: GhostFirstPartyFacts[] = [
+      facts({ ghostId: 'slack', namespace: 'local', marketRecord: market({ scope: 'public', organizationId: null }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: market({ scope: 'public', organizationId: null, source: 'git-market' }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: market({ scope: 'public', organizationId: null, approvedPackageSha256: 'b'.repeat(64) }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: null }),
+      facts({ ghostId: 'other-plugin', namespace: null, marketRecord: market({ scope: 'public', organizationId: null }) }),
+      orgMarket,
+      orgMarketNamedSlack,
+      orgForge,
+    ];
+    for (const candidate of cases) {
+      expect(authorizeGhostTokenBroker(candidate.ghostId, { kind: 'ready', facts: candidate }, 'slack')).toBe(false);
+    }
+    expect(authorizeGhostTokenBroker(orgMarket.ghostId, { kind: 'ready', facts: orgMarket }, 'feishu')).toBe(true);
+    expect(authorizeGhostTokenBroker(orgMarket.ghostId, { kind: 'ready', facts: orgMarket }, 'jira')).toBe(true);
+    expect(authorizeGhostTokenBroker(orgForge.ghostId, { kind: 'ready', facts: orgForge }, 'feishu')).toBe(true);
   });
 });

@@ -1,5 +1,3 @@
-// Real MessageStream build, synthetic props. Native compositor frame acceptance.
-// Run with Electron: jump-paint.cjs <config.json>; all output stays outside the repo.
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs'), path = require('path');
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
@@ -28,8 +26,6 @@ function inspect(frame) {
       row.bottom = y / sy; row.pixels++;
     }
   }
-  // A legitimate first row may expose only a 2–4px sliver after its height is
-  // measured. Exact palette matches inside the stripe suffice in that case.
   return { blank, rows: [...rows.values()].filter(r => r.pixels >= 2), size };
 }
 async function install() {
@@ -59,13 +55,11 @@ async function install() {
 function onFrame(frame) {
   if (!active) return;
   const at = Date.now(), decoded = inspect(frame), file = `frame-${String(++frameId).padStart(6, '0')}.png`;
-  // Persist every delivered frame: no sampling or dropped "uninteresting" frames.
   if (!cfg.light) fs.writeFileSync(path.join(cfg.output, file), frame.toPNG());
   active.frames.push({ at, file, ...decoded });
 }
 async function control(kind) {
   active = { frames: [] };
-  // Keep both negative controls literal: never interpolate CSS into renderer code.
   if (kind === 'placeholder') {
     await js(`(()=>{const s=document.createElement('style');s.id='negative-control';s.textContent='.msg-stream-items>[data-message-client-id="synthetic-499"]{background-image:linear-gradient(rgb(255,0,255),rgb(255,0,255))!important}';document.head.append(s)})()`);
   } else if (kind === 'empty viewport') {
@@ -111,16 +105,11 @@ async function runCase(label, kind, value) {
   c.stableObservedMs = last && c.stablePaintMs !== null ? last.at - c.frames[stableIndex].at : 0;
   c.blankPaints = c.frames.filter(f => f.blank > 16 || !f.rows.length).map(f => f.file);
   c.targetLostPaints = first ? c.frames.filter(f => f.at > first.at && !f.rows.some(r => r.id === c.target)).map(f => f.file) : [];
-  // A correct final landing can hide an overshoot followed by a visible snap.
-  // Check the actual painted trajectory too, excluding <=4px raster jitter.
   const targetFrames = c.frames.map(f => ({ ...f, targetRow: f.rows.find(r => r.id === c.target) })).filter(f => f.targetRow);
   c.reversals = [];
   if (targetFrames.length) for (const edge of ['top', 'bottom']) {
     const direction = Math.sign(targetFrames.at(-1).targetRow[edge] - targetFrames[0].targetRow[edge]);
     for (let i = 1; i < targetFrames.length; i++) {
-      // At the viewport cut, text can cover the last few stripe pixels. That
-      // clipped endpoint is not the row's edge; use its other, exposed edge.
-      // Keep genuine reversals away from the cut (including the 416px repro).
       const cut = edge === 'top' ? bounds.top : bounds.bottom;
       if ([targetFrames[i - 1], targetFrames[i]].every(f => Math.abs(f.targetRow[edge] - cut) < 24)) continue;
       const delta = targetFrames[i].targetRow[edge] - targetFrames[i - 1].targetRow[edge];

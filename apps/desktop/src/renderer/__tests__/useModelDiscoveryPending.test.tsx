@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useModelDiscoveryPending 的并发语义锁。
- *
- * 回归的是「模型发现完全静默」：打开选择器会触发一次发现，而 ChatGPT 订阅那条要起 codex
- * app-server 再 RPC 列模型（秒级到十几秒）。以前没有任何提示，列表在用户看完关掉之后才更新，
- * 于是「只能看到少数模型，进一次设置页再回来就全了」——用户以为是设置页刷新的功劳。
- */
-
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,7 +18,6 @@ function deferred(): { promise: Promise<void>; resolve(): void; reject(e: unknow
   return { promise, resolve, reject };
 }
 
-/** 把 hook 暴露给测试体，避免为它写一个只有 render 的壳组件。 */
 function mount(): { current: ModelDiscoveryPending } {
   const ref = { current: null as unknown as ModelDiscoveryPending };
   function Probe(): null {
@@ -84,8 +75,6 @@ describe('useModelDiscoveryPending', () => {
   });
 
   it('同步发起 run —— 打开面板那一刻就该发出请求，不推迟到微任务', () => {
-    // 回归实测：早先实现走 Promise.resolve().then(run)，于是「打开选择器触发一次刷新」
-    // 变成异步，调用方在同一个事件循环里观察不到那次请求。
     const hook = mount();
     const run = vi.fn(async () => undefined);
     act(() => {
@@ -95,8 +84,6 @@ describe('useModelDiscoveryPending', () => {
   });
 
   it('先发起的那次回来不会清掉后发起的状态', async () => {
-    // 快速开关几次时最容易踩：first 比 second 晚 resolve 或早 resolve 都不能把 second 的
-    // 状态行提前收起，否则用户看到「转了一下就没了，但清单还是旧的」。
     const hook = mount();
     const first = deferred();
     const second = deferred();
@@ -113,7 +100,6 @@ describe('useModelDiscoveryPending', () => {
       first.resolve();
       await first.promise;
     });
-    // second 还在途 —— 必须仍是 pending。
     expect(hook.current.pending).toBe(true);
 
     await act(async () => {
@@ -124,7 +110,6 @@ describe('useModelDiscoveryPending', () => {
   });
 
   it('reset 立即收起，但不夺走在途请求的归属', async () => {
-    // 关闭面板要立刻收起状态行；随后重新打开发起的新一轮，绝不能被上一轮的迟到回调清掉。
     const hook = mount();
     const stale = deferred();
     act(() => {
@@ -141,7 +126,6 @@ describe('useModelDiscoveryPending', () => {
     });
     expect(hook.current.pending).toBe(true);
 
-    // 上一轮迟到落地 —— 它的 requestId 已经不是最新，必须无声无息。
     await act(async () => {
       stale.resolve();
       await stale.promise;
@@ -156,8 +140,6 @@ describe('useModelDiscoveryPending', () => {
   });
 
   it('begin 的身份稳定，可安全进 useCallback 依赖', () => {
-    // ModelSelector / ScheduleChips 都把它放进 handleOpenChange 的依赖里；
-    // 每次渲染换新函数会让那个 callback 跟着抖，白白重建 Popover 回调。
     const seen: ModelDiscoveryPending[] = [];
     function Probe(): null {
       seen.push(useModelDiscoveryPending());

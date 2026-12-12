@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
   props: null as any,
+  hostProps: null as any,
   hide: vi.fn<() => Promise<void>>(),
   expand: vi.fn<() => Promise<void>>(),
   mode: "light",
@@ -13,7 +14,10 @@ vi.mock("@expo/ui/jetpack-compose", () => ({
   Host: ({ children, colorScheme }: any) => (
     <div data-scheme={colorScheme}>{children}</div>
   ),
-  RNHostView: ({ children }: any) => children,
+  RNHostView: ({ children, ...rest }: any) => {
+    native.hostProps = rest;
+    return children;
+  },
   ModalBottomSheet: ({ ref, ...props }: any) => {
     native.props = props;
     React.useImperativeHandle(
@@ -73,6 +77,8 @@ beforeEach(() => {
   native.hide.mockReset().mockResolvedValue();
   native.expand.mockReset().mockResolvedValue();
   native.mode = "light";
+  native.hostProps = null;
+  native.props = null;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -209,6 +215,20 @@ describe.each([SessionActionSheetFrame, NativeBottomSheet])(
         });
       },
     );
+  },
+);
+
+it.each([SessionActionSheetFrame, NativeBottomSheet])(
+  "keeps the bottom-sheet width and only matches the content height (%s)",
+  (Frame) => {
+    act(() =>
+      root.render(
+        <Frame visible onClose={vi.fn()}>
+          actions
+        </Frame>,
+      ),
+    );
+    expect(native.hostProps.matchContents).toEqual({ vertical: true });
   },
 );
 

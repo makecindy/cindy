@@ -1,11 +1,3 @@
-/**
- * GitLab REST API v4 客户端。
- *
- * 零外部依赖 — 默认用全局 fetch(Node 18+ / Electron 28+),也可经
- * `GitlabClientConfig.fetchImpl` 注入自己的实现(desktop 注入代理感知 fetch:Node /
- * Electron 主进程下的全局 fetch 是 undici,不读系统代理)。所有方法均可在 main 进程直接调用。
- */
-
 import type {
   GitlabClientConfig,
   GitlabIssue,
@@ -82,7 +74,6 @@ import type {
 import { GitlabApiError } from './types.js';
 import { assertSafeBaseUrl, fetchWithSafeRedirect } from './http-safety.js';
 
-// 去尾部斜杠。不用 /\/+$/ 正则——超长 '/' 串上会 O(n²) 回溯(CodeQL js/polynomial-redos)。
 function trimTrailingSlashes(s: string): string {
   let end = s.length;
   while (end > 0 && s.charCodeAt(end - 1) === 0x2f) end -= 1;
@@ -92,17 +83,11 @@ function trimTrailingSlashes(s: string): string {
 export class GitlabClient {
   private readonly baseUrl: string;
   private readonly token: string;
-  /** URL-encoded projectPath, or null when the client is constructed without one
-   * (cross-project / user-scope calls). Project-scoped methods route through
-   * {@link requireProject} which throws a clear error in that case. */
   private readonly projectId: string | null;
-  /** 出网通道(见 GitlabClientConfig.fetchImpl)。 */
   private readonly fetchImpl: typeof fetch;
 
   constructor(config: GitlabClientConfig) {
     this.baseUrl = trimTrailingSlashes(config.baseUrl);
-    // GitLab 自建实例惯例允许 http(源自已退役的 shared/connectorUrl.ts「沿用输入协议」惯例,该模块已随 lizi_gitlab 于 2026-07-14 退役删除),
-    // 故 allowInsecureHttp: true;仍拒绝非 http(s) 协议 / userinfo / 不可解析的 baseUrl。
     assertSafeBaseUrl(this.baseUrl, { allowInsecureHttp: true });
     this.token = config.token;
     this.projectId = config.projectPath
@@ -111,8 +96,6 @@ export class GitlabClient {
     this.fetchImpl = config.fetchImpl ?? fetch;
   }
 
-  /** Return the encoded project id or fail fast when the caller invoked a
-   * project-scoped endpoint without configuring projectPath. */
   private requireProject(): string {
     if (!this.projectId) {
       throw new Error(
@@ -128,8 +111,6 @@ export class GitlabClient {
     const usp = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
       if (v === undefined || v === null || v === '') continue;
-      // GitLab 侧数组参数(如 approved_by_usernames[]) 要求 `k[]=a&k[]=b` 形式,
-      // 不能 join 成 `k=a,b`。key 已带 `[]` 就照原样多次 append;否则自动加。
       if (Array.isArray(v)) {
         if (v.length === 0) continue;
         const arrayKey = k.endsWith('[]') ? k : `${k}[]`;
@@ -144,8 +125,6 @@ export class GitlabClient {
     const s = usp.toString();
     return s ? `?${s}` : '';
   }
-
-  // ── Issues ───────────────────────────────────────────────────────────────
 
   async listIssues(params: ListIssuesParams = {}): Promise<GitlabIssue[]> {
     return this.get<GitlabIssue[]>(
@@ -171,7 +150,6 @@ export class GitlabClient {
     );
   }
 
-  /** 增删 issue label(GitLab PUT /issues/:iid 支持 add_labels / remove_labels) */
   async updateIssueLabels(
     iid: number,
     addLabels: string[],
@@ -186,7 +164,6 @@ export class GitlabClient {
     );
   }
 
-  /** 新建 issue。labels 用 comma-separated string(GitLab 惯例)。 */
   async createIssue(params: CreateIssueParams): Promise<GitlabIssue> {
     return this.post<GitlabIssue>(`/projects/${this.requireProject()}/issues`, {
       title: params.title,
@@ -196,7 +173,6 @@ export class GitlabClient {
     });
   }
 
-  /** 修改 issue(可传 state_event: 'close'/'reopen',或改 title / description / labels)。 */
   async updateIssue(iid: number, params: UpdateIssueParams): Promise<GitlabIssue> {
     return this.put<GitlabIssue>(
       `/projects/${this.requireProject()}/issues/${iid}`,
@@ -212,11 +188,7 @@ export class GitlabClient {
     );
   }
 
-  // ── Merge Requests ───────────────────────────────────────────────────────
-
   async createMergeRequest(params: CreateMergeRequestParams): Promise<GitlabMergeRequest> {
-    // GitLab REST 创建 MR 时不接受独立 draft 参数,只能靠 title 前缀 `Draft: ` 声明
-    // (旧的 `WIP: ` 前缀也仍被服务端识别;若用户已带上就不重复补)。
     let title = params.title;
     if (params.draft && !/^(draft|wip):/i.test(title)) {
       title = `Draft: ${title}`;
@@ -258,7 +230,6 @@ export class GitlabClient {
     );
   }
 
-  /** MR 关联的 commit 列表(按顺序,类似 GitHub PR commits)。 */
   async listMergeRequestCommits(
     iid: number,
     params: { per_page?: number; page?: number } = {},
@@ -268,14 +239,12 @@ export class GitlabClient {
     );
   }
 
-  /** MR 的 per-file diff(类似 GitHub PR files,附带 MR 元信息)。 */
   async listMergeRequestChanges(iid: number): Promise<GitlabMergeRequestChanges> {
     return this.get<GitlabMergeRequestChanges>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/changes`,
     );
   }
 
-  /** 合并 MR。sha 传了后会校验 head SHA,防止并发 push 后误合。 */
   async mergeMergeRequest(
     iid: number,
     params: MergeMergeRequestParams = {},
@@ -291,17 +260,11 @@ export class GitlabClient {
     );
   }
 
-  /**
-   * 跨 project 拉当前认证用户能看到的 MR。传 scope=all + author_username 可
-   * 覆盖"用户在整个 instance 的 MR",work-collect 场景比逐 project 遍历高效。
-   */
   async listMergeRequestsGlobally(
     params: ListMergeRequestsParams = {},
   ): Promise<GitlabMergeRequest[]> {
     return this.get<GitlabMergeRequest[]>(`/merge_requests${this.qs({ ...params })}`);
   }
-
-  // ── Labels ───────────────────────────────────────────────────────────────
 
   async listLabels(): Promise<GitlabLabel[]> {
     return this.get<GitlabLabel[]>(
@@ -332,9 +295,6 @@ export class GitlabClient {
     }
   }
 
-  // ── Repository ──────────────────────────────────────────────────────────
-
-  /** 列出仓库某 ref 下的文件树。recursive=true 递归全仓;默认只列顶层。 */
   async listRepositoryTree(
     params: {
       path?: string;
@@ -349,10 +309,6 @@ export class GitlabClient {
     );
   }
 
-  /**
-   * 获取文件 raw 内容(bytes → utf-8 text)。ref 可以是 branch / tag / commit sha。
-   * 二进制文件调用方自己 base64,这里默认返 utf-8 string。
-   */
   async getFileRaw(path: string, ref?: string): Promise<string> {
     const encPath = encodeURIComponent(path);
     return this.requestRaw(
@@ -360,8 +316,6 @@ export class GitlabClient {
       `/projects/${this.requireProject()}/repository/files/${encPath}/raw${this.qs({ ref })}`,
     );
   }
-
-  // ── Commits ─────────────────────────────────────────────────────────────
 
   async listCommits(params: ListCommitsParams = {}): Promise<GitlabCommit[]> {
     return this.get<GitlabCommit[]>(
@@ -381,10 +335,6 @@ export class GitlabClient {
     );
   }
 
-  /**
-   * 比较两个 ref(branch / tag / sha)。straight=true 走 --straight 语义
-   * (纯 diff,不合并 merge base);默认 false 走 ...merge-base... 语义。
-   */
   async compareRefs(params: CompareRefsParams): Promise<GitlabCompareResult> {
     return this.get<GitlabCompareResult>(
       `/projects/${this.requireProject()}/repository/compare${this.qs({
@@ -395,29 +345,16 @@ export class GitlabClient {
     );
   }
 
-  /** 列出仓库 tag(支持 search / order_by / sort)。 */
   async listTags(params: ListTagsParams = {}): Promise<GitlabTag[]> {
     return this.get<GitlabTag[]>(
       `/projects/${this.requireProject()}/repository/tags${this.qs({ ...params })}`,
     );
   }
 
-  // ── Events ──────────────────────────────────────────────────────────────
-
-  /** 认证用户的事件流(需 read_user / api scope)。 */
   async listEvents(params: ListEventsParams = {}): Promise<GitlabEvent[]> {
     return this.get<GitlabEvent[]>(`/events${this.qs({ ...params })}`);
   }
 
-  /**
-   * 指定用户的事件流(公开活动,不需要 admin 权限)。work-collect 关键接口:
-   * 按 after / before 拿窗口内 push / issue / MR / comment 活动。
-   *
-   * ⚠️ GitLab 官方 `GET /users/:id/events` 的 `:id` 只接受**数字 user id**,
-   * 传 username(如 `chenzhuyu`)会 404。所以这里如果传进来的是非数字字符串,
-   * 先走 `/users?username=...` 解析成数字 id 再拼路径。数字 id 或数字字符串
-   * 直接透传,不做额外查询。
-   */
   async listUserEvents(
     userIdOrUsername: string | number,
     params: ListEventsParams = {},
@@ -439,35 +376,21 @@ export class GitlabClient {
     );
   }
 
-  /** 指定 project 的事件流。 */
   async listProjectEvents(params: ListEventsParams = {}): Promise<GitlabEvent[]> {
     return this.get<GitlabEvent[]>(
       `/projects/${this.requireProject()}/events${this.qs({ ...params })}`,
     );
   }
 
-  // ── Search (cross-project) ──────────────────────────────────────────────
-
-  /**
-   * instance-wide 搜索。scope 可选 issues / merge_requests / commits / blobs /
-   * users / projects / milestones / snippet_titles / wiki_blobs / notes。
-   * 返回类型 union,调用方按 scope 分支消费。
-   */
   async searchGlobally(params: SearchParams): Promise<unknown[]> {
     return this.get<unknown[]>(`/search${this.qs({ ...params })}`);
   }
 
-  /**
-   * project 内搜索(scope: issues / merge_requests / commits / blobs / notes /
-   * milestones / users / wiki_blobs)。
-   */
   async searchInProject(params: SearchParams): Promise<unknown[]> {
     return this.get<unknown[]>(
       `/projects/${this.requireProject()}/search${this.qs({ ...params })}`,
     );
   }
-
-  // ── Projects ────────────────────────────────────────────────────────────
 
   async listProjects(params: ListProjectsParams = {}): Promise<GitlabProject[]> {
     return this.get<GitlabProject[]>(`/projects${this.qs({ ...params })}`);
@@ -477,10 +400,6 @@ export class GitlabClient {
     return this.get<GitlabProject>(`/projects/${this.requireProject()}`);
   }
 
-  /**
-   * 列出某 group 下的项目(不需要 projectPath;传 group id 或 URL-encoded group path)。
-   * include_subgroups=true 会同时返回子 group 的项目。
-   */
   async listGroupProjects(
     groupIdOrPath: string | number,
     params: ListGroupProjectsParams = {},
@@ -490,8 +409,6 @@ export class GitlabClient {
       `/groups/${gid}/projects${this.qs({ ...params })}`,
     );
   }
-
-  // ── Users ───────────────────────────────────────────────────────────────
 
   async searchUsers(query: string, params: { per_page?: number } = {}): Promise<GitlabUser[]> {
     return this.get<GitlabUser[]>(
@@ -505,8 +422,6 @@ export class GitlabClient {
     );
     return users[0] ?? null;
   }
-
-  // ── Pipelines / Jobs ────────────────────────────────────────────────────
 
   async listPipelines(params: ListPipelinesParams = {}): Promise<GitlabPipeline[]> {
     return this.get<GitlabPipeline[]>(
@@ -529,16 +444,10 @@ export class GitlabClient {
     );
   }
 
-  // ── Auth 验证 ────────────────────────────────────────────────────────────
-
-  /** 验证 token 有效性，返回当前用户信息 */
   async getCurrentUser(): Promise<GitlabUser> {
     return this.get<GitlabUser>('/user');
   }
 
-  // ── Merge Requests (extended) ───────────────────────────────────────────
-
-  /** PUT /projects/:id/merge_requests/:iid:更新 MR title / description / state / labels 等。 */
   async updateMergeRequest(
     iid: number,
     params: UpdateMergeRequestParams,
@@ -563,14 +472,12 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/merge_requests/:iid/discussions */
   async listMergeRequestDiscussions(iid: number): Promise<GitlabDiscussion[]> {
     return this.get<GitlabDiscussion[]>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/discussions?per_page=100`,
     );
   }
 
-  /** POST /projects/:id/merge_requests/:iid/discussions:开启新一条 discussion(可含 inline position)。 */
   async createMergeRequestDiscussion(
     iid: number,
     params: CreateMergeRequestDiscussionParams,
@@ -586,7 +493,6 @@ export class GitlabClient {
     );
   }
 
-  /** PUT /projects/:id/merge_requests/:iid/discussions/:discussion_id:resolve / unresolve 一条 discussion。 */
   async resolveMergeRequestDiscussion(
     iid: number,
     discussionId: string,
@@ -598,14 +504,12 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/merge_requests/:iid/approvals */
   async listMergeRequestApprovals(iid: number): Promise<GitlabMergeRequestApprovals> {
     return this.get<GitlabMergeRequestApprovals>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/approvals`,
     );
   }
 
-  /** POST /projects/:id/merge_requests/:iid/approve */
   async approveMergeRequest(iid: number, sha?: string): Promise<GitlabMergeRequestApprovals> {
     return this.post<GitlabMergeRequestApprovals>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/approve`,
@@ -613,7 +517,6 @@ export class GitlabClient {
     );
   }
 
-  /** POST /projects/:id/merge_requests/:iid/unapprove */
   async unapproveMergeRequest(iid: number): Promise<void> {
     await this.post<void>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/unapprove`,
@@ -621,23 +524,18 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/merge_requests/:iid/pipelines */
   async listMergeRequestPipelines(iid: number): Promise<GitlabPipeline[]> {
     return this.get<GitlabPipeline[]>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/pipelines`,
     );
   }
 
-  /** GET /projects/:id/issues/:iid/related_merge_requests */
   async listIssueRelatedMergeRequests(iid: number): Promise<GitlabMergeRequest[]> {
     return this.get<GitlabMergeRequest[]>(
       `/projects/${this.requireProject()}/issues/${iid}/related_merge_requests`,
     );
   }
 
-  // ── Milestones ──────────────────────────────────────────────────────────
-
-  /** GET /projects/:id/milestones */
   async listProjectMilestones(params: ListMilestonesParams = {}): Promise<GitlabMilestone[]> {
     return this.get<GitlabMilestone[]>(
       `/projects/${this.requireProject()}/milestones${this.qs({
@@ -649,7 +547,6 @@ export class GitlabClient {
     );
   }
 
-  /** GET /groups/:group_id/milestones */
   async listGroupMilestones(
     groupIdOrPath: string | number,
     params: ListMilestonesParams = {},
@@ -665,9 +562,6 @@ export class GitlabClient {
     );
   }
 
-  // ── Members / Hooks / Variables ─────────────────────────────────────────
-
-  /** GET /projects/:id/members */
   async listProjectMembers(params: ListMembersParams = {}): Promise<GitlabMember[]> {
     return this.get<GitlabMember[]>(
       `/projects/${this.requireProject()}/members${this.qs({
@@ -678,7 +572,6 @@ export class GitlabClient {
     );
   }
 
-  /** GET /groups/:group_id/members */
   async listGroupMembers(
     groupIdOrPath: string | number,
     params: ListMembersParams = {},
@@ -693,23 +586,18 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/hooks */
   async listProjectHooks(): Promise<GitlabProjectHook[]> {
     return this.get<GitlabProjectHook[]>(
       `/projects/${this.requireProject()}/hooks?per_page=100`,
     );
   }
 
-  /** GET /projects/:id/variables(CI/CD variables) */
   async listProjectVariables(): Promise<GitlabProjectVariable[]> {
     return this.get<GitlabProjectVariable[]>(
       `/projects/${this.requireProject()}/variables?per_page=100`,
     );
   }
 
-  // ── Environments / Deployments ──────────────────────────────────────────
-
-  /** GET /projects/:id/environments */
   async listProjectEnvironments(
     params: ListEnvironmentsParams = {},
   ): Promise<GitlabEnvironment[]> {
@@ -718,7 +606,6 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/deployments */
   async listProjectDeployments(
     params: ListDeploymentsParams = {},
   ): Promise<GitlabDeployment[]> {
@@ -727,7 +614,6 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/forks */
   async listProjectForks(
     params: { per_page?: number; page?: number } = {},
   ): Promise<GitlabProject[]> {
@@ -736,16 +622,12 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/pipeline_schedules */
   async listPipelineSchedules(): Promise<GitlabPipelineSchedule[]> {
     return this.get<GitlabPipelineSchedule[]>(
       `/projects/${this.requireProject()}/pipeline_schedules?per_page=100`,
     );
   }
 
-  // ── Jobs (retry / cancel / log) ─────────────────────────────────────────
-
-  /** GET /projects/:id/jobs/:job_id/trace:plain text 日志。 */
   async getJobLog(jobId: number): Promise<string> {
     return this.requestRaw(
       'GET',
@@ -753,7 +635,6 @@ export class GitlabClient {
     );
   }
 
-  /** POST /projects/:id/jobs/:job_id/retry */
   async retryJob(jobId: number): Promise<GitlabJob> {
     return this.post<GitlabJob>(
       `/projects/${this.requireProject()}/jobs/${jobId}/retry`,
@@ -761,7 +642,6 @@ export class GitlabClient {
     );
   }
 
-  /** POST /projects/:id/jobs/:job_id/cancel */
   async cancelJob(jobId: number): Promise<GitlabJob> {
     return this.post<GitlabJob>(
       `/projects/${this.requireProject()}/jobs/${jobId}/cancel`,
@@ -769,13 +649,6 @@ export class GitlabClient {
     );
   }
 
-  // ── Repository files (create / update / delete) + archive URL ──────────
-
-  /**
-   * 返回 repository archive URL 与 header 提示。不直接下载,也不把 token 塞进
-   * 返回值——由调用方拿到 URL 后自己带上 PRIVATE-TOKEN header 请求(避免 token
-   * 意外流入 log / 传给下游)。
-   */
   getRepositoryArchiveUrl(
     params: { sha?: string; format?: 'zip' | 'tar.gz' | 'tar.bz2' | 'tar' | 'tb2' | 'tbz' | 'tbz2' | 'tb' } = {},
   ): GitlabRepositoryArchiveDescriptor {
@@ -791,7 +664,6 @@ export class GitlabClient {
     };
   }
 
-  /** POST /projects/:id/repository/files/:path:创建新文件。 */
   async createFile(
     path: string,
     params: CreateOrUpdateFileParams,
@@ -812,7 +684,6 @@ export class GitlabClient {
     );
   }
 
-  /** PUT /projects/:id/repository/files/:path:更新已存在文件。 */
   async updateFile(
     path: string,
     params: CreateOrUpdateFileParams,
@@ -833,7 +704,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/repository/files/:path */
   async deleteFile(
     path: string,
     params: DeleteFileParams,
@@ -853,9 +723,6 @@ export class GitlabClient {
     );
   }
 
-  // ── Groups: issues / merge_requests ─────────────────────────────────────
-
-  /** GET /groups/:group_id/issues */
   async listGroupIssues(
     groupIdOrPath: string | number,
     params: ListGroupIssuesParams = {},
@@ -864,7 +731,6 @@ export class GitlabClient {
     return this.get<GitlabIssue[]>(`/groups/${gid}/issues${this.qs({ ...params })}`);
   }
 
-  /** GET /groups/:group_id/merge_requests */
   async listGroupMergeRequests(
     groupIdOrPath: string | number,
     params: ListGroupMergeRequestsParams = {},
@@ -875,60 +741,48 @@ export class GitlabClient {
     );
   }
 
-  // ── Wiki / Snippets / Releases / Protected branches ────────────────────
-
-  /** GET /projects/:id/wikis */
   async listWikiPages(params: { with_content?: boolean } = {}): Promise<GitlabWikiPage[]> {
     return this.get<GitlabWikiPage[]>(
       `/projects/${this.requireProject()}/wikis${this.qs({ ...params })}`,
     );
   }
 
-  /** GET /projects/:id/wikis/:slug */
   async getWikiPage(slug: string): Promise<GitlabWikiPage> {
     return this.get<GitlabWikiPage>(
       `/projects/${this.requireProject()}/wikis/${encodeURIComponent(slug)}`,
     );
   }
 
-  /** GET /projects/:id/snippets */
   async listSnippets(): Promise<GitlabSnippet[]> {
     return this.get<GitlabSnippet[]>(
       `/projects/${this.requireProject()}/snippets?per_page=100`,
     );
   }
 
-  /** GET /projects/:id/snippets/:snippet_id */
   async getSnippet(snippetId: number): Promise<GitlabSnippet> {
     return this.get<GitlabSnippet>(
       `/projects/${this.requireProject()}/snippets/${snippetId}`,
     );
   }
 
-  /** GET /projects/:id/releases */
   async listReleases(params: ListReleasesParams = {}): Promise<GitlabRelease[]> {
     return this.get<GitlabRelease[]>(
       `/projects/${this.requireProject()}/releases${this.qs({ ...params })}`,
     );
   }
 
-  /** GET /projects/:id/releases/:tag_name */
   async getRelease(tagName: string): Promise<GitlabRelease> {
     return this.get<GitlabRelease>(
       `/projects/${this.requireProject()}/releases/${encodeURIComponent(tagName)}`,
     );
   }
 
-  /** GET /projects/:id/protected_branches */
   async listProjectProtectedBranches(): Promise<GitlabProtectedBranch[]> {
     return this.get<GitlabProtectedBranch[]>(
       `/projects/${this.requireProject()}/protected_branches?per_page=100`,
     );
   }
 
-  // ── Project mutations: fork / star / unstar ────────────────────────────
-
-  /** POST /projects/:id/fork:创建 fork 到指定 namespace。 */
   async forkProject(params: ForkProjectParams = {}): Promise<GitlabProject> {
     return this.post<GitlabProject>(`/projects/${this.requireProject()}/fork`, {
       namespace: params.namespace,
@@ -941,26 +795,20 @@ export class GitlabClient {
     });
   }
 
-  /** POST /projects/:id/star */
   async starProject(): Promise<GitlabProject> {
     return this.post<GitlabProject>(`/projects/${this.requireProject()}/star`, {});
   }
 
-  /** POST /projects/:id/unstar */
   async unstarProject(): Promise<GitlabProject> {
     return this.post<GitlabProject>(`/projects/${this.requireProject()}/unstar`, {});
   }
 
-  // ── Draft notes (MR pending review) ────────────────────────────────────
-
-  /** GET /projects/:id/merge_requests/:iid/draft_notes */
   async listDraftNotes(iid: number): Promise<GitlabDraftNote[]> {
     return this.get<GitlabDraftNote[]>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/draft_notes`,
     );
   }
 
-  /** POST /projects/:id/merge_requests/:iid/draft_notes */
   async createDraftNote(
     iid: number,
     params: CreateDraftNoteParams,
@@ -976,7 +824,6 @@ export class GitlabClient {
     );
   }
 
-  /** PUT /projects/:id/merge_requests/:iid/draft_notes/:draft_note_id */
   async updateDraftNote(
     iid: number,
     draftNoteId: number,
@@ -991,7 +838,6 @@ export class GitlabClient {
     );
   }
 
-  /** PUT /projects/:id/merge_requests/:iid/draft_notes/:draft_note_id/publish */
   async publishDraftNote(iid: number, draftNoteId: number): Promise<void> {
     await this.put<void>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/draft_notes/${draftNoteId}/publish`,
@@ -999,7 +845,6 @@ export class GitlabClient {
     );
   }
 
-  /** POST /projects/:id/merge_requests/:iid/draft_notes/bulk_publish */
   async bulkPublishDraftNotes(iid: number): Promise<void> {
     await this.post<void>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/draft_notes/bulk_publish`,
@@ -1007,7 +852,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/merge_requests/:iid/draft_notes/:draft_note_id */
   async deleteDraftNote(iid: number, draftNoteId: number): Promise<void> {
     await this.request<void>(
       'DELETE',
@@ -1015,13 +859,6 @@ export class GitlabClient {
     );
   }
 
-  // ── Repository: multi-file commit / branch CRUD / tag CRUD ─────────────
-
-  /**
-   * POST /projects/:id/repository/commits:一次性以多个 file action(create /
-   * update / delete / move / chmod)提交单个 commit。GitLab 单端点已支持批量,
-   * 不需要拆成 getRef → getTree → createCommit 那种 GitHub Git Data API dance。
-   */
   async commitMultipleFiles(
     params: CommitActionsParams,
   ): Promise<GitlabRepositoryCommit> {
@@ -1040,7 +877,6 @@ export class GitlabClient {
     );
   }
 
-  /** POST /projects/:id/repository/branches:创建分支。 */
   async createBranch(params: CreateBranchParams): Promise<GitlabBranch> {
     return this.post<GitlabBranch>(
       `/projects/${this.requireProject()}/repository/branches`,
@@ -1048,7 +884,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/repository/branches/:branch */
   async deleteBranch(branch: string): Promise<void> {
     await this.request<void>(
       'DELETE',
@@ -1056,14 +891,12 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/repository/branches/:branch */
   async getBranch(branch: string): Promise<GitlabBranch> {
     return this.get<GitlabBranch>(
       `/projects/${this.requireProject()}/repository/branches/${encodeURIComponent(branch)}`,
     );
   }
 
-  /** POST /projects/:id/repository/tags */
   async createTag(params: CreateTagParams): Promise<GitlabRepoTag> {
     return this.post<GitlabRepoTag>(
       `/projects/${this.requireProject()}/repository/tags`,
@@ -1076,7 +909,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/repository/tags/:tag_name */
   async deleteTag(tagName: string): Promise<void> {
     await this.request<void>(
       'DELETE',
@@ -1084,14 +916,12 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/repository/tags/:tag_name */
   async getTag(tagName: string): Promise<GitlabRepoTag> {
     return this.get<GitlabRepoTag>(
       `/projects/${this.requireProject()}/repository/tags/${encodeURIComponent(tagName)}`,
     );
   }
 
-  /** GET /projects/:id/labels/:label_id(numeric id 或 URL-encoded name)。 */
   async getLabel(labelIdOrName: string | number): Promise<GitlabLabel> {
     const seg = encodeURIComponent(String(labelIdOrName));
     return this.get<GitlabLabel>(
@@ -1099,9 +929,6 @@ export class GitlabClient {
     );
   }
 
-  // ── Merge Request rebase ──────────────────────────────────────────────
-
-  /** PUT /projects/:id/merge_requests/:iid/rebase:异步触发 rebase,返 in-progress flag。 */
   async rebaseMergeRequest(
     iid: number,
     params: { skip_ci?: boolean } = {},
@@ -1112,16 +939,12 @@ export class GitlabClient {
     );
   }
 
-  // ── Award emoji reactions ─────────────────────────────────────────────
-
-  /** GET /projects/:id/issues/:iid/award_emoji */
   async listIssueAwardEmoji(iid: number): Promise<GitlabAwardEmoji[]> {
     return this.get<GitlabAwardEmoji[]>(
       `/projects/${this.requireProject()}/issues/${iid}/award_emoji`,
     );
   }
 
-  /** POST /projects/:id/issues/:iid/award_emoji */
   async addIssueAwardEmoji(iid: number, name: string): Promise<GitlabAwardEmoji> {
     return this.post<GitlabAwardEmoji>(
       `/projects/${this.requireProject()}/issues/${iid}/award_emoji`,
@@ -1129,7 +952,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/issues/:iid/award_emoji/:award_id */
   async removeIssueAwardEmoji(iid: number, awardId: number): Promise<void> {
     await this.request<void>(
       'DELETE',
@@ -1137,14 +959,12 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/merge_requests/:iid/award_emoji */
   async listMergeRequestAwardEmoji(iid: number): Promise<GitlabAwardEmoji[]> {
     return this.get<GitlabAwardEmoji[]>(
       `/projects/${this.requireProject()}/merge_requests/${iid}/award_emoji`,
     );
   }
 
-  /** POST /projects/:id/merge_requests/:iid/award_emoji */
   async addMergeRequestAwardEmoji(
     iid: number,
     name: string,
@@ -1155,7 +975,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/merge_requests/:iid/award_emoji/:award_id */
   async removeMergeRequestAwardEmoji(
     iid: number,
     awardId: number,
@@ -1166,7 +985,6 @@ export class GitlabClient {
     );
   }
 
-  /** GET /projects/:id/{issues|merge_requests}/:iid/notes/:note_id/award_emoji */
   async listNoteAwardEmoji(
     noteable: 'issues' | 'merge_requests',
     iid: number,
@@ -1177,7 +995,6 @@ export class GitlabClient {
     );
   }
 
-  /** POST 同上 */
   async addNoteAwardEmoji(
     noteable: 'issues' | 'merge_requests',
     iid: number,
@@ -1190,7 +1007,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE .../award_emoji/:award_id */
   async removeNoteAwardEmoji(
     noteable: 'issues' | 'merge_requests',
     iid: number,
@@ -1203,9 +1019,6 @@ export class GitlabClient {
     );
   }
 
-  // ── Project create ────────────────────────────────────────────────────
-
-  /** POST /projects:新建项目(user-scope,不需要 projectPath)。 */
   async createProject(params: CreateProjectParams): Promise<GitlabProject> {
     return this.post<GitlabProject>('/projects', {
       name: params.name,
@@ -1218,16 +1031,12 @@ export class GitlabClient {
     });
   }
 
-  // ── Issue links ───────────────────────────────────────────────────────
-
-  /** GET /projects/:id/issues/:iid/links */
   async listIssueLinks(iid: number): Promise<GitlabIssueLink[]> {
     return this.get<GitlabIssueLink[]>(
       `/projects/${this.requireProject()}/issues/${iid}/links`,
     );
   }
 
-  /** POST /projects/:id/issues/:iid/links */
   async createIssueLink(
     iid: number,
     params: CreateIssueLinkParams,
@@ -1242,7 +1051,6 @@ export class GitlabClient {
     );
   }
 
-  /** DELETE /projects/:id/issues/:iid/links/:link_id */
   async deleteIssueLink(iid: number, linkId: number): Promise<GitlabIssueLink> {
     return this.request<GitlabIssueLink>(
       'DELETE',
@@ -1250,31 +1058,12 @@ export class GitlabClient {
     );
   }
 
-  // ── Uploads (project attachments,用于 MR/issue/wiki 附图) ──────────────
-
-  /**
-   * POST /projects/:id/uploads:上传文件到 project attachment store。
-   * 返回值里的 `markdown` 字段可以直接嵌入 MR / issue / wiki 描述,
-   * 图片会自动渲染为 `![alt](url)`,其它文件是 `[alt](url)`。
-   *
-   * body 走 `multipart/form-data`,字段名固定为 `file`。GitLab 会按 filename
-   * 后缀识别 mime 并决定是否作为图片渲染;调用方最好传带扩展名的 filename
-   * (`screenshot.png`)。contentType 省略时兜底 `application/octet-stream`。
-   *
-   * @param file 二进制数据(Uint8Array / ArrayBuffer / Blob 等 fetch body 可接受的类型)
-   * @param params.filename 文件名(带扩展名),GitLab 用它决定 mime 与 markdown 渲染
-   * @param params.contentType 可选 MIME(如 image/png),不传按扩展名兜底
-   */
   async uploadProjectFile(
     file: Uint8Array | ArrayBuffer | Blob,
     params: { filename: string; contentType?: string },
   ): Promise<GitlabProjectUpload> {
     const url = `${this.baseUrl}/api/v4/projects/${this.requireProject()}/uploads`;
     const form = new FormData();
-    // fetch 的 FormData 只接受 Blob/File 作为 blob-like 字段,Uint8Array/
-    // ArrayBuffer 需先包装成 Blob。contentType 显式传入时始终重包装一次以覆盖 mime——
-    // 即使 file 已是 Blob,若其 type 为空(常见于 new Blob([bytes])),不重包 GitLab
-    // 拿到的 multipart part 就没有 Content-Type,图片识别会失败。
     const blob =
       file instanceof Blob
         ? params.contentType
@@ -1298,13 +1087,9 @@ export class GitlabClient {
         text,
       );
     }
-    // 走 text → JSON.parse,与 request() 的防御模式对齐,避免 res.json() 在空 body
-    // 上抛 SyntaxError 破坏 GitlabApiError 契约(uploads 端点正常不返空 body,但保持一致)。
     const text = await res.text();
     return JSON.parse(text) as GitlabProjectUpload;
   }
-
-  // ── HTTP 基础方法 ────────────────────────────────────────────────────────
 
   private async get<T>(path: string): Promise<T> {
     return this.request<T>('GET', path);
@@ -1334,13 +1119,8 @@ export class GitlabClient {
       init.body = JSON.stringify(body);
     }
 
-    // 认证请求禁止自动跟随跨 host 重定向:PRIVATE-TOKEN 绝不重放到另一个 host。
     const res = await fetchWithSafeRedirect(url, init, undefined, this.fetchImpl);
 
-    // 304 Not Modified 对幂等写端点(如 POST /projects/:id/star 已 star / unstar
-    // 未 star)是"操作 no-op、状态和目标一致"的成功语义,GitLab 不返 body。
-    // res.ok 的定义是 200-299,304 会落进 !res.ok 抛错,但语义上应等价于成功。
-    // 提前拦下,当 void success 处理。
     if (res.status === 304) return undefined as T;
 
     if (!res.ok) {
@@ -1352,8 +1132,6 @@ export class GitlabClient {
       );
     }
 
-    // 空 body 的成功响应(204 No Content / 205 Reset Content / Content-Length: 0)
-    // 直接短路,避免 res.json() 对空 body 抛 SyntaxError 让上层误报 API 失败。
     if (res.status === 204 || res.status === 205) return undefined as T;
     const contentLength = res.headers.get('content-length');
     if (contentLength === '0') return undefined as T;
@@ -1362,10 +1140,8 @@ export class GitlabClient {
     return JSON.parse(text) as T;
   }
 
-  /** 返回 body 为 raw text 的场景(如 files/{path}/raw)。 */
   private async requestRaw(method: string, path: string): Promise<string> {
     const url = `${this.baseUrl}/api/v4${path}`;
-    // 同 request():认证请求不跟随跨 host 重定向。
     const res = await fetchWithSafeRedirect(url, {
       method,
       headers: { 'PRIVATE-TOKEN': this.token },

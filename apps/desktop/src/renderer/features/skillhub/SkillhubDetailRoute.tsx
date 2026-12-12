@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -19,7 +19,6 @@ import { buildLocalSkillRoute, findLocalSkillRouteEntry } from './lib/localRoute
 import { buildMarketSkillRoute, skillDetailCatalog, skillDetailLocalParams, skillDetailReturnRoute, withSkillDetailReturn } from './lib/detailRoutes';
 import { marketLocalCopies } from './lib/marketLocalCopies';
 
-/** Both list entry points resolve identity here; content readers retain their own authority. */
 export function SkillhubDetailRoute() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -56,7 +55,6 @@ export function SkillhubDetailRoute() {
     return () => { cancelled = true; };
   }, [remoteName, catalogScope, targetKey, owner, revision, showingMarket]);
 
-  // A same-name market record is not an association for an unregistered local author folder.
   const info = remote?.key === targetKey && remote.info
     && (search.has('remote') || explicitLocal?.registryEntry || remote.info.isCreator === true)
     ? remote.info : null;
@@ -133,21 +131,4 @@ export function SkillhubDetailRoute() {
   </>;
 }
 
-/** Preserve existing bookmarks, command-palette links, and older market URLs. */
-export function LegacySkillDetailRedirect({ market = false }: { market?: boolean }) {
-  const params = useParams();
-  const location = useLocation();
-  const search = new URLSearchParams(location.search);
-  search.set('view', market ? 'market' : 'local');
-  if (market) {
-    search.set('remote', params.name ?? '');
-    if (!search.has('catalog')) search.set('catalog', location.pathname.startsWith('/skillhub/market/manage/') ? 'native' : 'market');
-    if (!search.has('returnTo')) search.set('returnTo', '/skillhub/market');
-  } else {
-    if (params.kind) search.set('kind', params.kind);
-    if (params.name) search.set('name', params.name);
-    if (params.projectHash) search.set('project', params.projectHash);
-    if (!search.has('scope') && params.kind) search.set('scope', params.projectHash ? 'project' : 'global');
-  }
-  return <Navigate to={`/skillhub/detail?${search}`} replace state={location.state} />;
-}
+export { LegacySkillDetailRedirect } from './LegacySkillDetailRedirect';

@@ -1,4 +1,3 @@
-/** Only a native address-field submission may opt into browsing an external site. */
 export function normalizeBrowserAddress(input: string): string | null {
   const value = input.trim();
   if (!value || /[\s\\]/.test(value)) return null;

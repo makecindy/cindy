@@ -9,51 +9,76 @@ import {
 } from '@cindy/maker-shared/message-window';
 
 export const MAX_HISTORY_SCAN_ROWS = 2000;
+const MAX_HISTORY_OUTLINE_SCAN_ROWS = 12000;
 const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
 const WORK_LINE_SOURCE_BATCH = 24;
-/** Bounds the bodies read for one running preview; a longer duplicate run shows fewer lines. */
 const MAX_WORK_LINE_SOURCE_ROWS = 384;
 
 interface ReadOptions { limit: number; before?: string; after?: string }
 
-/**
- * What a latest page looked like when it was delivered. Each top-level item has a
- * fingerprint taken before the outline revision suffix (a DB-wide write counter that
- * changes on every write); a running leaf work item is identified only by its start,
- * because its contents are exactly what a work patch replaces.
- */
 export interface HistoryPageShape {
   keys: string[];
   fingerprints: string[];
-  /** Running top-level leaf work items, key → revision exactly as delivered. */
   running: Map<string, string>;
+  revisionSuffix?: string;
 }
 
 export interface HistoryPageOptions {
-  /** Attach Host-projected single-line activities to running top-level work items. */
   workLines?: boolean;
-  /** Receives the latest page's shape; never serialized. */
   onShape?: (shape: HistoryPageShape) => void;
+  onLiveRows?: (ids: readonly string[]) => void;
 }
 
 function isRunningLeafWork<T extends HistoryMessageSource>(item: HistoryViewItem<T>): item is Extract<HistoryViewItem<T>, { type: 'work' }> {
   return item.type === 'work' && !item.children && item.summary.isStreaming;
 }
 
+function latestPendingToolUse<T extends HistoryMessageSource>(
+  rows: readonly T[], start: number, to: number, end: number,
+): T | undefined {
+  const settled = new Set<string>();
+  for (let index = start; index <= end; index += 1) {
+    if (rows[index].role === 'tool_result' && rows[index].toolUseId) settled.add(rows[index].toolUseId!);
+  }
+  for (let index = to - 1; index >= start; index -= 1) {
+    const row = rows[index];
+    if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
+    const id = row.toolUseId ?? parseMessageToolUse(row).toolUseId;
+    if (id && !settled.has(id)) return row;
+  }
+  return undefined;
+}
+
 function fingerprint(value: unknown): string {
   return createHash('sha1').update(JSON.stringify(value)).digest('base64');
 }
+
+function hasVolatileItem<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[],
+  isVolatile: ((id: string) => boolean) | undefined,
+  liveIds: ReadonlySet<string>,
+): boolean {
+  const volatileId = (id: string) => liveIds.has(id) || isVolatile?.(id) === true;
+  return items.some((item) => item.type === 'messages'
+    ? item.deferred?.isStreaming === true
+      || item.messages.some((message) => volatileId(message.id))
+      || item.deferred?.liveMessageIds?.some((id) => volatileId(id)) === true
+    : item.summary.isStreaming
+      || item.summary.liveMessageIds?.some((id) => volatileId(id)) === true
+      || item.summary.preview?.liveMessageIds?.some((id) => volatileId(id)) === true
+      || (item.children ? hasVolatileItem(item.children, isVolatile, liveIds) : false));
+}
 export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   list(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
-  /** Lightweight rows sufficient for grouping, never used as message bodies. */
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   hydrate?(sessionId: string, ids: string[]): Promise<T[]>;
-  revision?(): Promise<string>;
+  revision?(sessionId: string): Promise<string>;
   validate?(sessionId: string, ids: string[]): Promise<void>;
-  /** Must reject anchors outside this session, cleared history or rewound history. */
   anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
   running(sessionId: string): boolean;
   live?(sessionId: string): T[];
+  shareScope?(): string;
+  isVolatileItemId?(id: string): boolean;
 }
 
 function compareRows(a: HistoryMessageSource, b: HistoryMessageSource): number {
@@ -64,7 +89,6 @@ function firstId<T extends HistoryMessageSource>(item: HistoryViewItem<T>): stri
   return item.type === 'work' ? item.summary.firstMessageId : item.messages[0].id;
 }
 
-/** A progress seal can fold into later work; only a delivered answer is a stable cut. */
 function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
   if (row.role === 'user' || row.role === 'system') return true;
   const meta = row.agentMeta as { parentUuid?: unknown; turnCompleted?: unknown } | null;
@@ -72,7 +96,6 @@ function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
 }
 
-/** A suffix must retain the tool headers that establish its parent/result scope. */
 function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
   const tools = new Set<string>();
   for (let i = start; i < rows.length; i++) {
@@ -85,48 +108,79 @@ function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: nu
     const parent = knownScopes ? knownScopes.get(row.id)
       : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
     if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    // Before reading the owning call, an orphan result could be a child row.
-    // Once scopes are known, ordinary main-task results may paginate normally.
     if (!knownScopes && row.role === 'tool_result' && row.toolUseId && !tools.has(row.toolUseId)) return true;
   }
   return false;
 }
 
+function historyPageSafeStarts(rows: readonly HistoryMessageSource[]): Set<string> {
+  const scopes = historySubagentScopes(rows);
+  const headers = new Map<string, number>();
+  rows.forEach((row, index) => {
+    if (row.role === 'tool_use') {
+      const id = parseMessageToolUse(row).toolUseId;
+      if (id) headers.set(id, index);
+    }
+  });
+  const safe = new Set<string>();
+  let requiredStart = rows.length;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const parent = scopes.get(rows[index].id);
+    if (parent) requiredStart = Math.min(requiredStart, headers.get(parent) ?? index);
+    if (requiredStart >= index) safe.add(rows[index].id);
+  }
+  return safe;
+}
+
+function historyPageStart<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[], safeStarts: ReadonlySet<string>, measureBytes: boolean,
+): number {
+  let start = items.length;
+  let bytes = 1024;
+  for (let index = items.length - 1; index >= 0; index--) {
+    if (measureBytes) {
+      bytes += Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
+      if (index < items.length - 1 && bytes > HISTORY_VIEW_PAGE_BYTES) break;
+    }
+    if (!safeStarts.has(firstId(items[index]))) continue;
+    start = index;
+    if (items.length - index >= HISTORY_VIEW_PAGE_ITEMS) break;
+  }
+  if (items.length && start === items.length) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'History page would split tool context');
+  }
+  return start;
+}
+
 export function createHistoryViewReader<T extends HistoryMessageSource>(deps: HistoryViewReaderDependencies<T>) {
   let readRevision = 0;
   const readerEpoch = randomUUID();
-  // Only retain scoped headers, never hydrated bodies. Revisions invalidate the
-  // cache on DB writes/account changes; live ranges remain uncached.
   const detailRanges = new Map<string, { rows: T[]; bytes: number }>();
   let detailRevision: string | undefined;
   let detailCacheBytes = 0;
-  return {
-    async page(sessionId: string, before?: string, lazyDetails = false, options: HistoryPageOptions = {}): Promise<HistoryViewPage<T>> {
+  const reader = {
+    async page(
+      sessionId: string, before?: string, lazyDetails = false, options: HistoryPageOptions = {}, knownRevision?: string,
+    ): Promise<HistoryViewPage<T>> {
       const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
       const batchSize = outlined ? 1000 : 100;
-      const rowBudget = outlined ? 100000 : MAX_HISTORY_SCAN_ROWS;
+      const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
       const read = outlined ? deps.outline! : deps.list;
-      const outlineRevision = outlined ? `${readerEpoch}:${await deps.revision?.() ?? ++readRevision}` : undefined;
+      const outlineRevision = outlined ? `${readerEpoch}:${knownRevision ?? await deps.revision?.(sessionId) ?? ++readRevision}` : undefined;
       const beforeAnchor = before ? await deps.anchor(sessionId, before, outlined) : undefined;
       let cursor = beforeAnchor?.id.startsWith('history-live:') ? undefined : beforeAnchor?.id;
       const chunks: T[][] = [];
       let raw: T[] = [];
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
+      let live: T[] = [];
       let scannedRows = 0;
       let scannedBytes = 0;
       const project = (live: T[]) => {
         const boundary = exhausted ? 0 : raw.findIndex(isHistoryPageBoundary);
         if (boundary < 0) return [];
-        // Continue back to the owning headers instead of promoting orphan child
-        // rows to the main timeline at a newly introduced delivery boundary.
         if (!exhausted && raw[boundary].role === 'assistant'
           && cutsHistoryToolContext([...raw, ...live], boundary)) return [];
-        // A page may start at a sealed answer. Keep that answer as right-hand
-        // context when reading the preceding page, or an older progress seal
-        // would become the "last answer" and escape its completed work group.
-        // Uses the projection's seal, so a cost-stamped interrupted answer still
-        // closes its turn when it is the first item of the newer page.
         const context = beforeAnchor?.role === 'assistant' && completesHistoryTurn(beforeAnchor)
           ? beforeAnchor : undefined;
         const projected = projectHistoryView(
@@ -143,45 +197,69 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         for (const row of !before ? (deps.live?.(sessionId) ?? []) : []) {
           if (ids.has(row.clientId)) continue;
           bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows + live.length + 1 > rowBudget || live.length >= MAX_HISTORY_SCAN_ROWS || bytes > MAX_HISTORY_SCAN_BYTES) unavailable();
+          if (live.length >= MAX_HISTORY_SCAN_ROWS || bytes > MAX_HISTORY_SCAN_BYTES) unavailable();
           live.push(row);
         }
         return live;
       };
-      // Scan locally until the *visible* page fills. The oldest open group is
-      // withheld until a boundary is known, so a long run is not split per DB batch.
+      let cut = false;
+      let boundaryRows = 0;
+      let settled = false;
+      let stale = true;
+      const projectAll = () => {
+        raw = chunks.slice().reverse().flat();
+        live = liveRows(raw);
+        options.onLiveRows?.(live.map((row) => row.id));
+        items = project(live);
+        stale = false;
+      };
       for (let scan = 0; ; scan++) {
-        // Never split a work group to satisfy this budget. Oversized history
-        // uses the existing raw window path; one DB batch may transiently exceed it.
-        if (scannedRows >= rowBudget) unavailable();
+        if (scannedRows >= rowBudget) { cut = true; break; }
         const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
         for (const row of rows) {
           scannedRows++;
           scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) unavailable();
+          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) { cut = true; break; }
         }
-        if (rows.length === 0) { exhausted = true; break; }
+        if (cut) break;
+        if (rows.length === 0) {
+          exhausted = true;
+          stale = true;
+          break;
+        }
         const next = rows[rows.length - 1].id;
         if (next === cursor) throwIpcError('INTERNAL', 'History cursor did not advance');
         cursor = next;
         chunks.push(rows.slice().reverse());
+        stale = true;
         exhausted = rows.length < batchSize;
-        if (!exhausted && !rows.some(isHistoryPageBoundary)) continue;
-        raw = chunks.slice().reverse().flat();
-        const live = liveRows(raw);
-        items = project(live);
-        // Large completed groups can fill the byte-limited page well before
-        // twenty items. Continuing to scan then only spends the scan budget.
+        const batchBoundaries = rows.reduce((total, row) => total + (isHistoryPageBoundary(row) ? 1 : 0), 0);
+        boundaryRows += batchBoundaries;
+        if (!settled) {
+          if (!exhausted && boundaryRows === 0) continue;
+          projectAll();
+          settled = true;
+        } else if (outlined && !exhausted) {
+          if (boundaryRows < HISTORY_VIEW_PAGE_ITEMS + 1) continue;
+          projectAll();
+          if (items.length === 0) {
+            boundaryRows = 0;
+            continue;
+          }
+          break;
+        } else if (!outlined && !exhausted && batchBoundaries === 0) {
+          continue;
+        } else {
+          projectAll();
+        }
         if (exhausted || items.length >= HISTORY_VIEW_PAGE_ITEMS
           || Buffer.byteLength(JSON.stringify(items), 'utf8') + 1024 >= HISTORY_VIEW_PAGE_BYTES) break;
       }
-      raw = chunks.slice().reverse().flat();
-      const live = liveRows(raw);
-      items = project(live);
+      if (stale) projectAll();
+      if (cut && items.length === 0) unavailable();
+      const safeStarts = historyPageSafeStarts([...raw, ...live]);
       if (outlined) {
-        // Select by visible objects before reading any hidden payloads. Every
-        // hydrated row is rechecked against the current session/rewind epoch.
-        const candidate = items.slice(-HISTORY_VIEW_PAGE_ITEMS);
+        const candidate = items.slice(historyPageStart(items, safeStarts, false));
         const ids: string[] = [];
         mapHistoryViewMessages(candidate, (rows) => {
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
@@ -197,9 +275,6 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           const start = rows.findIndex((row) => row.id === item.summary.firstMessageId);
           const end = rows.findIndex((row) => row.id === item.summary.lastMessageId);
           try {
-            // Repeated reads and empty thoughts are dropped by the projection, so a fixed
-            // source tail can yield fewer lines than are visible. Widen from the end until
-            // five display lines exist or the group starts, hydrating each row only once.
             const full = new Map<string, T>();
             let lines: HistoryWorkLine[] = [];
             for (let take = WORK_LINE_SOURCE_BATCH; start >= 0 && end >= start; take *= 2) {
@@ -208,12 +283,22 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
               const missing = outlined ? tail.filter((row) => !row.id.startsWith('history-live:') && !full.has(row.id)) : [];
               if (missing.length) for (const row of await deps.hydrate!(sessionId, missing.map((row) => row.id))) full.set(row.id, row);
               lines = projectHistoryWorkLines(tail.map((row) => full.get(row.id) ?? row), true);
-              if (lines.length >= HISTORY_WORK_LINE_LIMIT || from === start || take >= MAX_WORK_LINE_SOURCE_ROWS) break;
+              if (lines.length >= HISTORY_WORK_LINE_LIMIT || from === start || take >= MAX_WORK_LINE_SOURCE_ROWS) {
+                const pending = from > start && !lines.some((line) => line.kind === 'tool' && line.status === 'running')
+                  ? latestPendingToolUse(rows, start, from, end) : undefined;
+                if (pending) {
+                  try {
+                    const source = outlined && !pending.id.startsWith('history-live:')
+                      ? (await deps.hydrate!(sessionId, [pending.id]))[0] : pending;
+                    if (source) lines = projectHistoryWorkLines([source, ...tail.map((row) => full.get(row.id) ?? row)], true);
+                  } catch {
+                  }
+                }
+                break;
+              }
             }
             item.summary.lines = lines;
           } catch {
-            // Lines are a display hint. A range changing mid-read keeps the page usable;
-            // the next activity notice recomputes them.
             item.summary.lines = [];
           }
         }
@@ -221,40 +306,21 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const fingerprints = options.onShape && !before ? new Map(items.map((item) => [item,
         isRunningLeafWork(item) ? `running:${item.summary.firstMessageId}` : fingerprint(item)])) : undefined;
       if (outlined) {
-        // The outline deliberately omits bodies, so it cannot hash their bytes.
-        // SQLite change counters also cover edits to hidden bodies without
-        // reading them. Unchanged snapshots retain their rendering identities.
         for (const summary of historyWorkSummaries(items)) summary.revision += `:${outlineRevision}`;
       }
-      const selected: HistoryViewItem<T>[] = [];
-      let bytes = 1024;
-      for (let index = items.length - 1; index >= 0; index--) {
-        const size = Buffer.byteLength(JSON.stringify(items[index]), 'utf8');
-        if (selected.length > 0 && (selected.length >= HISTORY_VIEW_PAGE_ITEMS || bytes + size > HISTORY_VIEW_PAGE_BYTES)) break;
-        selected.unshift(items[index]);
-        bytes += size;
-      }
+      const selected = items.slice(historyPageStart(items, safeStarts, true));
       const hasMore = !exhausted || selected.length < items.length;
-      if (hasMore && selected.length) {
-        const rows = [...raw, ...live];
-        const start = rows.findIndex((row) => row.id === firstId(selected[0]));
-        // A deferred card can own rows newer than its own header. A cursor inside
-        // that span would lose them on the older page; use the existing raw path.
-        if (start >= 0 && cutsHistoryToolContext(rows, start, historySubagentScopes(rows))) {
-          throwIpcError('UNSUPPORTED_CAPABILITY', 'History page would split tool context');
-        }
-      }
-      // A clear/rewind during the scan invalidates the whole snapshot, including
-      // already-read rows. Never publish a prefix from the previous history epoch.
-      // The cursor can also supply grouping context without appearing in raw.
       const anchors = raw.length ? [raw[0].id, raw[raw.length - 1].id] : [];
       if (beforeAnchor) anchors.push(beforeAnchor.id);
-      await Promise.all(anchors.map((id) => deps.anchor(sessionId, id, outlined)));
+      const uniqueAnchors = [...new Set(anchors)];
+      if (uniqueAnchors.length && deps.validate) await deps.validate(sessionId, uniqueAnchors);
+      else await Promise.all(uniqueAnchors.map((id) => deps.anchor(sessionId, id, outlined)));
       if (fingerprints) {
         options.onShape!({
           keys: selected.map((item) => item.key),
           fingerprints: selected.map((item) => fingerprints.get(item)!),
           running: new Map(selected.filter(isRunningLeafWork).map((item) => [item.key, item.summary.revision])),
+          ...(outlined ? { revisionSuffix: `:${outlineRevision}` } : {}),
         });
       }
       return { version: 1, items: selected, hasMore,
@@ -263,22 +329,22 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
 
     async details(sessionId: string, ref: HistoryWorkReference, after?: string): Promise<HistoryDetailPage<T>> {
       const finalize = async (page: HistoryDetailPage<T>): Promise<HistoryDetailPage<T>> => {
-        // Like the summary scan, every detail exit must reject a clear/rewind
-        // that happened while an earlier DB batch was already collected.
         const ids = new Set([ref.firstMessageId, ref.lastMessageId, ...page.messages.map((row) => row.id)]);
         if (deps.validate) await deps.validate(sessionId, [...ids]);
         else for (const id of ids) await deps.anchor(sessionId, id, true);
         return page;
       };
-      if (ref.parentToolUseId && deps.outline && deps.hydrate) {
-        const first = await deps.anchor(sessionId, ref.firstMessageId, true);
-        const last = await deps.anchor(sessionId, ref.lastMessageId, true);
+      if (ref.parentToolUseId) {
+        const outlined = !!deps.outline && !!deps.hydrate;
+        const read = outlined ? deps.outline! : deps.list;
+        const first = await deps.anchor(sessionId, ref.firstMessageId, outlined);
+        const last = await deps.anchor(sessionId, ref.lastMessageId, outlined);
         if (compareRows(first, last) > 0) throwIpcError('INVALID_PARAMS', 'Invalid history range');
-        const cursorAnchor = after ? await deps.anchor(sessionId, after, true) : undefined;
+        const cursorAnchor = after ? await deps.anchor(sessionId, after, outlined) : undefined;
         if (cursorAnchor && (compareRows(cursorAnchor, first) < 0 || compareRows(cursorAnchor, last) > 0)) {
           throwIpcError('INVALID_PARAMS', 'Invalid detail cursor');
         }
-        const revision = !ref.liveMessageIds?.length && deps.revision ? await deps.revision() : undefined;
+        const revision = outlined && !ref.liveMessageIds?.length && deps.revision ? await deps.revision(sessionId) : undefined;
         if (revision !== detailRevision) {
           detailRanges.clear(); detailCacheBytes = 0; detailRevision = revision;
         }
@@ -290,29 +356,35 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }
         if (!scoped) {
           const headers: T[] = [];
+          let fullBytes = 0;
+          const append = (rows: T[]) => {
+            if (!outlined) fullBytes += Buffer.byteLength(JSON.stringify(rows), 'utf8');
+            if (headers.length + rows.length > (outlined ? 100000 : MAX_HISTORY_SCAN_ROWS)
+              || fullBytes > MAX_HISTORY_SCAN_BYTES) throwIpcError('INVALID_PARAMS', 'History detail range is too large');
+            headers.push(...rows);
+          };
           if (!first.id.startsWith('history-live:')) {
-            headers.push(first);
+            append([first]);
             let cursor = first.id;
+            const limit = outlined ? 1000 : 100;
             while (cursor !== (ref.lastStoredMessageId ?? last.id)) {
-              const batch = (await deps.outline(sessionId, { limit: 1000, after: cursor }, true)).slice().reverse();
+              const batch = (await read(sessionId, { limit, after: cursor }, true)).slice().reverse();
               if (!batch.length) break;
               const bounded = batch.filter((row) => compareRows(row, last) <= 0);
-              headers.push(...bounded);
-              if (headers.length > 100000) throwIpcError('INVALID_PARAMS', 'History detail range is too large');
+              append(bounded);
               const next = batch.at(-1)!.id;
               if (next === cursor) throwIpcError('INTERNAL', 'History detail cursor did not advance');
               cursor = next;
-              if (bounded.length < batch.length || batch.length < 1000) break;
+              if (bounded.length < batch.length || batch.length < limit) break;
             }
           }
           for (const id of ref.liveMessageIds ?? []) {
             const row = await deps.anchor(sessionId, id);
-            if (!headers.some((stored) => stored.clientId === row.clientId)) headers.push(row);
+            if (!headers.some((stored) => stored.clientId === row.clientId)) append([row]);
           }
           const scopes = historySubagentScopes(headers, ref.parentToolUseId);
           scoped = headers.filter((row) => scopes.get(row.id) === ref.parentToolUseId);
-          // A write during the scan must not publish a cache for an older epoch.
-          if (revision !== undefined && revision === await deps.revision!() && revision === detailRevision) {
+          if (revision !== undefined && revision === await deps.revision!(sessionId) && revision === detailRevision) {
             const bytes = Buffer.byteLength(JSON.stringify(scoped), 'utf8');
             if (bytes <= MAX_HISTORY_SCAN_BYTES) {
               while (detailRanges.size && (detailRanges.size >= 2 || detailCacheBytes + bytes > MAX_HISTORY_SCAN_BYTES)) {
@@ -320,7 +392,6 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
                 detailCacheBytes -= detailRanges.get(oldest)!.bytes;
                 detailRanges.delete(oldest);
               }
-              // Concurrent requests may have inserted the same range.
               detailCacheBytes -= detailRanges.get(cacheKey)?.bytes ?? 0;
               detailRanges.set(cacheKey, { rows: scoped, bytes }); detailCacheBytes += bytes;
             }
@@ -332,7 +403,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         for (let offset = 0; offset < candidates.length; offset += 100) {
           const batch = candidates.slice(offset, offset + 100);
           const stored = batch.filter((row) => !row.id.startsWith('history-live:'));
-          const full = new Map((await deps.hydrate(sessionId, stored.map((row) => row.id))).map((row) => [row.id, row]));
+          const full = new Map((outlined ? await deps.hydrate!(sessionId, stored.map((row) => row.id)) : stored).map((row) => [row.id, row]));
           for (const header of batch) {
             const row = full.get(header.id) ?? header;
             const size = Buffer.byteLength(JSON.stringify(row), 'utf8');
@@ -398,6 +469,96 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           if (Date.parse(row.createdAt) > Date.parse(last.createdAt)) throwIpcError('NOT_FOUND', 'History range changed');
         }
       }
+    },
+  };
+  const pendingPages = new Map<string, Promise<{ page: HistoryViewPage<T>; shape?: HistoryPageShape }>>();
+  const SETTLED_PAGE_MAX_ENTRIES = 8;
+  const SETTLED_PAGE_MAX_BYTES = 4 * 1024 * 1024;
+  const SETTLED_PAGE_TTL_MS = 30_000;
+  const settledPages = new Map<
+    string,
+    { page: HistoryViewPage<T>; shape?: HistoryPageShape; bytes: number; expiresAt: number }
+  >();
+  let settledPageBytes = 0;
+  let expiryTimer: NodeJS.Timeout | undefined;
+  const removeSettledPage = (key: string, bytes: number) => {
+    settledPages.delete(key);
+    settledPageBytes -= bytes;
+    if (!settledPages.size && expiryTimer) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  };
+  const expireSettledPages = () => {
+    expiryTimer = undefined;
+    const now = performance.now();
+    let next = Infinity;
+    for (const [key, entry] of settledPages) {
+      if (entry.expiresAt <= now) removeSettledPage(key, entry.bytes);
+      else next = Math.min(next, entry.expiresAt);
+    }
+    if (Number.isFinite(next)) {
+      expiryTimer = setTimeout(expireSettledPages, Math.ceil(next - now)).unref();
+    }
+  };
+  const evictSettledPages = () => {
+    while (settledPages.size > SETTLED_PAGE_MAX_ENTRIES || settledPageBytes > SETTLED_PAGE_MAX_BYTES) {
+      const oldest = settledPages.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      const entry = settledPages.get(oldest);
+      if (entry) removeSettledPage(oldest, entry.bytes);
+    }
+  };
+  return {
+    ...reader,
+    async page(sessionId: string, before?: string, lazyDetails = false, options: HistoryPageOptions = {}): Promise<HistoryViewPage<T>> {
+      const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
+      if (!outlined || !deps.revision || deps.running(sessionId)) return reader.page(sessionId, before, lazyDetails, options);
+      const scope = deps.shareScope?.() ?? '';
+      const revision = await deps.revision(sessionId);
+      if (deps.running(sessionId)) return reader.page(sessionId, before, lazyDetails, options, revision);
+      const key = JSON.stringify([scope, sessionId, before ?? null, !!options.workLines, !!options.onShape, revision]);
+      const settled = settledPages.get(key);
+      if (settled) {
+        const liveNow = (deps.live?.(sessionId) ?? []).length > 0;
+        if (performance.now() >= settled.expiresAt || liveNow || deps.running(sessionId)) {
+          removeSettledPage(key, settled.bytes);
+        } else {
+          settledPages.delete(key); settledPages.set(key, settled);
+          if (settled.shape) options.onShape?.(settled.shape);
+          return settled.page;
+        }
+      }
+      let shared = pendingPages.get(key);
+      if (!shared) {
+        let shape: HistoryPageShape | undefined;
+        let liveIds: readonly string[] = [];
+        const promise = reader.page(sessionId, before, lazyDetails, {
+          workLines: options.workLines,
+          ...(options.onShape ? { onShape: (value: HistoryPageShape) => { shape = value; } } : {}),
+          onLiveRows: (ids) => { liveIds = ids; },
+        }, revision).then(async (page) => {
+          const liveIdSet = new Set(liveIds);
+          const volatile = hasVolatileItem(page.items, deps.isVolatileItemId, liveIdSet);
+          if (!volatile && !deps.running(sessionId)) {
+            const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
+            if (bytes <= SETTLED_PAGE_MAX_BYTES) {
+              settledPages.set(key, { page, shape, bytes, expiresAt: performance.now() + SETTLED_PAGE_TTL_MS });
+              settledPageBytes += bytes;
+              evictSettledPages();
+              expiryTimer ??= setTimeout(expireSettledPages, SETTLED_PAGE_TTL_MS).unref();
+            }
+          }
+          return { page, shape };
+        }).finally(() => {
+          if (pendingPages.get(key) === promise) pendingPages.delete(key);
+        });
+        pendingPages.set(key, promise);
+        shared = promise;
+      }
+      const result = await shared;
+      if (result.shape) options.onShape?.(result.shape);
+      return result.page;
     },
   };
 }

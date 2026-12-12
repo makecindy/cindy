@@ -23,6 +23,15 @@ const base = {
 };
 
 describe('assessRuntimeModelSwitchGate', () => {
+  it.each([undefined, twoHundredK, 128_000])('prepares an overflowing target with current window %s', verifiedCurrentWindow => {
+    expect(assessRuntimeModelSwitchGate({ ...base, verifiedCurrentWindow,
+      verifiedTargetWindow: twoHundredK, contextTokens: 220_000 }))
+      .toEqual({ skipRebuild: false, defer: false });
+  });
+  it.each([false, true])('leaves Codex shrink compaction to native (remote=%s)', (isRemote) => {
+    expect(assessRuntimeModelSwitchGate({ ...base, agentKind: 'codex', isRemote,
+      verifiedTargetWindow: twoHundredK })).toEqual({ skipRebuild: true, defer: false });
+  });
   it.each([
     {
       name: 'same route idle → hot apply, no rebuild',
@@ -184,7 +193,7 @@ describe('assessRuntimeModelSwitchGate', () => {
       want: { skipRebuild: false, defer: true },
     },
     {
-      name: 'Codex shrink danger running → defer',
+      name: 'Codex shrink danger running → native switch without destructive rebuild',
       input: {
         ...base,
         agentKind: 'codex',
@@ -192,7 +201,7 @@ describe('assessRuntimeModelSwitchGate', () => {
         verifiedTargetWindow: twoHundredK,
         contextTokens: 190_000,
       },
-      want: { skipRebuild: false, defer: true },
+      want: { skipRebuild: true, defer: false },
     },
     {
       name: 'remote running same-route effort-only → still defer',
@@ -287,20 +296,22 @@ describe('buildDeferredRuntimeSelectionProfile', () => {
         model: 'local-llama',
         providerId: 'custom:ollama',
         atomicSelection: { effort: null, fastMode: false },
+        currentEffort: 'xhigh',
         currentFastMode: true,
       }).effort,
     ).toBeNull();
   });
 
-  it('without atomic selection, Fast falls back to the live session, effort stays null', () => {
+  it.each(['xhigh', null] as const)('route-only refresh preserves current effort %s', (currentEffort) => {
     expect(
       buildDeferredRuntimeSelectionProfile({
-        agentKind: 'codex',
-        model: 'gpt-5.5',
-        providerId: 'openai',
+        agentKind: 'pi',
+        model: 'reasoner',
+        providerId: 'custom',
+        currentEffort,
         currentFastMode: true,
       }),
-    ).toMatchObject({ effort: null, fastMode: true });
+    ).toMatchObject({ effort: currentEffort, fastMode: true });
   });
 });
 

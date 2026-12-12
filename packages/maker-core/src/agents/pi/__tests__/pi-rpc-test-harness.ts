@@ -1,4 +1,3 @@
-// Shared test-only RPC harness: lifecycle tests use Node fixtures; integration tests use Pi.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -62,9 +61,7 @@ interface RunOptions {
   configHome: string;
   sessionDir: string;
   approve: boolean;
-  /** Additional CLI resource gates/explicit paths under test. */
   extraArgs?: string[];
-  /** The hard-gate probe disables offline mode so it cannot mask install attempts. */
   offline?: boolean;
   extraEnv?: NodeJS.ProcessEnv;
   beforeRpcRequest?: () => Promise<void>;
@@ -144,10 +141,10 @@ async function terminateProcess(
   stderr: string,
 ): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  try { child.kill('SIGTERM'); } catch { /* the close event remains authoritative */ }
+  try { child.kill('SIGTERM'); } catch { }
   if (await waitForClose(closePromise, timeoutMs)) return;
 
-  try { child.kill('SIGKILL'); } catch { /* the close event remains authoritative */ }
+  try { child.kill('SIGKILL'); } catch { }
   if (await waitForClose(closePromise, timeoutMs)) return;
 
   throw new PiRpcHarnessError(

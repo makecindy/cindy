@@ -1,7 +1,10 @@
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_LEARN_SOURCE_DESCRIPTION } from '../../../shared/cindyBuiltInSkills';
+import { DesktopCommandRegistry } from '../../../main/commands/registry';
 
 import {
+  addPluginSkillSetupCommands,
   commandsForHelpCard,
   filterSlashCommands,
   firstAvailableSlashCommandIndex,
@@ -12,6 +15,7 @@ import {
   loadAllCommands,
   mergeCommands,
   nextAvailableSlashCommandIndex,
+  pluginSkillSetupName,
   rebaseInlineRangesAfterSlashCommandRewrite,
   reconcilePiRuntimeCommandForDispatch,
   reconcilePiRuntimeCommandForDispatchWithRetry,
@@ -34,20 +38,61 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function stubCommandLists(skillResult: { success: boolean; skills?: UnifiedCommand[] }) {
+function stubCommandLists(
+  skillResult: { success: boolean; skills?: UnifiedCommand[] },
+  sources: { desktopCommands?: UnifiedCommand[]; agentCommands?: UnifiedCommand[]; hostClientMode?: boolean } = {},
+) {
   vi.stubGlobal('window', {
     electronAPI: {
+      hostClientMode: sources.hostClientMode,
       maker: {
         listDesktopCommands: vi.fn(async () => ({
           success: true,
-          commands: [{ kind: 'desktop', name: 'learn', description: 'Learn' }],
+          commands: sources.desktopCommands ?? [{ kind: 'desktop', name: 'learn', description: 'Learn' }],
         })),
-        listAgentCommands: vi.fn(async () => ({ success: true, commands: [] })),
+        listAgentCommands: vi.fn(async () => ({ success: true, commands: sources.agentCommands ?? [] })),
         listAgentSkills: vi.fn(async () => skillResult),
       },
     },
   });
 }
+
+it('warns once per conflict while preserving command precedence across rebuilds', () => {
+  const logToMain = vi.fn();
+  vi.stubGlobal('window', { electronAPI: { logToMain } });
+  const preferred = skill({ name: 'conflict-diagnostic-test' });
+  const desktop: UnifiedCommand = { kind: 'desktop', name: preferred.name, description: 'fallback' };
+  for (let i = 0; i < 3; i++) expect(mergeCommands([desktop], [], [preferred])).toEqual([preferred]);
+  const warnings = () => logToMain.mock.calls.filter(([level]) => level === 'warn');
+  expect(warnings()).toHaveLength(1);
+  expect(mergeCommands([], [{ kind: 'agent-builtin', name: preferred.name, description: 'builtin' }], [preferred])).toEqual([preferred]);
+  expect(warnings()).toHaveLength(2);
+});
+
+it.each([false, true])('filters official Learn in client mode when the desktop source rejects (%s)', async (rejectDirectory) => {
+  const personal = skill({ name: 'learn', source: 'user' });
+  const jumpSkill = skill({ name: 'jump-session' });
+  const jump: UnifiedCommand = { kind: 'desktop', name: 'jump-session', description: '' };
+  const agent: UnifiedCommand = { kind: 'agent-builtin', name: 'compact', description: '' };
+  stubCommandLists({ success: true, skills: [
+    jumpSkill,
+    skill({ name: 'learn', builtIn: true, description: CINDY_LEARN_SOURCE_DESCRIPTION }),
+    personal,
+  ] }, { desktopCommands: [jump], agentCommands: [agent], hostClientMode: true });
+  if (rejectDirectory) {
+    vi.mocked(window.electronAPI.maker.listDesktopCommands).mockRejectedValueOnce(Error('fixture IPC unavailable'));
+  }
+  await expect(loadAllCommands('claude-code', null))
+    .resolves.toEqual([jumpSkill, personal, ...(rejectDirectory ? [] : [jump]), agent]);
+});
+
+it('keeps the parent embedded name precedence and official Learn', async () => {
+  const jumpSkill = skill({ name: 'jump-session' });
+  const jump: UnifiedCommand = { kind: 'desktop', name: 'jump-session', description: '' };
+  const learn = skill({ name: 'learn', builtIn: true, description: CINDY_LEARN_SOURCE_DESCRIPTION });
+  stubCommandLists({ success: true, skills: [jumpSkill, learn] }, { desktopCommands: [jump] });
+  await expect(loadAllCommands('claude-code', null)).resolves.toEqual([learn, jumpSkill]);
+});
 
 describe('loadAllCommands Learn fallback', () => {
   it.each([
@@ -69,8 +114,43 @@ describe('loadAllCommands Learn fallback', () => {
   });
 });
 
-// Unit: the creator's click-time name is not its final invocation identity.
-// Resolve through the production IPC catalog after engine/task-computer changes.
+describe('Desktop registry source labels', () => {
+  it('carries Cindy metadata through loadAllCommands without relabeling other sources', async () => {
+    const registry = new DesktopCommandRegistry();
+    registry.register({ name: 'goal', description: 'Set a goal', execute: () => undefined });
+    const userSkill = skill({ name: 'custom', source: 'user' });
+    const agentCommand: UnifiedCommand = {
+      kind: 'agent-builtin', name: 'compact', description: 'Compact the conversation',
+    };
+    stubCommandLists({ success: true, skills: [userSkill] }, {
+      desktopCommands: registry.list(),
+      agentCommands: [agentCommand],
+    });
+
+    await expect(loadAllCommands('claude-code', null)).resolves.toEqual([
+      userSkill,
+      { kind: 'desktop', name: 'goal', description: 'Set a goal', meta: 'Cindy' },
+      agentCommand,
+    ]);
+  });
+});
+
+describe('plugin engine Skills', () => {
+  it('asks the plugin engine for its Skills and lists them by their human name, ready to send', async () => {
+    const path = '/repo/.agents/skills/deploy/SKILL.md';
+    stubCommandLists({ success: true, skills: [skill({ name: 'deploy', scope: 'repo', path })] });
+
+    const commands = await loadAllCommands('claude-code', '/repo', { skipAgentCommands: true, pluginEngineSkills: true });
+
+    expect(vi.mocked(window.electronAPI.maker.listAgentSkills)).toHaveBeenCalledWith('acp', { workingDir: '/repo' });
+    expect(vi.mocked(window.electronAPI.maker.listAgentCommands)).not.toHaveBeenCalled();
+    const deploy = commands.find((command) => command.name === 'deploy');
+    expect(deploy).toEqual({ kind: 'agent-skill', name: 'deploy', source: 'skill', scope: 'repo', path });
+    expect(isSlashCommandUnavailable(deploy!)).toBe(false);
+    expect(rewriteAgentSkillInvocationForDispatch('/deploy now', deploy)).toBe('/deploy now');
+  });
+});
+
 describe('routed built-in draft dispatch', () => {
   const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
   it('resolves a Pi draft to the official Claude alias on the final task computer', async () => {
@@ -224,6 +304,12 @@ describe('rewriteAgentSkillInvocationForDispatch', () => {
 });
 
 describe('filterSlashCommands', () => {
+  it('matches a Pi invocation alias while preserving the short selection name', () => {
+    const command = { kind: 'agent-skill' as const, name: 'poteto-mode', source: 'skill' as const,
+      runtimeCommandName: 'skill:poteto-mode' };
+    expect(filterSlashCommands([command], 'skill:poteto')).toEqual([command]);
+  });
+
   it('ranks a plugin command by its display label so hidden qualifiers keep exact matches on top', () => {
     const prefixed = Array.from({ length: 30 }, (_, i) => ({
       kind: 'desktop' as const, name: `draw-${i}`, description: '',
@@ -236,7 +322,6 @@ describe('filterSlashCommands', () => {
 
     expect(filterSlashCommands(commands, 'draw').slice(0, 2).map((command) => command.name))
       .toEqual(['draw/@root', 'draw/acme']);
-    // The full qualified token still matches what will be inserted.
     expect(filterSlashCommands(commands, 'draw/acme').map((command) => command.name)).toEqual(['draw/acme']);
   });
 
@@ -704,5 +789,91 @@ describe('Claude managed skill dispatch', () => {
   it('rewrites the short Cindy command to its native plugin command, preserving arguments', () => {
     const command = skill({ name: 'learn', runtimeCommandName: 'cindy:learn', builtIn: true });
     expect(rewriteAgentSkillInvocationForDispatch('/learn keep this workflow', command)).toBe('/cindy:learn keep this workflow');
+  });
+});
+
+describe('plugin Skill setup rows', () => {
+  const entry = { skillName: 'pr', description: 'Needs the GitHub plugin', meta: 'Not installed' };
+
+  it('appends a selectable setup row after every real command when the Skill is absent', () => {
+    const commands = mergeCommands(
+      [{ kind: 'desktop', name: 'help', description: 'Help' }],
+      [],
+      [skill({ name: 'zeta' }), skill({ name: 'repo', scope: 'repo', runtimeStatus: 'discovered' })],
+    );
+    const result = addPluginSkillSetupCommands(commands, [entry]);
+    expect(result.map((command) => command.name)).toEqual(['zeta', 'help', 'repo', 'pr']);
+    const row = result[3];
+    expect(row).toMatchObject({ kind: 'desktop', description: entry.description, meta: entry.meta });
+    expect(isSlashCommandUnavailable(row)).toBe(false);
+    expect(pluginSkillSetupName(row)).toBe('pr');
+    expect(pluginSkillSetupName(result[0])).toBeUndefined();
+    expect(pluginSkillSetupName(filterSlashCommands(result, 'pr')[0])).toBe('pr');
+  });
+
+  it('never shadows a command of the same name, available or not', () => {
+    const real = [skill({ name: 'PR' })];
+    expect(addPluginSkillSetupCommands(real, [entry])).toBe(real);
+    const unavailable = [skill({ name: 'pr', scope: 'repo', runtimeStatus: 'discovered' })];
+    expect(addPluginSkillSetupCommands(unavailable, [entry])).toBe(unavailable);
+    const none: UnifiedCommand[] = [];
+    expect(addPluginSkillSetupCommands(none, [])).toBe(none);
+  });
+
+  it('lets an enable row replace the Skill linked from an install the project has switched off', () => {
+    const linked = [skill({ name: 'pr' }), skill({ name: 'zeta' })];
+    const result = addPluginSkillSetupCommands(linked, [{ ...entry, replacesInstalled: true }]);
+    expect(result.map((command) => command.name)).toEqual(['zeta', 'pr']);
+    expect(pluginSkillSetupName(result[1])).toBe('pr');
+  });
+
+  it('does not mark an ordinary desktop command of the same shape', () => {
+    expect(pluginSkillSetupName({ kind: 'desktop', name: 'pr', description: 'x' })).toBeUndefined();
+  });
+});
+
+describe('filterSlashCommands properties from fix history', () => {
+  const nameArb = fc.string({ unit: fc.constantFrom('a', 'A', 'b', 'B', '-', ':', '图'), minLength: 1, maxLength: 5 });
+  const commandArb: fc.Arbitrary<UnifiedCommand> = fc.oneof(
+    fc.record({ name: nameArb, runtimeCommandName: fc.option(nameArb, { nil: undefined }) }).map(({ name, runtimeCommandName }) => ({
+      kind: 'agent-skill' as const, name, source: 'skill' as const, ...(runtimeCommandName ? { runtimeCommandName } : {}),
+    }) as UnifiedCommand),
+    fc.record({ name: nameArb, label: fc.option(nameArb, { nil: undefined }) }).map(({ name, label }) => ({
+      kind: 'desktop' as const, name, description: '', ...(label ? { label } : {}),
+    }) as UnifiedCommand),
+  );
+  const visibleNames = (command: UnifiedCommand): string[] => {
+    const names = [command.name];
+    if (command.kind === 'agent-skill' && command.runtimeCommandName) names.push(command.runtimeCommandName);
+    if (command.kind === 'desktop' && command.label) names.push(command.label);
+    return names.map((name) => name.toLowerCase());
+  };
+  const bestRank = (command: UnifiedCommand, q: string): number => {
+    const ranks = visibleNames(command).map((name) => (name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3));
+    return Math.min(...ranks);
+  };
+
+  it('returns exactly the commands any visible name of which contains the query, best match first', () => {
+    fc.assert(
+      fc.property(
+        fc.array(commandArb, { maxLength: 12 }),
+        fc.string({ unit: fc.constantFrom('a', 'B', '-', ':', '图'), maxLength: 3 }),
+        fc.constantFrom('', ' '),
+        (commands, rawQuery, pad) => {
+          const q = rawQuery.toLowerCase();
+          const result = filterSlashCommands(commands, `${pad}${rawQuery}${pad}`);
+          const expected = commands.filter((command) => !q || bestRank(command, q) < 3);
+          expect(new Set(result)).toEqual(new Set(expected));
+          expect(result).toHaveLength(expected.length);
+          if (!q) return;
+          for (let i = 1; i < result.length; i += 1) {
+            const [prev, next] = [bestRank(result[i - 1], q), bestRank(result[i], q)];
+            expect(prev).toBeLessThanOrEqual(next);
+            if (prev === next) expect(commands.indexOf(result[i - 1])).toBeLessThan(commands.indexOf(result[i]));
+          }
+        },
+      ),
+      { seed: 0x9c01, numRuns: 400 },
+    );
   });
 });

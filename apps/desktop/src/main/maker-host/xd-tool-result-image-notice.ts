@@ -26,10 +26,6 @@ function normalizeUpstreamBase(value: string): string | null {
   }
 }
 
-/**
- * Keep XD's known tool-result image limitation non-silent without changing other
- * providers or the subscription bridge, which have different transport semantics.
- */
 export function createXdToolResultImageNoticeTransform(
   readXdUpstream: () => string,
 ): RequestTransform {

@@ -1,13 +1,6 @@
-/**
- * Mobile composer semantic document.
- *
- * Text remains directly editable. References and long pasted text are atomic
- * nodes whose wire value is independent from the compact label shown in the
- * editor. Keeping this module free of React/WebView code makes draft
- * persistence, fork/rewind restoration and send serialization deterministic.
- */
 import {
   boundAgentReferenceText,
+  parseTodoReferenceHref,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
@@ -15,7 +8,11 @@ import {
   parseChatQuoteSegments,
   type ChatQuote,
 } from '@cindy/maker-shared/chat-quotes';
-import { serializeAtResource, type ComposerAtResourceItem } from '@cindy/maker-shared/composer-palette';
+import {
+  serializeAtResource,
+  slashCommandDisplayLabel,
+  type ComposerAtResourceItem,
+} from '@cindy/maker-shared/composer-palette';
 import { parseProjectDeepLinkUrl, parseSessionDeepLinkUrl } from '@/session/sessionLinks';
 import {
   buildSentInlineTokens,
@@ -31,7 +28,6 @@ export const MOBILE_LONG_PASTE_MAX_CHARS = 2_000_000;
 export interface ComposerSelection {
   start: number;
   end: number;
-  /** Counts of atoms before each endpoint distinguish zero-width quote boundaries. */
   atomRange?: { start: number; end: number };
 }
 
@@ -46,7 +42,6 @@ export interface ComposerVoiceDraftUpdate {
 export interface ComposerTextNode {
   type: 'text';
   text: string;
-  /** Selected slash commands are styled marks, never atomic nodes. */
   slashCommand?: string;
 }
 
@@ -57,10 +52,9 @@ export interface ComposerQuoteNode {
 
 export interface ComposerMentionNode {
   type: 'mention';
-  kind: ComposerAtResourceItem['type'] | 'project';
+  kind: ComposerAtResourceItem['type'] | 'project' | 'todo';
   label: string;
   raw: string;
-  /** Project references retain their decoded semantic location beside `raw`. */
   href?: string;
   workingDir?: string;
 }
@@ -71,12 +65,10 @@ export interface ComposerSessionLinkNode {
   label: string;
   titled?: boolean;
   messageClientId?: string;
-  /** Readable target body; never used as the compact chip label. */
   agentText?: string;
   agentTextTruncated?: boolean;
 }
 
-/** Async semantic data resolved for one pasted session/message deep link. */
 export interface ResolvedSessionLinkSemantic {
   label: string;
   agentText?: string;
@@ -135,7 +127,6 @@ export function textComposerDocument(text: string): ComposerDocument {
   });
 }
 
-/** Merge adjacent compatible text runs and discard malformed/empty nodes. */
 export function normalizeComposerDocument(document: ComposerDocument): ComposerDocument {
   const nodes: ComposerNode[] = [];
   for (const candidate of document.nodes) {
@@ -155,7 +146,6 @@ export function normalizeComposerDocument(document: ComposerDocument): ComposerD
   return { version: 1, nodes };
 }
 
-/** Structural equality without depending on object property insertion order. */
 export function composerDocumentsEqual(
   leftDocument: ComposerDocument,
   rightDocument: ComposerDocument,
@@ -197,7 +187,6 @@ export function composerDocumentsEqual(
   });
 }
 
-/** Locate a projected caret in the flat semantic nodes rendered by the editor. */
 export function composerCaretPosition(document: ComposerDocument, offset: number): { nodeIndex: number; offset: number } {
   let remaining = Math.max(0, offset);
   for (let nodeIndex = 0; nodeIndex < document.nodes.length; nodeIndex += 1) {
@@ -211,7 +200,6 @@ export function composerCaretPosition(document: ComposerDocument, offset: number
   return { nodeIndex: document.nodes.length, offset: 0 };
 }
 
-/** Compact DOM prefixes count text and atoms separately, without copying atom payloads. */
 export function composerSelectionOffset(
   document: ComposerDocument,
   prefix: { textLength: number; atomCount: number },
@@ -226,7 +214,6 @@ export function composerSelectionOffset(
   return prefix.atomCount <= atomCount && prefix.textLength <= textLength ? offset : null;
 }
 
-/** Visible editable projection. Quote atoms intentionally contribute no text. */
 export function composerDocumentProjectedText(document: ComposerDocument): string {
   return document.nodes.map((node) => {
     switch (node.type) {
@@ -250,10 +237,10 @@ export function composerDocumentHasContent(document: ComposerDocument): boolean 
   ));
 }
 
-/** Apply a plain-text producer (voice, queue restore) without discarding atoms outside its edit. */
 export function reconcileComposerProjectedText(
   document: ComposerDocument,
   nextText: string,
+  plainEditor = false,
 ): ComposerDocument {
   if (!nextText) return emptyComposerDocument();
   const previousText = composerDocumentProjectedText(document);
@@ -276,6 +263,7 @@ export function reconcileComposerProjectedText(
     prefix,
     previousText.length - suffix,
     replacement ? [{ type: 'text', text: replacement }] : [],
+    undefined, plainEditor,
   );
 }
 
@@ -283,7 +271,49 @@ export function composerDocumentQuotes(document: ComposerDocument): ChatQuote[] 
   return document.nodes.flatMap((node) => (node.type === 'quote' ? [node.quote] : []));
 }
 
-/** The captured structural selection is valid only until the document changes. */
+export type ComposerDraftSyncAction =
+  | { kind: 'clear'; reason: 'sent' }
+  | { kind: 'syncText'; text: string }
+  | { kind: 'none' };
+
+export function resolveComposerDraftSyncAction(
+  previousProjected: string,
+  nextDocument: ComposerDocument,
+  sendInFlight: boolean,
+): ComposerDraftSyncAction {
+  const projected = composerDocumentProjectedText(nextDocument);
+  if (
+    sendInFlight
+    && projected.trim().length === 0
+    && (previousProjected.trim().length > 0 || !composerDocumentHasContent(nextDocument))
+  ) {
+    return { kind: 'clear', reason: 'sent' };
+  }
+  if (projected !== previousProjected) {
+    return { kind: 'syncText', text: projected };
+  }
+  return { kind: 'none' };
+}
+
+export function applyRemoteSyncedDraftText(
+  document: ComposerDocument,
+  remoteText: string,
+): ComposerDocument {
+  const currentProjected = composerDocumentProjectedText(document);
+  if (currentProjected === remoteText) return document;
+  if (currentProjected.trim().length === 0) {
+    const quotes = document.nodes.filter((node): node is ComposerQuoteNode => node.type === 'quote');
+    if (quotes.length > 0) {
+      if (remoteText.trim().length === 0) return document;
+      return normalizeComposerDocument({
+        version: 1,
+        nodes: [...quotes, { type: 'text', text: remoteText }],
+      });
+    }
+  }
+  return textComposerDocument(remoteText);
+}
+
 export function reconcileComposerVoiceDraft(document: ComposerDocument, update: ComposerVoiceDraftUpdate): ComposerDocument {
   const { draft, initialDocument, initialSelection, insertionEnd } = update;
   if (update.replacement) {
@@ -319,17 +349,18 @@ export function removeComposerNode(document: ComposerDocument, index: number): C
   });
 }
 
-/** Replace a range in the projected wire text while preserving surrounding atoms. */
 export function replaceComposerTextRange(
   document: ComposerDocument,
   from: number,
   to: number,
   replacement: readonly ComposerNode[],
   atomRange?: { start: number; end: number },
+  plainEditor = false,
 ): ComposerDocument {
   const start = Math.max(0, Math.min(from, to));
   const end = Math.max(start, Math.max(from, to));
   const before: ComposerNode[] = [];
+  const spanned: ComposerNode[] = [];
   const after: ComposerNode[] = [];
   let offset = 0;
   let atomIndex = 0;
@@ -355,19 +386,19 @@ export function replaceComposerTextRange(
       continue;
     }
 
-    // Trigger replacement only splits editable text. Atom deletion is handled
-    // by the editor's node-selection path because quote atoms have no projected
-    // text and other atoms are never partially selectable.
-    if (node.type === 'text') {
+    if (node.type === 'text' || (plainEditor && text.length)) {
+      const fragment = node.type === 'text' ? node : { type: 'text' as const };
       const localStart = Math.max(0, start - nodeStart);
       const localEnd = Math.min(text.length, end - nodeStart);
-      if (localStart > 0) before.push({ ...node, text: text.slice(0, localStart) });
-      if (localEnd < text.length) after.unshift({ ...node, text: text.slice(localEnd) });
+      if (localStart > 0) before.push({ ...fragment, text: text.slice(0, localStart) });
+      if (localEnd < text.length) after.unshift({ ...fragment, text: text.slice(localEnd) });
+    } else if (node.type === 'quote') {
+      spanned.push(node);
     }
   }
 
   if (!atomRange && start >= offset) before.push(...document.nodes.slice(before.length));
-  return normalizeComposerDocument({ version: 1, nodes: [...before, ...replacement, ...after] });
+  return normalizeComposerDocument({ version: 1, nodes: [...before, ...replacement, ...spanned, ...after] });
 }
 
 export function mentionComposerNode(
@@ -384,6 +415,65 @@ export function mentionComposerNode(
 export function slashCommandTextNode(commandName: string): ComposerTextNode {
   const value = `/${commandName}`;
   return { type: 'text', text: value, slashCommand: value };
+}
+
+export interface ComposerSlashRuntimeAlias {
+  display: string;
+  wire: string;
+}
+
+export function displayComposerSlashRuntimeAliases(document: ComposerDocument): {
+  document: ComposerDocument;
+  aliases: ComposerSlashRuntimeAlias[];
+} {
+  const aliases: ComposerSlashRuntimeAlias[] = [];
+  const nodes = document.nodes.map((node): ComposerNode => {
+    if (node.type !== 'text' || !node.slashCommand || node.slashCommand !== node.text) return node;
+    const display = slashCommandDisplayLabel(node.text);
+    if (display === node.text) return node;
+    aliases.push({ display, wire: node.text });
+    return { type: 'text', text: display, slashCommand: display };
+  });
+  return aliases.length > 0
+    ? { document: normalizeComposerDocument({ version: 1, nodes }), aliases }
+    : { document, aliases };
+}
+
+export function restoreComposerSlashRuntimeAliases(
+  document: ComposerDocument,
+  aliases: readonly ComposerSlashRuntimeAlias[],
+): ComposerDocument {
+  if (aliases.length === 0) return document;
+  const wiresByDisplay = new Map<string, string[]>();
+  for (const alias of aliases) {
+    const key = alias.display.toLowerCase();
+    wiresByDisplay.set(key, [...(wiresByDisplay.get(key) ?? []), alias.wire]);
+  }
+  const isSlashNode = (node: ComposerNode): node is ComposerTextNode =>
+    node.type === 'text' && !!node.slashCommand && node.slashCommand === node.text;
+  const nodeCounts = new Map<string, number>();
+  for (const node of document.nodes) {
+    if (isSlashNode(node)) {
+      const key = node.text.toLowerCase();
+      nodeCounts.set(key, (nodeCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const seen = new Map<string, number>();
+  let changed = false;
+  const nodes = document.nodes.map((node): ComposerNode => {
+    if (!isSlashNode(node)) return node;
+    const key = node.text.toLowerCase();
+    const wires = wiresByDisplay.get(key);
+    if (!wires) return node;
+    const index = seen.get(key) ?? 0;
+    seen.set(key, index + 1);
+    const sameWire = wires.every((wire) => wire === wires[0]);
+    if (!sameWire && nodeCounts.get(key) !== wires.length) return node;
+    const wire = sameWire ? wires[0] : wires[index];
+    changed = true;
+    return { type: 'text', text: wire, slashCommand: wire };
+  });
+  return changed ? normalizeComposerDocument({ version: 1, nodes }) : document;
 }
 
 export function sessionLinkComposerNode(input: {
@@ -408,12 +498,6 @@ export function sessionLinkComposerNode(input: {
   };
 }
 
-/**
- * Message chips can arrive from a pasted deep link before their readable body
- * has finished loading from the source device. Resolve every missing body
- * before serializing a send so an immediate tap cannot degrade the semantic
- * reference to the deep link alone.
- */
 export async function hydrateComposerMessageReferenceBodies(
   document: ComposerDocument,
   resolve: ResolveSessionLinkSemantic,
@@ -431,7 +515,6 @@ export async function hydrateComposerMessageReferenceBodies(
       const semantic = await resolve(href);
       if (semantic) resolved.set(href, semantic);
     } catch {
-      // Keep the stable deep-link identity when the source device is unavailable.
     }
   }));
   if (resolved.size === 0) return document;
@@ -472,7 +555,6 @@ export function isLongComposerPaste(text: string): boolean {
   return false;
 }
 
-/** Restore a sent quotesEncoded body into its original quote/text order. */
 export function composerDocumentFromEncodedMessage(content: string): ComposerDocument {
   return normalizeComposerDocument({
     version: 1,
@@ -484,7 +566,6 @@ export function composerDocumentFromEncodedMessage(content: string): ComposerDoc
   });
 }
 
-/** Restore all persisted composer presentation metadata into semantic nodes. */
 export function composerDocumentFromSerializedMessage(
   content: string,
   options: {
@@ -530,7 +611,6 @@ export function composerDocumentFromSerializedMessage(
   return normalizeComposerDocument({ version: 1, nodes });
 }
 
-/** One-way lift for the former `draft string + quote[]` persistence shape. */
 export function migrateLegacyComposerDraft(
   text: string | null | undefined,
   quotes: readonly ChatQuote[],
@@ -582,6 +662,19 @@ export function serializeComposerDocument(document: ComposerDocument): Serialize
           href: node.href,
           sessionId: target.sessionId,
           ...(node.titled && node.label ? { title: node.label } : {}),
+        });
+      }
+    } else if (node.type === 'mention' && node.kind === 'todo' && node.href) {
+      const target = parseTodoReferenceHref(node.href);
+      if (target) {
+        agentReferences.push({
+          kind: 'todo',
+          start,
+          end: start + wire.length,
+          href: node.href,
+          botId: target.botId,
+          todoId: target.todoId,
+          title: node.label,
         });
       }
     } else if (
@@ -690,9 +783,9 @@ function composerNodeFromAgentReference(
       workingDir: reference.workingDir,
     };
   }
-  // Desktop-only live context and Plugin resources have no Mobile atom yet.
-  // Preserve the exact wire span as editable text instead of miscasting it as
-  // a project mention or dropping user-visible content.
+  if (reference.kind === 'todo') {
+    return { type: 'mention', kind: 'todo', label: reference.title, raw, href: reference.href };
+  }
   return { type: 'text', text: raw };
 }
 
@@ -772,7 +865,7 @@ function normalizeNode(node: ComposerNode): ComposerNode | null {
   if (node.type === 'mention') {
     if (
       typeof node.kind !== 'string'
-      || !['file', 'dir', 'agent', 'project'].includes(node.kind)
+      || !['file', 'dir', 'agent', 'project', 'todo'].includes(node.kind)
       || typeof node.raw !== 'string'
       || !node.raw
       || typeof node.label !== 'string'
@@ -793,6 +886,10 @@ function normalizeNode(node: ComposerNode): ComposerNode | null {
         href,
         workingDir: parsed.workingDir,
       };
+    }
+    if (node.kind === 'todo') {
+      if (typeof node.href !== 'string' || !parseTodoReferenceHref(node.href)) return null;
+      return { type: 'mention', kind: 'todo', raw: node.raw, label: node.label, href: node.href };
     }
     return { type: 'mention', kind: node.kind, raw: node.raw, label: node.label };
   }

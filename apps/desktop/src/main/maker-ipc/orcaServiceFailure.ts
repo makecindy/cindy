@@ -1,6 +1,34 @@
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { formatRemoteError, isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 
-/** Orca service result 到 IPC 错误协议的统一翻译，避免不同 handler 的错误码漂移。 */
+export function revokedWorkerModelAccess(err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  if (message !== 'access revoked by target device' && !isAccessRevokedRemoteError(formatRemoteError(err))) return null;
+  return {
+    ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED',
+    message: 'The model computer has revoked access from the task computer.',
+  } as const;
+}
+
+const MODEL_DISCOVERY_CONNECTION_ERRORS = new Set([
+  'DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE', 'INVOKE_TIMEOUT', 'LINK_NOT_OPEN',
+  'NOT_CONNECTED', 'PEER_RESET', 'BACKPRESSURE',
+]);
+
+export function orcaModelDiscoveryFailure(err: unknown, executionDevice: boolean): {
+  ok: false; errorCode: string; message: string;
+} {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = /^\[([A-Z_]+)\]/.exec(message)?.[1];
+  let errorCode = 'INTERNAL';
+  if (executionDevice && code) {
+    if (MODEL_DISCOVERY_CONNECTION_ERRORS.has(code)) errorCode = 'REMOTE_AGENT_DEVICE_UNREACHABLE';
+    else if (code === 'PROVIDER_ROUTE_UNAVAILABLE') errorCode = code;
+    else if (code === 'HOST_NOT_READY' || code === 'UNSUPPORTED_CAPABILITY' || code.startsWith('REMOTE_AGENT_')) errorCode = code;
+  }
+  return { ok: false, errorCode, message };
+}
+
 export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; message: string }): never {
   switch (result.errorCode) {
     case 'INVALID_PARAMS':
@@ -27,20 +55,29 @@ export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; 
       return throwIpcError('NO_PROVIDER_FOR_AGENT', result.message);
     case 'PROVIDER_ROUTE_UNAVAILABLE':
       return throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', result.message);
+    case 'DEVICE_LINK_ACCESS_REVOKED':
+      return throwIpcError('DEVICE_LINK_ACCESS_REVOKED', result.message);
     case 'BUSY':
       return throwIpcError('SESSION_RUNNING', result.message);
-    // 协同远端 Worker：运行设备不可达 / 版本过旧。device-link 控制端按既有规则降级。
+    case 'REMOTE_WORKDIR_NOT_FOUND':
+    case 'REMOTE_WORKDIR_NOT_DIRECTORY':
+    case 'REMOTE_WORKDIR_INVALID':
+    case 'REMOTE_WORKDIR_UNAVAILABLE':
+      return throwIpcError(result.errorCode, result.message);
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return throwIpcError('REMOTE_AGENT_DEVICE_UNREACHABLE', result.message);
-    // Worker 用分享来的供应商：分享已暂停 / 已不可用 / 暂时不可用。
     case 'REMOTE_AGENT_SHARE_PAUSED':
       return throwIpcError('REMOTE_AGENT_SHARE_PAUSED', result.message);
     case 'REMOTE_AGENT_SHARE_REMOVED':
       return throwIpcError('REMOTE_AGENT_SHARE_REMOVED', result.message);
     case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
       return throwIpcError('REMOTE_AGENT_SHARE_UNAVAILABLE', result.message);
+    case 'REMOTE_AGENT_SHARE_LEGACY_DISABLED':
+      return throwIpcError('REMOTE_AGENT_SHARE_LEGACY_DISABLED', result.message);
     case 'UNSUPPORTED_CAPABILITY':
       return throwIpcError('UNSUPPORTED_CAPABILITY', result.message);
+    case 'DELIVERY_UNKNOWN':
+      throw new Error(`[DELIVERY_UNKNOWN] ${result.message}`);
     default:
       return throwIpcError('INTERNAL', result.message);
   }

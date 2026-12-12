@@ -7,6 +7,18 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import parseSpdxExpression from "spdx-expression-parse";
+import {
+  WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS,
+  WINDOWS_CARGO_TARGETS,
+  buildLockfileIndex,
+  buildWindowsEntries,
+  collectCargoClosure,
+  collectClosure,
+  discoverWorkspaceDirs,
+  readAndroidPlatformToolsVersion,
+  readWindowsUpdaterRuntimeManifest,
+  resolveAndroidPlatformToolsDir,
+} from "../generate-third-party-notices.mjs";
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -25,6 +37,31 @@ const artifactNames = [
 function read(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
+
+test("Solidity preview dependencies are disclosed at their locked versions in desktop distributions", () => {
+  const dependencies = [
+    ["@replit/codemirror-lang-solidity", "6.0.2"],
+    ["highlightjs-solidity", "2.0.6"],
+  ];
+  for (const artifact of ["desktop-win", "desktop-macos", "desktop-linux"]) {
+    const notice = read(`docs/legal/notices/${artifact}.txt`);
+    const sbom = JSON.parse(read(`docs/legal/notices/sbom/${artifact}.spdx.json`));
+    for (const [name, version] of dependencies) {
+      assert.ok(notice.includes(`${name}@${version}`), `${artifact} discloses ${name}`);
+      const component = sbom.packages.find(pkg => pkg.name === name);
+      assert.ok(component, `${artifact} inventories ${name}`);
+      assert.equal(component.versionInfo, version);
+      assert.equal(component.licenseDeclared, "MIT");
+    }
+    assert.ok(notice.includes("JetBrains Mono fonts"));
+    assert.ok(notice.includes("Cindy agent-net WebAssembly core"));
+  }
+  for (const file of ["apps/desktop/resources/THIRD-PARTY-NOTICES.txt", "docs/legal/notices/THIRD-PARTY-NOTICES.txt"]) {
+    for (const [name, version] of dependencies) {
+      assert.ok(read(file).includes(`${name}@${version}`), `${file} discloses ${name}`);
+    }
+  }
+});
 
 test("speaker models and native inference libraries are disclosed on both clients", () => {
   for (const artifact of artifactNames) {
@@ -60,10 +97,12 @@ test("generated artifact notices are platform-scoped and disclose restricted com
   );
 
   assert.match(windows, /@img\/sharp-win32-x64@/);
+  assert.match(windows, /@img\/sharp-win32-arm64@/);
   assert.doesNotMatch(windows, /@img\/sharp-darwin-/);
   assert.match(windows, /SECTION \d+: cargo packages/);
+  assert.match(windows, /windows_x86_64_msvc@/);
+  assert.match(windows, /windows_aarch64_msvc@/);
   assert.match(windows, /Android SDK Platform-Tools/);
-  // 安装包内资产和运行时受管下载的 agent 二进制，都必须出现在三个桌面平台声明里。
   for (const notice of [windows, macos, linux]) {
     assert.match(notice, /OpenAI Codex CLI \(runtime-downloaded binary\) \d/);
     assert.match(notice, /pi coding agent \(runtime-downloaded binary\) \d/);
@@ -75,6 +114,15 @@ test("generated artifact notices are platform-scoped and disclose restricted com
   assert.doesNotMatch(windowsRestricted, /@codesandbox\/nodebox/);
   assert.doesNotMatch(windowsRestricted, /Sustainable Use License/);
   assert.match(windowsRestricted, /Microsoft Visual C\+\+ Runtime/);
+  const updaterRuntime = readWindowsUpdaterRuntimeManifest();
+  assert.equal(updaterRuntime.architecture, "x64");
+  assert.match(
+    windowsRestricted,
+    new RegExp(`Windows ${updaterRuntime.architecture} updater`),
+  );
+  assert.doesNotMatch(windowsRestricted, /Windows \(x64\/arm64\) updater/);
+  assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-x64@/);
+  assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-arm64@/);
   assert.doesNotMatch(macosRestricted, /Microsoft Visual C\+\+ Runtime/);
   assert.doesNotMatch(linuxRestricted, /Microsoft Visual C\+\+ Runtime/);
   assert.match(iosRestricted, /WeChat OpenSDK for iOS@2\.0\.5/);
@@ -89,11 +137,36 @@ test("generated artifact notices are platform-scoped and disclose restricted com
 });
 
 test("multi-arch desktop notices describe every architecture they ship with", () => {
+  const windows = read("docs/legal/notices/desktop-win.txt");
+  const windowsSbom = JSON.parse(
+    read("docs/legal/notices/sbom/desktop-win.spdx.json"),
+  );
+  const desktopBundle = read("apps/desktop/resources/THIRD-PARTY-NOTICES.txt");
   const macos = read("docs/legal/notices/desktop-macos.txt");
   const linux = read("docs/legal/notices/desktop-linux.txt");
 
-  // 一个平台声明覆盖两个架构时,内嵌原生库的 README 和 versions.json 都是 per-arch 的:
-  // 只读其中一份,另一个架构的分发物就会带着错误的架构描述发出去。
+  assert.match(windows, /Cindy desktop application — Windows x64\/arm64/);
+  assert.match(windows, /@img\/sharp-win32-x64 embedded native libraries/);
+  assert.match(windows, /@img\/sharp-win32-arm64 embedded native libraries/);
+  assert.match(windows, /Prebuilt sharp for use with Windows x64\./);
+  assert.match(windows, /Prebuilt sharp for use with Windows 64-bit ARM\./);
+  assert.match(desktopBundle, /@img\/sharp-win32-x64 embedded native libraries/);
+  assert.match(desktopBundle, /@img\/sharp-win32-arm64 embedded native libraries/);
+  assert.match(desktopBundle, /windows_aarch64_msvc@/);
+  const windowsSbomNames = new Set(windowsSbom.packages.map((pkg) => pkg.name));
+  for (const expectedName of [
+    "@img/sharp-win32-x64",
+    "@img/sharp-win32-arm64",
+    "@img/sharp-win32-x64 embedded native libraries",
+    "@img/sharp-win32-arm64 embedded native libraries",
+    "windows_x86_64_msvc",
+    "windows_aarch64_msvc",
+  ]) {
+    assert.ok(
+      windowsSbomNames.has(expectedName),
+      `desktop-win.spdx.json inventories ${expectedName}`,
+    );
+  }
   assert.match(
     macos,
     /@img\/sharp-libvips-darwin-x64 embedded native libraries/,
@@ -116,12 +189,111 @@ test("multi-arch desktop notices describe every architecture they ship with", ()
   assert.match(linux, /for use with sharp on Linux \(glibc\) 64-bit ARM\./);
 });
 
-// 移动端安装包不分发构建期工具链的预编译二进制，但这些包的许可义务由其 JS 主包
-// 承载，主包必须留在声明里。
+test("Windows Cargo and Android Platform-Tools collection handles both x64 and arm64 explicitly", () => {
+  assert.deepEqual(WINDOWS_CARGO_TARGETS, [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+  ]);
+  assert.deepEqual(WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS, [
+    "win32-x64",
+    "win32-arm64",
+  ]);
+  const source = read("scripts/generate-third-party-notices.mjs");
+  const signature = source.match(/function collectCargoClosure\(([^)]*)\)/)?.[1];
+  assert.ok(signature, "找不到 collectCargoClosure 定义，守卫已失效");
+  assert.doesNotMatch(
+    signature,
+    /=/,
+    "collectCargoClosure target 不得有默认值：默认值会让缺 target 的调用只覆盖单一架构",
+  );
+  assert.throws(
+    () => collectCargoClosure("Cargo.toml"),
+    /collectCargoClosure\(\) requires an explicit target/,
+  );
+  assert.equal(
+    resolveAndroidPlatformToolsDir("win32-arm64"),
+    "apps/android-platform-tools-bin/win32-x64",
+  );
+
+  const fixtureRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-win-notices-"),
+  );
+  try {
+    const x64Dir = path.join(
+      fixtureRoot,
+      "apps",
+      "android-platform-tools-bin",
+      "win32-x64",
+    );
+    fs.mkdirSync(x64Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(x64Dir, "source.properties"),
+      "Pkg.UserSrc=false\nPkg.Revision=32.0.0\n",
+    );
+    fs.writeFileSync(path.join(x64Dir, "NOTICE.txt"), "x64 notice\n");
+
+    assert.equal(
+      resolveAndroidPlatformToolsDir("win32-arm64", fixtureRoot),
+      "apps/android-platform-tools-bin/win32-x64",
+    );
+    assert.equal(
+      readAndroidPlatformToolsVersion(
+        resolveAndroidPlatformToolsDir("win32-arm64", fixtureRoot),
+        fixtureRoot,
+      ),
+      "32.0.0",
+    );
+    const sharedEntries = buildWindowsEntries(fixtureRoot);
+    assert.equal(sharedEntries.length, 1);
+    assert.equal(
+      sharedEntries[0].name,
+      "Android SDK Platform-Tools (bundled binaries)",
+    );
+    assert.equal(sharedEntries[0].version, "32.0.0");
+    assert.equal(sharedEntries[0].licenseText, "x64 notice");
+
+    const arm64Dir = path.join(
+      fixtureRoot,
+      "apps",
+      "android-platform-tools-bin",
+      "win32-arm64",
+    );
+    fs.mkdirSync(arm64Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(arm64Dir, "source.properties"),
+      "Pkg.UserSrc=false\nPkg.Revision=35.0.0\n",
+    );
+    fs.writeFileSync(path.join(arm64Dir, "NOTICE.txt"), "arm64 notice\n");
+
+    assert.equal(
+      resolveAndroidPlatformToolsDir("win32-arm64", fixtureRoot),
+      "apps/android-platform-tools-bin/win32-arm64",
+    );
+    const multiEntries = buildWindowsEntries(fixtureRoot);
+    assert.equal(multiEntries.length, 2);
+    assert.deepEqual(
+      multiEntries.map((entry) => [entry.name, entry.version, entry.licenseText]),
+      [
+        [
+          "Android SDK Platform-Tools (win32-x64 bundled binaries)",
+          "32.0.0",
+          "x64 notice",
+        ],
+        [
+          "Android SDK Platform-Tools (win32-arm64 bundled binaries)",
+          "35.0.0",
+          "arm64 notice",
+        ],
+      ],
+    );
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
 test("mobile notices exclude build-time platform binaries but keep their JS packages", () => {
   for (const artifact of ["mobile-ios", "mobile-android"]) {
     const notices = read(`docs/legal/notices/${artifact}.txt`);
-    // 覆盖 name-darwin-arm64 与 @scope/darwin-arm64 两种命名形式。
     assert.doesNotMatch(
       notices,
       /^- \S*(?:darwin|linux|win32|musl|freebsd)\S*@/im,
@@ -130,14 +302,6 @@ test("mobile notices exclude build-time platform binaries but keep their JS pack
   }
 });
 
-// 闭包必须按显式目标平台收集：collectClosure() 判断可选依赖是否存在只看 node_modules
-// 里有没有目录，省掉 target 就会让产物随生成机器的安装集合漂移。
-//
-// 这里守的是那一处强制校验本身，而不是去枚举调用点。枚举的写法（无论正则还是括号扫描）
-// 都能被换一种调用形式绕过，且在本文件上会实打实误报——生成器的错误消息与注释里都出现
-// 了 `collectClosure(`，而源码含带引号的正则字面量，使得零依赖的字符串跳过无法可靠实现。
-// 强制校验则覆盖全部调用形式：`licenses:generate` 是产物的唯一生成途径，缺 target 的调用
-// 必然在生成时抛错，产物不可能带着机器相关的内容进仓库。
 test("collectClosure() refuses to run without an explicit target", () => {
   const source = read("scripts/generate-third-party-notices.mjs");
   const signature = source.match(/function collectClosure\(([^)]*)\)/)?.[1];
@@ -148,19 +312,177 @@ test("collectClosure() refuses to run without an explicit target", () => {
     "target 不得有默认值：默认值会让缺 target 的调用静默恢复成机器相关行为",
   );
   assert.match(source, /requires an explicit target/);
-  // linux 目标必须连 libc 一起强制：只有 linux 分 glibc / musl，缺了这一轴
-  // matchesPackageConstraint() 会把两种变体同时放行，产物又随本机装了哪个变体漂移。
   assert.match(
     source,
     /os === "linux"\s*\?\s*\["os", "cpu", "libc"\]/,
     "linux 目标未强制 libc：glibc 与 musl 变体会同时进闭包",
   );
-  // matchesTarget() 不得再有「target 为空则一律放行」的分支，那是漂移的根源。
   const matchesTarget = source.match(
     /function matchesTarget\([^)]*\)\s*\{[\s\S]*?\n\}/,
   )?.[0];
   assert.ok(matchesTarget, "找不到 matchesTarget 定义，守卫已失效");
   assert.doesNotMatch(matchesTarget, /return true/);
+});
+
+test("discoverWorkspaceDirs honors pnpm-workspace.yaml exclusions and skips standalone apps/docs", () => {
+  const realWorkspaces = discoverWorkspaceDirs().map((dir) =>
+    path.relative(repoRoot, dir).split(path.sep).join("/"),
+  );
+  assert.ok(realWorkspaces.includes("apps/desktop"));
+  assert.ok(realWorkspaces.includes("packages/maker-core"));
+  assert.ok(!realWorkspaces.includes("apps/docs"));
+
+  const fixtureRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-notices-workspaces-"),
+  );
+  try {
+    fs.writeFileSync(
+      path.join(fixtureRoot, "pnpm-workspace.yaml"),
+      "packages:\n  - apps/*\n  - '!apps/docs'\n  - packages/*\n",
+    );
+    for (const rel of ["apps/desktop", "apps/docs", "packages/shared"]) {
+      const dir = path.join(fixtureRoot, ...rel.split("/"));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: rel }),
+      );
+    }
+    assert.deepEqual(
+      discoverWorkspaceDirs(fixtureRoot).map((dir) =>
+        path.relative(fixtureRoot, dir).split(path.sep).join("/"),
+      ),
+      ["apps/desktop", "packages/shared"],
+    );
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectClosure throws when a locked optional dependency for a supported target is missing and does not climb past repoRoot", () => {
+  const outerRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-notices-lockguard-"),
+  );
+  try {
+    const decoyDir = path.join(
+      outerRoot,
+      "node_modules",
+      "@scope",
+      "binding-win32-arm64",
+    );
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(decoyDir, "package.json"),
+      JSON.stringify({
+        name: "@scope/binding-win32-arm64",
+        version: "9.9.9",
+        license: "MIT",
+        os: ["win32"],
+        cpu: ["arm64"],
+      }),
+    );
+
+    const fixtureRoot = path.join(outerRoot, "repo");
+    const appDir = path.join(fixtureRoot, "apps", "desktop");
+    const hostPkgDir = path.join(fixtureRoot, "node_modules", "host-pkg");
+    const x64BindingDir = path.join(
+      fixtureRoot,
+      "node_modules",
+      "@scope",
+      "binding-win32-x64",
+    );
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(hostPkgDir, { recursive: true });
+    fs.mkdirSync(x64BindingDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(appDir, "package.json"),
+      JSON.stringify({
+        name: "fixture-desktop",
+        version: "1.0.0",
+        dependencies: { "host-pkg": "1.0.0" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(hostPkgDir, "package.json"),
+      JSON.stringify({
+        name: "host-pkg",
+        version: "1.0.0",
+        license: "MIT",
+        optionalDependencies: {
+          "@scope/binding-win32-x64": "1.0.0",
+          "@scope/binding-win32-arm64": "1.0.0",
+          "@scope/binding-android-arm64": "1.0.0",
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(x64BindingDir, "package.json"),
+      JSON.stringify({
+        name: "@scope/binding-win32-x64",
+        version: "1.0.0",
+        license: "MIT",
+        os: ["win32"],
+        cpu: ["x64"],
+      }),
+    );
+
+    const lockfileIndex = buildLockfileIndex({
+      importers: {
+        "apps/desktop": {
+          dependencies: { "host-pkg": { specifier: "1.0.0", version: "1.0.0" } },
+        },
+      },
+      packages: {
+        "host-pkg@1.0.0": {},
+        "@scope/binding-win32-x64@1.0.0": { os: ["win32"], cpu: ["x64"] },
+        "@scope/binding-win32-arm64@1.0.0": { os: ["win32"], cpu: ["arm64"] },
+        "@scope/binding-android-arm64@1.0.0": { os: ["android"], cpu: ["arm64"] },
+      },
+      snapshots: {
+        "host-pkg@1.0.0": {
+          optionalDependencies: {
+            "@scope/binding-win32-x64": "1.0.0",
+            "@scope/binding-win32-arm64": "1.0.0",
+            "@scope/binding-android-arm64": "1.0.0",
+          },
+        },
+      },
+    });
+    const supportedArchitectures = {
+      os: ["win32", "darwin", "linux"],
+      cpu: ["x64", "arm64"],
+      libc: ["glibc"],
+    };
+    const opts = {
+      repoRoot: fixtureRoot,
+      lockfileIndex,
+      supportedArchitectures,
+      projectPackageDirs: new Map(),
+    };
+
+    const x64Closure = collectClosure([appDir], { os: "win32", cpu: "x64" }, opts);
+    assert.deepEqual(
+      x64Closure.packages.map((pkg) => `${pkg.name}@${pkg.version}`),
+      ["@scope/binding-win32-x64@1.0.0", "host-pkg@1.0.0"],
+    );
+
+    assert.throws(
+      () => collectClosure([appDir], { os: "win32", cpu: "arm64" }, opts),
+      /locked optional production dependency for win32\/arm64 is not installed: @scope\/binding-win32-arm64@1\.0\.0/,
+    );
+
+    const androidClosure = collectClosure(
+      [appDir],
+      { os: "android", cpu: "arm64" },
+      opts,
+    );
+    assert.deepEqual(
+      androidClosure.packages.map((pkg) => `${pkg.name}@${pkg.version}`),
+      ["host-pkg@1.0.0"],
+    );
+  } finally {
+    fs.rmSync(outerRoot, { recursive: true, force: true });
+  }
 });
 
 test("commercial distributions do not resolve forbidden Sustainable Use dependencies", () => {
@@ -225,10 +547,12 @@ test("desktop resources include both open-source and restricted disclosures", ()
     const notice = read(noticePath);
     const liteLlmIndex = notice.indexOf("LiteLLM mascot SVG path (adapted)");
     const lobeIndex = notice.indexOf("Lobe Icons SVG paths (vendored)");
+    const magpieIndex = notice.indexOf("Magpie SVG mark (adapted)");
     assert.notEqual(liteLlmIndex, -1, `${noticePath} includes the LiteLLM notice`);
     assert.notEqual(lobeIndex, -1, `${noticePath} includes the Lobe Icons notice`);
+    assert.notEqual(magpieIndex, -1, `${noticePath} includes the Magpie notice`);
     assert.ok(
-      liteLlmIndex < lobeIndex,
+      liteLlmIndex < lobeIndex && lobeIndex < magpieIndex,
       `${noticePath} keeps provider branding notices in canonical name order`,
     );
   };

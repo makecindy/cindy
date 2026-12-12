@@ -1,21 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { isContextOverflowErrorMessage } from './context-overflow-error.js';
+import { isContextOverflowErrorMessage, llamaContextSizeRejection } from './context-overflow-error.js';
 
-/**
- * Pattern 与 desktop providerErrors.ts 的 CONTEXT_TOO_LONG_RE、renderer 镜像判定
- * 同语义(三处同步, 见模块注释)。正例覆盖四类真实供应商措辞, 反例守住与
- * overload / network 判定的互斥边界。
- */
 describe('isContextOverflowErrorMessage', () => {
   it('matches the litellm/Azure phrasing from #1429 (with and without the error code)', () => {
-    // 实踩原文: 结构化 code 字段随 JSON 一起出现
     expect(
       isContextOverflowErrorMessage(
         'API Error: 400 litellm.BadRequestError: AzureException BadRequestError - { "error": { "message": "Your input exceeds the context window of this model. Please adjust your input and try again.", "type": "invalid_request_error", "param": "input", "code": "context_length_exceeded" } }',
       ),
     ).toBe(true);
-    // 只透出 message 正文、code 字段被裁掉时, 语序补条("exceeds ... context window")仍须命中
     expect(
       isContextOverflowErrorMessage(
         'Your input exceeds the context window of this model. Please adjust your input and try again.',
@@ -38,6 +31,16 @@ describe('isContextOverflowErrorMessage', () => {
         'API Error: 400 litellm.BadRequestError: XaiException - {"code":"invalid-argument","error":"This model\'s maximum prompt length is 500000 but the request contains 637815 tokens."}',
       ),
     ).toBe(true);
+  });
+
+  it('requires a positive, safe, exceeded prompt limit in a llama.cpp error envelope', () => {
+    const rejection = { type: 'exceed_context_size_error', n_prompt_tokens: 41007, n_ctx: 40960 };
+    const body = (error: object) => JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error }) } });
+    expect(llamaContextSizeRejection(body(rejection))).toEqual({ promptTokens: 41007, contextWindow: 40960 });
+    for (const invalid of [{ type: 'rate_limit_error' }, { n_ctx: 0 }, { n_ctx: 47011 },
+      { n_prompt_tokens: '41007' }, { n_prompt_tokens: Number.MAX_SAFE_INTEGER + 1 }]) {
+      expect(isContextOverflowErrorMessage(body({ ...rejection, ...invalid }))).toBe(false);
+    }
   });
 
   it('does NOT confuse rate, output, or tool argument limits with context overflow', () => {
@@ -67,5 +70,6 @@ describe('isContextOverflowErrorMessage', () => {
     expect(isContextOverflowErrorMessage('reading the context window documentation')).toBe(false);
     expect(isContextOverflowErrorMessage('token usage: 1200 input, 300 output')).toBe(false);
     expect(isContextOverflowErrorMessage('')).toBe(false);
+    expect(isContextOverflowErrorMessage('Invalid Responses API request: input - Invalid input')).toBe(false);
   });
 });

@@ -5,7 +5,6 @@ const CHUNK_BYTES = 64 * 1024;
 const FILE_BYTES_PER_POLL = 256 * 1024;
 const MAX_LINE_CHARS = 64 * 1024;
 
-/** A registration belongs to a live CC process, not to retained task history. */
 interface Target {
   sessionId: string;
   references: number;
@@ -15,7 +14,6 @@ interface Target {
   decoder: StringDecoder;
 }
 
-/** Reads a bounded, fair slice of explicitly registered files; false means retry the line. */
 export class CcDebugRawTailer {
   private readonly targets = new Map<string, Target>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -31,13 +29,11 @@ export class CcDebugRawTailer {
       target.references++;
     } else {
       target = { sessionId, references: 1, offset: 0, identity: null, pending: '', decoder: new StringDecoder('utf8') };
-      // Capture EOF at registration, before the first poll; a not-yet-created
-      // file starts at zero so its first diagnostics are not skipped.
       try {
         const stat = fs.statSync(file);
         target.offset = stat.size;
         target.identity = `${stat.dev}:${stat.ino}`;
-      } catch { /* file will be created by CC */ }
+      } catch { }
       this.targets.set(file, target);
     }
     const registered = target;
@@ -46,8 +42,6 @@ export class CcDebugRawTailer {
       if (released) return;
       released = true;
       if (--registered.references > 0) return;
-      // One bounded final read. Any backlog remains in the original raw file,
-      // never in an immortal in-memory queue after its writer has exited.
       if (this.timer) this.read(file, registered, CHUNK_BYTES);
       this.flush(registered, true);
       this.targets.delete(file);
@@ -70,8 +64,6 @@ export class CcDebugRawTailer {
 
   pollNow(): void {
     let remaining = this.bytesPerPoll;
-    // Rotate visited entries without copying the whole registry. The original
-    // count prevents Map reinsertion from visiting an entry twice this round.
     const count = Math.min(this.targets.size, 64);
     const iterator = this.targets.entries();
     for (let i = 0; i < count && remaining > 0; i++) {
@@ -81,7 +73,6 @@ export class CcDebugRawTailer {
       this.targets.delete(file);
       this.targets.set(file, target);
       remaining -= this.read(file, target, Math.min(FILE_BYTES_PER_POLL, remaining));
-      // Stat-only targets still consume a scheduling slot.
       remaining -= 1;
     }
   }
@@ -122,7 +113,7 @@ export class CcDebugRawTailer {
       return consumed;
     } finally {
       if (fd !== undefined) {
-        try { fs.closeSync(fd); } catch { /* best effort */ }
+        try { fs.closeSync(fd); } catch { }
       }
     }
   }

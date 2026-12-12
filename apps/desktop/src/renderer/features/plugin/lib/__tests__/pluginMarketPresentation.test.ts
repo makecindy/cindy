@@ -8,6 +8,8 @@ import {
   marketItemForInstalledGhost,
   marketItemMatchesInstalledGhost,
   orderPluginCatalogItems,
+  isOrganizationAdoptedPlugin,
+  pluginIdentitySourceOfOrigin,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
 } from '../pluginMarketPresentation';
@@ -76,9 +78,20 @@ describe('ghostReapprovalRoute', () => {
   it('asks for a local package when the market cannot supply the bytes', () => {
     expect(ghostReapprovalRoute(null)).toBe('local-package');
     expect(ghostReapprovalRoute(undefined)).toBe('local-package');
-    // conflict = 同 id 归属不清,不能拿市场包顶上去当恢复来源。
     expect(ghostReapprovalRoute(marketItem('p', 'g', 'conflict'))).toBe('local-package');
     expect(ghostReapprovalRoute(marketItem('p', 'g', 'not-installed'))).toBe('local-package');
+  });
+});
+
+describe('isOrganizationAdoptedPlugin', () => {
+  it('recognizes the mark only on a public plugin from the plugin server and leaves its origin public', () => {
+    const adopted = { scope: 'public', sourceType: 'server', organizationAdopted: true } as const;
+    expect(isOrganizationAdoptedPlugin(adopted)).toBe(true);
+    expect(pluginPresentationOrigin(adopted)).toBe('public');
+    expect(isOrganizationAdoptedPlugin({ scope: 'public', sourceType: 'server' })).toBe(false);
+    expect(isOrganizationAdoptedPlugin({ scope: 'organization', sourceType: 'server', organizationAdopted: true })).toBe(false);
+    expect(isOrganizationAdoptedPlugin({ scope: 'public', sourceType: 'git-market', organizationAdopted: true })).toBe(false);
+    expect(isOrganizationAdoptedPlugin(null)).toBe(false);
   });
 });
 
@@ -283,10 +296,27 @@ describe('marketItemForInstalledGhost', () => {
 });
 
 describe('canOfferMarketInstall', () => {
-  it('hides install for signed-out browsing and local account-managed plugins', () => {
+  it('hides signed-out installation without guessing service requirements from the plugin name', () => {
     expect(canOfferMarketInstall('signed-out', 'cindy-test')).toBe(false);
-    expect(canOfferMarketInstall('local', 'cindy-art')).toBe(false);
+    expect(canOfferMarketInstall('local', 'cindy-art')).toBe(true);
     expect(canOfferMarketInstall('local', 'cindy-test')).toBe(true);
     expect(canOfferMarketInstall('cloud', 'cindy-art')).toBe(true);
+  });
+});
+
+describe('identity wording source of a plugin detail', () => {
+  it('uses the public wording only for public market plugins and keeps the enterprise wording otherwise', () => {
+    expect(pluginIdentitySourceOfOrigin('public')).toBe('public');
+    for (const origin of ['organization', 'local', 'custom', undefined] as const) {
+      expect(pluginIdentitySourceOfOrigin(origin)).toBe('organization');
+    }
+  });
+
+  it('lets an installed personal Forge debug copy use the public wording', () => {
+    const ghost = { namespace: 'local', publishingSource: { kind: 'local', source: 'agent-forge' } };
+    expect(pluginIdentitySourceOfOrigin('local', { ghost, membershipKind: 'personal' })).toBe('public');
+    expect(pluginIdentitySourceOfOrigin('local', { ghost, membershipKind: 'org' })).toBe('organization');
+    expect(pluginIdentitySourceOfOrigin('organization', { ghost: { installationSource: { kind: 'market' } }, membershipKind: 'personal' }))
+      .toBe('organization');
   });
 });

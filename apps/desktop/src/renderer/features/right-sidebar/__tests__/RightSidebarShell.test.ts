@@ -2,7 +2,7 @@
 
 import { createElement, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppShortcutOverrides } from '../../../../shared/appShortcuts';
 import {
   BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL,
@@ -19,6 +19,12 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
+  useRemoteProjectSessions: () => [],
+}));
+
+vi.mock('../lib/openSideChatTab', () => ({
+  canOpenSideChat: () => false,
+  openSideChatTab: vi.fn(async () => true),
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -32,7 +38,12 @@ vi.mock('@/lib/toast', () => ({
 
 vi.mock('../plugins', () => ({}));
 
-// Real guest preload and host, joined only at the Electron IPC boundary.
+const installedGhostsMock = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
+  useInstalledGhosts: () => installedGhostsMock.list,
+  readInstalledGhostsSnapshot: () => installedGhostsMock.list,
+}));
+
 const commentIpc = vi.hoisted(() => ({
   listeners: new Map<string, (event: unknown, payload: unknown) => void>(),
   sendToHost: vi.fn(),
@@ -45,8 +56,6 @@ vi.mock('electron', () => ({
   },
 }));
 
-// eagerSpawnAndReport 会真的 acquire 一个 <webview> 并等 dom-ready(jsdom 里永远
-// 不来 → 8s 兜底),跨 session popup 用例只关心它前后的编排,所以桩掉这一个导出。
 const eagerSpawnAndReport = vi.fn(async (_s: string, _t: string, _u: string) => undefined);
 vi.mock('../lib/rsbBrowserBridge', async () => {
   const actual =
@@ -57,8 +66,13 @@ vi.mock('../lib/rsbBrowserBridge', async () => {
   };
 });
 
+import { openSubagentsTab } from '../lib/openSubagentsTab';
+import { startSubagentTabDiscovery } from '../../cc-agent/subagentTabDiscovery';
 import { RightSidebarShell } from '../RightSidebarShell';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import '../plugins/plugin-task';
 import { BrowserTabBody } from '../plugins/web-browser/BrowserTabBody';
+import { InlineHtmlPreview } from '../plugins/file-browser/InlineHtmlPreview';
 import type { WebBrowserState } from '../plugins/web-browser';
 import type { TabKindBodyProps } from '../types';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
@@ -72,7 +86,18 @@ import {
   type SidebarVisibilityRequest,
   type SidebarVisibilityRequestOptions,
 } from '../lib/sidebarCommands';
-import { _resetStore, closeTab, getBucket, setActiveTab } from '../store';
+import { _resetStore, addTab, closeTab, getBucket, setActiveTab } from '../store';
+import {
+  __resetSidebarTabWindowsStateForTest,
+  __setSidebarTabWindowsStateForTest,
+} from '@/lib/sidebarTabWindowState';
+import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  getActiveGlobalTabId,
+  requestRevealSessionTab,
+} from '../globalTabs';
+import { __resetTabGroupsForTest, getTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -294,15 +319,292 @@ describe('RightSidebarShell empty state', () => {
     _resetRsbBrowserBridgeForTests();
     _resetPopupRouterForTests();
     _resetNativePopupTabsForTests();
+    __resetSidebarTabWindowsStateForTest();
+    __resetGlobalTabsForTest();
+    __resetTabGroupsForTest();
+    window.localStorage.clear();
+    installedGhostsMock.list = [];
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
   it.each([
-    { otherBrowser: false, release: 'close' },
-    { otherBrowser: true, release: 'close' },
-    { otherBrowser: false, release: 'evict' },
-    { otherBrowser: true, release: 'evict' },
-  ])('keeps a live browser connected across task switches ($otherBrowser) until $release', async ({ otherBrowser, release }) => {
+    ['guest', sharedTaskHostPeer('task', 'host'), true],
+    ['owner', null, true],
+    ['paired device', 'paired-device', true],
+  ] as const)('filters both Review creation surfaces for %s', async (_role, deviceLinkDeviceId, available) => {
+    const name = 'rightSidebar.tabs.kinds.review';
+    registerTabKind({
+      kind: 'review',
+      menu: { kind: 'review', labelKey: name, icon: (() => null) as unknown as LucideIcon, order: 1, enabled: true },
+      TabPillTitle: () => null, TabBody: () => null, defaultState: () => null,
+    });
+    try {
+      render(createElement(RightSidebarShell, {
+        sessionId: 's1', workdir: 'repo', remoteHostId: null, deviceLinkDeviceId, shellVisible: true, isMac: true,
+      }));
+      await screen.findByText('rightSidebar.tabs.empty.title');
+      expect(Boolean(screen.queryByRole('button', { name }))).toBe(available);
+      const add = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
+      vi.spyOn(add.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 20, 24, 24));
+      fireEvent.pointerDown(add, { button: 0, ctrlKey: false });
+      await screen.findByRole('menu');
+      const entry = screen.queryByRole('menuitem', { name });
+      expect(Boolean(entry)).toBe(available);
+      if (entry) {
+        fireEvent.click(entry);
+        await waitFor(() => expect(tabsIpc.upsert).toHaveBeenCalled());
+      } else {
+        expect(tabsIpc.upsert).not.toHaveBeenCalled();
+      }
+    } finally {
+      unregisterTabKind('review');
+    }
+  });
+
+  it.each(['natural', 'selected', 'empty'])('discovers Pi history in a %s sidebar', async (initial) => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = initial === 'empty' ? null : addGlobalPluginTab('alpha');
+    const displayed = vi.fn();
+    render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, isMac: true,
+      subagentsAvailable: true, onActiveTabChange: displayed,
+    }));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? null);
+    if (initial === 'selected') fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
+
+    let running = false;
+    let notify = () => {};
+    const presence = vi.fn();
+    const stop = startSubagentTabDiscovery({
+      sessionId: 's1',
+      listLocal: async () => ({ supported: true, runs: [{
+        id: 'child', parentSessionId: 's1', provider: 'pi', logicalAgentId: 'child',
+        identityAliases: [], providerRunIds: [], status: running ? 'running' : 'completed',
+        startedAt: 1, updatedAt: 2, endedAt: 2,
+        capabilities: { viewActivity: true, viewReturnedResult: true, viewFullTranscript: false,
+          resume: false, steer: false, stop: false, parentContext: 'none' },
+      }] }),
+      listRemote: vi.fn(), subscribeLocalChanges: (changed) => { notify = changed; return () => {}; },
+      onPresenceChange: presence,
+      isRequestOwnerCurrent: () => true,
+      registerTab: () => openSubagentsTab('s1', { focusTab: false, revealSidebar: false, userInitiated: false }),
+    });
+    try {
+      await waitFor(() => expect(presence).toHaveBeenCalledWith(true));
+      expect(getBucket('s1').tabs).toHaveLength(0);
+      expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? null);
+      running = true;
+      await act(async () => notify());
+      await screen.findByText('rightSidebar.tabs.kinds.subagents');
+      const subagentsId = getBucket('s1').tabs[0]?.id;
+      expect(displayed).toHaveBeenLastCalledWith(plugin?.id ?? subagentsId);
+      expect(getBucket('s1').activeTabId).toBe(plugin ? null : subagentsId);
+      expect(getActiveGlobalTabId()).toBe(initial === 'selected' ? plugin?.id : null);
+      await act(() => openSubagentsTab('s1', { focusRunId: 'child', focusProvider: 'pi' }));
+      expect(displayed).toHaveBeenLastCalledWith(getBucket('s1').tabs[0]?.id);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the displayed plugin when a Subagent tab is registered silently', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = addGlobalPluginTab('alpha')!;
+    const active = vi.fn();
+    render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: 'repo', isMac: true, remoteHostId: null,
+      shellVisible: true, subagentsAvailable: true, onActiveTabChange: active,
+    }));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    await act(async () => { await addTab('s1', 'subagents', null, { activate: false }); });
+    expect(active).toHaveBeenLastCalledWith(plugin.id);
+    expect(getBucket('s1').activeTabId).toBeNull();
+    fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.subagents'));
+    expect(active).toHaveBeenLastCalledWith(getBucket('s1').tabs[0].id);
+  });
+
+  it('pins global plugin-view tabs across tasks without touching the task bucket active marker', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: true },
+    ];
+    const globalTab = addGlobalPluginTab('alpha')!;
+    const onAllTabsClosed = vi.fn();
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [{ id: 'tab-files', kind: 'file-browser', state: null }],
+      activeTabId: 'tab-files',
+    });
+    const { rerender } = render(
+      createElement(RightSidebarShell, {
+        sessionId: 's1',
+        workdir: '/tmp/repo',
+        remoteHostId: null,
+        isMac: true,
+        unifiedTopbar: true,
+        subagentsAvailable: false,
+        onAllTabsClosed,
+      }),
+    );
+    await waitFor(() => expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy());
+    const pinned = screen.getByTestId('right-sidebar-pinned-tabs');
+    expect(pinned.textContent).toContain('rightSidebar.tabs.kinds.pluginView');
+    expect(pinned.querySelector('[data-pinned]')).toBeTruthy();
+
+    tabsIpc.setActive.mockClear();
+    fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(tabsIpc.setActive).not.toHaveBeenCalled();
+
+    tabsIpc.list.mockResolvedValueOnce({ tabs: [], activeTabId: null });
+    rerender(
+      createElement(RightSidebarShell, {
+        sessionId: 's2',
+        workdir: '/tmp/repo',
+        remoteHostId: null,
+        isMac: true,
+        unifiedTopbar: true,
+        subagentsAvailable: false,
+        onAllTabsClosed,
+      }),
+    );
+    await waitFor(() => expect(getBucket('s2').hydrated).toBe(true));
+    expect(screen.getByTestId('right-sidebar-pinned-tabs').textContent).toContain(
+      'rightSidebar.tabs.kinds.pluginView',
+    );
+    expect(screen.queryByText('rightSidebar.tabs.empty.title')).toBeNull();
+    expect(onAllTabsClosed).not.toHaveBeenCalled();
+
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: false },
+    ];
+    rerender(
+      createElement(RightSidebarShell, {
+        sessionId: 's2',
+        workdir: '/tmp/other',
+        remoteHostId: null,
+        isMac: true,
+        unifiedTopbar: true,
+        subagentsAvailable: false,
+        onAllTabsClosed,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId('right-sidebar-pinned-tabs')).toBeNull());
+    expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy();
+    await waitFor(() => expect(onAllTabsClosed).toHaveBeenCalledOnce());
+  });
+
+  it('moves a task tab between groups; each group projects only its own tabs', async () => {
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'tab-files', kind: 'file-browser', state: null },
+        { id: 'tab-web', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'tab-files',
+    });
+    const shellProps = {
+      sessionId: 's1',
+      workdir: '/tmp/repo',
+      remoteHostId: null,
+      isMac: false,
+      subagentsAvailable: false,
+    };
+    const right = render(createElement(RightSidebarShell, { ...shellProps, groupId: 'right' }));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    const left = render(createElement(RightSidebarShell, { ...shellProps, groupId: 'left' }));
+    const stripOf = (view: ReturnType<typeof render>) =>
+      view.container.querySelector('[data-testid="right-sidebar-tab-strip"]')!;
+    expect(stripOf(right).textContent).toContain('rightSidebar.tabs.kinds.browser');
+    expect(stripOf(left).textContent).not.toContain('rightSidebar.tabs.kinds.browser');
+
+    const webPill = right.getByText('rightSidebar.tabs.kinds.browser').closest('.group')!;
+    fireEvent.contextMenu(webPill);
+    fireEvent.click(screen.getByTestId('right-sidebar-tab-move-left'));
+    expect(getTabGroup('tab-web')).toBe('left');
+    await waitFor(() =>
+      expect(stripOf(left).textContent).toContain('rightSidebar.tabs.kinds.browser'),
+    );
+    expect(stripOf(right).textContent).not.toContain('rightSidebar.tabs.kinds.browser');
+    await waitFor(() => expect(getBucket('s1').activeTabId).toBe('tab-web'));
+    expect(stripOf(left).querySelector('.group')?.className).toContain('font-medium');
+    expect(
+      right.getByText('rightSidebar.tabs.kinds.fileBrowser').closest('.group')?.className,
+    ).toContain('font-medium');
+
+    tabsIpc.setActive.mockClear();
+    fireEvent.click(right.getByText('rightSidebar.tabs.kinds.fileBrowser'));
+    await waitFor(() => expect(tabsIpc.setActive).toHaveBeenCalled());
+    expect(getBucket('s1').activeTabId).toBe('tab-files');
+
+    fireEvent.contextMenu(right.getByText('rightSidebar.tabs.kinds.fileBrowser').closest('.group')!);
+    const closeOthers = screen
+      .getByText('rightSidebar.tabs.contextMenu.closeOthers')
+      .closest('[role="menuitem"]')!;
+    expect(closeOthers.getAttribute('data-disabled')).not.toBeNull();
+    left.unmount();
+    right.unmount();
+  });
+
+  it('preserves an interactive file preview across tasks until its guest is evicted', async () => {
+    const report = vi.fn(async () => true);
+    Object.assign(window.electronAPI.rsbBrowserBridge, { reportPreviewOpener: report });
+    registerTabKind({
+      kind: 'file-browser', menu: { kind: 'file-browser', labelKey: 'files', icon: Globe, order: 1, enabled: true },
+      TabPillTitle: () => createElement('span', null, 'files'),
+      TabBody: ({ ctx, active, shellVisible }: TabKindBodyProps) => createElement(InlineHtmlPreview, {
+        sessionId: ctx.sessionId, tabId: ctx.tabId, workdir: ctx.workdir, relPath: 'form.html',
+        active: active === true && shellVisible !== false, deviceId: null,
+      }), defaultState: () => ({}),
+    });
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => sessionId === 'task-a'
+      ? { tabs: [{ id: 'form', kind: 'file-browser', state: {} }], activeTabId: 'form' }
+      : { tabs: [], activeTabId: null });
+    const shell = (sessionId: string) => createElement(RightSidebarShell, { sessionId, workdir: '/docs', remoteHostId: null, isMac: true });
+    const view = render(shell('task-a'));
+    try {
+      await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      const entry = browserWebviewPool.peek('form')!;
+      Object.assign(entry.webview, { getWebContentsId: () => 78 });
+      fireEvent(entry.webview, new Event('did-attach'));
+      expect(report).toHaveBeenCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: true });
+      const poolContainer = entry.wrapper.parentElement;
+      expect(poolContainer?.id).toBe('browser-webview-pool');
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.body, { childList: true, subtree: true });
+      view.rerender(shell('task-b'));
+      expect([...observer.takeRecords()].flatMap(record => [...record.removedNodes]).some(node => node.contains(entry.webview))).toBe(false);
+      expect(entry.wrapper.isConnected).toBe(true);
+      expect(report).toHaveBeenLastCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: false });
+      view.rerender(shell('task-a'));
+      expect(report).toHaveBeenLastCalledWith({ sessionId: 'task-a', tabId: 'form', webContentsId: 78, visible: true });
+      expect(document.querySelector('webview')).toBe(entry.webview);
+      expect(entry.wrapper.parentElement).toBe(poolContainer);
+      observer.disconnect();
+      view.rerender(shell('task-b'));
+      act(() => { for (let i = 0; i < 5; i++) browserWebviewPool.acquire('pressure-' + i); });
+      expect(entry.wrapper.isConnected).toBe(false);
+      expect(browserWebviewPool.peek('form')).toBeNull();
+      view.rerender(shell('task-a'));
+      await waitFor(() => expect(document.querySelector('[data-pool-tab-id="form"] webview')?.getAttribute('src')).toContain('form.html'));
+      expect(browserWebviewPool.peek('form')?.webview).not.toBe(entry.webview);
+    } finally {
+      view.unmount();
+      browserWebviewPool.releaseAll();
+      unregisterTabKind('file-browser');
+    }
+  });
+
+  it.each([
+    { otherBrowser: false, release: 'close', away: 'task-b' },
+    { otherBrowser: true, release: 'close', away: 'task-b' },
+    { otherBrowser: false, release: 'evict', away: 'task-b' },
+    { otherBrowser: true, release: 'evict', away: 'task-b' },
+    { otherBrowser: false, release: 'close', away: null },
+  ])('keeps a live browser connected across task switches ($otherBrowser, away: $away) until $release', async ({ otherBrowser, release, away }) => {
     Object.assign(window.electronAPI, { onRsbBrowserFocusUrlBar: () => () => undefined });
     registerTabKind({
       kind: 'web-browser',
@@ -312,8 +614,6 @@ describe('RightSidebarShell empty state', () => {
       defaultState: () => ({ url: 'https://example.test/', title: '', favicon: null, isAudible: false }),
     });
     const entry = browserWebviewPool.acquire('browser-a');
-    // jsdom has no Electron guest APIs. Keep the real pool, hook and bodies;
-    // only supply the native boundary used to observe a loaded guest.
     Object.assign(entry.webview, {
       getURL: () => 'https://example.test/',
       getTitle: () => '',
@@ -342,8 +642,10 @@ describe('RightSidebarShell empty state', () => {
     const props = { workdir: '/tmp/task-a', remoteHostId: null, isMac: true };
     const view = render(createElement(RightSidebarShell, { ...props, sessionId: 'task-a' }));
     try {
-      await waitFor(() => expect(entry.wrapper.parentElement?.id).not.toBe('browser-webview-pool'));
-      const slot = entry.wrapper.parentElement!;
+      await waitFor(() => expect(view.container.querySelector('[data-browser-tab-slot="browser-a"]')).not.toBeNull());
+      const slot = view.container.querySelector<HTMLElement>('[data-browser-tab-slot="browser-a"]')!;
+      const poolContainer = entry.wrapper.parentElement!;
+      expect(poolContainer.id).toBe('browser-webview-pool');
       expect(slot.isConnected).toBe(true);
       const removedAncestors: Node[] = [];
       const observer = new MutationObserver((records) => {
@@ -351,22 +653,23 @@ describe('RightSidebarShell empty state', () => {
           if (node.contains(entry.wrapper)) removedAncestors.push(node);
         }
       });
-      observer.observe(view.container, { childList: true, subtree: true });
+      observer.observe(document.body, { childList: true, subtree: true });
       for (let i = 0; i < 3; i++) {
-        view.rerender(createElement(RightSidebarShell, { ...props, workdir: '/tmp/task-b', sessionId: 'task-b' }));
-        await waitFor(() => expect(getBucket('task-b').hydrated).toBe(true));
-        expect(entry.wrapper.parentElement).toBe(slot);
+        view.rerender(createElement(RightSidebarShell, { ...props, workdir: '/tmp/task-b', sessionId: away }));
+        if (away) await waitFor(() => expect(getBucket(away).hydrated).toBe(true));
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
+        expect(entry.wrapper.dataset.poolPresentation).toBe('parked');
+        expect(entry.wrapper.closest('.hidden')).toBeNull();
         expect(slot.isConnected).toBe(true);
         expect(slot.closest('[aria-hidden="true"]')).not.toBeNull();
         view.rerender(createElement(RightSidebarShell, { ...props, sessionId: 'task-a' }));
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
         expect(slot.closest('[aria-hidden="true"]')).toBeNull();
       }
       await act(async () => { await Promise.resolve(); });
       observer.disconnect();
       expect(removedAncestors).toHaveLength(0);
-      // A's event writes to A's bucket even while B is the foreground task.
-      view.rerender(createElement(RightSidebarShell, { ...props, workdir: '/tmp/task-b', sessionId: 'task-b' }));
+      view.rerender(createElement(RightSidebarShell, { ...props, workdir: '/tmp/task-b', sessionId: away }));
       await act(async () => {
         entry.webview.dispatchEvent(Object.assign(new Event('page-title-updated'), { title: 'A in background' }));
       });
@@ -413,8 +716,6 @@ describe('RightSidebarShell empty state', () => {
         }),
       });
       const entry = browserWebviewPool.acquire('browser-a');
-      // Supply only the Electron boundary; the host, menu portal and focus
-      // handling are real, as in the retained-browser regression above.
       Object.assign(entry.webview, {
         getURL: () => 'https://example.test/',
         getTitle: () => '',
@@ -443,9 +744,9 @@ describe('RightSidebarShell empty state', () => {
       const nextTaskInput = document.createElement('input');
       document.body.append(nextTaskInput);
       try {
-        await waitFor(() => expect(entry.wrapper.parentElement?.id).not.toBe('browser-webview-pool'));
-        const slot = entry.wrapper.parentElement;
-        let trigger = screen.getByRole('button', { name: 'rightSidebar.browser.moreTools' });
+        let trigger = await screen.findByRole('button', { name: 'rightSidebar.browser.moreTools' });
+        const poolContainer = entry.wrapper.parentElement;
+        expect(poolContainer?.id).toBe('browser-webview-pool');
         act(() => trigger.focus());
         fireEvent.keyDown(trigger, { key: 'Enter' });
         const firstMenu = await screen.findByRole('menu');
@@ -456,8 +757,6 @@ describe('RightSidebarShell empty state', () => {
 
         fireEvent.keyDown(trigger, { key: 'Enter' });
         const menu = await screen.findByRole('menu');
-        // Change the task without a pointer event that could independently
-        // dismiss the menu, matching keyboard task switching.
         view.rerender(createElement(
           RightSidebarShell,
           transition === 'task switch'
@@ -466,20 +765,18 @@ describe('RightSidebarShell empty state', () => {
         ));
         act(() => nextTaskInput.focus());
         await waitFor(() => expect(menu.isConnected).toBe(false));
-        // Radix defers close autofocus with a zero-delay timer. Drain that
-        // callback before checking that the hidden opener cannot steal focus.
         await act(async () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
         });
         expect(document.activeElement).toBe(nextTaskInput);
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
         expect(entry.wrapper.isConnected).toBe(true);
 
         view.rerender(createElement(RightSidebarShell, props));
         trigger = screen.getByRole('button', { name: 'rightSidebar.browser.moreTools' });
         expect(screen.queryByRole('menu')).toBeNull();
         expect(trigger.getAttribute('data-state')).toBe('closed');
-        expect(entry.wrapper.parentElement).toBe(slot);
+        expect(entry.wrapper.parentElement).toBe(poolContainer);
         fireEvent.keyDown(trigger, { key: 'Enter' });
         expect(await screen.findByRole('menu')).toBeTruthy();
       } finally {
@@ -538,8 +835,6 @@ describe('RightSidebarShell empty state', () => {
         await waitFor(() => expect(document.activeElement).toBe(address));
         fireEvent.change(address, { target: { value: 'https://unfinished.test/' } });
         hide(transition);
-        // The real Shell transition must cancel editing by itself. jsdom does
-        // not implement CSS-induced blur; native blur timing needs Chromium.
         expect(view.container.querySelector('input')).toBeNull();
         expect(getBucket('task-a').tabs[0].state).toMatchObject({ url: 'https://example.test/' });
         expect(entry.webview.getAttribute('src')).toBe(originalSrc);
@@ -548,7 +843,6 @@ describe('RightSidebarShell empty state', () => {
         expect(entry.wrapper.parentElement).toBe(slot);
         expect(entry.wrapper.isConnected).toBe(true);
 
-        // Ordinary visible blur and explicit Enter/Ctrl+Enter remain commits.
         for (const [value, key, want] of [
           ['https://clicked.test/', 'blur', 'https://clicked.test/'],
           ['https://entered.test/', 'Enter', 'https://entered.test/'],
@@ -611,11 +905,8 @@ describe('RightSidebarShell empty state', () => {
         )!;
         hide(transition);
         await waitFor(() => expect(blocker.isConnected).toBe(false));
-        // A queued selection from the old interaction must not reopen an
-        // editor in the retained background host.
         act(() => commentIpc.sendToHost(...selectionMessage));
         expect(screen.queryByPlaceholderText('rightSidebar.browser.commentPlaceholder')).toBeNull();
-        // Detached old blocker must have lost its capture handler as well.
         const staleClick = new MouseEvent('click', { bubbles: true, cancelable: true });
         fireEvent(blocker, staleClick);
         expect(staleClick.defaultPrevented).toBe(false);
@@ -631,7 +922,6 @@ describe('RightSidebarShell empty state', () => {
         expect((await screen.findByPlaceholderText('rightSidebar.browser.commentPlaceholder') as HTMLTextAreaElement).value).toBe('Keep my unfinished comment');
       } finally {
         view.unmount();
-        // Real preload teardown also runs after a failed red assertion.
         commentIpc.listeners.get(BROWSER_COMMENT_EXIT_MODE_CHANNEL)?.({}, { requestId: 'test-cleanup' });
         commentIpc.sendToHost.mockReset();
         shadowSpy.mockRestore(); target.remove();
@@ -723,6 +1013,68 @@ describe('RightSidebarShell empty state', () => {
     view.unmount();
   });
 
+  it('mounts approved resource task UI only for a confirmed local task', async () => {
+    const ui = await import('@/cindy-brain/PluginUiView');
+    const resource = vi.spyOn(ui, 'PluginUiView').mockImplementation(() => createElement('div', { 'data-testid': 'resource-task-body' }));
+    try {
+
+      const ghost = { enabled: true, dir: '/fixture/planner', uiCapabilityApproved: true,
+        approval: { state: 'approved', revision: 'one' }, manifest: { id: 'planner', name: 'Planner', mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }] },
+        } } };
+
+      installedGhostsMock.list = [ghost];
+      tabsIpc.list.mockResolvedValueOnce({ tabs: [{ id: 'resource', kind: 'plugin-task', state: { instanceId: 'planner', resourceViewId: 'board' } }], activeTabId: 'resource' });
+      const props = { sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null as string | null, isMac: true };
+      const view = render(createElement(RightSidebarShell, props));
+      await waitFor(() => expect(screen.getByTestId('resource-task-body')).toBeTruthy());
+      expect(document.querySelector('webview')).toBeNull();
+      Object.assign(ghost.manifest, { taskView: { html: 'task.html', remote: true } });
+      view.rerender(createElement(RightSidebarShell, { ...props, deviceLinkDeviceId: 'other-device' }));
+      await waitFor(() => expect(screen.queryByTestId('resource-task-body')).toBeNull());
+      expect(document.querySelector('webview')).toBeNull();
+    } finally { resource.mockRestore(); }
+  });
+
+  it.each([
+    { device: null, mixed: false }, { device: 'other-device', mixed: false },
+    { device: null, mixed: true }, { device: 'other-device', mixed: true },
+  ])('preserves plugin task selection until ownership resolves ($device, mixed=$mixed)', async ({ device, mixed }) => {
+    installedGhostsMock.list = [{
+      manifest: { id: 'alpha', name: 'Alpha', taskView: { html: 'task.html', title: 'Task Page' } },
+      enabled: true, dir: '/tmp/alpha',
+    }];
+    const onAllTabsClosed = vi.fn();
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        ...(mixed ? [{ id: 'files', kind: 'file-browser', state: null }] : []),
+        { id: 'plugin-task', kind: 'plugin-task', state: { instanceId: 'alpha' } },
+      ], activeTabId: 'plugin-task',
+    });
+    const props = {
+      sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, isMac: true, onAllTabsClosed,
+    };
+    const view = render(createElement(RightSidebarShell, props));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    expect(screen.getByText('Task Page')).toBeTruthy();
+    expect(onAllTabsClosed).not.toHaveBeenCalled();
+    expect(tabsIpc.setActive).not.toHaveBeenCalled();
+    expect(document.querySelector('webview')).toBeNull();
+    view.rerender(createElement(RightSidebarShell, { ...props, deviceLinkDeviceId: device }));
+    if (device === null) {
+      await waitFor(() => expect(document.querySelector('webview')?.getAttribute('src')).toBe('cindy-ghost://alpha/task.html?session=s1'));
+      expect(getBucket('s1').activeTabId).toBe('plugin-task');
+      expect(onAllTabsClosed).not.toHaveBeenCalled();
+      expect(tabsIpc.setActive).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(screen.queryByText('Task Page')).toBeNull());
+      expect(document.querySelector('webview')).toBeNull();
+      expect(onAllTabsClosed).toHaveBeenCalledTimes(mixed ? 0 : 1);
+    }
+    expect(tabsIpc.close).not.toHaveBeenCalled();
+  });
+
   it('keeps a persisted Subagents-only sidebar intact while Pi eligibility is loading', async () => {
     const onAllTabsClosed = vi.fn();
     tabsIpc.list.mockResolvedValueOnce({
@@ -743,11 +1095,7 @@ describe('RightSidebarShell empty state', () => {
 
     await waitFor(() => expect(tabsIpc.list).toHaveBeenCalledWith({ sessionId: 's1' }));
     expect(onAllTabsClosed).not.toHaveBeenCalled();
-    // Unknown eligibility keeps the persisted projection rather than folding to
-    // "unavailable" — otherwise the reconciliation below persists a different
-    // active tab and the restored selection is lost before Pi resolves.
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.kinds.subagents')).toBeTruthy());
-    // Nothing may be written back while the projection is provisional.
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
 
     view.rerender(
@@ -765,16 +1113,11 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.kinds.subagents')).toBeTruthy());
     expect(onAllTabsClosed).not.toHaveBeenCalled();
     expect(tabsIpc.close).not.toHaveBeenCalled();
-    // The restored active marker survived the unknown window untouched.
     expect(getBucket('s1').activeTabId).toBe('tab-subagents');
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
   });
 
   it('keeps the restored active Subagents tab when eligibility resolves after a mixed-tab cold load', async () => {
-    // Cold load: the persisted active tab is Subagents and a second, always
-    // eligible tab exists. Folding unknown eligibility into "unavailable" made
-    // the projection pick the file tab and persist it as active, so the user's
-    // restored selection was gone by the time Pi eligibility arrived.
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
         { id: 'tab-files', kind: 'file-browser', state: null },
@@ -1121,7 +1464,6 @@ describe('RightSidebarShell empty state', () => {
     expect(topbar.className).toContain('flex-none');
     const strip = screen.getByTestId('right-sidebar-tab-strip');
     expect(strip.className).toContain('flex-1');
-    // 合并顶栏走 chip 变体:strip 垂直居中,与「+」/ 浮层按钮同一水平中线。
     expect(strip.className).toContain('items-center');
     expect(screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' })).toBeTruthy();
   });
@@ -1228,10 +1570,13 @@ describe('RightSidebarShell empty state', () => {
   });
 
   it('keeps mac panel actions in the panel topbar without reserving a hidden show trigger', async () => {
-    // 展开态没有固定唤起入口；detach / maximize / 收起始终属于面板自身。
-    const onDetach = vi.fn();
+    const onDetachTab = vi.fn();
     const onMaximize = vi.fn();
     const onCloseSidebar = vi.fn();
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [{ id: 'tab-pop', kind: 'file-browser', state: null }],
+      activeTabId: 'tab-pop',
+    });
     const { unmount } = render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1240,25 +1585,29 @@ describe('RightSidebarShell empty state', () => {
         isMac: true,
         unifiedTopbar: true,
         panelSide: 'left',
-        onDetach,
+        onDetachTab,
         onMaximize,
         onCloseSidebar,
       }),
     );
 
-    await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'rightSidebar.tabs.controls.detachAria' }),
+      ).toBeTruthy(),
+    );
     const actions = screen.getByTestId('right-sidebar-topbar-actions');
     expect(actions).toBeTruthy();
     screen.getByRole('button', { name: 'rightSidebar.tabs.controls.detachAria' }).click();
-    expect(onDetach).toHaveBeenCalledOnce();
+    expect(onDetachTab).toHaveBeenCalledWith('tab-pop');
     screen.getByRole('button', { name: 'rightSidebar.tabs.controls.maximizeAria' }).click();
     expect(onMaximize).toHaveBeenCalledOnce();
-    screen.getByRole('button', { name: 'contentHeader.collapsePanel' }).click();
+    screen.getByRole('button', { name: 'rightSidebar.tabs.controls.closeAria' }).click();
     expect(onCloseSidebar).toHaveBeenCalledOnce();
     expect(screen.queryByTestId('right-sidebar-fixed-trigger-spacer')).toBeNull();
     unmount();
+    _resetStore();
 
-    // maximize 后面板占据最右边缘，仍保留自属控件，但不为隐藏的唤起入口留空。
     const { unmount: unmountMax } = render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1268,7 +1617,7 @@ describe('RightSidebarShell empty state', () => {
         unifiedTopbar: true,
         panelSide: 'left',
         isMaximized: true,
-        onDetach,
+        onDetachTab,
         onMaximize,
         onCloseSidebar,
       }),
@@ -1276,9 +1625,11 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
     expect(screen.getByTestId('right-sidebar-topbar-actions')).toBeTruthy();
     expect(screen.queryByTestId('right-sidebar-fixed-trigger-spacer')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'rightSidebar.tabs.controls.detachAria' }),
+    ).toBeNull();
     unmountMax();
 
-    // 贴右时同样保留面板自属控件，不显示无效唤起入口，也不留空。
     render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1286,7 +1637,7 @@ describe('RightSidebarShell empty state', () => {
         remoteHostId: null,
         isMac: true,
         unifiedTopbar: true,
-        onDetach,
+        onDetachTab,
         onMaximize,
         onCloseSidebar,
       }),
@@ -1294,8 +1645,7 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
     expect(screen.getByTestId('right-sidebar-topbar-actions')).toBeTruthy();
     expect(screen.queryByTestId('right-sidebar-fixed-trigger-spacer')).toBeNull();
-    expect(screen.getByRole('button', { name: 'rightSidebar.tabs.controls.detachAria' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'contentHeader.collapsePanel' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'rightSidebar.tabs.controls.closeAria' })).toBeTruthy();
   });
 
   it('keeps the existing 36px TabBar host on Windows', async () => {
@@ -1310,7 +1660,7 @@ describe('RightSidebarShell empty state', () => {
         onCloseSidebar,
         onShowSidebar,
         onMaximize: vi.fn(),
-        onDetach: vi.fn(),
+        onDetachTab: vi.fn(),
       }),
     );
 
@@ -1320,7 +1670,6 @@ describe('RightSidebarShell empty state', () => {
     expect(tabbar.className).toContain('h-[36px]');
     expect(tabbar.className).toContain('shrink-0');
     expect(tabbar.className).toContain('flex-none');
-    // Win TabBar 维持 flush 变体(贴底 tab),strip 底对齐,零视觉改动。
     expect(screen.getByTestId('right-sidebar-tab-strip').className).toContain('items-end');
     const collapseButton = screen.getByRole('button', {
       name: 'rightSidebar.tabs.controls.closeAria',
@@ -1344,7 +1693,7 @@ describe('RightSidebarShell empty state', () => {
         isMac: false,
         onCloseSidebar: vi.fn(),
         onMaximize: vi.fn(),
-        onDetach: vi.fn(),
+        onDetachTab: vi.fn(),
       }),
     );
 
@@ -1358,8 +1707,6 @@ describe('RightSidebarShell empty state', () => {
   });
 
   it('keeps the legacy TabBar without window controls for the detached mac window (no unifiedTopbar)', async () => {
-    // SidebarWindowLayout 不传 unifiedTopbar:子窗口有自己的 50px chrome,
-    // Shell 必须维持旧 36px TabBar,不能再叠一条合并顶栏(本期子窗口零改动)。
     render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1373,7 +1720,6 @@ describe('RightSidebarShell empty state', () => {
     expect(screen.queryByTestId('right-sidebar-unified-topbar')).toBeNull();
     const tabbar = screen.getByTestId('right-sidebar-tab-bar');
     expect(tabbar.className).toContain('h-[36px]');
-    // isMac=true → showWindowControls=false,右端不渲染窗口控件块。
     expect(screen.queryByLabelText('rightSidebar.tabs.controls.closeAria')).toBeNull();
   });
 
@@ -1400,12 +1746,10 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() =>
       expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy(),
     );
-    // 关掉第一个 → 还剩 1 个,不触发(prev>0 但 now≠0)。
     await act(async () => {
       await closeTab('s1', 'tab-a');
     });
     expect(onAllTabsClosed).not.toHaveBeenCalled();
-    // 关掉最后一个 → tab 数 1→0,触发一次。
     await act(async () => {
       await closeTab('s1', 'tab-b');
     });
@@ -1426,7 +1770,6 @@ describe('RightSidebarShell empty state', () => {
       }),
     );
 
-    // hydrated 后一直是 0(从未 >0),首帧 prev===null 不触发。
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onAllTabsClosed).not.toHaveBeenCalled();
@@ -1454,8 +1797,6 @@ describe('RightSidebarShell empty state', () => {
       expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy(),
     );
 
-    // 切到本就空的 s2:sessionId effect 把计数重置为 null,不应把"换到空 session"
-    // 误判成"关掉最后一个 tab"。
     rerender(
       createElement(RightSidebarShell, {
         sessionId: 's2',
@@ -1469,6 +1810,130 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(screen.getByText('rightSidebar.tabs.empty.title')).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onAllTabsClosed).not.toHaveBeenCalled();
+  });
+
+  it('reveals a task tab only while the attached shell hosts it', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html', title: 'Alpha Panel' } }, enabled: true },
+    ];
+    const globalTab = addGlobalPluginTab('alpha')!;
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'tab-files', kind: 'file-browser', state: null },
+        { id: 'tab-web', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'tab-files',
+    });
+    __setSidebarTabWindowsStateForTest({
+      'tab-web': { windowId: 'w1', sessionId: 's1', open: true },
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, isMac: true,
+      unifiedTopbar: true,
+    }));
+    await waitFor(() => expect(getBucket('s1').hydrated).toBe(true));
+    fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.pluginView'));
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    act(() => requestRevealSessionTab('s1', 'tab-web'));
+    expect(getActiveGlobalTabId()).toBe(globalTab.id);
+    act(() => __setSidebarTabWindowsStateForTest({}));
+    await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());
+    act(() => requestRevealSessionTab('s1', 'tab-web'));
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
+  it('selects only hosted tabs when a popped-out window receives a reveal request', async () => {
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'tab-files', kind: 'file-browser', state: null },
+        { id: 'tab-web', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'tab-files',
+    });
+    const selected = vi.fn();
+    render(createElement(RightSidebarShell, {
+      sessionId: 's1', workdir: '/tmp/repo', remoteHostId: null, isMac: true,
+      hostedTabIds: new Set(['tab-files', 'tab-web']), onActiveTabChange: selected,
+    }));
+    await waitFor(() => expect(selected).toHaveBeenLastCalledWith('tab-web'));
+    tabsIpc.setActive.mockClear();
+    act(() => requestRevealSessionTab('s1', 'tab-files'));
+    await waitFor(() => expect(selected).toHaveBeenLastCalledWith('tab-files'));
+    act(() => requestRevealSessionTab('s1', 'foreign-tab'));
+    expect(selected).toHaveBeenLastCalledWith('tab-files');
+    expect(tabsIpc.setActive).not.toHaveBeenCalled();
+  });
+
+  it('hides popped-out tabs from the sidebar and keeps the solo window on its own tab', async () => {
+    registerTabKind({
+      kind: 'terminal',
+      menu: { kind: 'terminal', labelKey: 'terminal', icon: Globe, order: 2, enabled: true },
+      TabPillTitle: () => createElement('span', null, 'terminal-pill'),
+      TabBody: () => createElement('div', null, 'terminal-body'),
+      defaultState: () => ({}),
+    });
+    try {
+      tabsIpc.list.mockResolvedValue({
+        tabs: [
+          { id: 'tab-files', kind: 'file-browser', state: null },
+          { id: 'tab-term', kind: 'terminal', state: {} },
+        ],
+        activeTabId: 'tab-term',
+      });
+      const { unmount } = render(
+        createElement(RightSidebarShell, {
+          sessionId: 's1',
+          workdir: '/tmp/repo',
+          remoteHostId: null,
+          isMac: true,
+          unifiedTopbar: true,
+          subagentsAvailable: false,
+        }),
+      );
+      await waitFor(() => expect(screen.getByText('terminal-pill')).toBeTruthy());
+      expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy();
+
+      act(() => {
+        __setSidebarTabWindowsStateForTest({
+          'tab-term': { windowId: 'w1', sessionId: 's1', open: true },
+        });
+      });
+      await waitFor(() => expect(screen.queryByText('terminal-pill')).toBeNull());
+      expect(screen.queryByText('terminal-body')).toBeNull();
+      expect(screen.getByText('rightSidebar.tabs.kinds.fileBrowser')).toBeTruthy();
+      await waitFor(() =>
+        expect(tabsIpc.setActive).toHaveBeenCalledWith({ sessionId: 's1', id: 'tab-files' }),
+      );
+      expect(getBucket('s1').tabs).toHaveLength(2);
+
+      act(() => {
+        __setSidebarTabWindowsStateForTest({});
+      });
+      await waitFor(() => expect(screen.getByText('terminal-pill')).toBeTruthy());
+      unmount();
+
+      tabsIpc.setActive.mockClear();
+      _resetStore();
+      render(
+        createElement(RightSidebarShell, {
+          sessionId: 's1',
+          workdir: '/tmp/repo',
+          remoteHostId: null,
+          isMac: true,
+          subagentsAvailable: false,
+          hostedTabIds: new Set(['tab-term']),
+        }),
+      );
+      await waitFor(() => expect(screen.getByText('terminal-body')).toBeTruthy());
+      expect(screen.getByTestId('right-sidebar-tab-bar')).toBeTruthy();
+      expect(screen.getByText('terminal-pill')).toBeTruthy();
+      expect(screen.queryByText('rightSidebar.tabs.empty.title')).toBeNull();
+      expect(screen.queryByText('rightSidebar.tabs.kinds.fileBrowser')).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(tabsIpc.setActive).not.toHaveBeenCalled();
+    } finally {
+      unregisterTabKind('terminal');
+    }
   });
 });
 
@@ -1545,13 +2010,10 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
     await emitCrossSessionPopup();
 
     await waitFor(() => expect(getBucket('s2').tabs).toHaveLength(1));
-    // 当前会话 s1 不该被塞进这个 tab。
     expect(getBucket('s1').tabs).toHaveLength(0);
     await waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0].visibility).toBe('open');
     expect(requests[0].opts.sessionId).toBe('s2');
-    // popup 是 guest 页面脚本催生的,不是用户手势:detached 形态下不得 show+focus
-    // 抢走用户前台(与 agent tab-op open 路径一致)。
     expect(requests[0].opts.userInitiated).toBe(false);
   });
 
@@ -1594,8 +2056,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
   });
 
   it('Shell 卸载(route 切换)后 popup 仍被常驻 router 路由,不丢事件', async () => {
-    // popup 订阅在窗口级常驻模块,不随 Shell 生命周期:用户离开聊天视图 / main
-    // 端归属等待期间 route 切换,归属明确的 popup 照常落 opener session。
     const view = render(
       createElement(RightSidebarShell, {
         sessionId: 's1',
@@ -1607,7 +2067,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
     );
     await waitFor(() => expect(rsbBrowserPopupListeners).toHaveLength(1));
     view.unmount();
-    // 卸载后 listener 仍在(常驻订阅不解绑)。
     expect(rsbBrowserPopupListeners).toHaveLength(1);
 
     await act(async () => {
@@ -1641,7 +2100,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
       rsbBrowserPopupListeners[0]({
         url: 'https://plain.example.com/page',
         disposition: 'foreground-tab',
-        // 无 openerSessionId:回落 fallback(最后看过的 s1)。
       });
       await Promise.resolve();
     });
@@ -1650,10 +2108,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
   });
 
   it('当前 session 的 popup 也离屏物化并请求展开(折叠侧栏下 OAuth 不再卡死)', async () => {
-    // #700 之后隐藏 tab 不再首次物化:当前 session 侧栏折叠时 Shell 挂着但
-    // shellVisible=false,popup tab 若只靠 TabBody 出生 webview,授权页永远不
-    // 开始加载。popup 路径必须无条件 eagerSpawn,并对当前 session 发展开请求
-    // (折叠时展开;已展开 no-op)。
     renderShell();
     await waitFor(() => expect(rsbBrowserPopupListeners).toHaveLength(1));
     await act(async () => {
@@ -1661,7 +2115,7 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
         url: 'https://accounts.example.com/oauth',
         disposition: 'foreground-tab',
         openerTabId: 'tab-opener',
-        openerSessionId: 's1', // 归属就是当前 session
+        openerSessionId: 's1',
       });
       await Promise.resolve();
     });
@@ -1680,9 +2134,6 @@ describe('RightSidebarShell 跨 session popup 归属', () => {
   });
 
   it('物化期间 tab 已被关掉时,不再请求展开(否则把"收起"翻回"展开")', async () => {
-    // OAuth callback 页可能在 dom-ready 前就 window.close():guest 自关路径会关掉
-    // 最后一个 tab 并请求收起侧栏,此处若无条件再请求 open,用户切回该 session
-    // 只会看到一个空侧栏。
     eagerSpawnAndReport.mockImplementation(async (sessionId: string, tabId: string) => {
       await closeTab(sessionId, tabId);
     });
@@ -1810,6 +2261,226 @@ describe('RightSidebarShell add-tab failure toast', () => {
       await waitFor(() => expect(toastError).toHaveBeenCalledWith('rightSidebar.tabs.addFailed'));
     } finally {
       unregisterTabKind('terminal');
+    }
+  });
+});
+
+describe('RightSidebarShell 全局页签跨任务存活', () => {
+  let tabsIpc: RightSidebarTabsIpcStub;
+  const lifecycle = { mounted: new Map<string, number>(), unmounted: new Map<string, number>() };
+  const bump = (counts: Map<string, number>, key: string) =>
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  const mounted = (key: string) => lifecycle.mounted.get(key) ?? 0;
+  const unmounted = (key: string) => lifecycle.unmounted.get(key) ?? 0;
+  const bodyKey = (props: TabKindBodyProps) =>
+    (props.state as { instanceId?: string } | null)?.instanceId ?? props.ctx.tabId;
+
+  function LifecycleBody(props: TabKindBodyProps) {
+    const key = bodyKey(props);
+    useEffect(() => {
+      bump(lifecycle.mounted, key);
+      return () => {
+        bump(lifecycle.unmounted, key);
+      };
+    }, [key]);
+    return createElement('div', { 'data-testid': `body-${key}` });
+  }
+
+  const renderShell = (sessionId: string | null) =>
+    createElement(RightSidebarShell, {
+      sessionId,
+      workdir: '/tmp/repo',
+      remoteHostId: null,
+      isMac: true,
+      unifiedTopbar: true,
+      subagentsAvailable: false,
+    });
+
+  function stubTaskTabs(
+    tabsBySession: Record<string, Array<{ id: string; kind: string }>>,
+    hold: Record<string, Promise<void>> = {},
+  ) {
+    tabsIpc.list.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      await hold[sessionId];
+      const tabs = (tabsBySession[sessionId] ?? []).map((tab) => ({ ...tab, state: null }));
+      return { tabs, activeTabId: tabs[0]?.id ?? null };
+    });
+  }
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    _resetStore();
+    _resetRsbBrowserBridgeForTests();
+    _resetPopupRouterForTests();
+    _resetNativePopupTabsForTests();
+    rsbBrowserCommandListeners = [];
+    rsbBrowserPopupListeners = [];
+    rsbNativePopupEventListeners = [];
+    lifecycle.mounted.clear();
+    lifecycle.unmounted.clear();
+    tabsIpc = makeRightSidebarTabsIpc();
+    installElectronApi(tabsIpc);
+    installedGhostsMock.list = ['alpha', 'beta'].map((id) => ({
+      manifest: { id, name: id, panel: { html: 'p.html', title: id } },
+      enabled: true,
+    }));
+    registerTabKind({
+      kind: 'plugin-view',
+      menu: { kind: 'plugin-view', labelKey: 'pluginView', icon: Globe, order: 90, enabled: true, hiddenFromMenu: true },
+      TabPillTitle: ({ state }: { state: unknown }) =>
+        createElement('span', null, `pill-${(state as { instanceId: string }).instanceId}`),
+      TabBody: LifecycleBody,
+      defaultState: () => ({ instanceId: '' }),
+      hydrateState: (raw: unknown) => ({ instanceId: (raw as { instanceId?: string } | null)?.instanceId ?? '' }),
+    });
+    registerTabKind({
+      kind: 'terminal',
+      menu: { kind: 'terminal', labelKey: 'terminal', icon: Globe, order: 2, enabled: true },
+      TabPillTitle: () => createElement('span', null, 'terminal-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    unregisterTabKind('plugin-view');
+    unregisterTabKind('terminal');
+    unregisterTabKind('web-browser');
+    _resetStore();
+    _resetRsbBrowserBridgeForTests();
+    _resetPopupRouterForTests();
+    _resetNativePopupTabsForTests();
+    __resetSidebarTabWindowsStateForTest();
+    __resetGlobalTabsForTest();
+    __resetTabGroupsForTest();
+    window.localStorage.clear();
+    installedGhostsMock.list = [];
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  async function mountTwoGlobalsOnTaskA(tabsBySession: Parameters<typeof stubTaskTabs>[0], hold?: Parameters<typeof stubTaskTabs>[1]) {
+    addGlobalPluginTab('alpha');
+    addGlobalPluginTab('beta');
+    stubTaskTabs(tabsBySession, hold);
+    const view = render(renderShell('task-a'));
+    await waitFor(() => expect(getBucket('task-a').hydrated).toBe(true));
+    fireEvent.click(screen.getByText('pill-alpha'));
+    await waitFor(() => expect(mounted('beta')).toBe(1));
+    expect(mounted('alpha')).toBe(1);
+    return view;
+  }
+
+
+  it('keeps mounted global tabs alive across task a → b → a, while task tabs follow the task', async () => {
+    const { rerender } = await mountTwoGlobalsOnTaskA({
+      'task-a': [{ id: 'term-a', kind: 'terminal' }],
+      'task-b': [{ id: 'term-b', kind: 'terminal' }],
+    });
+    await waitFor(() => expect(mounted('term-a')).toBe(1));
+
+    rerender(renderShell('task-b'));
+    await waitFor(() => expect(mounted('term-b')).toBe(1));
+    expect(unmounted('term-a')).toBe(1);
+    expect([mounted('alpha'), unmounted('alpha')]).toEqual([1, 0]);
+    expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
+
+    rerender(renderShell('task-a'));
+    await waitFor(() => expect(mounted('term-a')).toBe(2));
+    expect(unmounted('term-b')).toBe(1);
+    expect([mounted('alpha'), unmounted('alpha')]).toEqual([1, 0]);
+    expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
+  });
+
+  it('does not unmount global tabs while the target task bucket is still hydrating', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { rerender } = await mountTwoGlobalsOnTaskA(
+      {
+        'task-a': [{ id: 'term-a', kind: 'terminal' }],
+        'task-b': [{ id: 'term-b', kind: 'terminal' }],
+      },
+      { 'task-b': gate },
+    );
+    await waitFor(() => expect(mounted('term-a')).toBe(1));
+
+    rerender(renderShell('task-b'));
+    expect(getBucket('task-b').hydrated).toBe(false);
+    expect([unmounted('alpha'), unmounted('beta')]).toEqual([0, 0]);
+    expect(screen.getByTestId('body-alpha')).toBeTruthy();
+    expect(screen.getByTestId('body-beta')).toBeTruthy();
+    expect(screen.queryByTestId('body-term-a')).toBeNull();
+    expect(screen.queryByTestId('body-term-b')).toBeNull();
+
+    await act(async () => release());
+    await waitFor(() => expect(mounted('term-b')).toBe(1));
+    expect([mounted('alpha'), unmounted('alpha')]).toEqual([1, 0]);
+    expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
+  });
+
+  it('keeps mounted global tabs alive when the session id becomes null', async () => {
+    const { rerender } = await mountTwoGlobalsOnTaskA({
+      'task-a': [{ id: 'term-a', kind: 'terminal' }],
+    });
+
+    rerender(renderShell(null));
+    expect([unmounted('alpha'), unmounted('beta')]).toEqual([0, 0]);
+    expect(screen.getByTestId('body-alpha')).toBeTruthy();
+    expect(screen.getByTestId('body-beta')).toBeTruthy();
+
+    rerender(renderShell('task-a'));
+    await waitFor(() => expect(getBucket('task-a').hydrated).toBe(true));
+    expect([mounted('alpha'), unmounted('alpha')]).toEqual([1, 0]);
+    expect([mounted('beta'), unmounted('beta')]).toEqual([1, 0]);
+  });
+
+  it('does not move global tab wrappers when browser tabs are retained or switch with the task', async () => {
+    registerTabKind({
+      kind: 'web-browser',
+      menu: { kind: 'web-browser', labelKey: 'browser', icon: Globe, order: 1, enabled: true },
+      TabPillTitle: () => createElement('span', null, 'browser-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+    const moved: string[] = [];
+    const wrapperKey = (node: Node) =>
+      node instanceof HTMLElement
+        ? (node.querySelector('[data-testid="body-alpha"],[data-testid="body-beta"]')?.getAttribute('data-testid') ?? null)
+        : null;
+    const realInsertBefore = Node.prototype.insertBefore;
+    const realAppendChild = Node.prototype.appendChild;
+    Node.prototype.insertBefore = function (this: Node, node: Node, before: Node | null) {
+      const key = node.parentNode ? wrapperKey(node) : null;
+      if (key) moved.push(key);
+      return realInsertBefore.call(this, node, before) as never;
+    } as typeof Node.prototype.insertBefore;
+    Node.prototype.appendChild = function (this: Node, node: Node) {
+      const key = node.parentNode ? wrapperKey(node) : null;
+      if (key) moved.push(key);
+      return realAppendChild.call(this, node) as never;
+    } as typeof Node.prototype.appendChild;
+    try {
+      const { rerender } = await mountTwoGlobalsOnTaskA({
+        'task-a': [{ id: 'web-a', kind: 'web-browser' }],
+        'task-b': [{ id: 'web-b', kind: 'web-browser' }],
+      });
+      await waitFor(() => expect(mounted('web-a')).toBe(1));
+      browserWebviewPool.acquire('web-a');
+
+      rerender(renderShell('task-b'));
+      await waitFor(() => expect(mounted('web-b')).toBe(1));
+      expect(unmounted('web-a')).toBe(0);
+      expect([unmounted('alpha'), unmounted('beta')]).toEqual([0, 0]);
+      expect(moved).toEqual([]);
+    } finally {
+      Node.prototype.insertBefore = realInsertBefore;
+      Node.prototype.appendChild = realAppendChild;
+      browserWebviewPool.releaseAll();
     }
   });
 });

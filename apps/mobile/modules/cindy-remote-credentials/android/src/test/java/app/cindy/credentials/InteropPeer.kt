@@ -5,7 +5,6 @@ import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
-/** Test-only JVM peer. Private keys never leave either process. */
 object InteropPeer {
   @JvmStatic fun main(args: Array<String>) {
     val input = System.`in`.bufferedReader(Charsets.UTF_8)

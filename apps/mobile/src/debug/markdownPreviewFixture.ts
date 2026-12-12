@@ -1,4 +1,3 @@
-/** Dev visual-mock files for black-box reading, formula panning and file paging. */
 export const markdownPreviewFixture = [
   '# Markdown reading fixture',
   '',

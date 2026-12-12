@@ -8,7 +8,6 @@ function rewriteResponseObjectModel(value: unknown, responseModelId: string): bo
   return true;
 }
 
-/** Rewrite only existing Responses model metadata; unrelated and malformed payloads stay byte-identical. */
 export function rewriteResponsesModelJson(json: string, responseModelId: string): string {
   let parsed: unknown;
   try {

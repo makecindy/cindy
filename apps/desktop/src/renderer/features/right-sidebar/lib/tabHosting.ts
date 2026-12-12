@@ -1,0 +1,54 @@
+import { useSyncExternalStore } from 'react';
+
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
+
+let hosted: ReadonlySet<string> = new Set();
+const subscribers = new Set<() => void>();
+
+function notify(): void {
+  for (const cb of [...subscribers]) cb();
+}
+
+export function setHostedTabIds(tabIds: readonly string[]): void {
+  const next = new Set(tabIds);
+  if (next.size === hosted.size && [...next].every((id) => hosted.has(id))) return;
+  hosted = next;
+  notify();
+}
+
+export function addHostedTabId(tabId: string): void {
+  if (hosted.has(tabId)) return;
+  hosted = new Set([...hosted, tabId]);
+  notify();
+}
+
+export function getHostedTabIds(): ReadonlySet<string> {
+  return hosted;
+}
+
+export function removeHostedTabId(tabId: string): void {
+  if (!hosted.has(tabId)) return;
+  setHostedTabIds([...hosted].filter(id => id !== tabId));
+}
+
+export function isTabHostedHere(tabId: string): boolean {
+  if (isSidebarTabWindow()) return hosted.has(tabId);
+  return !isTabPoppedOut(tabId);
+}
+
+function subscribe(cb: () => void): () => void {
+  subscribers.add(cb);
+  return () => {
+    subscribers.delete(cb);
+  };
+}
+
+export function useHostedTabIds(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, getHostedTabIds);
+}
+
+export function __resetTabHostingForTest(): void {
+  hosted = new Set();
+  subscribers.clear();
+}

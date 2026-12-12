@@ -1,6 +1,3 @@
-/**
- * claudeSubscriptionUsageRefresh —— CLI get_usage 余量 reader 的节流、失败退避与换号清理。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage.js';
@@ -44,12 +41,38 @@ function setup(options: { account?: string | null; cached?: ClaudeSubscriptionUs
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('createClaudeSubscriptionUsageReader', () => {
+  it('awaits a fresh exact reset snapshot for recovery while sharing the existing refresh', async () => {
+    const { deps, reader, state } = setup();
+    let finish!: (value: ClaudeSubscriptionUsageSnapshot) => void;
+    deps.fetchSnapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const waiting = reader.read({ fresh: true });
+    await flush();
+    expect(state.cached).toBeNull();
+    finish({ ...SNAPSHOT, sevenDay: { utilization: 100, resetsAt: 9_000_000 } });
+    expect(await waiting).toMatchObject({ sevenDay: { utilization: 100, resetsAt: 9_000_000 } });
+    await reader.read({ fresh: true });
+    expect(deps.fetchSnapshot).toHaveBeenCalledOnce();
+  });
+
   it('cached-first:读立即返回缓存,后台拉取并附上账号指纹', async () => {
     const { deps, reader, state } = setup({ cached: { ...SNAPSHOT, source: 'unified-headers' } });
     await expect(reader.read()).resolves.toMatchObject({ source: 'unified-headers' });
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
     expect(state.cached).toMatchObject({ source: 'oauth-endpoint', accountFingerprint: 'acct-a' });
+  });
+
+  it.each([false, true])('waits for the current account after discarding its old cache; inFlight=%s', async (inFlight) => {
+    const { deps, reader, state } = setup({ cached: { ...SNAPSHOT, accountFingerprint: 'acct-a' } });
+    let release!: (value: ClaudeSubscriptionUsageSnapshot) => void;
+    if (inFlight) {
+      deps.fetchSnapshot.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+      reader.triggerRefresh();
+    }
+    state.account = 'acct-b';
+    const result = reader.read({ fresh: true });
+    if (inFlight) { await flush(); release(SNAPSHOT); }
+    expect(await result).toMatchObject({ accountFingerprint: 'acct-b', sevenDay: SNAPSHOT.sevenDay });
   });
 
   it('节流窗口内不重复拉起 CLI,过了窗口再拉', async () => {
@@ -73,7 +96,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.onRefreshError).toHaveBeenCalledTimes(1);
 
-    state.now += 5_000; // 过了节流,仍在 10s 退避内
+    state.now += 5_000;
     reader.triggerRefresh();
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
@@ -83,7 +106,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
 
-    state.now += 15_000; // 第二次失败退避翻倍到 20s
+    state.now += 15_000;
     reader.triggerRefresh();
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
@@ -168,5 +191,75 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
     expect(state.cached).toMatchObject({ accountFingerprint: 'acct-b' });
+  });
+
+  it('默认策略:空闲轮询 30m 节流,真实活动/fresh 恢复走 3m,跨 resetsAt 提前重查一次不死循环', async () => {
+    let now = 1_000_000;
+    const resetSec = Math.floor((now + 10 * 60_000) / 1000);
+    let cached: ClaudeSubscriptionUsageSnapshot | null = null;
+    const deps = {
+      readAccount: vi.fn(() => 'acct-a'),
+      fetchSnapshot: vi.fn(async (): Promise<ClaudeSubscriptionUsageSnapshot> => ({
+        ...SNAPSHOT,
+        fiveHour: { utilization: 40, resetsAt: resetSec },
+        sevenDay: { utilization: 10, resetsAt: resetSec + 86_400 },
+      })),
+      recordSnapshot: vi.fn(async (snap: ClaudeSubscriptionUsageSnapshot) => { cached = snap; }),
+      clearSnapshot: vi.fn(async () => { cached = null; }),
+      readCachedSnapshot: vi.fn(async () => cached),
+      now: () => now,
+      onRefreshError: vi.fn(),
+    };
+    const reader = createClaudeSubscriptionUsageReader(deps);
+
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 8 * 60_000;
+    reader.triggerRefresh({ activity: false });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
+
+    now += 2 * 60_000;
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
+
+    now += 20 * 60_000;
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
+
+    await reader.read({ fresh: true });
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(3);
+
+    reader.markActivity();
+    now += 2 * 60_000;
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(4);
+
+    now += 29 * 60_000;
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(4);
+    now += 60_000;
+    await reader.read();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(5);
+
+    now += 10_000;
+    reader.triggerRefresh({ manual: true });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(5);
+    now += 5_000;
+    reader.triggerRefresh({ manual: true });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(6);
   });
 });

@@ -1,14 +1,14 @@
+import { prNumberLabel } from '@cindy/maker-shared';
+import { prStatusQuery } from '@cindy/maker-shared';
 import { formatLocalizedSeconds } from './sessionDurationFormat';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { useLocalSearchParams } from 'expo-router';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { Animated, Easing, Linking, Pressable, StyleSheet, View } from 'react-native';
 import {
   CircleAlert,
   CircleCheck,
   GitPullRequest,
-  Square,
   ChevronRight,
   Layers,
   Megaphone,
@@ -23,11 +23,7 @@ import {
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import { useTranslation } from 'react-i18next';
-import {
-  BOT_DELEGATION_STATUSES,
-  type BotDelegationListResult,
-  type BotDelegationCancelResult,
-} from '@cindy/maker-shared/botDelegation';
+import type { BotDelegationListResult, BotDelegationStatus } from '@cindy/maker-shared/botDelegation';
 import type { BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import type { BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -52,6 +48,7 @@ const TRACE_HIT_SLOP = { top: 6, bottom: 6 } as const;
 const AUX_HIT_SLOP = { top: 6, bottom: 6 } as const;
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { prStatusVisual } from './prStatusVisual';
+import { useCompanionTaskSession } from './useCompanionTaskSession';
 
 class CompanionRenderBoundary extends Component<
   { children: ReactNode; fallback: ReactNode; resetKey: string },
@@ -72,9 +69,9 @@ class CompanionRenderBoundary extends Component<
   }
 }
 
-export function CompanionMessageCard({ message, renderMarkdown }: {
+export function CompanionMessageCard({ message, deviceId, renderMarkdown }: {
   message: NormalizedRemoteMessage;
-  /** The conversation's Markdown renderer for frozen task results. */
+  deviceId: string;
   renderMarkdown?: (text: string) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -84,18 +81,17 @@ export function CompanionMessageCard({ message, renderMarkdown }: {
       fallback={<Text style={styles.note}>{t('devices.companions.actionFailed')}</Text>}
       resetKey={message.key}
     >
-      <CompanionMessageCardContent message={message} renderMarkdown={renderMarkdown} />
+      <CompanionMessageCardContent message={message} deviceId={deviceId} renderMarkdown={renderMarkdown} />
     </CompanionRenderBoundary>
   );
 }
 
-function CompanionMessageCardContent({ message, renderMarkdown }: {
+function CompanionMessageCardContent({ message, deviceId, renderMarkdown }: {
   message: NormalizedRemoteMessage;
+  deviceId: string;
   renderMarkdown?: (text: string) => ReactNode;
 }) {
   const { t } = useTranslation();
-  const params = useLocalSearchParams<{ deviceId?: string }>();
-  const deviceId = typeof params.deviceId === 'string' ? params.deviceId : '';
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const card = message.companion;
@@ -124,12 +120,12 @@ function CompanionMessageCardContent({ message, renderMarkdown }: {
   return <CompanionPrivateTrace deviceId={deviceId} meta={card.meta} />;
 }
 
-/** Desktop BotDirectMessageCard: a separator pill with the peer's portrait, opening the read-only thread. */
 function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: BotDirectMessageMeta }) {
   const { t, i18n } = useTranslation();
   const push = useGuardedPush();
   const { user } = useAuth();
   const { status, getPresenceAvailability } = useDeviceLink();
+  const online = status === 'online' && getPresenceAvailability(deviceId) !== false;
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const userId = user?.id ?? '';
@@ -158,7 +154,7 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
         {({ pressed }) => (
           <View style={[styles.traceAction, pressed && mobileInteractionStyles.pressed]}>
             {peer ? <RemoteCompanionAvatar avatar={peer.display.avatar} deviceId={deviceId} name={peerName}
-              online={status === 'online' && getPresenceAvailability(deviceId) !== false} size={TRACE_AVATAR_SIZE} framed /> : null}
+              online={online} size={TRACE_AVATAR_SIZE} framed /> : null}
             <Text numberOfLines={1} style={[styles.note, styles.traceLabel]}>
               {t(meta.direction === 'sent' ? 'devices.companions.sentTo' : 'devices.companions.receivedFrom', { name: peerName })}
             </Text>
@@ -170,7 +166,8 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
   );
 }
 
-/** Also the live card of a task a teammate started from a group (BotGroupTaskCard). */
+const TERMINAL_STATUSES: ReadonlySet<BotDelegationStatus> = new Set(['completed', 'failed', 'cancelled', 'timed-out']);
+
 export function CompanionTaskCard({
   deviceId,
   parentSessionId,
@@ -182,10 +179,9 @@ export function CompanionTaskCard({
 }) {
   const { t } = useTranslation();
   const push = useGuardedPush();
-  const { invoke } = useDeviceLink();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const { value, online, error, refresh } = useRemoteCompanionQuery<BotDelegationListResult>(
+  const { value, online, hostOffline, error, refresh } = useRemoteCompanionQuery<BotDelegationListResult>(
     deviceId,
     'maker:bot-delegations:list',
     [parentSessionId],
@@ -194,29 +190,30 @@ export function CompanionTaskCard({
     value?.ok && Array.isArray(value.delegations)
       ? (value.delegations.find((item) => item.id === meta.delegationId) ?? null)
       : null;
-  // Desktop parity: until the first read settles the task is still starting;
-  // a settled read without this row, or a host that cannot be read, is unverifiable.
-  const resolved = value !== null || error || !online;
+  const childSessionId = row?.childSessionId || meta.childSessionId;
+  const task = useCompanionTaskSession(deviceId, childSessionId);
+  const rowEnded = Boolean(row && TERMINAL_STATUSES.has(row.status));
   const status =
-    row && (BOT_DELEGATION_STATUSES as readonly string[]).includes(row.status)
-      ? row.status
-      : resolved ? 'unknown' : 'queued';
-  const title = row?.title || meta.objective.trim().split('\n')[0] || t('devices.companions.backgroundTask');
-  const [pending, setPending] = useState(false);
+    task.activity?.phase === 'error' ? 'failed'
+    : task.waiting || task.activity?.phase === 'needs-interaction' ? 'waiting'
+    : task.running ? 'running'
+    : task.activity?.phase === 'completed' ? 'completed'
+    : row && rowEnded ? row.status
+    : 'unknown';
+  const title = task.session?.title || row?.title || meta.objective.trim().split('\n')[0] || t('devices.companions.backgroundTask');
   const [actionFailed, setActionFailed] = useState(false);
   const [showPrs, setShowPrs] = useState(false);
   const [now, setNow] = useState(Date.now);
-  const childSessionId = row?.childSessionId || meta.childSessionId;
-  const active = Boolean(row && ['queued', 'running', 'waiting'].includes(row.status));
+  const ticking = Boolean(row) && !rowEnded && status === 'running';
   useEffect(() => {
-    if (!active) return;
+    if (!ticking) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [active]);
-  const seconds = row
+  }, [ticking]);
+  const seconds = row && (ticking || rowEnded)
     ? Math.max(
         0,
-        Math.floor(((active ? now : (row.completedAt ?? row.updatedAt)) - row.createdAt) / 1000),
+        Math.floor(((ticking ? now : (row.completedAt ?? row.updatedAt)) - row.createdAt) / 1000),
       )
     : null;
   const duration =
@@ -251,7 +248,7 @@ export function CompanionTaskCard({
     [
       {
         sessionId: childSessionId,
-        queries: prs.map(({ owner, repo, prNumber }) => ({ owner, repo, prNumber })),
+        queries: prs.map(prStatusQuery),
       },
     ],
     {
@@ -263,7 +260,11 @@ export function CompanionTaskCard({
     const result = Array.isArray(prStatuses.value)
       ? prStatuses.value.find((s) => prStatusKey(s) === prStatusKey(ref))
       : undefined;
-    const { Icon, color } = prStatusVisual(result?.ok ? result.status : null, colors);
+    const { Icon, color } = prStatusVisual(
+      result?.ok ? result.status : null,
+      colors,
+      result?.ok ? result.conflicts : null,
+    );
     return <Icon size={iconSize.sm} color={color} />;
   };
   const openPr = (url: string) => {
@@ -271,38 +272,32 @@ export function CompanionTaskCard({
     setActionFailed(false);
     void Linking.openURL(url).catch(() => setActionFailed(true));
   };
-  const stop = async () => {
-    if (!online || pending) return;
-    setPending(true);
-    setActionFailed(false);
-    try {
-      const result = await invoke<BotDelegationCancelResult>(
-        deviceId,
-        'maker:bot-delegation:cancel',
-        [parentSessionId, meta.delegationId],
-      );
-      setActionFailed(!result.ok);
-      refresh();
-    } catch {
-      setActionFailed(true);
-    } finally {
-      setPending(false);
-    }
-  };
-  const openTask = childSessionId ? () => push({
+  const openTask = childSessionId && deviceId && !task.originConflict ? () => push({
     pathname: '/sessions/[sessionId]',
     params: { deviceId, sessionId: childSessionId },
   }) : undefined;
   const stale = (!online || error || associated.error || prStatuses.error
-    || (Array.isArray(prStatuses.value) && prStatuses.value.some((result) => !result.ok))) && row;
+    || (Array.isArray(prStatuses.value) && prStatuses.value.some((result) => !result.ok))) && (row || task.session);
   const facts = [
     duration,
-    Array.isArray(row?.artifacts) && row.artifacts.length > 0 ? t('devices.companions.artifactCount', { count: row.artifacts.length }) : null,
-    prs.length === 1 ? `${prs[0].owner}/${prs[0].repo} #${prs[0].prNumber}` : prs.length > 1 ? t('devices.companions.prCount', { count: prs.length }) : null,
+    Array.isArray(row?.artifacts) && row.artifacts.length > 0
+      ? t('devices.companions.artifactCount', { count: row.artifacts.length })
+      : null,
+    prs.length === 1
+      ? `${prs[0].owner}/${prs[0].repo} ${prNumberLabel(prs[0])}`
+      : prs.length > 1
+        ? t(
+            prs.every((pr) => pr.provider === 'gitlab')
+              ? 'devices.companions.mrCount'
+              : prs.some((pr) => pr.provider === 'gitlab')
+                ? 'devices.companions.prMrCount'
+                : 'devices.companions.prCount',
+            { count: prs.length },
+          )
+        : null,
   ].filter((part): part is string => !!part);
   return (
     <View style={styles.card} testID="companion.taskCard">
-      {/* K6: the whole card opens the task; secondary actions sit below as small buttons. */}
       <Pressable accessibilityRole="button" disabled={!openTask} onPress={openTask}
         accessibilityLabel={`${t('devices.companions.backgroundTask')}, ${title}, ${t(`devices.companions.status.${status}`)}`}
         accessibilityHint={openTask ? t('devices.companions.openTask') : undefined}
@@ -324,50 +319,57 @@ export function CompanionTaskCard({
           <TriangleAlert size={iconSize.xs} color={colors.textTertiary} style={styles.traceIcon} />
           <Text style={[styles.note, styles.tertiary, styles.traceLabel]}>{t('devices.companions.stale')}</Text>
         </View>
-      ) : !online ? (
+      ) : hostOffline ? (
         <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text>
-      ) : null}
-      {row?.status === 'waiting' ? (
-        <Text numberOfLines={2} style={styles.note}>
-          {row.pendingInteraction?.summary || t('devices.companions.retrying')}
-        </Text>
       ) : null}
       {row?.lastError && (row.status === 'failed' || row.status === 'timed-out') ? (
         <Text numberOfLines={2} style={styles.error}>
           {row.lastError.replace(/^[A-Z_]+:\s*/, '')}
         </Text>
       ) : null}
-      {prs.length > 0 || active || error ? <View style={styles.actions}>
-        {prs.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={prs.length > 1 ? { expanded: showPrs } : undefined}
-            hitSlop={AUX_HIT_SLOP}
-            style={({ pressed }) => [styles.action, pressed && mobileInteractionStyles.pressed]}
-            onPress={() => (prs.length === 1 ? openPr(sessionPrUrl(prs[0])) : setShowPrs(!showPrs))}
-          >
-            {prs.length === 1 ? prIcon(prs[0]) : <GitPullRequest size={iconSize.sm} color={colors.textPrimary} />}
-            <Text style={styles.actionLabel}>{t('devices.companions.viewPr')}</Text>
-          </Pressable>
-        ) : null}
-        {active ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={!online || pending}
-            hitSlop={AUX_HIT_SLOP}
-            style={({ pressed }) => [styles.action, (!online || pending) && styles.disabled, pressed && mobileInteractionStyles.pressed]}
-            onPress={() => void stop()}
-          >
-            <Square size={iconSize.sm} color={colors.textPrimary} />
-            <Text style={styles.actionLabel}>{t('devices.companions.stopTask')}</Text>
-          </Pressable>
-        ) : null}
-        {error ? (
-          <Pressable accessibilityRole="button" hitSlop={AUX_HIT_SLOP} style={({ pressed }) => [styles.action, pressed && mobileInteractionStyles.pressed]} onPress={refresh}>
-            <Text style={styles.actionLabel}>{t('devices.resources.retry')}</Text>
-          </Pressable>
-        ) : null}
-      </View> : null}
+      {prs.length > 0 || error ? (
+        <View style={styles.actions}>
+          {prs.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={prs.length > 1 ? { expanded: showPrs } : undefined}
+              hitSlop={AUX_HIT_SLOP}
+              style={({ pressed }) => [styles.action, pressed && mobileInteractionStyles.pressed]}
+              onPress={() =>
+                prs.length === 1 ? openPr(sessionPrUrl(prs[0])) : setShowPrs(!showPrs)
+              }
+            >
+              {prs.length === 1 ? (
+                prIcon(prs[0])
+              ) : (
+                <GitPullRequest size={iconSize.sm} color={colors.textPrimary} />
+              )}
+              <Text style={styles.actionLabel}>
+                {t(
+                  prs.some((pr) => pr.provider === 'gitlab')
+                    ? prs.every((pr) => pr.provider === 'gitlab')
+                      ? 'devices.companions.viewMr'
+                      : 'devices.companions.viewPrMr'
+                    : 'devices.companions.viewPr',
+                )}
+              </Text>
+            </Pressable>
+          ) : null}
+          {error ? (
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={AUX_HIT_SLOP}
+              style={({ pressed }) => [styles.action, pressed && mobileInteractionStyles.pressed]}
+              onPress={() => {
+                refresh();
+                task.refresh();
+              }}
+            >
+              <Text style={styles.actionLabel}>{t('devices.resources.retry')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {showPrs && prs.length > 1 ? (
         <View>
           {prs.map((pr) => (
@@ -379,7 +381,7 @@ export function CompanionTaskCard({
             >
               {prIcon(pr)}
               <Text style={styles.note}>
-                {pr.owner}/{pr.repo} #{pr.prNumber}
+                {pr.owner}/{pr.repo} {prNumberLabel(pr)}
               </Text>
             </Pressable>
           ))}
@@ -394,7 +396,6 @@ export function CompanionTaskCard({
   );
 }
 
-/** K7: running breathes in Heart Orange, done is a check, failure a red alert; nothing else gets a color. */
 function TaskStatusMark({ status }: { status: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -416,19 +417,16 @@ function TaskStatusMark({ status }: { status: string }) {
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    // K10: a small pill under the reply text, left aligned with it.
     privateTrace: { flexDirection: 'row', alignItems: 'center' },
     traceTouchTarget: { maxWidth: '100%', flexShrink: 1 },
     traceAction: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minHeight: 32, borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border, borderRadius: radius.pill, backgroundColor: colors.surfaceElevated,
       paddingLeft: spacing.xs + 2, paddingRight: spacing.sm + 2 },
     traceLabel: { flexShrink: 1 },
-    // Quiet persisted traces (Desktop BotSessionTaskMessageTrace): tertiary, icon aligned to the first line.
     messageTrace: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, marginVertical: spacing.xs },
     traceIcon: { marginTop: 3, flexShrink: 0 },
     tertiary: { color: colors.textTertiary },
     runningDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.statusAccent },
-    // K1 card shell.
     card: {
       marginVertical: spacing.sm,
       padding: spacing.lg,
@@ -444,11 +442,9 @@ const makeStyles = (colors: ThemeColors) =>
     title: { marginTop: 2, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
     note: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     actionLabel: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-    // Paragraph errors follow errorText; red is reserved for the status dot.
     error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     metadata: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs + 2 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs },
-    // K6 auxiliary actions: 32 visible (hitSlop to 44), chip fill, no border.
     action: {
       minHeight: 32,
       paddingHorizontal: spacing.md,
@@ -460,5 +456,4 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceChip,
     },
     prOption: { minHeight: 44, justifyContent: 'center' },
-    disabled: { opacity: 0.5 },
   });

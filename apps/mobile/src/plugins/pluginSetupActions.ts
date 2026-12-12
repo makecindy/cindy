@@ -19,7 +19,6 @@ const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : {};
-/** Only projected eligible pending Host steps. The encrypted offer must match what the native form shows. */
 export function mobilePluginSetupActions(
   raw: unknown,
 ): MobilePluginSetupAction[] {
@@ -90,7 +89,6 @@ export function mobilePluginSetupActions(
         return [{ ...base, kind: "connection" as const, connection }];
       }
     } catch {
-      /* Invalid/unsupported steps retain the existing computer entry. */
     }
     return [];
   });

@@ -1,5 +1,3 @@
-// Actual navigation callback + real browser geometry, then the built MessageStream.
-// Usage: node text-access-tests.cjs <fresh component artifact root> <output directory>
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');

@@ -1,13 +1,3 @@
-/**
- * Per-data-owner plugin instance registry.
- *
- * instanceKey is the directory storage key (helper, _root__helper,
- * _ns__xd__helper). It is not allocated. Logical namespace still lives
- * here, because an old client can rewrite a receipt.
- *
- * Storage (KV, secrets, OAuth, library, partitions, skills) must use
- * instanceKey. Do not derive a new key from a path or namespace.
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,12 +6,13 @@ import {
   pluginInstallStoragePart,
   parsePluginInstallRelId,
   hasDeliveryNamespace,
+  LOCAL_PLUGIN_NAMESPACE,
 } from '../../shared/pluginIdentity.js';
 import { isValidGhostId } from '../../shared/ghost.js';
+import { simulatorPreviousStoragePart, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
 const PLUGIN_INSTANCE_REGISTRY_V1_VERSION = 1 as const;
 const PLUGIN_INSTANCE_REGISTRY_VERSION = 2 as const;
-/** Live registry. v1 is read once and left on disk. */
 const PLUGIN_INSTANCE_REGISTRY_FILE = 'plugin-instances.v2.json';
 const PLUGIN_INSTANCE_REGISTRY_V1_FILE = 'plugin-instances.v1.json';
 
@@ -30,10 +21,8 @@ export type PluginInstanceSource = 'legacy' | 'market' | 'manual' | 'agent-forge
 
 export interface PluginInstanceRecord {
   instanceKey: string;
-  /** Content directory relative to the plugin root. Not an identity. */
   contentRelId: string;
   ghostId: string;
-  /** Last known namespace. Privileges require namespaceState === 'confirmed'. */
   namespace: string | null;
   namespaceState: PluginInstanceNamespaceState;
   pluginId: string | null;
@@ -45,13 +34,11 @@ export interface PluginInstanceRecord {
 
 export interface PluginInstanceCensus {
   completedAt: string;
-  /** Bare directories captured once. Commit and uninstall remove ids. */
   pendingRelIds: string[];
 }
 
 export interface PluginInstanceRegistry {
   schemaVersion: typeof PLUGIN_INSTANCE_REGISTRY_VERSION;
-  /** Null until the one-time upgrade census for this data owner has been stored. */
   census: PluginInstanceCensus | null;
   instances: Record<string, PluginInstanceRecord>;
 }
@@ -64,7 +51,6 @@ type PluginInstanceRegistryRead =
   | { kind: 'unknown-schema' };
 
 export interface InstanceConfirmationMarketRecord {
-  /** Undefined means the row has no namespace field, which is not a match. */
   namespace?: string | null;
   organizationId?: string | null;
   packageSha256?: string | null;
@@ -73,21 +59,18 @@ export interface InstanceConfirmationMarketRecord {
 }
 
 export interface InstanceConfirmationEvidence {
-  /**
-   * Undefined: market facts are not ready, so they cannot confirm or deny.
-   * Empty: no installed market row.
-   */
   marketRecords?: readonly InstanceConfirmationMarketRecord[];
   currentOrganization?: {
     organizationId: string;
     orgSlug: string | null;
   } | null;
   packageSha256?: string | null;
-  /** Approved receipt is an agent-forge self-test for this install. */
+  legacyManifestVerified?: boolean;
   forgeSelfTest?: boolean;
 }
 
 export interface PluginInstanceReceiptFact {
+  simulatorPreviousRelId?: string;
   ghostId: string;
   hasNamespace: boolean;
   namespace: string | null;
@@ -108,7 +91,6 @@ export function allocateArchiveInstanceKey(): string {
   return 'arch_' + crypto.randomUUID().replace(/-/g, '');
 }
 
-/** Storage key already used by an on-disk install that has no registry row yet. */
 function instanceKeyForExistingContent(relId: string): string | null {
   if (!parsePluginInstallRelId(relId)) return null;
   return pluginInstallStoragePart(relId);
@@ -118,12 +100,12 @@ export function adoptContentInstall(input: {
   relId: string;
   ghostId: string;
   receipt: PluginInstanceReceiptFact | null;
-  /** True only while the one-time upgrade census still lists this directory. */
   pendingMigration?: boolean;
-  /** Set when the market ledger has exactly one installed record for this ghost. */
   marketPluginId?: string | null;
 }): PluginInstanceRecord | null {
-  const instanceKey = instanceKeyForExistingContent(input.relId);
+  const previous = input.receipt?.simulatorPreviousRelId;
+  const instanceKey = previous && validSimulatorMigration(previous, input.ghostId, input.receipt?.namespace)
+    ? simulatorPreviousStoragePart(previous) : instanceKeyForExistingContent(input.relId);
   if (!instanceKey || !isValidGhostId(input.ghostId)) return null;
   const origin = input.receipt?.installOrigin;
   const identity = parsePluginInstallRelId(input.relId);
@@ -148,11 +130,6 @@ export function adoptContentInstall(input: {
 }
 
 
-/**
- * The market row that belongs to this directory, or null when zero or several do.
- * A missing namespace is not root: it only matches the legacy bare directory.
- * An explicit namespace must match, and scope/organization must agree with it.
- */
 export function selectMarketPluginIdForInstance(
   instance: {
     ghostId: string;
@@ -181,11 +158,6 @@ export function selectMarketPluginIdForInstance(
   return matches.length === 1 ? matches[0]!.pluginId! : null;
 }
 
-/**
- * Receipt rewrite never allocates a new instance.
- * Losing the namespace field, or disagreeing with the registry, only
- * drops confirmation. Positive confirmation is a separate call.
- */
 export function reconcileInstanceReceipt(
   record: PluginInstanceRecord,
   input: { directoryPresent: boolean; receipt: PluginInstanceReceiptFact | null },
@@ -222,7 +194,6 @@ export function reconcileInstanceReceipt(
     };
   }
   if (record.namespaceState === 'unconfirmed') {
-    // A rewritten receipt is not positive evidence. Confirmation is separate.
     if (receipt.revision !== record.receiptRevision || receipt.packageSha256 !== record.packageSha256) {
       return { ...next, receiptRevision: receipt.revision, packageSha256: receipt.packageSha256 };
     }
@@ -261,7 +232,9 @@ function marketEvidenceConfirms(
   const market = installed[0]!;
   if (market.namespace === undefined || market.namespace !== record.namespace) return false;
   const observed = evidence.packageSha256 ?? record.packageSha256 ?? null;
-  if (!market.packageSha256 || !observed || market.packageSha256 !== observed) return false;
+  if (!market.packageSha256 || (observed === null
+    ? evidence.legacyManifestVerified !== true
+    : market.packageSha256 !== observed)) return false;
   if (!shaDoesNotConflict(evidence.packageSha256, record.packageSha256)) return false;
   if (!shaDoesNotConflict(evidence.packageSha256, market.packageSha256)) return false;
   if (!shaDoesNotConflict(record.packageSha256, market.packageSha256)) return false;
@@ -277,14 +250,9 @@ function marketEvidenceConfirms(
   return true;
 }
 
-/**
- * Move unconfirmed back to confirmed only with positive evidence.
- * The namespace must already be the one stored on the record. This does not
- * invent an organization from a prefix, a path, or a rewritten receipt.
- */
-
 export function marketRowMatchesUnconfirmedInstance(
   row: {
+    pluginId?: string | null;
     installed?: boolean;
     namespace?: string | null;
     scope?: 'public' | 'personal' | 'organization';
@@ -293,6 +261,7 @@ export function marketRowMatchesUnconfirmedInstance(
   record: PluginInstanceRecord,
   currentOrganization: { organizationId: string; orgSlug: string | null } | null,
 ): boolean {
+  if (record.pluginId !== null && row.pluginId !== record.pluginId) return false;
   const hasNamespace = hasDeliveryNamespace(row);
   if (hasNamespace) return (row.namespace ?? null) === record.namespace;
   if (record.namespace === null) return row.scope !== 'organization';
@@ -353,7 +322,6 @@ export function findInstanceByContentRelId(
   return Object.values(registry.instances).find((record) => record.contentRelId === relId);
 }
 
-/** Active install that must not be replaced by another copy of the same identity. */
 export function findBlockingInstance(
   registry: PluginInstanceRegistry,
   ghostId: string,
@@ -370,6 +338,7 @@ export function findReusableInstance(
   registry: PluginInstanceRegistry,
   query: { ghostId: string; namespace: string | null; pluginId?: string | null; source?: PluginInstanceSource },
 ): PluginInstanceRecord | null {
+  if (query.namespace === LOCAL_PLUGIN_NAMESPACE && (query.source === 'market' || query.pluginId)) return null;
   const matches = Object.values(registry.instances).filter((record) => {
     if (record.active || record.ghostId !== query.ghostId) return false;
     if (record.namespaceState === 'pending') {
@@ -380,15 +349,14 @@ export function findReusableInstance(
   const sameSource = (record: PluginInstanceRecord): boolean => {
     if (!query.source) return true;
     if (record.source === query.source) return true;
-    // A pre-receipt directory is not a different product source.
+    if (query.namespace === LOCAL_PLUGIN_NAMESPACE &&
+      (record.source === 'manual' || record.source === 'agent-forge') &&
+      (query.source === 'manual' || query.source === 'agent-forge')) return true;
     return query.source === 'manual' && record.source === 'legacy';
   };
   if (query.pluginId) {
     const exact = matches.find((record) => record.pluginId === query.pluginId && sameSource(record));
     if (exact) return exact;
-    // An upgraded install has no market id yet. Reuse it only when it is the
-    // single unlabeled candidate, so two markets do not take each other's data
-    // and one upgraded market install can be reattached.
     const unlabeled = matches.filter((record) =>
       record.pluginId == null && (record.source === 'legacy' || record.source === 'manual'));
     return unlabeled.length === 1 ? unlabeled[0]! : null;
@@ -454,7 +422,6 @@ export function clearCensusPending(
   };
 }
 
-/** Uninstall drops pending. A later root reinstall may reuse the inactive key. */
 export function releaseInstalledInstance(
   registry: PluginInstanceRegistry,
   relOrKey: string,
@@ -526,7 +493,6 @@ function parsePluginInstanceRegistry(raw: unknown): PluginInstanceRegistry | nul
 export interface PluginInstanceRegistryStore {
   read(): PluginInstanceRegistryRead;
   write(registry: PluginInstanceRegistry): void;
-  /** Move a corrupt file aside so a later write can rebuild directory keys. */
   discardCorrupt(): boolean;
 }
 
@@ -600,7 +566,7 @@ export function createPluginInstanceRegistryStore(filePath: string): PluginInsta
           fs.closeSync(directory);
         }
       } catch (error) {
-        try { fs.unlinkSync(tempPath); } catch { /* temp may already be gone */ }
+        try { fs.unlinkSync(tempPath); } catch { }
         throw error;
       }
     },

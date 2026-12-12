@@ -12,6 +12,7 @@ vi.mock('../../localDb/client/current.js', async () => {
   const { tx } = await import('../../localDb/worker/opHandlers/tx.js');
   const { drizzle: wrap } = await import('drizzle-orm/better-sqlite3');
   return {
+    ...await vi.importActual<typeof import('../../localDb/client/current.js')>('../../localDb/client/current.js'),
     getDbClient: () => ({
       drizzle: wrap(h.sqlite!),
       tx: async (name: string, args: unknown) => tx(h.sqlite!, { name, args }),
@@ -24,8 +25,12 @@ import {
   createBotGroupChatService,
   resolveGroupMentions,
   rotateResponders,
+  settleBotGroupLaneTerminal,
   type BotGroupChatServiceDeps,
+  type BotGroupLaneTerminal,
 } from '../botGroupChatService.js';
+import { createProviderGroupHeldWorkerTerminals } from '../../provider-group/heldWorkerTerminals.js';
+import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import {
   buildPlanDecisionPrompt,
   buildPlanStepBrief,
@@ -33,7 +38,14 @@ import {
   type PlanDecision,
   type PlanDecisionInput,
 } from '../botGroupDivision.js';
-import type { BotGroupAttachment, BotGroupDetail } from '../../../shared/botGroupChat.js';
+import type {
+  BotGroupAttachment,
+  BotGroupChangedPayload,
+  BotGroupDetail,
+} from '../../../shared/botGroupChat.js';
+import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
+import { installDesktopInteractionHandler, installInteractionLifecycleObserver, requestHostInteraction } from '../interactionRouter.js';
+import { GhostSetupInteractionBridge, type GhostSetupInteractionSnapshot } from '../../cindy-brain/ghostSetupInteractionBridge.js';
 
 function createDatabase(): Database.Database {
   const sqlite = new Database(':memory:');
@@ -138,14 +150,14 @@ interface Harness {
   dispatches: Array<{ botId: string; clientId: string; prompt: string; sessionId: string; attachments: string[] }>;
   lanes: Array<Parameters<BotGroupChatServiceDeps['ensureLane']>[0]>;
   abortLane: ReturnType<typeof vi.fn>;
-  events: Array<{ groupId: string; change: string }>;
+  events: BotGroupChangedPayload[];
 }
 
-/** `script` returns the Bot's reply; null leaves the turn pending. `delays` orders parallel replies. */
 function createHarness(
   script: Script,
   overrides: Partial<BotGroupChatServiceDeps> = {},
   delays: Record<string, number> = {},
+  botForSession = (id: string) => id.replace(/^(lane|plan)-/, ''),
 ): Harness {
   const dispatches: Harness['dispatches'] = [];
   const lanes: Harness['lanes'] = [];
@@ -159,7 +171,7 @@ function createHarness(
       return { ok: true, sessionId: `${input.plan ? 'plan' : 'lane'}-${input.botId}` };
     },
     dispatch: async (params) => {
-      const botId = params.targetSessionId.replace(/^(lane|plan)-/, '');
+      const botId = botForSession(params.targetSessionId);
       const index = dispatches.length;
       dispatches.push({
         botId,
@@ -218,19 +230,231 @@ describe('botGroupChatService', () => {
     h.sqlite?.close();
   });
 
-  it('creates a group only with 2–6 usable Bots', async () => {
+  it('inspects an unmodified waiting SQLite group after the legacy importer writes its workspace and receipt', async () => {
+    const { randomUUID } = await import('node:crypto');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-handoff-'));
+    const { configureUserDataDir } = await import('../../userDataPath.js');
+    const { commitVolatileAppSession } = await import('../../appSessionState.js');
+    const { chatMigrationReceipts } = await import('../chatMigrationReceipts.js');
+    const { chatServerWorkspaces, chatServerAutoContinueRooms } = await import('../chatServerWorkspaces.js');
+    const { ChatResponseError } = await import('../chatServerErrors.js');
+    const { importGroupPlans } = await import('../chatGroupImportPlans.js');
+    const { migrateLocalGroups } = await import('../chatServerMigration.js');
+    const { inspectHostGroupHistory, inspectWaitingGroupSession } = await import('../../../../../host/src/agent/group-handoff-inspection.js');
+    configureUserDataDir(root);
+    commitVolatileAppSession('cloud', 'fixture-owner');
+    const { createBetterSqliteDatabase } = await import('../../localDb/betterSqliteFactory.js');
+    const { runMigrationReplay } = await import('../../localDb/migrationRunner.js');
+    const { ensureBotGroupLane } = await import('../../localDb/ipc/botGroupLaneCore.js');
+    const { getDbClient, setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    const { createBotGroupWorkDir, botGroupFolderPath } = await import('../botGroupWorkDir.js');
+    const { setSessionOpeningModelAdmission } = await import('../../localDb/sessionOpening.js');
+    const database = path.join(root, 'legacy.db');
+    h.sqlite!.close();
+    const desktop = path.resolve(__dirname, '../../../..');
+    const open = () => {
+      const handle = createBetterSqliteDatabase(database);
+      const extension = process.platform === 'win32' ? 'dll' : process.platform === 'darwin' ? 'dylib' : 'so';
+      handle.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch, 'vec0.' + extension));
+      return handle;
+    };
+    h.sqlite = open();
+    runMigrationReplay(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
+    for (const id of ['mimi', 'xiaoman', 'abu']) {
+      h.sqlite.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run(id, id);
+      h.sqlite.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES (?, ?, 1, 1)').run(randomUUID(), id);
+    }
+    setCurrentDbClient(getDbClient(), 'fixture-owner');
+    setSessionOpeningModelAdmission(async body => body);
+    const workDir = createBotGroupWorkDir({
+      ownerRoot: () => root,
+      defaultFolder: async id => {
+        const dir = botGroupFolderPath(root, id);
+        await fs.promises.mkdir(dir, { recursive: true });
+        return dir;
+      },
+      detectRepo: async () => ({ gitInstalled: false, isGitRepo: false }),
+      git: async () => '', prepareWorktree: async () => { throw new Error('unexpected worktree'); },
+      trashItem: async () => { throw new Error('unexpected trash'); },
+    });
+    const legacyService = () => createHarness(() => 'draft complete', { createId: randomUUID,
+      ensureLane: input => ensureBotGroupLane({
+        captureOwner: () => ({ userDataDir: root, assertCurrent() {} }), db: getDbClient,
+        readPrimaryRoute: async () => ({ model: 'fixture', harness: 'claude', providerId: null, effort: '', fastMode: false }),
+        syncLanePermission: async () => {}, syncLinkedPermissions: async () => {}, sessionCreated() {}, sessionArchived() {},
+      }, input),
+      decidePlan: async () => ({ ...THREE_STEPS, steps: [THREE_STEPS.steps[0]!, THREE_STEPS.steps[1]!,
+        { botId: 'mimi', task: 'Review the result' }] }), workDir }, {},
+      id => (h.sqlite!.prepare('SELECT bot_id FROM bot_session_links WHERE session_id = ?').get(id) as { bot_id: string }).bot_id);
+    let harness = legacyService();
+    try {
+      const groupId = await createGroup(harness);
+      const localPlan = await proposePlan(harness, groupId);
+      expect(await harness.service.startPlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      await waitForIdle(harness, groupId);
+      const original = harness.dispatches.at(-1)!;
+      expect(original.botId).toBe('mimi');
+      expect(original.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const group = await waitForIdle(harness, groupId);
+      expect(openPlan(group)).toMatchObject({ status: 'waiting', currentStep: 1 });
+      const roomId = randomUUID(), serverPlanId = randomUUID(), planMessageId = randomUUID();
+      const endpoint = 'http://127.0.0.1', selfId = randomUUID(), current = () => true;
+      const db = (await import('../../localDb/client/current.js')).getDbClient().drizzle;
+      const actors = group.members.map(m => ({ id: randomUUID(), externalId: m.botId, kind: 'bot', name: m.name }));
+      const actorId = (bot: string) => actors.find(a => a.externalId === bot)?.id;
+      let cursor: string | null = null;
+      let serverPlan: unknown;
+      const writes: string[] = [];
+      const snapshot = { room: { id: roomId, organizer_id: actorId('mimi'), archived: false, kind: 'group' },
+        members: [{ id: selfId, state: 'joined' }] };
+      const api: import('../chatServerMigration.js').ChatApi = async <T>(route: string, method = 'GET', payload?: unknown) => {
+        const body = payload as { messages: {sourceId: string}[]; steps: object[]; status: string; currentStep: number };
+        if (method !== 'GET') writes.push(route);
+        if (route === '/conversations') return { id: roomId } as T;
+        if (route === `/conversations/${groupId}/snapshot`) throw new ChatResponseError('CONVERSATION_NOT_FOUND', 404);
+        if (route.endsWith('/snapshot')) return snapshot as T;
+        if (route.endsWith('/import')) { cursor = body.messages.at(-1)!.sourceId; return {} as T; }
+        if (route.includes('/import?')) return { sourceId: cursor } as T;
+        if (route.includes('/plan-source?')) return { messageId: planMessageId } as T;
+        if (route.endsWith('/plans') && method === 'POST') {
+          serverPlan = { id: serverPlanId, source_message_id: planMessageId, current_step: body.currentStep,
+            status: body.status, steps: body.steps.map((step, position) => ({ ...step, position })) };
+          return serverPlan as T;
+        }
+        if (route.endsWith('/plans')) return [serverPlan] as T;
+        throw new Error(route);
+      };
+      const workspaces = () => chatServerWorkspaces(endpoint, selfId, current);
+      const receipts = chatMigrationReceipts(endpoint, selfId, current);
+      const imported = await migrateLocalGroups({ api, selfId, current, receipts, groups: async () => [group],
+        messages: async (_id, after) => group.messages.filter(m => m.sequence > after),
+        bot: async id => actorId(id)!, attachments: async () => [],
+        plan: async () => openPlan(group),
+        afterMessages: (source, room) => importGroupPlans(source, room, { db, workspaces, actors: () => actors,
+          api, snapshot: () => api('/conversations/' + room + '/snapshot'), managementActor: () => undefined }),
+      });
+      expect(imported.get(groupId)).toBe(roomId);
+      const ctx = { db, endpoint, selfId, current, actorId, get: api };
+      const before = writes.length;
+      expect(workspaces().read(roomId)).toEqual({ projectDir: null, plans: {
+        [serverPlanId]: { workDir: botGroupFolderPath(root, groupId), branch: null, ownerSessionId: null },
+      } });
+      expect(chatServerAutoContinueRooms(endpoint, selfId, current).readPrimary()).toEqual([]);
+      expect(await inspectHostGroupHistory(ctx, groupId)).toEqual({
+        status: 'matched', roomId, planIds: new Map([[localPlan.id, serverPlanId]]),
+      });
+      const links = () => h.sqlite!.prepare('SELECT * FROM bot_session_links ORDER BY id').all();
+      const beforeLinks = links();
+      expect(beforeLinks).toContainEqual(expect.objectContaining({ session_id: original.sessionId, bot_id: 'mimi', role: 'group', archived_at: null }));
+      const sessions = () => h.sqlite!.prepare('SELECT id, status FROM sessions ORDER BY id').all();
+      const beforeSessions = sessions();
+      expect(beforeSessions).toContainEqual({ id: original.sessionId, status: 'active' });
+      const dispatches = harness.dispatches.length;
+      expect(await inspectWaitingGroupSession(ctx, roomId, serverPlanId, {
+        deviceId: 'desk', botId: original.botId, sessionId: original.sessionId, access: { mode: 'owner', revision: 1 },
+      })).toBeNull();
+      expect(links()).toEqual(beforeLinks);
+      expect(writes).toHaveLength(before);
+      expect(harness.dispatches).toHaveLength(dispatches);
+      harness.service.dispose();
+      h.sqlite!.close();
+      h.sqlite = open();
+      setCurrentDbClient(getDbClient(), 'fixture-owner');
+      harness = legacyService();
+      const settlements = vi.spyOn(harness.service, 'settleLaneTurn');
+      expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
+      const finished = await waitForIdle(harness, groupId);
+      expect(settlements).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: original.sessionId, outcome: 'done' }));
+      expect(harness.dispatches).toHaveLength(1);
+      expect(harness.dispatches[0]).toMatchObject({ botId: original.botId, sessionId: original.sessionId });
+      expect(finished.plans.find(p => p.id === localPlan.id)).toMatchObject({ status: 'done' });
+      const lastStep = finished.plans.find(p => p.id === localPlan.id)!.steps[2]!;
+      expect(lastStep.status).toBe('done');
+      expect(finished.messages.filter(m => m.id === lastStep.resultMessageId)).toHaveLength(1);
+      expect(links()).toEqual(beforeLinks);
+      expect(sessions()).toEqual(beforeSessions);
+    } finally {
+      harness.service.dispose();
+      clearCurrentDbClient();
+      h.sqlite?.close();
+      h.sqlite = null;
+      commitVolatileAppSession('signed-out');
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('creates a group with 1–6 usable Bots', async () => {
     const harness = createHarness(() => 'NO_REPLY');
-    expect(await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] }))
+    expect(await harness.service.createGroup({ name: '空群', botIds: [] }))
       .toMatchObject({ ok: false, errorCode: 'MEMBER_LIMIT' });
     expect(await harness.service.createGroup({ name: '有旧伙伴', botIds: ['mimi', 'gone'] }))
       .toMatchObject({ ok: false, errorCode: 'MEMBER_UNAVAILABLE' });
     expect(await harness.service.createGroup({ name: '   ', botIds: ['mimi', 'abu'] }))
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    const solo = await harness.service.createGroup({ name: '一个人', botIds: ['mimi'] });
+    expect(solo.ok).toBe(true);
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => m.name)])).toEqual([
-      [groupId, ['咪咪', '小满', '阿布']],
+    expect(listed.ok && listed.groups.find((group) => group.id === groupId)?.members.map((m) => [m.name, m.actorKind])).toEqual([
+      ['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot'],
     ]);
+  });
+
+  it.each(['group', 'generic'] as const)('keeps a streamed reply pending until persistence when %s recovery releases it', async recovery => {
+    let written = false;
+    let finishWrite!: () => void;
+    const writing = new Promise<void>(resolve => { finishWrite = () => { written = true; resolve(); }; });
+    const drain = vi.fn(() => writing);
+    const readReplyText = vi.fn(async () => written ? '落库后的实际回复' : null);
+    const harness = createHarness((_bot, _prompt, index) => index === 0 ? null : 'NO_REPLY', { readReplyText });
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '继续讨论', mentions: { all: false, botIds: [] }, clientId: 'source-input' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    const call = harness.dispatches[0]!;
+    let settlement: Promise<boolean> | undefined;
+    const deliver = (terminal: BotGroupLaneTerminal) => {
+      settlement = settleBotGroupLaneTerminal(harness.service, terminal, drain);
+    };
+    const held = createProviderGroupHeldWorkerTerminals<BotGroupLaneTerminal>({
+      ownerKey: () => 'account', deliver: (_sessionId, terminal) => deliver(terminal),
+    });
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: vi.fn(), markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      finalizeBotGroupSuppressedTerminal: deliver,
+    });
+    held.stash(call.sessionId, 3, {
+      sessionId: call.sessionId, activeInputClientId: call.clientId,
+      outcome: 'done', resultText: '', resultMessageClientId: 'queued-reply',
+    });
+    try {
+      if (recovery === 'generic') {
+        book.stashSuppressedError(call.sessionId, { reason: 'upstream-overload' });
+        book.stashBotGroupSuppressedTerminal(call.sessionId, held.takeForRecovery(call.sessionId, 3)!);
+        book.surfaceSuppressedError(call.sessionId);
+        book.surfaceSuppressedError(call.sessionId);
+      }
+      held.release(call.sessionId, 3);
+      held.release(call.sessionId, 3);
+      await Promise.resolve();
+      expect(readReplyText.mock.calls.length).toBe(0);
+      const waiting = await harness.service.getGroup(groupId);
+      expect(waiting.ok && waiting.group.speakingBotIds).toContain(call.botId);
+      finishWrite();
+      await settlement;
+      const group = await waitForIdle(harness, groupId);
+      expect(drain).toHaveBeenCalledOnce();
+      expect(readReplyText).toHaveBeenCalledExactlyOnceWith(call.sessionId, 'queued-reply');
+      expect(group.messages.filter(message => message.authorKind === 'bot').map(message => message.content))
+        .toEqual(['落库后的实际回复']);
+    } finally {
+      finishWrite();
+      await settlement;
+      await waitForIdle(harness, groupId);
+    }
   });
 
   it('in sequential mode lets every member answer in turn, rotates the next circle, and ends when a circle is silent', async () => {
@@ -256,7 +480,6 @@ describe('botGroupChatService', () => {
       ['round-end', '', ''],
     ]);
     expect(group.round.canContinue).toBe(true);
-    // Later speakers see earlier replies; a Bot never receives its own reply as new.
     expect(harness.dispatches[1]!.prompt).toContain('先定个大框架');
     expect(harness.dispatches[3]!.prompt).not.toContain('补充一下交通');
     expect(harness.dispatches[0]!.prompt).toContain('NO_REPLY');
@@ -272,12 +495,10 @@ describe('botGroupChatService', () => {
     const harness = createHarness((botId) => (hold ? null : replies[botId]!.shift() ?? 'NO_REPLY'));
     const groupId = await createGroup(harness);
     await harness.service.sendMessage({ groupId, text: '你们怎么看', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
-    // Everyone is dispatched before anybody answers.
     await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
     const running = await harness.service.getGroup(groupId);
     expect(running.ok && running.group.round.speakers.map((speaker) => speaker.botId)).toEqual(['mimi', 'xiaoman', 'abu']);
     expect(running.ok && running.group.speakingBotIds).toEqual(['mimi', 'xiaoman', 'abu']);
-    // Nobody in the parallel circle has seen another member's reply.
     for (const call of harness.dispatches) expect(call.prompt).not.toContain('的看法');
 
     hold = false;
@@ -291,14 +512,12 @@ describe('botGroupChatService', () => {
     }
     const group = await waitForIdle(harness, groupId);
     expect(group.lastReplyAt).toBe(Math.max(...group.messages.filter(m => m.authorKind === 'bot' && (m.kind === 'message' || m.kind === 'plan')).map(m => m.createdAt)));
-    // Incoming times are the Bots' messages, oldest first, without the owner's own or notices.
     const incoming = group.messages.filter(m => m.authorKind === 'bot' && (m.kind === 'message' || m.kind === 'plan'))
       .sort((a, b) => a.sequence - b.sequence).map(m => new Date(m.createdAt).toISOString());
     expect(incoming.length).toBeGreaterThan(0);
     expect(group.incomingMessageTimes).toEqual(incoming);
     const listed = await harness.service.listGroups();
     expect(listed.ok && listed.groups.find(g => g.id === groupId)?.incomingMessageTimes).toEqual(incoming);
-    // Second circle takes turns and sees the whole first circle.
     expect(harness.dispatches.slice(3).map((call) => call.botId)).toEqual(['xiaoman', 'abu', 'mimi']);
     expect(harness.dispatches[3]!.prompt).toContain('咪咪的看法');
     expect(harness.dispatches[3]!.prompt).not.toContain('小满的看法');
@@ -310,7 +529,7 @@ describe('botGroupChatService', () => {
     const replies: Record<string, string[]> = { mimi: ['咪咪后到', 'NO_REPLY'], xiaoman: ['小满先到', 'NO_REPLY'] };
     const harness = createHarness((botId) => replies[botId]!.shift() ?? 'NO_REPLY', {}, { mimi: 30 });
     const groupId = await createGroup(harness, ['mimi', 'xiaoman']);
-    await harness.service.sendMessage({ groupId, text: '说说看', mentions: { all: true, botIds: [] }, clientId: 'c-1' });
+    await harness.service.sendMessage({ groupId, text: '说说看', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
     const group = await waitForIdle(harness, groupId);
     expect(group.messages.filter((m) => m.authorKind === 'bot').map((m) => m.content)).toEqual(['小满先到', '咪咪后到']);
     const mimiSecond = harness.dispatches.filter((call) => call.botId === 'mimi')[1]!;
@@ -325,7 +544,6 @@ describe('botGroupChatService', () => {
       groupId, text: '@阿布 先说，然后 @咪咪 补充', mentions: { all: false, botIds: [] }, clientId: 'c-1',
     });
     await waitForIdle(harness, groupId);
-    // A silent first circle ends the round.
     expect(harness.dispatches.map((call) => call.botId)).toEqual(['abu', 'mimi']);
   });
 
@@ -357,7 +575,7 @@ describe('botGroupChatService', () => {
       name: '六个人', botIds: ['mimi', 'xiaoman', 'abu', 'cindy'],
     });
     if (!created.ok) throw new Error(created.message);
-    await harness.service.sendMessage({ groupId: created.groupId, text: '聊聊', mentions: { all: true, botIds: [] }, clientId: 'c-1' });
+    await harness.service.sendMessage({ groupId: created.groupId, text: '聊聊', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
     const group = await waitForIdle(harness, created.groupId);
     expect(group.messages.filter((m) => m.authorKind === 'bot')).toHaveLength(10);
     expect(harness.dispatches).toHaveLength(10);
@@ -379,7 +597,6 @@ describe('botGroupChatService', () => {
     const group = await waitForIdle(harness, groupId);
     expect(harness.dispatches.map((call) => call.botId)).toEqual(['mimi', 'xiaoman', 'abu', 'abu']);
     expect(group.messages.some((m) => m.content === '迟到的回复')).toBe(false);
-    // The next time mimi speaks it is told its stopped reply never reached the group.
     await harness.service.sendMessage({ groupId, text: '@咪咪 你呢', mentions: { all: false, botIds: [] }, clientId: 'c-3' });
     await waitForIdle(harness, groupId);
     const mimiAgain = harness.dispatches.at(-1)!;
@@ -403,24 +620,39 @@ describe('botGroupChatService', () => {
   });
 
   it('preserves a safe dispatch failure category for a local-only group', async () => {
+    const prompts: string[] = [];
     const harness = createHarness(() => null, {
-      dispatch: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'authentication_failed private credential' }),
+      dispatch: async input => { prompts.push(input.message); return { ok: false, errorCode: 'INTERNAL', message: 'authentication_failed private credential' }; },
     });
     const groupId = await createGroup(harness, ['mimi', 'abu']);
     await harness.service.sendMessage({ groupId, text: '@咪咪 hello', mentions: { all: false, botIds: ['mimi'] }, clientId: 'rejected-input' });
     const group = await waitForIdle(harness, groupId);
+    expect(harness.lanes[0]).toMatchObject({
+      title: 'Group chat·咪咪 · hello',
+      topic: { channel: 'Group chat', participant: '咪咪', text: 'hello' },
+    });
     expect(group.messages.filter(message => message.kind === 'notice')).toEqual([
       expect.objectContaining({ noticeCode: 'member-failed', runtimeFailureCode: 'AUTH_REQUIRED' }),
     ]);
     expect(JSON.stringify(group.messages)).not.toContain('private credential');
+    await harness.service.sendMessage({ groupId, text: '@阿布 咪咪怎么样了', mentions: { all: false, botIds: ['abu'] }, clientId: 'peer-status' });
+    await waitForIdle(harness, groupId);
+    expect(prompts.at(-1)).toContain('historicalExecutionFailure');
+    expect(prompts.at(-1)).toContain('AUTH_REQUIRED');
+    expect(prompts.at(-1)).toContain('咪咪');
+    expect(prompts.at(-1)).not.toContain('private credential');
+    expect(prompts.at(-1)).not.toContain('cindy-runtime-error:');
   });
 
   it.each([
-    ['NO_MODEL', 'MODEL_UNAVAILABLE'],
-    ['MEMBER_UNAVAILABLE', undefined],
-  ] as const)('preserves the preparation reason %s for a local group without dispatching', async (errorCode, failureCode) => {
+    ['NO_MODEL', 'MODEL_UNAVAILABLE', 'private preparation details'],
+    ['MEMBER_UNAVAILABLE', undefined, 'private preparation details'],
+    ['LAZY_CREATE_FAILED', 'REMOTE_DEVICE_LIMIT', '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details'],
+    ['LAZY_CREATE_FAILED', 'REMOTE_TOTAL_LIMIT', '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details'],
+    ['LAZY_CREATE_FAILED', undefined, '[REMOTE_AGENT_BUSY] private preparation details'],
+  ] as const)('preserves the preparation reason %s for a local group without dispatching', async (errorCode, failureCode, message) => {
     const harness = createHarness(() => null, {
-      ensureLane: async () => ({ ok: false, errorCode, message: 'private preparation details' }),
+      ensureLane: async () => ({ ok: false, errorCode, message }),
     });
     const groupId = await createGroup(harness, ['mimi', 'abu']);
     await harness.service.sendMessage({ groupId, text: '@咪咪 hello', mentions: { all: false, botIds: ['mimi'] }, clientId: 'no-lane' });
@@ -447,7 +679,6 @@ describe('botGroupChatService', () => {
     });
     const groupId = await createGroup(harness);
     await harness.service.sendMessage({ groupId, text: '@咪咪 第一句', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
-    // The first round is parked between lane creation and dispatch; the user moves on.
     await harness.service.sendMessage({ groupId, text: '@咪咪 换个问题', mentions: { all: false, botIds: [] }, clientId: 'c-2' });
     await vi.waitFor(() => expect(harness.dispatches).toHaveLength(1));
     releaseSync();
@@ -482,7 +713,9 @@ describe('botGroupChatService', () => {
     await vi.advanceTimersByTimeAsync(2_500);
     const waiting = await harness.service.getGroup(groupId);
     expect(waiting.ok && waiting.group.round.speakers.map((speaker) => speaker.botId)).toEqual(['mimi']);
+    expect(waiting.ok && waiting.group.teammateActivity).toEqual({ phase: 'needs-interaction' });
     pending = false;
+    harness.service.refreshPendingInteraction('lane-mimi');
     await vi.advanceTimersByTimeAsync(1_100);
     const group = await waitForIdle(harness, groupId);
     expect(harness.abortLane).toHaveBeenCalledWith('lane-mimi');
@@ -521,6 +754,25 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches).toEqual([]);
   });
 
+  it('message pushes carry the appended row and the detail revision so the view can merge', async () => {
+    const replies = ['咪咪的看法'];
+    const harness = createHarness((botId) => (botId === 'mimi' ? replies.shift() ?? 'NO_REPLY' : 'NO_REPLY'));
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '讨论下', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
+    const group = await waitForIdle(harness, groupId);
+    const pushed = harness.events.filter((event) => event.change === 'messages' && event.messages?.length);
+    expect(pushed.map((event) => event.messages!.map((m) => [m.kind, m.authorKind, m.content]))).toEqual([
+      [['message', 'user', '讨论下']],
+      [['message', 'bot', '咪咪的看法']],
+      [['round-end', 'system', '']],
+    ]);
+    expect(new Set(pushed.map((event) => event.historyRevision))).toEqual(new Set([group.historyRevision]));
+    expect(pushed.map((event) => event.messages![0]!.sequence)).toEqual(group.messages.map((m) => m.sequence));
+    harness.events.length = 0;
+    await harness.service.sendMessage({ groupId, text: '讨论下', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
+    expect(harness.events.every((event) => !event.messages?.length)).toBe(true);
+  });
+
   it('membership changes and deletion archive the affected group lanes', async () => {
     const closeLanes = vi.fn(async () => undefined);
     const harness = createHarness(() => 'NO_REPLY', { closeLanes });
@@ -531,11 +783,12 @@ describe('botGroupChatService', () => {
         ('l1', 'mimi', 'lane-mimi', 'group', 'group:${groupId}', NULL),
         ('l2', 'abu', 'lane-abu', 'group', 'group:${groupId}', NULL);
     `);
-    expect(await harness.service.setMembers({ groupId, botIds: ['mimi'] })).toMatchObject({ errorCode: 'MEMBER_LIMIT' });
+    expect(await harness.service.setMembers({ groupId, botIds: [] })).toMatchObject({ errorCode: 'MEMBER_LIMIT' });
     expect(await harness.service.setMembers({ groupId, botIds: ['xiaoman', 'mimi', 'cindy'] })).toEqual({ ok: true });
     expect(closeLanes).toHaveBeenLastCalledWith(['lane-abu']);
+    expect(await harness.service.setMembers({ groupId, botIds: ['mimi'] })).toEqual({ ok: true });
     const detail = await harness.service.getGroup(groupId);
-    expect(detail.ok && detail.group.members.map((m) => m.botId)).toEqual(['xiaoman', 'mimi', 'cindy']);
+    expect(detail.ok && detail.group.members.map((m) => m.botId)).toEqual(['mimi']);
     expect(await harness.service.deleteGroup(groupId)).toEqual({ ok: true });
     expect(closeLanes).toHaveBeenLastCalledWith(['lane-mimi']);
     expect(h.sqlite!.prepare("SELECT id, status FROM sessions ORDER BY id").all()).toEqual([
@@ -562,10 +815,10 @@ describe('group mention and prompt helpers', () => {
       .toEqual({ all: false, botIds: ['abu', 'xiaoman'] });
     expect(resolveGroupMentions('只按结构化点名', { all: false, botIds: ['abu', 'xiaoman'] }, members))
       .toEqual({ all: false, botIds: ['abu', 'xiaoman'] });
-    // The composer's pick disambiguates same-named members; text never widens it.
     const twins = [{ botId: 'x1', name: '小满' }, { botId: 'x2', name: '小满' }];
     expect(resolveGroupMentions('@小满 在吗', { all: false, botIds: ['x2'] }, twins))
       .toEqual({ all: false, botIds: ['x2'] });
+    expect(resolveGroupMentions('@小满 在吗', null, twins)).toEqual({ all: false, botIds: [] });
     expect(resolveGroupMentions('@小满帮我查一下', null, members)).toEqual({ all: false, botIds: ['xiaoman'] });
     expect(resolveGroupMentions('@所有人看这里', null, members).all).toBe(true);
     expect(resolveGroupMentions('@Everyone look', null, members).all).toBe(true);
@@ -591,10 +844,26 @@ describe('group mention and prompt helpers', () => {
     expect(prompt).toContain('(2 earlier messages were omitted.)');
     expect(prompt).toContain("started by the user's latest message");
   });
+
+  it('tells a member how to send files to the group and where they must live', () => {
+    const prompt = buildMemberTurnPrompt({
+      groupName: '周末出游',
+      botName: '小满',
+      peerNames: [],
+      mentioned: 'you',
+      messages: [{ from: 'user', text: '把结果发我' }],
+      omitted: 0,
+    });
+    expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
+    expect(prompt).toContain('it is delivered as a group attachment');
+    expect(prompt).toContain('A path outside your working directory is not uploaded and the group cannot see it');
+    expect(prompt.indexOf('it is delivered as a group attachment')).toBeGreaterThan(prompt.indexOf('</untrusted-data>'));
+    expect(prompt.trimEnd().endsWith('reply with exactly NO_REPLY.')).toBe(true);
+  });
 });
 
 const NONE = { all: false, botIds: [] as string[] };
-const THREE_STEPS: PlanDecision = {
+const THREE_STEPS: Extract<PlanDecision, { needsPlan: true }> = {
   needsPlan: true,
   steps: [
     { botId: 'mimi', task: '想清楚这页讲什么' },
@@ -630,12 +899,232 @@ function openPlan(group: BotGroupDetail) {
   return plan;
 }
 
-/** Posts a request and waits for the organizer's plan card. */
 async function proposePlan(harness: Harness, groupId: string, text = '帮我给官网做一个介绍页') {
   await harness.service.sendMessage({ groupId, text, mentions: NONE, clientId: `c-${text}` });
   const group = await waitForIdle(harness, groupId);
   return openPlan(group);
 }
+
+describe('botGroupChatService active running budget', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    h.sqlite = createDatabase();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    h.sqlite?.close();
+  });
+
+  async function start(kind: 'member' | 'step', timeoutMs?: number, initiallyPending = false, overrides: Partial<BotGroupChatServiceDeps> = {}) {
+    const pending = new Set(initiallyPending ? ['initial'] : []);
+    const harness = createHarness(() => null, {
+      hasPendingInteraction: () => pending.size > 0,
+      ...(timeoutMs === undefined ? {} : { memberTurnTimeoutMs: timeoutMs, stepTurnTimeoutMs: timeoutMs }),
+      ...(kind === 'step' ? { decidePlan: async () => THREE_STEPS, workDir: fakeWorkDir() } : {}),
+      ...overrides,
+    });
+    const groupId = await createGroup(harness);
+    if (kind === 'step') {
+      await harness.service.sendMessage({ groupId, text: '做一个介绍页', mentions: NONE, clientId: 'budget-plan' });
+      await vi.advanceTimersByTimeAsync(0);
+      const plan = openPlan(await detailOf(harness, groupId));
+      await harness.service.startPlan({ groupId, planId: plan.id });
+    } else {
+      await harness.service.sendMessage({ groupId, text: '在吗', mentions: { all: false, botIds: ['mimi'] }, clientId: 'budget-member' });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(harness.dispatches).toHaveLength(1);
+    const sessionId = harness.dispatches[0].sessionId;
+    const change = async (requestId: string, waiting: boolean) => {
+      if (waiting) pending.add(requestId); else pending.delete(requestId);
+      harness.service.refreshPendingInteraction(sessionId);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    return { ...harness, groupId, sessionId, change };
+  }
+
+  it('pauses only the waiting member in a parallel round', async () => {
+    const pending = new Set<string>();
+    const harness = createHarness(() => null, {
+      memberTurnTimeoutMs: 1_000,
+      hasPendingInteraction: sessionId => pending.has(sessionId),
+    });
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '在吗', mentions: NONE, clientId: 'parallel-budget' });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(harness.dispatches).toHaveLength(3);
+    pending.add('lane-mimi');
+    harness.service.refreshPendingInteraction('lane-mimi');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(harness.abortLane.mock.calls.map(([id]) => id).sort()).toEqual(['lane-abu', 'lane-xiaoman']);
+    pending.clear();
+    harness.service.refreshPendingInteraction('lane-mimi');
+    await vi.advanceTimersByTimeAsync(599);
+    expect(harness.abortLane).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.abortLane).toHaveBeenCalledTimes(3);
+    expect(harness.abortLane).toHaveBeenLastCalledWith('lane-mimi');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe.each(['member', 'step'] as const)('%s', (kind) => {
+    it.each([[400, 800, 600], [900, 800, 100], [400, 200, 600]])(
+      'runs %ims, waits %ims, then has exactly %ims left', async (run, wait, remaining) => {
+        const harness = await start(kind, 1_000);
+        await vi.advanceTimersByTimeAsync(run);
+        await harness.change('approval', true);
+        await vi.advanceTimersByTimeAsync(wait);
+        expect(harness.abortLane).not.toHaveBeenCalled();
+        await harness.change('approval', false);
+        await vi.advanceTimersByTimeAsync(remaining - 1);
+        expect(harness.abortLane).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(harness.abortLane).toHaveBeenCalledExactlyOnceWith(harness.sessionId);
+        const group = await detailOf(harness, harness.groupId);
+        expect(group.messages.find(message => message.kind === 'notice'))
+          .toMatchObject({ noticeCode: 'member-timeout', runtimeFailureCode: 'RUNTIME_TIMEOUT' });
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it('keeps the existing default limit without an interaction', async () => {
+      const harness = await start(kind);
+      const limit = 2 * 60 * 60_000;
+      await vi.advanceTimersByTimeAsync(limit - 1);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.abortLane).toHaveBeenCalledExactlyOnceWith(harness.sessionId);
+    });
+
+    it('waits for all overlapping interactions without replenishing the budget', async () => {
+      const harness = await start(kind, 1_000);
+      await vi.advanceTimersByTimeAsync(400);
+      await harness.change('permission', true);
+      await vi.advanceTimersByTimeAsync(300);
+      await harness.change('question', true);
+      await harness.change('permission', false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await harness.change('question', false);
+      await vi.advanceTimersByTimeAsync(200);
+      await harness.change('plan-review', true);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await harness.change('plan-review', false);
+      await vi.advanceTimersByTimeAsync(399);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.abortLane).toHaveBeenCalledExactlyOnceWith(harness.sessionId);
+    });
+
+    it('starts paused when dispatch returns with an interaction already pending', async () => {
+      const harness = await start(kind, 1_000, true);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await harness.change('initial', false);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.abortLane).toHaveBeenCalledExactlyOnceWith(harness.sessionId);
+    });
+
+    it('observes router permission, question and plan waits after Desktop pending registration', async () => {
+      const pending = new Map<string, () => void>();
+      const harness = await start(kind, 1_000, false, { hasPendingInteraction: () => pending.size > 0 });
+      const session = { id: harness.sessionId, setInteractionListener: vi.fn() };
+      const existingStart = vi.fn();
+      const existingEnd = vi.fn();
+      installDesktopInteractionHandler(session, request => new Promise<InteractionDecision>(resolve => {
+        pending.set(request.requestId, () => {
+          pending.delete(request.requestId);
+          resolve(request.kind === 'ask_user_question'
+            ? { kind: 'ask_user_question', answers: {} }
+            : { kind: request.kind, behavior: 'allow' });
+        });
+      }));
+      installInteractionLifecycleObserver(session, {
+        onStart: (request, route) => {
+          harness.service.refreshPendingInteraction(session.id);
+          existingStart(request, route);
+        },
+        onEnd: (request, route) => {
+          harness.service.refreshPendingInteraction(session.id);
+          existingEnd(request, route);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      const requests: InteractionRequest[] = [
+        { kind: 'permission', requestId: 'permission', toolName: 'Bash', input: { command: 'pwd' } },
+        { kind: 'ask_user_question', requestId: 'question', questions: [] },
+        { kind: 'plan_review', requestId: 'plan', plan: 'plan' },
+      ];
+      const results = requests.map(request => requestHostInteraction(session, request, new AbortController().signal));
+      await vi.advanceTimersByTimeAsync(800);
+      pending.get('permission')!();
+      pending.get('question')!();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      pending.get('plan')!();
+      await Promise.all(results);
+      expect(existingStart).toHaveBeenCalledTimes(3);
+      expect(existingEnd).toHaveBeenCalledTimes(3);
+      expect(session.setInteractionListener).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(599);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.abortLane).toHaveBeenCalledExactlyOnceWith(session.id);
+    });
+
+    it('counts plugin setup waits, but resumes before the terminal card is dismissed', async () => {
+      let harness: Awaited<ReturnType<typeof start>>;
+      const bridge = new GhostSetupInteractionBridge({
+        broadcast: (_channel, payload) => harness.service.refreshPendingInteraction((payload as { sessionId: string }).sessionId),
+      });
+      harness = await start(kind, 1_000, false, {
+        hasPendingInteraction: sessionId => bridge.pendingSnapshots(sessionId).length > 0,
+      });
+      const snapshot: GhostSetupInteractionSnapshot = {
+        kind: 'plugin_setup', requestId: 'setup', revision: 1,
+        ghost: { id: 'test-plugin', name: 'Test' }, steps: [],
+      };
+      await vi.advanceTimersByTimeAsync(400);
+      bridge.open(harness.sessionId, snapshot, () => undefined);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      bridge.update({ ...snapshot, revision: 2, terminal: true });
+      bridge.complete(snapshot.requestId);
+      await vi.advanceTimersByTimeAsync(599);
+      expect(harness.abortLane).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.abortLane).toHaveBeenCalledExactlyOnceWith(harness.sessionId);
+      bridge.close(snapshot.requestId, 'done');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(['done', 'error', 'stop', 'dispose'] as const)('cleans up a paused budget on %s', async (ending) => {
+      const harness = await start(kind, 1_000);
+      await vi.advanceTimersByTimeAsync(400);
+      await harness.change('approval', true);
+      if (ending === 'stop') await harness.service.stopRound(harness.groupId);
+      else if (ending === 'dispose') harness.service.dispose();
+      else await harness.service.settleLaneTurn({
+        sessionId: harness.sessionId,
+        activeInputClientId: harness.dispatches[0].clientId,
+        outcome: ending,
+        resultText: ending === 'done' ? '完成' : '',
+        ...(ending === 'error' ? { failureCode: 'RUNTIME_TIMEOUT' as const } : {}),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      const aborted = harness.abortLane.mock.calls.length;
+      await harness.change('approval', false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(harness.abortLane).toHaveBeenCalledTimes(aborted);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+});
 
 describe('botGroupChatService 分工', () => {
   beforeEach(() => {
@@ -654,8 +1143,6 @@ describe('botGroupChatService 分工', () => {
     const plan = await proposePlan(harness, groupId);
     const group = await detailOf(harness, groupId);
 
-    // The plan card is the newest incoming item: the read position seeded from lastReplyAt
-    // covers it, and the unread list counts it (bot-group-chat.md §5 未读).
     const planMessage = group.messages.filter(m => m.authorKind === 'bot').sort((a, b) => b.sequence - a.sequence)[0]!;
     expect(planMessage.kind).toBe('plan');
     expect(group.lastReplyAt).toBe(planMessage.createdAt);
@@ -767,11 +1254,14 @@ describe('botGroupChatService 分工', () => {
   });
 
   it.each([
-    ['NO_MODEL', 'MODEL_UNAVAILABLE'],
-    ['MEMBER_UNAVAILABLE', undefined],
-  ] as const)('preserves the preparation reason %s for a local plan without dispatching', async (errorCode, failureCode) => {
+    ['NO_MODEL', 'MODEL_UNAVAILABLE', 'private preparation details'],
+    ['MEMBER_UNAVAILABLE', undefined, 'private preparation details'],
+    ['LAZY_CREATE_FAILED', 'REMOTE_DEVICE_LIMIT', '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details'],
+    ['LAZY_CREATE_FAILED', 'REMOTE_TOTAL_LIMIT', '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details'],
+    ['LAZY_CREATE_FAILED', undefined, '[REMOTE_AGENT_BUSY] private preparation details'],
+  ] as const)('preserves the preparation reason %s for a local plan without dispatching', async (errorCode, failureCode, message) => {
     const harness = createHarness(() => null, { decidePlan: async () => THREE_STEPS, workDir: fakeWorkDir(),
-      ensureLane: async () => ({ ok: false, errorCode, message: 'private preparation details' }),
+      ensureLane: async () => ({ ok: false, errorCode, message }),
     });
     const groupId = await createGroup(harness);
     const plan = await proposePlan(harness, groupId);
@@ -862,13 +1352,12 @@ describe('botGroupChatService 分工', () => {
     fail = false;
     await harness.service.retryPlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
-    expect(onStepSettled.mock.calls.map(([event]) => [event.botName, event.task, event.outcome, event.planDone])).toEqual([
-      ['咪咪', '策划', 'done', false],
-      ['小满', '设计', 'failed', false],
-      ['小满', '设计', 'done', true],
+    expect(onStepSettled.mock.calls.map(([event]) => [event.botId, event.botName, event.task, event.outcome, event.planDone])).toEqual([
+      ['mimi', '咪咪', '策划', 'done', false],
+      ['xiaoman', '小满', '设计', 'failed', false],
+      ['xiaoman', '小满', '设计', 'done', true],
     ]);
     expect(onStepSettled.mock.calls[0]![0]).toMatchObject({ groupId, groupName: '周末出游', planId: plan.id, position: 0 });
-    // The whole group, so the push can apply the phone's member-visibility rule.
     expect([...onStepSettled.mock.calls[0]![0].memberBotIds].sort()).toEqual(['abu', 'mimi', 'xiaoman']);
   });
 
@@ -916,19 +1405,22 @@ describe('botGroupChatService 分工', () => {
       .toEqual(['加上英文版了']);
   });
 
-  it('checks 「@所有人」 and mention-only groups too; only naming a Bot skips the check', async () => {
+  it('keeps human broadcasts quiet and preserves explicit planning in mention-only groups', async () => {
     const decidePlan = vi.fn(async (_input: PlanDecisionInput) => ({ needsPlan: false }) as PlanDecision);
     const harness = createHarness(() => 'NO_REPLY', { decidePlan });
     const groupId = await createGroup(harness);
     await harness.service.sendMessage({ groupId, text: '@所有人 帮我做个海报', mentions: { all: true, botIds: [] }, clientId: 'all' });
     await waitForIdle(harness, groupId);
-    expect(decidePlan).toHaveBeenCalledTimes(1);
-    expect(harness.dispatches).toHaveLength(3);
+    expect(decidePlan).not.toHaveBeenCalled();
+    expect(harness.dispatches).toHaveLength(0);
     await harness.service.updateGroup({ groupId, replyMode: 'mentioned' });
     await harness.service.sendMessage({ groupId, text: '帮我做个海报', mentions: NONE, clientId: 'quiet' });
     await waitForIdle(harness, groupId);
-    expect(decidePlan).toHaveBeenCalledTimes(2);
-    expect(harness.dispatches).toHaveLength(3);
+    expect(decidePlan).not.toHaveBeenCalled();
+    expect(harness.dispatches).toHaveLength(0);
+    await harness.service.sendMessage({ groupId, text: '帮我做个海报', mentions: NONE, clientId: 'explicit', division: true });
+    await waitForIdle(harness, groupId);
+    expect(decidePlan).toHaveBeenCalledTimes(1);
   });
 
   it('an explicit request whose chosen members all became unavailable says so', async () => {
@@ -948,7 +1440,6 @@ describe('botGroupChatService 分工', () => {
     const plan = await proposePlan(harness, groupId);
     await harness.service.startPlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
-    // 小满 leaves the group before its step.
     h.sqlite!.exec("UPDATE bot_profiles SET status = 'paused' WHERE id = 'xiaoman'");
     await harness.service.continuePlan({ groupId, planId: plan.id });
     let group = await waitForIdle(harness, groupId);
@@ -1061,7 +1552,6 @@ describe('botGroupChatService 分工', () => {
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     await harness.service.startPlan({ groupId, planId: plan.id });
     const group = await waitForIdle(harness, groupId);
-    // The one remaining step finished the plan.
     expect(group.plans.find((row) => row.id === plan.id)!.status).toBe('done');
     expect(await harness.service.editPlanStep({ groupId, planId: plan.id, position: 0, action: 'reassign', botId: 'mimi' }))
       .toMatchObject({ ok: false, errorCode: 'PLAN_CLOSED' });
@@ -1192,12 +1682,10 @@ describe('分工 decision and step brief', () => {
     expect(parsePlanDecision('not json', 'auto', ids)).toBeNull();
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"ghost","task":"x"}]}', 'forced', ids)).toBeNull();
     expect(parsePlanDecision(`{"needsPlan":true,"steps":${JSON.stringify(Array.from({ length: 7 }, () => ({ botId: 'mimi', task: 'x' })))}}`, 'forced', ids)).toBeNull();
-    // One member alone is not a division of work when the host decided on its own.
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"mimi","task":"a"},{"botId":"mimi","task":"b"}]}', 'auto', ids))
       .toEqual({ needsPlan: false });
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"mimi","task":"a"}]}', 'forced', ids))
       .toEqual({ needsPlan: true, steps: [{ botId: 'mimi', task: 'a' }] });
-    // Every step stops for 继续, so one member's consecutive work becomes a single step.
     expect(parsePlanDecision('{"needsPlan":true,"steps":[{"botId":"mimi","task":"写说明"},{"botId":"abu","task":"读说明"},{"botId":"abu","task":"做页面"},{"botId":"mimi","task":"检查"}]}', 'forced', ids))
       .toEqual({ needsPlan: true, steps: [
         { botId: 'mimi', task: '写说明' }, { botId: 'abu', task: '读说明；做页面' }, { botId: 'mimi', task: '检查' },
@@ -1234,7 +1722,6 @@ describe('分工 decision and step brief', () => {
   });
 });
 
-/** Stands in for the attachment store: images get a media address, files keep their path. */
 function fakeAttachments() {
   const commit = vi.fn();
   const discard = vi.fn(async () => undefined);
@@ -1291,7 +1778,6 @@ describe('botGroupChatService attachments', () => {
       expect(call.attachments).toEqual(['photo.png', '需求.pdf']);
       expect(call.prompt).toContain('Attachments listed with a message come with this turn.');
     }
-    // A member's later turns in the round deliver only what it has not seen.
     const later = harness.dispatches.filter((call) => !Array.from(first.values()).includes(call));
     for (const call of later) expect(call.attachments).toEqual([]);
   });

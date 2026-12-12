@@ -1,8 +1,3 @@
-/**
- * Reuse pure projections of immutable history snapshots across view mounts.
- * One result per snapshot; weak keys let the history store's own eviction release it.
- * Every non-message input must be included in dependencies, as with useMemo.
- */
 export function createMessageProjectionCache<K extends object, V>() {
   const snapshots = new WeakMap<K, { dependencies: readonly unknown[]; value: V }>();
   return (snapshot: K, dependencies: readonly unknown[], compute: () => V): V => {

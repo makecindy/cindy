@@ -2,7 +2,6 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-// useSplash 模块依赖三个 renderer context,pure helper 测试只需最小 mock。
 vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => ({}) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/hooks/useUpdateStatus', () => ({ useUpdateStatus: () => ({}) }));
@@ -13,11 +12,6 @@ import {
   splashPhaseForFixture,
 } from '../useSplash';
 
-/**
- * Splash phase fixture 读取点守护(implementation-plan Step 0 WHAT4 guard 三处
- * 之三):`import.meta.env.DEV && VITE_SPLASH_PHASE_FIXTURE`。VITE_* 会被生产
- * 构建烘焙,DEV 短路是硬约束——PROD 忽略 fixture 是 SC-1 的 production-mode 断言。
- */
 describe('readSplashPhaseFixture', () => {
   it('值域冻结为附录 A splash 行 9 值(6 可见态 + 3 失败弹窗)', () => {
     expect([...SPLASH_PHASE_FIXTURE_VALUES]).toEqual([

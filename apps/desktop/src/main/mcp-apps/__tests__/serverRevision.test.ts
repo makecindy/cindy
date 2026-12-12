@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { appServerRevision, McpAppsHost } from '../host.js';
 import type { AppServerConfig } from '../connection.js';
 
-const key = 'a'.repeat(64); // Deliberately invalid test-only vault material.
+const key = 'a'.repeat(64);
 const config: AppServerConfig = {
   id: 'example', url: 'https://mcp.example.invalid', transport: 'http',
   headers: { Authorization: 'Basic invalid-test-only', 'x-api-key': 'fake-test-secret' },
@@ -11,6 +11,7 @@ const config: AppServerConfig = {
 
 function host(readKey: () => string) {
   return new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => ({}), config: () => config, revisionKey: readKey,
     readCard: async () => { throw new Error('unused'); },
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},

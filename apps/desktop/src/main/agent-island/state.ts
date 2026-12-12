@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { groupChatIslandId, type AgentIslandGroupChatInput } from './groupChat.js';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import {
   isCompactingWorkingStatus,
@@ -7,14 +9,27 @@ import {
   type WorkingPhase,
 } from '@cindy/maker-shared';
 import {
+  isTerminalAgentErrorEvent,
+  parseOverloadError,
+  parseOverloadRetryProgress,
   parseReconnectAttemptMessage,
+  parseTerminalRateLimitRetryProgress,
+  TERMINAL_RATE_LIMIT_RETRY_REASON,
+  UPSTREAM_OVERLOAD_REASON,
   type AgentEvent,
   type InteractionRequest,
 } from '@cindy/maker-core';
+import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { DEFAULT_TOOL_ROW_WORDING, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  isSessionErrorAttentionExpired,
+  SESSION_ERROR_ATTENTION_TTL_MS,
+} from '@cindy/maker-shared/session-activity';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
 
@@ -24,6 +39,7 @@ import {
   cloneActivityTextStreamState,
   createActivityTextStreamState,
   normalizeActivityText,
+  normalizeRemoteActivityText,
   type ActivityTextStreamState,
 } from './activityTextStream.js';
 
@@ -54,9 +70,7 @@ export type AgentIslandInteractionRequest =
 export const AGENT_ISLAND_COMPLETION_DWELL_MS = 5_000;
 export const AGENT_ISLAND_ERROR_DWELL_MS = 12_000;
 export const AGENT_ISLAND_REVEAL_DWELL_MS = 5_000;
-// 12s → 8s:完成卡片的 dwell 现在能真正走完(临时会话调度 run 收尾时的 closeSession
-// 不再抹掉条目,见 closeAgentIslandSessionPreservingUnread),不需要再用更长的上限去弥补
-// 「随时可能被整条删掉」。
+const AGENT_ISLAND_SUBTLE_REMINDER_MS = 3_000;
 export const AGENT_ISLAND_COMPLETION_REVEAL_DWELL_MS = 8_000;
 export const AGENT_ISLAND_ERROR_REVEAL_DWELL_MS = 12_000;
 export const AGENT_ISLAND_EXPANDED_MIN_DWELL_MS = 1_000;
@@ -68,10 +82,8 @@ export const AGENT_ISLAND_TOOL_DETAIL_LINGER_MS = 2_000;
 export const AGENT_ISLAND_MESSAGE_PREVIEW_MIN_DWELL_MS = 1_600;
 export const AGENT_ISLAND_FOCUS_VERIFY_TIMEOUT_MS = 1_500;
 const AGENT_ISLAND_FOCUS_NAVIGATION_TIMEOUT_MS = 60_000;
-// 未读的 completed / error 在**灵动岛浮窗**里驻留的上限;超过后即便用户没 ack,
-// 也不再占用展开列表。岛 state 会按 TTL prune;远程绿/红点改订独立的
-// remoteUnreadTerminals 账本,不跟完整会话(含活动文本)一起留下。
-export const AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS = 4 * 60 * 60 * 1_000;
+export const AGENT_ISLAND_COMPLETED_RETENTION_MS = 24 * 60 * 60 * 1_000;
+export const AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS = SESSION_ERROR_ATTENTION_TTL_MS;
 const AGENT_ISLAND_COMPACT_CURRENT_MIN_DWELL_MS = 1_200;
 const AGENT_ISLAND_MEASURED_HEIGHT_MAX = 2_000;
 const AGENT_ISLAND_ACTIVITY_MAX_LINES = 3;
@@ -108,20 +120,40 @@ interface AgentIslandSessionMeta {
   sessionId: string;
   agentKind?: string;
   workingDir?: string | null;
+  projectDir?: string | null;
   title?: string | null;
   workspaceKind?: string | null;
-  /** undefined = not resolved yet; null = not a companion's Session. */
   companion?: AgentIslandCompanionSnapshot | null;
 }
 
 interface ApplyAgentIslandEventOptions {
   suppressCompletionAttention?: boolean;
   preserveCompletionAttention?: boolean;
-  /** Snapshot that permits this terminal error's paired completion event. */
   allowCompletionAfterTerminalError?: boolean;
 }
 
+interface AgentIslandRetryStrings {
+  retrying: string;
+  overload: string;
+  overloadWithoutCount: string;
+  rateLimit: string;
+}
+
+const DEFAULT_RETRY_STRINGS: AgentIslandRetryStrings = {
+  retrying: 'Retrying automatically',
+  overload: 'Model busy — retrying ({{attempt}}/{{maxAttempts}})…',
+  overloadWithoutCount: 'Model busy — retrying automatically…',
+  rateLimit: 'Rate limited — retrying ({{attempt}}/{{maxAttempts}})…',
+};
+
 interface AgentIslandSessionState {
+  groupChat?: {
+    input: AgentIslandGroupChatInput;
+    avatars: AgentIslandCompanionSnapshot[];
+    mentionLabel?: string;
+    lastAlertAt: number | null;
+    lastAlertMention: boolean;
+  };
   completionNotification?: 'silent';
   pendingDeviceCompletionNotification?: boolean;
   sessionId: string;
@@ -130,7 +162,6 @@ interface AgentIslandSessionState {
   projectName: string | null;
   detail: string;
   detailSource: 'tool' | 'status' | 'interaction' | null;
-  /** Localized transient reconnect progress; kept separate from tool/interaction detail. */
   reconnectStatus: string | null;
   workingPhase?: WorkingPhase;
   workingTools: Map<string, WorkingPhase>;
@@ -146,16 +177,20 @@ interface AgentIslandSessionState {
   permissionRequestId: string | null;
   permissionCanAllowForSession: boolean;
   running: boolean;
+  backgroundWork?: boolean;
+  backgroundWorkSignal?: boolean;
   completedUntil: number | null;
   errorUntil: number | null;
-  /** Whether this terminal error belongs to a flow that deliberately emits a paired done. */
+  errorOccurredAt: number | null;
   completionAllowedAfterTerminalError: boolean;
+  completedAt: number | null;
   revealUntil: number | null;
   visibleInteractionSuppressedUntil: number | null;
   interactionRevealDismissed: boolean;
   deferredReveal: boolean;
   deferredRevealReason: 'visible-session' | 'app-focus' | 'queued' | 'manual-dismiss' | null;
   queuedRevealDwellMs: number | null;
+  revealSequence: number;
   unread: boolean;
   activityLines: AgentIslandActivityLine[];
   activitySeq: number;
@@ -167,25 +202,23 @@ interface AgentIslandSessionState {
   } | null;
   messagePreviewQueue: AgentIslandActivityLine[];
   startedAt: number;
-  /**
-   * Sidebar-style sort clock: the latest user/scheduler prompt accepted for
-   * this session. Agent replies, streaming text and tool progress must not
-   * bump it. Sessions first observed through an agent event use startedAt as
-   * the same fallback role as the sidebar's `userSendAt ?? updatedAt`.
-   */
   sortActivityAt: number;
   lastActivityAt: number;
-  /**
-   * 无碰撞的卡片身份代数(全局单调不复用):只在真正换卡(新一轮 / 新失败 / 新完成)时
-   * 推进,记账 / 样式事件不推进 —— 毫秒时间戳同毫秒会撞(review P1),无差别推进又会把
-   * 收尾记账当成换卡(review P1 后续)。
-   */
   activityGeneration: number;
-  /**
-   * 非 null = 镜像另一台设备(device-link「我控制它」)上运行的任务,生命周期由
-   * {@link syncAgentIslandDeviceSessions} 的输入决定;本机 Maker 事件不会触达它。
-   */
   sourceDeviceId: string | null;
+  sourceCompletionToken?: string;
+  sidebarHidden?: boolean;
+  companionChat?: { unread: boolean; token: string };
+}
+
+const completionTokenEpoch = randomUUID();
+
+export function agentIslandCompletionToken(session: AgentIslandSessionState): string | undefined {
+  if (session.groupChat) return undefined;
+  if (session.phase !== 'completed') return undefined;
+  if (session.companionChat) return session.companionChat.unread ? session.companionChat.token : undefined;
+  return session.sourceDeviceId ? session.sourceCompletionToken
+    : `${completionTokenEpoch}:${session.activityGeneration}`;
 }
 
 export interface AgentIslandUserPromptRollbackToken {
@@ -193,11 +226,8 @@ export interface AgentIslandUserPromptRollbackToken {
   session: AgentIslandSessionState | null;
 }
 
-/**
- * Mutable reducer state for the island. It stays in main so the renderer only
- * receives a display-ready snapshot and does no product-state arbitration.
- */
 export interface AgentIslandState {
+  subtleReminders: boolean;
   sessions: Map<string, AgentIslandSessionState>;
   isMouseInMenuBarZone: boolean;
   isMouseInExpandedPanel: boolean;
@@ -216,9 +246,6 @@ export interface AgentIslandState {
   transientRevealQueue: string[];
   pendingFocusSessionId: string | null;
   pendingFocusDismissOnAck: boolean;
-  // Short grace for a renderer ack before OS focus settles. Navigation itself
-  // may take longer (for example a renderer reload); its bounded deadline is
-  // derived from this timestamp by pendingFocusNavigationExpiresAt.
   pendingFocusUntil: number | null;
   lastDisplayMode: AgentIslandDisplayState['mode'] | null;
   lastDisplayPolicy: AgentIslandDisplayPolicy | null;
@@ -229,14 +256,12 @@ export interface AgentIslandState {
   compactCurrentSessionId: string | null;
   compactCurrentUntil: number | null;
   strings: AgentIslandStrings;
-  /** 工具状态文案的措辞实现:默认共享包中文表,service 注入本地化版(lazy t())。 */
+  retryStrings: AgentIslandRetryStrings;
   toolWording: ToolRowWording;
-  /**
-   * 远程侧栏绿/红点的未读账本。岛面 TTL 只决定浮窗还显不显,不删这里。
-   * 条目只保留 phase / lastActivityAt,不含活动文本;resetRuntimeState 会清掉
-   * (进程重启后靠 localDb 兜底补发收尾包)。
-   */
   remoteUnreadTerminals: Map<string, AgentIslandRemoteUnreadTerminal>;
+  turnInboxPolicies: Map<string, { policy: 'silent' | 'notify'; at: number }>;
+  displaySuppressedSessionIds: Set<string>;
+  sidebarHiddenSessionIds: Set<string>;
 }
 
 export interface AgentIslandRemoteUnreadTerminal {
@@ -246,20 +271,23 @@ export interface AgentIslandRemoteUnreadTerminal {
   lastActivityAt: number;
 }
 
-// 卡片身份的无碰撞活动代数:全局单调递增、不复用。不要退回毫秒时间戳 —— 重试在同一
-// 毫秒内再落新终态时时间戳会撞上(review P1),旧点击会误处置新提醒。
 let agentIslandActivityGeneration = 0;
+let agentIslandRevealSequence = 0;
 
 function nextActivityGeneration(): number {
   return ++agentIslandActivityGeneration;
 }
 
-/** 活动时间戳照常推进;卡片身份不动 —— 记账 / 样式事件不得驱逐被点击的卡(review P1)。 */
 function touchSessionActivity(session: AgentIslandSessionState, now: number): void {
   session.lastActivityAt = now;
 }
 
-/** 新一轮 / 新失败 / 新完成真正换卡时推进身份代数,被点击的旧卡随之失效。 */
+function markSessionError(session: AgentIslandSessionState, now: number): void {
+  session.running = false;
+  session.phase = 'error';
+  session.errorOccurredAt = now;
+}
+
 function replaceAgentIslandCard(session: AgentIslandSessionState, now: number): void {
   session.lastActivityAt = now;
   session.activityGeneration = nextActivityGeneration();
@@ -267,6 +295,7 @@ function replaceAgentIslandCard(session: AgentIslandSessionState, now: number): 
 
 export function createAgentIslandState(): AgentIslandState {
   return {
+    subtleReminders: false,
     sessions: new Map(),
     isMouseInMenuBarZone: false,
     isMouseInExpandedPanel: false,
@@ -295,8 +324,12 @@ export function createAgentIslandState(): AgentIslandState {
     compactCurrentSessionId: null,
     compactCurrentUntil: null,
     strings: { ...DEFAULT_AGENT_ISLAND_STRINGS },
+    retryStrings: DEFAULT_RETRY_STRINGS,
     toolWording: DEFAULT_TOOL_ROW_WORDING,
     remoteUnreadTerminals: new Map(),
+    turnInboxPolicies: new Map(),
+    displaySuppressedSessionIds: new Set(),
+    sidebarHiddenSessionIds: new Set(),
   };
 }
 
@@ -331,11 +364,14 @@ export function resetAgentIslandState(state: AgentIslandState): void {
   state.compactCurrentUntil = fresh.compactCurrentUntil;
   state.strings = fresh.strings;
   state.remoteUnreadTerminals = fresh.remoteUnreadTerminals;
-  // toolWording 是注入的配置(非会话状态),reset 时保留,避免退回默认中文表。
+  state.turnInboxPolicies = fresh.turnInboxPolicies;
+  state.displaySuppressedSessionIds = fresh.displaySuppressedSessionIds;
+  state.sidebarHiddenSessionIds = fresh.sidebarHiddenSessionIds;
 }
 
-export function setAgentIslandStrings(state: AgentIslandState, strings: AgentIslandStrings): void {
+export function setAgentIslandStrings(state: AgentIslandState, strings: AgentIslandStrings, retryStrings?: AgentIslandRetryStrings): void {
   state.strings = { ...strings };
+  if (retryStrings) state.retryStrings = retryStrings;
 }
 
 export function setAgentIslandToolWording(state: AgentIslandState, wording: ToolRowWording): void {
@@ -487,8 +523,6 @@ export function requestAgentIslandManualCollapse(state: AgentIslandState, now: n
   state.collapseAt = null;
   state.protectedDismissPending = false;
   state.hoverCooldownUntil = now + AGENT_ISLAND_HOVER_SHORT_COOLDOWN_MS;
-  // Keep current pointer-zone flags. Hover expand only re-arms after leave+re-enter,
-  // so clicking the original compact position does not immediately pop the island open again.
   return changed;
 }
 
@@ -525,7 +559,7 @@ export function applyAgentIslandUserPrompt(
   now: number,
 ): boolean {
   const text = normalizeActivityText(prompt);
-  if (!text) return false;
+  if (!text || isSyntheticTriggerText(text)) return false;
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
   markSessionRunning(state, session, now);
@@ -539,7 +573,7 @@ export function applyAgentIslandUserPrompt(
   session.currentToolUseId = null;
   session.toolDetailUntil = null;
   clearAssistantStream(session);
-  const line = appendActivityLine(session, 'user', text);
+  const line = appendNormalizedActivityLine(session, 'user', text);
   if (line) enqueueMessagePreview(session, line, now);
   session.sortActivityAt = now;
   replaceAgentIslandCard(session, now);
@@ -561,8 +595,6 @@ export function rollbackAgentIslandUserPrompt(
   state: AgentIslandState,
   token: AgentIslandUserPromptRollbackToken,
 ): void {
-  // 只还原该 session 自己的条目和它自己的 reveal 归属。禁止整份写回
-  // activeTransientSessionId / reveal queue,否则会盖掉其它 session。
   if (token.session) {
     const restored = cloneSession(token.session);
     state.sessions.set(token.sessionId, restored);
@@ -578,6 +610,7 @@ function restoreSessionScopedReveal(
   session: AgentIslandSessionState,
   now: number,
 ): void {
+  if (isSessionDisplaySuppressed(state, session)) return;
   const sessionId = session.sessionId;
   const wantsActive = session.revealUntil != null
     && session.revealUntil > now
@@ -616,33 +649,37 @@ export function applyAgentIslandEvent(
   options: ApplyAgentIslandEventOptions = {},
 ): boolean {
   if (!isIslandRelevantEvent(event)) return false;
-  // A claimed done/status pair only seals one SDK turn. The product turn is
-  // still running, so do not create/update an island entry or trigger any
-  // completion transition here; the unclaimed terminal tail will do that.
   if (isTurnContinuationBoundaryEvent(event)) return false;
   const parentToolUseId = asRecord(event.data)?.parentToolUseId;
   const foreground = event.turnScope !== 'background' && !(typeof parentToolUseId === 'string' && isSubagentParentToolUseId(parentToolUseId));
   if (event.type === 'thinking' && !foreground) return false;
+  const isRetryNotice = event.type === 'error' && !isTerminalAgentErrorEvent(event);
+  if (isRetryNotice && (!foreground || !state.sessions.get(meta.sessionId)?.running)) return false;
   const assistantText = event.type === 'text' ? assistantTextFromEvent(event) : null;
   if (event.type === 'text' && !assistantText) return false;
+  if (event.turnScope === 'background' && meta.agentKind === 'acp'
+    && !state.sessions.get(meta.sessionId)?.running) return false;
 
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
   if (event.type === 'compact_boundary') {
     if (!foreground || !session.running || session.workingPhase !== 'compacting') return false;
+    session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
     return true;
   }
   if (event.type === 'thinking') {
-    // Observe only the event kind. Repeated reasoning deltas neither change
-    // public status nor wake the roster/resource subscribers.
-    if (!session.running || session.workingPhase === 'thinking' || session.workingPhase?.startsWith('reviewing-')) return false;
+    if (!session.running || session.workingPhase?.startsWith('reviewing-')) return false;
+    const recovered = session.reconnectStatus !== null && Boolean(assistantTextFromEvent(event)?.trim());
+    if (session.workingPhase === 'thinking' && !recovered) return false;
+    if (recovered) session.reconnectStatus = null;
     session.workingPhase = 'thinking';
     touchSessionActivity(session, now);
     return true;
   }
-  if (event.type !== 'error') {
+  if (foreground && event.type !== 'error'
+    && (event.type !== 'status' || asRecord(event.data)?.isRunning === false)) {
     session.reconnectStatus = null;
   }
   touchSessionActivity(session, now);
@@ -671,6 +708,8 @@ export function applyAgentIslandEvent(
       return true;
     }
     if (isRunning === true) {
+      state.turnInboxPolicies.delete(session.sessionId);
+      session.backgroundWork = false;
       if (!session.running) { session.workingPhase = 'thinking'; session.workingTools.clear(); }
       if (isCompactingWorkingStatus(status)) session.workingPhase = 'compacting';
       else if (status && session.workingPhase === 'compacting') session.workingPhase = 'thinking';
@@ -717,9 +756,6 @@ export function applyAgentIslandEvent(
       ? formatIslandToolDetail(toolName, toolInput, { wording: state.toolWording }, data ?? undefined)
       : firstNonEmptyString(data?.description, data?.toolDescription);
     markSessionRunning(state, session, now);
-    if (toolUseId) {
-      dismissPendingInteraction(state, session, toolUseId, now, { requirePending: true });
-    }
     if (session.pendingInteractionIds.size > 0) {
       session.currentToolUseId = null;
       session.toolDetailUntil = null;
@@ -760,12 +796,11 @@ export function applyAgentIslandEvent(
   if (event.type === 'done') {
     clearAssistantStream(session);
     session.running = false;
+    session.backgroundWork = false;
     session.currentToolUseId = null;
     session.toolDetailUntil = null;
-    // Codex ask_user / plan_review can outlive a successful turn. Permission
-    // cards belong to the dead turn and must not keep the island waiting.
     for (const [requestId, kind] of [...session.pendingInteractionKinds.entries()]) {
-      if (kind === 'ask_user_question' || kind === 'plan_review') continue;
+      if (kind === 'ask_user_question' || kind === 'plan_review' || kind === 'input_handoff') continue;
       dismissPendingInteraction(state, session, requestId, now, {
         requirePending: true,
         pruneIfIdle: false,
@@ -791,32 +826,26 @@ export function applyAgentIslandEvent(
       suppressAttention: options.suppressCompletionAttention === true,
       preserveAttention: options.preserveCompletionAttention === true,
     });
+    if (session.sourceDeviceId === null && !session.groupChat && session.phase === 'completed') {
+      const policy = event.agentMeta?.turnInboxPolicy;
+      state.turnInboxPolicies.delete(session.sessionId);
+      if (policy === 'silent' || policy === 'notify') {
+        state.turnInboxPolicies.set(session.sessionId, { policy, at: now });
+      }
+    }
     return true;
   }
 
   if (event.type === 'error') {
     const data = asRecord(event.data);
-    const isTerminal = typeof data?.isTerminal === 'boolean'
-      ? data.isTerminal
-      : typeof data?.willRetry === 'boolean'
-        ? !data.willRetry
-        : true;
-    if (!isTerminal) {
-      const message = typeof data?.message === 'string' ? data.message : '';
-      const reconnectAttempt = parseReconnectAttemptMessage(message);
-      session.reconnectStatus = reconnectAttempt
-        ? formatReconnectStatus(
-            state.strings.networkReconnecting,
-            reconnectAttempt.attempt,
-            reconnectAttempt.maxAttempts,
-          )
-        : null;
+    if (isRetryNotice) {
+      session.reconnectStatus = formatIslandRetryStatus(state, data);
       return true;
     }
     session.reconnectStatus = null;
     clearAssistantStream(session);
-    session.running = false;
-    session.phase = 'error';
+    markSessionError(session, now);
+    session.completedAt = null;
     session.interactionKind = undefined;
     session.pendingInteractionIds.clear();
     clearPendingInteractionMetadata(session);
@@ -825,8 +854,6 @@ export function applyAgentIslandEvent(
     session.interactionRevealDismissed = false;
     session.currentToolUseId = null;
     session.toolDetailUntil = null;
-    // Known terminal reasons use Agent Island's localized string bundle; the
-    // producer message remains diagnostic context. Unknown errors keep their detail.
     const isToolLoopError = data?.reason === 'tool_use_loop_detected';
     session.detail = data?.reason === 'output-limit'
       ? state.strings.outputLimit
@@ -840,12 +867,8 @@ export function applyAgentIslandEvent(
     session.errorUntil = now + AGENT_ISLAND_ERROR_DWELL_MS;
     session.completionAllowedAfterTerminalError = options.allowCompletionAfterTerminalError === true;
     session.completedUntil = null;
-    // 报错必须挂未读:smart suppress(用户正停在该会话)只抑制自动展开,不代表
-    // 用户真的看到了报错内容。unread 只能由显式已读 ack(renderer 确认报错 UI
-    // 真实展示给用户)清除,否则条目会在 errorUntil 过期后被 prune 静默删除。
     requestAttentionReveal(state, session, now, AGENT_ISLAND_ERROR_REVEAL_DWELL_MS, { forceUnread: true });
     syncRemoteUnreadTerminal(state, session);
-    // 新失败真正换卡:被点击的旧卡随之失效。
     replaceAgentIslandCard(session, now);
     return true;
   }
@@ -894,7 +917,9 @@ export function applyAgentIslandInteractionRequest(
   session.errorUntil = null;
   session.visibleInteractionSuppressedUntil = null;
   session.interactionRevealDismissed = false;
-  deferActiveTransientReveal(state, 'queued');
+  if (!isSessionDisplaySuppressed(state, session)) {
+    deferActiveTransientReveal(state, 'queued');
+  }
   requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
   syncVisibleInteractionSuppression(state, now);
   replaceAgentIslandCard(session, now);
@@ -908,10 +933,6 @@ export function applyAgentIslandInteractionDismissed(
 ): void {
   const session = state.sessions.get(sessionId);
   if (!session) return;
-  // Dismissal broadcasts can arrive after the turn has already completed
-  // (plugin setup intentionally keeps terminal UI visible for a short grace).
-  // A request that is no longer pending must not clear newer completion/error
-  // attention.
   dismissPendingInteraction(state, session, requestId, now, { requirePending: true });
 }
 
@@ -938,9 +959,6 @@ function dismissPendingInteraction(
   session.interactionKind = undefined;
   session.visibleInteractionSuppressedUntil = null;
   session.interactionRevealDismissed = false;
-  // 未读归属 error 本身而非交互请求:错误善后时 maker 侧会撤销 pending 权限/提问,
-  // 这里若无条件清 unread,刚挂上的 error 未读会被吞掉、条目随后被静默删除;
-  // 同理,error 的自动展开(12s reveal)也不该被交互撤销打断。
   const preserveErrorUnread = session.phase === 'error' && session.unread;
   if (!preserveErrorUnread) {
     session.revealUntil = null;
@@ -967,33 +985,14 @@ function dismissPendingInteraction(
     session.phase = 'error';
     return;
   }
-  // errorUntil 已过期但未读的 error 账本仍在,不能删 —— 岛面 TTL 只影响展示。
   if (preserveErrorUnread) return;
-  // done 会先清死 turn 的 permission，再记 completed。这里若立刻 prune，
-  // 后续 complete 只能改到已脱离 state.sessions 的孤儿对象，岛面丢完成态。
   if (options.pruneIfIdle === false) return;
+  if (session.backgroundWorkSignal) return;
   state.sessions.delete(session.sessionId);
 }
 
-/**
- * 已读 ack 的处理结果。原 boolean 返回把「state 有变化」与「为什么没变化」压成一个值,
- * 调用方无法区分「会话不存在(可以给远端发收尾包)」和「error 免疫(绝不能发收尾包,
- * 否则手机端红点被 passive 清掉)」——已读回执的确定性收敛(service 层
- * forceClearSession)依赖这个区分。
- *   - 'cleared'      有未读 / dwell / reveal 状态被清掉,调用方应 publish。
- *   - 'noop'         会话在但本来就没有可清的状态(重复 ack 等),无需 publish。
- *   - 'not-found'    state 里没有该会话(重启丢失 / 条目已过期删除)。
- *   - 'error-immune' 未读 error 对 passive ack 免疫,state 未动。
- */
 export type AgentIslandSessionReadAckResult = 'cleared' | 'noop' | 'not-found' | 'error-immune';
 
-/**
- * 灵动岛上一张未读完成 / 报错卡的身份。点击时记下,导航落地后再比对:新一轮、新的失败
- * 或新的完成(真正换卡)都会改变它,旧点击因此不会处置后来的提醒;失败 turn 的收尾记账
- * 事件保留同一张卡、不改身份。身份用无碰撞的活动代数而非毫秒时间戳,同毫秒内的新终态
- * 也拉得开。
- * 只认本机会话当前展示的未读终态;运行中、等待交互或只剩远程账本时返回 null。
- */
 export function readAgentIslandUnreadTerminalStamp(
   state: AgentIslandState,
   sessionId: string,
@@ -1010,10 +1009,14 @@ export function acknowledgeAgentIslandSessionRead(
   options: { source?: 'passive' | 'explicit' } = {},
 ): AgentIslandSessionReadAckResult {
   const session = state.sessions.get(sessionId);
-  const unread = state.remoteUnreadTerminals.get(sessionId);
-  // 未读 error 订账本,不订当前 live phase。新一轮 running 时 session.phase 已不是
-  // error,但用户仍可能没看过那次报错;passive 必须先看账本,否则聚焦/路由可见会把
-  // 旧红点清掉。
+  let unread = state.remoteUnreadTerminals.get(sessionId);
+  if (unread && isExpiredErrorUnreadTerminal(unread, now)) {
+    clearRemoteUnreadTerminal(state, sessionId);
+    unread = undefined;
+  }
+  if (session && isExpiredErrorSession(session, now) && session.unread) {
+    session.unread = false;
+  }
   if (options.source === 'passive' && (
     unread?.phase === 'error' || (session?.phase === 'error' && session.unread)
   )) {
@@ -1040,8 +1043,7 @@ export function acknowledgeAgentIslandSessionRead(
   if (session.phase === 'completed') session.completedUntil = null;
   if (session.phase === 'error') session.errorUntil = null;
 
-  // 其它设备的任务只随同步输入增删;这里删掉的话,下一次同步会把它当作新条目重新挂回未读。
-  if (session.sourceDeviceId === null && !isSessionVisible(session, now)) {
+  if (session.sourceDeviceId === null && canDropIdleSession(session, now)) {
     state.sessions.delete(sessionId);
     return 'cleared';
   }
@@ -1049,6 +1051,67 @@ export function acknowledgeAgentIslandSessionRead(
   return wasUnread || hadDeferredReveal || hadReveal || hadCompletionDwell || hadErrorDwell
     ? 'cleared'
     : 'noop';
+}
+
+export function setAgentIslandSessionBackgroundWork(
+  state: AgentIslandState,
+  meta: AgentIslandSessionMeta,
+  active: boolean,
+  now: number,
+  options: { turnStarting?: boolean } = {},
+): boolean {
+  if (active) {
+    const existing = state.sessions.get(meta.sessionId);
+    if (existing && (existing.running || existing.pendingInteractionIds.size > 0)) {
+      existing.backgroundWorkSignal = true;
+      return false;
+    }
+    const session = getOrCreateSession(state, meta, now);
+    applyMeta(session, meta);
+    session.backgroundWorkSignal = true;
+    startSessionBackgroundWork(state, session, now);
+    return true;
+  }
+  const session = state.sessions.get(meta.sessionId);
+  if (session) session.backgroundWorkSignal = false;
+  if (!session?.backgroundWork) return false;
+  session.backgroundWork = false;
+  if (!session.running) return false;
+  if (options.turnStarting) {
+    session.running = false;
+    return true;
+  }
+  if (session.pendingInteractionIds.size > 0) {
+    session.running = false;
+    return true;
+  }
+  return completeAgentIslandSessionWithoutAttention(state, meta.sessionId, now, {
+    preserveAttention: session.unread,
+  });
+}
+
+export function resumeAgentIslandBackgroundWork(state: AgentIslandState, now: number): boolean {
+  let changed = false;
+  for (const session of state.sessions.values()) {
+    if (!session.backgroundWorkSignal || session.running || session.pendingInteractionIds.size > 0) continue;
+    startSessionBackgroundWork(state, session, now);
+    changed = true;
+  }
+  return changed;
+}
+
+function startSessionBackgroundWork(
+  state: AgentIslandState,
+  session: AgentIslandSessionState,
+  now: number,
+): void {
+  markSessionRunning(state, session, now);
+  session.backgroundWork = true;
+  session.phase = 'running';
+  session.interactionKind = undefined;
+  session.workingPhase = 'processing';
+  session.workingTools.clear();
+  touchSessionActivity(session, now);
 }
 
 export function completeAgentIslandSessionWithoutAttention(
@@ -1073,7 +1136,7 @@ export function completeAgentIslandSessionWithoutAttention(
     preserveAttention: options.preserveAttention,
   });
 
-  if (!isSessionVisible(session, now)) {
+  if (canDropIdleSession(session, now)) {
     if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
     state.sessions.delete(sessionId);
     removeQueuedTransientReveal(state, sessionId);
@@ -1095,10 +1158,14 @@ export function markAgentIslandSessionAttention(
 export function hasAgentIslandSessionAttention(
   state: AgentIslandState,
   sessionId: string,
+  now?: number,
 ): boolean {
-  if (state.remoteUnreadTerminals.has(sessionId)) return true;
+  const unread = state.remoteUnreadTerminals.get(sessionId);
+  if (unread && !(now !== undefined && isExpiredErrorUnreadTerminal(unread, now))) return true;
   const session = state.sessions.get(sessionId);
-  return session ? session.unread || isAttentionSession(session) : false;
+  if (!session) return false;
+  if (now !== undefined && isExpiredErrorSession(session, now)) return false;
+  return session.unread || isAttentionSession(session);
 }
 
 function forgetAgentIslandSession(state: AgentIslandState, sessionId: string): void {
@@ -1115,6 +1182,7 @@ function forgetAgentIslandSession(state: AgentIslandState, sessionId: string): v
 }
 
 export function removeAgentIslandSession(state: AgentIslandState, sessionId: string): void {
+  state.turnInboxPolicies.delete(sessionId);
   clearRemoteUnreadTerminal(state, sessionId);
   forgetAgentIslandSession(state, sessionId);
 }
@@ -1123,6 +1191,7 @@ export type AgentIslandDeviceSessionEventKind = 'done' | 'error' | 'needs-reply'
 
 export interface AgentIslandDeviceSessionEvent {
   sessionId: string;
+  deviceId: string;
   title: string | null;
   deviceName: string | null;
   kind: AgentIslandDeviceSessionEventKind;
@@ -1130,9 +1199,7 @@ export interface AgentIslandDeviceSessionEvent {
 
 export interface AgentIslandDeviceSessionSyncResult {
   changed: boolean;
-  /** 本次首次出现的条目(连接时补发 / 范围刚扩大):只进列表,不弹出、不响铃。 */
   baselineSessionIds: string[];
-  /** 本次观察到的真实状态跃迁,供关闭灵动岛时的桌面通知使用。 */
   events: AgentIslandDeviceSessionEvent[];
 }
 
@@ -1142,18 +1209,10 @@ export function isAgentIslandDeviceSession(state: AgentIslandState, sessionId: s
   return (state.sessions.get(sessionId)?.sourceDeviceId ?? null) !== null;
 }
 
-/**
- * 用其它设备任务的完整镜像覆盖岛上的设备条目(输入已按侧栏「任务范围」裁剪)。
- *
- * 只有观察到的跃迁(running / needs-interaction → completed / error,或进入
- * needs-interaction)才弹出并产出通知事件;首次出现的条目按当前状态静默挂上,
- * 避免连接设备或切换范围时把对方已有的未读一次性弹出来。
- */
 export function syncAgentIslandDeviceSessions(
   state: AgentIslandState,
   inputs: readonly AgentIslandRemoteSessionInput[],
   now: number,
-  /** Display identity of a remote companion chat; must return a stable object per identity. */
   resolveCompanion: (input: AgentIslandRemoteSessionInput) => AgentIslandCompanionSnapshot | null = () => null,
 ): AgentIslandDeviceSessionSyncResult {
   const result: AgentIslandDeviceSessionSyncResult = { changed: false, baselineSessionIds: [], events: [] };
@@ -1166,9 +1225,10 @@ export function syncAgentIslandDeviceSessions(
   }
   for (const input of inputs) {
     const existing = state.sessions.get(input.sessionId);
-    // 同一 id 已是本机任务时以本机事件流为准。
     if (existing && existing.sourceDeviceId === null) continue;
     const previous = existing ? existing.phase : null;
+    const wasSidebarHidden = existing?.sidebarHidden === true;
+    const wasSuppressed = existing ? isSessionDisplaySuppressed(state, existing) : false;
     const session = existing ?? getOrCreateSession(state, { sessionId: input.sessionId }, now);
     if (!existing) {
       session.sourceDeviceId = input.deviceId;
@@ -1178,6 +1238,16 @@ export function syncAgentIslandDeviceSessions(
     if (applyDeviceSessionMeta(session, input, resolveCompanion(input))) result.changed = true;
     const waitingForCompletionNotification = session.pendingDeviceCompletionNotification === true;
     const transition = applyDeviceSessionPhase(state, session, input, previous, now);
+    if (
+      existing
+      && wasSidebarHidden
+      && session.sidebarHidden !== true
+      && wasSuppressed
+      && !isSessionDisplaySuppressed(state, session)
+      && previous === input.phase
+    ) {
+      result.baselineSessionIds.push(input.sessionId);
+    }
     if (input.phase === 'completed') {
       const observedCompletion = transition.event === 'done' || waitingForCompletionNotification;
       session.pendingDeviceCompletionNotification = input.completionNotification === 'pending' && observedCompletion;
@@ -1190,6 +1260,7 @@ export function syncAgentIslandDeviceSessions(
     if (transition.event) {
       result.events.push({
         sessionId: input.sessionId,
+        deviceId: input.deviceId,
         title: input.title,
         deviceName: input.deviceName,
         kind: transition.event,
@@ -1204,20 +1275,24 @@ function applyDeviceSessionMeta(
   input: AgentIslandRemoteSessionInput,
   companion: AgentIslandCompanionSnapshot | null,
 ): boolean {
-  // A companion's home folder on that computer is not a project; its group is the context.
   const project = companion
     ? companion.groupName ?? null
-    : projectNameFromWorkingDir(input.workingDir, input.workspaceKind);
+    : projectNameForSession(input);
   const projectName = [project, input.deviceName].filter(Boolean).join(' · ') || null;
-  const agentKind = dbToMakerAgentKind(input.agentKind);
+  const agentKind = dbToMakerEngineKind(input.agentKind);
+  const sidebarHidden = input.sidebarHidden === true;
   const changed = session.title !== input.title
+    || session.sourceCompletionToken !== input.completionToken
     || session.companion !== companion
     || session.projectName !== projectName
-    || session.agentKind !== agentKind;
+    || session.agentKind !== agentKind
+    || (session.sidebarHidden === true) !== sidebarHidden;
   session.title = input.title;
+  session.sourceCompletionToken = input.completionToken;
   session.companion = companion;
   session.projectName = projectName;
   session.agentKind = agentKind;
+  session.sidebarHidden = sidebarHidden || undefined;
   return changed;
 }
 
@@ -1239,50 +1314,64 @@ function applyDeviceSessionPhase(
         session.phase = 'running';
         session.sortActivityAt = now;
       }
-      const changed = entering || session.detail !== input.detail || session.workingPhase !== workingPhase;
+      const detail = normalizeRemoteActivityText(input.detail, input.summaryFormat);
+      const changed = entering || session.detail !== detail || session.workingPhase !== workingPhase;
       session.workingPhase = workingPhase;
-      session.detail = input.detail;
-      session.detailSource = input.detail ? 'status' : null;
+      session.detail = detail;
+      session.detailSource = detail ? 'status' : null;
       if (changed) touchSessionActivity(session, now);
       return { changed, event: null };
     }
     case 'needs-interaction': {
       const entering = previous !== 'needs-interaction';
+      const previousInteractionKind = session.interactionKind;
+      const previousDetail = session.detail;
       if (entering) {
         clearDeviceSessionInteraction(session);
         markSessionRunning(state, session, now);
         session.pendingInteractionIds.add(DEVICE_SESSION_INTERACTION_ID);
         session.phase = 'needs-interaction';
+        session.interactionKind = input.interactionKind;
         touchSessionActivity(session, now);
         if (previous !== null) {
-          deferActiveTransientReveal(state, 'queued');
+          if (!isSessionDisplaySuppressed(state, session)) {
+            deferActiveTransientReveal(state, 'queued');
+          }
           requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
         } else {
-          // 首次出现时已在等待:按「已收起」挂进列表,不自动展开交互卡。
           session.interactionRevealDismissed = true;
         }
       }
       const changed = entering
-        || session.interactionKind !== input.interactionKind
-        || session.detail !== input.detail;
+        || previousInteractionKind !== input.interactionKind
+        || previousDetail !== input.detail;
       session.interactionKind = input.interactionKind;
       session.detail = input.detail;
       session.detailSource = 'interaction';
+      if (
+        !entering
+        && previousInteractionKind !== input.interactionKind
+        && input.interactionKind === 'ask_user_question'
+        && !isSessionDisplaySuppressed(state, session)
+      ) {
+        session.interactionRevealDismissed = false;
+        deferActiveTransientReveal(state, 'queued');
+        requestAttentionReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
+        syncVisibleInteractionSuppression(state, now);
+      }
       if (entering) syncVisibleInteractionSuppression(state, now);
       return { changed, event: entering && previous !== null ? 'needs-reply' : null };
     }
     case 'completed': {
       const silent = input.completionNotification === 'silent';
       if (previous === 'completed' && (!silent || session.completionNotification === 'silent')) {
-        return { changed: mirrorDeviceSessionSummary(session, input.detail), event: null };
+        return { changed: mirrorDeviceSessionSummary(session, input, state.strings.done), event: null };
       }
       clearDeviceSessionInteraction(session);
       session.running = false;
       touchSessionActivity(session, now);
-      // 先换掉上一轮的摘要,且必须先于 complete:有摘要可显示时就不再补「完成」占位。
       session.activityLines = [];
-      mirrorDeviceSessionSummary(session, input.detail);
-      // 对方设备已经仲裁过终态,这里不再套本机「报错后的配对 done」保护。
+      mirrorDeviceSessionSummary(session, input, state.strings.done);
       session.completionAllowedAfterTerminalError = true;
       completeAgentIslandSession(state, session, now, observed && !silent
         ? { suppressAttention: false, preserveAttention: false }
@@ -1292,8 +1381,7 @@ function applyDeviceSessionPhase(
     case 'error': {
       if (previous === 'error') return { changed: false, event: null };
       clearDeviceSessionInteraction(session);
-      session.running = false;
-      session.phase = 'error';
+      markSessionError(session, now);
       session.detail = input.detail;
       session.detailSource = input.detail ? 'status' : null;
       session.completedUntil = null;
@@ -1309,20 +1397,15 @@ function applyDeviceSessionPhase(
   }
 }
 
-/**
- * 设备任务不同步对话,只带对方岛上算好的一行摘要,不带消息角色。记成状态行(不冒充
- * 回复):完成卡片取它当文案,连续更新原地替换;没有摘要时才退回「完成」。
- */
-function mirrorDeviceSessionSummary(session: AgentIslandSessionState, detail: string): boolean {
-  const text = normalizeActivityText(detail);
+function mirrorDeviceSessionSummary(session: AgentIslandSessionState, input: AgentIslandRemoteSessionInput, fallback: string): boolean {
+  const text = normalizeRemoteActivityText(input.detail, input.summaryFormat) || fallback;
   const last = session.activityLines.at(-1);
-  if (!text || (last?.kind === 'status' && last.text === text)) return false;
-  appendActivityLine(session, 'status', text);
+  if (last?.kind === 'status' && last.text === text) return false;
+  appendNormalizedActivityLine(session, 'status', text);
   return true;
 }
 
 function clearDeviceSessionInteraction(session: AgentIslandSessionState): void {
-  // 与本机交互撤销同口径:等待交互的注意力随交互结束一起放下。
   if (session.pendingInteractionIds.size > 0) session.unread = false;
   session.pendingInteractionIds.clear();
   clearPendingInteractionMetadata(session);
@@ -1335,23 +1418,6 @@ function clearDeviceSessionInteraction(session: AgentIslandSessionState): void {
   }
 }
 
-/**
- * 会话**进程**关闭:落下运行态,但保留仍需展示的通知条目。
- *
- * 为什么不能直接删:临时会话调度(非 heartbeat、非 persistentSession)在 run 终态之后
- * 立刻 closeSession(`scheduler-host/runner.ts` 的 fire finally),而完成卡片本该在岛上
- * 停留数秒。直接删条目会让刚弹出的卡片当场消失 —— 而且不是被别的内容顶掉,是整条记录
- * 没了,用户看到的就是「弹了一下就收起」。通知是**已发生事件的记录**,生命周期不该绑在
- * agent session 句柄上。
- *
- * 判据复用 `isSessionVisible`:仍需在岛上展示(TTL 内的未读终态 / dwell 未走完 /
- * 有 pending 交互)就留着。过了岛面 TTL 的未读终态会先写入独立账本再删岛 state;
- * 若岛条目已经不在(TTL 已 prune / 仅剩账本),close 不得再清账本 —— 远程绿/红点
- * 要等到真正已读。
- *
- * 会话被归档 / 删除、或 Orca worker 被策略清除时**不走这里** —— 那些语义是「这条记录
- * 不该再存在」,继续用 `removeAgentIslandSession` 硬删。
- */
 export function closeAgentIslandSessionPreservingUnread(
   state: AgentIslandState,
   sessionId: string,
@@ -1359,16 +1425,17 @@ export function closeAgentIslandSessionPreservingUnread(
 ): void {
   const session = state.sessions.get(sessionId);
   if (!session) {
-    // 岛面已 prune,独立账本仍可能挂着未读。进程关闭不等于已读。
     return;
   }
-  // 进程已经没了,运行态必须落下来,否则 pill 会一直转着 working 动画。
   session.running = false;
+  session.backgroundWork = false;
+  session.backgroundWorkSignal = false;
   session.currentToolUseId = null;
   session.toolDetailUntil = null;
-  // pending 交互随进程一起失效(service 侧同时会 deletePermissionRequestsForSession)。
-  // 留着会让用户对着一张永远不会被响应的审批卡片点按钮。岛条目可以丢,但旧的
-  // completed/error 账本不是这次审批,进程关闭不等于已读。
+  const existingUnread = state.remoteUnreadTerminals.get(sessionId);
+  if (existingUnread && isExpiredErrorUnreadTerminal(existingUnread, now)) {
+    clearRemoteUnreadTerminal(state, sessionId);
+  }
   if (session.pendingInteractionIds.size > 0) {
     if (state.remoteUnreadTerminals.has(sessionId)) {
       forgetAgentIslandSession(state, sessionId);
@@ -1379,6 +1446,13 @@ export function closeAgentIslandSessionPreservingUnread(
   }
   if (isSessionVisible(session, now)) return;
   if (isUnreadTerminalLedger(session)) {
+    if (isExpiredErrorSession(session, now)) {
+      if (state.remoteUnreadTerminals.get(sessionId)?.phase === 'error') {
+        clearRemoteUnreadTerminal(state, sessionId);
+      }
+      removeAgentIslandSession(state, sessionId);
+      return;
+    }
     syncRemoteUnreadTerminal(state, session);
     forgetAgentIslandSession(state, sessionId);
     return;
@@ -1397,12 +1471,13 @@ export function requestAgentIslandSessionFocus(
 ): boolean {
   const nextSessionId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null;
   if (!nextSessionId) return false;
-  // Closing a completion notification is immediate feedback, not a read ack.
-  // Keep navigation tracking below so a loading window can still open the task.
   let completionDismissed = false;
   const isCompletion = state.sessions.get(nextSessionId)?.phase === 'completed';
   if (isCompletion) {
-    completionDismissed = dismissTransientReveals(state);
+    completionDismissed = dismissTransientReveals(
+      state,
+      state.lastDisplayPolicy === 'manualExpanded' ? undefined : nextSessionId,
+    );
     completionDismissed = collapseAgentIslandToCompact(state, now) || completionDismissed;
   }
   if (state.visibleSessionIds.has(nextSessionId)) {
@@ -1431,7 +1506,6 @@ export function isAgentIslandPendingFocusAck(
 }
 
 export function dismissAgentIslandActiveReveal(state: AgentIslandState, now: number): boolean {
-  // Explicit outside clicks have a shorter guard than automatic mouse-leave collapse.
   const clickProtectedUntil = state.expandedProtectUntil === null ? null
     : state.expandedProtectUntil - AGENT_ISLAND_EXPANDED_MIN_DWELL_MS + AGENT_ISLAND_OUTSIDE_CLICK_PROTECTION_MS;
   if (clickProtectedUntil !== null && clickProtectedUntil > now
@@ -1490,21 +1564,34 @@ export function pruneAgentIslandSessions(state: AgentIslandState, now: number): 
   updateFocusVerificationLifecycle(state, now);
   const preserveExpiredTransient = isPointerInsideIsland(state) || state.hoverExpanded || isCollapsePending(state, now);
   for (const [sessionId, session] of state.sessions.entries()) {
-    // 其它设备的任务不按岛面 TTL 删除:展示面已按 isSessionVisible 隐藏,删掉反而会在
-    // 下一次同步时被当作新条目重新出现。
     if (session.sourceDeviceId !== null) continue;
-    if (isSessionVisible(session, now, preserveExpiredTransient)) continue;
-    // 过了岛面 TTL 的未读终态先写入独立账本,再删岛 state。远程绿/红点订账本,
-    // 不再跟完整 AgentIslandSessionState(含活动文本)绑在一起。
-    if (isUnreadTerminalLedger(session)) syncRemoteUnreadTerminal(state, session);
+    if (!canDropIdleSession(session, now, preserveExpiredTransient)) continue;
+    if (isUnreadTerminalLedger(session)) {
+      if (isExpiredErrorSession(session, now)) {
+        if (state.remoteUnreadTerminals.get(sessionId)?.phase === 'error') {
+          clearRemoteUnreadTerminal(state, sessionId);
+        }
+      } else {
+        syncRemoteUnreadTerminal(state, session);
+      }
+    }
     state.sessions.delete(sessionId);
     removeQueuedTransientReveal(state, sessionId);
+  }
+  for (const [sessionId, unread] of state.remoteUnreadTerminals.entries()) {
+    if (!isExpiredErrorUnreadTerminal(unread, now)) continue;
+    state.remoteUnreadTerminals.delete(sessionId);
+    const live = state.sessions.get(sessionId);
+    if (live && live.sourceDeviceId === null && isExpiredErrorSession(live, now) && live.unread) {
+      live.unread = false;
+    }
   }
 }
 
 export function buildAgentIslandDisplayState(
   state: AgentIslandState,
   now: number,
+  companionChats: readonly AgentIslandCompanionChatProjection[] = [],
 ): AgentIslandDisplayState {
   pruneAgentIslandSessions(state, now);
   updateHoverLifecycle(state, now);
@@ -1514,18 +1601,11 @@ export function buildAgentIslandDisplayState(
       && (state.isMouseInExpandedPanel || isCollapsePending(state, now))
     );
   promoteNextTransientReveal(state, now, manualExpanded);
-  const sortedSessions = Array.from(state.sessions.values())
-    .filter((session) => shouldDisplaySession(
-      state,
-      session,
-      now,
-      isPointerInsideIsland(state) || state.hoverExpanded || isCollapsePending(state, now),
-    ))
-    .sort((a, b) => compareSessionsForDisplay(state, a, b, now));
+  const sortedSessions = visibleOverviewSessions(state, now, companionChats);
   const activeTransient = getActiveTransientSession(state, now);
   const orderedSessions = orderSessionsForCurrentSurface(
     state,
-    orderSessionsForAutomaticTransientStack(sortedSessions, activeTransient, manualExpanded),
+    orderSessionsForAutomaticReveal(sortedSessions, activeTransient, manualExpanded),
     manualExpanded,
     now,
   );
@@ -1535,13 +1615,19 @@ export function buildAgentIslandDisplayState(
   const notchStatus = getNotchStatus(current, mode);
   const displayPolicy = decision.displayPolicy;
   const surfaceOrderedSessions = orderSessionsForDecisionSurface(decision, orderedSessions);
-  const displaySessions = getDisplaySessionsForSurface(decision, surfaceOrderedSessions, now);
-  const displaySurface = getDisplaySurface(decision, displaySessions, now);
+  const displaySessions = getDisplaySessionsForSurface(decision, surfaceOrderedSessions);
+  const displaySurface = getDisplaySurface(decision);
   updateExpandedProtection(state, mode, displayPolicy, displaySurface, current?.sessionId ?? null, now);
   const layoutMode = getLayoutMode(notchStatus);
   const pointerInside = isPointerInsideIsland(state);
   const shadowVisible = shouldShowShadow(current, manualExpanded, pointerInside);
   const pillSnapshot = buildPillSnapshot(surfaceOrderedSessions, current);
+  const reminder = state.subtleReminders && mode === 'compact'
+    ? orderedSessions.filter((session) => session.revealUntil !== null && session.revealUntil > now
+      && !shouldSmartSuppressSession(state, session)
+      && !(isBlockingSession(session) && isBlockingRevealSuppressed(state, session)))
+      .sort((a, b) => revealStartedAt(b) - revealStartedAt(a) || b.revealSequence - a.revealSequence)[0]
+    : undefined;
 
   return {
     visible: true,
@@ -1551,7 +1637,7 @@ export function buildAgentIslandDisplayState(
     displaySurface,
     layoutMode,
     appFocused: state.appFocused,
-    smartSuppressed: decision.smartSuppressed,
+    smartSuppressed: decision.smartSuppressed && !reminder,
     shadowVisible,
     currentSessionId: current?.sessionId ?? null,
     expandedDisplayId: displayPolicy === 'manualExpanded' ? state.hoverDisplayId : null,
@@ -1559,38 +1645,183 @@ export function buildAgentIslandDisplayState(
     sessions: displaySessions.map((session) => toSnapshot(session)),
     totalCount: displaySessions.length,
     measuredContentHeight: state.measuredContentHeight,
+    ...(reminder?.revealUntil ? { compactReminder: { phase: reminder.phase, until: reminder.revealUntil } } : {}),
     ...createDefaultAgentIslandDisplayConfig(),
     updatedAt: now,
   };
 }
 
-/**
- * 侧栏活动广播专用:对**全部**已跟踪 session 生成 per-session 活动快照,不经灵动岛
- * 展示面(getDisplaySessionsForSurface)过滤。
- *
- * 为什么不用 buildAgentIslandDisplayState 的 displaySessions:展示面在岛显示
- * transient 完成/错误卡时只保留可堆叠的 transient 会话,会过滤掉其它运行中/等待中的
- * 会话;而 renderer 的 agentIslandActivity store 把每次 payload 当**整体替换**,用过滤
- * 后的子集会把这些会话从活动 map 里丢掉、卡片回退陈旧 summary,直到岛面切换
- * (PR #246 review)。侧栏卡片按 sessionId 各取所需,故这里取 state.sessions 全集。
- *
- * 仅做读取映射;session 的增删与过期裁剪由 buildAgentIslandDisplayState 负责,调用方
- * 应在其后调用本函数(此时 state.sessions 已裁剪)。过了岛面 TTL 的未读终态已迁到
- * remoteUnreadTerminals,这里把账本补进快照,远程侧栏才能继续看到绿/红点。
- */
+function revealStartedAt(session: AgentIslandSessionState): number {
+  return (session.revealUntil ?? 0) - (session.queuedRevealDwellMs ?? AGENT_ISLAND_REVEAL_DWELL_MS);
+}
+
+export interface AgentIslandCompanionChatProjection {
+  sessionId: string;
+  deviceId: string | null;
+  companion: AgentIslandCompanionSnapshot;
+  visible: boolean;
+  unread: boolean;
+  lastMessageAt: number;
+  preview: string;
+  token: string;
+}
+
+export function buildAgentIslandTaskOverview(
+  state: AgentIslandState,
+  now: number,
+  companionChats: readonly AgentIslandCompanionChatProjection[] = [],
+): AgentIslandSessionSnapshot[] {
+  return visibleOverviewSessions(state, now, companionChats).map(toSnapshot);
+}
+
+export function buildLocalAgentIslandTaskOverview(
+  state: AgentIslandState,
+  now: number,
+  companionChats: readonly AgentIslandCompanionChatProjection[] = [],
+): AgentIslandSessionSnapshot[] {
+  return visibleOverviewSessions(state, now, companionChats, { applySidebarVisibility: false })
+    .filter((session) => session.sourceDeviceId === null && !session.groupChat)
+    .map(toSnapshot);
+}
+
+function visibleOverviewSessions(
+  state: AgentIslandState,
+  now: number,
+  companionChats: readonly AgentIslandCompanionChatProjection[],
+  options: { applySidebarVisibility?: boolean } = {},
+): AgentIslandSessionState[] {
+  return projectCompanionChats(state, companionChats)
+    .filter((session) => shouldDisplaySession(
+      state, session, now,
+      isPointerInsideIsland(state) || state.hoverExpanded || isCollapsePending(state, now),
+      options,
+    ))
+    .sort((a, b) => compareSessionsForDisplay(state, a, b, now));
+}
+
+export function syncAgentIslandGroupChat(
+  state: AgentIslandState, groupId: string, input: AgentIslandGroupChatInput | null,
+  avatars: AgentIslandCompanionSnapshot[], mentionLabel: string, now: number,
+): void {
+  const sessionId = groupChatIslandId(groupId);
+  if (!input) { removeAgentIslandSession(state, sessionId); return; }
+  const session = getOrCreateSession(state, { sessionId }, now);
+  const previous = session.groupChat;
+  session.groupChat = { input, avatars, mentionLabel: input.mentioned ? mentionLabel : undefined,
+    lastAlertAt: previous?.lastAlertAt ?? null, lastAlertMention: previous?.lastAlertMention ?? false };
+  session.title = input.name;
+  session.detail = input.preview;
+  session.phase = 'completed';
+  session.completionNotification = 'silent';
+  session.unread = true;
+  session.sortActivityAt = input.lastMessageAt;
+  session.lastActivityAt = input.lastMessageAt;
+}
+
+export function revealAgentIslandGroupChat(state: AgentIslandState, groupId: string, now: number): void {
+  const session = state.sessions.get(groupChatIslandId(groupId));
+  const chat = session?.groupChat;
+  if (!session || !chat) return;
+  if (chat.lastAlertAt !== null && now - chat.lastAlertAt < 30_000
+    && (!chat.input.mentioned || chat.lastAlertMention)) return;
+  chat.lastAlertAt = now;
+  chat.lastAlertMention = chat.input.mentioned;
+  if (state.activeTransientSessionId === session.sessionId && session.revealUntil !== null && session.revealUntil > now) return;
+  if (!isPointerInsideIsland(state) && !state.hoverExpanded) enqueueTransientReveal(state, session, now, AGENT_ISLAND_REVEAL_DWELL_MS);
+}
+
+function projectCompanionChats(
+  state: AgentIslandState,
+  chats: readonly AgentIslandCompanionChatProjection[],
+): AgentIslandSessionState[] {
+  const sessions = new Map(state.sessions);
+  for (const chat of chats) {
+    const live = sessions.get(chat.sessionId);
+    if (!chat.visible) {
+      if (live?.phase === 'completed') sessions.delete(chat.sessionId);
+      continue;
+    }
+    if (!live && !chat.unread) continue;
+    const session = live ? { ...live } : createSession({ sessionId: chat.sessionId }, chat.lastMessageAt);
+    if (!live) {
+      session.phase = 'completed';
+      session.sourceDeviceId = chat.deviceId;
+      session.detail = chat.preview;
+      session.detailSource = null;
+      session.completionNotification = 'silent';
+    }
+    session.companion = chat.companion;
+    session.title = chat.companion.name;
+    session.companionChat = { unread: chat.unread, token: chat.token };
+    if (session.phase === 'completed') {
+      session.unread = chat.unread;
+      if (!chat.unread) {
+        sessions.delete(chat.sessionId);
+        continue;
+      }
+    }
+    sessions.set(chat.sessionId, session);
+  }
+  return [...sessions.values()];
+}
+
 export function buildAllSessionActivitySnapshots(
   state: AgentIslandState,
+  now?: number,
 ): AgentIslandSessionSnapshot[] {
-  // 其它设备的任务不进入本机活动快照:否则会被 relay 当作本机任务再推给控制端。
   const snapshots = Array.from(state.sessions.values())
-    .filter((session) => session.sourceDeviceId === null)
-    .map((session) => toSnapshot(session));
+    .filter((session) => session.sourceDeviceId === null && !session.groupChat)
+    .map((session) => {
+      const snapshot = toSnapshot(session);
+      if (now !== undefined && isExpiredErrorSession(session, now)) {
+        return { ...snapshot, attention: false };
+      }
+      return snapshot;
+    });
   const seen = new Set(snapshots.map((snapshot) => snapshot.sessionId));
   for (const unread of state.remoteUnreadTerminals.values()) {
     if (seen.has(unread.sessionId)) continue;
+    if (now !== undefined && isExpiredErrorUnreadTerminal(unread, now)) continue;
     snapshots.push(toRemoteUnreadSnapshot(unread));
+    seen.add(unread.sessionId);
   }
-  return snapshots;
+  for (const [sessionId, { policy, at }] of state.turnInboxPolicies) {
+    if (seen.has(sessionId)) continue;
+    snapshots.push({ ...toRemoteUnreadSnapshot({ sessionId, phase: 'completed', lastActivityAt: at }), attention: false });
+  }
+  return snapshots.map(snapshot => {
+    const policy = state.turnInboxPolicies.get(snapshot.sessionId)?.policy;
+    return snapshot.phase === 'completed' && policy ? { ...snapshot, turnInboxPolicy: policy } : snapshot;
+  });
+}
+
+export function readSessionActivityFlags(
+  state: AgentIslandState,
+  ids: Iterable<string>,
+  now?: number,
+) {
+  const flags = new Map<string, Pick<AgentIslandSessionSnapshot, 'phase' | 'attention'>>();
+  for (const id of ids) {
+    const session = state.sessions.get(id);
+    if (session?.sourceDeviceId === null && !session.groupChat) {
+      const expiredError = now !== undefined && isExpiredErrorSession(session, now);
+      flags.set(id, { phase: session.phase, attention: expiredError ? false : isAttentionSession(session) });
+    } else {
+      const unread = state.remoteUnreadTerminals.get(id);
+      if (unread && !(now !== undefined && isExpiredErrorUnreadTerminal(unread, now))) {
+        flags.set(id, { phase: unread.phase, attention: true });
+      }
+    }
+  }
+  return flags;
+}
+
+export function buildDeviceSessionActivitySnapshots(
+  state: AgentIslandState,
+): AgentIslandSessionSnapshot[] {
+  return Array.from(state.sessions.values())
+    .filter((session) => session.sourceDeviceId !== null && !session.groupChat)
+    .map((session) => toSnapshot(session));
 }
 
 export function getNextAgentIslandTimerAt(state: AgentIslandState, now: number): number | null {
@@ -1615,10 +1846,18 @@ export function getNextAgentIslandTimerAt(state: AgentIslandState, now: number):
       session.toolDetailUntil,
       session.messagePreview?.until,
       unreadIslandTtlAt(session),
+      completedRetentionDeadlineAt(session),
     ]) {
       if (value && value > now && (next === null || value < next)) {
         next = value;
       }
+    }
+  }
+  for (const unread of state.remoteUnreadTerminals.values()) {
+    if (unread.phase !== 'error') continue;
+    const value = unread.lastActivityAt + SESSION_ERROR_ATTENTION_TTL_MS;
+    if (value > now && (next === null || value < next)) {
+      next = value;
     }
   }
   return next;
@@ -1650,7 +1889,7 @@ function updateHoverLifecycle(state: AgentIslandState, now: number): void {
 }
 
 function isHoverExpansionSuppressedByReminder(state: AgentIslandState, now: number): boolean {
-  if (state.hoverExpanded) return false;
+  if (state.hoverExpanded || state.subtleReminders) return false;
   if (hasBlockingSession(state, now)) return true;
   const activeTransient = getActiveTransientSession(state, now);
   return Boolean(activeTransient && !shouldSmartSuppressSession(state, activeTransient));
@@ -1735,8 +1974,6 @@ function pendingFocusNavigationExpiresAt(state: AgentIslandState): number | null
 function updateFocusVerificationLifecycle(state: AgentIslandState, now: number): void {
   const expiresAt = pendingFocusNavigationExpiresAt(state);
   if (expiresAt === null || expiresAt > now) return;
-  // Allow slow renderer loading, but do not let an abandoned navigation turn a
-  // much later ordinary visit into an acknowledgement of the old island click.
   state.pendingFocusSessionId = null;
   state.pendingFocusDismissOnAck = false;
   state.pendingFocusUntil = null;
@@ -1748,14 +1985,15 @@ function markSessionRunning(
   now: number,
 ): void {
   if (!session.running) {
-    // 新一轮真正换卡:被点击的旧卡随之失效(记账 / 样式事件不走这条路)。
     replaceAgentIslandCard(session, now);
     session.startedAt = now;
   }
   session.completionNotification = undefined;
   session.running = true;
   session.completedUntil = null;
+  session.completedAt = null;
   session.errorUntil = null;
+  session.errorOccurredAt = null;
   session.completionAllowedAfterTerminalError = false;
   session.revealUntil = null;
   if (session.pendingInteractionIds.size === 0) {
@@ -1764,9 +2002,6 @@ function markSessionRunning(
   session.deferredReveal = false;
   session.deferredRevealReason = null;
   session.queuedRevealDwellMs = null;
-  // Keep prior unread attention through a new running turn. The flag only
-  // surfaces for completed/error sessions, and scheduler silence may arrive
-  // after the running transition needs to snapshot that prior attention.
   removeQueuedTransientReveal(state, session.sessionId);
 }
 
@@ -1776,15 +2011,10 @@ function completeAgentIslandSession(
   now: number,
   options: { suppressAttention: boolean; preserveAttention: boolean },
 ): void {
-  // Failed turns deliberately keep their trailing status Done + done so usage
-  // and cost accounting can close. Those bookkeeping events must not replace
-  // the user-visible terminal error. The caller snapshots whether this specific
-  // terminal error belongs to a verified flow that intentionally pairs a done.
   if (session.phase === 'error' && !session.completionAllowedAfterTerminalError) return;
 
-  // 旧卡被真正的完成替换才换身份;失败 turn 的收尾记账 done / 重复 done 保留同一张
-  // 卡,不得驱逐被点击的那张(review P1)。
   if (session.phase !== 'completed') replaceAgentIslandCard(session, now);
+  if (session.phase !== 'completed') session.completedAt = now;
   session.phase = 'completed';
   session.completionNotification = options.suppressAttention ? 'silent' : undefined;
   session.interactionKind = undefined;
@@ -1793,6 +2023,7 @@ function completeAgentIslandSession(
   session.detailSource = null;
   appendCompletionPlaceholderIfNeeded(session, state.strings);
   session.errorUntil = null;
+  session.errorOccurredAt = null;
   session.completionAllowedAfterTerminalError = false;
 
   if (options.suppressAttention) {
@@ -1822,9 +2053,11 @@ function requestAttentionReveal(
   dwellMs: number,
   options: { forceUnread?: boolean } = {},
 ): void {
+  if (state.subtleReminders) dwellMs = AGENT_ISLAND_SUBTLE_REMINDER_MS;
   session.unread = options.forceUnread === true || !shouldSmartSuppressSession(state, session);
   session.queuedRevealDwellMs = dwellMs;
   if (session.phase === 'needs-interaction') {
+    session.revealSequence = ++agentIslandRevealSequence;
     session.revealUntil = now + dwellMs;
     session.deferredReveal = false;
     session.deferredRevealReason = null;
@@ -1843,7 +2076,17 @@ function enqueueTransientReveal(
   now: number,
   dwellMs: number,
 ): void {
+  if (state.subtleReminders) dwellMs = AGENT_ISLAND_SUBTLE_REMINDER_MS;
+  session.queuedRevealDwellMs = dwellMs;
+  if (isSessionDisplaySuppressed(state, session)) {
+    session.revealUntil = null;
+    session.deferredReveal = false;
+    session.deferredRevealReason = null;
+    removeQueuedTransientReveal(state, session.sessionId);
+    return;
+  }
   removeQueuedTransientReveal(state, session.sessionId);
+  session.revealSequence = ++agentIslandRevealSequence;
   if (state.activeTransientSessionId === session.sessionId) {
     session.revealUntil = now + dwellMs;
     session.deferredReveal = false;
@@ -1886,19 +2129,25 @@ function promoteNextTransientReveal(
     state.activeTransientSessionId = null;
   }
 
-  if (manualExpanded || hasBlockingSession(state, now) || hasDisplayableDismissedBlockingSession(state, now)) return;
+  if (manualExpanded || (!state.subtleReminders
+    && (hasBlockingSession(state, now) || hasDisplayableDismissedBlockingSession(state, now)))) return;
 
   while (state.transientRevealQueue.length > 0) {
     const nextSessionId = state.transientRevealQueue.shift();
     if (!nextSessionId) continue;
     const next = state.sessions.get(nextSessionId);
     if (!next || !isSessionVisible(next, now)) continue;
+    if (isSessionDisplaySuppressed(state, next)) continue;
     if (shouldSmartSuppressSession(state, next)) {
       deferSessionReveal(state, next, 'visible-session');
       continue;
     }
     state.activeTransientSessionId = next.sessionId;
-    next.revealUntil = now + (next.queuedRevealDwellMs ?? AGENT_ISLAND_REVEAL_DWELL_MS);
+    const dwellMs = state.subtleReminders
+      ? AGENT_ISLAND_SUBTLE_REMINDER_MS
+      : (next.queuedRevealDwellMs ?? AGENT_ISLAND_REVEAL_DWELL_MS);
+    next.queuedRevealDwellMs = dwellMs;
+    next.revealUntil = now + dwellMs;
     next.deferredReveal = false;
     next.deferredRevealReason = null;
     return;
@@ -1910,6 +2159,7 @@ function getActiveTransientSession(state: AgentIslandState, now: number): AgentI
   if (!activeSessionId) return null;
   const active = state.sessions.get(activeSessionId);
   if (!active?.revealUntil || active.revealUntil <= now) return null;
+  if (isSessionDisplaySuppressed(state, active)) return null;
   return active;
 }
 
@@ -1917,6 +2167,7 @@ function deferActiveTransientReveal(
   state: AgentIslandState,
   reason: AgentIslandSessionState['deferredRevealReason'],
 ): void {
+  if (state.subtleReminders) return;
   const activeSessionId = state.activeTransientSessionId;
   if (!activeSessionId) return;
   const active = state.sessions.get(activeSessionId);
@@ -1935,19 +2186,23 @@ function deferActiveTransientReveal(
 
 function dismissPublishedTransientReveal(state: AgentIslandState): boolean {
   if (state.lastDisplayMode !== 'expanded' || state.lastDisplayPolicy !== 'transient') return false;
-  return dismissTransientReveals(state);
+  if (!state.lastDisplaySessionId) return false;
+  return dismissTransientReveals(state, state.lastDisplaySessionId);
 }
 
-function dismissTransientReveals(state: AgentIslandState): boolean {
+function dismissTransientReveals(state: AgentIslandState, onlySessionId?: string): boolean {
   const transientSessionIds = [
     state.activeTransientSessionId,
     ...state.transientRevealQueue,
-  ].filter((sessionId): sessionId is string => Boolean(sessionId));
+  ].filter((sessionId): sessionId is string => Boolean(sessionId)
+    && (onlySessionId === undefined || sessionId === onlySessionId));
 
   if (transientSessionIds.length === 0) return false;
 
-  state.activeTransientSessionId = null;
-  state.transientRevealQueue = [];
+  if (state.activeTransientSessionId && transientSessionIds.includes(state.activeTransientSessionId)) {
+    state.activeTransientSessionId = null;
+  }
+  state.transientRevealQueue = state.transientRevealQueue.filter((sessionId) => !transientSessionIds.includes(sessionId));
 
   let changed = false;
   for (const sessionId of transientSessionIds) {
@@ -1999,6 +2254,7 @@ function hasActiveBlockingReveal(state: AgentIslandState, now: number): boolean 
 function getActiveBlockingReveal(state: AgentIslandState, now: number): AgentIslandSessionState | null {
   return Array.from(state.sessions.values())
     .filter((session) => isBlockingSession(session) && !isBlockingRevealSuppressed(state, session))
+    .filter((session) => !isSessionDisplaySuppressed(state, session))
     .sort((a, b) => compareSessionsForDisplay(state, a, b, now))[0] ?? null;
 }
 
@@ -2056,6 +2312,7 @@ function shouldSmartSuppressSession(state: AgentIslandState, session: AgentIslan
 function hasBlockingSession(state: AgentIslandState, now: number): boolean {
   for (const session of state.sessions.values()) {
     if (!isBlockingSession(session)) continue;
+    if (isSessionDisplaySuppressed(state, session)) continue;
     if (isBlockingRevealInactive(state, session, now)) continue;
     return true;
   }
@@ -2115,9 +2372,11 @@ function orderSessionsForCurrentSurface(
   }
 
   const rank = new Map(state.expandedSessionOrder.map((sessionId, index) => [sessionId, index]));
+  const hasGroupRows = sortedSessions.some(session => session.groupChat);
   const ordered = sortedSessions.slice().sort((a, b) => {
-    const priorityDelta =
-      islandDisplayPriorityRank(state, a, now) - islandDisplayPriorityRank(state, b, now);
+    const priorityDelta = hasGroupRows
+      ? Number(isWaitingSession(b, now)) - Number(isWaitingSession(a, now))
+      : islandDisplayPriorityRank(state, a, now) - islandDisplayPriorityRank(state, b, now);
     if (priorityDelta !== 0) return priorityDelta;
     const aRank = rank.get(a.sessionId);
     const bRank = rank.get(b.sessionId);
@@ -2130,11 +2389,12 @@ function orderSessionsForCurrentSurface(
   return ordered;
 }
 
-function orderSessionsForAutomaticTransientStack(
+function orderSessionsForAutomaticReveal(
   sortedSessions: AgentIslandSessionState[],
   activeTransient: AgentIslandSessionState | null,
   manualExpanded: boolean,
 ): AgentIslandSessionState[] {
+  activeTransient = sortedSessions.find(session => session.sessionId === activeTransient?.sessionId) ?? null;
   if (manualExpanded || !activeTransient || sortedSessions.some(isBlockingSession)) return sortedSessions;
   return [
     activeTransient,
@@ -2175,7 +2435,7 @@ function buildDisplayDecision(
 
   const blocking = orderedSessions.find(isBlockingSession) ?? null;
   const blockingSmartSuppressed = blocking ? isBlockingRevealSuppressed(state, blocking) : false;
-  if (blocking && !blockingSmartSuppressed) {
+  if (!state.subtleReminders && blocking && !blockingSmartSuppressed) {
     return {
       intent: { kind: 'blocking', sessionId: blocking.sessionId },
       surface: { kind: 'blocking', current: blocking },
@@ -2187,8 +2447,9 @@ function buildDisplayDecision(
     };
   }
 
-  const activeTransient = getActiveTransientSession(state, now);
-  if (activeTransient && !shouldSmartSuppressSession(state, activeTransient)) {
+  const activeId = getActiveTransientSession(state, now)?.sessionId;
+  const activeTransient = orderedSessions.find(session => session.sessionId === activeId);
+  if (!state.subtleReminders && activeTransient && !shouldSmartSuppressSession(state, activeTransient)) {
     return {
       intent: { kind: 'transient', sessionId: activeTransient.sessionId },
       surface: { kind: 'transient', current: activeTransient },
@@ -2261,8 +2522,6 @@ function orderSessionsForDecisionSurface(
 
 function getDisplaySurface(
   decision: AgentIslandDisplayDecision,
-  displaySessions: AgentIslandSessionState[],
-  now: number,
 ): AgentIslandDisplaySurface {
   if (decision.mode !== 'expanded') return 'collapsed';
   switch (decision.surface.kind) {
@@ -2271,9 +2530,6 @@ function getDisplaySurface(
     case 'blocking':
       return 'interactionCard';
     case 'transient':
-      if (countStackedTransientSessions(displaySessions, now) > 1) {
-        return 'sessionList';
-      }
       return 'completionCard';
     default:
       return 'collapsed';
@@ -2283,32 +2539,13 @@ function getDisplaySurface(
 function getDisplaySessionsForSurface(
   decision: AgentIslandDisplayDecision,
   orderedSessions: AgentIslandSessionState[],
-  now: number,
 ): AgentIslandSessionState[] {
   if (decision.surface.kind !== 'transient') return orderedSessions;
-  const transientSessions = orderedSessions.filter((session) => isStackableTransientSession(session, now));
-  return transientSessions.length > 0 ? transientSessions : orderedSessions;
+  return [decision.surface.current];
 }
 
-function countStackedTransientSessions(sessions: AgentIslandSessionState[], now: number): number {
-  let count = 0;
-  for (const session of sessions) {
-    if (isStackableTransientSession(session, now)) count += 1;
-  }
-  return count;
-}
-
-function isStackableTransientSession(session: AgentIslandSessionState, now: number): boolean {
-  if (session.phase !== 'completed' && session.phase !== 'error') return false;
-  return session.unread
-    || Boolean(session.revealUntil && session.revealUntil > now)
-    || Boolean(session.completedUntil && session.completedUntil > now)
-    || Boolean(session.errorUntil && session.errorUntil > now);
-}
-
-// 徽标里「运行中」与「需要关注」互斥:等用户回答的任务只算需要关注,不重复计入运行中。
 function isBadgeRunningSession(session: AgentIslandSessionState): boolean {
-  return session.phase === 'running' && !isBlockingSession(session);
+  return session.phase === 'running' && !isAttentionSession(session);
 }
 
 function isBlockingSession(session: AgentIslandSessionState): boolean {
@@ -2319,7 +2556,6 @@ function applyVerifiedFocusIfMatched(
   state: AgentIslandState,
   now: number,
 ): boolean {
-  // A route report can arrive before the expiry timer gets a chance to run.
   updateFocusVerificationLifecycle(state, now);
   const focusedSessionId = state.pendingFocusSessionId;
   if (!focusedSessionId || !state.visibleSessionIds.has(focusedSessionId)) return false;
@@ -2327,8 +2563,6 @@ function applyVerifiedFocusIfMatched(
   state.pendingFocusSessionId = null;
   state.pendingFocusDismissOnAck = false;
   state.pendingFocusUntil = null;
-  // Completion clicks already closed their notification. A delayed navigation
-  // must not close a newer reveal or a list the user has since reopened.
   if (!dismissOnAck) return false;
   const dismissed = dismissFocusedSessionReveal(state, focusedSessionId, now);
   const collapsed = collapseAgentIslandToCompact(state, now);
@@ -2441,7 +2675,6 @@ function buildPillSnapshot(
 }
 
 function pillTitle(session: AgentIslandSessionState, mode: 'micro' | 'compact'): string {
-  // A companion is named by its owner; never filter it like a generic agent title.
   const title = normalizeInlineText(session.companion?.name ?? '')
     || meaningfulSessionTitle(session)
     || session.projectName
@@ -2477,11 +2710,6 @@ function compactDetailForSession(session: AgentIslandSessionState): string {
   return detail ? truncateInlineText(detail, AGENT_ISLAND_COMPACT_DETAIL_MAX_LENGTH) : '';
 }
 
-/**
- * 同步给其它设备的完成摘要:只取本轮(最后一条用户消息之后)的最后一条回复。驻留中的
- * 用户提问、「完成」占位、工具状态和上一轮的回复都不算结果;没有回复时给空串,由接收端
- * 用自己的语言显示「完成」。
- */
 export function completedReplySummary(
   snapshot: Pick<AgentIslandSessionSnapshot, 'activityLines'>,
 ): string {
@@ -2498,8 +2726,7 @@ function messagePreviewTextForSession(session: AgentIslandSessionState): string 
   if (session.phase === 'needs-interaction' || session.phase === 'error') return null;
   const line = session.messagePreview?.line;
   if (!line || (line.kind !== 'user' && line.kind !== 'assistant')) return null;
-  const text = normalizeActivityText(line.text);
-  return text || null;
+  return line.text || null;
 }
 
 function isGenericRunningStatusDetail(detail: string): boolean {
@@ -2530,7 +2757,7 @@ function latestUserActivityTitle(session: AgentIslandSessionState): string | nul
     .reverse()
     .find((line) => line.kind === 'user');
   if (!latestUserLine) return null;
-  const text = normalizeActivityText(latestUserLine.text);
+  const text = latestUserLine.text;
   if (!text) return null;
   return text.slice(0, 72);
 }
@@ -2542,11 +2769,17 @@ function getOrCreateSession(
 ): AgentIslandSessionState {
   let session = state.sessions.get(meta.sessionId);
   if (session) return session;
-  session = {
+  session = createSession(meta, now);
+  state.sessions.set(meta.sessionId, session);
+  return session;
+}
+
+function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSessionState {
+  return {
     sessionId: meta.sessionId,
     title: meta.title?.trim() || null,
     companion: null,
-    projectName: projectNameFromWorkingDir(meta.workingDir, meta.workspaceKind),
+    projectName: projectNameForSession(meta),
     detail: '',
     detailSource: null,
     reconnectStatus: null,
@@ -2565,13 +2798,16 @@ function getOrCreateSession(
     running: false,
     completedUntil: null,
     errorUntil: null,
+    errorOccurredAt: null,
     completionAllowedAfterTerminalError: false,
+    completedAt: null,
     revealUntil: null,
     visibleInteractionSuppressedUntil: null,
     interactionRevealDismissed: false,
     deferredReveal: false,
     deferredRevealReason: null,
     queuedRevealDwellMs: null,
+    revealSequence: 0,
     unread: false,
     activityLines: [],
     activitySeq: 0,
@@ -2585,8 +2821,6 @@ function getOrCreateSession(
     activityGeneration: nextActivityGeneration(),
     sourceDeviceId: null,
   };
-  state.sessions.set(meta.sessionId, session);
-  return session;
 }
 
 function cloneSession(session: AgentIslandSessionState): AgentIslandSessionState {
@@ -2651,19 +2885,21 @@ function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMet
   if (title) session.title = title;
   if (meta.companion !== undefined) session.companion = meta.companion;
   if (session.companion) {
-    // A companion's working directory is its private home, not a project the user chose.
     session.projectName = session.companion.groupName ?? null;
-  } else if (meta.workingDir !== undefined || meta.workspaceKind !== undefined) {
-    session.projectName = projectNameFromWorkingDir(meta.workingDir, meta.workspaceKind);
+  } else if (meta.workingDir !== undefined || meta.projectDir !== undefined || meta.workspaceKind !== undefined) {
+    session.projectName = projectNameForSession(meta);
   }
 }
 
 function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapshot {
   const reconnectStatus = session.phase === 'running' ? session.reconnectStatus : null;
+  const completionToken = agentIslandCompletionToken(session);
   return {
     ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
+    ...(session.groupChat ? { groupChat: { avatars: session.groupChat.avatars, mentionLabel: session.groupChat.mentionLabel } } : {}),
     sessionId: session.sessionId,
     title: session.companion?.name || session.title || session.projectName || session.sessionId.slice(0, 8),
+    ...(completionToken ? { completionToken } : {}),
     ...(session.companion ? { companion: session.companion } : {}),
     projectName: session.projectName,
     detail: reconnectStatus ?? session.detail,
@@ -2683,10 +2919,12 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     activityLines: session.activityLines,
     startedAt: session.startedAt,
     lastActivityAt: session.lastActivityAt,
+    ...(session.phase === 'error' && session.errorOccurredAt !== null ? { errorOccurredAt: session.errorOccurredAt } : {}),
   };
 }
 
 function isAttentionSession(session: AgentIslandSessionState): boolean {
+  if (session.companionChat?.unread) return true;
   if (session.pendingInteractionIds.size > 0 || session.phase === 'needs-interaction') return true;
   return session.unread && (session.phase === 'completed' || session.phase === 'error');
 }
@@ -2702,37 +2940,108 @@ function isIslandRelevantEvent(event: AgentEvent): boolean {
     || event.type === 'error';
 }
 
+function isQuestionInteractionSession(session: AgentIslandSessionState): boolean {
+  if (session.phase !== 'needs-interaction') return false;
+  if (session.interactionKind === 'ask_user_question') return true;
+  for (const kind of session.pendingInteractionKinds.values()) {
+    if (kind === 'ask_user_question') return true;
+  }
+  return false;
+}
+
+function isSidebarHiddenAllowedOnIsland(session: AgentIslandSessionState): boolean {
+  if (session.phase === 'running' && session.pendingInteractionIds.size === 0) return true;
+  return isQuestionInteractionSession(session);
+}
+
+function isSessionSidebarHidden(state: AgentIslandState, session: AgentIslandSessionState): boolean {
+  if (session.groupChat || session.companionChat) return false;
+  return session.sourceDeviceId !== null
+    ? session.sidebarHidden === true
+    : state.sidebarHiddenSessionIds.has(session.sessionId);
+}
+
+function isSessionDisplaySuppressed(
+  state: AgentIslandState,
+  session: AgentIslandSessionState,
+  options: { applySidebarVisibility?: boolean } = {},
+): boolean {
+  if (state.displaySuppressedSessionIds.has(session.sessionId)) return true;
+  if (options.applySidebarVisibility === false) return false;
+  return isSessionSidebarHidden(state, session) && !isSidebarHiddenAllowedOnIsland(session);
+}
+
 function shouldDisplaySession(
   state: AgentIslandState,
   session: AgentIslandSessionState,
   now: number,
   preserveExpiredTransient = false,
+  options: { applySidebarVisibility?: boolean } = {},
 ): boolean {
+  if (isSessionDisplaySuppressed(state, session, options)) return false;
   return isSessionVisible(session, now, preserveExpiredTransient)
     && !isVisibleInteractionSuppressed(state, session, now);
+}
+
+export function setAgentIslandSessionDisplaySuppressed(
+  state: AgentIslandState,
+  sessionId: string,
+  suppressed: boolean,
+): boolean {
+  const had = state.displaySuppressedSessionIds.has(sessionId);
+  if (had === suppressed) return false;
+  if (suppressed) state.displaySuppressedSessionIds.add(sessionId);
+  else state.displaySuppressedSessionIds.delete(sessionId);
+  return true;
+}
+
+export function setAgentIslandSessionSidebarHidden(
+  state: AgentIslandState,
+  sessionId: string,
+  hidden: boolean,
+): boolean {
+  const had = state.sidebarHiddenSessionIds.has(sessionId);
+  if (had === hidden) return false;
+  if (hidden) state.sidebarHiddenSessionIds.add(sessionId);
+  else state.sidebarHiddenSessionIds.delete(sessionId);
+  return true;
+}
+
+export function isAgentIslandSessionDisplaySuppressed(
+  state: AgentIslandState,
+  sessionId: string,
+): boolean {
+  const session = state.sessions.get(sessionId);
+  if (!session) return state.displaySuppressedSessionIds.has(sessionId);
+  return isSessionDisplaySuppressed(state, session);
+}
+
+function isExpiredErrorSession(session: AgentIslandSessionState, now: number): boolean {
+  return session.phase === 'error' && session.errorOccurredAt !== null
+    && isSessionErrorAttentionExpired(session.errorOccurredAt, now);
+}
+
+function isExpiredErrorUnreadTerminal(unread: AgentIslandRemoteUnreadTerminal, now: number): boolean {
+  return unread.phase === 'error' && isSessionErrorAttentionExpired(unread.lastActivityAt, now);
 }
 
 function isUnreadTerminalLedger(
   session: AgentIslandSessionState,
 ): session is AgentIslandSessionState & { phase: 'completed' | 'error' } {
-  return session.unread && (session.phase === 'completed' || session.phase === 'error');
+  return !session.groupChat && session.unread && (session.phase === 'completed' || session.phase === 'error');
 }
 
 function syncRemoteUnreadTerminal(state: AgentIslandState, session: AgentIslandSessionState): void {
-  // 账本只服务本机任务的对外 relay;其它设备的任务由它自己的设备负责未读。
   if (session.sourceDeviceId !== null) return;
   if (isUnreadTerminalLedger(session)) {
     state.remoteUnreadTerminals.set(session.sessionId, {
       ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
       sessionId: session.sessionId,
       phase: session.phase,
-      lastActivityAt: session.lastActivityAt,
+      lastActivityAt: session.phase === 'error' ? (session.errorOccurredAt ?? session.lastActivityAt) : session.lastActivityAt,
     });
     return;
   }
-  // 新一轮 running / 等待交互不是已读。App badge 镜像会给 live session 打 unread,
-  // 但不能据此把还没被看到的旧 completed/error 账本清掉。真正变成新的终态时,
-  // 再按当前 unread 覆盖或清除。
   if (session.running || session.phase === 'needs-interaction' || session.pendingInteractionIds.size > 0) {
     return;
   }
@@ -2745,7 +3054,27 @@ function clearRemoteUnreadTerminal(state: AgentIslandState, sessionId: string): 
 
 function unreadIslandTtlAt(session: AgentIslandSessionState): number | null {
   if (!isUnreadTerminalLedger(session)) return null;
-  return session.lastActivityAt + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
+  return terminalRetentionAt(session);
+}
+
+function terminalRetentionAt(session: AgentIslandSessionState): number {
+  const completedDeadline = completedRetentionDeadlineAt(session);
+  if (completedDeadline !== null) return completedDeadline;
+  return (session.errorOccurredAt ?? session.lastActivityAt) + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
+}
+
+function isRetentionScopedCompletedSession(session: AgentIslandSessionState): boolean {
+  return !session.groupChat && !session.companionChat && session.phase === 'completed';
+}
+
+function completedRetentionDeadlineAt(session: AgentIslandSessionState): number | null {
+  if (!isRetentionScopedCompletedSession(session)) return null;
+  return (session.completedAt ?? session.lastActivityAt) + AGENT_ISLAND_COMPLETED_RETENTION_MS;
+}
+
+function isCompletedSessionExpired(session: AgentIslandSessionState, now: number): boolean {
+  const deadline = completedRetentionDeadlineAt(session);
+  return deadline !== null && now >= deadline;
 }
 
 function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentIslandSessionSnapshot {
@@ -2765,24 +3094,31 @@ function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentI
     activityLines: [],
     startedAt: unread.lastActivityAt,
     lastActivityAt: unread.lastActivityAt,
+    ...(unread.phase === 'error' ? { errorOccurredAt: unread.lastActivityAt } : {}),
   };
 }
 
 function isUnreadTerminalWithinIslandTtl(session: AgentIslandSessionState, now: number): boolean {
-  return isUnreadTerminalLedger(session)
-    && now - session.lastActivityAt < AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
+  return isUnreadTerminalLedger(session) && now < terminalRetentionAt(session);
+}
+
+function canDropIdleSession(
+  session: AgentIslandSessionState,
+  now: number,
+  preserveExpiredTransient = false,
+): boolean {
+  return !session.backgroundWorkSignal && !isSessionVisible(session, now, preserveExpiredTransient);
 }
 
 function isSessionVisible(session: AgentIslandSessionState, now: number, preserveExpiredTransient = false): boolean {
+  if (isCompletedSessionExpired(session, now)) return false;
+  if (session.groupChat) return true;
+  if (session.companionChat?.unread) return true;
   if (session.pendingInteractionIds.size > 0) return true;
   if (session.running) return true;
-  // 岛面只在 TTL 内展示未读终态;过了 TTL prune 会把岛 state 删掉,未读迁到
-  // remoteUnreadTerminals 给远程侧栏 / 已读回执。
   if (isUnreadTerminalWithinIslandTtl(session, now)) return true;
   if (session.completedUntil && session.completedUntil > now) return true;
   if (session.errorUntil && session.errorUntil > now) return true;
-  // 不复活已过 TTL 的 unread 条目：preserveExpiredTransient 仅用于短 dwell 窗口内到期的
-  // 非 unread 项（用户悬停时平滑体验），不应让 4h 前就应清理的陈旧 unread 重新出现。
   if (
     preserveExpiredTransient &&
     (session.phase === 'completed' || session.phase === 'error') &&
@@ -2831,6 +3167,7 @@ function isWaitingSession(session: AgentIslandSessionState, now: number): boolea
 }
 
 function isUnreadCompletedSession(session: AgentIslandSessionState, now: number): boolean {
+  if (session.groupChat) return true;
   return session.phase === 'completed' && (isUnreadTerminalWithinIslandTtl(session, now) || (session.completedUntil !== null && session.completedUntil > now));
 }
 
@@ -2846,10 +3183,6 @@ function isTransientlyPinnedSession(
   );
 }
 
-/**
- * 岛上展示序 = 与侧栏共用的活任务档位,再叠一层「刚完成短暂置顶」。
- * 数字越小越靠前。短暂置顶只压过完成未读 / 运行中,压不过等你处理(含出错)。
- */
 function islandDisplayPriorityRank(
   state: AgentIslandState,
   session: AgentIslandSessionState,
@@ -2860,6 +3193,7 @@ function islandDisplayPriorityRank(
     unread: isUnreadCompletedSession(session, now),
     running: session.running,
   });
+  if (session.groupChat?.input.mentioned) return LIVE_TASK_PRIORITY.waiting + 0.25;
   if (isTransientlyPinnedSession(state, session, now) && live > LIVE_TASK_PRIORITY.waiting) {
     return LIVE_TASK_PRIORITY.waiting + 0.5;
   }
@@ -2872,7 +3206,6 @@ function detailForInteraction(
 ): string {
   if (request.kind === 'plugin_setup' || request.kind === 'input_handoff') return request.detail;
   if (request.kind === 'permission') {
-    // 权限确认:requireCommandVisible 保证用户批准的真实命令始终可见。
     return formatIslandToolDetail(request.toolName, request.input, { wording, requireCommandVisible: true }, {
       description: request.description,
       displayName: request.displayName,
@@ -2913,7 +3246,14 @@ function appendActivityLine(
   kind: AgentIslandActivityLineKind,
   rawText: string,
 ): AgentIslandActivityLine | null {
-  const text = normalizeActivityText(rawText);
+  return appendNormalizedActivityLine(session, kind, normalizeActivityText(rawText));
+}
+
+function appendNormalizedActivityLine(
+  session: AgentIslandSessionState,
+  kind: AgentIslandActivityLineKind,
+  text: string,
+): AgentIslandActivityLine | null {
   if (!text) return null;
   const previous = session.activityLines.at(-1);
   if (previous && previous.kind === kind && kind !== 'user' && kind !== 'assistant') {
@@ -2942,6 +3282,13 @@ function applyAssistantTextLine(
     ? normalizeActivityText(rawText)
     : appendActivityTextStream(session.assistantStream, rawText);
   if (!text) {
+    const lineId = session.assistantStreamLineId;
+    if (lineId) {
+      session.activityLines = session.activityLines.filter(line => line.id !== lineId);
+      if (session.messagePreview?.line.id === lineId) session.messagePreview = null;
+      session.messagePreviewQueue = session.messagePreviewQueue.filter(line => line.id !== lineId);
+      session.assistantStreamLineId = null;
+    }
     if (isFinal) {
       clearAssistantStream(session);
     }
@@ -2966,7 +3313,7 @@ function applyAssistantTextLine(
     }
   }
 
-  const line = appendActivityLine(session, 'assistant', text);
+  const line = appendNormalizedActivityLine(session, 'assistant', text);
   if (!line) return null;
   if (isFinal) {
     clearAssistantStream(session);
@@ -3027,6 +3374,31 @@ function formatReconnectStatus(template: string, attempt: number, maxAttempts: n
     .replaceAll('{{maxAttempts}}', String(maxAttempts));
 }
 
+function formatIslandRetryStatus(state: AgentIslandState, data: ReturnType<typeof asRecord>): string | null {
+  const message = typeof data?.message === 'string' ? data.message : '';
+  const reconnect = parseReconnectAttemptMessage(message);
+  if (reconnect) {
+    return formatReconnectStatus(state.strings.networkReconnecting, reconnect.attempt, reconnect.maxAttempts);
+  }
+  const reason = typeof data?.reason === 'string' ? data.reason : undefined;
+  const retry = readModelRequestRetry(data);
+  if (!retry && data?.willRetry === true) return null;
+  const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
+  const rateLimit = parseTerminalRateLimitRetryProgress(message, reason)
+    ?? (reason === TERMINAL_RATE_LIMIT_RETRY_REASON ? counts : null);
+  if (rateLimit) return formatReconnectStatus(state.retryStrings.rateLimit, rateLimit.attempt, rateLimit.maxAttempts);
+  const status = typeof data?.errorStatus === 'number' ? data.errorStatus : undefined;
+  const codexErrorInfo = typeof data?.codexErrorInfo === 'string' ? data.codexErrorInfo : undefined;
+  const overload = parseOverloadRetryProgress(message);
+  if (overload || (retry && (reason === UPSTREAM_OVERLOAD_REASON || parseOverloadError(message, status, codexErrorInfo)))) {
+    const progress = overload ?? counts;
+    return progress
+      ? formatReconnectStatus(state.retryStrings.overload, progress.attempt, progress.maxAttempts)
+      : state.retryStrings.overloadWithoutCount;
+  }
+  return retry ? formatModelRecoveryAction({ recoveryAction: 'retry', ...retry }, true, () => state.retryStrings.retrying) : null;
+}
+
 function truncateInlineText(text: string, maxLength: number): string {
   const normalized = normalizeInlineText(text);
   const chars = Array.from(normalized);
@@ -3034,9 +3406,9 @@ function truncateInlineText(text: string, maxLength: number): string {
   return `${chars.slice(0, Math.max(0, maxLength - 3)).join('')}...`;
 }
 
-function projectNameFromWorkingDir(workingDir: string | null | undefined, workspaceKind?: string | null): string | null {
-  if (workspaceKind === 'dialogue') return null;
-  const trimmed = workingDir?.trim();
+function projectNameForSession(meta: Pick<AgentIslandSessionMeta, 'workingDir' | 'projectDir' | 'workspaceKind'>): string | null {
+  if (meta.workspaceKind === 'dialogue') return null;
+  const trimmed = sessionProjectDirectory(meta)?.trim();
   if (!trimmed) return null;
   const normalized = stripTrailingPathSeparators(trimmed);
   const parts = normalized.split(/[\\/]/).filter(Boolean);

@@ -1,14 +1,3 @@
-/**
- * ghostAttachmentResolve.test.ts
- * ---------------------------------------------------------------------------
- * ghost 附件过户地址解析的回归测试。锁三层行为:
- *   1. 会话图片缓存的宽容解析透传(canonical / 缓存内绝对路径);
- *   2. 媒体总仓 blob(聊天附件或 Agent 工具结果)——绝对路径按指纹反推
- *      规范路径逐字节比对,URL 形走 parseBlobUrl,媒体类型走 blobStore 白名单;
- *   3. maker-core 缩图缓存路径(大图送模型前被 image-resizer 透明替换,
- *      模型只有副本路径)——只认恰好一级深、真实存在的文件。
- */
-
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
@@ -31,7 +20,6 @@ const cacheRoot = path.join(userDataDir, 'cc-agent', 'images');
 const sessionId = 'sess-ghost-att';
 const cachedFilename = 'bbbb2222-cccc-3333-dddd-4444eeee5555-1700000000001.png';
 const resizedFilename = `${'a'.repeat(64)}.webp`;
-// 媒体总仓 blob:图片与视频各一枚(规范分桶)。
 const blobsRoot = path.join(userDataDir, 'cindy-media', 'blobs');
 const imageBlobHash = 'c'.repeat(64);
 const imageBlobPath = path.join(blobsRoot, 'cc', `${imageBlobHash}.jpg`);
@@ -93,7 +81,7 @@ describe('resolveGhostAttachmentUrl', () => {
     const { absPath, mimeType, blobHash } = resolveGhostAttachmentUrl(imageBlobPath);
     expect(absPath).toBe(imageBlobPath);
     expect(mimeType).toBe('image/jpeg');
-    expect(blobHash).toBe(imageBlobHash); // 接线层据此加账本出生闸
+    expect(blobHash).toBe(imageBlobHash);
   });
 
   it('cindy-media://blobs/ URL 形同样解析成功', () => {

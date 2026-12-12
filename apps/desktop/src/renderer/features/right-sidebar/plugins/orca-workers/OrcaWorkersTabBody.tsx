@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
-import { useCCSessions } from '@/hooks/useCCSessions';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { OrcaWorkerPanel } from '@/features/cc-agent/OrcaWorkerPanel';
+import {
+  leadModelDefaultFromSession,
+  type WorkerLeadModelDefault,
+} from '@/state/workerCreationPrefs';
 import { useOrcaWorkerAttentionByLeadIds } from '@/features/cc-agent/hooks/useOrcaWorkerAttentionWatcher';
 import { useStopOrcaCollabWithoutNavigation } from '@/features/cc-agent/hooks/useStopOrcaCollab';
 import {
@@ -11,10 +16,15 @@ import {
   revalidateActiveWorkersProjection,
   useWorkerProjectionOwner,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
-import { mergeSessionSources } from '@/features/cc-agent/lib/mergeSessionSources';
 import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { createLogger } from '@/lib/logger';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { get as getLocalSession } from '@/lib/sessionService';
+import { getSessionOnDevice } from '@/lib/makerTransport';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { withOrcaTabLifecycle } from '@/features/cc-agent/lib/orcaWorkersRevealRetry';
+import { closeTab } from '../../store';
 import { mergeSidebarWindowBack } from '../../lib/mergeSidebarWindowBack';
 import { SidebarHostSessionProvider } from '../../lib/sidebarHostSession';
 import type { TabKindBodyProps } from '../../types';
@@ -28,6 +38,133 @@ import {
 import { getOrcaWorkersCloseDecision } from './closeDecision';
 
 const log = createLogger('OrcaWorkersPlugin');
+
+interface LeadSessionScalarSlice {
+  isLoading: boolean;
+  hasLeadSession: boolean;
+  orcaRole: Session['orcaRole'];
+  leadBotId: string | null;
+  agentDeviceId: string | null | undefined;
+  leadPermissionMode: string | null;
+  hasLeadModel: boolean;
+  leadModelAgent: WorkerLeadModelDefault['agent'];
+  leadModelName: string;
+  leadModelEffort: string;
+  leadModelFast: boolean | 'ultrafast';
+  leadModelProviderId: string | null;
+  leadModelGroup: string | null;
+}
+
+function sameLeadSessionScalarSlice(
+  a: LeadSessionScalarSlice,
+  b: LeadSessionScalarSlice,
+): boolean {
+  return (
+    a.isLoading === b.isLoading &&
+    a.hasLeadSession === b.hasLeadSession &&
+    a.orcaRole === b.orcaRole &&
+    a.leadBotId === b.leadBotId &&
+    a.agentDeviceId === b.agentDeviceId &&
+    a.leadPermissionMode === b.leadPermissionMode &&
+    a.hasLeadModel === b.hasLeadModel &&
+    a.leadModelAgent === b.leadModelAgent &&
+    a.leadModelName === b.leadModelName &&
+    a.leadModelEffort === b.leadModelEffort &&
+    a.leadModelFast === b.leadModelFast &&
+    a.leadModelProviderId === b.leadModelProviderId &&
+    a.leadModelGroup === b.leadModelGroup
+  );
+}
+
+function useLeadSessionScalarSlice(sessionId: string): LeadSessionScalarSlice {
+  const cachedRef = useRef<LeadSessionScalarSlice | null>(null);
+  const loadSettledRef = useRef<boolean>(sessionsStore.getByFilter('active') !== null);
+
+  const subscribe = useCallback((onStoreChange: () => void) => {
+    let revision = 0;
+    const settleLoad = (current: number) => {
+      if (current !== revision) return;
+      if (!loadSettledRef.current) {
+        loadSettledRef.current = true;
+        onStoreChange();
+      }
+    };
+    const startLoad = () => {
+      const current = ++revision;
+      void sessionsStore.ensureByFilter('active').then(
+        () => settleLoad(current),
+        () => settleLoad(current),
+      );
+    };
+
+    const unsubLocal = sessionsStore.subscribe((change) => {
+      if (change === 'reset') {
+        loadSettledRef.current = false;
+        onStoreChange();
+        startLoad();
+        return;
+      }
+      if (sessionsStore.getByFilter('active') !== null) {
+        loadSettledRef.current = true;
+      }
+      onStoreChange();
+    });
+    const unsubRemote = remoteProjectsStore.subscribe(onStoreChange);
+
+    if (sessionsStore.getByFilter('active') !== null) {
+      if (!loadSettledRef.current) {
+        loadSettledRef.current = true;
+        onStoreChange();
+      }
+    } else {
+      if (loadSettledRef.current) {
+        loadSettledRef.current = false;
+        onStoreChange();
+      }
+      startLoad();
+    }
+
+    return () => {
+      revision += 1;
+      unsubLocal();
+      unsubRemote();
+    };
+  }, []);
+
+  const getSnapshot = useCallback((): LeadSessionScalarSlice => {
+    const localList = sessionsStore.getByFilter('active');
+    const isLoading = localList === null && !loadSettledRef.current;
+    const leadSession =
+      localList?.find((candidate) => candidate.id === sessionId) ??
+      remoteProjectsStore
+        .getVisibleMergedRemoteSessions()
+        .find((candidate) => candidate.id === sessionId) ??
+      null;
+    const rawLeadModel = leadModelDefaultFromSession(leadSession);
+    const next: LeadSessionScalarSlice = {
+      isLoading,
+      hasLeadSession: leadSession !== null,
+      orcaRole: leadSession?.orcaRole ?? null,
+      leadBotId: leadSession?.companion?.id ?? null,
+      agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
+      leadPermissionMode: leadSession?.permissionMode ?? null,
+      hasLeadModel: rawLeadModel !== null,
+      leadModelAgent: rawLeadModel?.agent ?? 'claude-code',
+      leadModelName: rawLeadModel?.model ?? '',
+      leadModelEffort: rawLeadModel?.effort ?? '',
+      leadModelFast: rawLeadModel?.fast ?? false,
+      leadModelProviderId: rawLeadModel?.providerId ?? null,
+      leadModelGroup: rawLeadModel?.modelGroup ?? null,
+    };
+    if (cachedRef.current && sameLeadSessionScalarSlice(cachedRef.current, next)) {
+      return cachedRef.current;
+    }
+    cachedRef.current = next;
+    return next;
+  }, [sessionId]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
 
 function RoutedOrcaWorkerPanel(
   props: React.ComponentProps<typeof OrcaWorkerPanel>,
@@ -59,31 +196,83 @@ export function OrcaWorkersTabBody({
     detachedLeadSessionIds,
     viewVisible ? ctx.sessionId : undefined,
   );
-  const { sessions, isLoading } = useCCSessions();
-  const remoteSessions = useRemoteProjectSessions();
-  const leadSession =
-    mergeSessionSources(sessions, remoteSessions).find(
-      (candidate) => candidate.id === ctx.sessionId,
-    ) ?? null;
-  const closeDecision = getOrcaWorkersCloseDecision({ isLoading, leadSession });
+  const {
+    isLoading,
+    hasLeadSession,
+    orcaRole,
+    leadBotId,
+    agentDeviceId,
+    leadPermissionMode,
+    hasLeadModel,
+    leadModelAgent,
+    leadModelName,
+    leadModelEffort,
+    leadModelFast,
+    leadModelProviderId,
+    leadModelGroup,
+  } = useLeadSessionScalarSlice(ctx.sessionId);
+  const closeDecision = getOrcaWorkersCloseDecision({
+    isLoading,
+    leadSession: hasLeadSession ? { orcaRole } : null,
+  });
+  const { sessionId, tabId, deviceLinkDeviceId } = ctx;
+  useEffect(() => {
+    if (isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
+    const owner = getDataOwnerGeneration();
+    let cancelled = false;
+    void withOrcaTabLifecycle(sessionId, 'reconcile', async () => {
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      const current = await (deviceLinkDeviceId
+        ? getSessionOnDevice(sessionId, deviceLinkDeviceId)
+        : getLocalSession(sessionId));
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      if (current.id === sessionId && current.orcaRole === null) {
+        await closeTab(sessionId, tabId, { skipBeforeClose: true });
+      }
+    }).catch(err => log.warn('reconcile restored collaboration tab failed', err));
+    return () => { cancelled = true; };
+  }, [closeDecision, deviceLinkDeviceId, isLoading, sessionId, tabId]);
   const { requestStop } = useStopOrcaCollabWithoutNavigation({
     leadSessionId: ctx.sessionId,
   });
-  const closeHandler = useCallback(() => {
-    if (closeDecision === 'close') return true;
-    if (closeDecision === 'stop-team') return requestStop();
-    return false;
-  }, [closeDecision, requestStop]);
+  const canReadLocalBuddy = !isLoading && !hasLeadSession && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
+  useEffect(() => {
+    let disposed = false;
+    let closing = false;
+    const stopIntercepting = ctx.setCloseInterceptor(async () => {
+      if (closeDecision === 'close') return true;
+      if (closeDecision === 'stop-team') return requestStop();
+      if (closing || !canReadLocalBuddy || getStickySessionDeviceId(ctx.sessionId) !== undefined) return false;
 
-  useEffect(() => ctx.setCloseInterceptor(closeHandler), [closeHandler, ctx]);
+      const owner = getDataOwnerGeneration();
+      closing = true;
+      try {
+        const result: { decision?: ReturnType<typeof getOrcaWorkersCloseDecision> } = {};
+        await withOrcaTabLifecycle(ctx.sessionId, 'close', async () => {
+          const session = await getLocalSession(ctx.sessionId);
+          if (
+            disposed || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(ctx.sessionId) !== undefined ||
+            session?.id !== ctx.sessionId || session.source !== 'bot' || session.status === 'deleted'
+          ) return;
+
+          result.decision = getOrcaWorkersCloseDecision({ isLoading: false, leadSession: session });
+        });
+        return result.decision === 'stop-team' ? await requestStop() : result.decision === 'close';
+      } finally {
+        closing = false;
+      }
+    });
+    return () => {
+      disposed = true;
+      stopIntercepting();
+    };
+  }, [canReadLocalBuddy, closeDecision, ctx, requestStop]);
   useEffect(() => {
     if (!active || !shellVisible || !windowVisible) return;
     void revalidateActiveWorkersProjection(ctx.sessionId);
     void revalidateActiveWorkerSettings(ctx.sessionId);
   }, [active, ctx.sessionId, shellVisible, windowVisible]);
 
-  // 分离窗合并回主窗期间，本窗不消费刚写入的 Worker 意图：消费会把意图清掉并落库，
-  // 主窗重新水合时就读不到要选中的 Worker 了。
   const mergingBackRef = useRef(false);
   const handleFocusWorkerSessionIdConsumed = useCallback(
     (revision: number) => {
@@ -101,14 +290,11 @@ export function OrcaWorkersTabBody({
       void (async () => {
         let revision: number | null = null;
         try {
-          // 先等意图写完(可持久化会话落库)，再交接；主窗收回后据此选中该 Worker。
           revision = await writeOrcaWorkersFocusIntent(ctx.sessionId, ctx.tabId, workerSessionId);
           await mergeSidebarWindowBack(ctx.sessionId);
         } catch (err) {
           mergingBackRef.current = false;
           log.warn('view worker in main window failed', err);
-          // 本窗的选择 hook 对同一 revision 只回调一次消费，合并期间那次被跳过了；
-          // 合并失败时补消费，免得这条意图留在 tab 状态里，下次挂载又被重放。
           if (revision !== null) handleFocusWorkerSessionIdConsumed(revision);
         }
       })();
@@ -133,10 +319,36 @@ export function OrcaWorkersTabBody({
     [ctx],
   );
 
+  const leadModel = useMemo<WorkerLeadModelDefault | null>(
+    () =>
+      hasLeadModel
+        ? {
+            agent: leadModelAgent,
+            model: leadModelName,
+            effort: leadModelEffort,
+            fast: leadModelFast,
+            providerId: leadModelProviderId,
+            ...(leadModelGroup ? { modelGroup: leadModelGroup } : {}),
+          }
+        : null,
+    [
+      hasLeadModel,
+      leadModelAgent,
+      leadModelEffort,
+      leadModelFast,
+      leadModelGroup,
+      leadModelName,
+      leadModelProviderId,
+    ],
+  );
+
   const workerPanelProps = {
     leadSessionId: ctx.sessionId,
+    leadBotId,
     deviceId: ctx.deviceLinkDeviceId,
-    agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
+    agentDeviceId,
+    leadPermissionMode,
+    leadModel,
     sshRemote: !!ctx.remoteHostId,
     viewVisible,
     chatRealtime,

@@ -15,7 +15,6 @@ import {
 } from '../managedOllamaProvider.js';
 import { createLocalModelService } from '../service.js';
 
-// Real service and projection logic, with only persistence and Ollama I/O replaced.
 describe('Ollama list refresh convergence', () => {
   let provider: CustomProviderConfig;
   let toolsSupported: boolean;
@@ -62,8 +61,6 @@ describe('Ollama list refresh convergence', () => {
     offline = false;
     vi.mocked(getCustomProvider).mockImplementation(async () => provider);
     vi.mocked(updateCustomProvider).mockImplementation(async (_id, next) => {
-      // Persistence reconstructs objects in its own key order. Compare values,
-      // not the insertion order of JSON keys (including nested model metadata).
       const reorder = (value: unknown): unknown => {
         if (Array.isArray(value)) return value.map(reorder);
         if (value && typeof value === 'object') {

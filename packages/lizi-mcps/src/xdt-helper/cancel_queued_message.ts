@@ -1,15 +1,8 @@
-/**
- * xdt-helper/cancel_queued_message.ts —— 撤回一条尚未被消费的 lead 排队消息。
- *
- * 只能撤回 lead 自己发出的排队条目;撤回后消息不会送达 worker,host 侧会同步
- * 结清该消息暂存的 accepted 副作用回调(与 Stop 清队列同一条 settle 路径)。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../types.js';
-import type { QueuedMessageControlErrorCode } from './update_queued_message.js';
+import { REMOTE_WORKER_QUEUE_LIMIT, type QueuedMessageControlErrorCode } from './update_queued_message.js';
 import { errorPayload, okPayload } from './_payload.js';
 
 export interface CancelQueuedMessageDeps {
@@ -40,7 +33,7 @@ export function registerCancelQueuedMessageTool(
   registry.register({
     name: 'cancel_queued_message',
     category: 'control',
-    description: DESCRIPTION,
+    description: DESCRIPTION + REMOTE_WORKER_QUEUE_LIMIT,
     inputShape: {
       worker_id: z
         .string()

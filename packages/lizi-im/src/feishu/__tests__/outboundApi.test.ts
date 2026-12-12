@@ -1,7 +1,3 @@
-/**
- * Agent 直通 Open API(cindy_feishu_bot 轮次内工具)的 transport 层: callApi 的路径 / 参数
- * 透传与错误折叠(HTTP 失败、2xx 带非零业务码都成 FeishuApiError), 以及几个薄封装的路径。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => ({

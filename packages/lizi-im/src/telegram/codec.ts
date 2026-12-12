@@ -1,17 +1,3 @@
-/**
- * telegram/codec.ts — 渠道内各类复合 id 的编码约定。
- * ---------------------------------------------------------------------------
- * 1. messageId: `${chatId}|${messageId}` — 出站编辑/回应需要 chat_id + message_id
- *    两个坐标, 编排层只认一个字符串。
- * 2. 群 lane id: `g/${chatId}` 或 `g/${chatId}/${threadId}` — 群/topic 会话在
- *    编排层的"userId"。编排层按 (botContextId, userId) 路由会话与出站目标,
- *    lane id 让「每群每话题一个会话」零共享层改动成立; transport 出站时解码
- *    路由回对应群聊。私聊 userId 就是 Telegram 数字 user id(私聊 chat_id ===
- *    user id), 与 lane id 无歧义。
- * 3. callback_data: Telegram 上限 64 字节, 卡片按钮 payload 一律走内存 ref 表
- *    (进程重启后按钮失效 → 过期卡提示, 与 Discord ref 缓存同语义)。
- */
-
 const MESSAGE_ID_SEPARATOR = '|';
 const LANE_PREFIX = 'g/';
 const CALLBACK_REF_PREFIX = 'r:';
@@ -34,7 +20,6 @@ export function decodeMessageId(encoded: string): { chatId: string; messageId: s
 
 export interface TelegramLane {
   chatId: string;
-  /** forum topic id; '' = 主群流。 */
   threadId: string;
 }
 
@@ -43,7 +28,6 @@ export function encodeLaneUserId(chatId: string, threadId: string | null | undef
   return thread ? `${LANE_PREFIX}${chatId}/${thread}` : `${LANE_PREFIX}${chatId}`;
 }
 
-/** 非 lane id(私聊数字 user id)返回 null。 */
 export function decodeLaneUserId(userId: string): TelegramLane | null {
   if (!userId.startsWith(LANE_PREFIX)) return null;
   const rest = userId.slice(LANE_PREFIX.length);

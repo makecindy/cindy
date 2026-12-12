@@ -26,7 +26,7 @@ describe('safe storage Codex restart invariants', () => {
   it('prepares api_key remove before mutating storage and finalizes after', () => {
     const src = source();
     const start = src.indexOf("'safe-storage-remove'");
-    const end = src.indexOf('// ── Auth IPC handlers', start);
+    const end = src.indexOf('const builtinApiKeyLog =', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const body = src.slice(start, end);
@@ -43,16 +43,16 @@ describe('safe storage Codex restart invariants', () => {
 
   it('gates generic store, read, and remove through the Renderer key allowlist', () => {
     const src = source();
-    for (const [channel, nextChannel] of [
-      ["'safe-storage-store'", "'safe-storage-read'"],
-      ["'safe-storage-read'", "'safe-storage-remove'"],
-      ["'safe-storage-remove'", '// ── Auth IPC handlers'],
+    for (const [channel, nextChannel, operation] of [
+      ["'safe-storage-store'", "'safe-storage-read'", 'store'],
+      ["'safe-storage-read'", "'safe-storage-remove'", 'read'],
+      ["'safe-storage-remove'", 'const builtinApiKeyLog =', 'remove'],
     ] as const) {
       const start = src.indexOf(channel);
       const end = src.indexOf(nextChannel, start + channel.length);
       expect(start).toBeGreaterThan(-1);
       expect(end).toBeGreaterThan(start);
-      expect(src.slice(start, end)).toContain('isValidRendererKey(key)');
+      expect(src.slice(start, end)).toContain(`isValidRendererKey(key, '${operation}')`);
     }
   });
 

@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["learn:apply", "learn:cancel", "learn:discard", "learn:get-proposal-diff", "learn:list-runs", "learn:start"],
+  "nativeOwnerPush": ["learn:event"]
+}

@@ -6,7 +6,6 @@ function peerKey(task: string, endpoint: SharedTaskEndpoint, device: unknown): s
   const id = sharedTaskDeviceId(device);
   return endpoint.role === 'host' ? sharedTaskHostPeer(task, id) : sharedTaskGuestPeer(task, endpoint.memberId, id);
 }
-/** Encode only at the socket boundary, after local reliable-link bookkeeping. */
 export function encodeSharedTaskEnvelope(env: Envelope, supportsScope: boolean): Envelope {
   const peer = parseSharedTaskPeer(env.dst);
   if (!peer) {
@@ -22,7 +21,6 @@ export function encodeSharedTaskEnvelope(env: Envelope, supportsScope: boolean):
     target: peer.role === 'host' ? { role: 'host' } : { role: 'guest', memberId: peer.memberId },
   } };
 }
-/** Only relay-authored scope can become a local scoped key. Invalid scope never falls back. */
 export function decodeSharedTaskEnvelope(env: Envelope, supportsScope: boolean): Envelope | null {
   try {
     if (env.sharedTask === undefined) {

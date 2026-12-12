@@ -11,12 +11,14 @@ vi.mock('../worktree/legacyRuntimeGuard', () => ({
 }));
 vi.mock('../worktree/runtimeLeases', () => ({
   readWorktreeRuntimePaths: async () => new Set(liveSessionRows.filter((row) => row.status === 'archived').flatMap((row) => [row.workingDir, row.worktreePath].filter(Boolean))),
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import fc from 'fast-check';
 
 import type { WorktreeMeta } from '../worktree/types';
 
@@ -33,6 +35,11 @@ const liveSessionRows: Array<{
 }> = [];
 let liveSessionLookupError: Error | null = null;
 let liveSessionQueryCount = 0;
+let currentOwner = 'owner-a';
+
+vi.mock('../appSessionState', () => ({
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: currentOwner, ownerGeneration: 1 }),
+}));
 
 vi.mock('../worktree/gitExec', () => ({
   gitExec: (...args: unknown[]) => gitExecMock(...args),
@@ -106,6 +113,7 @@ function makeMeta(
     sourceBranch: 'main',
     createdAt,
     ephemeral: true,
+    ownerStamp: { dataOwnerId: currentOwner },
   };
 }
 
@@ -121,6 +129,7 @@ describe('WorktreePool safety', () => {
     fsSync.mkdirSync(path.join(baseRepo, '.xdt-worktrees'), { recursive: true });
 
     storeMap.clear();
+    currentOwner = 'owner-a';
     liveSessionRows.length = 0;
     liveSessionRows.push({
       id: '__unrelated_active_session__',
@@ -156,6 +165,49 @@ describe('WorktreePool safety', () => {
     pool?.parkAll();
     rmSpy.mockRestore();
     fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('creates a new checkout instead of taking another owner’s pooled registration', async () => {
+    const existing = { ...makeMeta(baseRepo, 'old-session', '2026-05-26T00:00:00.000Z'),
+      ownerStamp: { dataOwnerId: 'owner-a' } };
+    fsSync.mkdirSync(existing.path, { recursive: true });
+    storeMap.set(existing.sessionId, existing);
+    expect(await pool.releaseWorktree(existing.sessionId)).toBe('pooled');
+    currentOwner = 'owner-b';
+    const request = { baseRepo, sessionId: 'new-session', name: 'new', sourceBranch: 'main' };
+    const created = { ok: true, meta: makeMeta(baseRepo, 'new-session', '2026-05-26T00:01:00.000Z') };
+    createWorktreeMock.mockResolvedValue(created);
+    expect(await pool.acquireWorktree(request)).toEqual(created);
+    expect(createWorktreeMock).toHaveBeenCalledOnce();
+    expect(checkpointMock).not.toHaveBeenCalled();
+    expect(storeMap.get(existing.sessionId)).toEqual(existing);
+  });
+
+  it('keeps each account’s pool and quota separate while preserving unattributed entries', async () => {
+    const pooled = makeMeta(baseRepo, 'account-a', '2026-05-26T00:00:00.000Z');
+    for (const meta of [pooled, ...Array.from({ length: 5 }, (_, index) =>
+      makeMeta(baseRepo, 'old-a-' + index, '2026-05-26T00:01:00.000Z'))]) {
+      fsSync.mkdirSync(meta.path, { recursive: true });
+      storeMap.set(meta.sessionId, meta);
+      if (meta === pooled) expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
+    }
+    currentOwner = 'owner-b';
+    const legacy = { ...makeMeta(baseRepo, 'legacy', '2026-05-26T00:02:00.000Z'), ownerStamp: undefined };
+    const owned = makeMeta(baseRepo, 'older-b', '2026-05-26T00:03:00.000Z');
+    const newest = makeMeta(baseRepo, 'active-b', '2026-05-26T00:04:00.000Z');
+    for (const meta of [legacy, owned, newest]) {
+      fsSync.mkdirSync(meta.path, { recursive: true });
+      storeMap.set(meta.sessionId, meta);
+    }
+    expect(await pool.releaseWorktree(legacy.sessionId)).toBe('preserved');
+    expect(await pool.releaseWorktree(newest.sessionId)).toBe('pooled');
+    expect(recyclePoolMock).not.toHaveBeenCalled();
+    currentOwner = 'owner-a';
+    await pool.drainOne(baseRepo);
+    expect(storeMap.get(pooled.sessionId)).toBeUndefined();
+    expect(storeMap.get(legacy.sessionId)).toEqual(legacy);
+    expect(storeMap.get(owned.sessionId)).toEqual(owned);
+    expect(storeMap.get(newest.sessionId)).toEqual(newest);
   });
 
   it('does not evict a worktree still referenced by an active session', async () => {
@@ -506,5 +558,159 @@ describe('WorktreePool safety', () => {
     expect(gitExecMock).not.toHaveBeenCalled();
     expect(storeMap.get(meta.sessionId)).toEqual(meta);
     expect(createWorktreeMock).toHaveBeenCalledWith(req);
+  });
+
+  it('keeps the pooled worktree when the same session is released twice', async () => {
+    const meta = makeMeta(baseRepo, 'previous', '2026-05-26T00:00:00.000Z');
+    fsSync.mkdirSync(meta.path, { recursive: true });
+    storeMap.set(meta.sessionId, meta);
+    expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
+    expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
+    expect(recyclePoolMock).not.toHaveBeenCalled();
+    expect(storeMap.get(meta.sessionId)).toEqual(meta);
+    gitExecMock.mockResolvedValue({ stdout: '', stderr: '' });
+    const result = await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo, sourceBranch: 'main', ephemeral: true });
+    expect(createWorktreeMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, meta: { path: meta.path, sessionId: 'next' } });
+  });
+
+  it('keeps pool, store and disk consistent under arbitrary lifecycle sequences', async () => {
+    type Op =
+      | { kind: 'acquire'; repo: number }
+      | { kind: 'archive'; session: number }
+      | { kind: 'release'; session: number }
+      | { kind: 'dirty'; session: number }
+      | { kind: 'restart' };
+    const opArb: fc.Arbitrary<Op> = fc.oneof(
+      fc.record({ kind: fc.constant('acquire' as const), repo: fc.nat(1) }),
+      fc.record({ kind: fc.constant('archive' as const), session: fc.nat(7) }),
+      fc.record({ kind: fc.constant('release' as const), session: fc.nat(7) }),
+      fc.record({ kind: fc.constant('dirty' as const), session: fc.nat(7) }),
+      fc.constant({ kind: 'restart' as const }),
+    );
+    let runIndex = 0;
+    await fc.assert(
+      fc.asyncProperty(fc.array(opArb, { maxLength: 24 }), async (ops) => {
+        runIndex += 1;
+        const repos = [0, 1].map((i) => path.join(tmpRoot, `run-${runIndex}`, `repo-${i}`));
+        for (const repo of repos) fsSync.mkdirSync(path.join(repo, '.xdt-worktrees'), { recursive: true });
+        storeMap.clear();
+        liveSessionRows.length = 0;
+        pool.parkAll();
+        const dirty = new Set<string>();
+        const sessions: string[] = [];
+        const pooled = new Set<string>();
+        let created = 0;
+        createWorktreeMock.mockReset().mockImplementation(async (req: { sessionId: string; baseRepo: string; name: string }) => {
+          const meta = makeMeta(req.baseRepo, req.sessionId, new Date(Date.UTC(2026, 0, 1, 0, created++)).toISOString(), req.name);
+          fsSync.mkdirSync(meta.path, { recursive: true });
+          storeMap.set(meta.sessionId, meta);
+          return { ok: true, meta };
+        });
+        isWorktreeDirtyMock.mockReset().mockImplementation(async (p: string) => dirty.has(p));
+        const isLive = (p: string) => liveSessionRows.some((row) => row.status === 'active' && (row.workingDir === p || row.worktreePath === p));
+        recyclePoolMock.mockReset().mockImplementation(async (meta: WorktreeMeta, options: { canRemove: () => Promise<boolean> }) => {
+          if (!(await options.canRemove())) return false;
+          expect(dirty.has(meta.path), `recycled dirty ${meta.path}`).toBe(false);
+          expect(isLive(meta.path), `recycled live ${meta.path}`).toBe(false);
+          fsSync.rmSync(meta.path, { recursive: true, force: true });
+          storeMap.delete(meta.sessionId);
+          pooled.delete(meta.path);
+          return true;
+        });
+        gitExecMock.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+
+        for (const op of ops) {
+          if (op.kind === 'acquire') {
+            const sessionId = `s${sessions.length}`;
+            sessions.push(sessionId);
+            const before = new Map([...storeMap.values()].map((m) => [m.path, m]));
+            const result = await pool.acquireWorktree({ sessionId, name: sessionId, baseRepo: repos[op.repo], sourceBranch: 'main', ephemeral: true });
+            expect(result.ok).toBe(true);
+            if (!result.ok) return;
+            if (createWorktreeMock.mock.calls.at(-1)?.[0]?.sessionId !== sessionId) {
+              const previous = before.get(result.meta.path);
+              expect(previous, 'reused an unregistered worktree').toBeDefined();
+              expect(fsSync.existsSync(result.meta.path), 'reused a removed worktree').toBe(true);
+              expect(dirty.has(result.meta.path)).toBe(false);
+              expect(pooled.has(result.meta.path), 'reused a worktree that was never pooled').toBe(true);
+            }
+            pooled.delete(result.meta.path);
+            liveSessionRows.push({ id: sessionId, status: 'active', workingDir: result.meta.path, worktreePath: result.meta.path });
+          } else if (op.kind === 'archive' || op.kind === 'release' || op.kind === 'dirty') {
+            if (sessions.length === 0) continue;
+            const sessionId = sessions[op.session % sessions.length];
+            const meta = storeMap.get(sessionId);
+            if (op.kind === 'archive') {
+              for (const row of liveSessionRows) if (row.id === sessionId) row.status = 'deleted';
+            } else if (op.kind === 'dirty') {
+              if (meta && fsSync.existsSync(meta.path)) dirty.add(meta.path);
+            } else {
+              const outcome = await pool.releaseWorktree(sessionId);
+              if (outcome === 'pooled' && meta) {
+                expect(fsSync.existsSync(meta.path), 'pooled a removed worktree').toBe(true);
+                expect(storeMap.get(sessionId)?.path).toBe(meta.path);
+                pooled.add(meta.path);
+              }
+            }
+          } else {
+            pool.parkAll();
+            pooled.clear();
+            await pool.recoverPool();
+            for (const meta of storeMap.values()) {
+              if (fsSync.existsSync(meta.path) && !dirty.has(meta.path) && !isLive(meta.path)) pooled.add(meta.path);
+            }
+          }
+          for (const repo of repos) {
+            const idle = [...pooled].filter((p) => p.startsWith(repo + path.sep) && fsSync.existsSync(p));
+            expect(idle.length, `idle pooled worktrees in ${repo}`).toBeLessThanOrEqual(1);
+          }
+        }
+      }),
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c60), numRuns: Number(process.env.INVARIANT_RUNS ?? 60) },
+    );
+  });
+
+  it('leaves exactly one idle worktree per repo after concurrent releases', async () => {
+    let runIndex = 0;
+    await fc.assert(
+      fc.asyncProperty(fc.scheduler(), fc.integer({ min: 2, max: 4 }), async (s, count) => {
+        storeMap.clear();
+        liveSessionRows.length = 0;
+        pool.parkAll();
+        const repo = path.join(tmpRoot, `concurrent-${++runIndex}`);
+        const metas = Array.from({ length: count }, (_, i) => makeMeta(repo, `c${i}`, `2026-05-26T00:0${i}:00.000Z`));
+        for (const meta of metas) {
+          fsSync.mkdirSync(meta.path, { recursive: true });
+          storeMap.set(meta.sessionId, meta);
+        }
+        isWorktreeDirtyMock.mockReset().mockImplementation(s.scheduleFunction(async function isWorktreeDirty() { return false; }));
+        const removing = s.scheduleFunction(async function removing(_sessionId: string) {});
+        recyclePoolMock.mockReset().mockImplementation(async (meta: WorktreeMeta, options: { canRemove: () => Promise<boolean> }) => {
+          if (!(await options.canRemove())) return false;
+          await removing(meta.sessionId);
+          fsSync.rmSync(meta.path, { recursive: true, force: true });
+          storeMap.delete(meta.sessionId);
+          return true;
+        });
+        let settled = false;
+        const all = Promise.all(metas.map((meta) => pool.releaseWorktree(meta.sessionId))).finally(() => { settled = true; });
+        while (!settled) {
+          if (s.count() > 0) await s.waitOne();
+          else await new Promise((resolve) => setImmediate(resolve));
+        }
+        const outcomes = await all;
+        expect(outcomes.every((o) => o === 'pooled')).toBe(true);
+        const left = metas.filter((meta) => fsSync.existsSync(meta.path));
+        expect(left.map((m) => m.sessionId), String(s)).toHaveLength(1);
+        isWorktreeDirtyMock.mockReset().mockResolvedValue(false);
+        gitExecMock.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+        createWorktreeMock.mockReset();
+        const result = await pool.acquireWorktree({ sessionId: 'next', name: 'next', baseRepo: repo, sourceBranch: 'main', ephemeral: true });
+        expect(createWorktreeMock).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: true, meta: { path: left[0].path } });
+      }),
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c61), numRuns: Number(process.env.INVARIANT_RUNS ?? 60) },
+    );
   });
 });

@@ -1,10 +1,3 @@
-/**
- * Mobile beta 渠道的设备级本地状态。
- *
- * 旧版本只有 `cindy.mobile.update.beta = "true"`，无法区分“从未设置”和
- * “用户手动关闭”。新版本把用户 override 与 xd 组织默认拆开，仍同步维护旧
- * key 作为回滚到旧 JS bundle 时的兼容镜像。
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const LEGACY_STORAGE_KEY = 'cindy.mobile.update.beta';
@@ -43,7 +36,6 @@ function notifyListeners(): void {
     try {
       listener();
     } catch {
-      // ignore listener failures
     }
   }
 }
@@ -101,17 +93,13 @@ function metaPayload(value: BetaState): string {
 
 async function persist(value: BetaState): Promise<void> {
   await AsyncStorage.setItem(META_STORAGE_KEY, metaPayload(value));
-  // 新 metadata 是真源。旧 key 只用于回滚旧 JS bundle 时兼容；镜像失败不能让
-  // 内存回滚到旧值（metadata 已经成功写入），否则本次运行会和下次冷启动漂移。
   try {
     if (effectiveBeta(value)) await AsyncStorage.setItem(LEGACY_STORAGE_KEY, 'true');
     else await AsyncStorage.removeItem(LEGACY_STORAGE_KEY);
   } catch {
-    // best effort compatibility mirror
   }
 }
 
-/** 冷启动读取实现；用户操作可静默 hydrate，避免把旧值作为额外变更广播。 */
 function hydrateBetaChannelInternal(notify: boolean): Promise<boolean> {
   if (hydrated) return Promise.resolve(effectiveBeta(state));
   if (hydratePromise) return hydratePromise;
@@ -126,13 +114,10 @@ function hydrateBetaChannelInternal(notify: boolean): Promise<boolean> {
         hasPersistedMeta = true;
         migrationBlocked = false;
       } else if (metaRaw === null && legacyRaw === 'true') {
-        // 旧版本的 true 只能来自用户主动开启，安全地迁移为用户 override。
         state = { userOverride: true, orgDefaultEnableBeta: false, legacyMigrationHold: false };
         hasPersistedMeta = false;
         migrationBlocked = false;
       } else {
-        // 真正无记录时再由 device id 判定新旧装机；只要存在损坏记录，就不能
-        // 当成新装机自动开启。
         state = { ...EMPTY };
         hasPersistedMeta = false;
         migrationBlocked = metaRaw !== null || legacyRaw !== null;
@@ -155,12 +140,10 @@ function hydrateBetaChannelInternal(notify: boolean): Promise<boolean> {
   return hydratePromise;
 }
 
-/** 冷启动时调用一次；缺少迁移结论时 fail-safe 到 stable。 */
 export function hydrateBetaChannel(): Promise<boolean> {
   return hydrateBetaChannelInternal(true);
 }
 
-/** 启动 gate 完成后可同步读取；迁移未完成时按 false 处理。 */
 export function isBetaChannel(): boolean {
   return hydrated && effectiveBeta(state);
 }
@@ -174,17 +157,11 @@ export function subscribeBetaChannel(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/**
- * 在 AuthContext 已知道设备是否为旧装机后完成一次性迁移。
- * 旧装机没有旧 beta key 时保守保持 hold；新装机解除 hold，允许 XD 默认开启。
- */
 export async function prepareBetaChannelForDevice(input: {
   hadExistingDeviceId: boolean;
 }): Promise<void> {
   await hydrateBetaChannel();
   await enqueueMutation(async () => {
-    // 读取失败时无法知道旧 key 是否曾为 true；不要以 fail-safe 内存值反写磁盘，
-    // 避免一次瞬时 I/O 错误抹掉旧版本里用户明确开启的 beta。
     if (hasPersistedMeta || migrationBlocked) return;
     const next: BetaState = {
       ...state,
@@ -197,11 +174,8 @@ export async function prepareBetaChannelForDevice(input: {
   });
 }
 
-/** 用户显式写入 override；false 也必须保留，防止下次 xd 登录重新打开。 */
 export async function syncBetaChannel(next: boolean): Promise<void> {
   const value = next === true;
-  // 先等冷启动读取完成，再把用户操作放进统一写队列；否则迟到的 hydrate 可能
-  // 用旧磁盘快照覆盖刚写入的选择。
   await hydrateBetaChannelInternal(false);
   await enqueueMutation(async () => {
     const nextState: BetaState = {
@@ -217,7 +191,6 @@ export async function syncBetaChannel(next: boolean): Promise<void> {
   });
 }
 
-/** 仅在用户未自定义且设备不是旧装机迁移 hold 时写入组织默认。 */
 export function enableUncustomizedBetaChannel(
   shouldWrite: () => boolean = () => true,
 ): Promise<boolean> {

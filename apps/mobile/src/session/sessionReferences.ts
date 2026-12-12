@@ -1,6 +1,6 @@
 import {
-  DL_HISTORY_MESSAGES_CHANNEL,
   DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
+  isSharedTaskPeer,
 } from '@cindy/device-link';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
@@ -10,6 +10,11 @@ import {
   trimSessionLinkMatch,
 } from '@/session/sessionLinks';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  agentInputMessageReferenceKey,
+  collectInlineMessageReferenceKeys,
+  type AgentInputReference,
+} from '@cindy/maker-shared/agent-input-projection';
 
 export const MAX_MOBILE_SESSION_REFERENCES = 8;
 export const MAX_MOBILE_REFERENCE_MESSAGES = 20;
@@ -32,14 +37,6 @@ export interface MobileSessionReferenceMessage {
   createdAt?: number;
 }
 
-/**
- * Safe terminal-state hint for a quoted session.
- *
- * The persisted error row is intentionally not copied into the quote: its
- * body may contain provider-specific details.  This additive marker lets the
- * receiving agent distinguish a genuinely interrupted turn from a response
- * that simply ended at the last visible text.
- */
 export interface MobileSessionReferenceTerminal {
   status: 'error';
   createdAt?: number;
@@ -55,11 +52,9 @@ export interface MobileSessionReferenceContext {
   range: 'recent' | 'around-anchor';
   messageCount: number;
   truncated: boolean;
-  /** Present only when the recent snapshot ends in a persisted turn error on the source device. */
   terminal?: MobileSessionReferenceTerminal;
 }
 
-/** 展示安全的落库摘要；不含任何被引用消息正文。 */
 export interface MobilePersistedSessionReferenceMetadata {
   sessionId: string;
   messageClientId?: string;
@@ -71,8 +66,28 @@ export interface MobilePersistedSessionReferenceMetadata {
 interface MobileQueuedReferenceCarrier {
   text: string;
   sessionRefs?: MobileSessionReference[];
+  sessionRefDevices?: Record<string, string>;
   trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
   sessionReferencesRequireTrustedSnapshot?: boolean;
+  agentReferences?: readonly AgentInputReference[];
+}
+
+function buildMobileSessionRefDevices(
+  refs: readonly MobileSessionReference[],
+  targetDeviceId: string,
+): Record<string, string> | undefined {
+  const devices: Record<string, string> = {};
+  let count = 0;
+  for (const ref of refs) {
+    if (!ref.sessionId || !ref.deviceId || ref.messageClientId) continue;
+    if (ref.deviceId === targetDeviceId) continue;
+    if (ref.sessionId.length > 256 || ref.deviceId.length > 256) continue;
+    if (Object.prototype.hasOwnProperty.call(devices, ref.sessionId)) continue;
+    devices[ref.sessionId] = ref.deviceId;
+    count += 1;
+    if (count >= 100) break;
+  }
+  return count > 0 ? devices : undefined;
 }
 
 export type MobileSessionReferenceErrorCode =
@@ -82,7 +97,6 @@ export type MobileSessionReferenceErrorCode =
   | 'SESSION_REFERENCE_ACCESS_DENIED'
   | 'SESSION_REFERENCE_UNSUPPORTED';
 
-/** Stable, UI-independent error surfaced by mobile session-reference resolution. */
 export class MobileSessionReferenceError extends Error {
   constructor(
     readonly code: MobileSessionReferenceErrorCode,
@@ -93,7 +107,6 @@ export class MobileSessionReferenceError extends Error {
   }
 }
 
-/** Fail closed when persisted metadata is malformed or exceeds the shared limits. */
 export function parseMobilePersistedSessionReferenceMetadata(
   value: unknown,
 ): MobilePersistedSessionReferenceMetadata[] {
@@ -131,11 +144,11 @@ export function mobileSessionReferenceMetadataKey(
   return `${sessionId}\u0000${messageClientId ?? ''}`;
 }
 
-/** Extract visible session links and bind each one to the mobile store's source device. */
 export function extractMobileSessionReferences(
   text: string,
   deviceIdForSession: (sessionId: string) => string | undefined,
   previous?: readonly MobileSessionReference[],
+  previousDevices?: Readonly<Record<string, string>>,
 ): MobileSessionReference[] {
   const refs: MobileSessionReference[] = [];
   const seen = new Set<string>();
@@ -156,16 +169,16 @@ export function extractMobileSessionReferences(
   while ((match = pattern.exec(text)) !== null) {
     const target = parseSessionDeepLinkUrl(trimSessionLinkMatch(match[0]));
     if (!target) continue;
+    if (!target.messageClientId && isSharedTaskPeer(target.deviceId)) continue;
     const key = mobileSessionReferenceMetadataKey(target.sessionId, target.messageClientId);
     if (seen.has(key)) continue;
     seen.add(key);
-    // 与打开链接使用同一顺序:重新连接后的设备或共享任务本地句柄优先,
-    // 未同步的归档任务仍用链接冻结值,最后保留队列里的来源提示。
     const deviceId = resolveSessionLinkDeviceId({
       listedDeviceId: deviceIdForSession(target.sessionId),
       linkedDeviceId: target.deviceId,
     })
       ?? previousDeviceIds.get(key)
+      ?? (previousDevices && Object.hasOwn(previousDevices, target.sessionId) ? previousDevices[target.sessionId] : undefined)
       ?? previousDeviceIdsBySession.get(target.sessionId);
     refs.push({
       sessionId: target.sessionId,
@@ -176,7 +189,28 @@ export function extractMobileSessionReferences(
   return refs;
 }
 
-/** Conservative token estimate shared semantically with the desktop resolver. */
+export function selectMobileSessionRefsForHydration(
+  refs: readonly MobileSessionReference[] | undefined,
+  inlineReferences?: ReadonlySet<string> | readonly AgentInputReference[],
+): MobileSessionReference[] {
+  if (!refs || refs.length === 0) return [];
+  const inlineKeys = inlineReferences instanceof Set
+    ? inlineReferences
+    : Array.isArray(inlineReferences)
+      ? collectInlineMessageReferenceKeys(inlineReferences)
+      : undefined;
+  const selected: MobileSessionReference[] = [];
+  for (const ref of refs) {
+    if (!ref?.messageClientId) continue;
+    if (inlineKeys?.has(agentInputMessageReferenceKey(ref.sessionId, ref.messageClientId))) {
+      continue;
+    }
+    selected.push(ref);
+    if (selected.length >= MAX_MOBILE_SESSION_REFERENCES) break;
+  }
+  return selected;
+}
+
 export function estimateMobileReferenceTokens(text: string): number {
   let wide = 0;
   let ascii = 0;
@@ -187,7 +221,6 @@ export function estimateMobileReferenceTokens(text: string): number {
   return wide + Math.ceil(ascii / 4);
 }
 
-/** Stable serialization used by the final exact-payload budget check. */
 export function serializeMobileSessionReferencePayload(
   contexts: readonly MobileSessionReferenceContext[],
 ): string {
@@ -252,6 +285,17 @@ function toReferenceMessage(row: Record<string, unknown>): MobileSessionReferenc
   };
 }
 
+function sliceFromCodePointBoundary(text: string, start: number): string {
+  const code = text.charCodeAt(start);
+  const previous = text.charCodeAt(start - 1);
+  const safeStart = start > 0 &&
+    code >= 0xdc00 && code <= 0xdfff &&
+    previous >= 0xd800 && previous <= 0xdbff
+    ? start + 1
+    : start;
+  return text.slice(safeStart);
+}
+
 function sliceTailToTokenBudget(text: string, budget: number): string {
   if (budget <= 0) return '';
   if (estimateMobileReferenceTokens(text) <= budget) return text;
@@ -267,78 +311,28 @@ function sliceTailToTokenBudget(text: string, budget: number): string {
   return `…${text.slice(text.length - low)}`;
 }
 
-function fitMessagesToTokenBudget(
-  raw: MobileSessionReferenceMessage[],
+function fitAnchorToTokenBudget(
+  anchor: MobileSessionReferenceMessage,
   tokenBudget: number,
-  anchorIndex?: number,
-): { messages: MobileSessionReferenceMessage[]; usedTokens: number; truncated: boolean } {
-  if (anchorIndex !== undefined && raw[anchorIndex]) {
-    const anchor = raw[anchorIndex];
-    const anchorTokens = estimateMobileReferenceTokens(anchor.content);
-    if (anchorTokens >= tokenBudget) {
-      const content = sliceTailToTokenBudget(anchor.content, tokenBudget);
-      return {
-        messages: content ? [{ ...anchor, content }] : [],
-        usedTokens: tokenBudget,
-        truncated: true,
-      };
-    }
-
-    let remaining = tokenBudget - anchorTokens;
-    const kept = new Map<number, MobileSessionReferenceMessage>([[anchorIndex, anchor]]);
-    let budgetExhausted = false;
-    let partialTruncation = false;
-    for (let distance = 1; kept.size < raw.length && !budgetExhausted; distance += 1) {
-      if (remaining === 0) break;
-      const candidates = [anchorIndex - distance, anchorIndex + distance];
-      let found = false;
-      for (const index of candidates) {
-        const message = raw[index];
-        if (!message) continue;
-        found = true;
-        const tokens = estimateMobileReferenceTokens(message.content);
-        if (tokens <= remaining) {
-          kept.set(index, message);
-          remaining -= tokens;
-        } else if (remaining > 0) {
-          const content = sliceTailToTokenBudget(message.content, remaining);
-          if (content) kept.set(index, { ...message, content });
-          partialTruncation = true;
-          remaining = 0;
-          budgetExhausted = true;
-          break;
-        }
-      }
-      if (!found) break;
-    }
+): {
+  messages: MobileSessionReferenceMessage[];
+  usedTokens: number;
+  truncated: boolean;
+} {
+  const anchorTokens = estimateMobileReferenceTokens(anchor.content);
+  if (anchorTokens <= tokenBudget) {
     return {
-      messages: [...kept.entries()].sort(([left], [right]) => left - right).map(([, message]) => message),
-      usedTokens: tokenBudget - remaining,
-      truncated: partialTruncation || kept.size < raw.length,
+      messages: [anchor],
+      usedTokens: anchorTokens,
+      truncated: false,
     };
   }
-
-  const kept: MobileSessionReferenceMessage[] = [];
-  let remaining = tokenBudget;
-  let truncated = false;
-  for (let index = raw.length - 1; index >= 0; index -= 1) {
-    const message = raw[index];
-    if (!message) continue;
-    const tokens = estimateMobileReferenceTokens(message.content);
-    if (tokens <= remaining) {
-      kept.unshift(message);
-      remaining -= tokens;
-      continue;
-    }
-    if (remaining > 0) {
-      const content = sliceTailToTokenBudget(message.content, remaining);
-      if (content) kept.unshift({ ...message, content });
-      remaining = 0;
-    }
-    truncated = true;
-    break;
-  }
-  return { messages: kept, usedTokens: tokenBudget - remaining, truncated };
+  const content = sliceTailToTokenBudget(anchor.content, tokenBudget);
+  return {
+    messages: content ? [{ ...anchor, content }] : [],
+    usedTokens: tokenBudget,
+    truncated: true,
+  };
 }
 
 function fitSerializedPayloadBudget(
@@ -354,16 +348,17 @@ function fitSerializedPayloadBudget(
     let targetMessage: MobileSessionReferenceMessage | undefined;
     for (const context of contexts) {
       for (const message of context.messages) {
+        if (message.content.length <= 1) continue;
         if (!targetMessage || message.content.length > targetMessage.content.length) {
           targetContext = context;
           targetMessage = message;
         }
       }
     }
-    if (targetMessage && targetMessage.content.length > 1) {
+    if (targetMessage) {
       const excess = tokens - FINAL_REFERENCE_PAYLOAD_TOKENS;
       const drop = Math.min(targetMessage.content.length - 1, Math.max(1, excess));
-      targetMessage.content = `…${targetMessage.content.slice(drop + 1)}`;
+      targetMessage.content = `…${sliceFromCodePointBoundary(targetMessage.content, drop + 1)}`;
       if (targetContext) targetContext.truncated = true;
     } else {
       const titled = contexts.find((context) => context.title);
@@ -380,107 +375,6 @@ function fitSerializedPayloadBudget(
   return contexts;
 }
 
-interface RemoteHistoryCursor {
-  createdAt: number;
-  id: string;
-  rowid?: number;
-}
-
-interface RemoteHistoryPage {
-  items: Record<string, unknown>[];
-  hasMore: boolean;
-  nextCursor: RemoteHistoryCursor | null;
-  terminal: MobileSessionReferenceTerminal | undefined;
-}
-
-/** Rebuild the optional terminal marker from validated fields only (trust boundary). */
-function parseRemoteTerminal(value: unknown): MobileSessionReferenceTerminal | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (record.status !== 'error') return undefined;
-  return {
-    status: 'error',
-    ...(typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
-      ? { createdAt: record.createdAt }
-      : {}),
-  };
-}
-
-function parseRemoteHistoryPage(ref: MobileSessionReference, value: unknown): RemoteHistoryPage {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new MobileSessionReferenceError(
-      'SESSION_REFERENCE_NOT_FOUND',
-      'The source device returned invalid session history',
-    );
-  }
-  const page = value as Record<string, unknown>;
-  if (!Array.isArray(page.items) || typeof page.hasMore !== 'boolean') {
-    throw new MobileSessionReferenceError(
-      'SESSION_REFERENCE_NOT_FOUND',
-      'The source device returned invalid session history',
-    );
-  }
-  return {
-    items: page.items.filter((row): row is Record<string, unknown> =>
-      !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId),
-    hasMore: page.hasMore,
-    terminal: parseRemoteTerminal(page.terminal),
-    nextCursor: page.nextCursor === null || page.nextCursor === undefined
-      ? null
-      : (() => {
-        if (
-          typeof page.nextCursor !== 'object' ||
-          Array.isArray(page.nextCursor)
-        ) {
-          throw new MobileSessionReferenceError(
-            'SESSION_REFERENCE_NOT_FOUND',
-            'The source device returned invalid session history',
-          );
-        }
-        const cursor = page.nextCursor as Record<string, unknown>;
-        if (
-          typeof cursor.createdAt !== 'number' ||
-          !Number.isFinite(cursor.createdAt) ||
-          typeof cursor.id !== 'string' ||
-          (cursor.rowid !== undefined &&
-            (typeof cursor.rowid !== 'number' || !Number.isInteger(cursor.rowid) || cursor.rowid < 1))
-        ) {
-          throw new MobileSessionReferenceError(
-            'SESSION_REFERENCE_NOT_FOUND',
-            'The source device returned invalid session history',
-          );
-        }
-        return {
-          createdAt: cursor.createdAt,
-          id: cursor.id,
-          ...(cursor.rowid !== undefined ? { rowid: cursor.rowid } : {}),
-        };
-      })(),
-  };
-}
-
-function remoteHistoryRequest(
-  ref: MobileSessionReference,
-  limit: number,
-  order: 'asc' | 'desc',
-  fromMs: number | null,
-  cursor: RemoteHistoryCursor | null = null,
-): Record<string, unknown> {
-  return {
-    sessionId: ref.sessionId,
-    workdir: null,
-    fromMs,
-    toMs: null,
-    agentKind: null,
-    roles: [...ALLOWED_ROLES],
-    includeRewound: false,
-    limit,
-    cursor,
-    order,
-    contentCharLimit: 8_000,
-  };
-}
-
 function remoteRowsWereTrimmed(rows: readonly Record<string, unknown>[]): boolean {
   return rows.some((row) => {
     const agentMeta = row.agentMeta;
@@ -489,56 +383,6 @@ function remoteRowsWereTrimmed(rows: readonly Record<string, unknown>[]): boolea
       (agentMeta as Record<string, unknown>).remoteContentTruncated === true
     );
   });
-}
-
-async function readRemoteHistory(
-  invoke: RemoteInvoke,
-  ref: MobileSessionReference,
-  limit: number,
-  order: 'asc' | 'desc',
-  fromMs: number | null,
-  cursor: RemoteHistoryCursor | null = null,
-): Promise<{
-  items: Record<string, unknown>[];
-  sourceTruncated: boolean;
-  terminal: MobileSessionReferenceTerminal | undefined;
-}> {
-  const items: Record<string, unknown>[] = [];
-  let sourceTruncated = false;
-  // 被控端把 terminal 与页面在同一 handler 调用内算好,只有第一页的标记
-  // 与本次快照同源;后续翻页捎带的标记忽略。
-  let terminal: MobileSessionReferenceTerminal | undefined;
-  let firstPage = true;
-  const seenCursors = new Set<string>();
-  while (true) {
-    const rawPage = await invokeSource<unknown>(invoke, ref, DL_HISTORY_MESSAGES_CHANNEL, [
-      remoteHistoryRequest(ref, Math.max(1, limit), order, fromMs, cursor),
-    ]);
-    const page = parseRemoteHistoryPage(ref, rawPage);
-    if (firstPage) {
-      terminal = page.terminal;
-      firstPage = false;
-    }
-    items.push(...page.items);
-    sourceTruncated ||= remoteRowsWereTrimmed(page.items);
-    const visibleCount = items.reduce((count, row) => count + (toReferenceMessage(row) ? 1 : 0), 0);
-    if (!page.hasMore || visibleCount >= limit || !page.nextCursor) {
-      sourceTruncated ||= page.hasMore;
-      break;
-    }
-    const cursorKey = JSON.stringify(page.nextCursor);
-    if (seenCursors.has(cursorKey)) {
-      sourceTruncated = true;
-      break;
-    }
-    seenCursors.add(cursorKey);
-    cursor = page.nextCursor;
-  }
-  return {
-    items,
-    sourceTruncated: sourceTruncated || (limit === 0 && items.length > 0),
-    terminal,
-  };
 }
 
 function sourceFailure(ref: MobileSessionReference, error: unknown): MobileSessionReferenceError {
@@ -596,10 +440,9 @@ async function invokeSource<T>(
   }
 }
 
-async function resolveRemoteReference(
+async function resolveRemoteAnchor(
   invoke: RemoteInvoke,
-  ref: MobileSessionReference,
-  messageLimit: number,
+  ref: MobileSessionReference & { messageClientId: string },
   tokenBudget: number,
 ): Promise<{ context: MobileSessionReferenceContext; usedTokens: number }> {
   if (!ref.deviceId) {
@@ -623,90 +466,32 @@ async function resolveRemoteReference(
   }
   const session = remoteSession as Record<string, unknown>;
   const remoteClearedAt = timestampToMs(session.clearedAt);
-  const clearedAt = remoteClearedAt === undefined ? null : remoteClearedAt + 1;
 
-  let mapped: MobileSessionReferenceMessage[];
-  let anchorIndex: number | undefined;
-  let sourceTruncated = false;
-  // 终态标记由被控端与首个历史页在同一 handler 调用内算好(见
-  // readRemoteHistory),与消息快照天然同源;锚点路径不带终态。
-  let terminal: MobileSessionReferenceTerminal | undefined;
-  if (!ref.messageClientId) {
-    const page = await readRemoteHistory(invoke, ref, messageLimit, 'desc', clearedAt);
-    terminal = page.terminal;
-    const visibleRows = page.items
-      .map(toReferenceMessage)
-      .filter((row): row is MobileSessionReferenceMessage => row !== null)
-      .reverse();
-    mapped = visibleRows.slice(-messageLimit);
-    sourceTruncated = page.sourceTruncated || visibleRows.length > messageLimit;
-  } else {
-    const rawAnchorRows = await invokeSource<unknown>(
-      invoke,
-      ref,
-      'local-db:messages:around-client-id',
-      [ref.sessionId, ref.messageClientId, { radius: 0, contentCharLimit: 8_000 }],
-    );
-    const anchorRows = Array.isArray(rawAnchorRows)
-      ? rawAnchorRows.filter((row): row is Record<string, unknown> =>
-          !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId)
-      : [];
-    const anchorRow = anchorRows.find((row) => row.clientId === ref.messageClientId);
-    const anchorMessage = anchorRow ? toReferenceMessage(anchorRow) : null;
-    const anchorId = anchorRow?.id;
-    const anchorRowid = typeof anchorRow?.rowid === 'number' && Number.isInteger(anchorRow.rowid) && anchorRow.rowid > 0
-      ? anchorRow.rowid
-      : undefined;
-    const anchorCreatedAt = timestampToMs(anchorRow?.createdAt);
-    if (!anchorMessage || typeof anchorId !== 'string' || anchorCreatedAt === undefined) {
-      throw new MobileSessionReferenceError(
-        'SESSION_REFERENCE_NOT_FOUND',
-        `Message anchor ${ref.messageClientId} was not found`,
-      );
-    }
-
-    const beforeLimit = Math.floor((messageLimit - 1) / 2);
-    const afterLimit = messageLimit - beforeLimit - 1;
-    const readSide = async (
-      limit: number,
-      order: 'asc' | 'desc',
-    ): Promise<Pick<RemoteHistoryPage, 'items' | 'hasMore'>> => {
-      const page = await readRemoteHistory(invoke, ref, limit, order, clearedAt, {
-        createdAt: anchorCreatedAt,
-        id: anchorId,
-        ...(anchorRowid !== undefined ? { rowid: anchorRowid } : {}),
-      });
-      return limit === 0
-        ? { items: [], hasMore: page.sourceTruncated }
-        : { items: page.items, hasMore: page.sourceTruncated };
-    };
-    const [before, after] = await Promise.all([
-      readSide(beforeLimit, 'desc'),
-      readSide(afterLimit, 'asc'),
-    ]);
-    const beforeMessages = before.items
-      .map(toReferenceMessage)
-      .filter((row): row is MobileSessionReferenceMessage => row !== null)
-      .reverse();
-    const afterMessages = after.items
-      .map(toReferenceMessage)
-      .filter((row): row is MobileSessionReferenceMessage => row !== null);
-    const fittedBeforeMessages = beforeLimit > 0 ? beforeMessages.slice(-beforeLimit) : [];
-    const fittedAfterMessages = afterMessages.slice(0, afterLimit);
-    mapped = [...fittedBeforeMessages, anchorMessage, ...fittedAfterMessages];
-    anchorIndex = fittedBeforeMessages.length;
-    sourceTruncated = before.hasMore || after.hasMore ||
-      beforeMessages.length > beforeLimit || afterMessages.length > afterLimit ||
-      remoteRowsWereTrimmed(anchorRows);
-  }
-
-  if (mapped.length === 0) {
+  const rawAnchorRows = await invokeSource<unknown>(
+    invoke,
+    ref,
+    'local-db:messages:around-client-id',
+    [ref.sessionId, ref.messageClientId, { radius: 0, contentCharLimit: 8_000 }],
+  );
+  const anchorRows = Array.isArray(rawAnchorRows)
+    ? rawAnchorRows.filter((row): row is Record<string, unknown> =>
+        !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId)
+    : [];
+  const anchorRow = anchorRows.find((row) => row.clientId === ref.messageClientId);
+  const anchorMessage = anchorRow ? toReferenceMessage(anchorRow) : null;
+  const anchorCreatedAt = timestampToMs(anchorRow?.createdAt);
+  if (
+    !anchorMessage ||
+    (remoteClearedAt !== undefined && (anchorCreatedAt === undefined || anchorCreatedAt <= remoteClearedAt))
+  ) {
     throw new MobileSessionReferenceError(
       'SESSION_REFERENCE_NOT_FOUND',
-      `Session ${ref.sessionId} has no visible messages to reference`,
+      `Message anchor ${ref.messageClientId} was not found`,
     );
   }
-  const fitted = fitMessagesToTokenBudget(mapped, tokenBudget, anchorIndex);
+
+  const sourceTruncated = remoteRowsWereTrimmed(anchorRows);
+  const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
   return {
     context: {
       sessionId: ref.sessionId,
@@ -715,36 +500,29 @@ async function resolveRemoteReference(
         : {}),
       source: 'device-link',
       deviceId: ref.deviceId,
-      ...(ref.messageClientId ? { messageClientId: ref.messageClientId } : {}),
+      messageClientId: ref.messageClientId,
       messages: fitted.messages,
-      range: ref.messageClientId ? 'around-anchor' : 'recent',
+      range: 'around-anchor',
       messageCount: fitted.messages.length,
       truncated: sourceTruncated || fitted.truncated,
-      ...(terminal ? { terminal } : {}),
     },
     usedTokens: fitted.usedTokens,
   };
 }
 
-/** Resolve all mobile references from their authoritative desktop devices. */
 export async function resolveMobileSessionReferences(
   refs: readonly MobileSessionReference[] | undefined,
   invoke: RemoteInvoke,
+  options?: { inlineMessageKeys?: ReadonlySet<string> },
 ): Promise<MobileSessionReferenceContext[]> {
-  if (!refs || refs.length === 0) return [];
-  if (refs.length > MAX_MOBILE_SESSION_REFERENCES) {
-    throw new MobileSessionReferenceError(
-      'SESSION_REFERENCE_INVALID',
-      `A message can reference at most ${MAX_MOBILE_SESSION_REFERENCES} sessions`,
-    );
-  }
+  const selectedRefs = selectMobileSessionRefsForHydration(refs, options?.inlineMessageKeys);
+  if (selectedRefs.length === 0) return [];
 
   const contexts: MobileSessionReferenceContext[] = [];
-  let remainingMessages = MAX_MOBILE_REFERENCE_MESSAGES;
   let remainingTokens = MAX_MOBILE_REFERENCE_TOKENS;
-  for (let index = 0; index < refs.length; index += 1) {
-    const ref = refs[index];
-    if (!ref?.sessionId.trim()) {
+  for (let index = 0; index < selectedRefs.length; index += 1) {
+    const ref = selectedRefs[index] as MobileSessionReference & { messageClientId: string };
+    if (!ref.sessionId.trim()) {
       throw new MobileSessionReferenceError(
         'SESSION_REFERENCE_INVALID',
         'Session reference is missing sessionId',
@@ -753,7 +531,7 @@ export async function resolveMobileSessionReferences(
     if (
       ref.sessionId.length > MAX_REFERENCE_ID_LENGTH ||
       (ref.deviceId?.length ?? 0) > MAX_REFERENCE_ID_LENGTH ||
-      (ref.messageClientId?.length ?? 0) > MAX_REFERENCE_ID_LENGTH
+      ref.messageClientId.length > MAX_REFERENCE_ID_LENGTH
     ) {
       throw new MobileSessionReferenceError(
         'SESSION_REFERENCE_INVALID',
@@ -761,27 +539,21 @@ export async function resolveMobileSessionReferences(
       );
     }
 
-    const referencesLeft = refs.length - index;
-    const messageLimit = Math.max(1, Math.floor(remainingMessages / referencesLeft));
+    const referencesLeft = selectedRefs.length - index;
     const tokenBudget = Math.max(1, Math.floor(remainingTokens / referencesLeft));
-    const resolved = await resolveRemoteReference(invoke, ref, messageLimit, tokenBudget);
+    const resolved = await resolveRemoteAnchor(invoke, ref, tokenBudget);
     contexts.push(resolved.context);
-    remainingMessages -= resolved.context.messageCount;
     remainingTokens -= resolved.usedTokens;
   }
   return fitSerializedPayloadBudget(contexts);
 }
 
-/**
- * Rebuild the reference fields for a queued payload from its current text.
- * This deliberately removes stale snapshots first, so editing a link away cannot retain
- * previously trusted history and steering a display-safe projection always re-reads source data.
- */
 function stripMobileSessionReferenceSideChannels<T extends MobileQueuedReferenceCarrier>(
   item: T,
 ): T {
   const prepared = { ...item };
   delete prepared.sessionRefs;
+  delete prepared.sessionRefDevices;
   delete prepared.trustedSessionReferenceContexts;
   delete prepared.sessionReferencesRequireTrustedSnapshot;
   return prepared;
@@ -849,21 +621,30 @@ async function assertMobileTargetSessionReferenceCapability(
   }
 }
 
-/**
- * Prepare optional trusted history for a queued mobile message.
- *
- * A session link may point at another account or an unavailable device. In
- * that case the safe fallback is the already-present raw link text: omit all
- * trusted-reference side channels and let the Agent handle the link itself.
- */
-export async function prepareMobileQueuedSessionReferences<T extends MobileQueuedReferenceCarrier>(
+export function prepareMobileQueuedSessionReferences<T extends MobileQueuedReferenceCarrier>(
   item: T,
   invoke: RemoteInvoke,
   deviceIdForSession: (sessionId: string) => string | undefined,
   targetDeviceId: string,
 ): Promise<T> {
-  const refs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs);
-  const prepared = stripMobileSessionReferenceSideChannels(item);
+  return prepareMobileQueuedReferences(item, invoke, deviceIdForSession, targetDeviceId, false);
+}
+
+async function prepareMobileQueuedReferences<T extends MobileQueuedReferenceCarrier>(
+  item: T,
+  invoke: RemoteInvoke,
+  deviceIdForSession: (sessionId: string) => string | undefined,
+  targetDeviceId: string,
+  allowStoredSnapshot: boolean,
+): Promise<T> {
+  const inlineMessageKeys = collectInlineMessageReferenceKeys(item.agentReferences);
+  const allRefs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs, item.sessionRefDevices);
+  const refs = selectMobileSessionRefsForHydration(allRefs, inlineMessageKeys);
+  const sessionRefDevices = buildMobileSessionRefDevices(allRefs, targetDeviceId);
+  const stripped = stripMobileSessionReferenceSideChannels(item);
+  const prepared: T = sessionRefDevices
+    ? { ...stripped, sessionRefDevices }
+    : stripped;
   if (refs.length === 0) return prepared;
   try {
     await assertMobileTargetSessionReferenceCapability(invoke, targetDeviceId);
@@ -876,19 +657,25 @@ export async function prepareMobileQueuedSessionReferences<T extends MobileQueue
     return prepared;
   }
   try {
-    const contexts = await resolveMobileSessionReferences(refs, invoke);
+    const contexts = await resolveMobileSessionReferences(refs, invoke, {
+      inlineMessageKeys,
+    });
+    if (contexts.length !== refs.length) return prepared;
     return {
       ...prepared,
       sessionRefs: refs,
       trustedSessionReferenceContexts: contexts,
     };
   } catch (error) {
+    if (allowStoredSnapshot && canFallbackToStoredMobileSessionReferenceSnapshot(error)) {
+      warnMobileSessionReferenceFallback('stored-snapshot', error);
+      return item;
+    }
     warnMobileSessionReferenceFallback('source-resolution', error);
     return prepared;
   }
 }
 
-/** Reuse the target's trusted snapshot only when the source cannot currently be read. */
 export function canFallbackToStoredMobileSessionReferenceSnapshot(error: unknown): boolean {
   return error instanceof MobileSessionReferenceError && (
     error.code === 'SESSION_REFERENCE_OFFLINE' ||
@@ -896,39 +683,11 @@ export function canFallbackToStoredMobileSessionReferenceSnapshot(error: unknown
   );
 }
 
-/** Prepare a queued steer, retaining the projection only when the target can restore its snapshot. */
-export async function prepareMobileQueuedSessionReferencesForSteer<T extends MobileQueuedReferenceCarrier>(
+export function prepareMobileQueuedSessionReferencesForSteer<T extends MobileQueuedReferenceCarrier>(
   item: T,
   invoke: RemoteInvoke,
   deviceIdForSession: (sessionId: string) => string | undefined,
   targetDeviceId: string,
 ): Promise<T> {
-  const refs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs);
-  const prepared = stripMobileSessionReferenceSideChannels(item);
-  if (refs.length === 0) return prepared;
-  try {
-    await assertMobileTargetSessionReferenceCapability(invoke, targetDeviceId);
-  } catch (error) {
-    if (!(error instanceof MobileSessionReferenceError) ||
-        error.code !== 'SESSION_REFERENCE_UNSUPPORTED') {
-      throw error;
-    }
-    warnMobileSessionReferenceFallback('target-capability', error);
-    return prepared;
-  }
-  try {
-    const contexts = await resolveMobileSessionReferences(refs, invoke);
-    return {
-      ...prepared,
-      sessionRefs: refs,
-      trustedSessionReferenceContexts: contexts,
-    };
-  } catch (error) {
-    if (canFallbackToStoredMobileSessionReferenceSnapshot(error)) {
-      warnMobileSessionReferenceFallback('stored-snapshot', error);
-      return item;
-    }
-    warnMobileSessionReferenceFallback('source-resolution', error);
-    return prepared;
-  }
+  return prepareMobileQueuedReferences(item, invoke, deviceIdForSession, targetDeviceId, true);
 }

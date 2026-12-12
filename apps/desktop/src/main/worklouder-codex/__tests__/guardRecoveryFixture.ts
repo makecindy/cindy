@@ -6,7 +6,6 @@ import {
   type GuardCommandRunner,
 } from '../codexMicroGuardCore.js';
 
-/** In-memory launchctl replacement; never reads or changes the real GUI environment. */
 export class GuardEnvironmentRunner implements GuardCommandRunner {
   readonly commands: string[][] = [];
   failNextMutation = false;
@@ -39,7 +38,6 @@ export class GuardEnvironmentRunner implements GuardCommandRunner {
   }
 }
 
-/** Materialize only legacy-format files, including the lease of a still-running old version. */
 export function seedLegacyGuard(store: CodexMicroGuardStore, original: string | null = null) {
   const token = '--require=' + store.hookPath;
   store.installHook('// retained legacy hook\n');

@@ -13,7 +13,7 @@ describe('desktop Computer Use capability routing', () => {
       buildDesktopCapabilityRoutingPolicy({
         cindyComputerAvailable: false,
       }),
-    );
+    ).filter((route) => route.source.kind !== 'user-mcp');
 
     expect(routes).toEqual([
       expect.objectContaining({
@@ -34,8 +34,8 @@ describe('desktop Computer Use capability routing', () => {
       }),
     );
 
-    expect(routes).toHaveLength(2);
-    expect(routes[1]).toMatchObject({
+    expect(routes.filter((route) => route.source.kind !== 'user-mcp')).toHaveLength(2);
+    expect(routes.filter((route) => route.source.kind !== 'user-mcp')[1]).toMatchObject({
       source: {
         surface: 'plugin',
         id: 'computer-use@openai-bundled',
@@ -46,5 +46,24 @@ describe('desktop Computer Use capability routing', () => {
         id: 'cindy_computer',
       },
     });
+  });
+
+  it('always replaces the user-registered desktop driver MCPs for Claude', () => {
+    const claudeUserRoutes = (available: boolean) =>
+      computerUseRoutes(buildDesktopCapabilityRoutingPolicy({ cindyComputerAvailable: available }))
+        .filter((route) => route.source.kind === 'user-mcp');
+
+    expect(claudeUserRoutes(false)).toEqual(claudeUserRoutes(true));
+    expect(claudeUserRoutes(false)).toEqual([
+      expect.objectContaining({
+        source: { kind: 'user-mcp', harness: 'claude-code', surface: 'mcp', id: 'cua-driver' },
+        invocation: 'disabled',
+        replacement: { kind: 'cindy-host', id: 'cindy_computer' },
+      }),
+      expect.objectContaining({
+        source: { kind: 'user-mcp', harness: 'claude-code', surface: 'mcp', id: 'cua' },
+        invocation: 'disabled',
+      }),
+    ]);
   });
 });

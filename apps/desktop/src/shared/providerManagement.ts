@@ -1,4 +1,3 @@
-/** 同账号供应商管理。沿用 provider-group:remote，由组所在电脑校验并执行。 */
 import type {
   ProviderGroupCommandResult,
   ProviderGroupLocalCommand,
@@ -12,7 +11,7 @@ export type ProviderGroupManagementCommand = Extract<
 
 export type ProviderShareManagementCommand = Extract<
   ProviderShareCommand,
-  { action: 'owned' | 'own-usage' | 'usage-history' | 'create-link' | 'approve' | 'reject' | 'set-member' | 'set-member-note' | 'reshare-decide' | 'get-run-limits' | 'set-run-limits' | 'reset-run-limits' }
+  { action: 'owned' | 'shared-provider-ids' | 'own-usage' | 'usage-history' | 'create-link' | 'approve' | 'reject' | 'set-member' | 'set-member-note' | 'reshare-decide' | 'get-run-limits' | 'set-run-limits' | 'reset-run-limits' | 'get-visibility' | 'set-visibility' | 'quota-account' | 'get-model-access' | 'set-model-access' | 'get-fast-policy' | 'set-fast-policy' }
 >;
 
 export type ProviderManagementRequest =
@@ -26,7 +25,6 @@ export type ProviderManagementResult<R extends ProviderManagementRequest> =
       ? ProviderShareCommandResult[C['action']]
       : never;
 
-/** respondedAt 用于把分享链接的有效时间换算到控制端，避免两台电脑时钟不同。 */
 export interface ProviderManagementReply {
   result: unknown;
   respondedAt: number;

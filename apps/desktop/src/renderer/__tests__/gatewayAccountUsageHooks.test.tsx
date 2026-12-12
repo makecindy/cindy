@@ -65,14 +65,15 @@ it('settles failed credit loading, retries, and ignores the previous account’s
   expect(view.result.current.usage?.available).toBe('2');
 });
 
-it('uses the enterprise quota API and never returns personal credit for an organization', async () => {
-  state.owner = 'quota-org';
+it.each([true, false, undefined])('preserves enterprise dailyLimitEnabled=%s without personal credit', async (dailyLimitEnabled) => {
+  state.owner = `quota-org-${dailyLimitEnabled}`;
   state.membership = 'org';
   state.quota.mockResolvedValue({
     spend: 12,
     maxBudget: 100,
     currency: 'USD',
     todaySpend: 1,
+    ...(dailyLimitEnabled === undefined ? {} : { dailyLimitEnabled }),
     fetchedAt: 1,
   });
   const view = renderHook(() => ({
@@ -80,6 +81,7 @@ it('uses the enterprise quota API and never returns personal credit for an organ
     credit: useModelAccessCreditUsageResult(true),
   }));
   await waitFor(() => expect(view.result.current.quota.usage?.currency).toBe('USD'));
+  expect(view.result.current.quota.usage?.dailyLimitEnabled).toBe(dailyLimitEnabled);
   expect(view.result.current.credit.usage).toBeNull();
   expect(state.credit).not.toHaveBeenCalled();
   act(() => view.result.current.quota.refresh());
@@ -145,8 +147,6 @@ it('preserves owner-bound warm quota when a refresh has no main snapshot', async
   const first = renderHook(() => useClaudeAccountUsageResult(true));
   await waitFor(() => expect(first.result.current.usage?.spend).toBe(12));
   first.unmount();
-  // No active listener while main switches accounts; returning to this owner
-  // can yield null after a failed request, without invalidating its warm data.
   state.quota.mockResolvedValue(null);
   const reopened = renderHook(() => useClaudeAccountUsageResult(true));
   act(() => reopened.result.current.refresh());
@@ -258,8 +258,6 @@ it('coalesces unlimited reads across two mounted panes without ping-pong refresh
   expect(state.quota).toHaveBeenCalledTimes(3);
 });
 
-// Unit regression: projection repair keeps the account ID but advances its generation.
-// Existing account-switch tests cannot detect stale unlimited state for the same account.
 it('invalidates unlimited immediately when the same owner generation changes', async () => {
   state.owner = 'generation-repair';
   state.membership = 'org';

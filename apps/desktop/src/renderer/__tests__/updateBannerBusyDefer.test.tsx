@@ -1,16 +1,10 @@
 // @vitest-environment jsdom
 
-/**
- * 更新就绪后完整 banner 的自动弹出时机:有任务在跑(与「立即重启」二次确认同一条
- * 探针)就不占侧栏,只留最小化入口;全部停下后再弹出。用户点 X 关掉的不自动恢复。
- *
- * 本文件覆盖这条自动路径。点入口之后「拦不拦重启」仍由 updateBannerRelaunchEntry 负责。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { UpdateBanner } from '@/components/sidebar/UpdateBanner';
+import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
+import { FloatingUpdateBanner, UpdateBanner } from '@/components/sidebar/UpdateBanner';
 import {
   UPDATE_BANNER_BUSY_POLL_MS,
 } from '@/hooks/useDeferUpdateBannerWhileBusy';
@@ -18,10 +12,13 @@ import {
   deferUpdateBannerBecauseBusy,
   dismissUpdateBanner,
   getUpdateBannerDismissState,
+  isUpdateBannerPinnedFor,
   markUpdateBannerAutoShown,
   resetUpdateBannerDismissStoreForTests,
   restoreUpdateBanner,
 } from '@/hooks/useUpdateBannerDismiss';
+
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -334,5 +331,68 @@ describe('UpdateBanner busy defer', () => {
     expect(screen.queryByRole('button', { name: EXPANDED })).toBeNull();
     expect(getUpdateBannerDismissState().pinnedByUser).toBe(false);
     expect(getUpdateBannerDismissState().dismissedVersion).toBe('2.0.0');
+  });
+});
+
+describe('manual update check reveals banner', () => {
+  it.each([
+    ['ready', false], ['downloading', false], ['ready', true], ['downloading', true],
+  ] as const)('reveals a dismissed banner after %s (floating=%s), even while busy', async (result, floating) => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    dismissUpdateBanner('ready', '1.2.3');
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result });
+    updateStatus.current = { status: result, version: '1.2.3', errorCode: null };
+    const banner = floating ? <FloatingUpdateBanner enabled /> : <UpdateBanner isCollapsed={false} />;
+    const { rerender } = render(banner);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    updateStatus.current = { status: 'ready', version: '1.2.3', errorCode: null };
+    rerender(floating ? <FloatingUpdateBanner enabled /> : <UpdateBanner isCollapsed={false} />);
+    expect(await screen.findByRole('button', { name: EXPANDED })).toBeTruthy();
+    expect(getUpdateBannerDismissState().pinnedByUser).toBe(true);
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+    act(() => dismissUpdateBanner('ready', '1.2.3'));
+    expect(screen.queryByRole('button', { name: EXPANDED })).toBeNull();
+  });
+  it('reveals again on a second manual check after dismissing during superseding', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = { status: 'superseding', version: '1.2.3', errorCode: null };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    render(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    await waitFor(() => expect(getUpdateBannerDismissState().pinnedByUser).toBe(true));
+    act(() => dismissUpdateBanner('superseding', '1.2.3'));
+    expect(getUpdateBannerDismissState().dismissed).toBe(true);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    await waitFor(() => expect(getUpdateBannerDismissState().dismissed).toBe(false));
+    expect(getUpdateBannerDismissState().pinnedByUser).toBe(true);
+  });
+
+  it('does not reopen a dismissed banner when the banner remounts', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = { status: 'superseding', version: '1.2.3', errorCode: null };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const first = render(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    await waitFor(() => expect(getUpdateBannerDismissState().pinnedByUser).toBe(true));
+    act(() => dismissUpdateBanner('superseding', '1.2.3'));
+    first.unmount();
+    render(<FloatingUpdateBanner enabled />);
+    await act(async () => { await Promise.resolve(); });
+    expect(getUpdateBannerDismissState().dismissed).toBe(true);
+  });
+
+  it('keeps the request through superseding and reveals the new version while busy', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = { status: 'superseding', version: '1.2.3', errorCode: null };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    expect(getUpdateBannerDismissState().revealRequested).toBe(true);
+
+    updateStatus.current = { status: 'ready', version: '1.2.4', errorCode: null };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    expect(await screen.findByRole('button', { name: EXPANDED })).toBeTruthy();
+    expect(getUpdateBannerDismissState().revealRequested).toBe(false);
+    expect(isUpdateBannerPinnedFor('1.2.4')).toBe(true);
   });
 });

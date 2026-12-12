@@ -1,16 +1,10 @@
 // @vitest-environment jsdom
 
-/**
- * useRemoteSessionBackgroundTasks:远程会话的状态栏后台模式只读被控端快照(不依赖镜像
- * 事件),仅在「在线 + 可见 + 无前台 turn」时读取并定时复查;停止隧道到被控端。
- */
-
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; connected: boolean }>,
-  visible: true,
   activity: vi.fn<(sessionId: string) => Promise<{ active: boolean }>>(async () => ({
     active: false,
   })),
@@ -30,9 +24,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteDevices: () => mocks.devices,
 }));
-vi.mock('@/hooks/useWindowVisible', () => ({
-  useDocumentVisible: (enabled = true) => enabled && mocks.visible,
-}));
 vi.mock('@/lib/makerTransport', () => ({
   sessionBackgroundActivityFor: mocks.activity,
   listSessionBackgroundTasksFor: mocks.list,
@@ -50,6 +41,7 @@ import {
   pickRemoteBashTasks,
   useRemoteSessionBackgroundTasks,
 } from '@/hooks/useRemoteSessionBackgroundTasks';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 async function flush(): Promise<void> {
   await act(async () => {
@@ -70,16 +62,26 @@ describe('pickRemoteBashTasks', () => {
   });
 });
 
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
 describe('useRemoteSessionBackgroundTasks', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    setDocumentVisibility('visible');
     mocks.devices = [{ deviceId: 'dev-1', connected: true }];
-    mocks.visible = true;
     mocks.activity.mockResolvedValue({ active: false });
     mocks.list.mockResolvedValue({ tasks: [] });
   });
 
   afterEach(() => {
+    setDocumentVisibility('visible');
+    Reflect.deleteProperty(window, 'electronAPI');
     vi.useRealTimers();
     vi.clearAllMocks();
   });
@@ -99,7 +101,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(mocks.activity).toHaveBeenCalledWith('s1');
     expect(result.current.tasks).toEqual([{ taskId: 'b1' }]);
 
-    // 后台活动在 turn 结束宽限期后才亮:靠复查点亮。
     mocks.activity.mockResolvedValue({ active: true });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000);
@@ -107,7 +108,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(mocks.activity).toHaveBeenCalledTimes(2);
     expect(result.current.active).toBe(true);
 
-    // 任务结束后至多一个周期熄灭。
     mocks.activity.mockResolvedValue({ active: false });
     mocks.list.mockResolvedValue({ tasks: [] });
     await act(async () => {
@@ -165,7 +165,6 @@ describe('useRemoteSessionBackgroundTasks', () => {
 
     mocks.activity.mockResolvedValue({ active: false });
     rerender({ dev: 'dev-2' });
-    // 新设备的读取返回前不沿用旧设备的状态。
     expect(result.current.active).toBe(false);
     await flush();
     expect(mocks.activity.mock.calls.length).toBe(callsBefore + 1);
@@ -174,15 +173,75 @@ describe('useRemoteSessionBackgroundTasks', () => {
 
   it('设备断连或窗口不可见时不读取', async () => {
     mocks.devices = [{ deviceId: 'dev-1', connected: false }];
-    renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
+    const disconnected = renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
     await flush();
     expect(mocks.activity).not.toHaveBeenCalled();
+    disconnected.unmount();
 
     mocks.devices = [{ deviceId: 'dev-1', connected: true }];
-    mocks.visible = false;
-    renderHook(() => useRemoteSessionBackgroundTasks('s2', 'dev-1', false));
+    setDocumentVisibility('hidden');
+    const hidden = renderHook(() => useRemoteSessionBackgroundTasks('s2', 'dev-1', false));
     await flush();
     expect(mocks.activity).not.toHaveBeenCalled();
+    hidden.unmount();
+  });
+
+  it('主进程隐藏广播暂停 15 秒轮询,未超间隔恢复不重刷,超间隔恢复立即补刷', async () => {
+    let emitWindowHidden: ((hidden: boolean) => void) | undefined;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+          emitWindowHidden = cb;
+          return () => {
+            emitWindowHidden = undefined;
+          };
+        },
+      },
+    });
+    const disposeGate = installHiddenAnimationGate();
+    try {
+      const view = renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
+      await flush();
+      expect(mocks.activity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        emitWindowHidden?.(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mocks.activity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        emitWindowHidden?.(false);
+      });
+      await flush();
+      expect(mocks.activity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(mocks.activity).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        emitWindowHidden?.(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(mocks.activity).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        emitWindowHidden?.(false);
+      });
+      await flush();
+      expect(mocks.activity).toHaveBeenCalledTimes(3);
+
+      view.unmount();
+    } finally {
+      disposeGate();
+    }
   });
 
   it('有模型活动时「全部停止」关闭被控端会话进程,成功后立即熄灭', async () => {
@@ -221,19 +280,44 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(result.current.stopping).toBe(false);
   });
 
-  it('慢的旧读取晚到时不覆盖更新的快照', async () => {
+  it('上一轮仍在途时跳过轮询,返回后恢复复查', async () => {
+    let release!: (value: { tasks: [] }) => void;
+    mocks.list.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(mocks.activity).toHaveBeenCalledTimes(1);
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release({ tasks: [] });
+    });
+    mocks.activity.mockResolvedValue({ active: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(mocks.activity).toHaveBeenCalledTimes(2);
+    expect(result.current.active).toBe(true);
+  });
+
+  it('旧视图的慢读取晚到时不覆盖新视图的快照', async () => {
     let releaseSlow!: (value: { active: boolean }) => void;
     mocks.activity.mockImplementationOnce(() => new Promise((resolve) => (releaseSlow = resolve)));
     mocks.activity.mockResolvedValue({ active: false });
     mocks.list.mockResolvedValue({ tasks: [] });
-    const { result } = renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
+    const { result, rerender } = renderHook(
+      ({ sid }) => useRemoteSessionBackgroundTasks(sid, 'dev-1', false),
+      { initialProps: { sid: 's1' } },
+    );
     await flush();
-    // 第二轮(更新)先返回:无后台任务。
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000);
-    });
+    rerender({ sid: 's2' });
+    await flush();
     expect(result.current.active).toBe(false);
-    // 第一轮(更旧)此时才返回「有活动」,必须被丢弃。
     await act(async () => {
       releaseSlow({ active: true });
       await vi.advanceTimersByTimeAsync(0);

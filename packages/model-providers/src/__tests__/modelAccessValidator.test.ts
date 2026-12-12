@@ -369,7 +369,7 @@ describe("model access catalog contract", () => {
     }
   });
 
-  it.each(["embedding", "audio_generation", "audio_speech", "audio_transcription", "realtime"])("v4/v5 允许 provider-level %s 模型使用空 agents 且省略 contextWindow", (mode) => {
+  it.each(["embedding", "audio_generation", "audio_speech", "audio_transcription", "realtime", "evaluation", "rerank"])("v4/v5 允许 provider-level %s 模型使用空 agents 且省略 contextWindow", (mode) => {
     const embeddingModel = {
       id: "voyage/voyage-4",
       name: "Voyage 4",
@@ -391,6 +391,46 @@ describe("model access catalog contract", () => {
         models: [{ ...embeddingModel, availability: "available" }],
       }).ok,
     ).toBe(true);
+    if (mode === "realtime") {
+      const validWithDefaults = parseListModelsResponse({
+        schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+        accountTier: "paid",
+        models: [
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" },
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-plus", availability: "available" },
+          { ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" },
+        ],
+        realtimeVoiceDefaults: {
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        },
+      });
+      expect(validWithDefaults.ok).toBe(true);
+      if (validWithDefaults.ok) {
+        expect(validWithDefaults.value.realtimeVoiceDefaults).toEqual({
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        });
+      }
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "free",
+          models: [{ ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" }],
+          realtimeVoiceDefaults: { standard: "paid-only-rt" },
+        },
+        "response.realtimeVoiceDefaults.standard",
+      );
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "paid",
+          models: [{ ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" }],
+          realtimeVoiceDefaults: {},
+        },
+        "response.realtimeVoiceDefaults",
+      );
+    }
     expect(
       parseListModelsResponse({
         schemaVersion: MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION,
@@ -1013,10 +1053,6 @@ describe("public model registry contract", () => {
   });
 
   it("carries a materialization-complete presence shape on the current v2 wire", () => {
-    // The exact shape a policy-based client requires before deriving a
-    // selectable entry (MODEL_REGISTRY.md "Presence, entitlement, and sale
-    // availability"): explicit status + self-consistent capability set +
-    // per-agent divergence.
     expect(MODEL_REGISTRY_SCHEMA_VERSION).toBe(2);
     const wire = {
       ...VALID_REGISTRY,
@@ -1099,8 +1135,6 @@ describe("public model registry contract", () => {
   });
 
   it("keeps availability and selectability out of the wire schema", () => {
-    // Presence is the only registry-owned signal; availability/selectability
-    // markers are foreign fields at every level.
     const entry = VALID_REGISTRY.models[0]!;
     const route = entry.routes[0]!;
     const cases: [unknown, string][] = [
@@ -1117,8 +1151,6 @@ describe("public model registry contract", () => {
   });
 
   it("rejects client-derived agent harnesses on routes and per-agent overrides", () => {
-    // Projection harnesses (for example a client-side pi tab) never appear on
-    // the wire; the closed agent enum keeps them client-owned.
     const entry = VALID_REGISTRY.models[0]!;
     const route = entry.routes[0]!;
     const cases: [unknown, string][] = [
@@ -1214,4 +1246,117 @@ describe('V5 display pricing extension', () => {
     expect(parseListModelsResponse({ ...VALID_V5_RESPONSE, models: [{ ...VALID_V5_RESPONSE.models[0], displayPricing, currency: 'INVALID' }] }).ok).toBe(false);
     expect(parseListModelsResponse({ ...VALID_V4_RESPONSE, models: [{ ...VALID_V4_RESPONSE.models[0], displayPricing }] }).ok).toBe(false);
   });
+});
+
+describe('V5 exchangeRate extension', () => {
+  const v5 = (extra: Record<string, unknown>) => ({
+    schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+    accountTier: 'paid',
+    models: [],
+    ...extra,
+  });
+  it('keeps a valid USD→CNY rate as a number with its publication time', () => {
+    expect(parseListModelsResponse(v5({
+      exchangeRate: { base: 'USD', quote: 'CNY', rate: '6.6699', publishedAt: '2026-11-20T00:00:00Z' },
+    }))).toEqual({
+      ok: true,
+      value: v5({ exchangeRate: { base: 'USD', quote: 'CNY', rate: 6.6699, publishedAt: '2026-11-20T00:00:00Z' } }),
+    });
+  });
+  it.each([
+    ['null', null],
+    ['another pair', { base: 'USD', quote: 'EUR', rate: '0.92', publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a numeric rate', { base: 'USD', quote: 'CNY', rate: 6.67, publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a zero rate', { base: 'USD', quote: 'CNY', rate: '0', publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a non-UTC timestamp', { base: 'USD', quote: 'CNY', rate: '6.67', publishedAt: '2026-11-20 08:00' }],
+  ])('drops %s without rejecting the catalog', (_label, exchangeRate) => {
+    expect(parseListModelsResponse(v5({ exchangeRate }))).toEqual({ ok: true, value: v5({}) });
+  });
+  it('still rejects other unknown top-level fields', () => {
+    expect(parseListModelsResponse(v5({ fxRates: {} })).ok).toBe(false);
+  });
+});
+
+describe('V6 interface contract', () => {
+  const registry = (): ModelRegistry => ({ schemaVersion: 6, updatedAt: '2099-01-01T00:00:00.000Z',
+    interfaceProfiles: [{ id: 'messages', providerId: 'vendor', api: 'anthropic-messages',
+      baseUrl: 'https://vendor.example/messages', inputBaseUrls: ['https://vendor.example/v1'] }],
+    models: [{ id: 'model', name: 'Model', nativeApis: ['anthropic-messages', 'openai-responses'],
+      routes: [{ providerId: 'vendor', modelId: 'model', agents: ['codex'],
+        interfaces: [{ profileId: 'messages' }], preferredInterfaces: { codex: ['messages'] } }] }],
+  });
+  it.each([
+    (value: ModelRegistry) => { value.interfaceProfiles![0].baseUrl = 'https://other.example'; },
+    (value: ModelRegistry) => { value.interfaceProfiles![0].requestPath = '/%2e%2e/private'; },
+    (value: ModelRegistry) => { value.interfaceProfiles!.push(value.interfaceProfiles![0]); },
+    (value: ModelRegistry) => { value.models[0].routes[0].interfaces![0].profileId = 'missing'; },
+    (value: ModelRegistry) => { value.models[0].routes[0].preferredInterfaces!.codex = ['missing']; },
+  ])('rejects malformed references or credential scope', mutate => {
+    const value = registry(); mutate(value);
+    expect(parseModelRegistry(value).ok).toBe(false);
+  });
+  it('retains unknown required capabilities as data for execution-time exclusion', () => {
+    const value = registry(); value.interfaceProfiles![0].requires = ['future-runtime-v99'];
+    expect(parseModelRegistry(value)).toEqual({ ok: true, value });
+  });
+  it('accepts recommended engines only as exact-or-prefix rules and strips them for older clients', async () => {
+    const { withoutRecommendedAgents, projectRegistryV5 } = await import('../modelInterfaceContract.js');
+    const { resolveRecommendedAgent } = await import('../modelRegistry.js');
+    const value = registry();
+    value.recommendedAgents = [
+      { providerId: 'vendor', modelIdPrefix: 'mod', agent: 'pi' },
+      { providerId: 'vendor', modelIdPrefix: 'model', agent: 'codex' },
+      { providerId: 'vendor', modelId: 'model', agent: 'claude-code' },
+    ];
+    expect(parseModelRegistry(value)).toEqual({ ok: true, value });
+    expect(resolveRecommendedAgent(value, 'vendor', 'model')).toBe('claude-code');
+    expect(resolveRecommendedAgent(value, 'vendor', 'model-2')).toBe('codex');
+    expect(resolveRecommendedAgent(value, 'other', 'model')).toBeUndefined();
+    expect(withoutRecommendedAgents(value)).not.toHaveProperty('recommendedAgents');
+    expect(projectRegistryV5(value)).not.toHaveProperty('recommendedAgents');
+    for (const bad of [
+      { providerId: 'vendor', agent: 'pi' },
+      { providerId: 'vendor', modelId: 'model', modelIdPrefix: 'm', agent: 'pi' },
+      { providerId: 'vendor', modelId: 'model', agent: 'gemini' },
+      { providerId: 'vendor', modelId: 'model', agent: 'pi', reason: 'x' },
+    ]) {
+      expect(parseModelRegistry({ ...value, recommendedAgents: [bad] } as unknown as ModelRegistry).ok).toBe(false);
+    }
+    expect(parseModelRegistry({ ...value, recommendedAgents: [value.recommendedAgents[2], value.recommendedAgents[2]] }).ok).toBe(false);
+    expect(parseModelRegistry({ ...value, schemaVersion: 5, recommendedAgents: value.recommendedAgents } as unknown as ModelRegistry).ok).toBe(false);
+    expect(parseModelRegistry({ ...value, recommendedAgents: null } as unknown as ModelRegistry).ok).toBe(false);
+  });
+});
+
+it("retains recognized V5 realtime endpoints without accepting host or query overrides", () => {
+  const endpoint = { protocol: "dashscope.realtime", path: "/dashscope/api-ws/v1/realtime", operation: "realtime.session" };
+  const model = { id: "realtime", name: "Realtime fixture", mode: "realtime", agents: [], availability: "available", currency: "CNY" };
+  const parsed = parseListModelsResponse({
+    ...VALID_V5_RESPONSE,
+    models: [
+      {
+        ...model,
+        realtimePurpose: "conversation",
+        realtimeEndpoints: [
+          { ...endpoint, protocol: "future.realtime" },
+          { ...endpoint, path: "//evil.example/realtime" },
+          { ...endpoint, path: "/a/%2e%2e/realtime" },
+          { ...endpoint, path: "/a/../realtime" },
+          { ...endpoint, path: "/realtime?model=other" },
+          { ...endpoint, path: "/realtime\n" },
+          endpoint,
+        ],
+      },
+      { ...model, id: "legacy-realtime" },
+      { ...model, id: "unknown-purpose-realtime", realtimePurpose: "video_stream" },
+      { ...VALID_V5_RESPONSE.models[0], id: "chat-model", realtimePurpose: "conversation", realtimeEndpoints: [endpoint] },
+    ],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(parsed.value.models[0]).toMatchObject({ realtimePurpose: "conversation", realtimeEndpoints: [endpoint] });
+  expect(parsed.value.models[1]).not.toHaveProperty("realtimeEndpoints");
+  expect(parsed.value.models[2]).toMatchObject({ realtimeEndpoints: [] });
+  expect(parsed.value.models[2]).not.toHaveProperty("realtimePurpose");
+  expect(parsed.value.models[3]).not.toHaveProperty("realtimeEndpoints");
+  expect(parsed.value.models[3]).not.toHaveProperty("realtimePurpose");
 });

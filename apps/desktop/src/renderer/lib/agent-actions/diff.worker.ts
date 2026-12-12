@@ -1,9 +1,3 @@
-/**
- * Worker-side line diffing for large Edit/MultiEdit payloads.
- * The worker imports only the pure analysis function; it has no Electron,
- * filesystem, or renderer privileges.
- */
-
 import { computeDiffDetails, type ToolDiffDetails, type ToolDiffSegmentInput } from './diffStats';
 
 type DiffWorkerRequest = { id: string; segments: ToolDiffSegmentInput[] };

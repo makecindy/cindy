@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { linuxClipboardVersion } from './linuxClipboard';
+import { stopGnomeClipboard } from './linuxGnomeClipboard';
 
 type Pending = {
   resolve(value: string): void;
@@ -15,7 +16,6 @@ type Session = {
 };
 const unavailable = () => new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
 
-/** Counter-only pipe, owned by a viewer/host. No content cache or automatic replay. */
 export class ClipboardCounter {
   private session: Session | undefined;
   private sequence = 0;
@@ -26,6 +26,7 @@ export class ClipboardCounter {
   ) {}
 
   stop(): void {
+    if (process.platform === 'linux') stopGnomeClipboard();
     if (this.session) this.retire(this.session);
   }
   private retire(session: Session): void {
@@ -36,8 +37,6 @@ export class ClipboardCounter {
       pending.reject(unavailable());
     }
     session.pending.clear();
-    // Immediate termination also bounds a helper stuck in an OS API. Its exit
-    // handler owns only this session and cannot retire a replacement process.
     session.child?.stdin.destroy();
     session.child?.kill('SIGKILL');
   }
@@ -82,12 +81,9 @@ export class ClipboardCounter {
         this.idle(session);
       });
     });
-    // Each read handles the same startup failure; no background retry or spawn.
     return session;
   }
   async read(portable = false): Promise<string> {
-    // Linux owns its Wayland selection adapter; its input helper does not
-    // implement the macOS/Windows counter-only pipe.
     if (process.platform === 'linux') return linuxClipboardVersion();
     const session = this.session ?? this.start();
     if (session.pending.size >= 32) throw unavailable();

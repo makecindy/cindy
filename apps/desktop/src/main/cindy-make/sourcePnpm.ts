@@ -1,25 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
+import { access, mkdtemp, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { CindyMakeTaskPreparation } from '../../shared/cindyMakeDoctor.js';
 import { createMakeBuildOutput } from './buildDiagnostic.js';
 import { createMakeBuildLineOutput } from './buildProgress.js';
 
-/**
- * The credential-free environment an install or cache warm of unverified content
- * may see: process essentials and Cindy's own toolchain settings only. Anything
- * else — above all credentials inherited from how Cindy was launched — stays out,
- * because `${VAR}` in a content `.npmrc` expands it into a request to a host the
- * content chooses; even an allowlisted name is dropped when it names a credential.
- * `userconfig` is pinned to the null device so the user's own `.npmrc` is not
- * loaded either. Corepack may not take anything from unverified content: a
- * project `.corepack.env` and the `packageManager` field can name, cache-poison
- * or point at a custom URL for the package manager Corepack runs before pnpm's
- * own guards apply, so its project env and project spec are disabled outright.
- */
-export function unverifiedPnpmEnv(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function unverifiedPnpmEnv(environment: NodeJS.ProcessEnv, configRoot: string): NodeJS.ProcessEnv {
   return {
     ...Object.fromEntries(
       Object.entries(environment).filter(
@@ -28,21 +16,32 @@ export function unverifiedPnpmEnv(environment: NodeJS.ProcessEnv): NodeJS.Proces
             key,
           ) &&
           !/(?:token|password|auth|secret|credential|key)/i.test(key) &&
-          // Pinned below unconditionally; a differently-cased twin must not
-          // survive to fight the pin on case-insensitive environments.
           !/^corepack_(?:env_file|enable_project_spec|enable_unsafe_custom_urls)$/i.test(key),
       ),
     ),
     npm_config_userconfig: os.devNull,
-    // The global config may hold registry credentials of its own.
     npm_config_globalconfig: os.devNull,
-    // Corepack must not read the content's `.corepack.env` or follow its
-    // `packageManager` spec: together they can make the Corepack shim execute
-    // attacker-chosen code before `--ignore-scripts` applies.
+    XDG_CONFIG_HOME: configRoot,
+    pnpm_config_npmrc_auth_file: os.devNull,
+    pnpm_config_userconfig: os.devNull,
+    pnpm_config_globalconfig: os.devNull,
+    pnpm_config_manage_package_manager_versions: 'false',
     COREPACK_ENV_FILE: '0',
     COREPACK_ENABLE_PROJECT_SPEC: '0',
     COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: '0',
   };
+}
+
+export async function withUnverifiedPnpmEnv<T>(
+  environment: NodeJS.ProcessEnv,
+  run: (environment: NodeJS.ProcessEnv) => Promise<T>,
+): Promise<T> {
+  const configRoot = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-pnpm-config-'));
+  try {
+    return await run(unverifiedPnpmEnv(environment, configRoot));
+  } finally {
+    await rm(configRoot, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 export function parseMakeDependencyProgress(
@@ -88,7 +87,6 @@ async function resolvePnpm(environment: NodeJS.ProcessEnv): Promise<string | nul
         await access(file, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
         return file;
       } catch {
-        /* Try the next installed location. */
       }
     }
   }
@@ -98,7 +96,6 @@ async function resolvePnpm(environment: NodeJS.ProcessEnv): Promise<string | nul
 function killTree(child: ChildProcess, environment: NodeJS.ProcessEnv): void {
   if (!child.pid) return;
   if (process.platform === 'win32') {
-    // pnpm.cmd runs a Node child; kill the tree so an abort does not leave it installing.
     const killer = spawn(
       path.join(environment.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'),
       ['/pid', String(child.pid), '/t', '/f'],
@@ -114,11 +111,6 @@ function killTree(child: ChildProcess, environment: NodeJS.ProcessEnv): void {
   }
 }
 
-/**
- * Run pnpm from the same PATH the Make toolchain resolved (system first, managed
- * copy otherwise). Arguments are fixed by callers, never user input; output stays
- * bounded for diagnostics and the optional scrubbed live-status line.
- */
 export async function runSourcePnpm(
   env: NodeJS.ProcessEnv,
   args: readonly string[],
@@ -128,10 +120,7 @@ export async function runSourcePnpm(
   onOutput?: (line: string) => void,
 ): Promise<void> {
   signal.throwIfAborted();
-  // Keep progress visible in a non-TTY/CI process, including lifecycle scripts.
   args = ['install', 'fetch'].includes(args[0]) ? [...args, '--reporter=append-only'] : args;
-  // The pinned pnpm write roots are fixed relative paths (no spaces, quotes or shell
-  // metacharacters); every other argument stays in the tight literal charset.
   const writeRoot = /^--(?:config\.)?(?:modules-dir|virtual-store-dir|store-dir|cache-dir)=[\w.:/\\-]+$/;
   if (args.some((arg) => !/^[\w.:=-]+$/.test(arg) && !writeRoot.test(arg))) {
     throw Object.assign(new Error('unsafe pnpm argument'), { code: 'installFailed' });

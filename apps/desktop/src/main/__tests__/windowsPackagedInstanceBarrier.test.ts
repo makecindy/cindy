@@ -3,10 +3,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+const helperFault = vi.hoisted(() => ({ scriptPrefix: '' }));
+vi.mock('node:child_process', async () => {
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  return {
+    ...actual,
+    spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) =>
+      actual.spawn(
+        command,
+        helperFault.scriptPrefix
+          ? [...args.slice(0, -1), `${helperFault.scriptPrefix}\n${args.at(-1)}`]
+          : args,
+        options,
+      ),
+  };
+});
+
 import {
   acquireWindowsPackagedInstanceBarrier,
+  type WindowsPackagedInstanceBarrierLease,
   __testing,
 } from '../windowsPackagedInstanceBarrier.js';
+import { createSharedBarrierGuard } from '../worktree/legacyRuntimeGuard.js';
 
 describe('windowsPackagedInstanceBarrier', () => {
   it('parses only complete helper statuses', () => {
@@ -41,10 +59,11 @@ describe('windowsPackagedInstanceBarrier', () => {
     expect(__testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT).toContain(
       'CINDY_SINGLETON_WINDOW_TITLE',
     );
-    // Add-Type 编译必须在 mutex 锁住之后才发生，否则冷启动会吃掉竞争预算。
     expect(
       __testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT.indexOf('{"status":"locked"}'),
-    ).toBeLessThan(__testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT.indexOf('Add-Type'));
+    ).toBeLessThan(
+      __testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT.indexOf('$window = $nativeProbe::FindWindowEx('),
+    );
   });
 
   it('waits for the helper exit after forced termination', async () => {
@@ -64,8 +83,6 @@ describe('windowsPackagedInstanceBarrier', () => {
       });
 
     await vi.waitFor(() => expect(child.kill).toHaveBeenCalledOnce(), {
-      // 20ms 的强制终止定时器在有负载的 runner 上可能晚触发；
-      // 只放宽观察窗口，不改变「exit 事件前不得 finish」的断言。
       timeout: 200,
       interval: 5,
     });
@@ -79,34 +96,289 @@ describe('windowsPackagedInstanceBarrier', () => {
   it.runIf(process.platform === 'win32')(
     'holds the packaged startup mutex until release and allows a later retry',
     async () => {
-      const programName = `CindyBarrierTest${process.pid}`;
-      const userDataDir = path.join(os.tmpdir(), programName);
-      const first = await acquireWindowsPackagedInstanceBarrier({
-        userDataDir,
-        programName,
-        timeoutMs: 1_000,
-      });
+      helperFault.scriptPrefix = 'function Add-Type { throw "compiler unavailable during native probe" }';
       try {
-        expect(first.isHeld()).toBe(true);
-        await expect(
-          acquireWindowsPackagedInstanceBarrier({
-            userDataDir,
-            programName,
-            timeoutMs: 50,
-          }),
-        ).rejects.toThrow('startup barrier is busy');
-      } finally {
-        await first.release();
-      }
-      expect(first.isHeld()).toBe(false);
+        const programName = `CindyBarrierTest${process.pid}`;
+        const userDataDir = path.join(os.tmpdir(), programName);
+        const first = await acquireWindowsPackagedInstanceBarrier({
+          userDataDir,
+          programName,
+          timeoutMs: 1_000,
+        });
+        try {
+          expect(first.isHeld()).toBe(true);
+          await expect(
+            acquireWindowsPackagedInstanceBarrier({
+              userDataDir,
+              programName,
+              timeoutMs: 50,
+            }),
+          ).rejects.toThrow('startup barrier is busy');
+        } finally {
+          await first.release();
+        }
+        expect(first.isHeld()).toBe(false);
 
-      const retry = await acquireWindowsPackagedInstanceBarrier({
-        userDataDir,
-        programName,
-        timeoutMs: 1_000,
-      });
-      expect(retry.isHeld()).toBe(true);
-      await retry.release();
+        const retry = await acquireWindowsPackagedInstanceBarrier({
+          userDataDir,
+          programName,
+          timeoutMs: 1_000,
+        });
+        try {
+          expect(retry.isHeld()).toBe(true);
+        } finally {
+          await retry.release();
+        }
+      } finally {
+        helperFault.scriptPrefix = '';
+      }
     },
   );
+
+  it.runIf(process.platform === 'win32')(
+    'rejects an occupied Unicode message-only window and only exempts its actual owner',
+    async () => {
+      const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      const programName = `CindyBarrierWindow${process.pid}`;
+      const userDataDir = path.join(os.tmpdir(), programName, '\u6d4b\u8bd5');
+      const fixture = spawn(
+        `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+        ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class CindyBarrierWindowFixture {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct WndClass {
+    public uint style;
+    public IntPtr windowProc;
+    public int classExtra;
+    public int windowExtra;
+    public IntPtr instance;
+    public IntPtr icon;
+    public IntPtr cursor;
+    public IntPtr background;
+    public string menuName;
+    public string className;
+  }
+  private delegate IntPtr WindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  private static readonly WindowProc Callback = DefWindowProc;
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern ushort RegisterClass(ref WndClass windowClass);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern IntPtr CreateWindowEx(uint exStyle, string className, string title, uint style,
+    int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+  [DllImport("user32.dll")]
+  private static extern bool DestroyWindow(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  private static extern IntPtr DefWindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  public static void Run(string title) {
+    var windowClass = new WndClass {
+      className = "Chrome_MessageWindow",
+      windowProc = Marshal.GetFunctionPointerForDelegate(Callback)
+    };
+    if (RegisterClass(ref windowClass) == 0) throw new Win32Exception();
+    var window = CreateWindowEx(0, windowClass.className, title, 0, 0, 0, 0, 0,
+      new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    if (window == IntPtr.Zero) throw new Win32Exception();
+    try {
+      Console.WriteLine(System.Diagnostics.Process.GetCurrentProcess().Id);
+      Console.Out.Flush();
+      Console.ReadLine();
+    } finally { DestroyWindow(window); }
+  }
+}
+'@
+[CindyBarrierWindowFixture]::Run($env:CINDY_BARRIER_FIXTURE_TITLE)
+`],
+        {
+          env: { ...process.env, CINDY_BARRIER_FIXTURE_TITLE: userDataDir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        },
+      );
+      let output = '';
+      let errors = '';
+      const setupSignal = AbortSignal.timeout(30_000);
+      let stopWaitingForSetup = (): void => {};
+      try {
+        const ownerPid = await new Promise<number>((resolve, reject) => {
+          const onAbort = (): void => reject(new Error('window fixture setup did not complete'));
+          setupSignal.addEventListener('abort', onAbort, { once: true });
+          stopWaitingForSetup = () => setupSignal.removeEventListener('abort', onAbort);
+          fixture.stdout.on('data', (chunk: Buffer) => {
+            output += chunk.toString();
+            if (output.includes('\n')) {
+              const pid = Number(output.trim());
+              if (Number.isInteger(pid) && pid > 0) resolve(pid);
+              else reject(new Error(`invalid fixture PID: ${output}`));
+            }
+          });
+          fixture.stderr.on('data', (chunk: Buffer) => { errors += chunk.toString(); });
+          fixture.once('error', reject);
+          fixture.once('exit', (code) => reject(new Error(`window fixture exited (${code}): ${errors}`)));
+        });
+        stopWaitingForSetup();
+        expect(ownerPid).toBe(fixture.pid);
+        helperFault.scriptPrefix = 'function ConvertTo-Json { throw "serializer unavailable during native probe" }';
+        const options = { userDataDir, programName, timeoutMs: 1_000 };
+        await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
+          `legacy packaged instance ${ownerPid} is using shared userData`,
+        );
+        const ownWindow = await acquireWindowsPackagedInstanceBarrier({ ...options, selfPid: ownerPid });
+        try {
+          expect(ownWindow.isHeld()).toBe(true);
+        } finally {
+          await ownWindow.release();
+        }
+        const verifiedClient = await acquireWindowsPackagedInstanceBarrier({
+          ...options,
+          verifyClientOwner: async pid => pid === ownerPid,
+        });
+        try {
+          expect(verifiedClient.isHeld()).toBe(true);
+          await expect(acquireWindowsPackagedInstanceBarrier({ ...options, timeoutMs: 100 }))
+            .rejects.toThrow('startup barrier is busy');
+        } finally {
+          await verifiedClient.release();
+        }
+        await expect(acquireWindowsPackagedInstanceBarrier({ ...options, verifyClientOwner: async () => false }))
+          .rejects.toThrow(`legacy packaged instance ${ownerPid} is using shared userData`);
+        await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
+          `legacy packaged instance ${ownerPid} is using shared userData`,
+        );
+      } finally {
+        helperFault.scriptPrefix = '';
+        stopWaitingForSetup();
+        if (!fixture.stdin.destroyed) fixture.stdin.end('\n');
+        await __testing.waitForExit(fixture);
+      }
+      expect(fixture.exitCode).toBe(0);
+      const afterExit = await acquireWindowsPackagedInstanceBarrier({ userDataDir, programName });
+      try {
+        expect(afterExit.isHeld()).toBe(true);
+      } finally {
+        await afterExit.release();
+      }
+    },
+  );
+
+  it('shares a single in-process barrier across concurrent, nested, releasing, and crashed leases without self-deadlock', async () => {
+    const leases: Array<{ held: boolean; releaseCalls: number; finishRelease?: () => void }> = [];
+    let acquireInFlightResolve: ((lease: WindowsPackagedInstanceBarrierLease) => void) | null = null;
+    const acquireMock = vi.fn(async () => {
+      const state: { held: boolean; releaseCalls: number; finishRelease?: () => void } = {
+        held: true,
+        releaseCalls: 0,
+      };
+      leases.push(state);
+      const lease: WindowsPackagedInstanceBarrierLease = {
+        isHeld: () => state.held,
+        release: () => {
+          state.releaseCalls += 1;
+          state.held = false;
+          if (state.finishRelease) {
+            return new Promise<void>((resolve) => {
+              const prev = state.finishRelease;
+              state.finishRelease = () => {
+                prev?.();
+                resolve();
+              };
+            });
+          }
+          return Promise.resolve();
+        },
+      };
+      if (leases.length === 1) {
+        return new Promise<WindowsPackagedInstanceBarrierLease>((resolve) => {
+          acquireInFlightResolve = resolve;
+          queueMicrotask(() => {
+            if (acquireInFlightResolve) {
+              const r = acquireInFlightResolve;
+              acquireInFlightResolve = null;
+              r(lease);
+            }
+          });
+        });
+      }
+      return lease;
+    });
+
+    const guard = createSharedBarrierGuard(acquireMock);
+    const opts = { userDataDir: 'C:\\Users\\Test\\CindyDev', programName: 'Cindy' };
+
+    let firstHeldBefore!: boolean;
+    let firstHeldAfterSecond!: boolean;
+    let secondHeld!: boolean;
+    let nestedHeld!: boolean;
+    let resumeFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { resumeFirst = resolve; });
+    let markFirstReady!: () => void;
+    const firstReady = new Promise<void>((resolve) => { markFirstReady = resolve; });
+
+    const firstTask = guard(opts, async (isHeld) => {
+      firstHeldBefore = isHeld();
+      markFirstReady();
+      await firstGate;
+      firstHeldAfterSecond = isHeld();
+      return 'first';
+    });
+
+    const secondTask = guard(opts, async (isHeld) => {
+      secondHeld = isHeld();
+      await guard(opts, async (innerHeld) => {
+        nestedHeld = innerHeld();
+      });
+      return 'second';
+    });
+
+    await expect(secondTask).resolves.toBe('second');
+    await firstReady;
+    expect(acquireMock).toHaveBeenCalledTimes(1);
+    expect(leases[0].releaseCalls).toBe(0);
+    expect(firstHeldBefore).toBe(true);
+    expect(secondHeld).toBe(true);
+    expect(nestedHeld).toBe(true);
+
+    leases[0].finishRelease = () => {};
+
+    resumeFirst();
+    await vi.waitFor(() => expect(leases[0].releaseCalls).toBe(1));
+
+    const thirdTask = guard(opts, async (isHeld) => isHeld());
+    await Promise.resolve();
+    expect(acquireMock).toHaveBeenCalledTimes(1);
+
+    leases[0].finishRelease?.();
+    await expect(firstTask).resolves.toBe('first');
+    expect(firstHeldAfterSecond).toBe(true);
+    await expect(thirdTask).resolves.toBe(true);
+    expect(acquireMock).toHaveBeenCalledTimes(2);
+    expect(leases[1].releaseCalls).toBe(1);
+
+    let resumeDeadHolder!: () => void;
+    const deadHolderGate = new Promise<void>((resolve) => { resumeDeadHolder = resolve; });
+    let markDeadHolderReady!: () => void;
+    const deadHolderReady = new Promise<void>((resolve) => { markDeadHolderReady = resolve; });
+    let deadObserved!: boolean;
+
+    const deadHolderTask = guard(opts, async (isHeld) => {
+      markDeadHolderReady();
+      await deadHolderGate;
+      deadObserved = isHeld();
+    });
+    await deadHolderReady;
+    expect(acquireMock).toHaveBeenCalledTimes(3);
+    leases[2].held = false;
+
+    await expect(guard(opts, async (isHeld) => isHeld())).resolves.toBe(true);
+    expect(acquireMock).toHaveBeenCalledTimes(4);
+    expect(leases[3].releaseCalls).toBe(1);
+
+    resumeDeadHolder();
+    await deadHolderTask;
+    expect(deadObserved).toBe(false);
+  });
 });

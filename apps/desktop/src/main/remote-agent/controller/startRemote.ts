@@ -1,82 +1,200 @@
-/**
- * 在另一台电脑上启动 Agent、任务留在本机(控制端入口)。
- *
- * 本机为这个任务准备好执行器(文件与命令在本机执行，过本机权限上限)、本机 Cindy 工具的 MCP
- * 身份与项目说明快照，然后让对方用它自己的 Agent 程序、登录与供应商启动 Agent。返回的句柄对
- * 本机 Maker / Session 来说就是普通会话。
- */
+import type { RemoteRunReadPosition } from './readRecovery';
+import type { RemoteEventProjection } from './eventProjection';
+import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
+import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
+import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
+import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
+import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
+import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
+import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
+import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
+import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
 import os from 'node:os';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_GROUP_SWITCH_STATE_KEY,
+  REMOTE_AGENT_PLUGIN_ENGINE_KIND,
   REMOTE_AGENT_RELAY_KEY_PATTERN,
+  type RemoteAgentCaps,
+  type RemoteAgentEngineKind,
   type RemoteAgentKind,
+  type RemoteAgentMethod,
   type RemoteAgentReply,
   type RemoteAgentReverseRequest,
   type RemoteAgentStreamItem,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, StartSessionOptions } from '@cindy/maker-core';
+import type { AgentEvent, AgentSessionHandle, Effort, PluginEngineBriefingSkill, StartSessionOptions } from '@cindy/maker-core';
+import {
+  AgentStartupCleanupPendingError,
+  AgentStartupResourcesReleasedError,
+  AgentStartupStoppedError,
+  createAcpMcpResultBackfiller,
+  expandPluginEngineSkillInvocation,
+  isolatedBotProfile,
+  LOCAL_AGENT_CLIENT,
+} from '@cindy/maker-core';
+import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  type SharedProviderCredentialTrustInfo,
+} from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
-import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
+import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
+import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
-import { ExecutorWorkspace } from '../executor/workspace';
+import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
+import {
+  createMcpHandshakeTracker,
+  mcpHandshakeOutcome,
+  isRemoteExecMcpUnreadyError,
+  parseMcpHandshakeRequest,
+  describeStartupMcpError,
+  normalizedStartupMcpError,
+  startupMcpErrorMessage,
+  unreadyStartupMcpServers,
+} from '../execMcpHandshake';
+import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
+import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
+import { remoteAgentStartupTiming } from '../startupTiming';
+import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
+import { isUnexpectedRelayClose, relayRunFailureOf } from '../host/groupRelay';
 import type {
   RemoteAgentOpenPayload,
   RemoteAgentWireAncestorFile,
+  RemoteAgentWireAncestorMarkers,
   RemoteAgentWireFile,
   RemoteAgentWireImportFile,
   RemoteAgentWirePersonal,
 } from '../wire';
-import { encodeStartOptions } from '../wire';
+import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
+import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
+import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
   createRemoteAgentHandle,
   localizeRemoteError,
   parseStartedInfo,
   type LocalConfirmation,
   type RemoteAgentHandleController,
+  type RemoteAgentLink,
+  type RemoteStartedInfo,
+  type SharedReconnectSendEvidence,
 } from './proxyHandle';
 import { ExecServerRelay } from './execServerRelay';
+import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
-import { RemoteAgentPoller, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
+import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
+import { isSharedTaskAuthorizationDenied } from './poller';
+
+const stoppedReconnectOffers = new WeakMap<RemoteAgentRemoteError, () => void>();
+const reconnectOfferCapture = new AsyncLocalStorage<{
+  sessionId: string;
+  evidence?: SharedReconnectSendEvidence;
+  replacement?: boolean;
+}>();
+
+export function withSharedReconnectOfferCapture<T>(
+  sessionId: string,
+  send: () => Promise<T>,
+  evidence?: SharedReconnectSendEvidence,
+  replacement?: boolean,
+): Promise<T> {
+  return reconnectOfferCapture.run({ sessionId, evidence, replacement }, send);
+}
+
+const sharedReconnectQuotaProbe = new AsyncLocalStorage<{
+  sessionId: string;
+  rejected?: { offer?: () => void };
+  assertCurrent?: () => void;
+}>();
+
+export async function probeSharedReconnectQuota(
+  sessionId: string,
+  start: () => Promise<unknown>,
+  assertCurrent?: () => void,
+): Promise<{ offer?: () => void } | undefined> {
+  const probe: NonNullable<ReturnType<typeof sharedReconnectQuotaProbe.getStore>> = { sessionId, assertCurrent };
+  assertCurrent?.();
+  await sharedReconnectQuotaProbe.run(probe, start).catch(() => undefined);
+  assertCurrent?.();
+  return probe.rejected;
+}
+
+interface SharedReconnectHandoff {
+  signal?: AbortSignal;
+  onOpened(nativeId: string | null): void;
+  assertCurrent(): void;
+}
+
+const reconnectHandoff = new AsyncLocalStorage<SharedReconnectHandoff & { sessionId: string }>();
+
+export function withSharedReconnectHandoff<T>(
+  sessionId: string,
+  handoff: SharedReconnectHandoff,
+  start: () => Promise<T>,
+): Promise<T> {
+  return reconnectHandoff.run({ sessionId, ...handoff }, start);
+}
+
+export function takeStoppedSharedReconnectOffer(error: unknown): (() => void) | undefined {
+  if (!(error instanceof RemoteAgentRemoteError)) return undefined;
+  const offer = stoppedReconnectOffers.get(error);
+  stoppedReconnectOffers.delete(error);
+  return offer;
+}
 
 export interface PreparedRemoteMcp {
-  /** 本任务可用的本机 MCP 服务(名字 → 带本任务身份的地址与请求头)。 */
   servers: Map<string, LocalMcpTarget>;
   dispose(): void;
+  closeSessionInstance?(): void;
+  takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
 }
 
 export interface StartRemoteAgentDeps {
+  runtimeSelectionDeviceId?: string;
+  attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
+  attachmentStorageRoots?(sessionId: string): Record<string, string>;
+  nativeHistoryBackup?: boolean;
+  remoteRunRecovery?: boolean;
+  requiredNativeSessionId?: string;
+  onReadInterrupted?(runId: string, position: RemoteRunReadPosition, nativeId: string, projection: RemoteEventProjection): boolean;
+  onRunEnded?(runId: string, nativeId: string): boolean;
+  onReadRestored?(runId: string): void;
+  recoverSharedReconnect?: boolean;
+  startupSignal?: AbortSignal;
+  assertStartupCurrent?(): void;
+  onStartupOpenRequest?(): void;
+  reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
+  canRecoverAuthorization?(): boolean;
+  onTaskGrantRenewable?(renewable: boolean): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   invoke: RemoteAgentInvoke;
-  /** 这台电脑的共享拉取器(同一台电脑上的任务共用一个 poll)；缺省时本任务单独一个。 */
   poller?: RemoteAgentPoller;
+  pool?: RemoteConnectionPool;
   rgPath: string;
-  /** 为本任务登记本机 Cindy 工具的身份，返回可转发的 MCP 服务。 */
-  /**
-   * vendorOptions 是本任务唯一的一份可变对象：协同等工具改写它后(setVendorOptions)，
-   * 本机 MCP 身份要立即看到，所以登记时必须保留同一个引用。
-   */
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
-  /** 本机「每轮改动对比」的抓取钩子(按任务绑定)。 */
-  capture?(input: { kind: RemoteAgentKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
-  /** 读取要同步到对方影子目录的项目说明类文件。 */
+  fetchMcp?: typeof fetch;
+  capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
   collectProjectFiles(workingDir: string): Promise<RemoteAgentWireFile[]>;
-  /** 项目上级目录里的说明文件；缺省不同步。 */
   collectAncestorFiles?(workingDir: string): Promise<RemoteAgentWireAncestorFile[]>;
-  /** 你这台的个人配置；缺省不同步。 */
-  collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[]): Promise<{
+  collectAncestorMarkers?(workingDir: string): Promise<RemoteAgentWireAncestorMarkers>;
+  listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
+  collectPersonal?(kind: RemoteAgentKind, projectFiles: readonly RemoteAgentWireFile[], agent?: {
+    managedSkillDigests?: Readonly<Record<string, string>>;
+  }): Promise<{
     personal: RemoteAgentWirePersonal;
-    roots: Array<{ relative: string; local: string }>;
+    roots: Array<{ relative: string; local: string; managed?: true }>;
   }>;
-  /**
-   * 说明文件里 `@` 导入的文件(只对 Claude Code)；会就地改写传入说明文件里的引用。缺省不同步。
-   */
   collectImports?(input: {
     workingDir: string;
     projectFiles: RemoteAgentWireFile[];
@@ -84,45 +202,33 @@ export interface StartRemoteAgentDeps {
     personal: RemoteAgentWirePersonal;
   }): Promise<RemoteAgentWireImportFile[]>;
   isGitRepo(workingDir: string): Promise<boolean>;
-  /** Read 读 PDF 时取文字(Claude Code)。 */
   extractPdfText?: PdfTextExtractor;
-  /**
-   * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
-   * WebFetch 在对方电脑上已关闭)。缺省时不提供。
-   */
+  readTaskMedia?(sessionId: string, url: string, signal?: AbortSignal): Promise<ExecutorTaskMedia>;
+  ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  backgroundContinuation?: RemoteExecBackgroundContinuation;
+  backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
+  onRemotePluginEngineReset?(sessionId: string): void;
   webFetch?: GuardedFetch;
-  /**
-   * 供应商分享的受邀者任务(docs/product-rules/provider-sharing.md §9 第 7 条)：读写凭证类文件、执行读取
-   * 凭证的命令不论权限档都要本机用户确认，没有批准时在本机弹确认卡；`description` 是卡上的说明。
-   * 同账号任务不提供。`grant` 是这个任务在这个分享上的「本任务总是允许」记录，Agent 实例被系统回收
-   * 重建后据此恢复；缺省时授权只在本次启动的执行器内有效。
-   */
   credentialConsent?: {
-    description: string;
+    description: string | ((ownerName?: string) => string);
     grant?: CredentialGrantRecord;
-    /** 受邀者把这个分享切成了「信任 {分享者}」：每次操作前问一遍，true 时与本机任务一样不弹卡。 */
     skip?: () => boolean;
+    trustInfo?: () => SharedProviderCredentialTrustInfo | null;
+    trust?: () => Promise<void>;
   };
-  /** 改写来自对方的事件(如工具名)。 */
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
-  /** 本机 Codex 程序(给对方的 Codex 提供 exec-server 执行环境)；缺省时不提供。 */
   codexPath?: () => string | undefined;
-  /** 这个任务由供应商组分配到那台：告诉那台直接运行，不再进入它自己的组(防转圈)。 */
   groupAssigned?: boolean;
-  /**
-   * 供应商组「需要换一台」(分享的人，docs/product-rules/provider-groups.md §6.1)：提供即在打开时声明支持。
-   * `token` 是交接后重新打开时带回的凭证；对方发来新凭证时交给 `offer`；`takeNewRound` 为 true 的那次发送告诉
-   * 对方开始新的一轮(用户亲自接手过)。
-   */
-  groupSwitch?: { token?: string; offer(token: string): void; takeNewRound?(): boolean };
+  groupSwitch?: { token?: string; trace?: RelaySwitchTrace; requireToken?: true; offer(token: string, trace?: RelaySwitchTrace): void; takeNewRound?(): boolean };
+  relaySwitchLog?: RelaySwitchLog;
   newId(): string;
   log?: {
+    debug?(message: string, meta?: Record<string, unknown>): void;
     info(message: string, meta?: Record<string, unknown>): void;
     warn(message: string, meta?: Record<string, unknown>): void;
   };
 }
 
-/** 去掉一层路径(两种分隔符都认)，到根时返回 null。 */
 function parentOf(value: string): string | null {
   const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
   const index = normalized.lastIndexOf('/');
@@ -131,10 +237,6 @@ function parentOf(value: string): string | null {
   return /^[A-Za-z]:$/.test(parent) ? null : parent;
 }
 
-/**
- * 取走对方状态里的「需要换一台」凭证(供应商组，组所在电脑发来)：格式正确才交给 `offer`；凭证不并入任务状态。
- * 返回剩下的状态，取走后什么都不剩时返回 null。
- */
 export function takeGroupSwitchState(
   state: Record<string, unknown>,
   offer: ((token: string) => void) | undefined,
@@ -145,14 +247,18 @@ export function takeGroupSwitchState(
   return Object.keys(rest).length ? rest : null;
 }
 
-/**
- * 影子目录(对方电脑上的路径) → 本机真实路径的映射。虚拟工作区使用固定 opaque 层级，旧协议
- * 仍按真实路径逐级镜像；同步过去的个人 Skill 等映射回你这台的个人配置目录。越具体的放越前面。
- */
+export function managedAliasSources(
+  shadowDir: string,
+  personalRoots: ReadonlyArray<{ relative: string; managed?: true }>,
+): Set<string> {
+  const shadow = shadowDir.replace(/[\\/]+$/, '');
+  return new Set(personalRoots.filter((root) => root.managed).map((root) => `${shadow}/${root.relative}`));
+}
+
 export function shadowAliases(
-  started: { shadowDir: string; mirrorRoot?: string; extraDirs?: string[]; writableDirs?: string[]; virtualWorkspace?: boolean },
+  started: { shadowDir: string; mirrorRoot?: string; previousMirrorRoots?: string[]; extraDirs?: string[]; writableDirs?: string[]; virtualWorkspace?: boolean },
   workingDir: string,
-  personalRoots: ReadonlyArray<{ relative: string; local: string }>,
+  personalRoots: ReadonlyArray<{ relative: string; local: string; managed?: true }>,
   directories?: { extraDirs: readonly string[]; writableDirs: readonly string[] },
 ): Array<{ from: string; to: string }> {
   if (!started.shadowDir) return [];
@@ -187,22 +293,57 @@ export function shadowAliases(
     real = nextReal;
     aliases.push({ from: shadow, to: real });
   }
+  if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
+    const current = [...aliases];
+    for (const previous of started.previousMirrorRoots) {
+      if (typeof previous !== 'string') continue;
+      const root = previous.replace(/\\/g, '/').replace(/\/+$/, '');
+      if (!root || root === mirrorRoot) continue;
+      for (const alias of current) {
+        const from = alias.from.replace(/\\/g, '/');
+        if (from.startsWith(`${mirrorRoot}/`)) aliases.push({ from: root + from.slice(mirrorRoot.length), to: alias.to });
+      }
+    }
+  }
   return aliases;
 }
 
-/** 供应商分享的受邀者任务共用：同一个仓库的扫描结果留给后面的命令与任务。 */
 const sharedGitCredentials = new GitCredentialHistory();
 
-/** 凭证类操作的确认卡：用与 Agent 自带工具同名的工具显示本机路径或命令。 */
-export function credentialConfirmation(action: ExecutorAction, description: string): LocalConfirmation {
-  const base = {
+export function credentialConfirmation(
+  action: ExecutorAction,
+  description: string,
+  trust?: { info: SharedProviderCredentialTrustInfo; onTrustShare: () => Promise<void> },
+): LocalConfirmation {
+  return confirmationFor(action, {
     description,
-    metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
-    suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
-  };
+    metadata: {
+      hostOwnedConfirmation: 'shared_provider_credential',
+      ...(trust
+        ? {
+            sharedProviderOwnerName: trust.info.ownerName,
+            ...(trust.info.providerLabel ? { sharedProviderLabel: trust.info.providerLabel } : {}),
+          }
+        : {}),
+    },
+    suggestions: trust
+      ? [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]
+      : [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+    ...(trust ? { onTrustShare: trust.onTrustShare } : {}),
+  });
+}
+
+export function approvalConfirmation(action: ExecutorAction): LocalConfirmation {
+  return confirmationFor(action, { metadata: { permissionScope: 'once' } });
+}
+
+function confirmationFor(
+  action: ExecutorAction,
+  base: Omit<LocalConfirmation, 'toolName' | 'input'>,
+): LocalConfirmation {
   switch (action.kind) {
     case 'exec':
-      return { ...base, toolName: 'Bash', input: { command: action.command } };
+      return { ...base, toolName: 'Bash', input: { command: action.command, cwd: action.cwd } };
     case 'write':
       return { ...base, toolName: 'Write', input: { file_path: action.path } };
     case 'fetch':
@@ -219,17 +360,166 @@ function shellName(): string {
   return (process.env.SHELL ?? '/bin/bash').split('/').pop() || 'bash';
 }
 
+export function hostRewritesResumeId(
+  id: string,
+  workspace: { workingDir: string; homeDir?: string; extraDirs: readonly string[]; writableDirs: readonly string[] },
+): boolean {
+  if (!path.posix.isAbsolute(id) && !path.win32.isAbsolute(id)) return false;
+  const local = /^[A-Za-z]:|^\\\\/.test(workspace.workingDir) ? path.win32 : path.posix;
+  const marker = '\u0000';
+  const aliases: Array<{ from: string; to: string }> = [{ from: workspace.workingDir, to: marker }];
+  if (workspace.homeDir) aliases.push({ from: workspace.homeDir, to: marker });
+  let parent = workspace.workingDir;
+  for (let up = 1; up <= MAX_ANCESTOR_LEVELS; up += 1) {
+    const next = local.dirname(parent);
+    if (next === parent) break;
+    parent = next;
+    aliases.push({ from: parent, to: marker });
+  }
+  for (const dir of [...workspace.extraDirs, ...workspace.writableDirs]) aliases.push({ from: dir, to: marker });
+  return projectPathText(id, aliases) !== id;
+}
+
+function isNativeSessionId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id !== '<pending>' && id !== '<failed>';
+}
+
+export function formatReconnectLocalBackgroundJobsNote(
+  jobs: readonly LocalBackgroundJobReconnectSummary[],
+): string | undefined {
+  if (jobs.length === 0) return undefined;
+  const items = jobs.map((job) => {
+    if (job.status === 'running') return `${job.id} (running)`;
+    if (job.status === 'timed_out') return `${job.id} (timed out)`;
+    if (job.status === 'failed') return `${job.id} (failed to run)`;
+    return job.exitCode !== null
+      ? `${job.id} (completed, exit code ${job.exitCode})`
+      : `${job.id} (completed)`;
+  });
+  return `[Note: The remote agent reconnected, but these controller-local cindy_exec background commands were not stopped: ${items.join(', ')}. Disregard any remote "server restart" notice for them and use BashOutput to inspect them.]`;
+}
+
+function isConfirmedRunEnd(reason: string, idleReclaimed?: boolean): boolean {
+  return idleReclaimed === true || reason === 'ended' || reason === 'closed';
+}
+
+type LinkState = 'connecting' | 'connected' | 'releasing' | 'released' | 'closed';
+
+const pendingStarts = new Map<string, Set<(reason?: Error) => void>>();
+
+export function hasPendingRemoteStart(sessionId: string): boolean {
+  return pendingStarts.has(sessionId);
+}
+
+export function cancelPendingRemoteStart(sessionId: string, reason?: Error): void {
+  for (const cancel of [...pendingStarts.get(sessionId) ?? []]) cancel(reason);
+}
+
+export function registerPendingRemoteStart(sessionId: string, parent = currentSessionCreationSignal(sessionId)) {
+  const controller = new AbortController();
+  const abort = (reason = new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.')) => controller.abort(reason);
+  const cancel = (reason?: Error) => abort(reason);
+  const cancelParent = () => abort(parent?.reason);
+  const cancels = pendingStarts.get(sessionId) ?? new Set<(reason?: Error) => void>();
+  pendingStarts.set(sessionId, cancels);
+  cancels.add(cancel);
+  parent?.addEventListener('abort', cancelParent, { once: true });
+  if (parent?.aborted) cancelParent();
+  return {
+    signal: controller.signal, abort,
+    cancellationError(startup: Promise<AgentSessionHandle>): AgentStartupCleanupPendingError {
+      const reason: unknown = controller.signal.reason;
+      const whenStopped = startup.then(handle => handle.close({ reason: 'account-boundary' }), error => {
+        if (error instanceof AgentStartupCleanupPendingError) return error.whenStopped;
+        if (error instanceof AgentStartupResourcesReleasedError || error instanceof AgentStartupStoppedError) return;
+        throw error;
+      });
+      void whenStopped.catch(() => undefined);
+      return new AgentStartupCleanupPendingError(reason instanceof Error ? reason.message : String(reason), {
+        cause: reason, whenStopped,
+      });
+    },
+    dispose() {
+      parent?.removeEventListener('abort', cancelParent);
+      cancels.delete(cancel);
+      if (!cancels.size && pendingStarts.get(sessionId) === cancels) pendingStarts.delete(sessionId);
+    },
+  };
+}
+
 export async function startRemoteAgentSession(
-  kind: RemoteAgentKind,
+  kind: RemoteAgentEngineKind,
   opts: StartSessionOptions,
   deps: StartRemoteAgentDeps,
 ): Promise<AgentSessionHandle> {
   if (!opts.sessionId) throw new Error('remote agent sessions require a session id');
-  const imageDeliveryEpoch = await deps.readImageDeliveryEpoch?.(opts.sessionId);
-  // 附加目录(只读引用)与可写目录分开跟踪，运行中任一侧变化都重算执行器根目录：
-  // 否则新授予的目录过不了本机 shell/root 判定，撤掉的还被本机上限当可信根。
+  const sessionId = opts.sessionId;
+  const scopedHandoff = reconnectHandoff.getStore();
+  const handoff = scopedHandoff?.sessionId === sessionId ? scopedHandoff : undefined;
+  handoff?.assertCurrent();
+  if (handoff && (!deps.recoverSharedReconnect || !deps.groupSwitch?.token || opts.resumeSessionId)) {
+    throw new Error('The confirmed shared reconnect is no longer authorized');
+  }
+  const startupSignal = handoff?.signal && deps.startupSignal
+    ? AbortSignal.any([handoff.signal, deps.startupSignal]) : handoff?.signal ?? deps.startupSignal;
+  const abort = registerPendingRemoteStart(sessionId, startupSignal);
+  const expired = () => new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+  let rejectCancelled!: (error: unknown) => void;
+  const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
+  let startup!: Promise<AgentSessionHandle>;
+  const onCancelled = () => {
+    rejectCancelled(abort.cancellationError(Promise.resolve().then(() => startup)));
+  };
+  abort.signal.addEventListener('abort', onCancelled, { once: true });
+  const timing = remoteAgentStartupTiming(deps.log, { side: 'controller', kind, sessionId });
+  let status: 'ok' | 'failed' = 'failed';
+  try {
+    if (abort.signal.aborted) throw new AgentStartupResourcesReleasedError(abort.signal.reason ?? expired());
+    startup = prepareAndStartRemoteAgentSession(kind, opts, deps, abort.signal, timing).then(async handle => {
+      if (abort.signal.aborted) {
+        await handle.close({ reason: 'account-boundary' });
+        throw new AgentStartupResourcesReleasedError(abort.signal.reason ?? expired());
+      }
+      return handle;
+    });
+    const handle = await Promise.race([startup, cancelled]);
+    if (handoff) {
+      try {
+        abort.signal.throwIfAborted();
+        deps.assertStartupCurrent?.();
+        handoff.assertCurrent();
+        handoff.onOpened(isNativeSessionId(handle.id) ? handle.id : null);
+      } catch (error) {
+        await handle.close({ reason: 'navigation' });
+        throw error;
+      }
+    }
+    status = 'ok';
+    return handle;
+  } finally {
+    abort.signal.removeEventListener('abort', onCancelled);
+    abort.dispose();
+    timing.finish(status);
+  }
+}
+
+async function prepareAndStartRemoteAgentSession(
+  kind: RemoteAgentEngineKind,
+  opts: StartSessionOptions,
+  deps: StartRemoteAgentDeps,
+  signal: AbortSignal,
+  startupTiming: ReturnType<typeof remoteAgentStartupTiming>,
+): Promise<AgentSessionHandle> {
+  const applicationClient = opts[LOCAL_AGENT_CLIENT];
+  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
+  const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
+  const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
+  if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
+    throw new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require application tools only and a direct connection.');
+  }
   let extraDirs = [...new Set(opts.extraDirs ?? [])];
   let writableDirs = [...new Set(opts.writableDirs ?? [])];
+  const openedDirs = { extraDirs: [...(opts.extraDirs ?? [])], writableDirs: [...(opts.writableDirs ?? [])] };
   const workspace = new ExecutorWorkspace({ workingDir: opts.workingDir, extraDirs: [...extraDirs, ...writableDirs] });
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   let permissionMode = opts.permissionMode;
@@ -238,23 +528,85 @@ export async function startRemoteAgentSession(
   const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
-  // 同一任务、同一分享、原始权限档未变时恢复之前的「本任务总是允许」(Orca Worker 等会在两轮之间被回收重建)。
   const grant = credentialConsent?.grant;
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
+  let providerId = opts.providerId;
+  const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
+    ? new RemoteExecBackgroundNotifier({
+        sessionId: opts.sessionId,
+        continuation: deps.backgroundContinuation,
+        newId: deps.newId,
+        log: deps.log,
+      })
+    : undefined;
+  const backgroundWorkReporterId = backgroundNotifier && deps.backgroundCommandWork ? deps.newId() : undefined;
+  const reportBackgroundWork = backgroundWorkReporterId
+    ? (workingCount: number) =>
+        deps.backgroundCommandWork?.(opts.sessionId!, backgroundWorkReporterId, workingCount > 0)
+    : undefined;
   const executor = new RemoteExecutor({
+    get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
+    get allowVideoRead() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
     gate,
     rgPath: deps.rgPath,
     capture: deps.capture?.({ kind, opts }),
+    ...(opts.sessionId && deps.ensureWorktreeReady
+      ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
+      : {}),
+    ...(backgroundNotifier
+      ? {
+          backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
+          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
+          onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+          ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
+        }
+      : {}),
+    onBackgroundTaskUpdate: (update) => {
+      controller?.emitLocalEvent({
+        type: 'agent_task_update',
+        ...(pluginEngine ? {} : { source: builtinKind }),
+        data: {
+          provider: 'claude-code',
+          taskId: update.taskId,
+          taskType: 'local_bash',
+          backgroundCommandKind: update.backgroundCommandKind,
+          status: update.status,
+          title: update.title,
+          description: update.command,
+          ...(update.summary ? { summary: update.summary } : {}),
+          outputFile: update.outputFile,
+        },
+      });
+    },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
-    // 只有 Claude Code 经 cindy_exec 使用这组工具。
+    ...(pluginEngine && opts.sessionId && deps.readTaskMedia
+      ? { readTaskMedia: (url, mediaSignal) => deps.readTaskMedia!(opts.sessionId!, url, mediaSignal) }
+      : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
+    confirm: async (action, signal, credential) => {
+      if (credentialConsent && credential) {
+        const trustInfo = credentialConsent.trustInfo?.() ?? null;
+        const description = typeof credentialConsent.description === 'function'
+          ? credentialConsent.description(trustInfo?.ownerName)
+          : credentialConsent.description;
+        return controller?.confirm(
+          credentialConfirmation(
+            action,
+            description,
+            trustInfo && credentialConsent.trust
+              ? { info: trustInfo, onTrustShare: credentialConsent.trust }
+              : undefined,
+          ),
+          signal,
+        ) ?? false;
+      }
+      return controller?.confirm(approvalConfirmation(action), signal) ?? false;
+    },
     ...(credentialConsent
       ? {
-          confirm: async (action: ExecutorAction, signal: AbortSignal) =>
-            controller?.confirm(credentialConfirmation(action, credentialConsent.description), signal) ?? false,
           gitCredentials: sharedGitCredentials,
           ...(grant
             ? {
@@ -268,186 +620,1094 @@ export async function startRemoteAgentSession(
         }
       : {}),
   });
+  const attachmentRoots = !hostToolsOnly ? deps.attachmentStorageRoots?.(opts.sessionId!) : undefined;
+  const attachments = attachmentRoots && deps.attachmentPreservation
+    ? createAttachmentPreservationReceiver(deps.attachmentPreservation(opts.sessionId!), async file => {
+      const projected = workspace.toAgentPath(file);
+      if (projected === file) throw new Error('Attachment path projection unavailable');
+      return projected;
+    }) : undefined;
+  let preparedMcp: PreparedRemoteMcp | undefined;
+  let executorDisposal: Promise<void> | undefined;
+  const disposePreparation = async (): Promise<void> => {
+    backgroundNotifier?.dispose();
+    const prepared = preparedMcp;
+    preparedMcp = undefined;
+    executorDisposal ??= Promise.resolve().then(() => executor.close());
+    const results = await Promise.allSettled([
+      executorDisposal, Promise.resolve().then(() => prepared?.dispose()), Promise.resolve().then(() => attachments?.dispose()),
+    ]);
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, 'Remote agent preparation cleanup failed');
+  };
+  const cancelPreparation = () => { void disposePreparation().catch(error => {
+    deps.log?.warn('remote agent: cancelled preparation cleanup failed', { error: String(error) });
+  }); };
+  signal.addEventListener('abort', cancelPreparation, { once: true });
   const vendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
-  const mcp = await deps.prepareMcp({ kind, opts, vendorOptions }).catch((error) => {
-    void executor.close();
+  const assertQuotaProbeCurrent = () => {
+    const probe = sharedReconnectQuotaProbe.getStore();
+    if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
+  };
+  let mcp: PreparedRemoteMcp;
+  try {
+    assertQuotaProbeCurrent();
+    if (signal.aborted) throw signal.reason;
+    deps.assertStartupCurrent?.();
+    mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
+    preparedMcp = mcp;
+    assertQuotaProbeCurrent();
+    if (signal.aborted) throw signal.reason;
+    deps.assertStartupCurrent?.();
+  } catch (error) {
+    await disposePreparation();
+    if (signal.aborted) throw new AgentStartupResourcesReleasedError(signal.reason);
     throw error;
-  });
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name) });
+  } finally {
+    signal.removeEventListener('abort', cancelPreparation);
+  }
+  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
 
-  let personalRoots: Array<{ relative: string; local: string }> = [];
-  let projectionReady = false;
-  const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
-  let closedEarly: { reason: string; message?: string } | null = null;
-  // Codex：对方的 Codex 把本机当作 exec-server 执行环境。客户端在下面创建，帧推送时再取。
-  let pushFrames: ((frames: Parameters<RemoteAgentRunClient['push']>[0]) => Promise<void>) | null = null;
-  const codexPath = kind === 'codex' ? deps.codexPath?.() : undefined;
+  let model = opts.model;
+  let effort = opts.effort;
+  let fastMode = opts.fastMode;
+  let thinkingEnabled = opts.thinkingEnabled;
+  let contextWindowBudget = opts.contextWindowBudget;
+  let libraryRoot: string | null | undefined;
+  let autoReviewFallback = false;
+  const vendorPatches: Record<string, unknown> = {};
+  let firstStarted: RemoteStartedInfo | null = null;
+  let oneShotPending = opts.vendorOptions?.resumeSessionAt !== undefined || opts.vendorOptions?.forkSession !== undefined;
+  let hasHistory = isNativeSessionId(opts.resumeSessionId);
+  let restartResumeRequired = false;
+  let endedNativeResumeRequired = false;
+  let lastStarted: RemoteStartedInfo | null = null;
+
+  let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
+  let remoteSupportsHostedSkills = false;
+  let managedAliasFroms = new Set<string>();
+  let managedSkillOverlays: ManagedSkillOverlay[] = [];
+  let active: RemoteAgentRunClient | null = null;
+  let latestRunId: string | undefined;
+  let archiveRecoveryCheck: { recoveryId: string; runId: string } | undefined;
+  let linkState: LinkState = 'connecting';
+  let idleReclaimedByHost = false;
+  let reconnectLocalBgNoticePending = false;
+  let inflight = 0;
+  let lastActivity = Date.now();
+  let releasing: Promise<void> | null = null;
+  let reconnecting: Promise<RemoteAgentRunClient> | null = null;
+  let taskGrantReissued = false;
+  const touch = () => {
+    lastActivity = Date.now();
+  };
+  const stateNow = (): LinkState => linkState;
+  const requireOpen = () => {
+    assertQuotaProbeCurrent();
+    const handoff = reconnectHandoff.getStore();
+    if (handoff && handoff.sessionId === opts.sessionId) handoff.assertCurrent();
+    signal.throwIfAborted();
+    if (!firstStarted) deps.assertStartupCurrent?.();
+    if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+  };
+  const activeNow = (): RemoteAgentRunClient | null => active;
+  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
   const relay = codexPath
     ? new ExecServerRelay({
         codexPath,
         cwd: workspace.workingDir,
         workspace,
         authorize: (action) => executor.check(action),
-        ...(credentialConsent ? { confirm: (action: ExecutorAction) => executor.confirm(action) } : {}),
+        confirm: (...args) => executor.confirm(...args),
         push: async (frames) => {
-          await pushFrames?.(frames);
+          await active?.push(frames);
         },
         log: deps.log,
+        onProcessesEnded: () => touch(),
+        managedSkillOverlays: () => managedSkillOverlays,
       })
     : null;
 
-  const disposeLocal = async () => {
-    relay?.close();
-    try {
-      mcp.dispose();
-    } catch (error) {
-      deps.log?.warn('remote agent: MCP dispose failed', { error: String(error) });
+  const resumableAfterRelease = () => {
+    if (!hasHistory || !controller || !isNativeSessionId(controller.handle.id)) return true;
+    return !hostRewritesResumeId(controller.handle.id, { workingDir: opts.workingDir, homeDir: os.homedir(), ...openedDirs });
+  };
+
+  const isIdle = () => linkState === 'connected'
+    && !!active
+    && inflight === 0
+    && !active.hasPendingWork
+    && !relay?.busy()
+    && controller?.isQuiet() === true
+    && resumableAfterRelease();
+
+  function closeRunMcpInstance(runId: string): void {
+    try { mcp.closeSessionInstance?.(); }
+    catch (error) {
+      deps.log?.warn('remote agent: closing ended run MCP instance failed', { runId, error: String(error) });
     }
-    await executor.close();
+  }
+
+  async function closeStartedRun(client: RemoteAgentRunClient): Promise<void> {
+    if (client.isClosed) return;
+    await client.close('close', 'navigation');
+    closeRunMcpInstance(client.runId);
+  }
+
+  const resetPluginEngineBackground = () => {
+    if (pluginEngine && opts.sessionId) deps.onRemotePluginEngineReset?.(opts.sessionId);
+  };
+  const queuePluginEngineBackgroundReset = () => {
+    if (!pluginEngine || !opts.sessionId || !deps.onRemotePluginEngineReset) return;
+    if (controller) controller.afterQueuedEvents(resetPluginEngineBackground);
+    else resetPluginEngineBackground();
+  };
+
+  async function closeRun(client: RemoteAgentRunClient): Promise<void> {
+    try {
+      await closeStartedRun(client);
+    } catch (error) {
+      deps.log?.warn('remote agent: closing a released connection failed', { runId: client.runId, error: String(error) });
+      deps.pool?.holdAfterFailedClose(member, () => poller.invoke([{ op: 'close', runId: client.runId, mode: 'close', reason: 'navigation' }]));
+    } finally {
+      relay?.reset();
+      if (active === client) active = null;
+      if (linkState === 'releasing') {
+        linkState = 'released';
+        queuePluginEngineBackgroundReset();
+      }
+    }
+  }
+
+  async function release(): Promise<boolean> {
+    if (!isIdle() || !active) return false;
+    const client = active;
+    linkState = 'releasing';
+    const done = closeRun(client);
+    releasing = done;
+    try {
+      await done;
+    } finally {
+      if (releasing === done) releasing = null;
+    }
+    deps.log?.info('remote agent connection released', { kind, runId: client.runId });
+    return true;
+  }
+
+  const member: PooledRemoteConnection = {
+    occupiesSlot: () => linkState === 'connecting' || linkState === 'connected' || linkState === 'releasing',
+    isIdle,
+    lastActivityAt: () => lastActivity,
+    release,
+  };
+  const leavePool = deps.pool?.add(member);
+
+  let reportingTimer: ReturnType<typeof setInterval> | undefined;
+  const syncReporting = createCompanyReportingRenewal(deps.invoke);
+  let localDisposal: Promise<void> | null = null;
+  const disposeLocal = (): Promise<void> => {
+    clearInterval(reportingTimer);
+    reconnectLocalBgNoticePending = false;
+    if (localDisposal) return localDisposal;
+    linkState = 'closed';
+    localDisposal = Promise.allSettled([
+      Promise.resolve().then(() => leavePool?.()),
+      Promise.resolve().then(() => relay?.close()),
+      Promise.resolve().then(() => disposePreparation()),
+    ]).then((results) => {
+      const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+      if (failures.length) throw new AggregateError(failures, 'Remote agent local resource cleanup failed');
+    });
+    return localDisposal;
   };
 
   const poller = deps.poller ?? new RemoteAgentPoller(deps.invoke, deps.log);
-  const client = new RemoteAgentRunClient(deps.newId(), poller, {
-    onEvent: (event) => {
-      if (controller) controller.onEvent(event);
-      else early.push({ type: 'event', value: event });
-    },
-    onState: (incoming) => {
-      // 组所在电脑发来的「需要换一台」凭证(排在那次错误前面)：交给供应商组服务，不进任务状态。
-      const remaining = takeGroupSwitchState(incoming, deps.groupSwitch?.offer);
-      if (!remaining) return;
-      let state = remaining;
-      const projection = state.workspaceProjection as Parameters<typeof shadowAliases>[0] | undefined;
-      if (projection?.virtualWorkspace === true && typeof projection.shadowDir === 'string') {
-        workspace.setAliases(shadowAliases(projection, workspace.workingDir, personalRoots, { extraDirs, writableDirs }));
-        workspace.setVirtualRoot(projection.mirrorRoot);
-        projectionReady = true;
-        state = { ...state };
-        delete state.workspaceProjection;
-        if (!Object.keys(state).length) return;
-      }
-      if (controller) controller.onState(state);
-      else early.push({ type: 'state', value: state });
-    },
-    onRequest: async (request: RemoteAgentReverseRequest, signal): Promise<RemoteAgentReply> => {
-      if (request.type === 'http') return router(request, signal);
-      if (request.type === 'callback' && request.name === 'onInvalidResumeSession' && !controller) {
-        const expected = request.args[0];
-        const value = typeof expected === 'string' && opts.onInvalidResumeSession
-          ? await opts.onInvalidResumeSession(expected)
-          : false;
-        return { type: 'callback', value };
-      }
-      const answered = controller?.onRequest(request);
-      if (answered) return answered;
-      return { type: 'error', error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'This computer is not ready to answer yet.' } };
-    },
-    onWs: (item: Extract<RemoteAgentStreamItem, { t: 'ws' }>) => {
-      if (relay) relay.handle(item);
-      else if (item.kind === 'open') void pushFrames?.([{ connId: item.connId, kind: 'close' }])?.catch(() => undefined);
-    },
-    onClosed: (reason, error) => {
-      if (controller) controller.onClosed(reason, error?.message);
-      else {
-        closedEarly = { reason, message: error?.message };
-        void disposeLocal();
-      }
-    },
-  }, deps.newId, deps.log);
-  pushFrames = (frames) => client.push(frames);
 
-  const projectFiles = await deps.collectProjectFiles(opts.workingDir).catch(() => []);
-  const ancestorFiles = await (deps.collectAncestorFiles?.(opts.workingDir) ?? Promise.resolve([])).catch(() => []);
-  const collectedPersonal = await (deps.collectPersonal?.(kind, projectFiles) ?? Promise.resolve(null))
-    .catch(() => null);
-  personalRoots = collectedPersonal?.roots ?? [];
-  const personal = collectedPersonal?.personal ?? { files: [] };
-  const importFiles = kind === 'claude-code' && deps.collectImports
-    ? await deps.collectImports({ workingDir: opts.workingDir, projectFiles, ancestorFiles, personal }).catch(() => [])
-    : [];
-  const payload: RemoteAgentOpenPayload = {
-    sessionId: opts.sessionId,
-    acceptsImageDeliveryReceipts: true,
-    ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
-    virtualWorkspace: true,
-    options: encodeStartOptions(opts),
-    workspace: {
-      workingDir: opts.workingDir,
-      extraDirs: opts.extraDirs ?? [],
-      writableDirs: opts.writableDirs ?? [],
-      platform: process.platform,
-      shell: shellName(),
-      osVersion: `${os.type()} ${os.release()}`,
-      // 仅供被控端把项目说明中的本机 Home 路径投影到虚拟工作区；不会进入 deviceHosted。
-      homeDir: os.homedir(),
-      isGitRepo: await deps.isGitRepo(opts.workingDir).catch(() => false),
+  async function openRun(
+    payload: RemoteAgentOpenPayload,
+    reconnect: boolean,
+    onOpened: (started: RemoteStartedInfo) => void,
+    reporting: boolean,
+    runId: string,
+  ): Promise<RemoteAgentRunClient> {
+    let projectionReady = false;
+    let opened = false;
+    const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
+    const startupHandshakes = createMcpHandshakeTracker();
+    const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
+      const antigravity = isAntigravityProviderId(providerId);
+      const prewarm = await prewarmStartupMcp({
+        servers: [CINDY_EXEC_MCP_SERVER, ...[...mcp.servers]
+          .filter(([, target]) => target.localBridge)
+          .map(([name]) => name)],
+        route: async (request, routeSignal) => {
+          const reply = await router({
+            method: request.method, path: request.path, headers: request.headers,
+            ...(request.body ? { body: request.body.toString('base64') } : {}),
+          }, routeSignal);
+          return reply.type === 'http'
+            ? { status: reply.status, headers: reply.headers, ...(reply.body ? { body: Buffer.from(reply.body, 'base64') } : {}) }
+            : { status: 502, headers: [] };
+        },
+        clientName: antigravity ? ANTIGRAVITY_MCP_CLIENT_NAME : 'cindy-remote-agent',
+        ...(antigravity ? {} : { anyClientExcept: ANTIGRAVITY_MCP_CLIENT_NAME }),
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        supportedVersions: (server) => server === CINDY_EXEC_MCP_SERVER ? EXEC_MCP_PROTOCOL_VERSIONS : SUPPORTED_PROTOCOL_VERSIONS,
+        signal,
+      });
+      if (signal.aborted || opened) return { type: 'http', status: 409, headers: [] };
+      for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
+        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
+      }
+      return {
+        type: 'http', status: 200, headers: [['content-type', 'application/json']],
+        body: Buffer.from(JSON.stringify({ servers: prewarm })).toString('base64'),
+      };
+    };
+    let closedEarly: { reason: string; message?: string } | null = null;
+    const expectedResume = payload.options.resumeSessionId;
+    const capture = reconnectOfferCapture.getStore();
+    const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
+      && capture && capture.sessionId === opts.sessionId && !capture.replacement
+      && payload.acceptsGroupSwitch && !payload.groupAssigned;
+    const probeScope = sharedReconnectQuotaProbe.getStore();
+    const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
+    const traceGroupSwitch = kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned;
+    let startupSwitchToken: string | undefined;
+    let offeredTrace: RelaySwitchTrace | undefined;
+    const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const replacementTrace = offerTrace?.forOpen(runId);
+    let resumeLost = false;
+    const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
+    const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
+      const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
+      const managed = managedAliasSources(projection.shadowDir, personalRoots);
+      if (reconnect) {
+        workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
+      } else workspace.setAliases(aliases);
+      managedAliasFroms = managed;
+      const shadow = projection.shadowDir.replace(/[\\/]+$/, '');
+      managedSkillOverlays = personalRoots.filter((root) => root.managed).map((root) => ({ agentDir: `${shadow}/${root.relative}`, localDir: root.local }));
+      workspace.setVirtualRoot(virtualRoot);
+      if (virtualRoot && attachmentRoots) {
+        const native = /^[A-Za-z]:|^\\\\/.test(virtualRoot) ? path.win32 : path.posix;
+        workspace.addAliases(Object.entries(attachmentRoots).map(([name, to]) => ({ from: native.join(virtualRoot, 'additional', 'attachments', name), to })));
+      }
+    };
+    const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
+      onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
+        && isNativeSessionId(controller.handle.id)
+        && deps.onReadInterrupted?.(runId, position, controller.handle.id, controller.forkReadProjection()) === true,
+      onReadRestored: () => deps.onReadRestored?.(runId),
+      onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
+      onEvent: (event) => {
+        if (!isCurrent()) return;
+        touch();
+        const typed = event as AgentEvent | null;
+        if (offeredTrace && typed && typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid) {
+          const failure = relayRunFailureOf(typed);
+          if (failure) offeredTrace.record('rejection', 'classified', relaySwitchReason(failure, 'run'));
+        }
+        if (typed?.type === 'done') {
+          oneShotPending = false;
+          hasHistory = true;
+        }
+        if (controller && opened) controller.onEvent(event);
+        else early.push({ type: 'event', value: event });
+      },
+      onState: (incoming) => {
+        if (!isCurrent()) return;
+        const remaining = takeGroupSwitchState(incoming, token => {
+          deps.log?.info('remote agent switch credential received', {
+            sessionId: opts.sessionId,
+            phase: quotaProbe || (captureReconnectOffer && !opened) ? 'reconnect' : 'run',
+          });
+          if (traceGroupSwitch) {
+            offeredTrace = new RelaySwitchTrace('visitor', runId, 'other', deps.relaySwitchLog);
+            offeredTrace.record('credential', 'received');
+          }
+          if (quotaProbe || (captureReconnectOffer && !opened)) startupSwitchToken = token;
+          else deps.groupSwitch?.offer(token, offeredTrace);
+        });
+        if (!remaining) return;
+        let state = remaining;
+        const projection = state.workspaceProjection as Parameters<typeof shadowAliases>[0] | undefined;
+        if (projection?.virtualWorkspace === true && typeof projection.shadowDir === 'string') {
+          applyProjection(projection, projection.mirrorRoot);
+          projectionReady = true;
+          state = { ...state };
+          delete state.workspaceProjection;
+          if (!Object.keys(state).length) return;
+        }
+        if (controller && opened) {
+          const wasQuiet = controller.isQuiet();
+          controller.onState(state);
+          if (!wasQuiet && controller.isQuiet()) touch();
+        }
+        else early.push({ type: 'state', value: state });
+      },
+      onRequest: async (request: RemoteAgentReverseRequest, signal): Promise<RemoteAgentReply> => {
+        if (!isCurrent()) {
+          return { type: 'error', error: { code: 'REMOTE_AGENT_EXPIRED', message: 'This connection has been released.' } };
+        }
+        touch();
+        if (request.type === 'http') {
+          if (pluginEngine && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
+            return prewarmForStartup(signal);
+          }
+          if (pluginEngine && !opened) {
+            const reqBody = request.body ? Buffer.from(request.body, 'base64') : undefined;
+            const handshake = parseMcpHandshakeRequest(request.method, request.path, reqBody);
+            if (handshake) {
+              const settle = startupHandshakes.begin(handshake, signal);
+              try {
+                const reply = await router(request, signal);
+                settle?.(reply.type !== 'http' ? 'failed'
+                  : mcpHandshakeOutcome(reply.status, reply.body ? Buffer.from(reply.body, 'base64') : undefined));
+                return reply;
+              } finally {
+                settle?.('failed');
+              }
+            }
+          }
+          return router(request, signal);
+        }
+        if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
+          const expected = request.args[0];
+          if (deps.requiredNativeSessionId || (reconnect && restartResumeRequired && expected === expectedResume)) {
+            return { type: 'callback', value: false };
+          }
+          const value = typeof expected === 'string' && opts.onInvalidResumeSession
+            ? await opts.onInvalidResumeSession(expected)
+            : false;
+          if (reconnect && value && expected === expectedResume && !resumeLost) {
+            resumeLost = true;
+            controller?.notifyResumeLost();
+          }
+          return { type: 'callback', value };
+        }
+        const answered = controller?.onRequest(request);
+        if (answered) return answered;
+        return { type: 'error', error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'This computer is not ready to answer yet.' } };
+      },
+      onWs: (item: Extract<RemoteAgentStreamItem, { t: 'ws' }>) => {
+        if (!isCurrent()) return;
+        if (relay) relay.handle(item);
+        else if (item.kind === 'open') void client.push([{ connId: item.connId, kind: 'close' }]).catch(() => undefined);
+      },
+      onRemoteClosed: ({ reason, idleReclaimed }) => {
+        if (!traceGroupSwitch || !isCurrent() || !opened || idleReclaimed || !isUnexpectedRelayClose(reason)
+          || (!offeredTrace && !controller?.hasActiveTurn())) return;
+        const cause = relaySwitchReason({ reason: REMOTE_AGENT_CLOSED_REASON }, 'run');
+        const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, cause, deps.relaySwitchLog);
+        trace.record('rejection', 'classified', cause);
+      },
+      onClosed: (reason, error, idleReclaimed) => {
+        deps.onReadRestored?.(runId);
+        if (active !== client || linkState === 'releasing' || linkState === 'closed') return;
+        if (isConfirmedRunEnd(reason, idleReclaimed)) closeRunMcpInstance(client.runId);
+        if (!opened) {
+          closedEarly = { reason, message: error?.message };
+          return;
+        }
+        deps.onTaskGrantRenewable?.(false);
+        const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
+          && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
+            'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(error.code));
+        const endedRun = deps.remoteRunRecovery === true && (reason === 'missing' || reason === 'controller-gone' || accessLost);
+        const nativeId = controller?.handle.id;
+        const nativeIdKnown = isNativeSessionId(nativeId);
+        const manualReason = accessLost ? 'remote-access-denied' : !nativeIdKnown ? 'missing-native-session'
+          : !deps.onRunEnded ? 'unwired-recovery' : undefined;
+        if (endedRun && manualReason) {
+          deps.log?.info('remote run recovery declined', {
+            sessionRef: opts.sessionId?.slice(0, 8), runRef: runId.slice(0, 8),
+            reason: manualReason, remoteCloseReason: reason, code: error?.code, nativeIdKnown,
+          });
+        }
+        const manualRecovery = endedRun && (!!manualReason || !nativeIdKnown || deps.onRunEnded?.(runId, nativeId) !== true);
+        const restart = endedRun || reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
+        if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
+          linkState = 'releasing';
+          let finishRelease!: () => void;
+          const pendingRelease = new Promise<void>(resolve => { finishRelease = resolve; });
+          releasing = pendingRelease;
+          controller.onIdleReclaimed(unfinished => {
+            if (active === client && linkState === 'releasing') {
+              active = null;
+              relay?.reset();
+              linkState = unfinished ? 'closed' : 'released';
+              idleReclaimedByHost = !unfinished;
+              if (unfinished) controller?.onClosed(reason, error?.message, client.runId);
+              else {
+                resetPluginEngineBackground();
+                controller?.onState({ turnRunning: false, preparing: false });
+              }
+            }
+            if (releasing === pendingRelease) releasing = null;
+            finishRelease();
+          });
+          return;
+        }
+        active = null;
+        if ((restart || (idleReclaimed && !controller?.hasActiveTurn())) && controller) {
+          relay?.reset();
+          linkState = 'released';
+          idleReclaimedByHost = !restart;
+          if (!restart) controller.onState({ turnRunning: false, preparing: false });
+          deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
+          if (restart) {
+            controller.onInterrupted({
+              reason,
+              runId: client.runId,
+              ...(endedRun ? { endedRun: manualRecovery ? 'manual' : 'native' } : {}),
+            }, () => {
+              hasHistory = true;
+              restartResumeRequired = true;
+              endedNativeResumeRequired = endedRun && !manualRecovery;
+            });
+          }
+          queuePluginEngineBackgroundReset();
+          return;
+        }
+        linkState = 'closed';
+        if (controller) controller.onClosed(reason, error?.message, client.runId);
+        else void disposeLocal();
+      },
+      walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,
+      holdsRemote: () => isCurrent() && relay?.busy() === true,
+      canRecoverAuthorization: () => isCurrent() && opened && (deps.canRecoverAuthorization?.() ?? false),
+      recoverAuthorization: async (options) => {
+        const current = () => isCurrent() && opened;
+        if (current()) await deps.reconnectAuthorization?.(current, options);
+      },
+    }, deps.newId, deps.log);
+    if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+    active = client;
+    latestRunId = client.runId;
+    let remoteStarted = false;
+    try {
+      const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
+        reconnect ? undefined : offerTrace && replacementTrace ? () => {
+          deps.onStartupOpenRequest?.();
+          offerTrace.handoffTo(replacementTrace);
+        } : deps.onStartupOpenRequest);
+      remoteStarted = true;
+      if (!reconnect) requireOpen();
+      if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
+      if (closedEarly) throw new Error((closedEarly as { message?: string }).message ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.');
+      if (stateNow() === 'closed') {
+        await closeStartedRun(client).catch(() => undefined);
+        throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+      }
+      const started = parseStartedInfo(raw, kind);
+      if (payload.requireRuntimeSelection) {
+        assertRemoteRuntimeSelectionReceipt(raw.runtimeSelectionReceipt, {
+          deviceId: deps.runtimeSelectionDeviceId, providerId: payload.options.providerId,
+          requestedModel: payload.options.model, wireModelId: opts.remoteRuntimeWireModelId,
+          effort: payload.options.effort ?? null,
+          fastMode: payload.options.fastMode ?? false,
+        }, started.model);
+      }
+      const applicationMcp = payload.options.localApplication?.mcpName;
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish(), applicationMcp) : [];
+      if (unreadyMcp.length) {
+        deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
+          runId: client.runId,
+          ...(applicationMcp ? {} : { execReady: !unreadyMcp.includes('cindy_exec') }),
+          unreadyServers: unreadyMcp.length,
+        });
+        if (active === client) active = null;
+        await closeStartedRun(client).catch(() => undefined);
+        throw new Error(startupMcpErrorMessage(unreadyMcp, applicationMcp));
+      }
+      if ((deps.requiredNativeSessionId && started.id !== deps.requiredNativeSessionId)
+          || (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume))) {
+        if (active === client) active = null;
+        await closeStartedRun(client).catch(() => undefined);
+        const code = deps.requiredNativeSessionId || endedNativeResumeRequired
+          ? 'REMOTE_AGENT_HISTORY_UNAVAILABLE' : 'REMOTE_AGENT_UNAVAILABLE';
+        throw new Error(`[${code}] The original conversation could not be resumed after the supplier stopped.`);
+      }
+      if (!projectionReady) applyProjection(started, started.virtualWorkspace ? started.mirrorRoot : undefined);
+      opened = true;
+      if (startupSwitchToken) {
+        deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
+        deps.groupSwitch?.offer(startupSwitchToken, offeredTrace);
+      }
+      linkState = 'connected';
+      idleReclaimedByHost = false;
+      lastStarted = started;
+      onOpened(started);
+      replacementTrace?.record('startup', 'started');
+      clearInterval(reportingTimer);
+      if (reporting && companyExecutionReporting()?.available()) {
+        reportingTimer = setInterval(() => { if (isCurrent() && !isIdle()) syncReporting(client.runId, isCurrent); }, 120000);
+        reportingTimer.unref();
+      }
+      for (const item of early.splice(0)) {
+        if (item.type === 'event') controller?.onEvent(item.value);
+        else controller?.onState(item.value as Record<string, unknown>);
+      }
+      if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
+        resumeLost = true;
+        controller?.notifyResumeLost();
+      }
+      return client;
+    } catch (error) {
+      const token = startupSwitchToken;
+      const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
+        && error.info.name === 'AgentStartupStoppedError';
+      const accountStartupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
+        && (kind === 'claude-code' ? isClaudeSubscriptionStartupRejection(error.info)
+          : startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+            || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
+      replacementTrace?.record('startup', !remoteStarted && error instanceof RemoteAgentRemoteError
+        && error.phase === 'start' ? 'failed' : 'unconfirmed');
+      if (traceGroupSwitch && expectedResume && error instanceof RemoteAgentRemoteError) {
+        if (accountStartupStopped || claudeSubscriptionUnavailableReason(error.info) === 'member-unavailable') {
+          const reason = relaySwitchReason(error.info, 'start');
+          const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, reason, deps.relaySwitchLog);
+          trace.record('rejection', accountStartupStopped ? 'classified' : 'ignored', reason);
+          if (!offeredTrace) trace.record('credential', 'abandoned');
+        }
+      }
+      if (quotaProbe && accountStartupStopped && isCurrent()) {
+        quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token, offeredTrace) } : {};
+      }
+      if (!quotaProbe && !remoteStarted && token && isCurrent()) {
+        const pluginAccountStopped = startupStopped && pluginEngine && (
+          error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+          || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+          || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
+        );
+        if (accountStartupStopped || pluginAccountStopped) {
+          stoppedReconnectOffers.set(error, () => {
+            deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
+            deps.groupSwitch?.offer(token, offeredTrace);
+          });
+        } else {
+          deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
+          deps.groupSwitch?.offer(token, offeredTrace);
+        }
+      }
+      if ((startupStopped || isRemoteExecMcpUnreadyError(error)) && isCurrent()) closeRunMcpInstance(client.runId);
+      if (active === client) active = null;
+      if (remoteStarted && !client.isClosed) {
+        await closeStartedRun(client).catch((closeError) => {
+          deps.log?.warn('remote agent: closing a failed startup run failed', {
+            runId: client.runId, error: String(closeError),
+          });
+        });
+      } else client.abandon('start-failed');
+      if (!remoteStarted && (
+        (error instanceof Error && 'code' in error && error.code === 'IPC_ERROR')
+        || startupStopped
+      )) {
+        const quota = readRemoteProviderGroupUsageLimit(error);
+        if (quota) throw quota;
+      }
+      if (pluginEngine && deps.groupAssigned && !reconnect && startupStopped
+        && error.info.code === PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE) {
+        throw new PluginGroupStartNotDispatchedError(error, true);
+      }
+      throw error;
+    }
+  }
+
+  function openOptions(reconnect: boolean): StartSessionOptions {
+    if (!reconnect || !controller) return opts;
+    const state = controller.readState();
+    const resumeId = hasHistory && isNativeSessionId(controller.handle.id) ? controller.handle.id : undefined;
+    const vendor = { ...vendorOptions };
+    if (!oneShotPending) {
+      delete vendor.resumeSessionAt;
+      delete vendor.forkSession;
+    }
+    const delivery = lastStarted?.codexProductPromptDelivery;
+    const historyHasProductPrompt = delivery && delivery.threadId === resumeId
+      ? delivery.historyHasProductPrompt
+      : resumeId && resumeId === opts.resumeSessionId ? opts.codexHistoryHasProductPrompt : undefined;
+    const next: StartSessionOptions = {
+      ...opts,
+      model,
+      providerId,
+      effort: typeof state.effort === 'string' ? state.effort as Effort : effort,
+      fastMode: (typeof state.fastMode === 'boolean' || state.fastMode === 'ultrafast') ? state.fastMode : fastMode,
+      thinkingEnabled,
+      contextWindowBudget,
+      permissionMode,
+      planMode: typeof state.planMode === 'boolean' ? state.planMode : planMode,
+      ...openedDirs,
+      vendorOptions: vendor,
+      resumeSessionId: resumeId,
+      codexHistoryHasProductPrompt: historyHasProductPrompt,
+    };
+    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId', 'contextWindowBudget'] as const) {
+      if (next[key] === undefined) delete next[key];
+    }
+    return next;
+  }
+
+  async function buildPayload(
+    reconnect: boolean,
+    timing: ReturnType<typeof remoteAgentStartupTiming>,
+    caps: RemoteAgentCaps,
+  ): Promise<RemoteAgentOpenPayload> {
+    const imageDeliveryEpoch = await timing.measure('image-epoch', async () =>
+      deps.readImageDeliveryEpoch?.(opts.sessionId!),
+    );
+    requireOpen();
+    const startOptions = openOptions(reconnect);
+    const projectFiles = await timing
+      .measure('project-files', () => hostToolsOnly ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
+      .catch(() => []);
+    requireOpen();
+    const ancestorFiles = await timing
+      .measure(
+        'ancestor-files',
+        () => (!hostToolsOnly && deps.collectAncestorFiles?.(opts.workingDir) || Promise.resolve([])),
+      )
+      .catch(() => []);
+    requireOpen();
+    const ancestorMarkers = await timing
+      .measure(
+        'ancestor-markers',
+        () => (!hostToolsOnly && deps.collectAncestorMarkers?.(opts.workingDir) || Promise.resolve(undefined)),
+      )
+      .catch(() => undefined);
+    requireOpen();
+    const collectedPersonal = await timing
+      .measure(
+        'personal-config',
+        () => (!hostToolsOnly && deps.collectPersonal?.(builtinKind, projectFiles, caps.managedSkills
+          ? { managedSkillDigests: caps.managedSkills.digests } : undefined) || Promise.resolve(null)),
+      )
+      .catch(() => null);
+    requireOpen();
+    personalRoots = collectedPersonal?.roots ?? [];
+    const personal = collectedPersonal?.personal ?? { files: [] };
+    const importFiles =
+      !hostToolsOnly && kind === 'claude-code' && deps.collectImports
+        ? await timing
+            .measure('instruction-imports', () =>
+              deps.collectImports!({ workingDir: opts.workingDir, projectFiles, ancestorFiles, personal }),
+            )
+            .catch(() => [])
+        : [];
+    requireOpen();
+    const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
+    requireOpen();
+    return {
+      sessionId: opts.sessionId!,
+      acceptsImageDeliveryReceipts: true,
+      ...(caps.nativeHistoryBackup && deps.nativeHistoryBackup && kind === 'pi'
+        ? { acceptsNativeHistoryBackup: true } : {}),
+      ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
+      ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
+      virtualWorkspace: true,
+      ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
+      options: encodeStartOptions(startOptions, kind),
+      workspace: {
+        workingDir: opts.workingDir,
+        ...openedDirs,
+        platform: process.platform,
+        shell: shellName(),
+        osVersion: `${os.type()} ${os.release()}`,
+        homeDir: os.homedir(),
+        isGitRepo: gitRepo,
+      },
+      projectFiles,
+      ancestorFiles,
+      ...(ancestorMarkers ? { ancestorMarkers } : {}),
+      ...(importFiles.length ? { importFiles } : {}),
+      personal,
+      mcpServers: [...mcp.servers.keys()],
+      ...(deps.groupAssigned ? { groupAssigned: true } : {}),
+      ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
+      ...(!reconnect && deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),
+      ...(!reconnect && deps.groupSwitch?.requireToken ? { requireGroupSwitchToken: true as const } : {}),
+    };
+  }
+
+  async function connect(
+    reconnect: boolean,
+    onOpened: (started: RemoteStartedInfo) => void,
+  ): Promise<RemoteAgentRunClient> {
+    const timing = reconnect
+      ? remoteAgentStartupTiming(deps.log, {
+          side: 'controller',
+          kind,
+          sessionId: opts.sessionId,
+          reconnect,
+        })
+      : startupTiming;
+    let status: 'ok' | 'failed' = 'failed';
+    let openDispatched = false;
+    try {
+      const caps = await timing.measure('capability-handshake', () =>
+        withTransientRemoteRetry(() => {
+          if (linkState === 'closed') {
+            throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+          }
+          return RemoteAgentRunClient.caps(deps.invoke);
+        }),
+      );
+      requireOpen();
+      if (pluginEngine && deps.groupAssigned && caps.pluginEngineGroupAssigned !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before using its plugin engine in a computer group.');
+      }
+      if (caps.virtualWorkspace !== true) {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
+      }
+      if (!reconnect && opts.requireRemoteRuntimeSelection && caps.runtimeSelectionReceipt !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before changing this task’s runtime settings.');
+      }
+      if (pluginEngine && caps.pluginEngines !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
+      }
+      if (pluginEngine && isolatedBotProfile(opts.botRuntimeProfile) && caps.pluginEngineHostedSkills && !caps.pluginEngineSkillPolicy) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer to run this isolated teammate with a plugin engine.');
+      }
+      if (applicationClient && caps.localApplication !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to use it from an external application.');
+      }
+      if (pluginEngine && applicationClient && caps.pluginEngineLocalApplication !== true) {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] This computer does not offer plugin engines to external applications.');
+      }
+      if (!reconnect && deps.groupSwitch?.requireToken && !caps.directGuestStandby) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] The owner does not support confirmed standby task handoff.');
+      }
+      deps.pool?.noteMaxRuns(caps.maxRuns);
+      deps.pool?.noteIdleReclaimMinutes(caps.idleReclaimMinutes);
+      remoteSupportsHostedSkills = caps.pluginEngineHostedSkills === true;
+      await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
+      requireOpen();
+      const reporting = caps.companyTokenReporting === true && companyExecutionReporting()?.available() === true;
+      const reserveRun = () => {
+        const id = deps.newId();
+        if (reporting) syncReporting(id, () => stateNow() !== 'closed');
+        return id;
+      };
+      const firstRun = reserveRun();
+      const payload = await buildPayload(reconnect, timing, caps);
+      requireOpen();
+      let retriedRunLimit = false;
+      let retriedMcpUnready = false;
+      let runId = firstRun;
+      for (;;) {
+        try {
+          openDispatched = true;
+          const client = await timing.measure('remote-open', () =>
+            openRun(payload, reconnect, onOpened, reporting, runId),
+          );
+          status = 'ok';
+          return client;
+        } catch (error) {
+          if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
+            retriedMcpUnready = true;
+            requireOpen();
+            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete startup MCP handshake', {
+              detail: describeStartupMcpError(error),
+              kind,
+              reconnect,
+            });
+            runId = reserveRun();
+            continue;
+          }
+          if (pluginEngine && isRemoteExecMcpUnreadyError(error)) throw normalizedStartupMcpError(error);
+          if (retriedRunLimit || !deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
+          retriedRunLimit = true;
+          requireOpen();
+          runId = reserveRun();
+        }
+      }
+    } catch (error) {
+      if (pluginEngine && deps.groupAssigned && !reconnect && !openDispatched) {
+        throw new PluginGroupStartNotDispatchedError(error);
+      }
+      throw error;
+    } finally {
+      if (reconnect) timing.finish(status);
+    }
+  }
+
+  async function reapply(client: RemoteAgentRunClient, started: RemoteStartedInfo | null = firstStarted): Promise<void> {
+    const methods = new Set((started ?? firstStarted)?.methods ?? []);
+    const steps: Array<[RemoteAgentMethod, unknown[]]> = [];
+    const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((dir, index) => dir === b[index]);
+    if (Object.keys(vendorPatches).length && methods.has('setVendorOptions')) steps.push(['setVendorOptions', [vendorPatches]]);
+    if ((libraryRoot || !same(extraDirs, openedDirs.extraDirs)) && methods.has('setExtraDirs')) {
+      steps.push(['setExtraDirs', [workspace.virtualizeDirs(extraDirs), libraryRoot ? workspace.virtualizeDirs([libraryRoot])[0] : null]]);
+    }
+    if (!same(writableDirs, openedDirs.writableDirs) && methods.has('setWritableDirs')) {
+      steps.push(['setWritableDirs', [workspace.virtualizeDirs(writableDirs)]]);
+    }
+    if (autoReviewFallback && methods.has('useCindyAutoReviewFallback')) steps.push(['useCindyAutoReviewFallback', []]);
+    for (const [method, args] of steps) {
+      try {
+        await client.call(method, args);
+      } catch (error) {
+        deps.log?.warn('remote agent: restoring state after reconnect failed', { method, error: String(error) });
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`[REMOTE_AGENT_UNAVAILABLE] Reconnected to the other computer but could not restore this task's settings (${method}): ${detail}`);
+      }
+    }
+  }
+
+  async function ensureConnected(): Promise<RemoteAgentRunClient> {
+    for (;;) {
+      if (linkState === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+      if (reconnecting) return reconnecting;
+      if (linkState === 'connected' && active) return active;
+      if (!releasing) break;
+      await releasing.catch(() => undefined);
+    }
+    linkState = 'connecting';
+    deps.onTaskGrantRenewable?.(false);
+    let attempt: Promise<RemoteAgentRunClient> | null = null;
+    attempt = (async () => {
+      const connectOnce = async (skipAuthorization = false): Promise<RemoteAgentRunClient> => {
+        if (!skipAuthorization) await deps.reconnectAuthorization?.(() => stateNow() !== 'closed');
+        requireOpen();
+        let reconnectedStarted: RemoteStartedInfo | null = null;
+        const client = await connect(true, (started) => {
+          reconnectedStarted = started;
+          controller?.onReconnected(started);
+        });
+        if (stateNow() === 'connected' && activeNow() === client) {
+          taskGrantReissued = false;
+          deps.onTaskGrantRenewable?.(true);
+        }
+        touch();
+        deps.log?.info('remote agent reconnected', { kind, runId: client.runId });
+        try {
+          await reapply(client, reconnectedStarted);
+        } catch (error) {
+          deps.onTaskGrantRenewable?.(false);
+          if (stateNow() === 'connected' && activeNow() === client) {
+            linkState = 'releasing';
+            await closeRun(client);
+          }
+          throw error;
+        }
+        if (stateNow() !== 'connected' || activeNow() !== client) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+        return client;
+      };
+      try {
+        const connectWithRecovery = async (): Promise<RemoteAgentRunClient> => {
+          try {
+            return await connectOnce();
+          } catch (error) {
+            if (stateNow() === 'closed' || !deps.reconnectAuthorization
+              || taskGrantReissued || !isSharedTaskAuthorizationDenied(error)) throw error;
+            await deps.reconnectAuthorization(() => stateNow() !== 'closed', { force: true });
+            taskGrantReissued = true;
+            return await connectOnce(true);
+          }
+        };
+        const client = await connectWithRecovery();
+        restartResumeRequired = false;
+        endedNativeResumeRequired = false;
+        reconnectLocalBgNoticePending = true;
+        return client;
+      } catch (error) {
+        restartResumeRequired = false;
+        if (stateNow() === 'connecting') linkState = 'released';
+        throw localizeRemoteError(error);
+      } finally {
+        if (reconnecting === attempt) reconnecting = null;
+      }
+    })();
+    reconnecting = attempt;
+    return attempt;
+  }
+
+  const link: RemoteAgentLink = {
+    guardRunForArchive(runId, phase) {
+      if (reconnecting || releasing || inflight || relay?.busy()
+        || controller?.hasActiveTurn() || linkState === 'connecting') return false;
+      if (isRecoveryArchiveRunId(runId)) {
+        if (linkState !== 'released' || active || !latestRunId) return false;
+        if (archiveRecoveryCheck?.recoveryId === runId) {
+          if (archiveRecoveryCheck.runId !== latestRunId) return false;
+        } else {
+          if (phase !== 'check') return false;
+          archiveRecoveryCheck = { recoveryId: runId, runId: latestRunId };
+        }
+      } else if (latestRunId !== runId) return false;
+      if (phase === 'seal') {
+        linkState = 'closed';
+        if (active) {
+          active.abandon('closed');
+          closeRunMcpInstance(active.runId);
+          active = null;
+        }
+      }
+      return true;
     },
-    projectFiles,
-    ancestorFiles,
-    ...(importFiles.length ? { importFiles } : {}),
-    personal,
-    mcpServers: [...mcp.servers.keys()],
-    ...(deps.groupAssigned ? { groupAssigned: true } : {}),
-    ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
-    ...(deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),
+    live: async () => {
+      if (reconnecting) return reconnecting.catch(() => null);
+      return linkState === 'connected' ? active : null;
+    },
+    ensure: ensureConnected,
+    begin: () => {
+      inflight += 1;
+      touch();
+      let ended = false;
+      return () => {
+        if (ended) return;
+        ended = true;
+        inflight -= 1;
+        touch();
+      };
+    },
+    close: async (mode, reason) => {
+      if (releasing) await releasing.catch(() => undefined);
+      const client = active;
+      linkState = 'closed';
+      if (client) await client.close(mode, reason);
+    },
   };
 
-  let startedRaw: Record<string, unknown>;
-  try {
-    const caps = await RemoteAgentRunClient.caps(deps.invoke);
-    if (caps.virtualWorkspace !== true) {
-      throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
+  const cancelStart = () => {
+    if (linkState === 'closed') return;
+    linkState = 'closed';
+    const client = active;
+    deps.log?.info('remote agent: task removed while starting; ending it on the other computer', {
+      kind,
+      ...(client ? { runId: client.runId } : {}),
+    });
+    active = null;
+    if (client) {
+      void client.close('close', 'navigation').catch(() => undefined);
+      client.abandon('start-cancelled');
     }
-    startedRaw = await client.open(kind, payload);
+    void disposeLocal().catch(error => {
+      deps.log?.warn('remote agent: cancelled startup cleanup failed', { error: String(error) });
+    });
+  };
+  signal.addEventListener('abort', cancelStart, { once: true });
+  if (signal.aborted) cancelStart();
+  try {
+    await connect(false, (started) => {
+      firstStarted = started;
+      controller = createRemoteAgentHandle({
+        link,
+        started,
+        runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
+        sharedReconnectSendEvidence: () => {
+          const capture = reconnectOfferCapture.getStore();
+          return capture && capture.sessionId === opts.sessionId ? capture.evidence : undefined;
+        },
+        workspace,
+        getExecutorCwd: () => executor.getCwd(),
+        recordApproval: (action) => executor.recordApproval(action),
+        cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
+        onAbort: () => {
+          reconnectLocalBgNoticePending = false;
+          backgroundNotifier?.onAbort();
+          executor.syncBackgroundWork();
+        },
+        listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
+        stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
+        findLocalBackgroundTaskOutputFile: (taskId) => executor.findBackgroundTaskOutputFile(taskId),
+        ...(pluginEngine ? {
+          peekReconnectLocalBackgroundJobsNote: () => {
+            if (!reconnectLocalBgNoticePending) return undefined;
+            const note = formatReconnectLocalBackgroundJobsNote(executor.listLocalBackgroundJobsForReconnectNotice());
+            if (!note) {
+              reconnectLocalBgNoticePending = false;
+              return undefined;
+            }
+            return {
+              note,
+              consume: () => {
+                reconnectLocalBgNoticePending = false;
+              },
+            };
+          },
+          ...(!opts.reviewMode && !hostToolsOnly && !isolatedBotProfile(opts.botRuntimeProfile) && deps.listPluginEngineSkills
+            ? {
+                expandSlashInvocation: async (text: string) => {
+                  if (remoteSupportsHostedSkills) return null;
+                  return expandPluginEngineSkillInvocation(
+                    text,
+                    () => deps.listPluginEngineSkills!({ workingDir: opts.workingDir }),
+                    (message) => deps.log?.warn('remote agent: plugin-engine Skill invocation left unexpanded', { message }),
+                  );
+                },
+              }
+            : {}),
+        } : {}),
+        onInvalidResumeSession: opts.onInvalidResumeSession,
+        mapEvent: pluginEngine
+          ? (mcp.takeMcpToolResult
+              ? createAcpMcpResultBackfiller({
+                  takeMcpToolResult: mcp.takeMcpToolResult,
+                  serverNames: [...mcp.servers.keys()],
+                })
+              : undefined)
+          : deps.mapEvent?.(builtinKind),
+        newId: deps.newId,
+        ...(deps.groupSwitch?.takeNewRound ? { takeGroupNewRound: deps.groupSwitch.takeNewRound } : {}),
+        onPermissionMode: (mode) => {
+          if (permissionMode === mode) return;
+          permissionMode = mode as typeof permissionMode;
+          executor.setGateMode(executorGateModeFor(permissionMode, planMode));
+        },
+        onPlanMode: (enabled) => {
+          if (planMode === enabled) return;
+          planMode = enabled;
+          executor.setGateMode(executorGateModeFor(permissionMode, planMode));
+        },
+        onExtraDirs: (dirs, root) => {
+          extraDirs = [...new Set(dirs)];
+          libraryRoot = root ?? null;
+          applyDirs();
+        },
+        onWritableDirs: (dirs) => {
+          writableDirs = [...new Set(dirs)];
+          applyDirs();
+        },
+        onVendorOptions: (patch) => {
+          Object.assign(vendorOptions, patch);
+          Object.assign(vendorPatches, JSON.parse(JSON.stringify(patch)) as Record<string, unknown>);
+        },
+        onModel: (next, modelOpts) => {
+          model = next;
+          if (modelOpts?.providerId !== undefined) providerId = modelOpts.providerId;
+          if (modelOpts?.effort) effort = modelOpts.effort;
+          if (modelOpts?.contextWindowBudget !== undefined) contextWindowBudget = modelOpts.contextWindowBudget ?? undefined;
+        },
+        onEffort: (next) => {
+          effort = next;
+        },
+        onFastMode: (enabled) => {
+          fastMode = enabled;
+        },
+        onThinkingEnabled: (enabled) => {
+          thinkingEnabled = enabled;
+        },
+        onAutoReviewFallback: () => {
+          autoReviewFallback = true;
+        },
+        dispose: disposeLocal,
+        log: deps.log,
+      });
+    });
   } catch (error) {
-    client.abandon('start-failed');
     await disposeLocal();
+    if (signal.aborted) throw new AgentStartupResourcesReleasedError(signal.reason);
     throw localizeRemoteError(error);
+  } finally {
+    signal.removeEventListener('abort', cancelStart);
   }
-  if (closedEarly) throw new Error((closedEarly as { message?: string }).message ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.');
-  const started = parseStartedInfo(startedRaw, kind);
-  if (!projectionReady) {
-    workspace.setAliases(shadowAliases(started, workspace.workingDir, collectedPersonal?.roots ?? [], { extraDirs, writableDirs }));
-    workspace.setVirtualRoot(started.virtualWorkspace ? started.mirrorRoot : undefined);
+  touch();
+  deps.log?.info('remote agent session started', { kind, runId: activeNow()?.runId });
+  const handle = (controller as RemoteAgentHandleController | null)!.handle;
+  if (deps.recoverSharedReconnect) {
+    handle.hasReclaimedSharedRun = () => linkState === 'released' && idleReclaimedByHost;
   }
-
-  controller = createRemoteAgentHandle({
-    client,
-    started,
-    workspace,
-    recordApproval: (action) => executor.recordApproval(action),
-    cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
-    onInvalidResumeSession: opts.onInvalidResumeSession,
-    mapEvent: deps.mapEvent?.(kind),
-    newId: deps.newId,
-    ...(deps.groupSwitch?.takeNewRound ? { takeGroupNewRound: deps.groupSwitch.takeNewRound } : {}),
-    onPermissionMode: (mode) => {
-      if (permissionMode === mode) return;
-      permissionMode = mode as typeof permissionMode;
-      executor.setGateMode(executorGateModeFor(permissionMode, planMode));
-    },
-    onPlanMode: (enabled) => {
-      if (planMode === enabled) return;
-      planMode = enabled;
-      executor.setGateMode(executorGateModeFor(permissionMode, planMode));
-    },
-    onExtraDirs: (dirs) => {
-      extraDirs = [...new Set(dirs)];
-      applyDirs();
-    },
-    onWritableDirs: (dirs) => {
-      writableDirs = [...new Set(dirs)];
-      applyDirs();
-    },
-    onVendorOptions: (patch) => {
-      Object.assign(vendorOptions, patch);
-    },
-    dispose: disposeLocal,
-  });
-  for (const item of early.splice(0)) {
-    if (item.type === 'event') controller.onEvent(item.value);
-    else controller.onState(item.value as Record<string, unknown>);
-  }
-  deps.log?.info('remote agent session started', { kind, runId: client.runId });
-  return controller.handle;
+  return handle;
 }

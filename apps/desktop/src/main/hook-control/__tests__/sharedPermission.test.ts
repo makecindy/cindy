@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../i18n.desktop';
 import { createSharedPermission } from '../../maker-ipc/sharedPermission';
 import {
   composeInteractionCard,
@@ -7,10 +8,14 @@ import {
   resolveHookInteraction,
 } from '../interactions';
 
+
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
+
 describe('hook permission mirrors', () => {
   it('publishes cancellation instead of a held approval when the turn ends', async () => {
     const permission = createSharedPermission();
-    permission.decide = vi.fn(() => true); // Host has stored the answer while paused.
+    permission.decide = vi.fn(() => true);
     const composed = composeInteractionCard({ kind: 'permission', requestId: 'held', toolName: 'Read', input: {} })!;
     const onFallback = vi.fn();
     const pending = registerHookInteraction({ interactionId: 'held', composed, onFallback, sharedPermission: permission });

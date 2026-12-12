@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["maker:generate-title", "maker:predict-prompt", "maker:regenerate-title", "maker:working-status"]
+}

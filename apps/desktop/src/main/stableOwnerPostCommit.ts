@@ -3,7 +3,6 @@ export type StableOwnerPostCommitOutcome = 'completed' | 'deferred' | 'failed' |
 export interface StableOwnerPostCommitContext {
   reason: string;
   scopeKey: string;
-  /** Null identifies the stable signed-out scope, not an unstable boundary. */
   dataOwnerId: string | null;
 }
 
@@ -27,12 +26,6 @@ interface StableOwnerPostCommitCoordinatorOptions {
 
 const DEFAULT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000] as const;
 
-/**
- * Bounds a background provisioning stage without pretending to cancel a disk
- * transaction. A timed-out operation keeps its slot until it actually settles:
- * retries and another owner cannot start a second writer behind its back.
- * Other stages may continue, and late failures are always observed.
- */
 export class StableOwnerPostCommitStep {
   private inFlight: {
     scopeKey: string;
@@ -74,7 +67,6 @@ export class StableOwnerPostCommitStep {
       finish('failed');
     }, this.options.timeoutMs);
     timer.unref?.();
-    // Observe synchronous throws too. No retry timer releases the actual writer.
     void Promise.resolve()
       .then(task)
       .then(
@@ -104,13 +96,6 @@ export class StableOwnerPostCommitStep {
   }
 }
 
-/**
- * Serializes the work that must run after the durable Ghost projection
- * boundary is stable. This includes the signed-out scope: account-free
- * bundled reconciliation still runs there, while the task itself gates work
- * that requires a data owner. A completed scope is memoized, while a deferred
- * or failed pass remains eligible for the next stable opportunity.
- */
 export class StableOwnerPostCommitCoordinator {
   private task: StableOwnerPostCommitTask | null = null;
   private chain: Promise<void> = Promise.resolve();

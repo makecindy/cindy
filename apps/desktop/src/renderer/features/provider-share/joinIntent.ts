@@ -1,7 +1,3 @@
-/**
- * 打开供应商分享链接的意图(深链、粘贴、系统通知)。MainLayout 收到后交给全局的
- * 申请弹窗；弹窗还没挂载时保留最后一条，挂载后立即取走。
- */
 type Listener = (link: string) => void;
 
 let pending: string | null = null;

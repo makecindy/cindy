@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { mobileCostMarks,mobileQuotaSource,mobileWeeklyQuota,quotaCountdown } from '@/session/mobileModelRowPresentation';
+import { mobileCostMarks,mobileCycleQuota,mobileQuotaSource,mobileWeeklyQuota,quotaCountdown } from '@/session/mobileModelRowPresentation';
 import type { ProviderView } from '@cindy/model-providers/registry';
 const provider=(extra:object={})=>({id:'xd',connected:true,auth:{method:'api-key'},...extra}) as unknown as ProviderView;
 describe('model row cost tiers',()=>{
@@ -13,9 +13,21 @@ describe('model row cost tiers',()=>{
   });
 });
 describe('account weekly quota',()=>{
-  it('selects account quota instead of model promotion and converts used into remaining',()=>{
-    const generic={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
-    expect(mobileWeeklyQuota('codex',{rateLimits:generic,rateLimitsByLimitId:{codex:generic}},100000)).toEqual({remaining:80,resetsAt:1000,windowMinutes:10080});
+  it('selects account quota instead of model promotion, exposes dual-layer 5h throttle only at 0%, and converts used into remaining',()=>{
+    const healthyTight={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:healthyTight,rateLimitsByLimitId:{codex:healthyTight}},100000)).toEqual({
+      remaining:80,resetsAt:1000,windowMinutes:10080,
+    });
+    const throttled={limitId:'codex',primary:{windowMinutes:300,usedPercent:100,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)).toEqual({
+      remaining:0,resetsAt:200,windowMinutes:300,cycleRemaining:80,cycleResetsAt:1000,shortThrottled:true,
+    });
+    expect(mobileCycleQuota(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)!)).toEqual({remaining:80,resetsAt:1000});
+    const normal={limitId:'codex',primary:{windowMinutes:300,usedPercent:10,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:normal,rateLimitsByLimitId:{codex:normal}},100000)).toEqual({
+      remaining:80,resetsAt:1000,windowMinutes:10080,
+    });
+    expect(mobileCycleQuota(mobileWeeklyQuota('codex',{rateLimits:normal,rateLimitsByLimitId:{codex:normal}},100000)!)).toEqual({remaining:80,resetsAt:1000});
   });
   it('hides expired windows, missing percentages and stale xAI snapshots',()=>{
     expect(mobileWeeklyQuota('claude',{sevenDay:{utilization:20,resetsAt:10}},10000)).toBeNull();
@@ -27,6 +39,9 @@ describe('account weekly quota',()=>{
     expect(mobileQuotaSource(provider({id:'openai'}))).toBeNull();
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'}}))).toBe('codex');
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'},suspended:true}))).toBeNull();
+    expect(mobileQuotaSource(provider({id:'openai-sub-1',auth:{method:'oauth'},subscriptionPool:'openai'}))).toBe('codex');
+    expect(mobileQuotaSource(provider({id:'anthropic-sub-1',auth:{method:'oauth'},subscriptionPool:'anthropic'}))).toBe('claude');
+    expect(mobileQuotaSource(provider({id:'sroute:auto:openai',auth:{method:'oauth',native:'codex'},subscriptionPool:'openai'}))).toBeNull();
   });
   it('keeps reset countdown compact',()=>{
     expect(quotaCountdown(90060,0)).toBe('2d');
@@ -44,7 +59,6 @@ it('caps the countdown at the known window right after a reset',()=>{
   expect(quotaCountdown(week.resetsAt!,0,undefined,week.windowMinutes)).toBe('7d');
   expect(quotaCountdown(6*86400+60,0,undefined,10080)).toBe('7d');
   expect(quotaCountdown(5*86400+60,0,undefined,10080)).toBe('6d');
-  // xAI resetsAt may be a non-weekly period end: never cap it
   const xai=mobileWeeklyQuota('xai',{creditUsagePercent:0,updatedAt:1,resetsAt:25*86400},2)!;
   expect(quotaCountdown(xai.resetsAt!,2,undefined,xai.windowMinutes)).toBe('25d');
 });
@@ -64,4 +78,7 @@ it('names independently connected accounts without duplicating generated identit
   expect(mobileProviderAccountTitle(provider({ name: `OpenAI · ${identity} (2)`, openAiAccount: { identity } }))).toBe(`OpenAI · ${identity} (2)`);
   expect(mobileProviderAccountTitle(provider({ name: 'Work', subscriptionAccount: { identity } }))).toBe(`Work · ${identity}`);
   expect(mobileProviderAccountTitle(provider({ name: 'My API' }))).toBe('My API');
+  expect(mobileProviderAccountTitle(provider({ name: 'OpenAI · old@example.com', openAiAccount: { identity } }))).toBe(`OpenAI · ${identity}`);
+  expect(mobileProviderAccountTitle(provider({ name: 'Claude · old@example.com', subscriptionAccount: { identity } }))).toBe(`Claude · ${identity}`);
+  expect(mobileProviderAccountTitle(provider({ name: 'Studio · Work', openAiAccount: { identity } }))).toBe(`Studio · Work · ${identity}`);
 });

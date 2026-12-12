@@ -35,7 +35,6 @@ function MouseControl({
   const wheel = control === "wheel";
   const emit = (event: string, id: number, y: number) =>
     send({ type: "nativeMouse", control, event, id, y });
-  // A hidden control must never leave a remote mouse button held down.
   useEffect(
     () => () => {
       send({

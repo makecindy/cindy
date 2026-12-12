@@ -3,14 +3,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * useSplash phase 表单测(implementation-plan Step 3b WHAT3:phase 表 + 动作映射)。
- *
- * 状态机零删改约束的回归锚:envStatus→phase 映射、spawn 覆盖、fade-out 触发、
- * 三失败弹窗 booleans 与 CTA 动作语义(manifest/download=重试、spawn=前往下载,
- * useSplash.ts 现网动作映射,v6.12)。
- */
-
 const mocks = vi.hoisted(() => ({
   envStatus: 'idle' as string,
   step: undefined as 1 | 2 | undefined,
@@ -18,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   checkEnvironment: vi.fn(async () => undefined),
   authInitializing: false,
   coverHeld: false,
+  ownerBoundaryPending: false,
   updateErrorCode: undefined as string | undefined,
+  hasPersistedSession: false,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -47,7 +41,11 @@ vi.mock('@/hooks/useUpdateStatus', () => ({
 }));
 
 vi.mock('@/contexts/AppShellCoverContext', () => ({
-  useAppShellCover: () => ({ coverHeld: mocks.coverHeld, reportLocalDbGate: () => {} }),
+  useAppShellCover: () => ({
+    coverHeld: mocks.coverHeld,
+    startupTarget: mocks.authInitializing || mocks.coverHeld || mocks.ownerBoundaryPending ? 'splash' : 'app',
+    reportLocalDbGate: () => {},
+  }),
 }));
 
 import { useSplash } from '../useSplash';
@@ -60,14 +58,22 @@ describe('useSplash phase 表', () => {
     mocks.totalSteps = undefined;
     mocks.authInitializing = false;
     mocks.coverHeld = false;
+    mocks.ownerBoundaryPending = false;
     mocks.updateErrorCode = undefined;
+    mocks.hasPersistedSession = false;
     mocks.checkEnvironment.mockClear();
     (
       window as unknown as {
-        electronAPI: { clientEndpoints: { websiteUrl: string } };
+        electronAPI: {
+          clientEndpoints: { websiteUrl: string };
+          authHasPersistedSessionHintSync: () => boolean;
+        };
         open: typeof window.open;
       }
-    ).electronAPI = { clientEndpoints: { websiteUrl: 'https://cindy.example/download' } };
+    ).electronAPI = {
+      clientEndpoints: { websiteUrl: 'https://cindy.example/download' },
+      authHasPersistedSessionHintSync: () => mocks.hasPersistedSession,
+    };
     window.matchMedia = vi.fn().mockReturnValue({
       matches: false,
       addEventListener: () => {},
@@ -116,7 +122,6 @@ describe('useSplash phase 表', () => {
     const { result } = renderHook(() => useSplash());
     expect(result.current.phase).toBe('splash_passed');
 
-    // 3s 地板前不淡出
     act(() => {
       vi.advanceTimersByTime(2_999);
     });
@@ -126,31 +131,90 @@ describe('useSplash phase 表', () => {
     });
     expect(result.current.phase).toBe('fading_out');
 
-    // FADE_FALLBACK 500ms → splash_done(onTransitionEnd 兜底)
     act(() => {
       vi.advanceTimersByTime(500);
     });
     expect(result.current.phase).toBe('splash_done');
   });
 
-  it('auth 初始化未完成时 passed 不淡出(推进锚含 authInitializing)', () => {
+  it('cancels an in-flight fade when the target returns to pending and preserves environment errors', () => {
     mocks.envStatus = 'passed';
-    mocks.authInitializing = true;
-    const { result } = renderHook(() => useSplash());
+    const hook = renderHook(() => useSplash());
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(hook.result.current.phase).toBe('fading_out');
+    const oldTransitionEnd = hook.result.current.onTransitionEnd;
+    mocks.ownerBoundaryPending = true;
+    hook.rerender();
     act(() => {
-      vi.advanceTimersByTime(10_000);
+      oldTransitionEnd({ propertyName: 'opacity' } as React.TransitionEvent);
+      vi.advanceTimersByTime(1_000);
     });
-    expect(result.current.phase).toBe('splash_passed');
+    expect(hook.result.current.phase).toBe('splash_passed');
+    mocks.ownerBoundaryPending = false;
+    hook.rerender();
+    expect(hook.result.current.phase).toBe('fading_out');
+    mocks.envStatus = 'failed';
+    mocks.ownerBoundaryPending = true;
+    hook.rerender();
+    expect(hook.result.current.phase).toBe('splash_failed');
   });
 
-  it('LocalDbGate 仍在 checking 时 passed 不淡出(启动盖必须留到主界面可画)', () => {
+  it('已有持久会话的返回启动使用 2s 地板，仍等待真实就绪条件', () => {
     mocks.envStatus = 'passed';
-    mocks.coverHeld = true;
+    mocks.hasPersistedSession = true;
     const { result } = renderHook(() => useSplash());
+
     act(() => {
-      vi.advanceTimersByTime(10_000);
+      vi.advanceTimersByTime(1_999);
     });
     expect(result.current.phase).toBe('splash_passed');
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.phase).toBe('fading_out');
+    expect(result.current.isReturningSession).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(349);
+    });
+    expect(result.current.phase).toBe('fading_out');
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.phase).toBe('splash_done');
+  });
+
+  it('返回启动认证未完成时，超过 2s 仍等认证完成才淡出', () => {
+    mocks.envStatus = 'passed';
+    mocks.hasPersistedSession = true;
+    mocks.authInitializing = true;
+    const { result, rerender } = renderHook(() => useSplash());
+    act(() => {
+      vi.advanceTimersByTime(2_001);
+    });
+    expect(result.current.phase).toBe('splash_passed');
+    expect(result.current.isReturningSession).toBe(true);
+
+    mocks.authInitializing = false;
+    rerender();
+    expect(result.current.phase).toBe('fading_out');
+  });
+
+  it('返回启动数据库未就绪时，超过 2s 仍等主界面可画才淡出', () => {
+    mocks.envStatus = 'passed';
+    mocks.hasPersistedSession = true;
+    mocks.coverHeld = true;
+    const { result, rerender } = renderHook(() => useSplash());
+    act(() => {
+      vi.advanceTimersByTime(2_001);
+    });
+    expect(result.current.phase).toBe('splash_passed');
+    expect(result.current.isReturningSession).toBe(true);
+
+    mocks.coverHeld = false;
+    rerender();
+    expect(result.current.phase).toBe('fading_out');
   });
 
   it('三失败弹窗 booleans 与 phase 一一对应且互斥', () => {
@@ -185,7 +249,6 @@ describe('useSplash phase 表', () => {
 
     act(() => result.current.onSpawnFailedDownload());
     expect(openSpy).toHaveBeenCalledWith('https://cindy.example/download', '_blank');
-    // spawn CTA 禁 retry:不得追加 checkEnvironment 调用(v6.12/v6.14)
     expect(mocks.checkEnvironment).toHaveBeenCalledTimes(2);
     openSpy.mockRestore();
   });

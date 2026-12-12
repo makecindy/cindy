@@ -4,7 +4,12 @@ import { resolve } from 'node:path';
 import { BUNDLED_CATALOG, buildRegistry, type Catalog } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
 
-import { readOrcaWorkerProviderRoutingContext } from '../orcaProviderRoutingContext.js';
+import {
+  deviceAvailableModels,
+  localAvailableModels,
+  readOrcaWorkerProviderRoutingContext,
+  readOrcaWorkerProviderRoutingContextSnapshot,
+} from '../orcaProviderRoutingContext.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -28,7 +33,6 @@ describe('Orca provider routing snapshot wiring', () => {
     expect(wiring).toContain('getCatalog: getActiveCatalog');
     expect(routingSource).toContain('waitForDiscovery: true');
     expect(registerSource).toContain('getProviderRoutingContext: async (agent, remoteHostId, agentDeviceId) => agentDeviceId && !remoteHostId');
-    // lead 的 Agent 在另一台电脑运行时按那台的目录；其余与原来一致。
     expect(registerSource).toContain("deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId), agent ?? 'claude-code')");
     expect(registerSource).toContain('sshCodexWorkerRoutingContext(await readSshCodexModelList({ id: remoteHostId }, listSshCodexProviders))');
   });
@@ -47,14 +51,14 @@ describe('Orca provider routing snapshot wiring', () => {
     expect(lazyResume).toContain('...(dbRow.providerId ? { providerId: dbRow.providerId } : {})');
   });
 
-  it('validates explicit execution config before allocating a handoff worktree', () => {
+  it('validates explicit execution config and agent location before allocating a handoff worktree', () => {
     const start = registerSource.indexOf('async function sendToSessionInternal(params: {');
     const end = registerSource.indexOf('const newTitle =', start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const createSetup = registerSource.slice(start, end);
     const validation = createSetup.indexOf(
-      'const resolvedExecution = resolveSendToSessionExecutionConfig({',
+      'const route = await resolveSendToSessionCreateRoute({',
     );
     const worktreeAllocation = createSetup.indexOf(
       'const prep = await prepareHandoffWorktree(',
@@ -91,17 +95,7 @@ describe('Orca provider routing snapshot wiring', () => {
     for (const agent of ['pi', 'codex'] as const) {
       expect(routing.availability[agent].some((provider) => provider.id === 'anthropic' || provider.id === account.id)).toBe(false);
     }
-    // 远端任务不能用 Claude 订阅(它只在本机 Claude Code 的登录里),SSH worker 不选它。
     expect(routing.availability['claude-code'].find((provider) => provider.id === 'anthropic')?.localOnlyForSsh).toBe(true);
-  });
-
-  it('rejects SSH account switching before deferring or replacing the running route', () => {
-    const guard = registerSource.indexOf("throwIpcError('INVALID_PARAMS', 'This provider requires local execution')");
-    expect(guard).toBeGreaterThan(-1);
-    expect(registerSource.slice(guard - 450, guard)).toContain('runtimeStatus.remoteHostId');
-    expect(registerSource.slice(guard - 300, guard)).toContain('isLocalOnlyProviderForAgent');
-    expect(registerSource.indexOf('const deferLockedSelection =', guard)).toBeGreaterThan(guard);
-    expect(registerSource.indexOf('const previousRuntime =', guard)).toBeGreaterThan(guard);
   });
 
   it('waits for the first Anthropic claim and routes the discovered model from the same full snapshot', async () => {
@@ -167,5 +161,74 @@ describe('Orca provider routing snapshot wiring', () => {
     expect(routing.resolveDefaultProviderIdForModel('claude-code', 'claude-first-fire')).toBe(
       'anthropic',
     );
+  });
+});
+
+describe('localAvailableModels (#6970)', () => {
+  it.each(['claude-code', 'codex', 'pi'] as const)('preserves source-specific prices and known/unknown efforts for %s automation discovery', async (agent) => {
+    const base = BUNDLED_CATALOG.providers.find(p => p.id === 'xd')!;
+    const seed = base.models.pi![0]!;
+    const catalog: Catalog = { ...BUNDLED_CATALOG, providers: [
+      { ...base, id: 'first', access: agent === 'pi' ? { kind: 'subscription', product: 'test' } : { kind: 'api' }, models: { [agent]: [{ ...seed, id: 'same',
+        ...(agent === 'pi' ? { membershipSource: 'public-catalog' as const } : {}),
+        cost: { input: 0, output: 0.5 }, currency: 'USD', efforts: ['low'], defaultEffort: 'low',
+        route: { baseUrl: 'https://private.invalid', wireProtocol: 'openai-chat' },
+      }] } },
+      { ...base, id: 'second', access: { kind: 'subscription', product: 'test' }, models: { [agent]: [{ ...seed, id: 'same',
+        ...(agent === 'pi' ? { membershipSource: 'account-catalog' as const } : {}),
+        cost: undefined, currency: undefined, efforts: [], defaultEffort: null, effortsUnknown: true,
+      }] } },
+    ] };
+    const views = buildRegistry(catalog, { first: true, second: true });
+    const routing = await readOrcaWorkerProviderRoutingContext({
+      providerService: { listProviders: vi.fn(async () => views) }, getCatalog: () => catalog,
+    });
+    const local = localAvailableModels([{ id: 'same', displayName: 'Same' }], routing.availability[agent],
+      routing.resolveDefaultProviderIdForModel, agent);
+    for (const models of [local, deviceAvailableModels(views, agent)]) {
+      expect(models[0]?.providers).toMatchObject([
+        { id: 'first', access: { kind: agent === 'pi' ? 'subscription' : 'api' }, modelDetails: { cost: { input: 0, output: 0.5 }, currency: 'USD', efforts: ['low'] } },
+        { id: 'second', access: { kind: 'subscription' }, modelDetails: { cost: undefined, efforts: [], defaultEffort: null, effortsUnknown: true } },
+      ]);
+      expect(models[0]?.providers.map(provider => provider.modelDetails?.membershipSource))
+        .toEqual(agent === 'pi' ? ['public-catalog', 'account-catalog'] : [undefined, undefined]);
+      expect(JSON.stringify(models)).not.toContain('private.invalid');
+    }
+  });
+
+  it('reads snapshot-only provider views without side effects or discovery waits for hot session admission', async () => {
+    const listProviders = vi.fn(async (opts?: { allowSideEffects?: boolean; snapshotOnly?: boolean; getCatalog?: () => Catalog }) => {
+      opts?.getCatalog?.();
+      return buildRegistry(BUNDLED_CATALOG, { openai: true });
+    });
+    const routing = await readOrcaWorkerProviderRoutingContextSnapshot({
+      providerService: { listProviders },
+      getCatalog: () => BUNDLED_CATALOG,
+    });
+    expect(listProviders).toHaveBeenCalledWith(expect.objectContaining({
+      allowSideEffects: false,
+      snapshotOnly: true,
+    }));
+    expect(routing.availability.codex.some((p) => p.id === 'openai')).toBe(true);
+  });
+
+  it('drops catalog models that no enabled provider offers', () => {
+    const models = localAvailableModels(
+      [
+        { id: 'codex/gpt-6.1-sol', displayName: 'GPT 6.1 Sol' },
+        { id: 'anthropic/claude-opus-5-5', displayName: 'Opus 5.5' },
+      ],
+      [{ id: 'chatgpt', name: 'ChatGPT', models: ['codex/gpt-6.1-sol'] }],
+      (_agent, model) => (model === 'codex/gpt-6.1-sol' ? 'chatgpt' : null),
+      'claude-code',
+    );
+    expect(models).toEqual([
+      {
+        id: 'codex/gpt-6.1-sol',
+        label: 'GPT 6.1 Sol',
+        providers: [{ id: 'chatgpt', name: 'ChatGPT' }],
+        defaultProviderId: 'chatgpt',
+      },
+    ]);
   });
 });

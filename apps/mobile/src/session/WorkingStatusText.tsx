@@ -4,14 +4,10 @@ import { Text } from '@/components/AppText';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { motionDuration, motionEasing } from '@/theme';
 
-/** Product cadence shared with Desktop `WorkingStatusText`. */
 export const WORKING_STATUS_MIN_INTERVAL_MS = 1000;
-/** While fading, copy sits 3pt low: the old copy sinks out and the new one rises into place. */
 const COPY_SHIFT = 3;
 
-/** Mount only for an active lifecycle (key it by turn). Unmounting cancels all pending copy. */
 export function WorkingStatusText({ text, style }: { text: string; style?: StyleProp<TextStyle> }) {
-  // Only an explicit `false` animates; an unknown preference commits directly.
   const animate = useReduceMotionEnabled() === false;
   const [displayed, setDisplayed] = useState(text);
   const opacity = useRef(new Animated.Value(1)).current;
@@ -55,7 +51,6 @@ export function WorkingStatusText({ text, style }: { text: string; style?: Style
         return;
       }
       current.fading = true;
-      // The fade callback consumes whichever copy is latest when it completes.
       fade(0, commitLatest);
     };
 

@@ -20,7 +20,8 @@ const io = vi.hoisted(() => ({
   resumable: vi.fn(),
   cancel: vi.fn(async () => undefined),
   deleteAsync: vi.fn(async () => undefined),
-  progress: (_value: { totalBytesWritten: number }) => {},
+  writeBase64: vi.fn(async (uri: string, base64: string) => { io.sizes.set(uri, Math.floor(base64.length * 3 / 4)); }),
+  progress: (_value: { totalBytesWritten: number; totalBytesExpectedToWrite?: number }) => {},
 }));
 
 vi.mock('expo-file-system/legacy', () => ({
@@ -29,13 +30,17 @@ vi.mock('expo-file-system/legacy', () => ({
     return { downloadAsync: () => io.resumable(url, uri), cancelAsync: io.cancel };
   },
   deleteAsync: io.deleteAsync,
+  writeAsStringAsync: io.writeBase64,
+  EncodingType: { Base64: 'base64' },
 }));
 
 vi.mock('expo-file-system', () => ({
   Paths: { cache: 'file:///app/cache' },
   Directory: class {
     uri: string;
-    constructor(parent: string, name: string) { this.uri = `${parent}/${name}`; }
+    constructor(parent: { uri: string } | string, name: string) {
+      this.uri = `${typeof parent === 'string' ? parent : parent.uri}/${name}`;
+    }
     create() {}
     list() { return []; }
   },
@@ -44,7 +49,6 @@ vi.mock('expo-file-system', () => ({
     constructor(parent: { uri: string } | string, name?: string) {
       this.uri = typeof parent === 'string' ? parent : `${parent.uri}/${name}`;
     }
-    // expo-file-system's File.copy is asynchronous; the destination is empty until it settles.
     async copy(target: { uri: string }) {
       io.copying.add(target.uri);
       await new Promise((done) => setTimeout(done, 0));
@@ -56,7 +60,7 @@ vi.mock('expo-file-system', () => ({
     get exists() { return true; }
     async base64() { return 'aGVsbG8='; }
     async text() { return ''; }
-    write(value: string | Uint8Array) { io.sizes.set(this.uri, value.length); }
+    writeSync(value: string | Uint8Array) { io.sizes.set(this.uri, value.length); }
     moveSync(target: { uri: string }) {
       io.sizes.set(target.uri, this.size);
       io.sizes.delete(this.uri);
@@ -83,12 +87,10 @@ beforeEach(() => {
   io.resumable.mockReset().mockResolvedValue({ status: 200 });
   io.cancel.mockClear();
   io.deleteAsync.mockClear();
+  io.writeBase64.mockClear();
 });
 
 describe('versioned cache with the Expo adapter', () => {
-  // #6292: IO used to overwrite good bytes before store checked the length.
-  // Existing tests only covered a new version/name. Unit: same-name refresh
-  // through the real cache and Expo adapter must preserve old bytes and index.
   it.each([undefined, 'a'.repeat(64)])('preserves a good copy on truncated refresh (version %s)', async version => {
     const cache = createRemoteMediaDiskCache(createExpoRemoteMediaDiskCacheIO());
     expect(await cache.store('resource', 'https://example.com/good', 'application/pdf', 5, version)).toBe(true);
@@ -120,6 +122,48 @@ describe('versioned cache with the Expo adapter', () => {
 });
 
 describe('bounded temporary media downloads', () => {
+  it('saves a data-video larger than 1 MiB with native decoding', async () => {
+    const encoded = 'AAAA'.repeat(400_000);
+    const uri = await downloadRemoteMediaShareTemp(`data:video/mp4;base64,${encoded}`, 'video/mp4', 'clip.mp4');
+    expect(uri).toMatch(/clip\.mp4$/);
+    expect(io.writeBase64).toHaveBeenCalledExactlyOnceWith(uri, encoded, { encoding: 'base64' });
+  });
+  it('forwards native progress and cancels an unfinished video export', async () => {
+    io.resumable.mockReturnValue(new Promise(() => {}));
+    const controller = new AbortController();
+    const progress = vi.fn();
+    const result = downloadRemoteMediaShareTemp('https://example.com/clip.mp4', 'video/mp4', 'video.mp4', controller.signal, progress);
+    await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledOnce());
+    io.progress({ totalBytesWritten: 42, totalBytesExpectedToWrite: 100 });
+    expect(progress).toHaveBeenCalledWith(42, 100);
+    controller.abort();
+    expect(await result).toBeNull();
+    io.progress({ totalBytesWritten: 60, totalBytesExpectedToWrite: 100 });
+    expect(progress).toHaveBeenCalledOnce();
+    expect(io.cancel).toHaveBeenCalled(); expect(io.deleteAsync).toHaveBeenCalled();
+  });
+  it('reports an over-limit download after cancelling and cleaning its temporary file', async () => {
+    io.resumable.mockReturnValue(new Promise(() => {}));
+    const onTooLarge = vi.fn();
+    const read = vi.fn(async () => 'unexpected');
+    const result = withDownloadedRemoteMediaFile(
+      'https://example.com/large.txt',
+      'text/plain',
+      8,
+      read,
+      new AbortController().signal,
+      onTooLarge,
+    );
+    await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledOnce());
+    io.progress({ totalBytesWritten: 9 });
+    expect(await result).toBeNull();
+    expect(onTooLarge).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(io.cancel).toHaveBeenCalled();
+    expect(io.deleteAsync).toHaveBeenCalled();
+    expect(io.remove).toHaveBeenCalledOnce();
+  });
+
   it('keeps a preview copy alive after transport staging expires, until its owner releases it', async () => {
     const { recordPeerMedia, releasePeerMedia } = await import('@/device-link/peerFileRegistry');
     const dispose = vi.fn();
@@ -140,11 +184,9 @@ describe('bounded temporary media downloads', () => {
     expect(io.remove).not.toHaveBeenCalled();
     finish('dimensions and embedded bytes');
     expect(await result).toBe('dimensions and embedded bytes');
-    expect(io.remove).toHaveBeenCalledExactlyOnceWith(io.download.mock.calls[0]![1].uri);
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(io.resumable.mock.calls[0]![1]);
   });
 
-  // Unit: large text fallback must stop a slow/oversized OSS download and clean
-  // its partial file. Existing cases covered cancellation only for sharing.
   it.each(['cancel', 'oversize'] as const)('does not deliver preview bytes after %s', async reason => {
     const abort = new AbortController();
     io.resumable.mockReturnValue(new Promise(() => {}));
@@ -175,11 +217,43 @@ describe('bounded temporary media downloads', () => {
     expect(io.remove).toHaveBeenCalledOnce();
   });
 
+  it('reads an empty text file when the caller explicitly allows it', async () => {
+    io.size = 0;
+    const read = vi.fn(async file => 'read-' + file.size);
+    const result = await withDownloadedRemoteMediaFile(
+      'https://example.com/empty.json',
+      'application/json',
+      8,
+      read,
+      undefined,
+      undefined,
+      { allowEmpty: true },
+    );
+    expect(result).toBe('read-0');
+    expect(read).toHaveBeenCalledOnce();
+    expect(io.remove).toHaveBeenCalledOnce();
+  });
+
   it.each(['download', 'read'])('removes partial files after a %s failure', async (failure) => {
     const read = vi.fn(async () => { throw new Error('read failed'); });
-    if (failure === 'download') io.download.mockRejectedValueOnce(new Error('interrupted'));
+    if (failure === 'download') io.resumable.mockRejectedValueOnce(new Error('interrupted'));
     expect(await withDownloadedRemoteMediaFile('https://example.com/image', 'image/png', 8, read)).toBeNull();
     expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [`files-${'a'.repeat(64)}`, true],
+    [`agent-net-${'b'.repeat(64)}`, true],
+    ['../escape', false],
+    ['agent-net-short', false],
+    [`other-${'c'.repeat(64)}`, false],
+  ])('validates disk cache namespace %s (allowed=%s)', (namespace, allowed) => {
+    if (allowed) {
+      const adapter = createExpoRemoteMediaDiskCacheIO(namespace);
+      expect(adapter.fileUri('clip.mp4')).toBe(`file:///app/cache/remote-media/${namespace}/clip.mp4`);
+    } else {
+      expect(() => createExpoRemoteMediaDiskCacheIO(namespace)).toThrow('INVALID_CACHE_NAMESPACE');
+    }
   });
 
   it('waits for a direct-transfer copy before sizing or reading the file', async () => {
@@ -189,18 +263,31 @@ describe('bounded temporary media downloads', () => {
     expect(io.download).not.toHaveBeenCalled();
   });
 
-  it('preserves the existing inline-resource download contract', async () => {
+  it('preserves the existing inline-resource download contract and stops on cancel or oversize', async () => {
     expect(await downloadRemoteMediaAsDataUri('https://example.com/image', 'image/png', 8))
       .toBe('data:image/png;base64,aGVsbG8=');
     expect(io.remove).toHaveBeenCalledOnce();
+
+    io.resumable.mockReturnValueOnce(new Promise(() => {}));
+    const abort = new AbortController();
+    const cancelled = downloadRemoteMediaAsDataUri('https://example.com/slow.gif', 'image/gif', 100, abort.signal);
+    await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledTimes(2));
+    abort.abort();
+    expect(await cancelled).toBeNull();
+    expect(io.cancel).toHaveBeenCalled();
+    expect(io.deleteAsync).toHaveBeenCalled();
+
+    io.cancel.mockClear();
+    io.resumable.mockReturnValueOnce(new Promise(() => {}));
+    const oversize = downloadRemoteMediaAsDataUri('https://example.com/huge.gif', 'image/gif', 100);
+    await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledTimes(3));
+    io.progress({ totalBytesWritten: 10, totalBytesExpectedToWrite: 500 });
+    expect(await oversize).toBeNull();
+    expect(io.cancel).toHaveBeenCalled();
   });
 });
 
 describe('share temp downloads', () => {
-  // #6292: file/browser/preview/chat exports copy a staged URI but previously
-  // left the source and its budget alive for five minutes. Exercise the shared
-  // production copy entry for success/failure/cancel; existing preview-only
-  // ownership coverage missed the download/share path. Unit, no real files.
   it.each(['success', 'failure', 'cancel', 'cancel-before'] as const)('releases staging after a %s share copy', async outcome => {
     const source = 'file:///peer/share-source';
     const dispose = vi.fn();
@@ -246,7 +333,7 @@ describe('share temp downloads', () => {
   });
 
   it('stops the transfer and removes the partial file on cancel', async () => {
-    io.resumable.mockReturnValue(new Promise(() => {})); // native download never settles after cancel
+    io.resumable.mockReturnValue(new Promise(() => {}));
     const abort = new AbortController();
     const result = downloadRemoteMediaShareTemp('https://example.com/a.pdf', 'application/pdf', 'a.pdf', abort.signal);
     await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledOnce());
@@ -254,14 +341,13 @@ describe('share temp downloads', () => {
     expect(await result).toBeNull();
     expect(io.cancel).toHaveBeenCalled();
     expect(io.deleteAsync).toHaveBeenCalledExactlyOnceWith(io.resumable.mock.calls[0]![1], { idempotent: true });
-    // The partial file is removed only after the native task has confirmed it stopped.
     expect(io.cancel.mock.invocationCallOrder.at(-1)!).toBeLessThan(io.deleteAsync.mock.invocationCallOrder[0]!);
   });
 
   it('removes a direct-transfer copy that finished after cancel', async () => {
     const abort = new AbortController();
     const result = downloadRemoteMediaShareTemp('file:///peer/staged', 'application/pdf', 'a.pdf', abort.signal);
-    abort.abort(); // local File.copy cannot be interrupted; the copy settles afterwards
+    abort.abort();
     expect(await result).toBeNull();
     expect(io.copied.size).toBe(1);
     expect(io.remove).toHaveBeenCalledExactlyOnceWith([...io.copied][0]);

@@ -1,25 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * PendingQueuePanel
- * ---------------------------------------------------------------------------
- * Renders the not-yet-dispatched FIFO queue above ChatInput.
- *
- * Product contract:
- * - Rows are shown in actual send order: top row is the next message.
- * - Visible ordinals are intentionally omitted. FIFO order is obvious from
- *   placement; numbers made the queue read like a table instead of a compact
- *   draft list. ARIA labels still carry the row index for screen readers.
- * - Queues of four or fewer rows stay fully visible. Five or more collapse to
- *   the first three rows; "show more" only reveals the tail and never pauses
- *   dispatch.
- * - Stop owns the real paused state. A paused queue shows a Continue action and
- *   will not drain until the user resumes it.
- * - Paused queues still expose row-level 插话. After Stop there is no active
- *   turn to steer into, so the store treats it as "resume with this row next".
- * - Drag-sort installs a global store lock because every position is changing.
- *   Editing installs a clientId lock only for that row, so unrelated rows ahead
- *   of it can still drain. Viewing the queue is passive.
- */
 
 import {
   AlarmClock,
@@ -47,12 +26,14 @@ import { cn } from '@/lib/utils';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 import { QueueSourceDeviceTag } from '@/components/chat/MessageSourceLabels';
 import { messageSourceIdEntries } from '@cindy/maker-shared/message-source';
+import { isHiddenPendingQueueClientId, mapVisibleQueueTargetIndex } from '@cindy/maker-shared/queue';
 import {
   activatePendingQueueRowFocus,
   activatePendingQueueRowHover,
   deactivatePendingQueueRowFocus,
   deactivatePendingQueueRowHover,
   emptyPendingQueueRowActivityState,
+  isPendingQueueBodyTipOpen,
   isPendingQueueRowActive,
   prunePendingQueueRowActivity,
 } from './pendingQueueRowActivity';
@@ -68,33 +49,18 @@ import {
 
 interface PendingQueuePanelProps {
   queue: QueuedMessage[];
-  /** Visual tail expansion for queues beyond the compact threshold. Does not pause drain. */
   expanded: boolean;
   onToggle: () => void;
   onRemove: (clientId: string) => void;
-  /** Queue row currently loaded into the shared composer. */
   editingClientId?: string | null;
-  /** Load a queued message into the shared composer. */
   onEditBegin?: (entry: QueuedMessage) => void;
   onSteer?: (clientId: string) => Promise<boolean>;
   steeringClientIds?: string[];
-  /** True after Stop pauses queued messages. */
   paused?: boolean;
-  /**
-   * True while an agent turn is running and row steer injects into it.
-   * Drives the ⬆️ tooltip's 插话/继续 wording, shared with the composer
-   * Cmd/Ctrl+Enter path (both read showStopButton).
-   * Orthogonal to `paused` (Stop-paused queue): store invariants keep the two
-   * from being true at once, so `paused` stays scoped to the footer Continue.
-   */
   turnRunning?: boolean;
-  /** Resume a paused queue and let the store drain the current head. */
   onResume?: () => void;
-  /** Move a row to an insertion index in the full FIFO queue. */
   onReorder?: (clientId: string, targetIndex: number) => void;
-  /** Lock auto-drain globally while drag-sort is in progress. */
   onInteractionLock?: (lockId: string, locked: boolean) => void;
-  /** Lock one queued row while its text is being edited. */
   onEditLock?: (clientId: string, locked: boolean) => void;
   ariaLabel?: string;
   mergedWithBelow?: boolean;
@@ -129,8 +95,6 @@ function resolveSingleMove(
       candidate.splice(newIndex, 0, clientId);
       if (!equalIds(candidate, nextIds)) continue;
 
-      // makerChatStore.moveQueueItem takes the insertion index in the original
-      // queue before removal. SortableJS gives the final index after removal.
       return { clientId, targetIndex: oldIndex < newIndex ? newIndex + 1 : newIndex };
     }
   }
@@ -150,10 +114,6 @@ function isPendingQueueSteerShortcut(event: ReactKeyboardEvent): boolean {
 }
 
 
-/**
- * 排队来源行的悬停提示:与可见标签同一优先级的来源 ID(共享 messageSourceIdEntries:插件优先,
- * 伙伴给伙伴 ID + 任务 ID);脱敏来源没有 ID。
- */
 function queueRowSourceIdTitle(
   entry: QueuedMessage,
   t: (key: string, opts?: Record<string, unknown>) => string,
@@ -187,21 +147,28 @@ export function PendingQueuePanel({
   const botProfiles = useBotProfiles();
   const resolvedAriaLabel = ariaLabel ?? t('newChat.pendingQueue.regionAria');
   const [rowActivity, setRowActivity] = useState(emptyPendingQueueRowActivityState);
+  const [bodyTipClientId, setBodyTipClientId] = useState<string | null>(null);
+  const [revealedBodyTipClientId, setRevealedBodyTipClientId] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const editingLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const onEditLockRef = useRef(onEditLock);
   const interactionLockedRef = useRef(false);
   const interactionLockOwnerRef = useRef<QueueInteractionLockOwner | null>(null);
   const onInteractionLockRef = useRef(onInteractionLock);
 
+  const displayQueue = useMemo(
+    () => queue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
+    [queue],
+  );
   const visibleQueue = useMemo(
     () =>
-      expanded || queue.length <= COLLAPSE_THRESHOLD_ROWS
-        ? queue
-        : queue.slice(0, COLLAPSED_VISIBLE_ROWS),
-    [expanded, queue],
+      expanded || displayQueue.length <= COLLAPSE_THRESHOLD_ROWS
+        ? displayQueue
+        : displayQueue.slice(0, COLLAPSED_VISIBLE_ROWS),
+    [displayQueue, expanded],
   );
-  const hiddenCount = Math.max(0, queue.length - visibleQueue.length);
-  const hasCollapsibleTail = queue.length > COLLAPSE_THRESHOLD_ROWS;
+  const hiddenCount = Math.max(0, displayQueue.length - visibleQueue.length);
+  const hasCollapsibleTail = displayQueue.length > COLLAPSE_THRESHOLD_ROWS;
   const showFooter = hasCollapsibleTail || paused;
 
   useEffect(() => {
@@ -222,16 +189,28 @@ export function PendingQueuePanel({
 
   const handleDragActiveChange = useCallback(
     (active: boolean) => {
-      // Sortable fires this synchronously at drag start/end. Installing the
-      // store lock here closes the same race we already fixed for edit mode:
-      // a turn `done` event must not drain the queue before React commits the
-      // local drag state update.
       setInteractionLocked(active);
+      setDragActive(active);
+      if (active) setBodyTipClientId(null);
     },
     [setInteractionLocked],
   );
 
   useEffect(() => () => setInteractionLocked(false), [setInteractionLocked]);
+
+  const dismissBodyTip = useCallback(() => setBodyTipClientId(null), []);
+
+  useEffect(() => {
+    if (bodyTipClientId === null) return undefined;
+    const timer = window.setTimeout(
+      () => setRevealedBodyTipClientId(bodyTipClientId),
+      QUEUE_BODY_TIP_HOVER_DELAY_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      setRevealedBodyTipClientId((current) => (current === bodyTipClientId ? null : current));
+    };
+  }, [bodyTipClientId]);
 
   const acquireEditLock = useCallback((clientId: string) => {
     editingLockOwnerRef.current = acquireQueueEditLock(
@@ -253,6 +232,9 @@ export function PendingQueuePanel({
     }
     setRowActivity((activity) =>
       prunePendingQueueRowActivity(activity, queue.map(getQueuedMessageId)),
+    );
+    setBodyTipClientId((current) =>
+      current !== null && !queue.some((q) => q.clientId === current) ? null : current,
     );
   }, [editingClientId, queue, releaseEditLock]);
 
@@ -277,12 +259,12 @@ export function PendingQueuePanel({
       const currentVisibleIds = visibleQueue.map(getQueuedMessageId);
       const move = resolveSingleMove(currentVisibleIds, nextVisibleIds);
       if (!move) return;
-      onReorder(move.clientId, move.targetIndex);
+      onReorder(move.clientId, mapVisibleQueueTargetIndex(queue, displayQueue, move.targetIndex));
     },
-    [onReorder, visibleQueue],
+    [displayQueue, onReorder, queue, visibleQueue],
   );
 
-  if (queue.length === 0) return null;
+  if (displayQueue.length === 0) return null;
 
   return (
     <div
@@ -292,7 +274,7 @@ export function PendingQueuePanel({
         'w-full overflow-hidden',
         mergedWithBelow
           ? 'border-b border-[var(--chat-input-border)]'
-          : 'rounded-[12px] border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
+          : 'rounded-xl border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
       )}
     >
       <SortableList
@@ -301,10 +283,6 @@ export function PendingQueuePanel({
         onReorder={handleSortableReorder}
         disabled={!onReorder}
         handle=".pending-queue-drag-handle"
-        // SortableList's default filter excludes all <button> starts. The
-        // queue drag handle is intentionally a real button for keyboard
-        // reordering, so this list has to exempt that one button from the
-        // filter or pointer drag can never enter Sortable's lifecycle.
         filter="button:not(.pending-queue-drag-handle), input, textarea, select, a, [data-no-drag]"
         onDragActiveChange={handleDragActiveChange}
         role="list"
@@ -354,6 +332,21 @@ export function PendingQueuePanel({
               ? 'w-[44px]'
               : 'w-5';
           const dragDisabled = !onReorder || isPendingEnqueue || isRowEditing || isSteering;
+          const bodyTipText = rowPresentation.isSyntheticTrigger
+            ? null
+            : rowPresentation.displayText;
+          const bodyTipOpen = isPendingQueueBodyTipOpen(
+            bodyTipClientId,
+            revealedBodyTipClientId,
+            {
+              clientId: entry.clientId,
+              syntheticTrigger: rowPresentation.isSyntheticTrigger,
+              editing: isRowEditing,
+              dragActive,
+            },
+          );
+          const syncBodyTip = (overflowed: boolean) =>
+            setBodyTipClientId(overflowed ? entry.clientId : null);
           const steerTipText = (() => {
             if (isSteering) return t('newChat.pendingQueue.steeringAction');
             const base = t(
@@ -363,9 +356,6 @@ export function PendingQueuePanel({
             );
             return steerShortcutLabel ? `${base} · ${steerShortcutLabel}` : base;
           })();
-          // The surrounding <p> owns the queue row's single-line nowrap +
-          // ellipsis contract. Do not override white-space in the structured
-          // body or multiline text islands can expand the row.
           const pendingRowContent = rowPresentation.isSyntheticTrigger
             ? t(rowPresentation.syntheticKind === 'continue'
                 ? 'newChat.pendingQueue.syntheticContinueLabel'
@@ -392,22 +382,22 @@ export function PendingQueuePanel({
           const handleDragHandleKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
             if (isPendingQueueSteerShortcut(e)) return;
             if (dragDisabled || !onReorder) return;
-            const fullIndex = queue.findIndex((item) => item.clientId === entry.clientId);
-            if (fullIndex < 0) return;
+            const visibleIndex = displayQueue.findIndex((item) => item.clientId === entry.clientId);
+            if (visibleIndex < 0) return;
 
             let targetIndex: number | null = null;
             switch (e.key) {
               case 'ArrowUp':
-                if (fullIndex > 0) targetIndex = fullIndex - 1;
+                if (visibleIndex > 0) targetIndex = visibleIndex - 1;
                 break;
               case 'ArrowDown':
-                if (fullIndex < queue.length - 1) targetIndex = fullIndex + 2;
+                if (visibleIndex < displayQueue.length - 1) targetIndex = visibleIndex + 2;
                 break;
               case 'Home':
-                if (fullIndex > 0) targetIndex = 0;
+                if (visibleIndex > 0) targetIndex = 0;
                 break;
               case 'End':
-                if (fullIndex < queue.length - 1) targetIndex = queue.length;
+                if (visibleIndex < displayQueue.length - 1) targetIndex = displayQueue.length;
                 break;
               case 'Enter':
               case ' ':
@@ -425,7 +415,7 @@ export function PendingQueuePanel({
             e.preventDefault();
             e.stopPropagation();
             setRowActivity((activity) => activatePendingQueueRowFocus(activity, entry.clientId));
-            onReorder(entry.clientId, targetIndex);
+            onReorder(entry.clientId, mapVisibleQueueTargetIndex(queue, displayQueue, targetIndex));
           };
 
           return (
@@ -444,9 +434,17 @@ export function PendingQueuePanel({
                   deactivatePendingQueueRowHover(activity, entry.clientId),
                 );
               }}
-              onFocusCapture={() => {
+              onFocusCapture={(event) => {
                 setRowActivity((activity) =>
                   activatePendingQueueRowFocus(activity, entry.clientId),
+                );
+                syncBodyTip(
+                  !isQueueRowChildTipTarget(event.target) &&
+                    isQueueRowBodyOverflowed(
+                      event.currentTarget.querySelector<HTMLElement>(
+                        QUEUE_ROW_BODY_SELECTOR,
+                      ),
+                    ),
                 );
               }}
               onBlurCapture={(event) => {
@@ -459,12 +457,11 @@ export function PendingQueuePanel({
                 setRowActivity((activity) =>
                   deactivatePendingQueueRowFocus(activity, entry.clientId),
                 );
+                setBodyTipClientId((current) => (current === entry.clientId ? null : current));
               }}
               aria-selected={isRowActive}
               className={cn(
-                'group flex gap-1.5 rounded-[8px] border border-transparent px-2 py-0.5',
-                // 单行展示态整行垂直居中, 让 drag handle / 文字 / actions 光学对齐;
-                // 编辑态仅保留行高亮与取消入口，正文统一在主输入框修改。
+                'group flex gap-1.5 rounded-lg border border-transparent px-2 py-0.5',
                 'items-center',
                 (isRowActive || isRowEditing) && 'bg-[var(--chat-input-chip-bg)]',
               )}
@@ -476,7 +473,7 @@ export function PendingQueuePanel({
                 aria-label={t('newChat.pendingQueue.dragAria', { index: originalIdx + 1 })}
                 aria-keyshortcuts="ArrowUp ArrowDown Home End"
                 className={cn(
-                  'pending-queue-drag-handle flex h-5 w-5 shrink-0 touch-none select-none items-center justify-center rounded-[6px]',
+                  'pending-queue-drag-handle flex h-5 w-5 shrink-0 touch-none select-none items-center justify-center rounded-lg',
                   'appearance-none border-0 bg-transparent p-0',
                   'text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity',
                   !dragDisabled &&
@@ -504,7 +501,6 @@ export function PendingQueuePanel({
                     { sender: queueRowSenderLabel },
                   )}
                   className="relative top-px flex min-w-0 flex-1 items-center gap-1.5"
-                  title={queueRowSourceIdTitle(entry, t) ?? undefined}
                 >
                   {rowPresentation.senderBotId ? (
                     <BotAvatar
@@ -545,44 +541,84 @@ export function PendingQueuePanel({
                       className="shrink-0 text-[var(--msg-assistant-text)]"
                     />
                   )}
-                  <span className="min-w-0 max-w-[120px] shrink truncate text-13 font-semibold leading-[1.25] text-[var(--msg-assistant-text)]">
+                  <span
+                    title={queueRowSourceIdTitle(entry, t) ?? undefined}
+                    className="min-w-0 max-w-[120px] shrink truncate text-13 font-semibold leading-[1.25] text-[var(--msg-assistant-text)]"
+                  >
                     {queueRowSenderLabel}
                   </span>
-                  <span
+                  <Tip
+                    text={bodyTipText}
+                    controlledOpen={bodyTipOpen}
+                    onOpenChange={dismissBodyTip}
+                    contentClassName={queueBodyTipClassName}
+                  >
+                    <span
+                      data-queue-row-body
+                      onPointerOver={(event) =>
+                        syncBodyTip(
+                          !isQueueRowChildTipTarget(event.target) &&
+                            isQueueRowBodyOverflowed(event.currentTarget),
+                        )
+                      }
+                      onPointerLeave={() =>
+                        setBodyTipClientId((current) =>
+                          current === entry.clientId ? null : current,
+                        )
+                      }
+                      className={cn(
+                        'min-w-0 flex-1 truncate text-13 leading-[1.25]',
+                        isRowActive
+                          ? 'text-[var(--msg-assistant-text)]'
+                          : 'text-[var(--settings-section-desc)]',
+                      )}
+                    >
+                      {rowPresentation.isSyntheticTrigger
+                        ? t(
+                            rowPresentation.syntheticKind === 'continue'
+                            ? 'newChat.pendingQueue.syntheticContinueLabel'
+                            : 'newChat.pendingQueue.syntheticTriggerLabel',
+                          )
+                        : rowPresentation.displayText || t('newChat.pendingQueue.noTextContent')}
+                    </span>
+                  </Tip>
+                </div>
+              ) : (
+                <>
+                {entry.sourceDevice ? <QueueSourceDeviceTag device={entry.sourceDevice} /> : null}
+                <Tip
+                  text={bodyTipText}
+                  controlledOpen={bodyTipOpen}
+                  onOpenChange={dismissBodyTip}
+                  contentClassName={queueBodyTipClassName}
+                >
+                  <p
+                    data-queue-row-body
+                    onPointerOver={(event) =>
+                      syncBodyTip(
+                        !isQueueRowChildTipTarget(event.target) &&
+                          isQueueRowBodyOverflowed(event.currentTarget),
+                      )
+                    }
+                    onPointerLeave={() =>
+                      setBodyTipClientId((current) =>
+                        current === entry.clientId ? null : current,
+                      )
+                    }
                     className={cn(
-                      'min-w-0 flex-1 truncate text-13 leading-[1.25]',
+                      'relative top-px min-w-0 flex-1 truncate text-13 leading-[1.25]',
                       isRowActive
                         ? 'text-[var(--msg-assistant-text)]'
                         : 'text-[var(--settings-section-desc)]',
                     )}
                   >
-                    {rowPresentation.isSyntheticTrigger
-                      ? t(
-                          rowPresentation.syntheticKind === 'continue'
-                          ? 'newChat.pendingQueue.syntheticContinueLabel'
-                          : 'newChat.pendingQueue.syntheticTriggerLabel',
-                        )
-                      : rowPresentation.displayText || t('newChat.pendingQueue.noTextContent')}
-                  </span>
-                </div>
-              ) : (
-                <>
-                {/* 手机 / 另一台电脑发来的本人排队消息:与已发送消息同一规则标出设备(查看者即发送设备时不标)。 */}
-                {entry.sourceDevice ? <QueueSourceDeviceTag device={entry.sourceDevice} /> : null}
-                <p
-                  className={cn(
-                    // top-px: 在居中基础上把文字再压低 1px, 抵消字体 metrics, 与 drag handle 光学对齐
-                    'relative top-px min-w-0 flex-1 truncate text-13 leading-[1.25]',
-                    isRowActive
-                      ? 'text-[var(--msg-assistant-text)]'
-                      : 'text-[var(--settings-section-desc)]',
-                  )}
-                >
-                  {pendingRowContent}
-                </p>
+                    {pendingRowContent}
+                  </p>
+                </Tip>
                 </>
               )}
 
+              {entry.waitingForRemoteAccount && <span className="text-12 text-[var(--text-secondary)]">{t('newChat.pendingQueue.waitingForDevice')}</span>}
               {isPendingEnqueue ? (
                 <span
                   aria-hidden
@@ -594,6 +630,7 @@ export function PendingQueuePanel({
                 <span aria-hidden className="h-5 w-5 shrink-0" />
               ) : showActions ? (
                 <div
+                  data-pending-queue-row-action="true"
                   className={cn('flex shrink-0 items-center justify-end gap-1', actionSlotWidth)}
                 >
                   {canSteerRow && onSteer && (
@@ -711,6 +748,23 @@ export function PendingQueuePanel({
       )}
     </div>
   );
+}
+
+const queueBodyTipClassName =
+  'max-h-[min(60vh,480px)] overflow-hidden whitespace-pre-wrap';
+
+const QUEUE_ROW_BODY_SELECTOR = '[data-queue-row-body]';
+const QUEUE_ROW_CHILD_TIP_SELECTOR =
+  '[data-pending-queue-row-action="true"], [data-inline-reference-chip]';
+
+const QUEUE_BODY_TIP_HOVER_DELAY_MS = 500;
+
+function isQueueRowBodyOverflowed(node: HTMLElement | null): boolean {
+  return Boolean(node && node.scrollWidth > node.clientWidth);
+}
+
+function isQueueRowChildTipTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(QUEUE_ROW_CHILD_TIP_SELECTOR) !== null;
 }
 
 const iconButtonClassName = cn(

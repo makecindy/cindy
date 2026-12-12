@@ -1,13 +1,52 @@
 import ExpoModulesCore
 import UIKit
 import AVFoundation
+import AudioToolbox
 import UniformTypeIdentifiers
 import WebRTC
 
 public class CindyRemotePresentationModule: Module {
   private var previousAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
+  private lazy var keyboardFeedback = RemoteKeyboardFeedback()
+  private lazy var agentNetRtc = AgentNetRtcBridge { [weak self] event in self?.sendEvent("onAgentNetRtc", event) }
   public func definition() -> ModuleDefinition {
     Name("CindyRemotePresentation")
+    Events("onAgentNetRtc")
+    AsyncFunction("rtcOffer") { (id: String, servers: [[String: Any]], promise: Promise) in
+      self.agentNetRtc.offer(id, servers) { sdp in
+        if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
+    AsyncFunction("rtcAnswer") { (id: String, sdp: String, promise: Promise) in
+      self.agentNetRtc.answer(id, sdp) { ok in
+        if ok { promise.resolve() } else { promise.reject("RTC_ANSWER_FAILED", "RTC answer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
+    Function("rtcSend") { (id: String, frame: Data) -> Bool in
+      self.agentNetRtc.send(id, frame)
+    }
+    Function("rtcClose") { (id: String) in self.agentNetRtc.close(id) }
+    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.suspend(scope) }
+    Function("thermalState") { () -> String in
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal: return "nominal"
+      case .fair: return "fair"
+      case .serious: return "serious"
+      case .critical: return "critical"
+      @unknown default: return "unknown"
+      }
+    }
+    OnAppEntersBackground { self.agentNetRtc.setBackground(true) }
+    OnAppEntersForeground { self.agentNetRtc.setBackground(false) }
+    OnDestroy { self.agentNetRtc.suspend() }
+    AsyncFunction("keyFeedback") {
+      guard UIApplication.shared.applicationState == .active else { return }
+      self.keyboardFeedback.play()
+    }.runOnQueue(.main)
+    AsyncFunction("keyFeedbackForSkin") { (skin: String, code: String) in
+      guard UIApplication.shared.applicationState == .active else { return }
+      self.keyboardFeedback.play(skin: skin, code: code)
+    }.runOnQueue(.main)
     AsyncFunction("clipboardVersion") { () -> String in
       try RemoteClipboard.foreground()
       return String(UIPasteboard.general.changeCount)
@@ -64,8 +103,6 @@ public class CindyRemotePresentationModule: Module {
       let session = AVAudioSession.sharedInstance()
       if enabled {
         if self.previousAudio == nil { self.previousAudio = (session.category, session.mode, session.categoryOptions) }
-        // WebRTC reapplies its own template when playout starts. Keep it aligned
-        // with PiP playback instead of restoring a cached ambient category.
         let configuration = RTCAudioSessionConfiguration()
         configuration.category = AVAudioSession.Category.playback.rawValue
         configuration.mode = AVAudioSession.Mode.moviePlayback.rawValue
@@ -74,10 +111,8 @@ public class CindyRemotePresentationModule: Module {
         try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
         try session.setActive(true)
       } else if let previous = self.previousAudio {
-        // Do not overwrite a newer voice/audio owner's category.
         if session.category == .playback && session.mode == .moviePlayback
           && session.categoryOptions == [.mixWithOthers] {
-          // Release playback before restoring a potentially non-mixing category.
           try session.setActive(false, options: .notifyOthersOnDeactivation)
           try session.setCategory(previous.0, mode: previous.1, options: previous.2)
         }
@@ -87,7 +122,45 @@ public class CindyRemotePresentationModule: Module {
   }
 }
 
-/** One atomic portable item; never dereference clipboard file URLs. */
+private final class RemoteKeyboardFeedback {
+  private let impact = UIImpactFeedbackGenerator(style: .light)
+  private var sounds: [String: SystemSoundID] = [:]
+
+  init() {
+    let bundleURL = Bundle.main.url(forResource: "CindyRemoteFeedback", withExtension: "bundle")
+      ?? Bundle(for: CindyRemotePresentationModule.self)
+        .url(forResource: "CindyRemoteFeedback", withExtension: "bundle")
+    if let bundleURL, let bundle = Bundle(url: bundleURL) {
+      for name in ["macbook-key", "macbook-space", "classic-key", "macii-key", "powerbook-key", "thinkpad-key"] {
+        guard let url = bundle.url(forResource: name, withExtension: "wav") else { continue }
+        var sound: SystemSoundID = 0
+        if AudioServicesCreateSystemSoundID(url as CFURL, &sound) == noErr {
+          sounds[name] = sound
+        }
+      }
+    }
+    impact.prepare()
+  }
+
+  func play(skin: String = "modern", code: String = "") {
+    let name: String
+    switch skin {
+    case "classic", "compact", "edge": name = "classic-key"
+    case "macii": name = "macii-key"
+    case "powerbook": name = "powerbook-key"
+    case "thinkpad": name = "thinkpad-key"
+    default: name = code == "Space" ? "macbook-space" : "macbook-key"
+    }
+    if let sound = sounds[name] { AudioServicesPlaySystemSound(sound) }
+    impact.impactOccurred()
+    impact.prepare()
+  }
+
+  deinit {
+    for sound in sounds.values { AudioServicesDisposeSystemSoundID(sound) }
+  }
+}
+
 enum RemoteClipboard {
   static let limit = RemoteClipboardSize.limit
   static func failure(_ code: String) -> NSError {
@@ -104,9 +177,6 @@ enum RemoteClipboard {
     guard !items.isEmpty else { throw failure("CLIPBOARD_EMPTY") }
     guard items.count == 1 else { throw failure("CLIPBOARD_UNSUPPORTED") }
     let item = items[0]
-    // UIKit resolves the source app's alternative image representations. Do not
-    // guess an encoding by sorting UTIs, or reject a real image merely because
-    // the same item includes its source URL. Never dereference those URLs here.
     let image = board.image
     if image == nil && item.keys.contains(where: { UTType($0)?.conforms(to: .fileURL) == true }) {
       throw failure("CLIPBOARD_UNSUPPORTED")

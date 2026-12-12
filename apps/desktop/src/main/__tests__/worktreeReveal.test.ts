@@ -1,25 +1,25 @@
-/**
- * worktree-parallel-sessions: worktree:reveal IPC 白名单单测 (I-3 修复)。
- *
- * shell.showItemInFolder 接受任意路径, 没有白名单时 renderer 可构造任意系统路径
- * 触发文件管理器探测目录。修复后 handler 必须先校验路径在 worktreeStore 已登记,
- * 不在白名单 → 返回 { ok: false, error: { kind: 'unknown', ... } } 且不调 shell。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { extractIpcError } from '../../renderer/utils/ipcError';
 
-// ── mock electron 的 ipcMain + shell ──────────────────────────────────────
 const showItemInFolderMock = vi.fn();
 const suggestNameMock = vi.fn();
 const detectCwdMock = vi.fn();
+const listBranchesMock = vi.fn();
+const readOriginDefaultBranchMock = vi.fn();
+vi.mock('../worktree/branchSync', () => ({
+  readOriginDefaultBranch: (...args: unknown[]) => readOriginDefaultBranchMock(...args),
+  readBranchSyncStatus: vi.fn(),
+  syncBranch: vi.fn(),
+}));
 type Handler = (event: unknown, req: unknown) => unknown | Promise<unknown>;
 const handlers = new Map<string, Handler>();
 const ipcMainMock = {
   handle: (channel: string, handler: Handler) => {
     handlers.set(channel, handler);
   },
+  removeHandler: (channel: string) => { handlers.delete(channel); },
 };
 
 vi.mock('electron', () => ({
@@ -27,11 +27,15 @@ vi.mock('electron', () => ({
   shell: { showItemInFolder: (p: string) => showItemInFolderMock(p) },
 }));
 
-// ── mock worktreeStore.getAllPaths 控制白名单 ─────────────────────────────
+const restoreWorktreeForSessionMock = vi.fn();
+vi.mock('../worktree/restore', () => ({
+  getWorktreeRestoreStatus: vi.fn(),
+  restoreWorktreeForSession: (sessionId: string) => restoreWorktreeForSessionMock(sessionId),
+}));
+
 const getAllPathsMock = vi.fn(() => [] as string[]);
 vi.mock('../worktree/worktreeStore', () => ({
   getAllPaths: () => getAllPathsMock(),
-  // 其他 export 不用, 但 barrel 还会读到 — 给个空实现避免崩
   getAll: () => [],
   get: () => null,
   set: vi.fn(),
@@ -39,14 +43,14 @@ vi.mock('../worktree/worktreeStore', () => ({
   _setStoreForTests: vi.fn(),
 }));
 
-// 业务依赖 (避免触达真实 git 调用)
+vi.mock('../worktree/WorktreeManagerPorts.desktop', () => ({}));
 vi.mock('../worktree/WorktreeManager', () => ({
   createWorktree: vi.fn(),
   detectCwd: (...args: unknown[]) => detectCwdMock(...args),
   getForSession: vi.fn(),
   listAll: vi.fn(),
   suggestName: (...args: unknown[]) => suggestNameMock(...args),
-  listBranches: vi.fn(),
+  listBranches: (...args: unknown[]) => listBranchesMock(...args),
 }));
 
 let registerWorktreeIpc: typeof import('../worktree/index').registerWorktreeIpc;
@@ -55,13 +59,68 @@ beforeEach(async () => {
   showItemInFolderMock.mockReset();
   suggestNameMock.mockReset();
   detectCwdMock.mockReset();
+  listBranchesMock.mockReset();
+  readOriginDefaultBranchMock.mockReset();
   getAllPathsMock.mockReset();
   handlers.clear();
   if (!registerWorktreeIpc) {
     ({ registerWorktreeIpc } = await import('../worktree/index'));
   }
-  // 注册 handler 到 mock ipcMain
   registerWorktreeIpc(ipcMainMock as unknown as Electron.IpcMain);
+});
+
+describe('worktree restore IPC routing', () => {
+  it.each([false, true])('keeps Device Link on the legacy handler (Host client: %s)', async (hostClient) => {
+    const { findHostIpcEntry } = await import('@cindy/maker-shared/host-ipc-registry');
+    const { setHostClientMode } = await import('../host-client-mode');
+    const { claimProxiedChannels } = await import('../host-delegation');
+    const { registerHostIpcProxies } = await import('../host-ipc-proxy');
+    const { installInvokeCapture, dispatchLocalInvoke, __testing } = await import('../device-link/invoke-registry');
+    const channel = 'worktree:restore-for-session';
+    const original = { ...ipcMainMock };
+    const trusted = { sender: new EventEmitter() };
+    const hostResult = { ok: true, snapshotApplied: true };
+    const legacyResult = { ok: false, reason: 'gone' };
+    const invokeHost = vi.fn(async () => hostResult);
+    const assertTrusted = (event: unknown) => {
+      if (event !== trusted) throw new Error('PERMISSION_DENIED');
+    };
+    restoreWorktreeForSessionMock.mockReset().mockResolvedValue(legacyResult);
+    try {
+      installInvokeCapture();
+      setHostClientMode(hostClient);
+      if (hostClient) {
+        const routes = registerHostIpcProxies({
+          ipcMain: ipcMainMock as unknown as Electron.IpcMain,
+          entries: [findHostIpcEntry(channel)!],
+          proxy: { invoke: invokeHost, captureEvent: () => async () => {}, invalidate: () => {} },
+          admit: { 'trusted-app-renderer': assertTrusted, 'trusted-main-shell-renderer': assertTrusted, 'trusted-main-window-main-frame': assertTrusted },
+        });
+        claimProxiedChannels(ipcMainMock, () => {}, routes);
+      }
+      registerWorktreeIpc(ipcMainMock as unknown as Electron.IpcMain);
+      if (hostClient) {
+        await expect(handlers.get(channel)!({}, 'local')).rejects.toThrow('PERMISSION_DENIED');
+        expect(invokeHost).not.toHaveBeenCalled();
+        await expect(handlers.get(channel)!(trusted, 'local')).resolves.toEqual(hostResult);
+        expect(invokeHost).toHaveBeenCalledOnce();
+        expect(invokeHost.mock.calls).toEqual([[findHostIpcEntry(channel), ['local'], expect.objectContaining({ signal: expect.any(AbortSignal) })]]);
+        expect(restoreWorktreeForSessionMock).not.toHaveBeenCalled();
+      } else {
+        await expect(handlers.get(channel)!(trusted, 'local')).resolves.toEqual(legacyResult);
+        expect(restoreWorktreeForSessionMock).toHaveBeenCalledExactlyOnceWith('local');
+      }
+      restoreWorktreeForSessionMock.mockClear();
+      await expect(dispatchLocalInvoke(channel, ['remote'])).resolves.toEqual(legacyResult);
+      expect(restoreWorktreeForSessionMock).toHaveBeenCalledExactlyOnceWith('remote');
+      expect(invokeHost).toHaveBeenCalledTimes(Number(hostClient));
+    } finally {
+      setHostClientMode(false);
+      __testing.reset();
+      Object.assign(ipcMainMock, original);
+      Reflect.deleteProperty(ipcMainMock, '__originalHandle');
+    }
+  });
 });
 
 function callReveal(req: unknown): Promise<unknown> {
@@ -105,7 +164,6 @@ describe('worktree:detect-cwd IPC contract', () => {
     const error = await callDetectCwd({ cwd }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ code: 'INTERNAL' });
-    // Electron only preserves the message; the renderer must still decode it.
     const serialized = new Error(`Error invoking remote method 'worktree:detect-cwd': ${(error as Error).toString()}`);
     expect(extractIpcError(serialized)).toEqual({
       code: 'INTERNAL', message: 'Worktree directory probe failed',
@@ -161,5 +219,19 @@ describe('worktree:reveal whitelist (I-3 fix)', () => {
     expect(resp.ok).toBe(false);
     expect(resp.error?.kind).toBe('unknown');
     expect(showItemInFolderMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('worktree:list-branches optional remote group', () => {
+  it.each([false, true])('preserves local branches when remote lookup fails: %s', async (fails) => {
+    const baseRepo = path.resolve('/repo');
+    const local = { branches: ['main'], current: 'main' };
+    listBranchesMock.mockResolvedValue(local);
+    if (fails) readOriginDefaultBranchMock.mockRejectedValue(new Error('Git timed out'));
+    else readOriginDefaultBranchMock.mockResolvedValue('refs/remotes/origin/main');
+    const result = await handlers.get('worktree:list-branches')!({}, { baseRepo });
+    expect(result).toEqual({ ...local, remoteDefaultBranch: fails ? undefined : 'refs/remotes/origin/main' });
+    expect(listBranchesMock).toHaveBeenCalledExactlyOnceWith(baseRepo);
+    expect(readOriginDefaultBranchMock).toHaveBeenCalledExactlyOnceWith(baseRepo);
   });
 });

@@ -1,9 +1,3 @@
-/**
- * libraryDbCore / librarySqlService 单测:语句门攻击矩阵(ATTACH/VACUUM/
- * PRAGMA/事务语句/注释伪装)、exec/batch 事务原子性、migrate 幂等与冲突、
- * backup+quick_check、结果集上限、参数校验。进程内直连 core(与 worker 共用
- * 同一份执行体);os.tmpdir 建库,零 Electron。
- */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -106,7 +100,7 @@ describe('libraryDbCore', () => {
     const pragma = core.execStatement(dbPath, 'PRAGMA journal_mode = delete', undefined);
     expect(pragma.ok).toBe(false);
     const multi = core.execStatement(dbPath, 'SELECT 1; SELECT 2', undefined);
-    expect(multi.ok).toBe(false); // better-sqlite3 prepare 拒多语句
+    expect(multi.ok).toBe(false);
     if (!multi.ok) expect(multi.code).toBe('DB_ERROR');
     const bool = core.execStatement(dbPath, 'SELECT ?', [true]);
     expect(bool.ok).toBe(false);
@@ -139,27 +133,21 @@ describe('libraryDbCore', () => {
     if (!m1.ok) throw new Error(JSON.stringify(m1));
     expect(m1.toVersion).toBe(2);
     expect(core.readUserVersion(dbPath)).toBe(2);
-    // 幂等:已应用的步跳过。
     const m2 = core.migrate(dbPath, 2, steps);
     if (m2.ok) expect(m2.toVersion).toBe(2);
-    // 数据还在。
     const rows = core.execStatement(dbPath, 'SELECT a FROM v1', undefined);
     if (rows.ok) expect(rows.rows).toEqual([{ a: 'x' }]);
-    // 库版本高于目标 → 冲突。
     const m3 = core.migrate(dbPath, 1, steps);
     expect(m3.ok).toBe(false);
     if (!m3.ok) expect(m3.code).toBe('DB_MIGRATION_CONFLICT');
-    // 步进跳档拒绝(current=2,单步直接跳 4)。
     const gap = core.migrate(dbPath, 4, [{ toVersion: 4, sql: ['CREATE TABLE v4 (a TEXT)'] }]);
     expect(gap.ok).toBe(false);
     if (!gap.ok) expect(gap.code).toBe('DB_PARAMS_INVALID');
-    // 迁移语句里的追加语句(";ATTACH…")借 prepare 单语句防线拦下——首词
-    // CREATE 过门也执行不到第二个语句(review 回归)。
     const smuggle = core.migrate(dbPath, 3, [
       { toVersion: 3, sql: ["CREATE TABLE v3 (a TEXT); ATTACH DATABASE '/tmp/evil.db' AS evil"] },
     ]);
     expect(smuggle.ok).toBe(false);
-    expect(core.readUserVersion(dbPath)).toBe(2); // 事务回滚,版本停在 2
+    expect(core.readUserVersion(dbPath)).toBe(2);
   });
 
   it('backup 产出可打开的副本;quick_check ok', async () => {
@@ -178,7 +166,6 @@ describe('libraryDbCore', () => {
   });
 
   it('多字节 UTF-8 单行按真实字节闸(中文不能借 UTF-16 length 绕过 16MiB)', () => {
-    // 约 5.6M 个中文字:JS length≈5.6M,UTF-8≈16.8M(加 JSON 外壳后必超)。
     const chinese = '中'.repeat(Math.floor(LIBRARY_DB_MAX_RESULT_BYTES / 3) + 1);
     expect(chinese.length).toBeLessThan(LIBRARY_DB_MAX_RESULT_BYTES);
     expect(Buffer.byteLength(chinese, 'utf8')).toBeGreaterThan(LIBRARY_DB_MAX_RESULT_BYTES);
@@ -194,7 +181,6 @@ describe('libraryDbCore', () => {
       rows.push({ sql: 'INSERT INTO t VALUES (?)', params: [i] });
     }
     core.batch(dbPath, rows.slice(0, 200));
-    // 分批插入到超限(每批 ≤200)。
     for (let i = 200; i < rows.length; i += 200) {
       core.batch(dbPath, rows.slice(i, i + 200));
     }

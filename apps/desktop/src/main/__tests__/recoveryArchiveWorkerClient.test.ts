@@ -50,7 +50,6 @@ describe('recovery archive worker lifecycle', () => {
     await vi.advanceTimersByTimeAsync(RECOVERY_ARCHIVE_TIMEOUT_MS);
     expect(state.worker!.terminate).toHaveBeenCalledOnce();
     expect(settled).toBe(false);
-    // A late result or error must not overtake timeout/termination.
     state.worker!.emit('message', { ok: true, result: {} });
     state.worker!.emit('error', new Error('racing error'));
     terminated(1);

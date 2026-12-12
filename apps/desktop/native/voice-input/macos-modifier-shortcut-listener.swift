@@ -101,9 +101,6 @@ enum ListenerState {
   static var lastEmittedKeys: [String] = []
   static var functionKeyNamesByKeyCode: [Int64: String] = [:]
 
-  // Keep this helper intentionally dumb: it emits snapshots of keys currently
-  // held down. Tap/hold timing and voice-input business state stay in the
-  // TypeScript layer where they are easier to test and evolve.
   static func emit(_ payload: [String: Any]) {
     emitJson(payload)
   }
@@ -122,10 +119,6 @@ enum ListenerState {
       return
     }
     if flags.contains(group) {
-      // CGEventFlags only exposes aggregate modifier groups. When both left
-      // and right keys in the same group are held, releasing one side still
-      // leaves the group flag enabled. Use the changed key plus our snapshot
-      // to keep side-specific state correct.
       let groupPeers = modifierGroupMembers[group.rawValue] ?? []
       let anotherPeerIsDown = groupPeers.contains { $0 != keyName && pressedKeys.contains($0) }
       if pressedKeys.contains(keyName) && anotherPeerIsDown {
@@ -218,7 +211,6 @@ guard let eventTap = CGEvent.tapCreate(
 ) else {
   ListenerState.emit([
     "type": "error",
-    // 这条 message 只进日志：用户可见的引导由 renderer 按 errorCode 出 i18n 文案。
     "message": "Could not listen for modifier shortcuts. Enable Input Monitoring for Cindy.",
   ])
   exit(3)

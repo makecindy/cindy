@@ -27,14 +27,9 @@ struct SavedUnlockSettings: Codable, Sendable {
   let biometric: Bool
 }
 
-/// Only native credential transactions use this vault; never export read/store
-/// as Expo functions. The coordinator saves only after authenticated connection
-/// confirmation, and revalidates its owner/target after every asynchronous step.
 final class CredentialVault: Sendable {
   private let service: String
   init(installation: UUID) {
-    // Installation UUID is held outside Keychain in a no-backup installation
-    // marker. Reinstall never adopts an old Keychain namespace.
     service = "cindy.remote.credentials.v1." + installation.uuidString.lowercased()
   }
 
@@ -99,8 +94,6 @@ final class CredentialVault: Sendable {
     attributes[kSecValueData] = secret
     let result = SecItemAdd(attributes as CFDictionary, nil)
     if result == errSecDuplicateItem {
-      // Preserve an existing value until the replacement write succeeds. Never
-      // delete first: a failed update must not lose a previously working secret.
       let update: [CFString: Any] = [kSecValueData: secret, kSecAttrAccessControl: access]
       guard SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecSuccess else {
         throw CredentialError.unavailable
@@ -117,7 +110,6 @@ final class CredentialVault: Sendable {
     query[kSecUseAuthenticationContext] = context
     #endif
     context.localizedReason = reason
-    // No separate evaluatePolicy bool: authorization protects the actual read.
     var result: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &result)
     guard status == errSecSuccess, let data = result as? Data, !data.isEmpty, data.count <= 16384 else {
@@ -152,8 +144,6 @@ final class CredentialVault: Sendable {
     #endif
     let result = SecItemCopyMatching(query as CFDictionary, nil)
     if result == errSecItemNotFound { return false }
-    // This is only a native presentation hint. Actual retrieval still uses
-    // the protected SecItemCopyMatching call and a fresh LAContext.
     guard result == errSecSuccess || result == errSecInteractionNotAllowed else { throw CredentialError.unavailable }
     return true
   }

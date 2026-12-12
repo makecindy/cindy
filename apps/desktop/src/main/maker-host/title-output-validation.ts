@@ -1,18 +1,7 @@
-/** Deterministic acceptance rules for model-produced session titles. */
-
 const META_PREFIX_RE =
   /^(?:(?:according to (?:the )?conversation|based on (?:the )?conversation|here(?:'s| is) (?:the )?title)(?:\b|\s|[,:：，。.!！?？])|(?:title|标题|タイトル|제목)\s*[:：]|以下是|根据对话内容)/iu;
 const ROLE_LABEL_RE =
   /(?:^|\s)(?:assistant|user|助手|用户|アシスタント|ユーザー|어시스턴트|사용자)\s*(?::|：|[-—–]\s)/iu;
-/**
- * Weak title models occasionally answer the title instructions themselves instead
- * of the quoted message (issue #1688: the whole title was "生成简洁中文标题").
- * Reject whole-title echoes of the instruction across the supported UI languages;
- * titles merely containing these words (e.g. "修复标题生成 bug") stay accepted.
- * Matching runs on a copy with trailing sentence punctuation stripped, so echoes
- * like "生成简洁中文标题。" or "Generate a concise title." cannot slip past the
- * end anchor (PR #1742 review).
- */
 const TRAILING_SENTENCE_PUNCT_RE = /[\s。．.!！?？…;；:：,，、~～]+$/u;
 const INSTRUCTION_ECHO_RES: readonly RegExp[] = [
   /^(?:请|請)?(?:(?:为|為|给|給)(?:下面|以下)?(?:的)?(?:用户|用戶)?(?:消息|訊息|对话|對話|会话|會話|任务|任務)?)?(?:生成)?(?:一个|一個)?(?:简洁|簡潔)(?:的)?(?:中文|英文|日文|日语|日語|韩文|韩语|韓語)?(?:会话|會話|对话|對話|任务|任務)?(?:标题|標題)$/u,
@@ -48,10 +37,6 @@ function stripWrappingQuotes(value: string): string {
   return value;
 }
 
-/**
- * Return a safe one-line title, or null when the model returned transcript/meta text.
- * `maxChars` uses Unicode code points rather than UTF-16 code units.
- */
 export function validateTitleOutput(
   raw: string | null | undefined,
   maxChars: number,

@@ -1,4 +1,27 @@
-import type { RemoteForward, RemoteForwardSpec } from '@cindy/maker-remote-ssh';
+import type { RemoteForward, RemoteForwardSpec, RemoteHost } from '@cindy/maker-remote-ssh';
+
+export async function probePiRemoteProviderEndpoint(
+  host: Pick<RemoteHost, 'exec'>,
+  baseUrl: string,
+): Promise<boolean> {
+  try {
+    const url = new URL(baseUrl);
+    const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    if (!['http:', 'https:'].includes(url.protocol) || !(
+      hostname === 'localhost' || hostname === '::1' ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)
+    )) return false;
+    const origin = url.origin.replace(/'/g, "'\\''");
+    const result = await host.exec(
+      `curl --disable --silent --head --output /dev/null --connect-timeout 2 --max-time 3 ` +
+        `--noproxy '*' --proto '=http,https' --max-redirs 0 --write-out '%{http_code}' '${origin}/'`,
+      { timeoutMs: 5_000, maxOutputBytes: 1024, label: 'pi-provider-reachability' },
+    );
+    return result.exitCode === 0 && !result.truncated && /^[1-5]\d{2}$/.test(result.stdout.trim());
+  } catch {
+    return false;
+  }
+}
 
 interface ProviderForwardEntry {
   pending: Promise<RemoteForward>;
@@ -10,11 +33,6 @@ export interface PiRemoteProviderForwardLease {
   releaseAll(): Promise<void>;
 }
 
-/**
- * Owns the remote-forward handles acquired by one Pi transport wrapper.
- * RemoteHost deduplicates the tunnel but returns one ref-counted handle per
- * call, so an old reattach wrapper cannot release its replacement's handle.
- */
 export function createPiRemoteProviderForwardLease(
   ensureRemoteForward: (spec: RemoteForwardSpec) => Promise<RemoteForward>,
 ): PiRemoteProviderForwardLease {

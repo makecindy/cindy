@@ -81,7 +81,7 @@ describe('loadGhostFirstPartyFactsLoader', () => {
     expect(loaded).toMatchObject({ kind: 'ready', facts: { namespace: null } });
     if (loaded.kind === 'ready') expect(resolveGhostFirstPartyPrivilege(loaded.facts).brokerEligible).toBe(false);
   });
-  it('gives builtin official plugins broker on a personal identity with no prefix cache', () => {
+  it('does not grant personal-identity Broker or generic Host privileges from builtin origin', () => {
     const factsLoader = loader({
       readInstalledBuiltin: (ghostId) => ghostId === 'xd-feishu' || ghostId === 'xd-atlassian',
       lookupOrganizationPrefix: () => {
@@ -104,9 +104,9 @@ describe('loadGhostFirstPartyFactsLoader', () => {
         approvedPackageSha256: 'a'.repeat(64),
       });
       expect(resolveGhostFirstPartyPrivilege(loaded.facts)).toEqual({
-        brokerEligible: true,
-        hostPrimitiveEligible: true,
-        basis: 'builtin-official',
+        brokerEligible: false,
+        hostPrimitiveEligible: false,
+        basis: 'denied-unknown-origin',
       });
     }
   });
@@ -126,7 +126,6 @@ describe('loadGhostFirstPartyFactsLoader', () => {
       lookupOrganizationPrefix: () => ({ kind: 'known', pluginPrefix: 'acme' }),
     });
 
-    // The instance namespace is acme. A present orgSlug must match it.
     const loaded = factsLoader.load(instanceId, 'runtime', { ...ORG_A, orgSlug: 'acme' });
     expect(loaded.kind).toBe('ready');
     if (loaded.kind !== 'ready') throw new Error('expected ready facts');
@@ -353,8 +352,6 @@ describe('loadGhostFirstPartyFactsLoader', () => {
     });
     expect(MARKET_ROW.manifestDigest).toBe('c'.repeat(64));
     if (loaded.kind !== 'ready') return;
-    // This assertion kills an implementation that drops package SHA and falls
-    // back to the unchanged manifestDigest for Broker authorization.
     expect(resolveGhostFirstPartyPrivilege(loaded.facts).brokerEligible).toBe(false);
   });
 
@@ -445,23 +442,20 @@ describe('loadGhostFirstPartyFactsLoader', () => {
       },
     });
 
-    // Equal bytes preserve the receipt-less first-install path. Different
-    // bytes deny before installation, killing a caller-supplied/self-reported
-    // pending ticket that never compares with inspect(packageSha256).
     expect(authorizeGhostTokenBroker('acme-tool', installLoad('a'.repeat(64)))).toBe(true);
     expect(authorizeGhostTokenBroker('acme-tool', installLoad('b'.repeat(64)))).toBe(false);
   });
 
-  it('keeps builtin official plugins unchanged without receipt-origin facts', () => {
+  it('does not grant enterprise Broker from a builtin name without organization facts', () => {
     const loaded = loader({
       readInstalledBuiltin: (ghostId) => ghostId === 'xd-feishu',
     }).load('xd-feishu', 'runtime', PERSONAL);
     expect(loaded.kind).toBe('ready');
     if (loaded.kind !== 'ready') return;
     expect(resolveGhostFirstPartyPrivilege(loaded.facts)).toEqual({
-      brokerEligible: true,
-      hostPrimitiveEligible: true,
-      basis: 'builtin-official',
+      brokerEligible: false,
+      hostPrimitiveEligible: false,
+      basis: 'denied-unknown-origin',
     });
   });
 
@@ -485,5 +479,29 @@ describe('loadGhostFirstPartyFactsLoader', () => {
       kind: 'ready',
       facts: { installOrigin: 'manual' },
     });
+  });
+
+  it('keeps verified public-market slack package ready for org users even when org prefix cache is absent', () => {
+    const publicSlackRecord = {
+      pluginId: 'c111111111111111111111111',
+      ghostId: 'slack',
+      releaseId: 'rel-1',
+      version: '1.0.0',
+      sha256: 'a'.repeat(64),
+      scope: 'public' as const,
+      organizationId: null,
+      namespace: null,
+      source: 'market' as const,
+      installed: true,
+      updatedAt: '2026-12-11T00:00:00.000Z',
+    };
+    const loaded = loader({
+      readMarketInstallation: () => publicSlackRecord,
+      readApprovedPackageSha256: () => publicSlackRecord.sha256,
+      lookupOrganizationPrefix: () => ({ kind: 'absent' }),
+    }).load('slack', 'runtime', ORG_A);
+    expect(loaded.kind).toBe('ready');
+    expect(authorizeGhostTokenBroker('slack', loaded, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', loaded, 'feishu')).toBe(false);
   });
 });

@@ -1,11 +1,3 @@
-/**
- * PiRpcProcess 单元测试 —— fake transport 驱动 handleStdoutLine 的协议语义。
- *
- * 重点覆盖轮 40-w4-t4 CRITICAL:response envelope 集中校验 —— success 必须
- * boolean、command 必须匹配 pending request, 畸形/不匹配响应 reject 而非
- * resolve(防 get_state 失败被当成启动成功 + 伪 session id)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -16,7 +8,6 @@ import {
 } from '../rpc-client.js';
 import type { PiTransport, PiLineHandler, PiCloseHandler, PiOversizedFrameHandler } from '../transport.js';
 
-// ── Fake transport:捕获 writeLine,手动触发 onLine/onClose ─────────────
 function makeFakeTransport() {
   const written: Array<{ line: string; resolve: () => void; reject: (e: Error) => void }> = [];
   let lineHandler: PiLineHandler | undefined;
@@ -99,7 +90,6 @@ describe('PiRpcProcess response envelope validation', () => {
 
     const p = proc.request({ type: 'get_state' });
     const sentFrame = JSON.parse(transport.writeLine.mock.calls[0][0] as string) as { id: string };
-    // 语义失败但 success:true 的畸形帧 —— 必须 reject, 不能 resolve 成 get_state 成功。
     emitLine(JSON.stringify({
       type: 'response', id: sentFrame.id, command: 'prompt', success: true, data: {},
     }));
@@ -137,6 +127,72 @@ describe('PiRpcProcess response envelope validation', () => {
       } satisfies Partial<PiRpcRequestTimeoutError>));
       await vi.advanceTimersByTimeAsync(75_000);
 
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('accepts a startup resume response after 31.3 seconds within its absolute budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport, emitLine, written } = makeFakeTransport();
+      const { proc } = makeProc({ transport });
+      const pending = proc.request({ type: 'switch_session' }, { timeoutMs: 60_000 });
+      const sentFrame = JSON.parse(written[0]!.line) as { id: string };
+
+      await vi.advanceTimersByTimeAsync(31_300);
+      emitLine(JSON.stringify({
+        type: 'response', id: sentFrame.id, command: 'switch_session', success: true,
+      }));
+
+      await expect(pending).resolves.toMatchObject({ success: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out startup resume at 60 seconds and discards a late success', async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport, emitLine, written } = makeFakeTransport();
+      const { proc, logger } = makeProc({ transport });
+      const pending = proc.request({ type: 'switch_session' }, { timeoutMs: 60_000 });
+      const sentFrame = JSON.parse(written[0]!.line) as { id: string };
+      const rejected = expect(pending).rejects.toEqual(expect.objectContaining({
+        name: 'PiRpcRequestTimeoutError',
+        code: 'PI_RPC_TIMEOUT',
+        commandType: 'switch_session',
+        timeoutMs: 60_000,
+      } satisfies Partial<PiRpcRequestTimeoutError>));
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await rejected;
+      emitLine(JSON.stringify({
+        type: 'response', id: sentFrame.id, command: 'switch_session', success: true,
+      }));
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('unmatched response'), expect.anything(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the default timeout for ordinary RPC requests at 30 seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport } = makeFakeTransport();
+      const { proc } = makeProc({ transport });
+      const pending = proc.request({ type: 'get_state' });
+      const rejected = expect(pending).rejects.toEqual(expect.objectContaining({
+        name: 'PiRpcRequestTimeoutError',
+        code: 'PI_RPC_TIMEOUT',
+        commandType: 'get_state',
+        timeoutMs: 30_000,
+      } satisfies Partial<PiRpcRequestTimeoutError>));
+
+      await vi.advanceTimersByTimeAsync(30_000);
       await rejected;
     } finally {
       vi.useRealTimers();
@@ -182,9 +238,7 @@ describe('PiRpcProcess response envelope validation', () => {
       type: 'response', id: 'c999', command: 'get_state', success: true, data: {},
     }));
 
-    // 迟到/错 id:不 resolve, 只 warn;原 pending 仍等(测试后清理)。
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unmatched response'), expect.anything());
-    // 防止测试悬挂:关掉 proc 触发 failAllPending。
     await proc.close();
     await expect(p).rejects.toThrow(/pi process exited/);
   });
@@ -192,25 +246,18 @@ describe('PiRpcProcess response envelope validation', () => {
 
 describe('PiRpcProcess close semantics (bridge-disconnect vs explicit close)', () => {
   it('still kills the remote session when the bridge closed first (onClose)', async () => {
-    // 轮 42 P2(codex-connector):bridge 断链(onClose 置 closed)后, 用户显式
-    // close() 仍必须执行 killRemoteSession —— 它走独立 SSH RPC 可送达 daemon;
-    // 复用 closed 做 close() 守卫会让显式关闭直接 return, 远端 pi 带凭证跑到
-    // idle 回收。成功 close 的共享 Promise 跟踪「已经明确关闭」。
     const killRemoteSession = vi.fn(async () => {});
     const { transport } = makeFakeTransport();
     const { proc } = makeProc({ transport });
     (transport as unknown as { killRemoteSession: unknown }).killRemoteSession = killRemoteSession;
 
-    // 模拟 SSH 断链: transport 触发 onClose(bridge 死)。
     const closeHandler = (transport.onClose as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as (info: { code: number | null; signal: string | null }) => void;
     closeHandler({ code: null, signal: null });
     expect(proc.isClosed).toBe(true);
 
-    // 用户显式关闭: 必须 kill 远端(不能因 closed 跳过)。
     await proc.close();
     expect(killRemoteSession).toHaveBeenCalledTimes(1);
 
-    // 重复 close 幂等: 不再二次 kill。
     await proc.close();
     expect(killRemoteSession).toHaveBeenCalledTimes(1);
   });
@@ -253,6 +300,19 @@ describe('PiRpcProcess close semantics (bridge-disconnect vs explicit close)', (
     await expect(pending).resolves.toMatchObject({
       success: false,
       command: 'get_entries',
+      error: PI_RPC_OVERSIZED_FRAME_ERROR,
+    });
+  });
+
+  it('fails a pending get_tree immediately when the transport drops an oversized frame', async () => {
+    const { transport, emitOversized, drain } = makeFakeTransport();
+    const { proc } = makeProc({ transport });
+    const pending = proc.request({ type: 'get_tree' });
+    drain();
+    emitOversized();
+    await expect(pending).resolves.toMatchObject({
+      success: false,
+      command: 'get_tree',
       error: PI_RPC_OVERSIZED_FRAME_ERROR,
     });
   });

@@ -193,7 +193,8 @@ const actions: NativePullDownAction[] = [
     title: "More",
     subactions: [{ id: "more.rename", title: "Rename" }],
   },
-  { id: "delete", title: "Delete", destructive: true },
+  { id: "delete", title: "Delete", destructive: true,
+    icon: forwardRef(() => <i data-icon="delete" />) },
   { id: "locked", title: "Locked", disabled: true },
 ];
 
@@ -271,6 +272,7 @@ describe("Android anchored pull-down menu", () => {
       (node) => node.textContent,
     );
     expect(headers).toEqual(["Sort", "Projects"]);
+    expect(q('[data-testid="pullDownMenu.item.delete"] [data-icon="delete"]')).not.toBeNull();
     expect(
       q('[data-testid="pullDownMenu.item.sort.time"] [data-icon="Check"]'),
     ).not.toBeNull();
@@ -323,5 +325,33 @@ describe("Android anchored pull-down menu", () => {
     click('[data-testid="trigger.menu.backdrop"]');
     expect(q("[data-modal]")).toBeNull();
     expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps an expanded keepPresented menu open while disabled toggles on and ignores clicks until re-enabled", () => {
+    const onAction = vi.fn();
+    const draw = (disabled: boolean) =>
+      act(() => {
+        root.render(
+          createElement(AnchoredPullDownMenu, {
+            actions,
+            disabled,
+            onAction,
+            testID: "trigger",
+            children: createElement("span", { accessibilityLabel: "Quick" }, "Quick"),
+          }),
+        );
+      });
+    draw(false);
+    click('[data-testid="trigger"]');
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(true);
+    expect(q("[data-modal]")).not.toBeNull();
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(1);
+    draw(false);
+    click('[data-testid="pullDownMenu.item.project.a"]');
+    expect(onAction).toHaveBeenCalledTimes(2);
   });
 });

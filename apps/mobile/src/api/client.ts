@@ -1,12 +1,20 @@
 import { i18n } from '@/i18n';
+import { retryAfterDeadline } from '@cindy/auth-client';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { selfHostedRelayAuthorizationFor } from '@/device-link/selfHostedRelayRouting';
+import { isAgentNetMediaReference } from '@cindy/agent-net-protocol';
+import { isExpoAndroidDnsFailure } from './expoAndroidDnsFailure';
+
+export const RELAY_CREDENTIAL_INVALID = 'RELAY_CREDENTIAL_INVALID';
+export const RELAY_CREDENTIAL_UNAVAILABLE = 'RELAY_CREDENTIAL_UNAVAILABLE';
 
 export class ApiError extends Error {
   constructor(
     public readonly code: string,
     public readonly status: number,
     message: string,
-    /** The server's structured `error.details`, when it sent an object. */
     public readonly details?: Record<string, unknown>,
+    public readonly retryAt?: number,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -14,28 +22,22 @@ export class ApiError extends Error {
 }
 
 export interface ApiFetchOptions {
-  /** 目标服务 base URL(必传:老主 server 2026-07 退役后没有"默认业务 server")。 */
   baseUrl: string;
   method?: string;
   token?: string | null;
   body?: unknown;
   timeoutMs?: number;
   cache?: 'no-store';
-  /** Reject stale account-scoped work before transport or auth side effects. */
+  redirect?: 'error';
   assertCurrent?: () => void;
-  /** Extra request headers (e.g. Chat Server's X-Chat-Actor); never overrides auth or content type. */
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 const DEFAULT_API_TIMEOUT_MS = 20_000;
 type AccountUnavailableHandler = () => void | Promise<void>;
 let accountUnavailableHandler: AccountUnavailableHandler | null = null;
 
-/**
- * Registers the process-wide terminal auth boundary used by low-level API
- * helpers (uploads included). The returned disposer only removes its own
- * registration, so a remounted AuthProvider cannot be cleared by an old one.
- */
 export function registerAccountUnavailableHandler(
   handler: AccountUnavailableHandler,
 ): () => void {
@@ -50,59 +52,87 @@ export async function apiFetchRaw<T>(
   opts: ApiFetchOptions,
 ): Promise<T> {
   opts.assertCurrent?.();
+  if (opts.signal?.aborted) throw requestAborted();
+  if (path.startsWith('/api/device-link/media') && typeof (opts.body as { key?: unknown })?.key === 'string'
+    && isAgentNetMediaReference((opts.body as { key: string }).key)) {
+    const { mobileAgentNetMediaRequest } = await import('@/device-link/agentNetMediaApi');
+    const { token: _accountToken, ...nativeOptions } = opts;
+    const result = await mobileAgentNetMediaRequest<T>(path, nativeOptions);
+    opts.assertCurrent?.();
+    if (result.handled) return result.value;
+  }
+  const relayAuth = selfHostedRelayAuthorizationFor(opts.baseUrl);
+  if (relayAuth?.kind === 'blocked') {
+    throw new ApiError(RELAY_CREDENTIAL_UNAVAILABLE, 0, i18n.t('relay.errors.credentialUnavailable'));
+  }
   const headers: Record<string, string> = { ...opts.headers, 'Content-Type': 'application/json' };
-  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  if (relayAuth) headers.Authorization = `CindyRelay ${relayAuth.credential}`;
+  else if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   if (opts.cache === 'no-store') {
-    // Also tell native HTTP caches not to reuse or store short-lived responses.
     headers['Cache-Control'] = 'no-cache, no-store';
     headers.Pragma = 'no-cache';
   }
 
+  const startedAt = Date.now();
   let response: Response;
   let data: unknown = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
   const controller = timeoutMs > 0 ? new AbortController() : null;
+  let cancelRequest: (() => void) | undefined;
   try {
+    const cancellation = opts.signal ? new Promise<never>((_resolve, reject) => {
+      cancelRequest = () => { controller?.abort(); reject(requestAborted()); };
+      opts.signal!.addEventListener('abort', cancelRequest, { once: true });
+    }) : null;
     const requestPromise = (async (): Promise<{ response: Response; data: unknown }> => {
       const nextResponse = await fetch(opts.baseUrl + path, {
         method: opts.method ?? 'GET',
         headers,
         body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-        signal: controller?.signal,
+        signal: controller?.signal ?? opts.signal,
         ...(opts.cache ? { cache: opts.cache } : {}),
+        ...(opts.redirect ? { redirect: opts.redirect } : {}),
       });
       let nextData: unknown = null;
       try {
         nextData = await nextResponse.json();
-      } catch {
+      } catch (error) {
+        if (opts.signal?.aborted) throw requestAborted();
+        if (nextResponse.status === 204 || nextResponse.status === 205) {
+          return { response: nextResponse, data: null };
+        }
+        mobileDebugLog('warn', 'network', 'response read failed', { status: nextResponse.status },
+          error instanceof SyntaxError ? 'SyntaxError' : error);
+        if (nextResponse.ok) {
+          throw new ApiError('INVALID_RESPONSE', nextResponse.status, i18n.t('apiErrors.requestFailed'));
+        }
         nextData = null;
       }
       return { response: nextResponse, data: nextData };
     })();
-    const result = timeoutMs > 0
-      ? await Promise.race([
-        requestPromise,
-        new Promise<never>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            void requestPromise.catch(() => undefined);
-            reject(new ApiError('REQUEST_TIMEOUT', 0, i18n.t('apiErrors.requestTimeout')));
-            controller?.abort();
-          }, timeoutMs);
-        }),
-      ])
-      : await requestPromise;
+    const pending = [requestPromise];
+    if (cancellation) pending.push(cancellation);
+    if (timeoutMs > 0) pending.push(new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        void requestPromise.catch(() => undefined);
+        reject(new ApiError('REQUEST_TIMEOUT', 0, i18n.t('apiErrors.requestTimeout')));
+        controller?.abort();
+      }, timeoutMs);
+    }));
+    const result = await Promise.race(pending);
     response = result.response;
     data = result.data;
   } catch (err) {
+    if (opts.signal?.aborted) throw requestAborted();
+    if (!(err instanceof ApiError) || err.code === 'REQUEST_TIMEOUT') {
+      mobileDebugLog('warn', 'network', 'request failed', err);
+    }
     if (err instanceof ApiError) throw err;
     if (isAbortError(err)) {
       throw new ApiError('REQUEST_TIMEOUT', 0, i18n.t('apiErrors.requestTimeout'));
     }
-    if (err instanceof TypeError) {
-      // fetch 的网络层失败统一走类型化离线错误:RN 离线抛 "Network request failed"
-      // (不含 "fetch" 子串,旧分支匹配不到,英文原文会一路透传到 UI);浏览器
-      // (Web 预览)抛 "Failed to fetch",还可能是 CORS——只在 web 环境附加提示。
+    if (err instanceof TypeError || (err instanceof Error && isExpoAndroidDnsFailure(err.message))) {
       const webHint = typeof document !== 'undefined'
         ? i18n.t('apiErrors.networkUnavailableWebHint')
         : '';
@@ -111,24 +141,50 @@ export async function apiFetchRaw<T>(
     throw err;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
+    if (cancelRequest) opts.signal?.removeEventListener('abort', cancelRequest);
   }
 
-  // A late old-account response must not terminate the newly active account.
   opts.assertCurrent?.();
+  if (opts.signal?.aborted) throw requestAborted();
   if (!response.ok) {
     const error = readError(data);
-    const code = error.code ?? `HTTP_${response.status}`;
+    const code = relayAuth && response.status === 401
+      ? RELAY_CREDENTIAL_INVALID
+      : error.code ?? `HTTP_${response.status}`;
     if (response.status === 401 && code === 'ACCOUNT_UNAVAILABLE') {
       try {
         await accountUnavailableHandler?.();
       } catch {
-        // Preserve the original typed API error even if local cleanup fails.
       }
     }
-    throw new ApiError(code, response.status, error.message ?? i18n.t('apiErrors.requestFailed'), error.details);
+    const retryAt = (response.status === 429 || response.status === 503)
+      ? retryAfterDeadline(response)
+      : undefined;
+    if (response.status === 429 || response.status === 408 || response.status >= 500) {
+      mobileDebugLog('warn', 'network', 'http error', {
+        method: opts.method ?? 'GET',
+        path: redactApiPath(path),
+        status: response.status,
+        code,
+        elapsedMs: Date.now() - startedAt,
+        ...(retryAt !== undefined ? { retryAfterMs: Math.max(0, retryAt - Date.now()) } : {}),
+      });
+    }
+    throw new ApiError(code, response.status, error.message ?? i18n.t('apiErrors.requestFailed'), error.details, retryAt);
   }
 
   return data as T;
+}
+
+function redactApiPath(path: string): string {
+  const base = path.split('?')[0] ?? '';
+  return base
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id')
+    .replace(/\/\d{6,}(?=\/|$)/g, '/:id');
+}
+
+function requestAborted(): Error {
+  return Object.assign(new Error('Request cancelled'), { name: 'AbortError' });
 }
 
 function isAbortError(err: unknown): boolean {

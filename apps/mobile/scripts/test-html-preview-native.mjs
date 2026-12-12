@@ -1,5 +1,3 @@
-// macOS native integration: compiles the production Network listener, drives real TCP/HTTP,
-// and deletes every fixture/process. Does not require an installed mobile app or account.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';

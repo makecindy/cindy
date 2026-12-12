@@ -7,12 +7,10 @@ import {
   type CodeTokenKind,
 } from '@/session/codeHighlight';
 
-/** 取某 kind 的全部片段文本,便于断言"哪些东西被认成了什么"。 */
 function kindTexts(tokens: readonly CodeToken[], kind: CodeTokenKind): string[] {
   return tokens.filter((t) => t.kind === kind).map((t) => t.text);
 }
 
-/** 词法不能吞字:拼回原文必须逐字节等于输入。 */
 function assertLossless(source: string, language?: string): CodeToken[] {
   const tokens = tokenizeCode(source, language);
   expect(tokens.map((t) => t.text).join('')).toBe(source);
@@ -59,7 +57,6 @@ describe('tokenizeCode · 无损与基本分类', () => {
     const tokens = assertLossless('a = "未闭合\nconst b = 1', 'ts');
     const strings = kindTexts(tokens, 'string');
     expect(strings).toEqual(['"未闭合']);
-    // 下一行仍能正常识别关键字
     expect(kindTexts(tokens, 'keyword')).toContain('const');
   });
 
@@ -89,7 +86,6 @@ describe('tokenizeCode · 无损与基本分类', () => {
   it('json 不把 // 当注释(JSON 无注释语法),url 里的 // 也不吞', () => {
     const tokens = assertLossless('{"u": "http://a.com"}', 'json');
     expect(kindTexts(tokens, 'comment')).toEqual([]);
-    // "u" 后紧跟 `:` → 属性名;值仍是 string(见「属性名」一组断言)。
     expect(kindTexts(tokens, 'property')).toEqual(['"u"']);
     expect(kindTexts(tokens, 'string')).toEqual(['"http://a.com"']);
   });
@@ -103,7 +99,6 @@ describe('tokenizeCode · 无损与基本分类', () => {
 
   it('相邻同类片段被合并,不产生碎片节点', () => {
     const tokens = tokenizeCode('a b c d', 'ts');
-    // 全是 plain,应合并成 1 个 token
     expect(tokens).toHaveLength(1);
     expect(tokens[0]).toEqual({ text: 'a b c d', kind: 'plain' });
   });
@@ -124,7 +119,6 @@ describe('tokenizeCode · 属性名(hljs attr 对应类)', () => {
     expect(kindTexts(tokens, 'property')).toEqual(
       expect.arrayContaining(['markdownInlineCode', 'fontFamily', 'fontSize']),
     );
-    // 值侧的标识符不该被误染
     expect(kindTexts(tokens, 'property')).not.toContain('monoFont');
   });
 
@@ -154,14 +148,6 @@ describe('tokenizeCode · 属性名(hljs attr 对应类)', () => {
   });
 });
 
-/**
- * 着色预算守护。
- *
- * 每个非 plain token 在聊天流都会变成一个嵌套原生 Text(iOS selectable 路径上是
- * UITextView 家族子节点),外层横向 ScrollView 不虚拟化,所以 token 数 = 挂载成本;
- * 流式期间整块还会随每个 chunk 重新分词并重新挂载。所以 token 数必须有上界,
- * 而不是"通常也不会那么长"。超预算时退回纯文本 —— 那正是本 PR 之前的形态。
- */
 describe('tokenizeCode · 大代码块的着色预算', () => {
   it('超长源码整块退回单个 plain token(连分词都不做)', () => {
     const long = 'const a = 1; // c\n'.repeat(
@@ -184,8 +170,6 @@ describe('tokenizeCode · 大代码块的着色预算', () => {
   });
 
   it('token 极密的短源码按 token 数收口,剩余部分并成 plain', () => {
-    // 每组 `a1:1,` 都产出 property + number 等多个 token,长度远小于 maxSource,
-    // 靠 maxTokens 兜住。
     let dense = '';
     for (let n = 0; dense.length < CODE_HIGHLIGHT_LIMITS.maxSource - 20; n += 1) {
       dense += `a${n}:${n},`;
@@ -193,22 +177,11 @@ describe('tokenizeCode · 大代码块的着色预算', () => {
     expect(dense.length).toBeLessThanOrEqual(CODE_HIGHLIGHT_LIMITS.maxSource);
 
     const tokens = assertLossless(dense, 'ts');
-    // 收口后允许再多一个 plain 收尾 token。
     expect(tokens.length).toBeLessThanOrEqual(CODE_HIGHLIGHT_LIMITS.maxTokens + 1);
     expect(tokens[tokens.length - 1].kind).toBe('plain');
   });
 });
 
-/**
- * 源码级守护(不是纯函数测试):代码块的语法着色 span 必须经 `spanFor()` 取组件。
- *
- * 为什么值得单独守:块可选中且在 iOS 时,代码块外层是原生 UITextView,它只接受
- * UITextView 家族的子节点 —— 传普通 RN `Text` 会让所有着色 span **静默消失**
- * (代码里的属性名、关键字直接从画面上不见,不报错、不警告)。这类问题 typecheck
- * 与全部单测都抓不到,只有实机能发现(2026-07 实际踩过一次)。mobile 当前没有 RN
- * 组件渲染测试设施(引入需要新 devDependency,可能动 runtime fingerprint),因此
- * 退一步用源码断言兜住最关键的一条:调用点不许绕开 spanFor。
- */
 describe('代码块着色 span 的取用方式(源码守护)', () => {
   it('HighlightedCodeText 的调用点必须用 spanFor(...) 提供 SpanComponent', async () => {
     const { readFile } = await import('node:fs/promises');

@@ -1,16 +1,19 @@
+/** @vitest-environment jsdom */
+
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildGhostPluginSettingsThemeCss,
+  buildGhostMainViewThemeCss,
   buildGhostSettingsThemeCss,
   buildGhostThemeCss,
   buildGhostThemeVarsBlock,
   createGhostThemeInjector,
   isSafeGhostThemeValue,
+  observeHostTheme,
   type ThemeInjectableWebview,
 } from '../ghostPanelTheme';
 
-/** insertCSS / removeInsertedCSS 的记录型 mock(key 自增)。 */
 function mockWebview(): ThemeInjectableWebview & {
   insertCSS: ReturnType<typeof vi.fn>;
   removeInsertedCSS: ReturnType<typeof vi.fn>;
@@ -22,8 +25,56 @@ function mockWebview(): ThemeInjectableWebview & {
   };
 }
 
-/** 让 insertCSS 的 then 回调落地。 */
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+
+it.each(['light', 'dark'].flatMap(scheme =>
+  ['data-wallpaper-active', 'data-desktop-background'].map(attribute => [scheme, attribute]),
+))('main-view canvas follows the background without fading controls (%s, %s)', async (scheme, attribute) => {
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  const guest = frame.contentWindow!;
+  guest.document.head.innerHTML = '<style>html, body { background-color: rgb(30, 30, 30); } input { background-color: rgb(60, 60, 60); }</style>';
+  guest.document.body.innerHTML = '<input>';
+  document.documentElement.style.colorScheme = scheme;
+  let key = 0;
+  const styles = new Map<string, HTMLStyleElement>();
+  const injector = createGhostThemeInjector({
+    async insertCSS(css) {
+      const style = guest.document.createElement('style');
+      style.textContent = css;
+      guest.document.head.append(style);
+      const id = String(++key);
+      styles.set(id, style);
+      return id;
+    },
+    async removeInsertedCSS(id) { styles.get(id)?.remove(); styles.delete(id); },
+  }, buildGhostMainViewThemeCss);
+  const unobserve = observeHostTheme(injector.inject);
+  const background = (element: Element) => guest.getComputedStyle(element).backgroundColor;
+  try {
+    injector.onDomReady();
+    await flush();
+    const canvas = guest.document.documentElement;
+    const body = guest.document.body;
+    const input = body.querySelector('input')!;
+    const original = [background(canvas), background(body), background(input)];
+    document.documentElement.setAttribute(attribute, 'true');
+    await flush();
+    expect(background(canvas)).toBe('rgba(0, 0, 0, 0)');
+    expect(background(body)).toBe('rgba(0, 0, 0, 0)');
+    expect(background(input)).toBe(original[2]);
+    expect(styles.size).toBe(1);
+    document.documentElement.removeAttribute(attribute);
+    await flush();
+    expect([background(canvas), background(body), background(input)]).toEqual(original);
+  } finally {
+    unobserve();
+    injector.dispose();
+    frame.remove();
+    document.documentElement.removeAttribute(attribute);
+    document.documentElement.style.colorScheme = '';
+  }
+});
 
 describe('createGhostThemeInjector · webview 主题注入状态机', () => {
   it('token 文本没变就不重复灌(换肤监听误触发去重)', async () => {
@@ -52,14 +103,11 @@ describe('createGhostThemeInjector · webview 主题注入状态机', () => {
   it('回归:dom-ready(拖动换位触发整页重载)后即使 css 未变也必须重灌', async () => {
     const webview = mockWebview();
     const injector = createGhostThemeInjector(webview, () => 'same-css');
-    injector.onDomReady(); // 首载
+    injector.onDomReady();
     await flush();
-    // 拖动面板 → DOM reparent → Electron 整页重载 → dom-ready 再触发;
-    // 旧 insertCSS 已随旧页面蒸发,若被去重挡住,面板背景色全丢(2026-07-11 实撞)。
     injector.onDomReady();
     await flush();
     expect(webview.insertCSS).toHaveBeenCalledTimes(2);
-    // 旧 key 属于已销毁的旧页面,不该对新页面调 removeInsertedCSS(白做且可能误删)。
     expect(webview.removeInsertedCSS).not.toHaveBeenCalled();
   });
 
@@ -71,6 +119,77 @@ describe('createGhostThemeInjector · webview 主题注入状态机', () => {
     injector.onDomReady();
     await flush();
     expect(webview.insertCSS).not.toHaveBeenCalled();
+  });
+
+  it('旧请求失败不会让已注入的相同主题失去去重', async () => {
+    const webview = mockWebview();
+    const first = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(first.promise);
+    let css = 'light';
+    const injector = createGhostThemeInjector(webview, () => css);
+    injector.inject();
+    css = 'dark';
+    injector.inject();
+    await flush();
+    css = 'light';
+    injector.inject();
+    await flush();
+
+    first.reject(new Error('Guest detached'));
+    await flush();
+    injector.inject();
+
+    expect(webview.insertCSS).toHaveBeenCalledTimes(3);
+  });
+
+  it('旧请求晚于新主题完成时只移除旧请求的样式', async () => {
+    const webview = mockWebview();
+    const first = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(first.promise);
+    let css = 'light';
+    const injector = createGhostThemeInjector(webview, () => css);
+    injector.inject();
+    css = 'dark';
+    injector.inject();
+    await flush();
+
+    first.resolve('old-key');
+    await flush();
+
+    expect(webview.removeInsertedCSS).toHaveBeenCalledExactlyOnceWith('old-key');
+  });
+
+  it('旧页面的注入结果不会移除新页面的样式', async () => {
+    const webview = mockWebview();
+    const previousDocument = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(previousDocument.promise);
+    const injector = createGhostThemeInjector(webview, () => 'light');
+    injector.onDomReady();
+    injector.onDomReady();
+    await flush();
+
+    previousDocument.resolve('old-document-key');
+    await flush();
+
+    expect(webview.removeInsertedCSS).not.toHaveBeenCalled();
+  });
+
+  it('insertCSS 同步抛出未附着异常时不外泄，且附着后可重试注入', async () => {
+    const webview = mockWebview();
+    webview.insertCSS
+      .mockImplementationOnce(() => {
+        throw new Error(
+          'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+        );
+      })
+      .mockResolvedValueOnce('key-1');
+    const injector = createGhostThemeInjector(webview, () => 'body { color: red; }');
+
+    expect(() => injector.inject()).not.toThrow();
+    await flush();
+    expect(() => injector.inject()).not.toThrow();
+    await flush();
+    expect(webview.insertCSS).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -96,13 +215,6 @@ describe('isSafeGhostThemeValue · 注入值合法性守卫(纵深防御)', () =
   });
 });
 
-/**
- * 本测试文件跑 node 环境:变量块读 :root 的 getComputedStyle 打桩即可,断言
- * 对象只是基线字符串(fallback 链写法),与 DOM 无关。
- *
- * classList 必须一并打桩:readHostColorScheme 在 computed color-scheme 缺失或
- * 为多值形态时回落到 root 的 dark class(applyTheme 与它同步 toggle,同源信号)。
- */
 function withDomStubs(
   run: () => void,
   opts: { colorScheme?: string; dark?: boolean; tokenValue?: (token: string) => string } = {},
@@ -133,7 +245,6 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
   it('panel-bg 已进 Ghost 注入白名单:读到现值时注入块含 --panel-bg(历史幽灵补注册后,沙箱面板与宿主同源)', () => {
     withDomStubs(
       () => {
-        // panel-bg 在白名单 → 注入块显式下发(此前被刻意排除,沙箱只能靠 body fallback)
         expect(buildGhostThemeCss()).toContain('--panel-bg: var(--surface)');
       },
       { tokenValue: (token) => (token === '--panel-bg' ? 'var(--surface)' : '') },
@@ -150,6 +261,30 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
       {
         tokenValue: (token) =>
           token === '--motion-fast' ? '150ms' : token === '--motion-spinner-cycle' ? '1000ms' : '',
+      },
+    );
+  });
+
+  it('向插件沙箱页透传 --focus-ring-soft，使插件表单可复用柔和聚焦环', () => {
+    withDomStubs(
+      () => {
+        for (const css of [
+          buildGhostThemeVarsBlock(),
+          buildGhostThemeCss(),
+          buildGhostSettingsThemeCss(),
+          buildGhostPluginSettingsThemeCss(),
+        ]) {
+          expect(css).toContain('--focus-ring: #417CDD;');
+          expect(css).toContain('--focus-ring-soft: rgba(65, 124, 221, 0.5);');
+        }
+      },
+      {
+        tokenValue: (token) =>
+          token === '--focus-ring'
+            ? '#417CDD'
+            : token === '--focus-ring-soft'
+              ? 'rgba(65, 124, 221, 0.5)'
+              : '',
       },
     );
   });
@@ -174,14 +309,6 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
   });
 });
 
-/**
- * 回归:意识沙箱页的明暗档必须显式下发(color-scheme 不跨文档继承)。
- *
- * 不下发的后果是 Chromium 按 light 处理 guest 文档:卡片 iframe 拿到一张**不透明
- * 白 canvas**,于是"不铺底色 = 透明画布"的全出血卡在暗色主题下整张变白、且切主题
- * 不变(白来自 UA,不是任何 token);面板 / 设置区 webview 虽有基线底色不露白,但
- * 原生控件(滚动条、input / select、日期选择器)会停在浅色档。xd-mivo 实撞。
- */
 describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   it('宿主 root 是 dark → 变量块下发 color-scheme: dark', () => {
     withDomStubs(
@@ -202,7 +329,6 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   });
 
   it('computed 值不可直接下发时(normal / 多值 / 缺失)回落 root 的 dark class', () => {
-    // 'normal' = 尚未 applyTheme;'light dark' = 未来的多值形态;undefined = 属性缺失。
     for (const colorScheme of ['normal', 'light dark', undefined]) {
       withDomStubs(
         () => {
@@ -246,11 +372,18 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
     );
   });
 
+  it('lets the plugin detail card show through the default guest canvas', () => {
+    withDomStubs(() => {
+      const detail = buildGhostPluginSettingsThemeCss();
+      expect(detail).toContain(':where(html, body) { background-color: transparent; }');
+      expect(detail).not.toContain('background:');
+      expect(buildGhostSettingsThemeCss()).toContain('background: var(--settings-theme-card-bg, var(--surface))');
+    });
+  });
+
   it('token 全空也不产出空变量块:卡片 srcDoc 按非空决定是否注 <style>,空了明暗档就丢', () => {
     withDomStubs(
       () => {
-        // buildCardSrcDoc 的 `themeVars ? <style> : ''` —— 变量块为空即整段不注入,
-        // 明暗档随之丢失、白 canvas 回归。color-scheme 恒在保证它永不为空。
         expect(buildGhostThemeVarsBlock().trim()).not.toBe(':root {  }');
         expect(buildGhostThemeVarsBlock()).toContain('color-scheme: light;');
       },
@@ -276,7 +409,6 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   });
 });
 
-/** 在给定明暗档下取一次注入 CSS(stub 只在同步调用期内生效)。 */
 function withCapturedCss(build: () => string, colorScheme: string): string {
   let css = '';
   withDomStubs(

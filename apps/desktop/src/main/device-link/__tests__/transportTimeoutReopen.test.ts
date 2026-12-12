@@ -37,9 +37,6 @@ describe('shouldAbortTransportTimeoutReopen', () => {
     expect(shouldAbortTransportTimeoutReopen({ ...base, clientOnline: false })).toBe(true);
     expect(shouldAbortTransportTimeoutReopen({ ...base, isOwner: false })).toBe(true);
     expect(shouldAbortTransportTimeoutReopen({ ...base, controlDisabledLocally: true })).toBe(true);
-    // 互控且仅反向撤权(本机 revokedControllers 含对方 = 对方不能控制本机):
-    // 与本机主动控制对方无关,输入契约上根本不存在该维度——重建照常。
-    // (目标侧撤销本机控制权走入站 link-close('revoked') → cancel,见下组。)
     const keys = Object.keys(base);
     expect(keys).toEqual([
       'clientOnline',
@@ -79,11 +76,10 @@ describe('每次尝试前复查授权(而非只在 trigger 时过一次)', () =>
     await vi.advanceTimersByTimeAsync(0);
     expect(reopen).toHaveBeenCalledTimes(1);
 
-    // 用户关掉最后一个远程会话窗口 / 退订最后一个 topic
     intent = false;
     await vi.advanceTimersByTimeAsync(500);
-    expect(reopen).toHaveBeenCalledTimes(1); // 复查失败 → 不再尝试
-    expect(loop.isActive('dev-a')).toBe(false); // 循环已终止
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(loop.isActive('dev-a')).toBe(false);
   });
 });
 
@@ -131,17 +127,14 @@ describe('createTransportTimeoutReopenLoop', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(reopen).toHaveBeenCalledTimes(1);
 
-    // 第 1 次失败 → 1s 后重试
     await vi.advanceTimersByTimeAsync(1_000);
     expect(reopen).toHaveBeenCalledTimes(2);
 
-    // 第 2 次失败 → 2s 后重试(指数退避)
     await vi.advanceTimersByTimeAsync(1_999);
     expect(reopen).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     expect(reopen).toHaveBeenCalledTimes(3);
 
-    // 第 3 次成功 → 终止,不再重试
     await vi.advanceTimersByTimeAsync(60_000);
     expect(reopen).toHaveBeenCalledTimes(3);
     expect(loop.isActive('dev-a')).toBe(false);
@@ -158,12 +151,11 @@ describe('createTransportTimeoutReopenLoop', () => {
 
     loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
-    loop.trigger('dev-a'); // 退避等待中重复触发
+    loop.trigger('dev-a');
     loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(reopen).toHaveBeenCalledTimes(2); // 只有原循环的两次,没有并行链
+    expect(reopen).toHaveBeenCalledTimes(2);
 
-    // 不同设备互不影响
     loop.trigger('dev-b');
     await vi.advanceTimersByTimeAsync(0);
     expect(reopen).toHaveBeenCalledWith('dev-b');
@@ -186,11 +178,10 @@ describe('createTransportTimeoutReopenLoop', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(reopen).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(reopen).toHaveBeenCalledTimes(2); // 耗尽,不再重试
+    expect(reopen).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('gave up'));
     expect(loop.isActive('dev-a')).toBe(false);
 
-    // 耗尽不是永久拉黑:下一个 transport-timeout 可以重新起循环
     loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
     expect(reopen).toHaveBeenCalledTimes(3);
@@ -201,7 +192,7 @@ describe('createTransportTimeoutReopenLoop', () => {
     let calls = 0;
     const reopen = vi.fn((): Promise<unknown> => {
       calls += 1;
-      if (calls === 1) throw new Error('sync throw'); // 同步抛(非 rejection)
+      if (calls === 1) throw new Error('sync throw');
       if (calls === 2) return Promise.reject(new Error('async fail'));
       return Promise.resolve(undefined);
     });
@@ -212,12 +203,12 @@ describe('createTransportTimeoutReopenLoop', () => {
       maxAttempts: 5,
     });
 
-    loop.trigger('dev-a'); // 第 1 次:同步 throw → 应进退避分支
+    loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
-    expect(loop.isActive('dev-a')).toBe(true); // 没有因未捕获异常中断,循环存活
+    expect(loop.isActive('dev-a')).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(100); // 第 2 次:异步失败
-    await vi.advanceTimersByTimeAsync(200); // 第 3 次:成功 → 收口
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(200);
     expect(reopen).toHaveBeenCalledTimes(3);
     expect(loop.isActive('dev-a')).toBe(false);
   });
@@ -234,29 +225,26 @@ describe('createTransportTimeoutReopenLoop', () => {
       maxAttempts: 3,
     });
 
-    loop.trigger('dev-a'); // 第 1 代 attempt#1 in-flight → pending[0]
+    loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
     loop.cancel('dev-a');
-    loop.trigger('dev-a'); // 第 2 代 attempt#1 in-flight → pending[1]
+    loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
     expect(reopen).toHaveBeenCalledTimes(2);
 
-    // 旧代失败晚到:不得 finish 新代 entry,也不得为旧代再排定时器
     pending[0].reject(new Error('stale failure'));
     await vi.advanceTimersByTimeAsync(0);
     expect(loop.isActive('dev-a')).toBe(true);
 
-    // 新代失败 → 其退避计时器仍然生效(未被旧代回调清掉)
     pending[1].reject(new Error('busy'));
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(100);
-    expect(reopen).toHaveBeenCalledTimes(3); // 第 2 代 attempt#2 → pending[2]
+    expect(reopen).toHaveBeenCalledTimes(3);
 
-    // 旧代**成功**晚到的变体:同样不得删掉新代 entry
     loop.cancel('dev-a');
-    loop.trigger('dev-a'); // 第 3 代 attempt#1 → pending[3]
+    loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
-    pending[2].resolve(); // 第 2 代 attempt#2 的晚到成功
+    pending[2].resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(loop.isActive('dev-a')).toBe(true);
     loop.dispose();
@@ -272,7 +260,6 @@ describe('createTransportTimeoutReopenLoop', () => {
       maxAttempts: 10,
     });
 
-    // 退避等待期间 abort 条件成立 → 下一轮尝试前终止
     loop.trigger('dev-a');
     await vi.advanceTimersByTimeAsync(0);
     abort = true;
@@ -280,7 +267,6 @@ describe('createTransportTimeoutReopenLoop', () => {
     expect(reopen).toHaveBeenCalledTimes(1);
     expect(loop.isActive('dev-a')).toBe(false);
 
-    // cancel 立即终止
     abort = false;
     loop.trigger('dev-b');
     await vi.advanceTimersByTimeAsync(0);
@@ -288,7 +274,6 @@ describe('createTransportTimeoutReopenLoop', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(reopen.mock.calls.filter(([d]) => d === 'dev-b')).toHaveLength(1);
 
-    // dispose 终止全部
     loop.trigger('dev-c');
     loop.trigger('dev-d');
     await vi.advanceTimersByTimeAsync(0);

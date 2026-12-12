@@ -70,7 +70,6 @@ describe('withOpenCodeGoSessionHeader', () => {
         },
         { providerId: 'opencode-go', upstream: 'https://opencode.ai/zen/go/v1' },
       );
-      // 两个非空同名键同样只能留一个（保留首见拼写），否则 fetch 合并出 `', <value>'`。
       expect(
         Object.keys(headers!).filter((key) => key.toLowerCase() === 'x-opencode-session'),
       ).toEqual(['X-OpenCode-Session']);
@@ -95,7 +94,6 @@ describe('withOpenCodeGoSessionHeader', () => {
     );
     expect(headers?.['x-opencode-session']).toMatch(/^[0-9a-f-]{36}$/);
     expect(headers?.['x-custom']).toBe('1');
-    // 其它预设身份 + 非 Go 地址不应被误判。
     expect(
       withOpenCodeGoSessionHeader(undefined, {
         providerId: 'claude-proxy',
@@ -112,7 +110,6 @@ describe('withOpenCodeGoSessionHeader', () => {
           { [name]: configured, 'x-custom': '1' },
           { providerId: 'opencode-go', upstream: 'https://opencode.ai/zen/go/v1' },
         );
-        // 同名不同拼写只能留一个，否则 fetch 会合并成 `', <uuid>'` 非法复合值。
         expect(
           Object.keys(headers!).filter((key) => key.toLowerCase() === 'x-opencode-session'),
         ).toEqual(['x-opencode-session']);

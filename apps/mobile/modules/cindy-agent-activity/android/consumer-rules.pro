@@ -1,0 +1,2 @@
+-keep class app.cindy.agentactivity.CindyAgentActivityModule { *; }
+-keep class app.cindy.agentactivity.AgentActivityDelivery { *; }

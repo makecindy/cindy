@@ -26,8 +26,8 @@ describe('QuotaBar', () => {
   });
 
   it.each([
-    { usedPercent: 70, expected: 'normal' },
-    { usedPercent: 71, expected: 'warn' },
+    { usedPercent: 69.9, expected: 'normal' },
+    { usedPercent: 70, expected: 'warn' },
     { usedPercent: 89.9, expected: 'warn' },
     { usedPercent: 90, expected: 'crit' },
     { usedPercent: 100, expected: 'crit' },
@@ -38,8 +38,8 @@ describe('QuotaBar', () => {
   });
 
   it.each([
-    { usedPercent: 70, expected: 'normal' },
-    { usedPercent: 71, expected: 'warn' },
+    { usedPercent: 69.9, expected: 'normal' },
+    { usedPercent: 70, expected: 'warn' },
     { usedPercent: 89.9, expected: 'warn' },
     { usedPercent: 90, expected: 'crit' },
     { usedPercent: 100, expected: 'crit' },
@@ -87,6 +87,19 @@ describe('QuotaBar', () => {
     expect(progressbar.getAttribute('aria-valuemin')).toBe('0');
     expect(progressbar.getAttribute('aria-valuemax')).toBe('100');
     expect(progressbar.getAttribute('aria-valuenow')).toBe('43');
+  });
+
+  it('renders an upper cycle layer only when showRemaining and cycleRemainingPercent exceeds usable remaining', () => {
+    const { container, rerender } = render(
+      <QuotaBar usedPercent={85} showRemaining cycleRemainingPercent={64} ariaLabel="混合配额" />,
+    );
+    const layer = container.querySelector('[data-quota-cycle-layer]') as HTMLElement | null;
+    expect(layer).not.toBeNull();
+    expect(layer?.getAttribute('data-quota-cycle-layer')).toBe('64');
+    expect(layer?.style.width).toBe('64%');
+
+    rerender(<QuotaBar usedPercent={36} showRemaining cycleRemainingPercent={64} ariaLabel="混合配额" />);
+    expect(container.querySelector('[data-quota-cycle-layer]')).toBeNull();
   });
 
   it('Light / Dark 都将额度条收敛到已批准语义色', () => {

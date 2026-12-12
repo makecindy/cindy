@@ -49,7 +49,6 @@ describe("personal message bubble appearance", () => {
     }
   });
   it("keeps every text role drawn in the bubble readable, tinting only as far as needed", () => {
-    // Body, secondary and inline-code text of the mobile themes (light / dark).
     const roles = {
       light: ["#0F0F0F", "#4D4D4A", "#686864"],
       dark: ["#EDEDED", "#BDBDBD", "#999999"],
@@ -77,7 +76,6 @@ describe("personal message bubble appearance", () => {
         }
       }
     }
-    // A color that already reads well keeps its full tint.
     expect(resolveUserBubbleColors("sage", "light", roles.light)).toEqual(
       resolveUserBubbleColors("sage", "light"),
     );

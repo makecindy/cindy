@@ -117,7 +117,6 @@ describe('Main-owned progress in the doctor card', () => {
     const runId = startMakeDoctor(onReport, {
       executeDesktopCommand,
       onDesktopCommandTriggered: (handler) => {
-        // Insert the message before Main can emit any progress.
         expect([...reports.values()]).toMatchObject([{ status: 'running', platform: '' }]);
         listener = handler;
         return unsubscribe;
@@ -126,7 +125,6 @@ describe('Main-owned progress in the doctor card', () => {
     expect(executeDesktopCommand).toHaveBeenCalledWith('cindy-make-doctor', { doctorRunId: runId });
     expect(getMakeDoctorReport(runId)).toMatchObject({ status: 'running', platform: 'win32' });
     expect(getMakeDoctorReport('another-run')).toBeUndefined();
-    // Final push may be missed when the view changes; the returned result is authoritative.
     complete!({ success: true, doctorReport: done(runId) });
     await vi.waitFor(() => expect(getMakeDoctorReport(runId)?.status).toBe('completed'));
     expect(unsubscribe).toHaveBeenCalledTimes(1);

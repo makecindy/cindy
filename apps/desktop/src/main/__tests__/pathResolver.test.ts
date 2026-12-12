@@ -1,15 +1,4 @@
-/**
- * pathResolver.test.ts
- * ---------------------------------------------------------------------------
- * Unit tests for the markdown-monorepo-resolve smart path resolver.
- *
- * These tests build a small fixture directory tree under os.tmpdir and drive
- * the BFS / cache against real filesystem operations. We don't mock fs because
- * the whole point of this resolver is filesystem behavior — a mock would just
- * re-implement what we're trying to verify.
- */
-
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,6 +62,19 @@ describe('bfsFindBySuffix', () => {
     expect(matches).toEqual([real]);
   });
 
+  it.each([
+    ['renders/out/clip.mp4', ['film/renders/out/clip.mp4']],
+    ['out/clip.mp4', []],
+  ])('enters an ignored directory only where %s names it', (href, expected) => {
+    write('film/renders/out/clip.mp4');
+    write('film/out/clip.mp4');
+    write('web/out/renders/out/clip.mp4');
+
+    expect(bfsFindBySuffix(workspace, href)).toEqual(
+      expected.map((rel) => path.join(workspace, rel)),
+    );
+  });
+
   it('respects maxCandidates and stops early', () => {
     write('a/foo.ts');
     write('b/foo.ts');
@@ -84,10 +86,6 @@ describe('bfsFindBySuffix', () => {
   });
 
   it('respects maxDepth — files past the depth limit are not found', () => {
-    // workspace -> level1 -> level2 -> level3 -> deep.tsx
-    // Depth in the BFS counts directory descents from root. With maxDepth: 2,
-    // we descend root -> level1 (depth 1) -> level2 (depth 2), and stop
-    // entering deeper directories — so level3/deep.tsx is unreachable.
     write('level1/level2/level3/deep.tsx');
 
     const matchesDeep = bfsFindBySuffix(workspace, 'deep.tsx', { maxDepth: 2 });
@@ -121,9 +119,9 @@ describe('bfsFindBySuffix', () => {
 
 describe('safeDecodeHrefForLookup', () => {
   it('allows encoded separators only when they decode to a Windows absolute path', () => {
-    expect(_pathResolverTesting.safeDecodeHrefForLookup(
-      'C:%5CUsers%5Cme%5Chello%20world.pdf',
-    )).toBe('C:\\Users\\me\\hello world.pdf');
+    expect(
+      _pathResolverTesting.safeDecodeHrefForLookup('C:%5CUsers%5Cme%5Chello%20world.pdf'),
+    ).toBe('C:\\Users\\me\\hello world.pdf');
     expect(_pathResolverTesting.safeDecodeHrefForLookup('safe%2Fsecret.txt')).toBeNull();
   });
 });
@@ -243,10 +241,7 @@ describe('resolveWorkspacePath', () => {
   it('returns none for URL-scheme href', async () => {
     write('apps/desktop/src/App.tsx');
 
-    const r = await resolveWorkspacePath(
-      'https://example.com/src/App.tsx',
-      workspace,
-    );
+    const r = await resolveWorkspacePath('https://example.com/src/App.tsx', workspace);
     expect(r.status).toBe('none');
   });
 
@@ -257,6 +252,33 @@ describe('resolveWorkspacePath', () => {
       status: 'none',
       candidates: [],
     });
+  });
+
+  it('resolves a URI-pathname Windows drive href (/D:/x)', async () => {
+    const target = write('docs/app.tsx');
+    if (process.platform === 'win32') {
+      const driveHref = `/${target.replace(/\\/g, '/')}`;
+      await expect(resolveWorkspacePath(driveHref, workspace)).resolves.toEqual({
+        status: 'unique',
+        candidates: [target.replace(/\\/g, '/')],
+        kind: 'file',
+      });
+      await expect(resolveWorkspacePath('/C:', workspace)).resolves.toEqual({
+        status: 'unique',
+        candidates: ['C:/'],
+        kind: 'directory',
+      });
+    } else {
+      write('D:/app.tsx');
+      await expect(resolveWorkspacePath('/D:/app.tsx', workspace)).resolves.toEqual({
+        status: 'none',
+        candidates: [],
+      });
+      await expect(resolveWorkspacePath('/D:', workspace)).resolves.toEqual({
+        status: 'none',
+        candidates: [],
+      });
+    }
   });
 
   it('returns none for href with newline', async () => {
@@ -299,6 +321,21 @@ describe('resolveWorkspacePath', () => {
 });
 
 describe('resolveWorkspacePathCached', () => {
+  it('refreshes a restored file immediately despite a batch-cached miss', async () => {
+    const href = 'report.pdf';
+    expect((await resolveWorkspacePathBatchCached([href], workspace))[href].status).toBe('none');
+    const target = write(href, 'restored');
+    expect((await resolveWorkspacePathCached(href, workspace)).status).toBe('none');
+    expect(await resolveWorkspacePathCached(href, workspace, { refresh: true })).toEqual({
+      status: 'unique',
+      candidates: [target],
+      kind: 'file',
+    });
+    expect((await resolveWorkspacePathBatchCached([href], workspace))[href].candidates).toEqual([
+      target,
+    ]);
+  });
+
   it('returns the same result on repeated calls (cache hit)', async () => {
     const target = write('apps/desktop/src/App.tsx');
 
@@ -306,8 +343,6 @@ describe('resolveWorkspacePathCached', () => {
     expect(r1.status).toBe('unique');
     expect(r1.candidates).toEqual([target]);
 
-    // Delete the file — a fresh BFS would now return 'none', so a stable
-    // 'unique' on the second call proves the cache short-circuited fs.
     fs.rmSync(target);
     const r2 = await resolveWorkspacePathCached('src/App.tsx', workspace);
     expect(r2).toEqual(r1);
@@ -327,6 +362,43 @@ describe('resolveWorkspacePathCached', () => {
 });
 
 describe('bfsFindManyBySuffix (single-walk multi-href)', () => {
+  it('finishes all candidate buckets before yielding over unrelated entries', async () => {
+    const entries = [
+      'foo.ts',
+      'bar.ts',
+      ...Array.from({ length: 512 }, (_, i) => `other-${i}.ts`),
+    ].map((name) => ({ name, isFile: () => true, isDirectory: () => false }) as fs.Dirent);
+    const read = vi.spyOn(fs.promises, 'readdir').mockResolvedValue(entries as never);
+    const turns: Array<() => void> = [];
+    const yieldTurn = vi
+      .spyOn(globalThis, 'setImmediate')
+      .mockImplementation((callback, ...args) => {
+        turns.push(() => callback(...args));
+        return {} as NodeJS.Immediate;
+      });
+    const lookup = bfsFindManyBySuffix(workspace, ['foo.ts', 'bar.ts'], { maxCandidates: 1 });
+    try {
+      const result = await Promise.race([
+        lookup,
+        Promise.resolve()
+          .then(() => Promise.resolve())
+          .then(() => 'still waiting'),
+      ]);
+      expect(result).toEqual(
+        new Map([
+          ['foo.ts', [path.join(workspace, 'foo.ts')]],
+          ['bar.ts', [path.join(workspace, 'bar.ts')]],
+        ]),
+      );
+      expect(yieldTurn).not.toHaveBeenCalled();
+    } finally {
+      for (const turn of turns) turn();
+      await lookup;
+      read.mockRestore();
+      yieldTurn.mockRestore();
+    }
+  });
+
   it('resolves several hrefs in one walk', async () => {
     const a = write('apps/desktop/src/App.tsx');
     const b = write('apps/server/src/index.ts');
@@ -354,6 +426,17 @@ describe('bfsFindManyBySuffix (single-walk multi-href)', () => {
     expect(found.get('src/App.tsx')).toEqual([real]);
   });
 
+  it('keeps an ignored directory one href names closed to the other hrefs', async () => {
+    write('film/renders/out/other.mp4');
+    write('film/renders/out/clip.mp4');
+    write('docs/clip.mp4');
+    const hrefs = ['renders/out/other.mp4', 'clip.mp4', 'out/clip.mp4'];
+
+    const found = await bfsFindManyBySuffix(workspace, hrefs);
+    expect(found.get('clip.mp4')).toEqual([path.join(workspace, 'docs/clip.mp4')]);
+    for (const href of hrefs) expect(found.get(href)).toEqual(bfsFindBySuffix(workspace, href));
+  });
+
   it('caps each bucket independently at maxCandidates', async () => {
     write('a/foo.ts');
     write('b/foo.ts');
@@ -377,6 +460,18 @@ describe('resolveWorkspacePathBatch', () => {
     expect(out['src/App.tsx']).toEqual({ status: 'unique', candidates: [direct], kind: 'file' });
     expect(out['src/deep.tsx']).toEqual({ status: 'unique', candidates: [nested], kind: 'file' });
     expect(out['ghost/x.ts']).toEqual({ status: 'none', candidates: [] });
+  });
+
+  it('finds a file under an output directory named by the href (real resolver)', async () => {
+    const real = write('chaoshan-film/renders2d/out/seg3_2d_v1.mp4');
+    write('chaoshan-film/out/seg3_2d_v1.mp4');
+
+    const result = await resolveWorkspacePathBatch(['renders2d/out/seg3_2d_v1.mp4'], workspace);
+    expect(result['renders2d/out/seg3_2d_v1.mp4']).toEqual({
+      status: 'unique',
+      candidates: [real],
+      kind: 'file',
+    });
   });
 
   it('decodes percent-encoded hrefs in batch mode', async () => {
@@ -452,13 +547,32 @@ describe('resolveWorkspacePathBatch', () => {
   });
 
   it('returns none when decoding would turn href into a URL-scheme target in batch mode', async () => {
-    expect(_pathResolverTesting.safeDecodeHrefForLookup('https%3A//example.com/batch.pdf')).toBeNull();
+    expect(
+      _pathResolverTesting.safeDecodeHrefForLookup('https%3A//example.com/batch.pdf'),
+    ).toBeNull();
 
     const out = await resolveWorkspacePathBatch(['https%3A//example.com/batch.pdf'], workspace);
     expect(out['https%3A//example.com/batch.pdf']).toEqual({
       status: 'none',
       candidates: [],
     });
+  });
+
+  it('resolves a URI-pathname Windows drive href (/D:/x)', async () => {
+    const target = write('docs/app.tsx');
+    if (process.platform === 'win32') {
+      const driveHref = `/${target.replace(/\\/g, '/')}`;
+      const out = await resolveWorkspacePathBatch([driveHref], workspace);
+      expect(out[driveHref]).toEqual({
+        status: 'unique',
+        candidates: [target.replace(/\\/g, '/')],
+        kind: 'file',
+      });
+    } else {
+      write('D:/app.tsx');
+      const out = await resolveWorkspacePathBatch(['/D:/app.tsx'], workspace);
+      expect(out['/D:/app.tsx']).toEqual({ status: 'none', candidates: [] });
+    }
   });
 
   it('collapses duplicate hrefs into a single resolution', async () => {
@@ -490,11 +604,25 @@ describe('resolveWorkspacePathBatchCached', () => {
     const r1 = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
     expect(r1['src/App.tsx'].candidates).toEqual([target]);
 
-    // Delete the file; a fresh walk would now miss. A stable 'unique' proves
-    // the cache short-circuited the filesystem.
     fs.rmSync(target);
     const r2 = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
     expect(r2['src/App.tsx']).toEqual(r1['src/App.tsx']);
+  });
+
+  it('re-walks cached negative answers only when asked to revalidate them', async () => {
+    const first = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
+    expect(first['src/App.tsx'].status).toBe('none');
+    const app = write('apps/desktop/src/App.tsx');
+
+    expect(
+      (await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace))['src/App.tsx'].status,
+    ).toBe('none');
+    const rechecked = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace, {}, true);
+    expect(rechecked['src/App.tsx']).toEqual({ status: 'unique', candidates: [app], kind: 'file' });
+
+    fs.rmSync(app);
+    const kept = await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace, {}, true);
+    expect(kept['src/App.tsx'].candidates).toEqual([app]);
   });
 
   it('shares its cache with the single-point resolveWorkspacePathCached', async () => {
@@ -502,7 +630,6 @@ describe('resolveWorkspacePathBatchCached', () => {
     await resolveWorkspacePathBatchCached(['src/App.tsx'], workspace);
 
     fs.rmSync(target);
-    // Single-point call should read the batch's cached entry, not re-walk.
     const single = await resolveWorkspacePathCached('src/App.tsx', workspace);
     expect(single.status).toBe('unique');
     expect(single.candidates).toEqual([target]);
@@ -510,8 +637,6 @@ describe('resolveWorkspacePathBatchCached', () => {
 });
 
 describe('leading ~ (home) expansion', () => {
-  // A home dir DISTINCT from the workspace, so a `~/...` hit can only come from
-  // tilde expansion — never from the workspace BFS coincidentally matching.
   let fakeHome: string;
 
   function writeHome(rel: string, body = ''): string {
@@ -537,8 +662,6 @@ describe('leading ~ (home) expansion', () => {
   });
 
   it('does NOT fall through to workspace BFS for a missing ~/path', async () => {
-    // Same suffix exists in the workspace, but `~/...` points at home — a BFS
-    // fallthrough would wrongly return the workspace file. Must be 'none'.
     write('Desktop/1.txt');
 
     const r = await resolveWorkspacePath('~/Desktop/1.txt', workspace, { homeDir: fakeHome });
@@ -552,8 +675,6 @@ describe('leading ~ (home) expansion', () => {
   });
 
   it('a bare ~ resolves as a directory hit (目录 chip 支持后的语义)', async () => {
-    // 目录 unique 支持前这里是 none("~ 不是文件");现在 resolver 如实回
-    // unique+directory,可点性由 chip 分类层把关(裸 ~ 不会被分类为 candidate)。
     const r = await resolveWorkspacePath('~', workspace, { homeDir: fakeHome });
     expect(r).toEqual({ status: 'unique', candidates: [fakeHome], kind: 'directory' });
   });
@@ -572,12 +693,308 @@ describe('leading ~ (home) expansion', () => {
     const homeFile = writeHome('Desktop/1.txt');
     const rel = write('src/App.tsx');
 
-    const out = await resolveWorkspacePathBatch(
-      ['~/Desktop/1.txt', 'src/App.tsx'],
-      workspace,
-      { homeDir: fakeHome },
-    );
-    expect(out['~/Desktop/1.txt']).toEqual({ status: 'unique', candidates: [homeFile], kind: 'file' });
+    const out = await resolveWorkspacePathBatch(['~/Desktop/1.txt', 'src/App.tsx'], workspace, {
+      homeDir: fakeHome,
+    });
+    expect(out['~/Desktop/1.txt']).toEqual({
+      status: 'unique',
+      candidates: [homeFile],
+      kind: 'file',
+    });
     expect(out['src/App.tsx']).toEqual({ status: 'unique', candidates: [rel], kind: 'file' });
+  });
+});
+
+describe('BFS pruning, budgets, concurrency, and oversized-workspace cooldown', () => {
+  it('does not mark a lone suffix match unique when a later directory was not scanned', async () => {
+    write('a/src/dup.ts');
+    write('b/src/dup.ts');
+    const options = { maxDirs: 3 };
+
+    expect(await resolveWorkspacePath('src/dup.ts', workspace, options)).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+    expect(
+      (await resolveWorkspacePathBatch(['src/dup.ts'], workspace, options))['src/dup.ts'],
+    ).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+    expect(await resolveWorkspacePath('src/dup.ts', workspace, { maxCandidates: 1 })).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+  });
+
+  it('honors explicitly named mixed-case ignored dirs in Windows suffix searches', async () => {
+    const target = write('film/renders/Library/clip.mp4');
+    write('other/Library/clip.mp4');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const href = 'renders/Library/clip.mp4';
+      expect(bfsFindBySuffix(workspace, href)).toEqual([target]);
+      expect((await bfsFindManyBySuffix(workspace, [href])).get(href)).toEqual([target]);
+      expect(await resolveWorkspacePath(href, workspace)).toEqual({
+        status: 'unique',
+        candidates: [target],
+        kind: 'file',
+      });
+      expect((await resolveWorkspacePathBatch([href], workspace))[href]).toEqual({
+        status: 'unique',
+        candidates: [target],
+        kind: 'file',
+      });
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it('skips managed worktrees and engine cache dirs during BFS, while allowing direct join', async () => {
+    const wtFile = write('.cindy-worktrees/peer-branch/src/App.tsx');
+    write('.xdt-worktrees/old-branch/src/App.tsx');
+    write('.worktrees/manual/src/App.tsx');
+    write('Library/PackageCache/src/App.tsx');
+    write('nested/repo/.cindy-worktrees/peer/src/Hidden.tsx');
+
+    expect(await resolveWorkspacePath('src/App.tsx', workspace)).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+    expect(
+      await resolveWorkspacePath('repo/.cindy-worktrees/peer/src/Hidden.tsx', workspace),
+    ).toEqual({
+      status: 'none',
+      candidates: [],
+    });
+    expect(
+      await resolveWorkspacePath('.cindy-worktrees/peer-branch/src/App.tsx', workspace),
+    ).toEqual({
+      status: 'unique',
+      candidates: [wtFile],
+      kind: 'file',
+    });
+  });
+
+  it('resolveWorkspacePath runs async BFS and never calls fs.readdirSync', async () => {
+    const target = write('apps/desktop/src/App.tsx');
+    const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
+    const readdirAsyncSpy = vi.spyOn(fs.promises, 'readdir');
+    try {
+      const result = await resolveWorkspacePath('src/App.tsx', workspace);
+      expect(result).toEqual({ status: 'unique', candidates: [target], kind: 'file' });
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(readdirAsyncSpy).toHaveBeenCalled();
+    } finally {
+      readdirSyncSpy.mockRestore();
+      readdirAsyncSpy.mockRestore();
+    }
+  });
+
+  it('caps BFS walks by maxDirs and timeBudgetMs', async () => {
+    write('dir-a/a.ts');
+    write('dir-b/b.ts');
+    write('dir-c/c.ts');
+    write('dir-d/target.ts');
+
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    try {
+      const limited = await bfsFindManyBySuffix(workspace, ['missing.ts'], { maxDirs: 2 });
+      expect(limited.get('missing.ts')).toEqual([]);
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+
+    const syncSpy = vi.spyOn(fs, 'readdirSync');
+    try {
+      expect(bfsFindBySuffix(workspace, 'missing.ts', { maxDirs: 2 })).toEqual([]);
+      expect(syncSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      syncSpy.mockRestore();
+    }
+
+    let fakeNow = 1_000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+      const current = fakeNow;
+      fakeNow += 200;
+      return current;
+    });
+    const readdirTimedSpy = vi.spyOn(fs.promises, 'readdir');
+    try {
+      await bfsFindManyBySuffix(workspace, ['missing.ts'], { timeBudgetMs: 150 });
+      expect(readdirTimedSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      perfSpy.mockRestore();
+      readdirTimedSpy.mockRestore();
+    }
+  });
+
+  it('caps global concurrent BFS walks at 2 and coalesces queued walks on the same workspace', async () => {
+    const workspaces = [0, 1, 2, 3].map((i) => {
+      const dir = path.join(tmpRoot, `ws-${i}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    });
+
+    let activeReads = 0;
+    let maxActiveReads = 0;
+    const pendingResolvers: Array<() => void> = [];
+    const rootWalkCount = new Map<string, number>();
+
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((dir: fs.PathLike) => {
+      const dirStr = String(dir);
+      rootWalkCount.set(dirStr, (rootWalkCount.get(dirStr) ?? 0) + 1);
+      activeReads++;
+      maxActiveReads = Math.max(maxActiveReads, activeReads);
+      return new Promise<unknown>((resolve) => {
+        pendingResolvers.push(() => {
+          activeReads--;
+          resolve([
+            { name: 'a.ts', isFile: () => true, isDirectory: () => false },
+            { name: 'b.ts', isFile: () => true, isDirectory: () => false },
+            { name: 'c.ts', isFile: () => true, isDirectory: () => false },
+          ]);
+        });
+      });
+    }) as unknown as typeof fs.promises.readdir);
+
+    try {
+      const crossWs = workspaces.map((dir) => bfsFindManyBySuffix(dir, ['a.ts']));
+      expect(activeReads).toBe(2);
+      expect(maxActiveReads).toBe(2);
+
+      while (pendingResolvers.length > 0) {
+        const next = pendingResolvers.shift()!;
+        next();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      await Promise.all(crossWs);
+      expect(maxActiveReads).toBe(2);
+
+      rootWalkCount.clear();
+      const ws0 = workspaces[0];
+      const w1 = bfsFindManyBySuffix(ws0, ['a.ts']);
+      const w2 = bfsFindManyBySuffix(ws0, ['b.ts']);
+      const w3 = bfsFindManyBySuffix(ws0, ['c.ts']);
+      expect(rootWalkCount.get(ws0)).toBe(1);
+
+      while (pendingResolvers.length > 0) {
+        const next = pendingResolvers.shift()!;
+        next();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      const [r1, r2, r3] = await Promise.all([w1, w2, w3]);
+      expect(r1.get('a.ts')).toEqual([path.join(ws0, 'a.ts')]);
+      expect(r2.get('b.ts')).toEqual([path.join(ws0, 'b.ts')]);
+      expect(r3.get('c.ts')).toEqual([path.join(ws0, 'c.ts')]);
+      expect(rootWalkCount.get(ws0)).toBe(2);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates concurrent cached misses for the same (workingDir, href)', async () => {
+    const target = write('apps/desktop/src/Shared.tsx');
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let notifyReadStarted!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      notifyReadStarted = resolve;
+    });
+    const origReaddir = fs.promises.readdir.bind(fs.promises);
+    let rootReadCount = 0;
+
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation(((
+      dir: fs.PathLike,
+      opts?: unknown,
+    ) => {
+      if (String(dir) === workspace) {
+        rootReadCount++;
+        notifyReadStarted();
+        return readGate.then(() => origReaddir(dir, opts as never));
+      }
+      return origReaddir(dir, opts as never);
+    }) as unknown as typeof fs.promises.readdir);
+
+    try {
+      const batchPromise = resolveWorkspacePathBatchCached(['src/Shared.tsx'], workspace);
+      const singlePromise = resolveWorkspacePathCached('src/Shared.tsx', workspace);
+
+      await readStarted;
+      expect(rootReadCount).toBe(1);
+      releaseRead();
+
+      const [batchRes, singleRes] = await Promise.all([batchPromise, singlePromise]);
+      expect(batchRes['src/Shared.tsx']).toEqual({
+        status: 'unique',
+        candidates: [target],
+        kind: 'file',
+      });
+      expect(singleRes).toEqual({
+        status: 'unique',
+        candidates: [target],
+        kind: 'file',
+      });
+      expect(rootReadCount).toBe(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('cools down revalidateNegative BFS after budget exceeded while keeping direct stat and refresh working', async () => {
+    const dupA = write('dir-1/dup.ts');
+    const dupB = write('dir-2/dup.ts');
+    write('dir-3/c.ts');
+    write('dir-4/d.ts');
+
+    const multiFirst = await resolveWorkspacePathBatchCached(['dup.ts'], workspace);
+    expect(multiFirst['dup.ts'].status).toBe('multiple');
+    expect(multiFirst['dup.ts'].candidates.sort()).toEqual([dupA, dupB].sort());
+
+    const first = await resolveWorkspacePathBatchCached(
+      ['direct.ts', 'nested/late.ts'],
+      workspace,
+      { maxDirs: 2 },
+    );
+    expect(first['direct.ts'].status).toBe('none');
+    expect(first['nested/late.ts'].status).toBe('none');
+
+    const directFile = write('direct.ts');
+    const nestedFile = write('pkg/nested/late.ts');
+
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    try {
+      const revalidated = await resolveWorkspacePathBatchCached(
+        ['direct.ts', 'nested/late.ts', 'dup.ts'],
+        workspace,
+        { maxDirs: 2 },
+        true,
+      );
+      expect(revalidated['direct.ts']).toEqual({
+        status: 'unique',
+        candidates: [directFile],
+        kind: 'file',
+      });
+      expect(revalidated['nested/late.ts'].status).toBe('none');
+      expect(revalidated['dup.ts'].status).toBe('multiple');
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      const refreshed = await resolveWorkspacePathCached('nested/late.ts', workspace, {
+        refresh: true,
+      });
+      expect(refreshed).toEqual({
+        status: 'unique',
+        candidates: [nestedFile],
+        kind: 'file',
+      });
+      expect(readdirSpy).toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 });

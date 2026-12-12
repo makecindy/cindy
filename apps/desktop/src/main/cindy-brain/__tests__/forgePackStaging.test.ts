@@ -288,7 +288,6 @@ describe('createForgePackStagingController', () => {
     try {
       fs.symlinkSync(outside, linkName);
     } catch {
-      // Platforms that cannot symlink still cover the UUID directory sweep.
     }
 
     sweepStaleForgePackStagingDirs(dir, { now: nowMs });
@@ -368,9 +367,6 @@ describe('createForgePackStagingController', () => {
     let sawLeaseAfterPin = false;
     const issued = controller({
       getTempDir: () => dir,
-      // T1 before the one-shot lease exists, T2 after — a freeze between the
-      // pin and tickets.set (or a now() read after the marker) must not mint
-      // a ticket that outlives the marker.
       now: () => {
         const taskDir = fs.readdirSync(dir).find((name) => name.startsWith('cindy-forge-'));
         if (taskDir && fs.existsSync(path.join(dir, taskDir, '.cindy-forge-lease'))) {

@@ -198,7 +198,6 @@ describe('Work Louder Codex settings IPC business body', () => {
       throw new Error('untrusted');
     });
     expect(() => ipc.probe(EVENT)).toThrow('untrusted');
-    // Rejected before reaching the device.
     expect(probeDevice).toHaveBeenCalledOnce();
   });
 
@@ -207,7 +206,6 @@ describe('Work Louder Codex settings IPC business body', () => {
 
     ipc.publishTasks(EVENT, [
       { id: 'local-1', title: 'Local task', pinnedAt: null, userSendAt: 1_700 },
-      // Main cannot see this one at all — it lives in the renderer's remote store.
       { id: 'remote-1', title: 'Remote task', pinnedAt: 1_700_000_000_000, userSendAt: null },
     ]);
 
@@ -259,9 +257,6 @@ describe('Work Louder Codex settings IPC business body', () => {
   it('still accepts a layout saved before voiceButtonMode was removed', () => {
     const { ipc } = makeIpc();
 
-    // Older builds stored a microphone mode. The key now follows Cindy's own
-    // microphone, but a settings object round-tripped from such a build must
-    // not be rejected outright.
     const state = ipc.set(EVENT, 'codex-micro', {
       layout: { ...DEFAULT_SETTINGS.layout, voiceButtonMode: 'push-to-talk' },
     });

@@ -1,6 +1,5 @@
 import type { TurnUsageDetails } from './turnUsageDetails';
 
-/** Historical price shape used only to repair already-persisted Codex estimates. */
 export interface CodexSubscriptionValuePrice {
   inputUsdPerMtok: number;
   outputUsdPerMtok: number;
@@ -8,14 +7,7 @@ export interface CodexSubscriptionValuePrice {
   cacheCreateUsdPerMtok?: number;
 }
 
-/**
- * Historical rates that earlier app versions could have used when persisting
- * the stale cache-as-input estimate. Live estimates no longer read this table:
- * they use the versioned model registry and local visual overrides.
- */
 const PERSISTED_CODEX_ESTIMATE_PRICING: Record<string, CodexSubscriptionValuePrice> = {
-  // GPT-5.6 (2026-07-09 GA): cache read = 10% input; 自 5.6 起 cache write 按官方
-  // 1.25x uncached input 计费 (此前 GPT 系列自动缓存写入不加价, 故老条目不挂该档)。
   'gpt-5.6-sol': { inputUsdPerMtok: 5, cacheReadUsdPerMtok: 0.5, cacheCreateUsdPerMtok: 6.25, outputUsdPerMtok: 30 },
   'gpt-5.6-terra': { inputUsdPerMtok: 2.5, cacheReadUsdPerMtok: 0.25, cacheCreateUsdPerMtok: 3.125, outputUsdPerMtok: 15 },
   'gpt-5.6-luna': { inputUsdPerMtok: 1, cacheReadUsdPerMtok: 0.1, cacheCreateUsdPerMtok: 1.25, outputUsdPerMtok: 6 },
@@ -24,21 +16,18 @@ const PERSISTED_CODEX_ESTIMATE_PRICING: Record<string, CodexSubscriptionValuePri
   'gpt-5.4-mini': { inputUsdPerMtok: 0.75, cacheReadUsdPerMtok: 0.075, outputUsdPerMtok: 4.5 },
 };
 
-/** Previous embedded fallback table, used only to recognize stale persisted estimates. */
 const LEGACY_CODEX_SUBSCRIPTION_VALUE_PRICING: Record<string, CodexSubscriptionValuePrice> = {
   'gpt-5.5': { inputUsdPerMtok: 2, outputUsdPerMtok: 8 },
   'gpt-5.4': { inputUsdPerMtok: 2, outputUsdPerMtok: 8 },
   'gpt-5.4-mini': { inputUsdPerMtok: 0.75, outputUsdPerMtok: 4.5 },
 };
 
-/** Normalize model ids persisted by different Codex event paths. */
 export function normalizeCodexSubscriptionValueModelId(model: string | null | undefined): string {
   const trimmed = (model ?? '').trim();
   if (!trimmed) return 'unknown';
   return trimmed.replace(/\[[^\]]*\]\s*$/, '').trim() || 'unknown';
 }
 
-/** Recompute Codex subscription value from token buckets so cached input is not priced as fresh input. */
 export function estimateCodexSubscriptionValueFromTurnUsage(
   details: TurnUsageDetails | null | undefined,
   modelOverride?: string | null,
@@ -66,12 +55,6 @@ export function estimateCodexSubscriptionValueFromTurnUsage(
   );
 }
 
-/**
- * Return a corrected estimate only when a persisted value looks like the old
- * bug: cached tokens were priced as fresh input. Otherwise keep the stored
- * value because main may have used live gateway pricing that is not available
- * on historical renderer/main read paths.
- */
 export function resolveStaleCodexSubscriptionValueEstimate(
   rawCostUsd: number,
   details: TurnUsageDetails | null | undefined,

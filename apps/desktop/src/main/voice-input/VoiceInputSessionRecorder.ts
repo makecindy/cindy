@@ -7,19 +7,12 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('voice-input:recorder');
 
-// Same resolution rule as the file logger: in dev __dirname points inside
-// apps/desktop/.vite/build, so two levels up is apps/desktop/. In packaged
-// builds we'd write into the asar bundle which is read-only — but we never
-// instantiate a recorder in packaged builds (the env var is dev-only).
 function recordingsRoot(): string {
   return app.isPackaged
     ? path.join(app.getPath('userData'), 'voice-input-recordings')
     : path.resolve(__dirname, '../../logs/voice-input-recordings');
 }
 
-// Per-message size cap on the ws.jsonl payload trim — anything bigger gets
-// replaced with a length marker so the recording stays small without losing
-// the cadence/order of messages.
 const WS_FIELD_INLINE_MAX_BYTES = 8 * 1024;
 const WS_FIELD_TRUNCATE_BYTES = 256;
 
@@ -35,17 +28,6 @@ export type RecorderInitMeta = {
 
 export type RecorderWsDirection = 'outbound' | 'inbound';
 
-/**
- * Per-session recorder for offline voice-input debugging.
- *
- * Writes raw PCM (input rate, mono PCM16) plus a JSONL of every WS message
- * exchanged with the upstream realtime API, plus a meta.json describing the
- * run. finalize() converts the raw PCM to a WAV with a proper RIFF header.
- *
- * Gated by env: only instantiated when XDT_VOICE_INPUT_RECORD is truthy.
- * Failure to write to disk degrades silently (dev-only artifact, never
- * blocks the live audio path).
- */
 export class VoiceInputSessionRecorder {
   private readonly dir: string;
   private readonly pcmPath: string;
@@ -88,9 +70,6 @@ export class VoiceInputSessionRecorder {
     if (!this.pcmStream) return;
     if (this.inputSampleRate === undefined) this.inputSampleRate = sampleRate;
     if (this.inputSampleRate !== sampleRate) {
-      // Mixing sample rates would corrupt the WAV header. Surface the
-      // divergence once and keep recording at the original rate; the WS
-      // log is still authoritative for what the server received.
       log.warn('sample rate changed mid-recording', {
         expected: this.inputSampleRate,
         seen: sampleRate,
@@ -188,7 +167,6 @@ export function isVoiceInputRecordingEnabled(): boolean {
 
 export function makeRecorderSessionId(): string {
   const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
-  // CSPRNG 4 bytes = 8 hex chars ≈ 32 bits entropy (CodeQL js/insecure-randomness)
   const suffix = randomBytes(4).toString('hex');
   return `${stamp}-${suffix}`;
 }
@@ -199,9 +177,6 @@ function closeStream(stream: fs.WriteStream): Promise<void> {
   });
 }
 
-// Strip noisy/large fields from WS messages before logging. Audio appends
-// can be hundreds of KB of base64 — useless to keep verbatim, but the type
-// and cadence are exactly what we need for stall diagnosis.
 export function summarizeWsMessage(message: unknown, redactSensitive = false): Record<string, unknown> {
   if (typeof message === 'string') {
     let parsed: unknown;
@@ -245,8 +220,6 @@ function truncateString(value: string, maxBytes: number): string {
   return `${value.slice(0, maxBytes)}…<+${value.length - maxBytes}>`;
 }
 
-// Streams the raw PCM into a WAV with a proper RIFF header. Done as a
-// post-step so the streaming write path never has to back-patch the header.
 async function pcmToWav(pcmPath: string, wavPath: string, sampleRate: number): Promise<void> {
   const pcm = await fs.promises.readFile(pcmPath);
   const numChannels = 1;
@@ -260,8 +233,8 @@ async function pcmToWav(pcmPath: string, wavPath: string, sampleRate: number): P
   header.writeUInt32LE(chunkSize, 4);
   header.write('WAVE', 8, 'ascii');
   header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16); // PCM fmt chunk size
-  header.writeUInt16LE(1, 20);  // PCM format
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(numChannels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(byteRate, 28);

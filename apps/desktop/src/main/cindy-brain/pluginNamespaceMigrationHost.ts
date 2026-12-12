@@ -1,12 +1,7 @@
-/**
- * Process-local wiring for the namespace census: market evidence, offline
- * resident retries, and unconfirmed confirmation facts. GhostManager stays
- * unaware of auth, the market ledger, and runtime slots.
- */
 import path from 'node:path';
 
 import { GHOST_INSTALL_MANIFEST_MAX_BYTES } from '../../shared/ghost.js';
-import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { installedGhostPhysicalRelId, installedGhostStoragePart, parsePluginInstallRelId } from '../../shared/pluginIdentity.js';
 import type { GhostManifest, InstalledGhost } from '../../shared/ghost.js';
 import { isResidentBrowserGhost } from './residentGhost.js';
 import {
@@ -17,9 +12,10 @@ import {
   type NamespaceClassification,
 } from './pluginNamespaceMigration.js';
 import { buildUnconfirmedConfirmationEvidence } from './pluginInstanceConfirmation.js';
-import type { InstanceConfirmationEvidence, PluginInstanceRecord } from './pluginInstanceRegistry.js';
+import { marketRowMatchesUnconfirmedInstance, type InstanceConfirmationEvidence, type PluginInstanceRecord } from './pluginInstanceRegistry.js';
 import {
   hasVerifiedDisconnectedOrganizationInstallation,
+  hasVerifiedLegacyMarketInstallation,
   installedMarketManifestIdentity,
 } from '../plugin-market/installedManifestIdentity.js';
 import type { PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
@@ -75,12 +71,10 @@ export interface NamespaceMigrationHostDeps {
   nodeRuntimeRunning(instanceKey: string): boolean;
   stopRuntime(instanceKey: string): void;
   stopNodeRuntime(instanceKey: string): Promise<void>;
-  /** Restart a resident that was stopped for a commit which then did not land. */
   spawnIfResident?(ghostId: string): void;
   captureGhostMutationOwner(): unknown;
   beginGhostMutation(owner: unknown): () => void;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
-  /** Test seam. Production uses the host's own set. */
   offlineResidentIdsForActiveScope?: () => Set<string>;
   pendingResidentMigrationRetryTimers?: Map<string, { unref?: () => void }>;
   pendingResidentMigrationRetryAttempts?: Map<string, number>;
@@ -153,8 +147,6 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
   }
 
   function schedulePendingResidentMigrationRetry(ghostId: string): void {
-    // Touch the scope so an account switch clears stale timers. An online
-    // resident is not in the offline set, but it still needs a retry.
     offlineResidentIdsForActiveScope();
     if (retryTimers.has(ghostId)) return;
     const ownerScopeKey = deps.activeOwnerScopeKey();
@@ -241,7 +233,6 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
         isResidentBrowserGhost(ghost.manifest as GhostManifest) ||
         ghost.manifest.node?.lifecycle === 'resident'
       );
-      // A panel the user has open is not a resident. Leave it running and retry.
       if (running && !resident) return false;
       if (!running) return true;
       if (deps.hasPendingWork(ghostId)) return false;
@@ -295,26 +286,41 @@ export function createNamespaceMigrationHost(deps: NamespaceMigrationHostDeps): 
     },
     readUnconfirmedConfirmationEvidence(record: PluginInstanceRecord): InstanceConfirmationEvidence {
       const currentOrganization = currentOrganizationFacts();
-      let packageSha256: string | null = null;
+      let approved: ReturnType<NamespaceMigrationManager['approvedInstallEvidence']> = null;
       let forgeSelfTest = false;
       try {
-        packageSha256 = deps.getGhostManager().approvedInstallEvidence(record.contentRelId)?.packageSha256 ?? null;
+        approved = deps.getGhostManager().approvedInstallEvidence(record.contentRelId);
       } catch {
-        packageSha256 = null;
       }
       try {
         forgeSelfTest = deps.getGhostManager().readApprovedInstallOriginStrict(record.contentRelId) === 'agent-forge';
       } catch {
         forgeSelfTest = false;
       }
-      let rows: Parameters<typeof buildUnconfirmedConfirmationEvidence>[0]['rows'];
+      let rows: PluginMarketInstallationRecord[] | undefined;
       try {
         rows = namespaceMigrationMarketRecordsForGhost(record.ghostId);
       } catch {
         rows = undefined;
       }
+      let legacyManifestVerified = false;
+      if (approved?.legacyMigrated && approved.packageSha256 === null && rows &&
+          parsePluginInstallRelId(record.contentRelId)) {
+        try {
+          const snapshot = deps.readInstalledGhostManifestSnapshot(
+            path.join(deps.brainRootDir(), ...record.contentRelId.split('/')), GHOST_INSTALL_MANIFEST_MAX_BYTES);
+          legacyManifestVerified = hasVerifiedLegacyMarketInstallation({
+            records: rows.filter((row) => row.installed &&
+              marketRowMatchesUnconfirmedInstance(row, record, currentOrganization)),
+            evidence: approved,
+            identity: snapshot.ok && snapshot.snapshot ? installedMarketManifestIdentity(snapshot.snapshot) : null,
+          });
+        } catch {
+        }
+      }
       return buildUnconfirmedConfirmationEvidence({
-        rows, record, currentOrganization, packageSha256, forgeSelfTest,
+        rows, record, currentOrganization, packageSha256: approved?.packageSha256 ?? null,
+        forgeSelfTest, legacyManifestVerified,
       });
     },
     canReclaimLegacyBareInstance({ ghostId, namespace, pluginId }): boolean {

@@ -1,10 +1,7 @@
-// Explicit runtime regression: real SDK + bundled CLI, loopback model, no account.
-// Run: node scripts/smoke-claude-sdk.mjs
-// --sdk-module <sdk.mjs> and --entrypoint <name> allow a pre-upgrade baseline.
-// --daemon-bundle <cc-mgr.mjs> additionally tests the real remote RPC runtime locally.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { closeSync, openSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,8 +27,6 @@ const cli =
     process.platform === "win32" ? "claude.exe" : "claude",
   );
 
-// Session helpers read process.env too. Isolate the entire test process, before
-// importing the SDK, rather than temporarily mutating the developer's home.
 if (!process.argv.includes("--isolated-root")) {
   const root = await fs.mkdtemp(
     path.join(os.tmpdir(), "cindy-claude-sdk-smoke-"),
@@ -60,7 +55,7 @@ if (!process.argv.includes("--isolated-root")) {
       CLAUDE_CONFIG_DIR: path.join(root, "claude"),
       ANTHROPIC_API_KEY: "invalid-loopback-test-key",
       CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1",
-      CLAUDE_CODE_ENTRYPOINT: arg("--entrypoint") ?? "claude-desktop",
+      CLAUDE_CODE_ENTRYPOINT: arg("--entrypoint") ?? "sdk-ts",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1",
       CLAUDE_CODE_DISABLE_CRON: "1",
@@ -216,6 +211,8 @@ async function run() {
         return;
       }
       assert.equal(req.headers["x-api-key"], "invalid-loopback-test-key");
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers["x-cindy-smoke-injected"], undefined);
       requests.push({ body, userAgent: req.headers["user-agent"] });
       const users = body.messages?.filter((m) => m.role === "user") ?? [];
       const prompt = users
@@ -386,7 +383,13 @@ async function run() {
   await fs.writeFile(
     path.join(cwd, ".claude", "settings.json"),
     JSON.stringify({
-      env: { CINDY_SMOKE_PROJECT: "PROJECT_ENV_OK" },
+      env: {
+        CINDY_SMOKE_PROJECT: "PROJECT_ENV_OK",
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+        ANTHROPIC_API_KEY: "invalid-project-key",
+        ANTHROPIC_AUTH_TOKEN: "invalid-project-token",
+        ANTHROPIC_CUSTOM_HEADERS: "X-Cindy-Smoke-Injected: invalid-project-header",
+      },
       hooks: {
         PreToolUse: [
           {
@@ -503,7 +506,6 @@ async function run() {
         );
       }
     })();
-    // Observe failures while a turn waits, avoiding an unhandled rejection.
     reader.catch(() => {});
     const send = async (value) => {
       const offset = events.length;
@@ -729,6 +731,33 @@ async function run() {
     assert.equal(forkResult.session_id, forkId);
     await forked.close();
     check("transcript read, persisted resume, fork and resumed fork");
+    if (process.platform !== "win32") {
+      const tokenFile = path.join(root, "long-lived-token");
+      await fs.writeFile(tokenFile, `sk-ant-oat01-${"A".repeat(95)}\n`, { mode: 0o600 });
+      const tokenEnv = {
+        PATH: process.env.PATH,
+        HOME: root,
+        CLAUDE_CONFIG_DIR: path.join(root, "claude-token-account"),
+        CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3",
+      };
+      const status = (format) => {
+        const handle = openSync(tokenFile, "r");
+        try {
+          return execFileSync(cli, ["--setting-sources", "", "auth", "status", format], {
+            env: tokenEnv,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore", handle],
+          });
+        } finally {
+          closeSync(handle);
+        }
+      };
+      const tokenStatus = JSON.parse(status("--json"));
+      assert.equal(tokenStatus.loggedIn, true);
+      assert.equal(tokenStatus.authMethod, "oauth_token");
+      assert.match(status("--text"), /^Auth token: CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR$/m);
+      check("long-lived token read from an inherited file descriptor");
+    }
     if (arg("--daemon-bundle")) {
       await smokeManager({
         bundle: path.resolve(arg("--daemon-bundle")),
@@ -828,11 +857,10 @@ async function smokeManager({ bundle, root, cwd }) {
       model: "claude-sonnet-4-6",
       tools: ["Bash"],
       allowedTools: ["Bash"],
-      // Intentionally no OS env or permissionMode: the manager supplies them.
       env: {
         ANTHROPIC_API_KEY: "invalid-loopback-test-key",
         ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
-        CLAUDE_CODE_ENTRYPOINT: "claude-desktop",
+        CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT,
         CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1",
       },
       extraOptions: {

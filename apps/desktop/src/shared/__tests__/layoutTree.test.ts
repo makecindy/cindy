@@ -1,32 +1,35 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 
 import {
-  LAYOUT_SCHEMA_VERSION,
-  MAX_TREE_DEPTH,
   coerceLayout,
   countPanelKind,
   createDefaultLayout,
-  createDefaultLayoutPreservingGhostPanels,
+  ensureTabGroupPane,
   findPaneById,
   findSplitChildByPanelKind,
   insertRootSplitPane,
-  moveGhostPaneToRootByKind,
+  LAYOUT_SCHEMA_VERSION,
+  MAX_TREE_DEPTH,
+  MIN_SPLIT_CHILD_FRACTION,
+  paneEdgeRelativeToChat,
   removeRootSplitPaneByKind,
-  stackGhostPaneByKind,
-  swapPanesByKind,
-  swapRootSplitChildrenByKind,
-  transferSplitFraction,
-  transferSplitFractionRelay,
   setPaneCollapsed,
   setSplitChildFraction,
+  swapRootSplitChildrenByKind,
+  TAB_GROUP_IDS,
+  tabGroupIdFromPanelKind,
+  tabGroupPanelKind,
+  transferSplitFraction,
+  transferSplitFractionRelay,
   validateLayout,
   walkPanes,
   type Layout,
   type LayoutNode,
+  type PaneNode,
   type SplitNode,
 } from '../layoutTree';
 
-/** 构造一棵最小合法树的便捷函数,测试里按需改坏它。 */
 function makeLayout(mutate?: (l: Layout) => void): Layout {
   const layout = createDefaultLayout();
   mutate?.(layout);
@@ -51,47 +54,6 @@ describe('createDefaultLayout', () => {
     expect(layout.sidebar.edge).toBe('left');
     const kinds = walkPanes(layout).map((p) => p.panelKind);
     expect(kinds).toEqual(['session-list', 'chat-main', 'right-tabs']);
-  });
-});
-
-describe('createDefaultLayoutPreservingGhostPanels', () => {
-  it('恢复内置默认排列时保留意识面板槽位、相对顺序与最小宽度', () => {
-    const first = insertRootSplitPane(
-      createDefaultLayout(),
-      { id: 'custom-a', panelKind: 'ghost:alpha', minWidth: 280 },
-      { index: 0, fraction: 0.25 },
-    );
-    const second = insertRootSplitPane(
-      first.layout,
-      { id: 'custom-b', panelKind: 'ghost:beta' },
-      { index: 1, fraction: 0.15 },
-    );
-    expect(first.applied).toBe(true);
-    expect(second.applied).toBe(true);
-
-    const restored = createDefaultLayoutPreservingGhostPanels(second.layout);
-    const children = (restored.content as SplitNode).children;
-    expect(children.map((child) => child.node.type === 'pane' && child.node.panelKind)).toEqual([
-      'ghost:alpha',
-      'ghost:beta',
-      'chat-main',
-      'right-tabs',
-    ]);
-    expect(children[0].node).toMatchObject({
-      id: 'ghost-alpha',
-      panelKind: 'ghost:alpha',
-      minWidth: 280,
-    });
-    expect(children[2].fraction).toBeCloseTo(children[3].fraction);
-    expect(children.reduce((sum, child) => sum + child.fraction, 0)).toBeCloseTo(1);
-    expect(validateLayout(restored)).toEqual({ ok: true });
-    expect((second.layout.content as SplitNode).children[0].node).toMatchObject({ id: 'custom-a' });
-  });
-
-  it('没有意识面板时严格返回内置默认布局', () => {
-    const current = createDefaultLayout();
-    (current.content as SplitNode).children.reverse();
-    expect(createDefaultLayoutPreservingGhostPanels(current)).toEqual(createDefaultLayout());
   });
 });
 
@@ -186,7 +148,6 @@ describe('validateLayout · 结构性不变量', () => {
   });
 
   it(`深度超过 ${MAX_TREE_DEPTH} 被拒`, () => {
-    // 逐层嵌套 split,直到超过上限。
     let node: LayoutNode = { type: 'pane', id: 'chat', panelKind: 'chat-main' };
     for (let i = 0; i < MAX_TREE_DEPTH + 1; i += 1) {
       node = {
@@ -241,7 +202,6 @@ describe('coerceLayout · 垃圾进,默认树出,永不抛异常', () => {
   it('循环引用不抛异常,回退默认树', () => {
     const circular: Record<string, unknown> = { schemaVersion: LAYOUT_SCHEMA_VERSION };
     circular.self = circular;
-    // structuredClone 支持循环引用,但形状校验会拒绝 —— 无论哪层拦下都必须回退而非抛出。
     expect(() => coerceLayout(circular)).not.toThrow();
     expect(coerceLayout(circular).fallback).toBe(true);
   });
@@ -327,7 +287,6 @@ describe('setSplitChildFraction', () => {
     expect(sum).toBeCloseTo(1);
     expect(children[0].fraction).toBeCloseTo(0.6);
     expect(children[1].fraction).toBeCloseTo(0.4);
-    // 原树保持默认占比(0.5/0.5,B1b-1 对齐右栏既有 50/50 默认)。
     expect(
       (layout.content as { children: { fraction: number }[] }).children[0].fraction,
     ).toBeCloseTo(0.5);
@@ -366,7 +325,6 @@ describe('insertRootSplitPane / removeRootSplitPaneByKind(加装/卸载)', () =>
     expect(children.reduce((a, c) => a + c.fraction, 0)).toBeCloseTo(1);
     expect(children[1].fraction).toBeCloseTo(0.2);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
-    // 原树仍是两块。
     expect((layout.content as { children: unknown[] }).children.length).toBe(2);
   });
 
@@ -411,7 +369,6 @@ describe('insertRootSplitPane / removeRootSplitPaneByKind(加装/卸载)', () =>
   it('卸载拒绝:kind 不存在 / 移除后不足两块', () => {
     const layout = createDefaultLayout();
     expect(removeRootSplitPaneByKind(layout, 'ghost:ghost').applied).toBe(false);
-    // 两块状态下移除 right-tabs 会剩一块 → 拒绝。
     expect(removeRootSplitPaneByKind(layout, 'right-tabs').applied).toBe(false);
   });
 
@@ -445,7 +402,6 @@ describe('swapRootSplitChildrenByKind(N 面板换位)', () => {
       'ghost:hello',
       'chat-main',
     ]);
-    // fraction 跟着面板走:hello 仍是 0.2。
     expect(children[1].fraction).toBeCloseTo(0.2);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
   });
@@ -457,140 +413,63 @@ describe('swapRootSplitChildrenByKind(N 面板换位)', () => {
   });
 });
 
-function layoutWithTwoGhostPanes(): Layout {
-  const alpha = insertRootSplitPane(
-    createDefaultLayout(),
-    { id: 'ghost-alpha', panelKind: 'ghost:alpha' },
-    { index: 0, fraction: 0.2 },
-  );
-  const beta = insertRootSplitPane(
-    alpha.layout,
-    { id: 'ghost-beta', panelKind: 'ghost:beta' },
-    { index: 1, fraction: 0.25 },
-  );
-  expect(alpha.applied).toBe(true);
-  expect(beta.applied).toBe(true);
-  return beta.layout;
-}
+describe('ensureTabGroupPane(页签组按边插入)', () => {
+  const kinds = (layout: Layout) =>
+    (layout.content as SplitNode).children.map((c) =>
+      c.node.type === 'pane' ? c.node.panelKind : `split:${c.node.direction}`,
+    );
 
-describe('插件面板 grid 停靠', () => {
-  it('把两个根级插件上下合并为 column，外层宽度继承双方份额之和', () => {
-    const layout = layoutWithTwoGhostPanes();
-    const before = (layout.content as SplitNode).children;
-    const alphaWidth = before[0].fraction;
-    const betaWidth = before[1].fraction;
-
-    const result = stackGhostPaneByKind(layout, 'ghost:alpha', 'ghost:beta', 'before');
-
-    expect(result.applied).toBe(true);
-    const root = result.layout.content as SplitNode;
-    expect(root.direction).toBe('row');
-    expect(root.children).toHaveLength(3);
-    expect(root.children[0].fraction).toBeCloseTo(alphaWidth + betaWidth);
-    expect(root.children[0].node).toMatchObject({ type: 'split', direction: 'column' });
-    const column = root.children[0].node as SplitNode;
+  it('left / right 插到根横排里聊天区的前 / 后,全体份额归一', () => {
+    const left = ensureTabGroupPane(createDefaultLayout(), 'left');
+    expect(left.applied).toBe(true);
+    expect(kinds(left.layout)).toEqual(['tab-group:left', 'chat-main', 'right-tabs']);
+    expect((left.layout.content as SplitNode).children[0].node.id).toBe('tab-group-left');
     expect(
-      column.children.map((child) => child.node.type === 'pane' && child.node.panelKind),
-    ).toEqual(['ghost:alpha', 'ghost:beta']);
-    expect(column.children.map((child) => child.fraction)).toEqual([0.5, 0.5]);
-    expect(validateLayout(result.layout)).toEqual({ ok: true });
-    expect(layout.content).not.toEqual(result.layout.content);
+      (left.layout.content as SplitNode).children.reduce((sum, c) => sum + c.fraction, 0),
+    ).toBeCloseTo(1);
+    expect(validateLayout(left.layout)).toEqual({ ok: true });
+
+    const noRight = removeRootSplitPaneByKind(left.layout, 'right-tabs');
+    const right = ensureTabGroupPane(noRight.layout, 'right');
+    expect(right.applied).toBe(true);
+    expect(kinds(right.layout)).toEqual(['tab-group:left', 'chat-main', 'right-tabs']);
   });
 
-  it('同一纵向列内上下拖动只调整顺序，保留每块高度份额', () => {
-    const stacked = stackGhostPaneByKind(
-      layoutWithTwoGhostPanes(),
-      'ghost:alpha',
-      'ghost:beta',
-      'before',
-    );
-    const column = (stacked.layout.content as SplitNode).children[0].node as SplitNode;
-    column.children[0].fraction = 0.35;
-    column.children[1].fraction = 0.65;
+  it('top / bottom 把聊天区原地换成 chat-column 纵向分割,再次插入进同一列', () => {
+    const bottom = ensureTabGroupPane(createDefaultLayout(), 'bottom');
+    expect(bottom.applied).toBe(true);
+    expect(kinds(bottom.layout)).toEqual(['split:column', 'right-tabs']);
+    const column = (bottom.layout.content as SplitNode).children[0].node as SplitNode;
+    expect(column.id).toBe('chat-column');
+    expect(column.children.map((c) => (c.node as PaneNode).panelKind)).toEqual([
+      'chat-main',
+      'tab-group:bottom',
+    ]);
+    expect(validateLayout(bottom.layout)).toEqual({ ok: true });
 
-    const reordered = stackGhostPaneByKind(stacked.layout, 'ghost:alpha', 'ghost:beta', 'after');
-
-    expect(reordered.applied).toBe(true);
-    const nextColumn = (reordered.layout.content as SplitNode).children[0].node as SplitNode;
-    expect(
-      nextColumn.children.map((child) => child.node.type === 'pane' && child.node.panelKind),
-    ).toEqual(['ghost:beta', 'ghost:alpha']);
-    expect(nextColumn.children.map((child) => child.fraction)).toEqual([0.65, 0.35]);
+    const top = ensureTabGroupPane(bottom.layout, 'top');
+    expect(top.applied).toBe(true);
+    const column2 = (top.layout.content as SplitNode).children[0].node as SplitNode;
+    expect(column2.children.map((c) => (c.node as PaneNode).panelKind)).toEqual([
+      'tab-group:top',
+      'chat-main',
+      'tab-group:bottom',
+    ]);
+    expect(column2.children.reduce((sum, c) => sum + c.fraction, 0)).toBeCloseTo(1);
+    expect(validateLayout(top.layout)).toEqual({ ok: true });
   });
 
-  it('从两块等分 column 抽回根横排时，恢复为两份相同列宽并折叠单子节点 split', () => {
-    const stacked = stackGhostPaneByKind(
-      layoutWithTwoGhostPanes(),
-      'ghost:alpha',
-      'ghost:beta',
-      'before',
-    );
-
-    const result = moveGhostPaneToRootByKind(stacked.layout, 'ghost:alpha', 'chat-main', 'before');
-
-    expect(result.applied).toBe(true);
-    const root = result.layout.content as SplitNode;
-    expect(
-      root.children.map((child) => child.node.type === 'pane' && child.node.panelKind),
-    ).toEqual(['ghost:beta', 'ghost:alpha', 'chat-main', 'right-tabs']);
-    expect(root.children[0].fraction).toBeCloseTo(root.children[1].fraction);
-    expect(validateLayout(result.layout)).toEqual({ ok: true });
-  });
-
-  it('中心交换支持纵向列中的插件槽位，且不会改变槽位高度', () => {
-    const withGamma = insertRootSplitPane(
-      layoutWithTwoGhostPanes(),
-      { id: 'ghost-gamma', panelKind: 'ghost:gamma' },
-      { index: 2, fraction: 0.1 },
-    );
-    const stacked = stackGhostPaneByKind(withGamma.layout, 'ghost:alpha', 'ghost:beta', 'before');
-    const rootBefore = stacked.layout.content as SplitNode;
-    const columnBefore = rootBefore.children[0].node as SplitNode;
-    columnBefore.children[0].fraction = 0.4;
-    columnBefore.children[1].fraction = 0.6;
-
-    const result = swapPanesByKind(stacked.layout, 'ghost:alpha', 'ghost:gamma');
-
-    expect(result.applied).toBe(true);
-    const root = result.layout.content as SplitNode;
-    const column = root.children[0].node as SplitNode;
-    expect(column.children[0].node).toMatchObject({ panelKind: 'ghost:gamma' });
-    expect(column.children.map((child) => child.fraction)).toEqual([0.4, 0.6]);
-    expect(walkPanes(result.layout).map((pane) => pane.panelKind)).toContain('ghost:alpha');
-    expect(validateLayout(result.layout)).toEqual({ ok: true });
-  });
-
-  it('内置面板可与整个插件纵向列交换，但仍拒绝进入列内槽位', () => {
-    const stacked = stackGhostPaneByKind(
-      layoutWithTwoGhostPanes(),
-      'ghost:alpha',
-      'ghost:beta',
-      'before',
-    );
-    const before = stacked.layout.content as SplitNode;
-    const columnFraction = before.children[0].fraction;
-    const chatFraction = before.children[1].fraction;
-
-    expect(swapPanesByKind(stacked.layout, 'chat-main', 'ghost:alpha').applied).toBe(false);
-    const result = swapRootSplitChildrenByKind(stacked.layout, 'chat-main', 'ghost:alpha');
-    expect(result.applied).toBe(true);
-    const root = result.layout.content as SplitNode;
-    expect(root.children[0].node).toMatchObject({ type: 'pane', panelKind: 'chat-main' });
-    expect(root.children[0].fraction).toBeCloseTo(chatFraction);
-    expect(root.children[1].node).toMatchObject({ type: 'split', direction: 'column' });
-    expect(root.children[1].fraction).toBeCloseTo(columnFraction);
-    expect(countPanelKind(result.layout, 'chat-main')).toBe(1);
-    expect(validateLayout(result.layout)).toEqual({ ok: true });
-  });
-
-  it('上下停靠拒绝内置面板或缺失目标，保持 chat-main 不变量', () => {
-    const layout = layoutWithTwoGhostPanes();
-    expect(stackGhostPaneByKind(layout, 'chat-main', 'ghost:alpha', 'before').applied).toBe(false);
-    expect(stackGhostPaneByKind(layout, 'ghost:alpha', 'ghost:missing', 'after').applied).toBe(
-      false,
-    );
-    expect(validateLayout(layout)).toEqual({ ok: true });
-    expect(countPanelKind(layout, 'chat-main')).toBe(1);
+  it('组已在树里 → applied:false 且返回原引用;kind 映射双向一致', () => {
+    const left = ensureTabGroupPane(createDefaultLayout(), 'left').layout;
+    const again = ensureTabGroupPane(left, 'left');
+    expect(again.applied).toBe(false);
+    expect(again.layout).toBe(left);
+    for (const id of TAB_GROUP_IDS) {
+      expect(tabGroupIdFromPanelKind(tabGroupPanelKind(id))).toBe(id);
+    }
+    expect(tabGroupPanelKind('right')).toBe('right-tabs');
+    expect(tabGroupIdFromPanelKind('chat-main')).toBeNull();
+    expect(tabGroupIdFromPanelKind('tab-group:right')).toBeNull();
   });
 });
 
@@ -610,7 +489,7 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
     const after = (r.layout.content as { children: { fraction: number }[] }).children.map(
       (c) => c.fraction,
     );
-    expect(after[0]).toBeCloseTo(before[0]); // chat 不动
+    expect(after[0]).toBeCloseTo(before[0]);
     expect(after[1]).toBeCloseTo(before[1] - 0.1);
     expect(after[2]).toBeCloseTo(before[2] + 0.1);
     expect(after.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
@@ -618,24 +497,34 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
   });
 
   it('转移导致任一侧低于 0.05 → 拒绝并返回原引用', () => {
-    const layout = createDefaultLayout(); // 0.5 / 0.5
+    const layout = createDefaultLayout();
     expect(transferSplitFraction(layout, 'root', 0, 1, 0.48).applied).toBe(false);
     expect(transferSplitFraction(layout, 'root', 0, 1, 0.4).applied).toBe(true);
   });
 
   it('恰好夹到 0.05 下限的转移必须放行:浮点残差不得判成非法(否则松手回弹)', () => {
-    // 调用方(缝把手)按下限夹取 amount 后,减回去会得到 0.04999999999999999 ——
-    // 裸比较 < 0.05 会整单拒绝,拖动的整段位移作废(2026-07-29 实测右栏回弹)。
     const layout = createDefaultLayout();
     const children = (layout.content as SplitNode).children;
-    children[0].fraction = 0.4589135021784424; // 用户现场树的 chat 份额
+    children[0].fraction = 0.4589135021784424;
     children[1].fraction = 0.5410864978215576;
-    const amount = children[0].fraction - 0.05; // 夹到下限
-    expect(children[0].fraction - amount).toBeLessThan(0.05); // 浮点残差前提成立
+    const amount = children[0].fraction - 0.05;
+    expect(children[0].fraction - amount).toBeLessThan(0.05);
     const r = transferSplitFraction(layout, 'root', 0, 1, amount);
     expect(r.applied).toBe(true);
     expect((r.layout.content as SplitNode).children[0].fraction).toBeCloseTo(0.05, 6);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
+  });
+
+  it('低于下限的一侧可以被拖宽一点(只拒绝收窄,不拒绝走向合法)', () => {
+    const atFloor = transferSplitFraction(createDefaultLayout(), 'root', 1, 0, 0.45).layout;
+    const withLeft = ensureTabGroupPane(atFloor, 'left').layout;
+    const children = (withLeft.content as SplitNode).children;
+    const right = children.findIndex((c) => c.node.type === 'pane' && c.node.panelKind === 'right-tabs');
+    const chat = children.findIndex((c) => c.node.type === 'pane' && c.node.panelKind === 'chat-main');
+    expect(children[right].fraction).toBeLessThan(MIN_SPLIT_CHILD_FRACTION);
+    const r = transferSplitFraction(withLeft, 'root', chat, right, 0.005);
+    expect(r.applied).toBe(true);
+    expect(transferSplitFraction(withLeft, 'root', right, chat, 0.001).applied).toBe(false);
   });
 
   it('非法入参(amount=0 / 同下标 / 越界 / split 不存在)全部拒绝', () => {
@@ -648,7 +537,6 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
 });
 
 describe('transferSplitFractionRelay(压缩 chat 的多来源接力提交)', () => {
-  /** 现场树形:chat 份额已顶 0.05 下限,右侧栏折叠着但账上还有 0.206。 */
   function userTreeWithCollapsedRsb(): Layout {
     const layout = createDefaultLayout();
     const split = layout.content as SplitNode;
@@ -673,20 +561,18 @@ describe('transferSplitFractionRelay(压缩 chat 的多来源接力提交)', () 
 
   it('主来源(已顶 0.05)不够:差额由后面的折叠兄弟接力,三方各保下限', () => {
     const layout = userTreeWithCollapsedRsb();
-    // 拖 25px(share 0.0151):chat 无账可出,全部从折叠的 right-tabs 出。
     const r = transferSplitFractionRelay(layout, 'root', [2, 0], 3, 0.0151);
     expect(r.applied).toBe(true);
     const fractions = (r.layout.content as SplitNode).children.map((c) => c.fraction);
-    expect(fractions[2]).toBeCloseTo(0.05, 6); // chat 仍顶下限
-    expect(fractions[0]).toBeCloseTo(0.206 - 0.0151, 6); // 折叠兄弟出账
-    expect(fractions[3]).toBeCloseTo(0.622 + 0.0151, 6); // 收方全额进账
+    expect(fractions[2]).toBeCloseTo(0.05, 6);
+    expect(fractions[0]).toBeCloseTo(0.206 - 0.0151, 6);
+    expect(fractions[3]).toBeCloseTo(0.622 + 0.0151, 6);
     expect(fractions.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
   });
 
   it('接力总额不够 → 整单拒绝并返回原引用(拖缝松手回弹的判据)', () => {
     const layout = userTreeWithCollapsedRsb();
-    // chat 0(0.05 顶死)+ right-tabs 最多让 0.156,0.2 必然不够。
     const r = transferSplitFractionRelay(layout, 'root', [2, 0], 3, 0.2);
     expect(r.applied).toBe(false);
     expect(r.layout).toBe(layout);
@@ -758,7 +644,119 @@ describe('findSplitChildByPanelKind', () => {
       minWidth: 400,
     };
     expect(findSplitChildByPanelKind(layout, 'right-tabs')).toBeNull();
-    // sidebar 的 session-list 不在 content 树里,按约定不被本函数寻址。
     expect(findSplitChildByPanelKind(layout, 'session-list')).toBeNull();
+  });
+});
+
+describe('paneEdgeRelativeToChat', () => {
+  it('derives the side of a legacy docked panel relative to chat-main', () => {
+    const base = createDefaultLayout();
+    const left = insertRootSplitPane(base, { id: 'g1', panelKind: 'ghost:a' }, { index: 0 });
+    const right = insertRootSplitPane(base, { id: 'g2', panelKind: 'ghost:b' }, { index: 2 });
+    expect(paneEdgeRelativeToChat(left.layout, 'ghost:a')).toBe('left');
+    expect(paneEdgeRelativeToChat(right.layout, 'ghost:b')).toBe('right');
+    expect(paneEdgeRelativeToChat(base, 'right-tabs')).toBe('right');
+    expect(paneEdgeRelativeToChat(base, 'ghost:missing')).toBeNull();
+
+    const column = makeLayout((l) => {
+      const root = l.content as SplitNode;
+      const chat = root.children[0].node;
+      root.children[0].node = {
+        type: 'split',
+        id: 'col',
+        direction: 'column',
+        children: [
+          { fraction: 0.2, node: { type: 'pane', id: 'gt', panelKind: 'ghost:top' } },
+          { fraction: 0.6, node: chat },
+          { fraction: 0.2, node: { type: 'pane', id: 'gb', panelKind: 'ghost:bottom' } },
+        ],
+      };
+    });
+    expect(paneEdgeRelativeToChat(column, 'ghost:top')).toBe('top');
+    expect(paneEdgeRelativeToChat(column, 'ghost:bottom')).toBe('bottom');
+  });
+});
+
+describe('布局树操作的模型化性质', () => {
+  type Op =
+    | { kind: 'insert'; panelKind: number; index: number; fraction: number }
+    | { kind: 'remove'; panelKind: number }
+    | { kind: 'swap'; a: number; b: number }
+    | { kind: 'ensure'; group: number }
+    | { kind: 'set'; split: number; child: number; fraction: number }
+    | { kind: 'transfer'; split: number; from: number; to: number; amount: number }
+    | { kind: 'relay'; split: number; sources: number[]; to: number; amount: number }
+    | { kind: 'collapse'; pane: number; collapsed: boolean };
+  const KINDS = ['ghost:a', 'ghost:b', 'right-tabs', 'chat-main', 'tab-group:left', 'tab-group:top'];
+  const fraction = fc.double({ min: 0, max: 1, noNaN: true });
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    fc.record({ kind: fc.constant('insert' as const), panelKind: fc.nat(KINDS.length - 1), index: fc.nat(6), fraction }),
+    fc.record({ kind: fc.constant('remove' as const), panelKind: fc.nat(KINDS.length - 1) }),
+    fc.record({ kind: fc.constant('swap' as const), a: fc.nat(KINDS.length - 1), b: fc.nat(KINDS.length - 1) }),
+    fc.record({ kind: fc.constant('ensure' as const), group: fc.nat(TAB_GROUP_IDS.length - 1) }),
+    fc.record({ kind: fc.constant('set' as const), split: fc.nat(3), child: fc.nat(5), fraction }),
+    fc.record({ kind: fc.constant('transfer' as const), split: fc.nat(3), from: fc.nat(5), to: fc.nat(5), amount: fc.double({ min: -0.6, max: 0.6, noNaN: true }) }),
+    fc.record({ kind: fc.constant('relay' as const), split: fc.nat(3), sources: fc.uniqueArray(fc.nat(5), { maxLength: 3 }), to: fc.nat(5), amount: fc.double({ min: 0, max: 0.6, noNaN: true }) }),
+    fc.record({ kind: fc.constant('collapse' as const), pane: fc.nat(9), collapsed: fc.boolean() }),
+  );
+  const splitsOf = (node: LayoutNode, out: SplitNode[] = []): SplitNode[] => {
+    if (node.type === 'split') {
+      out.push(node);
+      for (const child of node.children) splitsOf(child.node, out);
+    }
+    return out;
+  };
+  let nextId = 0;
+  const apply = (layout: Layout, op: Op) => {
+    const splits = splitsOf(layout.content);
+    const splitId = (index: number) => splits[index % splits.length]?.id ?? 'root';
+    switch (op.kind) {
+      case 'insert':
+        return insertRootSplitPane(layout, { id: `p${nextId++}`, panelKind: KINDS[op.panelKind]! }, { index: op.index, fraction: op.fraction });
+      case 'remove':
+        return removeRootSplitPaneByKind(layout, KINDS[op.panelKind]!);
+      case 'swap':
+        return swapRootSplitChildrenByKind(layout, KINDS[op.a]!, KINDS[op.b]!);
+      case 'ensure':
+        return ensureTabGroupPane(layout, TAB_GROUP_IDS[op.group]!);
+      case 'set':
+        return setSplitChildFraction(layout, splitId(op.split), op.child, op.fraction);
+      case 'transfer':
+        return transferSplitFraction(layout, splitId(op.split), op.from, op.to, op.amount);
+      case 'relay':
+        return transferSplitFractionRelay(layout, splitId(op.split), op.sources, op.to, op.amount);
+      case 'collapse': {
+        const panes = walkPanes(layout);
+        return setPaneCollapsed(layout, panes[op.pane % panes.length]!.id, op.collapsed);
+      }
+    }
+  };
+
+  it('任意操作序列:树始终合法、不改输入、拒绝即原引用、份额精确归一、低于下限的一侧总能被拖宽', () => {
+    fc.assert(
+      fc.property(fc.array(opArb, { maxLength: 25, size: 'max' }), (ops) => {
+        let layout = createDefaultLayout();
+        for (const op of ops) {
+          const before = JSON.stringify(layout);
+          const result = apply(layout, op);
+          expect(JSON.stringify(layout), 'input mutated').toBe(before);
+          if (!result.applied) expect(result.layout).toBe(layout);
+          expect(validateLayout(result.layout)).toEqual({ ok: true });
+          expect(coerceLayout(JSON.parse(JSON.stringify(result.layout))).fallback).toBe(false);
+          for (const split of splitsOf(result.layout.content)) {
+            const sum = split.children.reduce((acc, child) => acc + child.fraction, 0);
+            expect(Math.abs(sum - 1)).toBeLessThan(1e-9);
+            split.children.forEach((child, index) => {
+              if (child.fraction >= MIN_SPLIT_CHILD_FRACTION) return;
+              const donor = split.children.findIndex((other, j) => j !== index && other.fraction - 0.001 >= MIN_SPLIT_CHILD_FRACTION);
+              if (donor < 0) return;
+              expect(transferSplitFraction(result.layout, split.id, donor, index, 0.001).applied, 'below-floor child cannot grow').toBe(true);
+            });
+          }
+          layout = result.layout;
+        }
+      }),
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c40), numRuns: Number(process.env.INVARIANT_RUNS ?? 300) },
+    );
   });
 });

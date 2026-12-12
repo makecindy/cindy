@@ -7,15 +7,20 @@ import {
   type RemoteActionDescriptor,
 } from '@cindy/device-link';
 import { normalizeBotModelChain, type BotModelRoute } from '../../../shared/botModelChain';
+import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../shared/modelGroups';
 
 export type SettingsValues = Record<string, string | boolean>;
 export interface SettingsPanel {
+  creationModelAvailable?: boolean;
+  invitationAvailable?: boolean;
+  dismissAction?: RemoteActionDescriptor;
   id: string;
   title: string | { fallback: string; translations?: Record<string, string> };
   text: string;
   action?: RemoteActionDescriptor;
   values: SettingsValues;
   entries: Array<{ id: string; title: SettingsPanel['title']; resourceId: string }>;
+  modelGroups?: ModelGroupsConfig;
 }
 export interface RemoteBotSettingsData {
   resource: RemoteResource;
@@ -54,7 +59,6 @@ function parseAvatar(value: unknown): RemoteResourceAvatar | undefined {
     ...(string(avatar.color, 64) ? { color: avatar.color } : {}),
   };
 }
-/** Bound traversal before inspecting nested host data; do not stringify an unbounded payload. */
 function boundedResponse(raw: unknown): boolean {
   let nodes = 20_000;
   let characters = 2_000_000;
@@ -120,7 +124,6 @@ function parseAction(raw: unknown): RemoteActionDescriptor | undefined {
   return action as unknown as RemoteActionDescriptor;
 }
 
-/** Interpret only the finite forms advertised by the host, never local Bot IPC. */
 export function parseRemoteBotSettings(
   raw: unknown,
   ref: RemoteResourceRef,
@@ -135,7 +138,7 @@ export function parseRemoteBotSettings(
     !id(resource.revision, 1_024) ||
     !isText(resource.display?.title)
   )
-    throw new Error('Invalid teammate settings');
+    throw new Error('Invalid buddy settings');
   const actions = new Map<string, RemoteActionDescriptor>();
   if (Array.isArray(resource.actions) && resource.actions.length <= 256) {
     const duplicates = new Set<string>();
@@ -168,9 +171,18 @@ export function parseRemoteBotSettings(
     panels.push({
       id: block.id,
       title: isText(block.title) ? block.title : (action?.label ?? block.id),
-      text: block.fallbackMarkdown,
+      text: block.id === 'project-automations' && string(data.plainText, 64_000)
+        ? data.plainText : block.fallbackMarkdown,
       action,
       values,
+      ...(ref.id === 'create' && block.id === 'create' && typeof data.creationModelChain === 'string'
+        ? { creationModelAvailable: readRemoteBotModelChain(data.creationModelChain).length > 0 } : {}),
+      ...(block.id === 'models' && data.modelGroups !== undefined
+        ? { modelGroups: normalizeModelGroupsConfig(data.modelGroups) } : {}),
+      ...(block.id === 'follow-up' ? {
+        invitationAvailable: data.invitationAvailable === true,
+        dismissAction: actions.get(String(record(data.operationActions).dismiss ?? '')),
+      } : {}),
       entries: (Array.isArray(data.entries) ? data.entries : []).flatMap((raw) => {
         const row = record(raw);
         return id(row.id) && id(row.resourceId, 256) && isText(row.title)

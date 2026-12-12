@@ -635,11 +635,6 @@ interface SkillUsageSnapshot {
   evidenceRows: Array<Record<string, unknown>>;
 }
 
-/**
- * Read every derived view from one SQLite statement. The materialized CTE uses
- * the selective skill/version/time index once, and all aggregates observe the
- * same snapshot even when a background refresh is queued on the DB worker.
- */
 async function readSkillUsageSnapshotFromClient(
   client: DbClient,
   params: SkillUsageQueryScope,

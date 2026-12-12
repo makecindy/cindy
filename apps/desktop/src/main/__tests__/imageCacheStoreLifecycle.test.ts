@@ -1,7 +1,3 @@
-/**
- * Covers the on-disk lifecycle metadata for session image cache files.
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
@@ -16,7 +12,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-const imageCacheStore = await import('../imageCacheStore');
+const imageCacheStore = await import('../imageCacheStore.desktop');
 
 async function exists(filePath: string): Promise<boolean> {
   try {

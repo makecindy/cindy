@@ -4,7 +4,6 @@ export type ReviewSessionSourceReader = (
   sessionId: string,
 ) => string | null | Promise<string | null>;
 
-/** Reject every user/controller input path for a host-owned isolated Review task. */
 export async function assertReviewSessionExternalInputAllowed(
   sessionId: string,
   readSessionSource: ReviewSessionSourceReader,

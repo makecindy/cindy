@@ -13,7 +13,6 @@ export interface SettingsSearchDocument {
   searchText: string;
 }
 
-/** Sidecar declarations are discovered even when the owning page has never mounted. */
 const modules = import.meta.glob<SettingsSearchModule>('./**/*.settings-search.ts', { eager: true, import: 'default' });
 export const SETTINGS_SEARCH_MODULES = Object.values(modules).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = SETTINGS_SEARCH_MODULES.flatMap((module) => module.entries);
@@ -21,6 +20,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = SETTINGS_
 export function normalizeSettingsSearchText(value: string): string {
   return value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
 }
+
+const chineseWords = new Intl.Segmenter('zh', { granularity: 'word' });
 
 export function buildSettingsSearchDocuments(
   t: TFunction,
@@ -32,19 +33,27 @@ export function buildSettingsSearchDocuments(
     (entry) => visible.has(entry.tab) && (!entry.isVisible || (context !== undefined && entry.isVisible(context))),
   ).map((entry) => {
     const text = (key: string, english = false) => {
-      const value: unknown = t(key, { ...(english ? { lng: 'en' } : {}), defaultValue: '' });
+      const value: unknown = t(key, { ...entry.textValues?.(context), ...(english ? { lng: 'en' } : {}), defaultValue: '' });
       return typeof value === 'string' && value !== key ? value.replace(/{{[^}]+}}/g, '') : '';
     };
     const title = text(entry.titleKey);
     const section = text(entry.sectionKey);
     const category = text(TAB_LABEL_KEY[entry.tab]);
+    const descriptionKey = (context && entry.descriptionKeyForContext?.(context)) ?? entry.descriptionKey;
     const english = [
       text(entry.titleKey, true),
       text(entry.sectionKey, true),
       text(TAB_LABEL_KEY[entry.tab], true),
     ];
+    const keywordKeys = [
+      ...(entry.keywordKeys ?? []),
+      ...(entry.options ?? [])
+        .filter((option) => !option.isVisible || (context !== undefined && option.isVisible(context)))
+        .flatMap(({ labelKey, descriptionKey }) =>
+          descriptionKey ? [labelKey, descriptionKey] : [labelKey]),
+    ];
     const searchText = normalizeSettingsSearchText(
-      [title, section, category, ...english, ...(entry.keywordKeys ?? []).flatMap((key) => [text(key), text(key, true)]), ...(entry.descriptionKey ? [text(entry.descriptionKey), text(entry.descriptionKey, true)] : []), ...(entry.aliases ?? [])].join(' '),
+      [title, section, category, ...english, ...keywordKeys.flatMap((key) => [text(key), text(key, true)]), ...(descriptionKey ? [text(descriptionKey), text(descriptionKey, true)] : []), ...(entry.aliases ?? [])].join(' '),
     );
     return { entry, title, section, category, searchText };
   });
@@ -56,6 +65,10 @@ export function searchSettings(
 ): SettingsSearchDocument[] {
   const normalizedQuery = normalizeSettingsSearchText(query);
   if (!normalizedQuery) return [];
+  const tokens = /\p{Script=Han}/u.test(normalizedQuery)
+    ? Array.from(chineseWords.segment(normalizedQuery))
+      .filter(({ isWordLike }) => isWordLike).map(({ segment }) => segment)
+    : normalizedQuery.split(' ');
 
   return documents
     .map((document, index) => {
@@ -64,7 +77,7 @@ export function searchSettings(
       const category = normalizeSettingsSearchText(document.category);
       if (
         !document.searchText.includes(normalizedQuery) &&
-        !normalizedQuery.split(' ').every((token) => document.searchText.includes(token))
+        !(tokens.length > 0 && tokens.every((token) => document.searchText.includes(token)))
       ) {
         return null;
       }
@@ -81,7 +94,6 @@ export function searchSettings(
     .map((match) => match.document);
 }
 
-/** Coverage guard: every declaration must be complete and have a unique id. */
 export function validateSettingsSearchCatalog(): string[] {
   const errors: string[] = [];
   const ids = new Set<string>();
@@ -95,7 +107,6 @@ export function validateSettingsSearchCatalog(): string[] {
   return errors;
 }
 
-/** Accept existing short deep links, catalog ids, and concrete target ids. */
 export function resolveSettingsSearchEntry(
   tab: SettingsTab,
   section: string | null,
@@ -116,11 +127,14 @@ export function resolveSettingsSearchTarget(tab: SettingsTab, section: string | 
   return resolveSettingsSearchEntry(tab, section)?.targetId ?? null;
 }
 
-/**
- * 外观设置原在「通用」、回复动效原在「个性化」。拆出「外观」分区后,旧 section 深链
- * (如 ?section=appearance、?tab=personalization&section=streamFade)在原分区已解析
- * 不到、但能在外观分区解析到时,应落到外观分区。
- */
+export function isLegacyModelSettingsDeepLink(rawTab: string | null, section: string | null): boolean {
+  return (
+    rawTab === 'personalization' &&
+    resolveSettingsSearchEntry('personalization', section) === null &&
+    resolveSettingsSearchEntry('model-groups', section) !== null
+  );
+}
+
 export function isLegacyAppearanceDeepLink(rawTab: string | null, section: string | null): boolean {
   const legacyTab = rawTab ?? 'general';
   return (

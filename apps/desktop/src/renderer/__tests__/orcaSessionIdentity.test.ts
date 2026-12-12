@@ -6,13 +6,15 @@ import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
   isOrcaWorkerSession,
+  isArchivedOrcaWorkerSession,
+  isSearchableSession,
+  isTaskListSession,
+  orcaWorkerSessionRoute,
   resolveSessionRoute,
 } from '@/lib/orcaSessionIdentity';
 import { registerLoadedBotProfilesReader } from '@/features/bots/botSessionOwners';
 import type { BotProfile } from '@/features/bots/botStore';
 
-// The loaded projection reaches the route helper through the registry botStore fills at
-// load; the store itself never loads here (no dynamic import on a click).
 const bots = { loaded: true, profiles: [] as unknown[] };
 registerLoadedBotProfilesReader(() => (bots.loaded ? (bots.profiles as BotProfile[]) : null));
 
@@ -74,10 +76,50 @@ describe('orcaSessionIdentity', () => {
     expect(formatOrcaWorkerTitle('Implement task')).toBe('Orca Worker: Implement task');
   });
 
+  it('excludes all Workers from the sidebar task list while keeping archived Worker history searchable', () => {
+    const rows = [
+      { id: 'ordinary', orcaRole: null, status: 'active' },
+      { id: 'lead', orcaRole: 'lead' as const, status: 'active' },
+      { id: 'live-worker', orcaRole: 'worker' as const, status: 'active' },
+      { id: 'archived-root', orcaRole: 'worker' as const, status: 'archived', workingDir: '/repo' },
+      { id: 'archived-child', orcaRole: 'worker' as const, status: 'archived', workingDir: '/repo/child' },
+      { id: 'deleted-worker', orcaRole: 'worker' as const, status: 'deleted' },
+    ];
+    expect(rows.filter(isTaskListSession).map(row => row.id)).toEqual([
+      'ordinary', 'lead',
+    ]);
+    expect(rows.filter(isSearchableSession).map(row => row.id)).toEqual([
+      'ordinary', 'lead', 'archived-root', 'archived-child',
+    ]);
+    expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);
+  });
+
+  it.each([null, { leadSessionId: 'deleted-lead' }])('opens archived Worker history independently of its old Lead %j', async workflow => {
+    const api = electronApiMock();
+    api.localDb.orcaWorkflows.getByWorkerSession.mockResolvedValue(workflow);
+    await expect(resolveSessionRoute('worker/archived', { orcaRole: 'worker', status: 'archived' })).resolves.toBe('/cc-agent/worker%2Farchived');
+    expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
+  });
+
+  it('reads archived status when a secondary-window or deep-link entry supplies only an id', async () => {
+    const api = electronApiMock();
+    api.localDb.sessions.get.mockResolvedValue({ orcaRole: 'worker', status: 'archived' });
+    await expect(resolveSessionRoute('archived-worker')).resolves.toBe('/cc-agent/archived-worker');
+    expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
+  });
+
   it('extracts the canonical owner from a resolved session route', () => {
     expect(getSessionRouteOwnerId('/cc-agent/lead-1?worker=worker-1')).toBe('lead-1');
     expect(getSessionRouteOwnerId('/cc-agent/session%20one#message')).toBe('session one');
     expect(getSessionRouteOwnerId('/cc-agent')).toBeNull();
+  });
+
+  it('retains the original device and query when a Worker entry redirects to its Lead', () => {
+    const target = new URL(orcaWorkerSessionRoute('lead/1', 'worker/1', '?device=studio&worker=stale&source=notification'), 'https://cindy.invalid');
+    expect(target.pathname).toBe('/cc-agent/lead%2F1');
+    expect(target.searchParams.get('device')).toBe('studio');
+    expect(target.searchParams.get('worker')).toBe('worker/1');
+    expect(target.searchParams.get('source')).toBe('notification');
   });
 
   it('resolves canonical routes from a known session row', async () => {
@@ -116,7 +158,7 @@ describe('orcaSessionIdentity', () => {
     expect(api.localDb.orcaWorkflows.getByWorkerSession).not.toHaveBeenCalled();
   });
 
-  it('opens a Bot chat on its Bot page and keeps a background task on the ordinary route', async () => {
+  it('keeps the main Bot chat entry and opens every other task on the ordinary route', async () => {
     bots.profiles = [{
       id: 'bot-a',
       sessions: [
@@ -127,11 +169,11 @@ describe('orcaSessionIdentity', () => {
         { id: 'bot-legacy-lane', role: 'group', kind: 'group' },
       ],
     }];
-    await expect(resolveSessionRoute('bot-main', { orcaRole: null, source: 'bot' })).resolves.toBe('/bots/bot-a');
-    await expect(resolveSessionRoute('bot-old', { orcaRole: null })).resolves.toBe('/bots/bot-a/history/bot-old');
+    await expect(resolveSessionRoute('bot-main', { orcaRole: null, source: 'bot' })).resolves.toBe('/bots/bot-a/session/bot-main');
+    await expect(resolveSessionRoute('bot-old', { orcaRole: null })).resolves.toBe('/cc-agent/bot-old');
     await expect(resolveSessionRoute('bot-task', { orcaRole: null, source: 'desktop' })).resolves.toBe('/cc-agent/bot-task');
-    await expect(resolveSessionRoute('bot-lane', { orcaRole: null })).resolves.toBe('/bots/groups/group%2F1');
-    await expect(resolveSessionRoute('bot-legacy-lane', { orcaRole: null })).resolves.toBe('/bots/bot-a');
+    await expect(resolveSessionRoute('bot-lane', { orcaRole: null })).resolves.toBe('/cc-agent/bot-lane');
+    await expect(resolveSessionRoute('bot-legacy-lane', { orcaRole: null })).resolves.toBe('/cc-agent/bot-legacy-lane');
     await expect(resolveSessionRoute('plain-3', { orcaRole: null })).resolves.toBe('/cc-agent/plain-3');
   });
 
@@ -139,6 +181,12 @@ describe('orcaSessionIdentity', () => {
     bots.loaded = false;
     bots.profiles = [{ id: 'bot-a', sessions: [{ id: 'bot-main', role: 'canonical', kind: 'chat' }] }];
     await expect(resolveSessionRoute('bot-main', { orcaRole: null })).resolves.toBe('/cc-agent/bot-main');
+  });
+
+  it('does not redirect an explicitly remote task to a same-id local Bot', async () => {
+    bots.profiles = [{ id: 'local', sessions: [{ id: 'same', role: 'canonical', kind: 'chat' }] }];
+    await expect(resolveSessionRoute('same', { orcaRole: null }, { remote: true })).resolves.toBe('/cc-agent/same');
+    await expect(resolveSessionRoute('same', { orcaRole: null })).resolves.toBe('/bots/local/session/same');
   });
 
   it('routes orphaned Orca workers back through the index fallback', async () => {

@@ -1,23 +1,3 @@
-/**
- * Obsidian 主题（`theme.css`）→ Cindy 色板。
- *
- * ## 这是"调色板导入",不是主题移植
- *
- * Obsidian 主题是任意 CSS:除了 CSS 自定义属性,还大量改选择器、布局、圆角、
- * 字体。我们**只取颜色变量**,其余一律丢弃——这是设计约束而不是偷懒:Cindy 的
- * 布局与排版由自己的设计规范(DESIGN.md §3/§5)负责,不接受外部 CSS 接管。
- *
- * ## 解析范围
- *
- * 从 `.theme-dark{}` / `.theme-light{}` / `body{}` / `:root{}` 里收集自定义属性,
- * 做 `var()` 解引用(含 `var(--x, fallback)` 与 Obsidian v1 的 `--color-base-NN`
- * 色阶),再按 Obsidian 官方变量名映射。`color-mix()` 一类无法静态求值的写法会
- * 跳过并计入报告——不猜值。
- *
- * 变量名以 Obsidian 官方 CSS variables 文档为准（`--background-primary` /
- * `--text-normal` / `--interactive-accent` / `--h1-color` 等长期稳定的公开 API）。
- */
-
 import { isDarkBackground, parseCssColor, parseCssColorComposited, shade, type Rgb } from './color';
 import type { MarkdownPalette, ThemePalette, ThemeTypeName } from './palette';
 
@@ -28,12 +8,6 @@ interface CssRule {
   body: string;
 }
 
-/**
- * 剥掉 CSS 块注释。必须在切规则之前做:主题文件普遍在规则前写版权/说明注释,
- * 不剥的话选择器会连着前面那段注释一起被切出来(实测 `body` 变成
- * "注释文本 + 换行 + body"),根级选择器判定直接失配,整段基底变量丢失。
- * 字符串字面量里的注释起始符不动。
- */
 export function stripCssComments(source: string): string {
   let out = '';
   let quote: string | null = null;
@@ -68,20 +42,10 @@ export function stripCssComments(source: string): string {
 
 const MAX_AT_RULE_DEPTH = 8;
 
-/**
- * 极简 CSS 规则扫描:按大括号深度切出 `selector { body }` 对；at-rule
- * (`@media` 等) 的内容递归处理,让包在 media query 里的主题块也能被读到。
- */
 export function collectCssRules(source: string): CssRule[] {
   return scanCssRules(stripCssComments(source), 0);
 }
 
-/**
- * 从 `{` 起找配对的 `}`，返回它的下一个位置（找不到则到末尾）。
- *
- * 字符串字面量里的大括号不计入深度——`content: "{"`、带大括号的 data URL 都是
- * 合法 CSS，按裸字符数深度会把后续 `.theme-light` / `.theme-dark` 规则整段吞掉。
- */
 function findBlockEnd(source: string, openIndex: number): number {
   let depth = 1;
   let quote: string | null = null;
@@ -161,17 +125,9 @@ function scanCssRules(source: string, depth: number): CssRule[] {
         }
       } else if (selector.length > 0) {
         rules.push({ selector, body });
-        // CSS nesting: `body { &.theme-dark { ... } }` — recurse into the
-        // body so nested theme selectors are collected as separate rules.
-        // Works at any depth so at-rule-wrapped nesting is also captured.
-        // Only emit children whose resolved selector passes selectorMode()
-        // as a root-level theme rule — prevents component-scoped descendants
-        // (`.theme-dark .modal { ... }`) from overriding global palette.
         const nested = scanCssRules(body, depth + 1);
         for (const child of nested) {
           if (!NESTED_THEME_SELECTOR_RE.test(child.selector)) continue;
-          // Expand `&` per comma-separated parent part to avoid generating
-          // invalid selectors like `body, html.theme-dark` from `body, html`.
           const parentParts = selector.split(',').map((p) => p.trim()).filter(Boolean);
           const childParts = child.selector.split(',').map((p) => p.trim()).filter(Boolean);
           const expanded = childParts.flatMap((cp) =>
@@ -197,11 +153,6 @@ function scanCssRules(source: string, depth: number): CssRule[] {
   return rules;
 }
 
-/**
- * 抽一个 declaration block 里的自定义属性。
- * `!important` 声明锁定变量不被后续普通声明覆盖。
- * 跳过嵌套块（CSS nesting `& .child { ... }`）以免把子选择器的声明误收为根级。
- */
 function collectCustomProps(body: string, into: VarMap, locked?: Set<string>): void {
   const flat = stripNestedBlocks(body);
   for (const m of flat.matchAll(/(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)(?:;|$)/g)) {
@@ -247,11 +198,6 @@ function stripNestedBlocks(body: string): string {
 const MAX_VAR_DEPTH = 8;
 const MAX_EXPANDED_LENGTH = 100_000;
 
-/**
- * 把值里的 `var(--x)` / `var(--x, fallback)` 递归展开成字面量。
- * 展开后仍含 `var(` 或无法求值时由调用方判定失败。
- * 长度超过 MAX_EXPANDED_LENGTH 时中止（防恶意主题指数膨胀阻塞主进程）。
- */
 export function resolveVarValue(
   raw: string,
   vars: VarMap,
@@ -292,17 +238,14 @@ export interface ObsidianExtraction {
   unresolved: string[];
 }
 
-/** 按模式聚合出的变量表。 */
 interface ModeVars {
   type: ThemeTypeName;
   vars: VarMap;
 }
 
 function selectorMode(selector: string): ThemeTypeName | 'base' | null {
-  // 逗号分隔的选择器列表（`.theme-dark, .theme-light { ... }`）拆开逐条判定。
   const parts = selector.split(',').map((p) => p.toLowerCase().trim()).filter((p) => p.length > 0);
   if (parts.length === 0) return null;
-  // 多段选择器中只要有一段是根级 theme class 就算;两种都有视为 base。
   let hasDark = false;
   let hasLight = false;
   let hasBase = false;
@@ -315,18 +258,13 @@ function selectorMode(selector: string): ThemeTypeName | 'base' | null {
     }
   }
   if (hasDark && hasLight) return 'base';
-  // Mixed list containing both a root element and a theme class (e.g.
-  // `:root, .theme-dark`) applies in all modes — classify as base.
   if ((hasDark || hasLight) && hasBase) return 'base';
   if (hasDark) return 'dark';
   if (hasLight) return 'light';
-  // 纯根选择器（无 theme class）——但必须是 `:root` / `body` / `html` 自身，
-  // 不能是 `body .modal` 这种后代组合。
   if (hasBase || (parts.length === 1 && /^(:root|html|body|\*)$/.test(parts[0]))) return 'base';
   return null;
 }
 
-/** 从整份 CSS 聚合出 light / dark 两套变量表（缺失的模式不返回）。 */
 export function collectObsidianVars(source: string): ModeVars[] {
   const base: VarMap = new Map();
   const dark: VarMap = new Map();
@@ -348,8 +286,6 @@ export function collectObsidianVars(source: string): ModeVars[] {
     );
   }
   const out: ModeVars[] = [];
-  // Merge base into mode. Base !important wins over non-important mode values,
-  // but a mode-specific !important overrides the base (higher specificity in CSS).
   const merge = (mode: VarMap, modeLocked: Set<string>): VarMap => {
     const merged = new Map([...base, ...mode]);
     for (const name of baseLocked) {
@@ -361,7 +297,6 @@ export function collectObsidianVars(source: string): ModeVars[] {
   };
   if (dark.size > 0) out.push({ type: 'dark', vars: merge(dark, darkLocked) });
   if (light.size > 0) out.push({ type: 'light', vars: merge(light, lightLocked) });
-  // base-only fallback：只有根级声明且无显式模式块时，按背景亮度推断类型。
   if (out.length === 0 && base.size > 0) {
     const bg = readColor(base, ['--background-primary', '--color-base-00']);
     out.push({
@@ -369,8 +304,6 @@ export function collectObsidianVars(source: string): ModeVars[] {
       vars: base,
     });
   }
-  // 双态补全：如果只有一个显式模式块而 base 有可用色板，base 作为缺失模式的来源。
-  // 例如 `:root` 定义 light 色板 + `.theme-dark` 覆盖 → 应同时产出 light 变体。
   if (out.length === 1 && base.size > 0) {
     const existing = out[0].type;
     const bg = readColor(base, ['--background-primary', '--color-base-00']);
@@ -382,7 +315,6 @@ export function collectObsidianVars(source: string): ModeVars[] {
   return out;
 }
 
-/** 取首个能求值成颜色的变量。`compositeBg` 不为 null 时，半透明值合成到该底色上。 */
 function readColor(vars: VarMap, names: string[], unresolved?: string[], compositeBg?: Rgb | null): Rgb | null {
   for (const name of names) {
     const raw = vars.get(name);
@@ -397,7 +329,6 @@ function readColor(vars: VarMap, names: string[], unresolved?: string[], composi
   return null;
 }
 
-/** 把一套变量表转成 Cindy 色板。背景色都读不到时返回 null。 */
 export function extractObsidianPalette({ type, vars }: ModeVars): ObsidianExtraction | null {
   const unresolved: string[] = [];
   const derivedRoles: string[] = [];
@@ -466,8 +397,6 @@ export function extractObsidianPalette({ type, vars }: ModeVars): ObsidianExtrac
   const textDisabled = role(
     'textDisabled',
     ['--color-base-40'],
-    // Obsidian 没有 disabled 文字概念,从 faint 再弱一档。
-    // 注意: --text-selection 是选区背景色而非前景色,不能用在这里。
     () => shade(textTertiary, dark ? -0.25 : 0.25),
   );
 

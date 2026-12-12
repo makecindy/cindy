@@ -1,18 +1,21 @@
-import type { AgentKind, Catalog, CatalogModel } from '@cindy/model-providers';
+import { catalogModelIdCandidates, type AgentKind, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from './agentKindConversion';
 
-/** Route identity carried by both persisted sessions and their renderer projection. */
+export function findContextWindowModels(provider: Provider, agent: AgentKind, modelId: string): CatalogModel[] {
+  const ids = catalogModelIdCandidates(modelId, provider.routing[agent]?.modelIdRewrite?.stripPrefix, { exact: true });
+  for (const id of ids) {
+    const matches = (provider.models[agent] ?? []).filter(model => model.id === id);
+    if (matches.length) return matches;
+  }
+  return [];
+}
+
 export interface ContextWindowSession {
   agentKind?: string | null;
   model?: string | null;
   providerId?: string | null;
 }
 
-/**
- * Resolve catalog metadata for an unambiguous, verified route. Callers decide
- * whether it is a fallback or a projection; it cannot replace native Codex usage.
- * Never borrow a same-id model from another provider.
- */
 export function resolveVerifiedContextWindow(
   catalog: Pick<Catalog, 'providers'>,
   agent: AgentKind,
@@ -24,16 +27,12 @@ export function resolveVerifiedContextWindow(
   for (const provider of catalog.providers) {
     if (provider.routing[agent]?.disabled === true) continue;
     if (providerId && provider.id !== providerId) continue;
-    for (const model of provider.models[agent] ?? []) {
-      if (model.id === modelId) candidates.push(model);
-    }
+    candidates.push(...findContextWindowModels(provider, agent, modelId));
   }
   if (candidates.length !== 1) return null;
   const only = candidates[0];
   if (only.contextWindowVerified !== true) return null;
   if (!Number.isFinite(only.contextWindow) || only.contextWindow <= 0) return null;
-  // The working default may be deliberately below the verified route maximum.
-  // An explicit budget can raise that default, but cannot raise physical capacity.
   const maximum = typeof only.contextWindowMax === 'number' &&
     Number.isFinite(only.contextWindowMax) && only.contextWindowMax > 0
     ? only.contextWindowMax : only.contextWindow;
@@ -42,7 +41,36 @@ export function resolveVerifiedContextWindow(
   return Math.min(budget, maximum);
 }
 
-/** Codex and Pi report their effective runtime windows; catalogs cannot replace them. */
+export function resolveRouteContextWindowBounds(
+  catalog: Pick<Catalog, 'providers'>,
+  agent: AgentKind,
+  providerId: string | null | undefined,
+  modelId: string,
+): { providerId: string; defaultWindow: number; maxWindow: number | null } | null {
+  const candidates: { providerId: string; model: CatalogModel }[] = [];
+  for (const provider of catalog.providers) {
+    if (provider.routing[agent]?.disabled === true) continue;
+    if (providerId && provider.id !== providerId) continue;
+    for (const model of findContextWindowModels(provider, agent, modelId)) {
+      candidates.push({ providerId: provider.id, model });
+    }
+  }
+  if (candidates.length !== 1) return null;
+  const { providerId: sourceProviderId, model } = candidates[0];
+  const contextWindow = Number.isFinite(model.contextWindow) && model.contextWindow > 0
+    ? Math.round(model.contextWindow)
+    : null;
+  const declaredMax = typeof model.contextWindowMax === 'number' &&
+    Number.isFinite(model.contextWindowMax) && model.contextWindowMax > 0
+      ? Math.round(model.contextWindowMax)
+      : null;
+  const maxWindow = declaredMax ?? (model.contextWindowVerified === true ? contextWindow : null);
+  const anchor = maxWindow ?? contextWindow;
+  if (anchor === null) return null;
+  const defaultWindow = contextWindow === null ? anchor : Math.min(contextWindow, anchor);
+  return { providerId: sourceProviderId, defaultWindow, maxWindow };
+}
+
 export function resolveSessionContextWindow(
   catalog: Pick<Catalog, 'providers'>,
   session: ContextWindowSession,
@@ -56,7 +84,6 @@ export function resolveSessionContextWindow(
   );
 }
 
-/** Preserve proven runtime budgets; legacy catalog snapshots retain read-time correction. */
 export function projectSessionContextWindow<
   T extends ContextWindowSession & { contextWindow: number; contextWindowRuntime?: number | null },
 >(session: T, resolve?: (session: ContextWindowSession) => number | null): T {

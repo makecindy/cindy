@@ -1,6 +1,8 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildMessageRenderItems,
+  createLivePlanTracker,
   dedupeToolMediaByUrl,
   extractPlanTodos,
   extractTodosFromSourceMessage,
@@ -54,6 +56,31 @@ function at(seconds: number): string {
 }
 
 describe('message render shared model', () => {
+  it('keeps rich-answer media once per turn without losing other artifacts or tool history', () => {
+    const url = 'cindy-media://blobs/video.mp4';
+    const body = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: url } }) + '\n```';
+    const tool = message({ kind: 'tool', source: source('video', {}, 1), media: [{ kind: 'video', url }, { kind: 'image', url: 'other.png' }] });
+    const answer = message({ kind: 'assistant', source: source('answer', body, 2), body, turnCompleted: true });
+    const artifacts = (rows: FixtureMessage[]) => buildMessageRenderItems(rows).flatMap(item => item.type === 'tool_media' ? item.tools.flatMap(t => t.media ?? []) : []);
+    expect(artifacts([tool, answer]).map(m => m.url)).toEqual(['other.png']);
+    expect(tool.media).toHaveLength(2);
+    expect(artifacts([tool, { ...answer, isStreaming: true }])).toHaveLength(2);
+    expect(artifacts([tool, message({ kind: 'user', source: { ...source('next', 'again', 2), role: 'user' } }), answer])).toHaveLength(2);
+    expect(artifacts([tool, { ...answer, body: '````markdown\n' + body + '\n````' }])).toHaveLength(2);
+    const removed = body.replace('\n```', '\n' + JSON.stringify({ seq: 2, op: 'remove', id: 'v' }) + '\n```');
+    expect(artifacts([tool, { ...answer, body: removed }])).toHaveLength(2);
+  });
+
+  it('still drops media the reply shows when the same tool result also carries a turn-end card', () => {
+    const url = 'cindy-media://blobs/video.mp4';
+    const body = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: url } }) + '\n```';
+    const tool = message({ kind: 'tool', source: source('video', {}, 1), media: [{ kind: 'video', url }, { kind: 'image', url: 'other.png' }],
+      cardIds: ['turn-end-card'], turnEndCardIds: ['turn-end-card'] });
+    const answer = message({ kind: 'assistant', source: source('answer', body, 2), body, turnCompleted: true });
+    const media = buildMessageRenderItems([tool, answer]).flatMap(item => item.type === 'tool_media' ? item.tools.flatMap(t => t.media ?? []) : []);
+    expect(media.map(m => m.url)).toEqual(['other.png']);
+  });
+
   it('keeps sealed work folded while subsequent work in the same turn remains active', () => {
     const messages = [
       message({ kind: 'user', source: source('u1', 'start', 1), body: 'start' }),
@@ -71,6 +98,83 @@ describe('message render shared model', () => {
     ], { isSessionStreaming: true });
     expect(continued.slice(0, completed.length)).toEqual(completed);
     expect(continued.at(-1)).toMatchObject({ key: 'work-next-think', isStreaming: true });
+  });
+
+  function answeredTurnWithTailThinking(tailStart: string, answers = 1): FixtureMessage[] {
+    return [
+      message({ kind: 'user', source: source('u1', 'start', 1), body: 'start' }),
+      message({
+        kind: 'thinking',
+        source: source('think1', { text: 'Checking', durationMs: 3000 }, 2),
+        body: 'Checking',
+      }),
+      {
+        ...message({
+          kind: 'tool',
+          source: source('read1', { toolName: 'Read', input: { file_path: '/repo/a.ts' } }, 5),
+          body: 'Read(/repo/a.ts)',
+          label: 'Read',
+        }),
+        settledAt: '2026-01-01T00:00:08.000Z',
+      },
+      message({
+        kind: 'assistant',
+        source: source('final1', answers > 1 ? '# Report\n详情' : 'Done', 9),
+        body: answers > 1 ? '# Report\n详情' : 'Done',
+        turnCompleted: true,
+      }),
+      ...(answers > 1
+        ? [message({ kind: 'assistant', source: source('final2', 'Also done', 10), body: 'Also done', turnCompleted: true })]
+        : []),
+      message({
+        kind: 'thinking',
+        source: {
+          id: 'think2',
+          clientId: 'think2',
+          content: { text: 'Signing off', durationMs: 1200 },
+          createdAt: tailStart,
+        },
+        body: 'Signing off',
+      }),
+    ];
+  }
+
+  it('folds a thinking block persisted after the final answer back into its run', () => {
+    const items = buildMessageRenderItems(answeredTurnWithTailThinking('2026-01-01T00:00:08.700Z'));
+
+    expect(items.map((item) => item.key)).toEqual(['message-u1', 'work-think1', 'message-final1']);
+    const group = expectType(items[1], 'work_group');
+    expect(group.durationMs).toBe(8000);
+    expect(group.children.map((child) => child.key)).toEqual([
+      'thinking-think1',
+      'tools-read1',
+      'thinking-think2',
+    ]);
+  });
+
+  it.each(['2026-01-01T00:00:08.700Z', '2026-01-01T00:00:09.500Z'])(
+    'keeps the fold target across consecutive final answers (tail at %s)',
+    (tailStart) => {
+      const items = buildMessageRenderItems(answeredTurnWithTailThinking(tailStart, 2));
+
+      expect(items.map((item) => item.key)).toEqual([
+        'message-u1',
+        'work-think1',
+        'message-final1',
+        'message-final2',
+      ]);
+    },
+  );
+
+  it('keeps work that starts after the final answer in its own segment', () => {
+    const items = buildMessageRenderItems(answeredTurnWithTailThinking('2026-01-01T00:00:10.000Z'));
+
+    expect(items.map((item) => item.key)).toEqual([
+      'message-u1',
+      'work-think1',
+      'message-final1',
+      'work-think2',
+    ]);
   });
 
   it('groups consecutive normalized tools before the final answer', () => {
@@ -137,9 +241,6 @@ describe('message render shared model', () => {
       message({ kind: 'assistant', source: source('answer', 'patched', 5), body: 'patched', label: 'assistant' }),
     ]);
 
-    // 采用桌面共享实现后,plan 工具(TodoWrite)合并出的 todo 卡作为顶层独立项渲染,不再被折叠进
-    // work_group(与桌面 MessageStream 的「todo 卡常驻可见」语义一致;移动端 MessageRenderer 的 switch
-    // 同时处理顶层 'todo' 与 'work_group',渲染结果等价)。
     expect(items.map((item) => item.type)).toEqual(['todo', 'message']);
     const todo = expectType(items[0], 'todo');
     expect(todo.key).toBe('todo-todo-1');
@@ -187,8 +288,6 @@ describe('message render shared model', () => {
       }),
     ]);
 
-    // todo 卡在桌面共享实现里是 work_group 的边界(不计入 children),折叠组到 todo 处收口,
-    // todo 作为顶层项紧随其后。
     expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'todo', 'message']);
     const group = expectType(items[1], 'work_group');
     expect(group.key).toBe('work-summary-thinking');
@@ -236,8 +335,6 @@ describe('message render shared model', () => {
     ]);
   }
 
-  // 后台唤醒(异步子 Agent、后台 shell)会在同一个 user turn 里盖多次 seal;
-  // 只有最后一次是收尾正文,更早的短句按过程文字折叠。
   it('folds earlier short sealed replies when background work auto-continues the turn', () => {
     const items = backgroundContinuation('Agents are still running; waiting for them.');
 
@@ -285,9 +382,6 @@ describe('message render shared model', () => {
     expect(items.map((item) => item.type)).toEqual(['work_group', 'message', 'message']);
   });
 
-  // 交付正文与位置无关地留在折叠组外。原始形状(2026-07-31 定时巡检):agent 先输出
-  // 长篇简报,再调 notify 发通知,最后说一句「已触发通知」——SDK seal 只盖最后那句,
-  // 「最终答复」回溯又遇工具即停,简报会被整段折进「工作过程」。
   it('keeps delivery prose outside the work fold even before a trailing side-effect tool', () => {
     const brief = `本轮 7 条有活动。${'逐条核对了改动落在哪些产品面。'.repeat(50)}`;
     expect(brief.length).toBeGreaterThanOrEqual(600);
@@ -377,7 +471,6 @@ describe('message render shared model', () => {
         label: 'image_edit',
         body: 'image_edit()',
         media: [
-          // 与 gen-1 同 url:发射判定与渲染端 dedupeToolMediaByUrl 同口径去重。
           { kind: 'image', url: 'xdt-image://lizi-art-media-images/a.png' },
           { kind: 'video', url: 'xdt-video://lizi-art-media-videos/v.mp4' },
         ],
@@ -390,13 +483,26 @@ describe('message render shared model', () => {
       }),
     ]);
 
-    // 媒体项紧跟所属 tool_group;turn 收口折叠后 tool_group 进 work_group,
-    // tool_media 留在折叠块外可见(对齐桌面「产物不折叠」语义)。
     expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'tool_media', 'message']);
     const media = expectType(items[2], 'tool_media');
-    // key 派生自组首 tool 的 clientId(与 tool_group 同源、prefix 不同)。
     expect(media.key).toBe('media-gen-1');
     expect(media.tools.map((tool) => tool.source.clientId)).toEqual(['gen-1', 'gen-2']);
+  });
+
+  it('moves turn-end plugin cards after the reply, before the next user message', () => {
+    const turn = (id: string, at0: number) => [
+      message({ kind: 'user', source: source(`${id}-user`, 'go', at0), body: 'go', label: 'user' }),
+      message({ kind: 'tool', source: source(`${id}-pr`, { toolName: 'ghost_call', input: {} }, at0 + 1), label: 'ghost_call', body: '',
+        cardIds: [`${id}-card`, `${id}-other`], turnEndCardIds: [`${id}-card`] }),
+      message({ kind: 'assistant', source: source(`${id}-reply`, 'done', at0 + 2), body: 'done', label: 'assistant' }),
+    ];
+    const items = buildMessageRenderItems([...turn('a', 1), ...turn('b', 10)]);
+    const cards = (item: MessageRenderItem<FixtureMessage>) =>
+      item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.cardIds ?? []) : [];
+    expect(items.map((item) => [item.type, ...cards(item)])).toEqual([
+      ['message'], ['work_group'], ['tool_media', 'a-other'], ['message'], ['tool_media', 'a-card'],
+      ['message'], ['work_group'], ['tool_media', 'b-other'], ['message'], ['tool_media', 'b-card'],
+    ]);
   });
 
   it('does not emit tool_media when tools carry no media or only empty urls', () => {
@@ -489,7 +595,6 @@ describe('message render shared model', () => {
     expect(streamingItems.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     const activeGroup = expectType(streamingItems[1], 'work_group');
     expect(activeGroup.children.map((child) => child.type)).toEqual(['thinking', 'tool_group']);
-    // Assistant progress text closes the preceding activity segment, while the text itself stays visible.
     expect(activeGroup.isStreaming).toBe(false);
 
     const completedItems = buildMessageRenderItems(
@@ -519,7 +624,6 @@ describe('message render shared model', () => {
       taskUpdates,
     );
 
-    // Exactly one card inside the completed work group (no duplicate from the orphan sweep).
     expect(items.map((item) => item.type)).toEqual(['work_group']);
     const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
     expect(task.toolCall?.source.id).toBe('task-tool');
@@ -555,8 +659,6 @@ describe('message render shared model', () => {
       }],
     ]);
 
-    // Idle session: an unmatched update means its tool-call slid out of the message
-    // window (or belongs to a finished turn) — replaying it would resurface old cards.
     expect(buildMessageRenderItems([], {}, taskUpdates)).toEqual([]);
     expect(buildMessageRenderItems([], { isSessionStreaming: false }, taskUpdates)).toEqual([]);
   });
@@ -571,8 +673,6 @@ describe('message render shared model', () => {
       }],
     ]);
 
-    // Mobile sets isSessionStreaming during local sending, before the remote turn starts —
-    // the narrow remote-turn signal must win, or stale leftovers flash in the send→status gap.
     expect(buildMessageRenderItems(
       [],
       { isSessionStreaming: true, renderOrphanTaskUpdates: false },
@@ -609,7 +709,7 @@ describe('message render shared model', () => {
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
-  it('keeps progress text visible between folded action segments, then nests those segments at completion', () => {
+  it('folds finished phases while running, keeping the current narration and group open, then completes under the same key', () => {
     const messages = [
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
       message({
@@ -641,17 +741,22 @@ describe('message render shared model', () => {
     ];
 
     const active = buildMessageRenderItems(messages, { isSessionStreaming: true });
-    expect(active.map((item) => item.type)).toEqual([
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-    ]);
-    expect(expectType(active[1], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[3], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[5], 'work_group').isStreaming).toBe(true);
+    expect(active.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const fold = expectType(active[1], 'work_group');
+    expect(fold).toMatchObject({ key: 'work-summary-thinking-1', isStreaming: true, openTail: 2, startedAtMs: Date.parse(at(1)) });
+    expect(fold.children.map((child) => child.type)).toEqual(['work_group', 'message', 'work_group', 'message', 'work_group']);
+    expect(fold.children.map((child) => child.type === 'work_group' && child.isStreaming)).toEqual([false, false, false, false, true]);
+
+    const answering = buildMessageRenderItems([
+      ...messages,
+      message({ kind: 'assistant', source: source('final', 'Done.', 9), body: 'Done.', label: 'assistant', isStreaming: true }),
+    ], { isSessionStreaming: true });
+    expect(answering.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    expect(expectType(answering[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: true, openTail: 0 });
+
+    const stopped = buildMessageRenderItems(messages);
+    expect(stopped.map((item) => item.type)).toEqual(['message', 'work_group']);
+    expect(expectType(stopped[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: false, openTail: 2 });
 
     const completed = buildMessageRenderItems([
       ...messages,
@@ -659,7 +764,8 @@ describe('message render shared model', () => {
     ]);
     expect(completed.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     const summary = expectType(completed[1], 'work_group');
-    expect(summary.key).toBe('work-summary-thinking-1');
+    expect(summary.key).toBe(fold.key);
+    expect(summary.openTail).toBeUndefined();
     expect(summary.children.map((child) => child.type)).toEqual([
       'work_group',
       'message',
@@ -668,6 +774,54 @@ describe('message render shared model', () => {
       'work_group',
     ]);
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
+  });
+
+  it.each([
+    {
+      name: 'a single phase keeps its own group',
+      rows: ['assistant:Looking.', 'tool:Bash'],
+      expected: ['message', 'message', 'work_group'],
+    },
+    {
+      name: 'delivery prose stays outside and splits the fold',
+      rows: ['tool:Read', `assistant:${'Report line. '.repeat(60)}`, 'tool:Grep', 'assistant:Next.', 'tool:Bash'],
+      expected: ['message', 'work_group', 'message', 'summary'],
+    },
+    {
+      name: 'a steer stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'tool:Grep', 'steer:also check docs', 'assistant:Ok.', 'tool:Bash'],
+      expected: ['message', 'summary', 'message', 'message', 'work_group'],
+    },
+    {
+      name: 'tool media stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'media:Draw', 'assistant:Now tests.', 'tool:Bash', 'assistant:Last.', 'tool:Grep'],
+      expected: ['message', 'summary', 'tool_media', 'summary'],
+    },
+  ])('$name', ({ rows, expected }) => {
+    const messages = [message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' })];
+    rows.forEach((row, index) => {
+      const [kind, text] = row.split(/:(.*)/s);
+      const id = `row-${index}`;
+      const seconds = index + 2;
+      if (kind === 'thinking') {
+        messages.push(message({ kind: 'thinking', source: source(id, { text }, seconds), body: text, label: 'thinking' }));
+      } else if (kind === 'assistant') {
+        messages.push(message({ kind: 'assistant', source: source(id, text, seconds), body: text, label: 'assistant' }));
+      } else if (kind === 'steer') {
+        messages.push(message({ kind: 'user', source: { ...source(id, text, seconds), role: 'user', delivery: 'steer' }, body: text, label: 'user' }));
+      } else {
+        messages.push(message({
+          kind: 'tool',
+          source: source(id, { toolName: text, input: {} }, seconds),
+          body: text,
+          label: text,
+          ...(kind === 'media' ? { media: [{ kind: 'image', url: `${id}.png` }] } : {}),
+        }));
+      }
+    });
+    const items = buildMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type === 'work_group' && item.key.startsWith('work-summary-') ? 'summary' : item.type))
+      .toEqual(expected);
   });
 
   it('uses a compact system card as an idempotent activity boundary inside a running turn', () => {
@@ -710,7 +864,6 @@ describe('message render shared model', () => {
       }],
     ]);
 
-    // 后台子 agent 仍在跑,父 turn 已产出最终正文:任务卡必须平铺可见,不折进「工作过程」。
     const items = buildMessageRenderItems([
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
       message({
@@ -750,7 +903,6 @@ describe('message render shared model', () => {
       ], {}, taskUpdates);
     };
 
-    // 终态 update(completed)→ 折叠进组。
     const byUpdate = build({
       update: {
         provider: 'claude-code',
@@ -762,11 +914,9 @@ describe('message render shared model', () => {
     expect(byUpdate.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     expect(expectType(byUpdate[1], 'work_group').children.map((child) => child.type)).toEqual(['agent_task']);
 
-    // 无 live update 但有配对工具结果(重连后的历史会话)→ 同样视为完成、折叠进组。
     const byResult = build({ secondaryBody: 'sub agent final report' });
     expect(byResult.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
 
-    // 无 update 且无配对结果 → 与卡片显示口径一致视为 running,保持平铺。
     const stillRunning = build({});
     expect(stillRunning.map((item) => item.type)).toEqual(['message', 'agent_task', 'message']);
   });
@@ -888,9 +1038,6 @@ describe('message render todo grouping', () => {
     expect([...insertions.values()].map((item) => item.key)).toEqual(['todo-todo1', 'todo-todo2']);
   });
 
-  // findLatestMessageTodoInsertion:桌面钉住式计划面板(PinnedPlanPanel)的数据源 ——
-  // 面板只展示"当前计划"一份,跨 source 取最近一次更新的 session 快照。
-
   it('findLatestMessageTodoInsertion picks the most recently updated plan session across sources', () => {
     const codex = tool('plan1', 'update_plan', {
       plan: [{ step: 'Check desktop', status: 'in_progress' }],
@@ -925,8 +1072,6 @@ describe('message render todo grouping', () => {
   });
 
   it('a terminal seal ends the plan session even when steps were left open', () => {
-    // 成功收尾常留未勾完的步骤。章之后的下一 turn 计划必须开新 session:
-    // 否则新计划把上一轮吞成续写,历史里上一轮的卡消失、面板复用旧 key。
     const sealedOpen = {
       ...tool('plan1', 'update_plan', {
         plan: [{ step: 'Ship', status: 'in_progress' }],
@@ -942,7 +1087,6 @@ describe('message render todo grouping', () => {
       key: 'todo-plan2',
       todos: [{ content: 'New task', status: 'in_progress' }],
     });
-    // 章在持久化 content 里(mobile 渲染 main 广播行的形态)同样算边界。
     const sealedInContent = {
       ...tool('plan3', 'update_plan', { plan: [{ step: 'Ship', status: 'in_progress' }] }),
       content: {
@@ -961,8 +1105,6 @@ describe('message render todo grouping', () => {
   });
 
   it('findLatestMessageTodoInsertion marks a plan whose turn failed as turnFailed', () => {
-    // persistCodexPlanOnDone 在中断/失败终态给计划行盖 turnCompleted:false。
-    // 面板据此不走"全勾完"兜底退场:任务还活着,计划必须留在屏幕上。
     const failedPlan = {
       ...tool('plan1', 'update_plan', {
         plan: [{ step: 'Ship it', status: 'completed' }],
@@ -974,7 +1116,6 @@ describe('message render todo grouping', () => {
       source: 'codex',
       turnFailed: true,
     });
-    // 正常行没有印记,不应引入该字段。
     expect(
       findLatestMessageTodoInsertion([
         tool('plan2', 'update_plan', { plan: [{ step: 'Ship it', status: 'completed' }] }),
@@ -982,18 +1123,8 @@ describe('message render todo grouping', () => {
     ).not.toHaveProperty('turnFailed');
   });
 
-  /**
-   * 计划归属(ownership)。三个历史病根,都源于"同 source 的上一份计划没勾完
-   * 就无条件当续期":
-   *  1. 跨普通 user turn 串号——用户换了话题,新计划仍复用旧 session/key;
-   *  2. 子代理的计划工具调用与主线程平权,子计划能顶掉主计划;
-   *  3. Codex 不同 turn 的 update_plan 被并成同一 session。
-   */
   describe('plan ownership boundaries', () => {
     it('treats a bare legacy transcript parentUuid as top-level, not subagent', () => {
-      // 旧 Claude 导入把普通 transcript 链边也存在 agentMeta.parentUuid(裸 uuid
-      // 形态)。一律当子代理会让旧会话的顶层计划被面板与对账整段过滤掉;只认
-      // SDK tool-use id 形态(toolu_/call_ 前缀),与 latestMessageText 同判据。
       const legacyTopLevelPlan: MessageRenderSourceMessageLike = {
         ...tool('todo-legacy', 'TodoWrite', {
           todos: [
@@ -1012,7 +1143,6 @@ describe('message render todo grouping', () => {
         ],
       });
 
-      // 真正的 SDK tool 父级(toolu_ 前缀)仍然按子代理排除。
       const realSubagentPlan: MessageRenderSourceMessageLike = {
         ...tool('todo-sub2', 'TodoWrite', {
           todos: [
@@ -1024,7 +1154,6 @@ describe('message render todo grouping', () => {
       };
       expect(findLatestMessageTodoInsertion([realSubagentPlan])).toBeNull();
 
-      // 兼容模型归一化后的父调用 id(Task_x1)同样是真实 tool parent。
       const compatSubagentPlan: MessageRenderSourceMessageLike = {
         ...tool('todo-sub3', 'TodoWrite', {
           todos: [
@@ -1038,17 +1167,12 @@ describe('message render todo grouping', () => {
     });
 
     it('exports the same tool-parent shape check that projection sites must use', () => {
-      // desktop 渲染层的历史恢复会把裸 agentMeta.parentUuid 提升成显式
-      // parentToolUseId。提升前必须过这条判据,否则 legacy transcript 链边被当成
-      // 显式父归属,顶层计划在桌面端被过滤、在 mobile / main 端不被过滤,同一份
-      // 历史两端分组分叉(review P2)。判据与本文件内部的子代理归属同一份。
       expect(isSubagentParentToolUseId('toolu_01ABCDEF')).toBe(true);
       expect(isSubagentParentToolUseId('call_abc123')).toBe(true);
+      expect(isSubagentParentToolUseId('chatcmpl-tool-a1b2c3d4e5f60718')).toBe(true);
+      expect(isSubagentParentToolUseId('chatcmpl-message-a1b2c3d4e5f60718')).toBe(false);
       expect(isSubagentParentToolUseId('4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f')).toBe(false);
       expect(isSubagentParentToolUseId('preceding-user-uuid')).toBe(false);
-      // 兼容模型(kimi 系)的真实 tool-use id:`名字_序号`,以及 resume 前转录
-      // 归一化的产物 `_x` 顺延 / `_dupN` 去重。只认 toolu_/call_ 会把这类子代理
-      // 的计划当成顶层计划(review P2)。
       expect(isSubagentParentToolUseId('Task_1')).toBe(true);
       expect(isSubagentParentToolUseId('Task_x1')).toBe(true);
       expect(isSubagentParentToolUseId('Bash_xx210')).toBe(true);
@@ -1073,7 +1197,6 @@ describe('message render todo grouping', () => {
       });
 
       const latest = findLatestMessageTodoInsertion([staleTodo, newUserTurn, freshTodo]);
-      // 新 user turn 之后的计划是新 session:key 必须锚在新调用上,不复用旧 key。
       expect(latest).toMatchObject({
         key: 'todo-todo-new',
         todos: [
@@ -1113,8 +1236,6 @@ describe('message render todo grouping', () => {
         staleTask,
         result('create-old', 'Task #old created successfully: Old work'),
         newUserTurn,
-        // 指向旧 id 的更新可以合法穿过边界,但不能把 session 的所有权锚点
-        // 搬到新 turn,否则紧随其后的新 TaskCreate 会继续并入旧清单。
         staleProgress,
         freshTask,
         result('create-new', 'Task #new created successfully: Current work'),
@@ -1148,7 +1269,6 @@ describe('message render todo grouping', () => {
         createdAt: at(6),
         agentMeta: { origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'n' } },
       };
-      // desktop 渲染层投影后 agentMeta 被丢弃,只剩这两个字段——同样不得切边界。
       const projectedSyntheticRow: MessageRenderSourceMessageLike = {
         role: 'user',
         clientId: 'projected-1',
@@ -1163,7 +1283,6 @@ describe('message render todo grouping', () => {
         createdAt: at(8),
         automationOrigin: { kind: 'scheduler', scheduleId: 's1' },
       };
-      // 子代理内部的 user 行(agentMeta.parentUuid)同样不是用户开新话题。
       const subagentUserRow: MessageRenderSourceMessageLike = {
         role: 'user',
         clientId: 'sub-user-1',
@@ -1171,7 +1290,6 @@ describe('message render todo grouping', () => {
         createdAt: at(9),
         agentMeta: { parentUuid: 'toolu_parent_1' },
       };
-      // 同轮 steer 插话(desktop 投影 delivery='steer')也不是新话题边界。
       const steerUserRow: MessageRenderSourceMessageLike = {
         role: 'user',
         clientId: 'steer-1',
@@ -1186,8 +1304,6 @@ describe('message render todo grouping', () => {
         ],
       });
 
-      // 自动续跑/scheduler 落的 user 行不是"用户开新话题":同计划的后续更新
-      // 仍并入原 session,key 不变,不产生重复计划卡。
       expect(
         findLatestMessageTodoInsertion([
           staleTodo,
@@ -1216,14 +1332,16 @@ describe('message render todo grouping', () => {
         todos: [{ content: 'Step', status: 'completed' }],
       });
 
-      // 同一 turn 内的进度更新仍是续期:key 锚定首次调用(现状契约,不能破坏)。
       expect(findLatestMessageTodoInsertion([first, second])).toMatchObject({
         key: 'todo-todo-a',
         todos: [{ content: 'Step', status: 'completed' }],
       });
     });
 
-    it('ignores subagent plan calls for the top-level pinned panel', () => {
+    it.each([
+      { parentToolUseId: 'agent-task-1' },
+      { agentMeta: { parentUuid: 'chatcmpl-tool-a1b2c3d4e5f60718' } },
+    ])('ignores subagent plan calls for the top-level pinned panel (%j)', (parent) => {
       const mainPlan = tool('plan-main', 'update_plan', {
         plan: [
           { step: 'Main step', status: 'in_progress' },
@@ -1237,10 +1355,9 @@ describe('message render todo grouping', () => {
             { content: 'Subagent extra', status: 'pending' },
           ],
         }),
-        parentToolUseId: 'agent-task-1',
+        ...parent,
       };
 
-      // 子代理自己的清单不得顶掉主线程计划。
       expect(findLatestMessageTodoInsertion([mainPlan, subagentTodo])).toMatchObject({
         key: 'todo-plan-main',
         todos: [
@@ -1664,7 +1781,10 @@ describe('message render todo grouping', () => {
     ])).toBeNull();
   });
 
-  it('treats explicit empty TaskList snapshots as clearing the latest task plan', () => {
+  it.each([
+    ['compact', JSON.stringify({ tasks: [] })],
+    ['pretty-printed', `\r\n\t ${JSON.stringify({ tasks: [] }, null, 2)}\n`],
+  ])('treats explicit empty TaskList snapshots (%s) as clearing the latest task plan', (_name, snapshot) => {
     const create = tool('task1', 'TaskCreate', { subject: 'Collect logs' }, 'create-1');
     const listEmpty = tool('task2', 'TaskList', {}, 'list-1');
 
@@ -1672,7 +1792,7 @@ describe('message render todo grouping', () => {
       create,
       result('create-1', 'Task #abc created successfully: Collect logs'),
       listEmpty,
-      result('list-1', JSON.stringify({ tasks: [] })),
+      result('list-1', snapshot),
     ])).toBeNull();
   });
 
@@ -1905,5 +2025,191 @@ describe('message render todo grouping', () => {
     const items = buildMessageRenderItems(messages, { isSessionStreaming: false });
 
     expect(items.map((item) => item.type)).toEqual(['message', 'todo', 'message']);
+  });
+});
+
+describe('createLivePlanTracker', () => {
+  it('tracks repeated update_plan snapshots sharing the same toolUseId and clears on empty plan', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.getPlan()).toBeNull();
+
+    expect(
+      tracker.applyToolUse(
+        'update_plan',
+        {
+          plan: [
+            { step: 'Step A', status: 'in_progress' },
+            { step: 'Step B', status: 'pending' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Step A', status: 'in_progress' },
+      { content: 'Step B', status: 'pending' },
+    ]);
+
+    expect(
+      tracker.applyToolUse(
+        'update_plan',
+        {
+          plan: [
+            { step: 'Step A', status: 'in_progress' },
+            { step: 'Step B', status: 'pending' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(false);
+
+    expect(
+      tracker.applyToolUse(
+        'update_plan',
+        {
+          plan: [
+            { step: 'Step A', status: 'completed' },
+            { step: 'Step B', status: 'in_progress' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Step A', status: 'completed' },
+      { content: 'Step B', status: 'in_progress' },
+    ]);
+
+    expect(tracker.applyToolUse('update_plan', { plan: [] }, 'plan:turn-1')).toBe(true);
+    expect(tracker.getPlan()).toBeNull();
+  });
+
+  it('tracks Claude TaskCreate/TaskUpdate across tool_result_full and ignores unrelated tool results', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.applyToolUse('Read', { file_path: '/tmp/a.ts' }, 'read-1')).toBe(false);
+    expect(tracker.applyToolResult('read-1', 'file contents')).toBe(false);
+
+    expect(tracker.applyToolUse('TaskCreate', { subject: 'Inspect logs' }, 'tc-1')).toBe(true);
+    expect(tracker.getPlan()).toEqual([{ content: 'Inspect logs', status: 'pending' }]);
+    expect(tracker.applyToolResult('tc-1', 'Task #1 created successfully: Inspect logs')).toBe(false);
+
+    expect(tracker.applyToolUse('TaskCreate', { subject: 'Fix bug' }, 'tc-2')).toBe(true);
+    expect(tracker.applyToolResult('tc-2', 'Task #2 created successfully: Fix bug')).toBe(false);
+
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '1', status: 'completed' }, 'tu-1')).toBe(true);
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '2', status: 'in_progress' }, 'tu-2')).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Inspect logs', status: 'completed' },
+      { content: 'Fix bug', status: 'in_progress' },
+    ]);
+  });
+
+  it('stays hidden for seeded history until current turn updates a seeded task', () => {
+    const tracker = createLivePlanTracker();
+    tracker.seedFromMessages([
+      { role: 'user', clientId: 'u1', content: 'Run migration' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: 'Backup' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: Backup' } },
+      { role: 'tool_use', clientId: 'c2', toolName: 'TaskCreate', toolUseId: 'tc-2', toolInput: { subject: 'Migrate' } },
+      { role: 'tool_result', clientId: 'r2', toolUseId: 'tc-2', content: { toolUseId: 'tc-2', result: 'Task #2 created successfully: Migrate' } },
+      { role: 'tool_use', clientId: 'c3', toolName: 'TaskUpdate', toolUseId: 'tu-1', toolInput: { taskId: '1', status: 'completed' } },
+    ]);
+    expect(tracker.getPlan()).toBeNull();
+
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '2', status: 'in_progress' }, 'tu-2')).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Backup', status: 'completed' },
+      { content: 'Migrate', status: 'in_progress' },
+    ]);
+  });
+
+  it('merges late history so a continuation TaskUpdate can resolve a previously created task', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '1', status: 'in_progress' }, 'tu-live')).toBe(false);
+    expect(tracker.getPlan()).toBeNull();
+
+    tracker.seedFromMessages([
+      { role: 'user', clientId: 'u1', content: 'Run migration' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: 'Backup' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: Backup' } },
+    ]);
+
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
+  });
+
+  it.each(['TaskList', 'TaskGet'] as const)('recovers a persisted %s result without replaying the persisted tool use', (toolName) => {
+    const tracker = createLivePlanTracker();
+    const input = toolName === 'TaskGet' ? { taskId: '1' } : {};
+    const task = { id: '1', subject: 'Backup', status: 'in_progress' };
+    const resultText = JSON.stringify(toolName === 'TaskGet' ? { task } : { tasks: [task] });
+    expect(tracker.applyToolUse(toolName, input, 'live-task')).toBe(false);
+
+    tracker.seedFromMessages([
+      { role: 'tool_use', clientId: 'persisted-use', toolName, toolUseId: 'live-task', toolInput: input },
+      { role: 'tool_use', clientId: 'other-use', toolName: 'TaskList', toolUseId: 'other-task', toolInput: {} },
+      { role: 'tool_result', clientId: 'live-result', toolUseId: 'live-task', content: resultText },
+      { role: 'tool_result', clientId: 'other-result', toolUseId: 'other-task', content: '{"tasks":[]}' },
+    ]);
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
+  });
+
+  it.each(['before', 'after', 'persisted-only'])('resolves TaskCreate bindings with live result timing: %s', (order) => {
+    const tracker = createLivePlanTracker();
+    tracker.applyToolUse('TaskCreate', { subject: 'Backup' }, 'live-create');
+    tracker.applyToolUse('TaskUpdate', { taskId: order === 'persisted-only' ? '1' : '2', status: 'completed' }, 'live-update');
+    const applyLiveResult = () => tracker.applyToolResult('live-create', 'Task #2 created successfully: Backup');
+    if (order === 'before') applyLiveResult();
+
+    tracker.seedFromMessages([
+      { role: 'tool_use', clientId: 'persisted-create', toolName: 'TaskCreate', toolUseId: 'live-create', toolInput: { subject: 'Do not replay' } },
+      { role: 'tool_result', clientId: 'persisted-result', toolUseId: 'live-create', content: 'Task #1 created successfully: Backup' },
+    ]);
+    if (order === 'after') {
+      expect(tracker.getPlan()).toBeNull();
+      applyLiveResult();
+    }
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'completed' }]);
+  });
+
+  it('applies Codex terminal plan snapshot without activating on empty non-plan turns', () => {
+    const idle = createLivePlanTracker();
+    expect(idle.applyTerminalSnapshot([])).toBe(false);
+    expect(idle.getPlan()).toBeNull();
+
+    const active = createLivePlanTracker();
+    active.applyToolUse('update_plan', { plan: [{ step: 'Run tests', status: 'in_progress' }] }, 'plan:t1');
+    expect(active.applyTerminalSnapshot([{ step: 'Run tests', status: 'completed' }])).toBe(true);
+    expect(active.getPlan()).toEqual([{ content: 'Run tests', status: 'completed' }]);
+  });
+});
+
+describe('properties from fix history: formatDuration', () => {
+  const parse = (label: string) => {
+    const match = /^(?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?(?: ?(\d+)s)?$/.exec(label);
+    expect(match, label).not.toBeNull();
+    const [, d, h, m, sec] = match!;
+    for (const [value, limit] of [[sec, 60], [m, 60], [h, 24]] as const) {
+      if (value !== undefined) expect(Number(value), label).toBeLessThan(limit);
+    }
+    if (d !== undefined || h !== undefined) expect(m, label).toBeDefined();
+    return Number(d ?? 0) * 86_400 + Number(h ?? 0) * 3_600 + Number(m ?? 0) * 60 + Number(sec ?? 0);
+  };
+  const ms = fc.oneof(
+    fc.integer({ min: 0, max: 40 * 86_400_000 }),
+    fc.integer({ min: 0, max: 7_300_000 }),
+    fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, -1),
+  );
+
+  it('every unit stays in range, hours always carry minutes, and the label round-trips', () => {
+    fc.assert(
+      fc.property(ms, ms, (a, b) => {
+        const total = Math.max(1, Math.round((Number.isFinite(a) ? a : 0) / 1000));
+        const shown = parse(formatDuration(a));
+        expect(shown).toBe(total >= 3_600 ? total - (total % 60) : total);
+        const [lo, hi] = [a, b].map((v) => (Number.isFinite(v) ? v : 0)).sort((x, y) => x - y);
+        expect(parse(formatDuration(lo))).toBeLessThanOrEqual(parse(formatDuration(hi)));
+      }),
+      { seed: 20261240, numRuns: 500 },
+    );
   });
 });

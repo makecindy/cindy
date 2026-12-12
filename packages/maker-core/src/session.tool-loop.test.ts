@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Session, MANUAL_ABORT_RECOVERY_GRACE_MS } from './session.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
 import { createPiTranslateContext, translatePiEvent } from './agents/pi/translator.js';
-import { newCodexRuntimeState, translateItemNotification } from './agents/codex/translator.js';
-import type { AgentSessionHandle } from './agents/base-agent.js';
+import { newCodexRuntimeState, translateItemNotification, translateOmittedItem } from './agents/codex/translator.js';
+import { AUTO_REVIEW_USER_INTENT, type AgentSessionHandle } from './agents/base-agent.js';
 import type { AgentEvent, InteractionDecision, InteractionResolver } from './types/events.js';
 import type { Logger } from './interfaces/logger.js';
 import type { ToolLoopReviewer } from './agents/shared/tool-loop-review.js';
@@ -14,7 +14,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer?: ToolLoopReviewer) {
+function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer: ToolLoopReviewer = async () => 'stop') {
   vi.useFakeTimers();
   const queue = createAsyncQueue<AgentEvent>();
   let running = false;
@@ -23,6 +23,7 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer?: 
     id: 'native-session', agentKind, model: 'test-model',
     events: () => queue,
     send: vi.fn(async () => { running = true; }),
+    steer: vi.fn(async () => {}),
     abort: vi.fn(async () => {
       if (hangAbort) return new Promise<void>(() => {});
       running = false;
@@ -34,12 +35,12 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer?: 
   } as unknown as AgentSessionHandle;
   const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({
-    id: 'test-session', agentKind, handle, workDir: '/test', capabilities: {} as never, logger, toolLoopReviewer,
+    id: 'test-session', agentKind, handle, workDir: '/test',
+    capabilities: { sameTurnSteer: { supported: true } } as never, logger, toolLoopReviewer,
   });
   sessions.push(session);
   const seen: AgentEvent[] = [];
   session.onEvent((event) => seen.push(event));
-  // Each call follows a model sampling (seconds), unlike one script issuing calls back to back.
   const tool = async (id: string, extra: Partial<AgentEvent> = {}, name = 'read', input: unknown = { path: 'same.ts' }) => {
     await vi.advanceTimersByTimeAsync(3_000);
     queue.push({ type: 'tool_use', data: { toolUseId: id, toolName: name, input }, source: agentKind, ...extra });
@@ -48,7 +49,7 @@ function setup(agentKind: 'pi' | 'codex', hangAbort = false, toolLoopReviewer?: 
     await vi.advanceTimersByTimeAsync(0);
   };
   const errors = () => seen.filter((event) => event.type === 'error');
-  return { queue, session, seen, handle, tool, errors,
+  return { queue, session, seen, handle, tool, errors, logger,
     ask: (delivery?: 'async') => resolveInteraction({ kind: 'ask_user_question', requestId: 'question',
       questions: [{ question: 'Scope?' }], ...(delivery ? { delivery } : {}) }),
     end: async () => {
@@ -77,6 +78,48 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(t.errors()[0]).toMatchObject({ data: { reason: 'tool_use_loop_detected' } });
   });
 
+  it.each([
+    { server: 'cindy_scheduler', rejected: true, stop: true },
+    { server: 'cindy_scheduler_test', rejected: true, stop: false },
+    { server: 'cindy_scheduler', rejected: false, stop: false },
+  ])('handles repeated $server receipts (rejected=$rejected)', async ({ server, rejected, stop }) => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(agentKind, false, reviewer);
+    const pi = createPiTranslateContext(t.logger);
+    const codex = { rt: newCodexRuntimeState(), log: t.logger };
+    const input = rejected ? { name: 'schedule_get' } : { name: 'schedule_get', args: { id: 'job' } };
+    const text = JSON.stringify(rejected
+      ? { ok: false, errorCode: 'INVALID_ARGS', data: { tool: 'schedule_get', validation_errors: [{ path: ['id'] }] } }
+      : { ok: true, data: { state: 'running' } });
+    const result = { content: [{ type: 'text', text }] };
+    await t.session.send('Check the scheduled task.');
+    const count = stop ? 4 : 24;
+    for (let i = 1; i <= count; i++) {
+      const id = String(i);
+      await vi.advanceTimersByTimeAsync(3_000);
+      if (agentKind === 'pi') {
+        const call = { toolCallId: id, toolName: 'cindy_mcp_call_tool' };
+        translatePiEvent({ type: 'tool_execution_start', ...call,
+          args: { server, tool: 'call_tool', args: input } }, t.queue, pi);
+        translatePiEvent({ type: 'tool_execution_end', ...call, result, isError: rejected }, t.queue, pi);
+      } else {
+        const call = { type: 'mcpToolCall', id, server, tool: 'call_tool', arguments: input };
+        translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: { ...call, status: 'inProgress' } }, t.queue, codex);
+        translateItemNotification('completed', { threadId: 'parent', turnId: 'turn',
+          item: { ...call, status: rejected ? 'failed' : 'completed', result, error: null } }, t.queue, codex);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(reviewer.mock.calls[0]![0]).toMatchObject({
+      verdict: { reason: 'consecutive', count: 4, toolName: `mcp:${server}:call_tool` },
+      evidence: Array(4).fill({ input, output: text, isError: rejected }),
+    });
+    expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(count);
+    expect(t.handle.abort).toHaveBeenCalledTimes(stop ? 1 : 0);
+    if (stop) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
+  });
+
   it('does not interpret one parallel batch of distinct contract failures as retries', async () => {
     const t = setup(agentKind);
     await t.session.send('investigate');
@@ -86,10 +129,12 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     for (const i of [2, 0, 4, 1, 3]) t.queue.push({ type: 'tool_result_full', source: agentKind, data: {
       toolUseId: `invalid-${i}`, fullText: 'InputValidationError: Missing required parameter file_path', isError: true,
     } });
+    t.queue.push({ type: 'tool_result', source: agentKind, data: {
+      toolUseIds: [0, 1, 2, 3, 4].map((i) => `invalid-${i}`), summary: 'invalid parameters',
+    } });
     await vi.advanceTimersByTimeAsync(0);
     expect(t.errors()).toHaveLength(0);
     expect(t.handle.abort).not.toHaveBeenCalled();
-    // Conservative contract handling must not disable unchanged read loops.
     for (let i = 0; i < 4; i++) await t.tool(`read-${i}`);
     expect(t.errors()).toHaveLength(1);
   });
@@ -216,18 +261,61 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(t.handle.abort).not.toHaveBeenCalled();
   });
 
-  it('lets the reviewer keep a suspected loop running', async () => {
+  it('reviews phone operation with user goals and explanations, then keeps running within the review budget', async () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const t = setup(agentKind, false, reviewer);
-    await t.session.send('investigate');
-    for (let i = 0; i < 6; i++) await t.tool(String(i));
+    const userIntent = { earlierUserMessages: ['Play the phone game using screenshots.'], currentUserMessage: 'Continue until the level ends.' };
+    await t.session.send('Continue until the level ends.', { [AUTO_REVIEW_USER_INTENT]: userIntent });
+    const prefix = 'Observing the animation. '.repeat(50);
+    const explanation = `${prefix}The target moves; I will observe its new position before tapping.`;
+    if (agentKind === 'pi') {
+      const context = createPiTranslateContext(t.logger);
+      translatePiEvent({ type: 'message_update', assistantMessageEvent: {
+        type: 'text_delta', contentIndex: 0, delta: prefix,
+      } }, t.queue, context);
+      translatePiEvent({ type: 'message_end', message: {
+        role: 'assistant', content: [{ type: 'text', text: explanation }], stopReason: 'toolUse',
+      } }, t.queue, context);
+    } else {
+      const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
+      const item = { type: 'agentMessage', id: 'explanation', text: prefix };
+      translateItemNotification('started', { threadId: 'thread', turnId: 'turn', item }, t.queue, context);
+      translateItemNotification('completed', {
+        threadId: 'thread', turnId: 'turn', item: { ...item, text: explanation },
+      }, t.queue, context);
+    }
+    t.queue.push({ type: 'thinking', data: { text: 'private reasoning must not be sent' }, source: agentKind });
+    t.queue.push({ type: 'text', data: { text: 'unrelated background task' }, source: agentKind, turnScope: 'background' });
+    const operations = ['screenshot', 'tap', 'swipe', 'Read'];
+    for (let i = 0; i < 16; i++) await t.tool(String(i), {}, operations[i % 4]);
     expect(reviewer).toHaveBeenCalledOnce();
     expect(reviewer.mock.calls[0]?.[0]).toMatchObject({
       sessionId: 'test-session', agentKind, model: 'test-model',
-      verdict: { reason: 'consecutive', count: 4, toolName: 'read' },
+      userIntent,
+      assistantExplanation: explanation,
+      verdict: { reason: 'rotation', count: 16, toolName: 'Read' },
     });
+    for (let i = 16; i < 100; i++) await t.tool(String(i), {}, operations[i % 4]);
+    expect(reviewer).toHaveBeenCalledTimes(3);
     expect(t.errors()).toHaveLength(0);
     expect(t.handle.abort).not.toHaveBeenCalled();
+  });
+
+  it('includes accepted steering and discards a stop based on the previous user goal', async () => {
+    let decide!: (decision: 'continue' | 'stop') => void;
+    const reviewer = vi.fn<ToolLoopReviewer>(() => new Promise((resolve) => { decide = resolve; }));
+    const t = setup(agentKind, false, reviewer);
+    await t.session.send('Read the current screen.');
+    for (let i = 0; i < 4; i++) await t.tool(String(i));
+    await t.session.steer('Keep observing until the animation ends.');
+    decide('stop');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.handle.abort).not.toHaveBeenCalled();
+    await t.tool('after-steer');
+    expect(reviewer.mock.calls[1]?.[0].userIntent).toEqual({
+      earlierUserMessages: ['Read the current screen.'],
+      currentUserMessage: 'Keep observing until the animation ends.',
+    });
   });
 
   it('interrupts after the reviewer confirms a loop, once and only for the reviewed turn', async () => {
@@ -245,7 +333,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     } });
     expect(t.handle.abort).toHaveBeenCalledOnce();
 
-    // 新 turn 再次进入复核;turn 结束后才到的 stop 结论必须丢弃。
     await t.session.send('try again');
     for (let i = 0; i < 4; i++) await t.tool(`next-${i}`);
     await t.end();
@@ -268,7 +355,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(reviewer).toHaveBeenCalledOnce();
     decide('stop');
     await vi.advanceTimersByTimeAsync(0);
-    // 完整结果已送达、摘要未到:终态必须等摘要。
     expect(t.errors()).toHaveLength(0);
     t.queue.push({ type: 'tool_result', source: agentKind, data: { toolUseIds: ['last'], summary: 'done' } });
     await vi.advanceTimersByTimeAsync(0);
@@ -284,7 +370,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     let decide!: (decision: 'continue' | 'stop') => void;
     const reviewer = vi.fn<ToolLoopReviewer>(() => new Promise((resolve) => { decide = resolve; }));
     const t = setup(agentKind, false, reviewer);
-    // handle.detach 挂起:会话仍处于 active,但拆除已开始。
     (t.handle as unknown as { detach: () => Promise<void> }).detach = vi.fn(() => new Promise<void>(() => {}));
     await t.session.send('investigate');
     for (let i = 0; i < 4; i++) await t.tool(String(i));
@@ -301,8 +386,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     await t.session.send('investigate');
     for (let i = 0; i < 4; i++) await t.tool(String(i));
     expect(t.errors()).toHaveLength(1);
-    // A paired terminal drains the short error timer but cannot cancel the
-    // independent abort confirmation fallback.
     t.queue.push({ type: 'done', data: {}, source: agentKind });
     await vi.advanceTimersByTimeAsync(MANUAL_ABORT_RECOVERY_GRACE_MS + 1);
     expect(t.handle.close).toHaveBeenCalledOnce();
@@ -310,8 +393,6 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
   });
 });
 
-// 2026-10-18 误报:code mode 脚本在后台连着发起调用(点保存后反复截快照等页面更新),
-// app-server 不标注调用属于哪段脚本。同一调用的突发重复(无模型采样间隔)不计数,模型逐次重复仍须中断。
 it('does not count a Codex call repeated in a script burst, but still stops a model repeating itself', async () => {
   const t = setup('codex');
   const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
@@ -341,6 +422,31 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
 });
 
+it('keeps omitted Codex results out of equal-output loop detection', async () => {
+  const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
+  const t = setup('codex', false, reviewer);
+  const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
+  await t.session.send('Process the changing results.');
+  for (let i = 0; i < 35; i++) {
+    await vi.advanceTimersByTimeAsync(3_000);
+    translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: {
+      type: 'commandExecution', id: `omitted-${i}`, command: 'read-next-result', cwd: '/repo',
+      status: 'inProgress', aggregatedOutput: '', exitCode: null,
+    } }, t.queue, context);
+    translateOmittedItem('completed', { threadId: 'parent', turnId: 'turn',
+      item: { id: `omitted-${i}`, type: 'commandExecution' } }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(t.seen.filter(event => event.type === 'tool_result')).toHaveLength(35);
+  expect(t.errors()).toEqual([]);
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  expect(reviewer).toHaveBeenCalled();
+  expect(reviewer.mock.calls[0]![0].verdict.reason).toBe('pingpong');
+  t.handle.requestGracefulStop = vi.fn(async () => {});
+  await expect(t.session.requestGracefulStop()).resolves.toMatchObject({ status: 'requested' });
+  expect(t.handle.requestGracefulStop).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])('keeps translated Codex waits alive with agent states=%s', async (hasAgentStates) => {
   const t = setup('codex');
   const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
@@ -364,7 +470,7 @@ it.each([false, true])('keeps translated Codex waits alive with agent states=%s'
   expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(20);
   expect(t.seen.filter(e => e.type === 'tool_result_full').map(e => e.data)).toEqual(
     Array.from({ length: 20 }, (_, i) => ({
-      toolUseId: `wait-${i}`, fullText: hasAgentStates ? 'child: running' : 'completed', isError: false,
+      toolUseId: `wait-${i}`, fullText: hasAgentStates ? 'child: running' : '', isError: false,
     })),
   );
   await t.end();

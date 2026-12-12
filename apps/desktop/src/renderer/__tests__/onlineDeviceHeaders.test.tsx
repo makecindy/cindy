@@ -11,7 +11,10 @@ import {
   type ProjectsSectionProps,
 } from '../features/cc-agent/sidebar/sections/ProjectsSection';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 const feature = vi.hoisted(() => ({ enabled: true }));
 vi.mock('@cindy/maker-shared/cindy-make-feature', async (importOriginal) => ({
   ...await importOriginal<typeof import('@cindy/maker-shared/cindy-make-feature')>(),
@@ -21,35 +24,69 @@ beforeEach(() => { feature.enabled = true; });
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children: ReactNode }) => children,
 }));
+const mockOrderState = vi.hoisted(() => ({
+  selectedMachine: 'all' as 'all' | string[],
+  localSnapshot: {
+    authoritative: false,
+    available: true,
+    manualProjectOrder: [] as string[],
+    projectOrder: 'activity' as 'activity' | 'custom',
+  },
+  localApply: vi.fn(async () => ({ kind: 'ok' as const, snapshot: { authoritative: true, available: true, manualProjectOrder: [], projectOrder: 'custom' as const } })),
+  remoteOrders: new Map<string, { authoritative: boolean; available: boolean; manualProjectOrder: string[]; projectOrder: 'activity' | 'custom' }>(),
+  remoteApply: vi.fn(async () => ({ kind: 'ok' as const, snapshot: { authoritative: true, available: true, manualProjectOrder: [], projectOrder: 'custom' as const } })),
+  sortableProps: [] as Array<{
+    items: ProjectNode[];
+    disabled?: boolean;
+    onReorder?: (ids: string[]) => void;
+    onReorderMove?: (move: { movedId: string; oldIndex: number; newIndex: number; newOrderIds: string[] }) => void;
+  }>,
+}));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
-  useEffectiveSelectedMachineId: () => 'all',
+  useEffectiveSelectedMachineId: () => mockOrderState.selectedMachine,
 }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: 'text' }) }));
-vi.mock('../features/cc-agent/hooks/useRemoteHostProjectOrders', () => ({
-  projectOrderWriteScopeForSelection: () => ({ kind: 'viewer' }),
-  useLocalHostProjectOrder: () => ({ snapshot: { manualProjectOrder: [] } }),
-  useRemoteHostProjectOrders: () => ({ orders: new Map() }),
-}));
+vi.mock('../features/cc-agent/hooks/useRemoteHostProjectOrders', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../features/cc-agent/hooks/useRemoteHostProjectOrders')>();
+  return {
+    ...actual,
+    useLocalHostProjectOrder: () => ({
+      snapshot: mockOrderState.localSnapshot,
+      apply: mockOrderState.localApply,
+    }),
+    useRemoteHostProjectOrders: () => ({
+      orders: mockOrderState.remoteOrders,
+      apply: mockOrderState.remoteApply,
+    }),
+  };
+});
 vi.mock('../features/cc-agent/sidebar/MainListScopeHeader', () => ({
   MainListScopeHeader: ({ fold }: { fold: { label: string; onClick: () => void } | null }) =>
     fold ? <button onClick={fold.onClick}>{fold.label}</button> : null,
 }));
 vi.mock('@/components/sidebar/SortableList', () => ({
-  SortableList: ({
-    items,
-    renderItem,
-  }: {
+  SortableList: (sortable: {
     items: ProjectNode[];
+    disabled?: boolean;
+    onReorder?: (ids: string[]) => void;
+    onReorderMove?: (move: { movedId: string; oldIndex: number; newIndex: number; newOrderIds: string[] }) => void;
     renderItem: (item: ProjectNode) => ReactNode;
-  }) => <>{items.map(renderItem)}</>,
+  }) => {
+    mockOrderState.sortableProps.push({
+      items: sortable.items,
+      disabled: sortable.disabled,
+      onReorder: sortable.onReorder,
+      onReorderMove: sortable.onReorderMove,
+    });
+    return <>{sortable.items.map(sortable.renderItem)}</>;
+  },
 }));
 vi.mock('../features/cc-agent/sidebar/sections/ProjectNode', () => ({
   ProjectNode: ({ project }: { project: ProjectNode }) => <span>{project.displayName}</span>,
 }));
-// Keep device grouping real; the header bridge is outside this rendering test.
-vi.mock('../features/cc-agent/sidebar/DeviceSectionHeader', () => ({
-  DeviceSectionHeader: ({ children }: { children: ReactNode }) => <>{children}</>,
+vi.mock('@/features/remote-desktop/useRemoteDesktopAvailability', () => ({
+  useRemoteDesktopAvailability: () => ({ available: true, checking: false, retryable: false }),
 }));
 vi.mock('../features/cc-agent/sidebar/sections/UnclassifiedSection', () => ({
   UnclassifiedSection: ({ sessions }: { sessions: Session[] }) => (
@@ -60,7 +97,6 @@ vi.mock('../features/cc-agent/sidebar/sections/UnclassifiedSection', () => ({
     </>
   ),
 }));
-vi.mock('@/features/bots/BotAvatar', () => ({ BotAvatar: () => <span>Bot avatar</span> }));
 vi.mock('../features/cc-agent/sidebar/SessionItem', () => ({ SessionItem: () => null }));
 vi.mock('../features/cc-agent/sidebar/SessionCard', () => ({ SessionCard: () => null }));
 vi.mock('../features/cc-agent/sidebar/AutomationSessionGroupItem', () => ({
@@ -74,12 +110,18 @@ function props(groupDevice: boolean): ProjectsSectionProps {
     dialogues: [],
     allKnownProjects: [],
     allProjectKeysForOrder: [],
-    bots: [],
     filter: {
+      creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
+      hideAutomations: false, setHideAutomations: vi.fn(),
+      hideTaskCreated: false, setHideTaskCreated: vi.fn(),
       groupBy: 'project',
       groupDialogue: true,
+      groupAutomation: false,
+      groupPlugin: true,
       groupDevice,
       sortBy: 'recency',
+      pinnedSortBy: 'manual',
+      setPinnedSortBy: vi.fn(),
       projectOrder: 'activity',
       manualProjectOrder: [],
       projects: 'all',
@@ -96,9 +138,12 @@ function props(groupDevice: boolean): ProjectsSectionProps {
       setProjectsAll: vi.fn(),
       gc: vi.fn(),
       setVendor: vi.fn(),
+      toggleVendor: vi.fn(),
       setLastActivity: vi.fn(),
       setGroupBy: vi.fn(),
       setGroupDialogue: vi.fn(),
+      setGroupAutomation: vi.fn(),
+      setGroupPlugin: vi.fn(),
       setGroupDevice: vi.fn(),
       setSortBy: vi.fn(),
       setProjectOrder: vi.fn(),
@@ -121,28 +166,36 @@ function props(groupDevice: boolean): ProjectsSectionProps {
     onTogglePin: vi.fn(),
     onScheduleAction: vi.fn(),
     onToggleProject: vi.fn(),
-    onToggleProjectPin: vi.fn(),
+    onSettings: vi.fn(),
     onRenameProject: vi.fn(),
-    onRemoveFromSidebar: vi.fn(),
     onCollapseAll: vi.fn(),
     onExpandAll: vi.fn(),
     onCreateInProject: vi.fn(),
     onOpenConversationSearch: vi.fn(),
     onOpenInExplorer: vi.fn(),
-    onLinkCodexProject: vi.fn(),
-    linkingCodexProject: null,
     onBrowseFiles: vi.fn(),
     onArchiveAll: vi.fn(),
+    onSearchDialogues: vi.fn(),
+    onArchiveAllDialogues: vi.fn(),
     onCreateDialogue: vi.fn(),
   };
 }
 
 beforeEach(() => {
+  mockOrderState.selectedMachine = 'all';
+  mockOrderState.localSnapshot = {
+    authoritative: false,
+    available: true,
+    manualProjectOrder: [],
+    projectOrder: 'activity',
+  };
+  mockOrderState.localApply.mockClear();
+  mockOrderState.remoteOrders = new Map();
+  mockOrderState.remoteApply.mockClear();
+  mockOrderState.sortableProps = [];
   remoteProjectsStore.clear();
   localStorage.clear();
   localStorage.setItem('sidebar.collapse.projectSessionLimit', '1');
-  // ProjectsSection 渲染时读 window.electronAPI.platform 做项目键比较(main 897de9031);
-  // jsdom 没有 preload 桥,这里只补 platform 字段,与 windowCloseBehavior 用例同法。
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'darwin' } as unknown as Window['electronAPI'],
@@ -155,8 +208,35 @@ afterEach(() => {
 });
 
 describe('Online device headers without tasks', () => {
+  it('creates on the clicked device without collapsing its section', () => {
+    const onCreateProject = vi.fn();
+    render(<ProjectsSection {...props(true)} onCreateProject={onCreateProject} />);
+    for (const [name, target] of [
+      ['ccAgent.sidebar.deviceGroup.local', null],
+      ['Remote device', { deviceId: 'remote', deviceName: 'Remote device' }],
+    ] as const) {
+      const header = screen.getByText(name).closest('button')!;
+      const add = within(header.parentElement!).getByRole('button', { name: 'ccAgent.sidebar.newProject' });
+      fireEvent.click(add);
+      expect(onCreateProject).toHaveBeenLastCalledWith(target);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+    }
+    expect(onCreateProject).toHaveBeenCalledTimes(2);
+  });
+  it('distinguishes unnamed device headers and folds only the selected device', () => {
+    render(<ProjectsSection {...props(true)} remoteDeviceIndex={new Map([
+      ['host-b', { name: 'host-b', online: true }],
+      ['host-a', { name: '', online: true }],
+    ])} />);
+    const first = screen.getByText('another computer (1)').closest('button')!;
+    const second = screen.getByText('another computer (2)').closest('button')!;
+    fireEvent.click(second);
+    expect(first.getAttribute('aria-expanded')).toBe('true');
+    expect(second.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('renders and folds an empty online device, then removes it when offline', () => {
-    const p = { ...props(true), bots: [], allProjectKeysForOrder: [] };
+    const p = { ...props(true), allProjectKeysForOrder: [] };
     const view = render(<ProjectsSection {...p} />);
     const header = screen.getByText('Remote device').closest('button')!;
     expect(header.getAttribute('aria-expanded')).toBe('true');
@@ -176,8 +256,57 @@ describe('Online device headers without tasks', () => {
   });
 
   it('does not show device headers when device grouping is disabled', () => {
-    render(<ProjectsSection {...props(false)} bots={[]} allProjectKeysForOrder={[]} />);
+    render(<ProjectsSection {...props(false)} allProjectKeysForOrder={[]} />);
     expect(screen.queryByText('Remote device')).toBeNull();
+  });
+});
+
+describe('Device collapse state after remounting', () => {
+  const localName = 'ccAgent.sidebar.deviceGroup.local';
+  const remoteName = 'Remote device';
+  const deviceHeader = (name: string) => screen.getByText(name).closest('button')!;
+
+  it.each([
+    { collapsedNames: [localName] },
+    { collapsedNames: [remoteName] },
+    { collapsedNames: [localName, remoteName] },
+  ])(
+    'restores individually collapsed devices: $collapsedNames',
+    ({ collapsedNames }) => {
+      const p = props(true);
+      const view = render(<ProjectsSection {...p} />);
+      for (const name of [localName, remoteName]) {
+        expect(deviceHeader(name).getAttribute('aria-expanded')).toBe('true');
+      }
+      for (const name of collapsedNames) fireEvent.click(deviceHeader(name));
+      view.unmount();
+
+      render(<ProjectsSection {...p} />);
+      for (const name of [localName, remoteName]) {
+        expect(deviceHeader(name).getAttribute('aria-expanded')).toBe(
+          String(!collapsedNames.includes(name)),
+        );
+      }
+    },
+  );
+
+  it('remembers bulk collapse and clears it after expanding all', () => {
+    const p = props(true);
+    let view = render(<ProjectsSection {...p} />);
+    fireEvent.click(screen.getByText('ccAgent.sidebar.foldAll.collapseDevices'));
+    view.unmount();
+
+    view = render(<ProjectsSection {...p} />);
+    for (const name of [localName, remoteName]) {
+      expect(deviceHeader(name).getAttribute('aria-expanded')).toBe('false');
+    }
+    fireEvent.click(screen.getByText('ccAgent.sidebar.foldAll.expandAll'));
+    view.unmount();
+
+    render(<ProjectsSection {...p} />);
+    for (const name of [localName, remoteName]) {
+      expect(deviceHeader(name).getAttribute('aria-expanded')).toBe('true');
+    }
   });
 });
 
@@ -251,9 +380,9 @@ describe('Offline device header names', () => {
     expect(screen.queryByText('offline')).toBeNull();
   });
 
-  it('still falls back to the device ID when no name is known', () => {
+  it('uses a readable fallback when no device name is known', () => {
     render(<ProjectsSection {...cachedProjectProps()} />);
-    expect(screen.getByText('offline')).toBeTruthy();
+    expect(screen.getByText('another computer')).toBeTruthy();
   });
 
   it('does not enable device grouping when only disconnected devices remain', () => {
@@ -345,7 +474,11 @@ describe('Cindy Make sidebar entry', () => {
       name: 'settings.cindyMake.create.title',
     });
     fireEvent.click(create);
-    const dialog = await screen.findByRole('dialog', { name: 'settings.cindyMake.create.title' });
+    const dialog = await screen.findByRole(
+      'dialog',
+      { name: 'settings.cindyMake.create.title' },
+      { timeout: 5000 },
+    );
     expect(header.getAttribute('aria-expanded')).toBe('false');
     fireEvent.change(within(dialog).getByRole('textbox'), {
       target: { value: 'Change the sidebar' },
@@ -355,7 +488,7 @@ describe('Cindy Make sidebar entry', () => {
     );
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(create);
-    const reopened = await screen.findByRole('dialog');
+    const reopened = await screen.findByRole('dialog', {}, { timeout: 5000 });
     expect((within(reopened).getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
   });
 
@@ -372,4 +505,227 @@ describe('Cindy Make sidebar entry', () => {
       expect(screen.queryByRole('button', { name: 'settings.cindyMake.create.title' })).toBeNull();
     },
   );
+});
+
+describe('Manual project order under device grouping and collapsed overflow', () => {
+  function makeProject(
+    projectKey: string,
+    displayName: string,
+    updatedAt: string,
+    deviceId: string | null = null,
+    sessionId = `s-${displayName}`,
+  ): ProjectNode {
+    const workingDir = projectKey.replace(/^local:|^device:[^:]+:/, '');
+    return {
+      projectKey,
+      displayName,
+      workingDir,
+      scope: deviceId ? 'remote' : 'local',
+      remoteHostId: null,
+      deviceLinkDeviceId: deviceId,
+      deviceLinkDeviceName: deviceId ? 'Remote device' : null,
+      deviceLinkConnectionStatus: deviceId ? 'connected' : null,
+      segments: 1,
+      sessions: [
+        {
+          id: sessionId,
+          title: `Task ${displayName}`,
+          workingDir,
+          workspaceKind: 'project',
+          status: 'active',
+          createdAt: updatedAt,
+          updatedAt,
+          ...(deviceId ? { deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Remote device' } : {}),
+        } as Session,
+      ],
+      latestActivityAt: updatedAt,
+    };
+  }
+
+  it.each([
+    {
+      label: 'local host',
+      selection: ['local'] as string[],
+      deviceId: null as string | null,
+      olderKey: 'local:/older',
+      newerKey: 'local:/newer',
+      setupHost: () => {
+        mockOrderState.localSnapshot = {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/older', 'local:/newer'],
+        };
+      },
+    },
+    {
+      label: 'remote host',
+      selection: ['remote'] as string[],
+      deviceId: 'remote',
+      olderKey: 'device:remote:/older',
+      newerKey: 'device:remote:/newer',
+      setupHost: () => {
+        mockOrderState.remoteOrders = new Map([
+          [
+            'remote',
+            {
+              authoritative: true,
+              available: true,
+              projectOrder: 'custom',
+              manualProjectOrder: ['local:/older', 'local:/newer'],
+            },
+          ],
+        ]);
+      },
+    },
+  ])(
+    'uses the $label manual project order inside device-grouped sections even when viewer projectOrder is activity',
+    ({ selection, deviceId, olderKey, newerKey, setupHost }) => {
+      mockOrderState.selectedMachine = selection;
+      setupHost();
+      const older = makeProject(olderKey, 'OlderProject', '2026-10-01T00:00:00Z', deviceId);
+      const newer = makeProject(newerKey, 'NewerProject', '2026-10-02T00:00:00Z', deviceId);
+      const p = props(true);
+      p.projects = [newer, older];
+      p.allKnownProjects = [newer, older];
+      p.allProjectKeysForOrder = [newerKey, olderKey];
+      p.filter.projectOrder = 'activity';
+      p.filter.manualProjectOrder = [];
+
+      render(<ProjectsSection {...p} />);
+
+      const olderEl = screen.getByText('OlderProject');
+      const newerEl = screen.getByText('NewerProject');
+      expect(
+        olderEl.compareDocumentPosition(newerEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(mockOrderState.sortableProps.at(-1)?.items.map((item) => item.projectKey)).toEqual([
+        olderKey,
+        newerKey,
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    'keeps manual project dragging enabled while collapsed (groupDevice=%s) and moves exempt rows without displacing collapsed neighbors',
+    (groupDevice) => {
+      const projects = Array.from({ length: 22 }, (_, index) => {
+        const n = String(index + 1).padStart(2, '0');
+        return makeProject(
+          `local:/p${n}`,
+          `Project${n}`,
+          `2026-10-${String(index + 1).padStart(2, '0')}T00:00:00Z`,
+          null,
+          `s-p${n}`,
+        );
+      });
+      const scopedOrder = projects.map((project) => project.projectKey);
+      const filtered = makeProject('local:/filtered', 'FilteredProject', '2026-10-01T00:00:00Z');
+      const remote = makeProject(
+        'device:remote:/remote', 'RemoteProject', '2026-10-01T00:00:00Z', 'remote',
+      );
+      const outsideScope = groupDevice ? [filtered, remote] : [filtered];
+      const outsideKeys = outsideScope.map((project) => project.projectKey);
+      const initialOrder = [scopedOrder[0], ...outsideKeys, ...scopedOrder.slice(1)];
+      const p = props(groupDevice);
+      p.projects = groupDevice ? [...projects, remote] : projects;
+      p.allKnownProjects = [...projects, ...outsideScope];
+      p.allProjectKeysForOrder = initialOrder;
+      p.filter.projectOrder = 'custom';
+      p.filter.manualProjectOrder = initialOrder;
+      p.notifications = new Set(['s-p22']);
+
+      render(<ProjectsSection {...p} />);
+
+      expect(screen.getByText('ccAgent.sidebar.showAllSessions')).toBeTruthy();
+      const sortable = mockOrderState.sortableProps[0];
+      expect(sortable).toBeDefined();
+      expect(sortable?.disabled).toBe(false);
+      expect(sortable?.items.map((item) => item.projectKey)).toEqual([
+        ...scopedOrder.slice(0, 20),
+        'local:/p22',
+      ]);
+
+      const nextVisible = ['local:/p22', ...scopedOrder.slice(0, 20)];
+      act(() => {
+        if (sortable?.onReorderMove) {
+          sortable.onReorderMove({
+            movedId: 'local:/p22',
+            oldIndex: 20,
+            newIndex: 0,
+            newOrderIds: nextVisible,
+          });
+        } else {
+          sortable?.onReorder?.(nextVisible);
+        }
+      });
+
+      expect(p.filter.setManualProjectOrder).toHaveBeenCalledWith(
+        ['local:/p22', ...outsideKeys, ...scopedOrder.slice(0, 21)],
+        initialOrder,
+      );
+    },
+  );
+
+  it('persists and reflects a collapsed drag through the local host ledger under device grouping', () => {
+    mockOrderState.selectedMachine = ['local'];
+    const projects = Array.from({ length: 22 }, (_, index) => {
+      const n = String(index + 1).padStart(2, '0');
+      return makeProject(
+        `local:/p${n}`,
+        `Project${n}`,
+        `2026-10-${String(index + 1).padStart(2, '0')}T00:00:00Z`,
+        null,
+        `s-p${n}`,
+      );
+    });
+    const initialOrder = projects.map((project) => project.projectKey);
+    mockOrderState.localSnapshot = {
+      authoritative: true,
+      available: true,
+      projectOrder: 'custom',
+      manualProjectOrder: initialOrder,
+    };
+
+    const p = props(true);
+    p.projects = projects;
+    p.allKnownProjects = projects;
+    p.allProjectKeysForOrder = initialOrder;
+    p.filter.projectOrder = 'activity';
+    p.filter.manualProjectOrder = [];
+
+    const view = render(<ProjectsSection {...p} />);
+    const sortable = mockOrderState.sortableProps.at(-1);
+    expect(sortable?.disabled).toBe(false);
+
+    const visibleBefore = initialOrder.slice(0, 20);
+    const nextVisible = ['local:/p03', 'local:/p01', 'local:/p02', ...visibleBefore.slice(3)];
+    const expectedFull = [...nextVisible, 'local:/p21', 'local:/p22'];
+
+    act(() => {
+      sortable?.onReorderMove?.({
+        movedId: 'local:/p03',
+        oldIndex: 2,
+        newIndex: 0,
+        newOrderIds: nextVisible,
+      });
+    });
+
+    expect(mockOrderState.localApply).toHaveBeenCalledWith({
+      manualProjectOrder: expectedFull,
+      projectOrder: 'custom',
+    });
+
+    mockOrderState.localSnapshot = {
+      authoritative: true,
+      available: true,
+      projectOrder: 'custom',
+      manualProjectOrder: expectedFull,
+    };
+    view.rerender(<ProjectsSection {...p} />);
+
+    const p03 = screen.getByText('Project03');
+    const p01 = screen.getByText('Project01');
+    expect(p03.compareDocumentPosition(p01) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });

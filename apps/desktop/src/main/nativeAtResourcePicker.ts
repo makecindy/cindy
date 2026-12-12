@@ -13,11 +13,6 @@ interface NativeAtResourcePickerDeps {
   isDirectory: (selectedPath: string) => boolean;
 }
 
-/**
- * Open the platform-native picker used by the fixed @ resource action.
- * macOS supports a combined file/directory dialog; Windows and Linux do not,
- * so those platforms intentionally match Codex by opening a file dialog.
- */
 export async function pickNativeAtResource(
   deps: NativeAtResourcePickerDeps,
   defaultPath?: string,

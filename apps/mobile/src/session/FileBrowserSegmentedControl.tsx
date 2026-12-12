@@ -1,3 +1,4 @@
+import { playHaptic } from '@/platform/haptics';
 import SegmentedControl from '@expo/ui/community/segmented-control';
 import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { MainWindowOptionButton } from '@/components/MobilePrimitives';
@@ -11,11 +12,6 @@ export interface FileBrowserSegmentOption<T extends string> {
   testID?: string;
 }
 
-/**
- * 文件浏览 / 预览页的二选一切换(搜索范围、渲染 / 源码)。
- * 与远程桌面同一平台惯例:iOS 用系统分段控件,其它端用共享分段选项
- * (胶囊外框 + tab 角色 + 选中态,选中只换色不加粗)。两端命中高度都是 44。
- */
 export function FileBrowserSegmentedControl<T extends string>({
   accessibilityLabel,
   onChange,
@@ -39,10 +35,11 @@ export function FileBrowserSegmentedControl<T extends string>({
     return (
       <View accessibilityLabel={accessibilityLabel} style={style} testID={testID}>
         <SegmentedControl
+          accessibilityLabel={accessibilityLabel}
           appearance={mode}
           onChange={({ nativeEvent }) => {
             const next = options[nativeEvent.selectedSegmentIndex];
-            if (next && next.value !== value) onChange(next.value);
+            if (next && next.value !== value) { playHaptic('selection'); onChange(next.value); }
           }}
           selectedIndex={selectedIndex}
           style={styles.native}
@@ -66,7 +63,10 @@ export function FileBrowserSegmentedControl<T extends string>({
           density="default"
           key={option.value}
           label={option.label}
-          onPress={() => onChange(option.value)}
+          onPress={() => {
+            if (option.value !== value) playHaptic('selection');
+            onChange(option.value);
+          }}
           selected={option.value === value}
           style={styles.option}
           testID={option.testID}

@@ -1,15 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const fixture = vi.hoisted(() => ({ handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[] }));
-vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
+const fixture = vi.hoisted(() => ({ handle: vi.fn(), token: 'isolated-test-token', refresh: vi.fn(async () => true),
+  profiles: [] as unknown[], savedProfiles: null as unknown[] | null,
+  capabilitiesJson: '{}', sockets: [] as import('ws').WebSocket[] }));
+vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
-vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: vi.fn() }) }));
+vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: vi.fn(async () => ({ id: sourceId, category: 'image', name: 'a.png', mimeType: 'image/png', size: 12, url: 'cindy-media://image', path: null })) }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
-  select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
+  select: () => ({ from: () => ({
+    where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }),
+    innerJoin: () => ({ where: (condition: import('drizzle-orm').SQL) => ({ limit: async () => [{
+      profile: (fixture.savedProfiles ?? fixture.profiles).find(p => (p as { id: string }).id === new SQLiteSyncDialect().sqlToQuery(condition).params[0]),
+      capabilitiesJson: fixture.capabilitiesJson,
+    }] }) }),
+  }) }),
   insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
 } }) }));
 vi.mock('node:http', async () => {
@@ -18,7 +38,7 @@ vi.mock('node:http', async () => {
     const req = Object.assign(new EventEmitter(), {
       end: (data?: string) => {
         const target = new URL(url);
-        void Promise.resolve().then(() => fixture.handle(target.pathname.slice(3) + target.search, options.method,
+        void Promise.resolve().then(() => fixture.handle(target.pathname.slice(3) + (target.pathname === '/v1/preferences' ? '' : target.search), options.method,
           data ? JSON.parse(data) : undefined, options.headers['X-Chat-Actor']))
           .then(result => {
             const response = Object.assign(new EventEmitter(), { statusCode: result?.status ?? 200, headers: {} });
@@ -42,9 +62,12 @@ vi.mock('ws', async () => {
   } };
 });
 import { withChatServer } from '../chatServer.js';
+import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { createCompanionHomeRegistry } from '../../companion-cloud/homes.js';
 import { createCompanionCloudState } from '../../companion-cloud/state.js';
-import type { CompanionCloudHost } from '../../companion-cloud/runtime.js';
+import { activeCompanionCloud, type CompanionCloudHost } from '../../companion-cloud/runtime.js';
+import * as chatRoom from '../../companion-cloud/room.js';
+import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 
 const selfId = '30000000-0000-4000-8000-000000000001';
@@ -83,6 +106,10 @@ describe('Chat Server cloud companions', () => {
     vi.stubEnv('XDT_ISOLATED', '1');
     fixture.profiles = [{ id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' }];
     fixture.sockets = [];
+    fixture.token = 'isolated-test-token';
+    fixture.refresh.mockReset().mockResolvedValue(true);
+    fixture.capabilitiesJson = '{}';
+    fixture.savedProfiles = null;
     me = { actor: { id: selfId }, deviceId: 'desk-1', capabilities: { companionHome: true, directRoomClaim: true } };
     home = null; claimed = false;
     directMembers = [{ id: selfId, state: 'joined' }, { id: botActor, state: 'joined' }];
@@ -99,7 +126,52 @@ describe('Chat Server cloud companions', () => {
     deps = { ensureLane: vi.fn(), abortLane: vi.fn(async () => {}), dispatch: vi.fn(), companionCloud: host } as unknown as BotGroupChatServiceDeps;
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
   });
-  afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
+  afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.restoreAllMocks(); });
+
+  it('reuses a checked transcript for older pages and revalidates changes before reusing it', async () => {
+    claimed = true;
+    const scans = vi.spyOn(chatRoom, 'readAllRoomMessages');
+    const saved = new Map<string, ChatHistoryState>();
+    deps.chatHistoryStore = () => ({
+      read: async room => structuredClone(saved.get(room)),
+      write: async (room, state) => { if (state) saved.set(room, structuredClone(state)); else saved.delete(room); },
+    });
+    const message = (seq: number, text = `text ${seq}`) => ({ id: `m${seq}`, seq: String(seq), authorId: selfId,
+      createdAt: new Date(seq * 1000).toISOString(), content: [{ type: 'text', text }] });
+    let cursor = '1', mode: 'same' | 'edit' | 'reset' | 'forbidden' = 'same';
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/conversations') return { body: { id: roomId } };
+      if (route.endsWith('/snapshot')) return { body: { room: { id: roomId, kind: 'direct' }, messages: [], cursor } };
+      if (route.includes('/messages?')) {
+        const before = Number(new URL(`https://fixture${route}`).searchParams.get('before') ?? 111);
+        return { body: Array.from({ length: 110 }, (_, i) => message(110 - i, mode === 'reset' ? 'reset' : undefined))
+          .filter(m => Number(m.seq) < before).slice(0, 100) };
+      }
+      if (route.startsWith('/changes?')) {
+        if (mode === 'forbidden') return { status: 403, body: { error: { code: 'FORBIDDEN' } } };
+        if (mode === 'reset') return { status: 409, body: { error: { code: 'RESET_REQUIRED' } } };
+        return { body: { cursor, changes: mode === 'edit' ? [{ type: 'message.updated', data: { message: { ...message(1, 'edited'), revision: 2 } } }] : [] } };
+      }
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const runtime = activeCompanionCloud()!;
+    const first = await runtime.transcript('local-bot');
+    const reads = () => fixture.handle.mock.calls.filter(([route]) => route.startsWith('/changes?') || route.includes('/messages?')).length;
+    const initialReads = reads();
+    expect((await runtime.transcript('local-bot', first.nextBefore)).messages).toHaveLength(10);
+    expect(reads()).toBe(initialReads);
+    expect(scans).toHaveBeenCalledTimes(1);
+
+    cursor = '2'; mode = 'edit'; vi.setSystemTime(Date.now() + 31_000);
+    expect((await runtime.transcript('local-bot', first.nextBefore)).messages[0]!.text).toBe('edited');
+    expect(reads()).toBe(initialReads + 1);
+    expect(scans).toHaveBeenCalledTimes(2);
+    cursor = '3'; mode = 'reset'; vi.setSystemTime(Date.now() + 31_000);
+    expect((await runtime.transcript('local-bot', first.nextBefore)).messages[0]!.text).toBe('reset');
+    mode = 'forbidden'; vi.setSystemTime(Date.now() + 31_000);
+    await expect(runtime.transcript('local-bot', first.nextBefore)).rejects.toThrow('FORBIDDEN');
+  });
 
   it('claims an empty home for this computer once', async () => {
     claimed = true;
@@ -111,6 +183,234 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
     expect(calls('/executions/claim').length).toBeGreaterThan(1);
+  });
+
+  it('stops later home registrations when a home request restricts background work', async () => {
+    const other = '20000000-0000-4000-8000-000000000002';
+    fixture.profiles.push({ id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' });
+    claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null },
+        { id: other, kind: 'bot', externalId: 'other-bot', name: 'Other', homeDeviceId: null },
+      ] };
+      if (route === `/actors/${botActor}` && method === 'PATCH') return { status: 429, body: { error: { code: 'RATE_LIMITED' } } };
+      if (route === `/actors/${other}` && method === 'PATCH') return { body: { id: other, homeDeviceId: 'desk-1' } };
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    expect(calls(`/actors/${other}`, 'PATCH')).toHaveLength(0);
+    expect(calls('/executions/claim')).toHaveLength(0);
+  });
+
+  it.each([401, 429])('stops fallback profile writes after a background %s', async status => {
+    const other = '20000000-0000-4000-8000-000000000002';
+    home = 'desk-1'; claimed = true;
+    fixture.capabilitiesJson = JSON.stringify({ cloudAvatarFallback: true });
+    fixture.refresh.mockResolvedValue(false);
+    fixture.profiles = [
+      { id: 'local-bot', displayName: 'Mia renamed', avatar: '🤖', status: 'active' },
+      { id: 'other-bot', displayName: 'Other renamed', avatar: '🤖', status: 'active' },
+    ];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', avatar: 'https://cdn.example/mia.png', homeDeviceId: home },
+        { id: other, kind: 'bot', externalId: 'other-bot', name: 'Other', avatar: 'https://cdn.example/other.png', homeDeviceId: home },
+      ] };
+      if (route === `/actors/${botActor}/profile` && method === 'POST') return { status, body: {
+        error: { code: status === 401 ? 'TOKEN_EXPIRED' : 'RATE_LIMITED' },
+      } };
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
+    expect(calls(`/actors/${other}/profile`, 'POST')).toHaveLength(0);
+    expect(calls('/executions/claim')).toHaveLength(0);
+  });
+
+  it('gates installation discovery after another companion home was rate limited', async () => {
+    const other = '20000000-0000-4000-8000-000000000002';
+    host.installationId = () => 'this-install';
+    fixture.profiles.push({ id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' });
+    claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null },
+        { id: other, kind: 'bot', externalId: 'other-bot', name: 'Other', homeDeviceId: 'desk-1' },
+      ] };
+      if (route === `/actors/${botActor}` && method === 'PATCH') return { status: 429, body: { error: { code: 'RATE_LIMITED' } } };
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    expect(calls('/preferences')).toHaveLength(0);
+    expect(calls('/executions/claim')).toHaveLength(0);
+  });
+
+  it('observes installation read limits before another in-flight installation writes its ownership', async () => {
+    const other = '20000000-0000-4000-8000-000000000002';
+    host.installationId = () => 'this-install'; home = 'desk-1'; claimed = true;
+    fixture.profiles.push({ id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' });
+    let finish!: (value: unknown) => void;
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: home },
+        { id: other, kind: 'bot', externalId: 'other-bot', name: 'Other', homeDeviceId: home },
+      ] };
+      if (route === '/preferences' && method === 'GET') return actor === botActor
+        ? { status: 429, body: { error: { code: 'RATE_LIMITED' } } }
+        : new Promise(resolve => { finish = resolve; });
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls('/preferences', 'GET')).toHaveLength(2);
+    finish({ body: [] }); await vi.advanceTimersByTimeAsync(0);
+    expect(calls('/preferences', 'POST')).toHaveLength(0);
+    expect(calls('/executions/claim')).toHaveLength(0);
+  });
+
+  it.each([false, true])('replays every installation check after shared renewal (late 401 after token rotation: %s)', async late => {
+    const other = '20000000-0000-4000-8000-000000000002';
+    host.installationId = () => 'this-install'; home = 'desk-1'; claimed = true;
+    fixture.profiles.push({ id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' });
+    let renewed = false, finish!: (value: boolean) => void;
+    let finishResponse!: (value: unknown) => void;
+    fixture.refresh.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: home },
+        { id: other, kind: 'bot', externalId: 'other-bot', name: 'Other', homeDeviceId: home },
+      ] };
+      if (route === '/preferences' && method === 'GET' && !renewed) return late && actor === other
+        ? new Promise(resolve => { finishResponse = resolve; })
+        : { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls('/preferences', 'GET')).toHaveLength(2);
+    expect(fixture.refresh).toHaveBeenCalledOnce();
+    fixture.token = 'renewed-test-token';
+    if (late) {
+      finishResponse({ status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls('/preferences', 'GET')).toHaveLength(2);
+    }
+    renewed = true; finish(true); await vi.advanceTimersByTimeAsync(0);
+    for (const id of [botActor, other]) {
+      const requests = calls('/preferences').filter(([, , , actor]) => actor === id);
+      expect(requests.map(([, method]) => method)).toEqual(['GET', 'GET', 'POST', 'GET']);
+      expect(requests[2]?.[2]).toMatchObject({ key: 'companion.install.v1' });
+    }
+    expect(activeCompanionCloud()!.installConfirmed('local-bot')).toBe(true);
+    expect(activeCompanionCloud()!.installConfirmed('other-bot')).toBe(true);
+  });
+
+  it.each(['handover', 'create', 'members', 'organizer'] as const)('lets explicit %s wait for shared renewal and finish registration', async action => {
+    home = 'desk-1'; claimed = true;
+    const profile = { key: 'companion.profile.v1', value: { name: 'Mia', description: '', soul: '', user: '', systemPrompt: '' } };
+    if (action === 'handover') host.readValues = async () => [profile];
+    host.listDevices = async () => [{ deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }];
+    let expired = false, finish!: (value: boolean) => void;
+    fixture.refresh.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (expired && (route === '/me' || route === '/executions/claim')) return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+      if (action === 'handover' && route === '/preferences' && method === 'GET') return { body: [{ ...profile, revision: 1 }] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (action !== 'handover' && route === `/conversations/${roomId}/snapshot`) return { body: {
+        room: { id: roomId, kind: 'group', name: 'Group', revision: 1, state: 'joined', response_mode: 'all', speaking_mode: 'auto', archived: false },
+        members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: selfId },
+          { id: botActor, kind: 'bot', name: 'Mia', state: 'joined', role: 'member', ownerActorId: selfId }], messages: [], cursor: '1',
+      } };
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expired = true;
+    socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '9',
+      changes: [{ type: 'work.available', data: { work: [{ botId: botActor, conversationId: roomId }] } }] }));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fixture.refresh).toHaveBeenCalledOnce();
+    if (action !== 'handover') signalBotProfilesChanged();
+    let settled = false;
+    const pending = action === 'handover' ? activeCompanionCloud()!.transfer('local-bot', 'laptop')
+      : action === 'create' ? service.createGroup({ name: 'New group', botIds: ['local-bot'] })
+      : action === 'members' ? service.setMembers({ groupId: roomId, botIds: ['local-bot'] })
+      : service.updateGroup({ groupId: roomId, organizerBotId: 'local-bot' });
+    const completed = pending.then(value => { settled = true; return value; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    expired = false; fixture.token = 'renewed-test-token'; finish(true);
+    const result = await completed;
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    if (action === 'handover') expect(calls(`/actors/${botActor}`, 'PATCH').at(-1)?.[2]).toMatchObject({ homeDeviceId: 'laptop', expectedHomeDeviceId: 'desk-1' });
+  });
+
+  it('continues an explicit action when the background registration it joined was deferred', async () => {
+    home = 'desk-1'; claimed = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    let finish!: (value: unknown) => void, held = false;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me' && !held) { held = true; return new Promise(resolve => { finish = resolve; }); }
+      if (route === '/executions/claim') return { status: 429, body: { error: { code: 'RATE_LIMITED' } } };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      return respond(route, method, body);
+    });
+    signalBotProfilesChanged(); await vi.advanceTimersByTimeAsync(2000);
+    expect(held).toBe(true);
+    socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '9',
+      changes: [{ type: 'work.available', data: { work: [{ botId: botActor, conversationId: roomId }] } }] }));
+    await vi.advanceTimersByTimeAsync(250);
+    const created = service.createGroup({ name: 'New group', botIds: ['local-bot'] });
+    finish({ body: me });
+    expect(await created).toMatchObject({ ok: true, groupId: roomId });
+  });
+
+  it('keeps an existing installation confirmation when a local auth hold defers its recheck and an in-flight claim succeeds', async () => {
+    const other = '20000000-0000-4000-8000-000000000002';
+    host.installationId = () => 'this-install'; home = 'desk-1'; claimed = true;
+    fixture.profiles.push({ id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' });
+    const actors = [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: home },
+      { id: other, kind: 'bot', externalId: 'other-bot', name: 'Other', homeDeviceId: home }];
+    let armed = false, actorsHeld = false;
+    let finishActors!: (value: unknown) => void, finishClaim!: (value: unknown) => void, finishRefresh!: (value: boolean) => void;
+    fixture.refresh.mockImplementation(() => new Promise(resolve => { finishRefresh = resolve; }));
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/actors' && method === 'GET') {
+        if (armed && !actorsHeld) { actorsHeld = true; return new Promise(resolve => { finishActors = resolve; }); }
+        return { body: actors };
+      }
+      if (route === '/preferences' && method === 'GET') return { body: [{ key: 'companion.install.v1', revision: 1,
+        value: { installationId: 'this-install', deviceId: 'desk-1' } }] };
+      if (armed && route === '/executions/claim') return actor === botActor
+        ? new Promise(resolve => { finishClaim = resolve; }) : { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(activeCompanionCloud()!.installConfirmed('local-bot')).toBe(true);
+    const wake = (botId: string) => socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '9',
+      changes: [{ type: 'work.available', data: { work: [{ botId, conversationId: roomId }] } }] }));
+    armed = true; wake(botActor); await vi.advanceTimersByTimeAsync(1000);
+    expect(actorsHeld).toBe(true);
+    wake(other); await vi.advanceTimersByTimeAsync(250);
+    expect(fixture.refresh).toHaveBeenCalledOnce();
+    finishActors({ body: actors }); await vi.advanceTimersByTimeAsync(0);
+    finishClaim({ body: { execution } }); await vi.advanceTimersByTimeAsync(0);
+    expect(activeCompanionCloud()!.installConfirmed('local-bot')).toBe(true);
+    expect(host.deliverToCanonical).toHaveBeenCalledOnce();
+    armed = false; fixture.token = 'renewed-test-token'; finishRefresh(true); await vi.advanceTimersByTimeAsync(0);
   });
 
   it('drops the previous owner\'s companion homes as soon as the service is touched after an account switch', async () => {
@@ -132,9 +432,11 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls(`/actors/${botActor}`, 'PATCH').length).toBeGreaterThan(0);
     expect(calls('/executions/claim')).toHaveLength(0);
-    // Registration succeeds on a later cycle: this computer is the home and starts claiming.
     patch = () => { home = 'desk-1'; return { body: { id: botActor, homeDeviceId: 'desk-1' } }; };
     await vi.advanceTimersByTimeAsync(20_000);
+    expect(calls('/executions/claim')).toHaveLength(0);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(32_000);
     expect(calls('/executions/claim').length).toBeGreaterThan(0);
   });
 
@@ -143,11 +445,62 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(host.homes.homeOf('local-bot')).toBe('laptop');
     expect(host.homes.isHomeHere('local-bot')).toBe(false);
-    // The local copy is demoted: hidden from the roster, no routines, no uploads.
     expect(host.homes.snapshot().demotedBotIds).toEqual(['local-bot']);
     expect(host.homes.isShadowed('local-bot')).toBe(true);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls('/executions/claim')).toHaveLength(0);
+  });
+
+  it('re-reads companion homes before claiming after an owner event reset', async () => {
+    claimed = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(host.homes.isHomeHere('local-bot')).toBe(true);
+    home = 'laptop';
+    const before = calls('/executions/claim').length;
+    socket.emit('message', JSON.stringify({ type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '42' } } }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(host.homes.homeOf('local-bot')).toBe('laptop');
+    expect(calls('/executions/claim')).toHaveLength(before);
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: '42' }));
+  });
+
+  it.each(['missing', 'corrupt', 'write-failed'])(
+    'preserves the cloud avatar after restart with %s sync bookkeeping', async failure => {
+    service.dispose();
+    fixture.capabilitiesJson = JSON.stringify({ cloudAvatarFallback: true });
+    host = {
+      ...host,
+      openState: (_endpoint, _human, current) => {
+        const state = createCompanionCloudState({ filePath: 'state.json', current,
+          io: { read: () => failure === 'corrupt' ? 'not json' : null, write: () => {
+            if (failure === 'write-failed') throw new Error('disk full');
+          } } });
+        return state;
+      },
+    } as typeof host;
+    deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
+    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Old local copy', avatar: '🦊', status: 'active' }];
+    fixture.savedProfiles = [{ id: 'local-bot', displayName: 'Mia (renamed)', avatar: '🤖', status: 'active' }];
+    home = 'desk-1';
+    claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => route === '/actors' && method === 'GET'
+      ? { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', avatar: 'https://cdn.example/old.png', avatarSource: 'cloud', homeDeviceId: 'desk-1' }] }
+      : respond(route, method, body));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST').map(call => call[2])).toEqual([
+      { name: 'Mia (renamed)', avatar: 'https://cdn.example/old.png', avatarSource: 'cloud' },
+    ]);
+    fixture.capabilitiesJson = '{}';
+    fixture.handle.mockClear();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST').map(call => call[2])).toContainEqual(
+      { name: 'Mia (renamed)', avatar: '🤖', avatarSource: null },
+    );
   });
 
   it('publishes each companion\'s name on its own, so one broken avatar never blocks the others', async () => {
@@ -172,6 +525,35 @@ describe('Chat Server cloud companions', () => {
     expect(order.indexOf(`POST /actors/${botActor}/profile`)).toBeGreaterThan(order.indexOf(`PATCH /actors/${botActor}`));
   });
 
+  it('drains an in-flight profile publication and skips later publications for companions switching off', async () => {
+    const secondActor = '60000000-0000-4000-8000-0000000000b2';
+    const publication = Promise.withResolvers<{ body: object }>();
+    host.writeCloudSync = vi.fn(async () => undefined);
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Mia renamed', avatar: null, status: 'active' },
+      { id: 'later-bot', displayName: 'Later renamed', avatar: null, status: 'active' }];
+    home = 'desk-1'; claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        ...respond(route, method, body).body as object[],
+        { id: secondActor, kind: 'bot', externalId: 'later-bot', name: 'Later', homeDeviceId: home },
+      ] };
+      if (route === `/actors/${botActor}/profile`) return publication.promise;
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
+    const runtime = activeCompanionCloud()!;
+    const first = runtime.setCloudSync('local-bot', false);
+    const second = runtime.setCloudSync('later-bot', false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.writeCloudSync).not.toHaveBeenCalled();
+    publication.resolve({ body: {} });
+    await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(calls(`/actors/${secondActor}/profile`, 'POST')).toHaveLength(0);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    expect(calls(`/actors/${secondActor}`, 'PATCH')).toHaveLength(1);
+  });
+
   it('never publishes the name or avatar from a copy whose home is another computer', async () => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Mia (stale copy)', avatar: null, status: 'active' }];
     home = 'laptop';
@@ -187,7 +569,6 @@ describe('Chat Server cloud companions', () => {
     deps = { ...deps, companionCloud: host } as BotGroupChatServiceDeps;
     home = 'desk-1';
     fixture.profiles = [{ id: 'local-bot', displayName: 'Mia (other install)', avatar: null, status: 'active' }];
-    // The other Cindy installation on this computer runs the companion.
     fixture.handle.mockImplementation((route, method, body) => route === '/preferences' && method === 'GET'
       ? { body: [{ key: 'companion.install.v1', value: { installationId: 'install-a', deviceId: 'desk-1' }, revision: 1 }] }
       : respond(route, method, body));
@@ -223,7 +604,6 @@ describe('Chat Server cloud companions', () => {
     patch = () => { home = 'laptop'; return { status: 409, body: { error: { code: 'HOME_DEVICE_CONFLICT', details: { homeDeviceId: 'laptop' } } } }; };
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     await vi.advanceTimersByTimeAsync(2000);
-    // Hidden right away even though the list could not be saved.
     expect(host.homes.isShadowed('local-bot')).toBe(true);
     expect(writes).toContainEqual(['local-bot']);
     failing = false;
@@ -231,7 +611,6 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(writes.length).toBeGreaterThan(attempts);
     expect(writes.at(-1)).toEqual(['local-bot']);
-    // Saved: not written again while unchanged.
     const saved = writes.length;
     await vi.advanceTimersByTimeAsync(120_000);
     expect(writes).toHaveLength(saved);
@@ -250,9 +629,8 @@ describe('Chat Server cloud companions', () => {
   it('delivers a 1:1 room message to the canonical Session and completes without content', async () => {
     await vi.advanceTimersByTimeAsync(2000);
     await vi.advanceTimersByTimeAsync(0);
-    // The server only hands 1:1 room work to a claim that declares it can run it.
     expect(calls('/executions/claim')[0]![2]).toMatchObject({ directRoomVersion: 1, accessPolicyVersion: 1, planVersion: 1 });
-    expect(host.deliverToCanonical).toHaveBeenCalledWith('local-bot', 'hi\n[附件: a.png]', `chat-direct:${execution.id}:${sourceId}`);
+    expect(host.deliverToCanonical).toHaveBeenCalledWith('local-bot', 'hi\n[附件: a.png]', `chat-direct:${execution.id}:${sourceId}`, [expect.objectContaining({ name: 'a.png', url: 'cindy-media://image' })]);
     expect(deps.ensureLane).not.toHaveBeenCalled();
     expect(deps.dispatch).not.toHaveBeenCalled();
     const results = fixture.handle.mock.calls.filter(([route, , body]) => route === `/conversations/${roomId}/executions/${execution.id}`
@@ -261,6 +639,43 @@ describe('Chat Server cloud companions', () => {
     expect(results[0]![2]).toMatchObject({ action: 'complete', continueDiscussion: false });
     expect(results[0]![2]).not.toHaveProperty('content');
     expect(results[0]![3]).toBe(botActor);
+  });
+
+  it('preserves direct-room completion when the canonical task accepts during cancellation', async () => {
+    const canonical = Promise.withResolvers<void>();
+    const cancellation = Promise.withResolvers<void>();
+    const trace: string[] = [];
+    host.deliverToCanonical.mockImplementation(async () => {
+      trace.push('deliver');
+      await canonical.promise;
+      return { ok: true as const };
+    });
+    fixture.handle.mockImplementation(async (route, method, body) => {
+      if (body?.action === 'heartbeat' && trace.includes('deliver')) {
+        trace.push('stop requested');
+        return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
+      }
+      if (body?.action === 'cancel') {
+        trace.push('cancel');
+        await cancellation.promise;
+      }
+      if (body?.action === 'complete' || body?.action === 'fail') trace.push(body.action);
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(trace).toEqual(['deliver']);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(trace).toEqual(['deliver', 'stop requested', 'cancel']);
+    canonical.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    cancellation.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(trace).toEqual(['deliver', 'stop requested', 'cancel', 'complete']);
+    const result = calls(`/conversations/${roomId}/executions/${execution.id}`).find(([, , body]) => body?.action === 'complete');
+    expect(result?.[2]).toMatchObject({ operationId: `chat:${execution.id}:${execution.epoch}:complete`, continueDiscussion: false });
+    expect(result?.[2]).not.toHaveProperty('content');
+    expect(host.deliverToCanonical).toHaveBeenCalledOnce();
+    expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
   it('claims without directRoomVersion from a server that does not offer the capability', async () => {

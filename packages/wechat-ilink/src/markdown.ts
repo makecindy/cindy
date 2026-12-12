@@ -50,7 +50,6 @@ function filterInlineCodeAware(markdown: string): string {
   return output;
 }
 
-/** Remove unsupported markdown while preserving fenced and inline code verbatim. */
 export function filterWechatMarkdown(markdown: string): string {
   const lines = markdown.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   let fenced = false;

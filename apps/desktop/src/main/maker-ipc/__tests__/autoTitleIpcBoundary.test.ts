@@ -1,10 +1,3 @@
-/**
- * `maker:auto-title` 的授权边界与 payload 校验。
- *
- * 该 handler 会改写会话标题、并可能触发一次付费模型调用,属于新增特权入口:
- * 按 docs/dev-rules/electron-security-and-process-boundaries.md §5,执行副作用前
- * 必须做 sender 断言 + 运行期结构/长度/枚举校验(TS 类型不等于运行期校验)。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TitleOneShotResult } from '../../maker-host/title-one-shot.js';
 
@@ -64,7 +57,7 @@ vi.mock('../../maker-host/auxiliary-title-one-shot.js', () => ({
   generateTitleWithAuxiliaryModel: h.generateTitle,
   generateTitleWithAuxiliaryModelResult: h.generateTitleResult,
 }));
-vi.mock('../../messagePersistBroadcaster.js', () => ({
+vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   drainPersistQueue: h.drainPersistQueue,
 }));
 vi.mock('../sessionAutoTitle.js', () => ({ runSessionAutoTitle: h.run }));
@@ -76,8 +69,6 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
     }
   },
 }));
-// title.ts imports promptPrediction statically; this boundary suite does not
-// exercise prediction itself, so keep the maker-host graph out of collection.
 vi.mock('../promptPrediction.js', () => ({
   generatePromptPrediction: vi.fn(),
 }));
@@ -117,6 +108,18 @@ function invokeFromDeviceLink(
   return runDeviceLinkInvokeContext({ controllerDeviceId: 'controller-1', channel }, invokeHandler);
 }
 
+function mockTitleSessionRows(rows: Array<{ agentKind: string; status?: string }>): void {
+  vi.mocked(getDbClient).mockReturnValue({
+    drizzle: {
+      select: () => ({
+        from: () => ({
+          where: () => ({ limit: async () => rows }),
+        }),
+      }),
+    },
+  } as unknown as ReturnType<typeof getDbClient>);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.handlers.clear();
@@ -128,17 +131,7 @@ beforeEach(() => {
   h.generateTitleResult.mockResolvedValue({ status: 'ok', title: '任务标题' });
   h.drainPersistQueue.mockReset();
   h.drainPersistQueue.mockResolvedValue(undefined);
-  vi.mocked(getDbClient).mockReturnValue({
-    drizzle: {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [{ agentKind: 'codex' }],
-          }),
-        }),
-      }),
-    },
-  } as unknown as ReturnType<typeof getDbClient>);
+  mockTitleSessionRows([{ agentKind: 'codex' }]);
   registerMakerTitleIpc();
 });
 
@@ -291,20 +284,23 @@ describe('maker title IPC — 本机 / device-link 来源边界', () => {
     expect(h.drainPersistQueue).toHaveBeenCalledOnce();
   });
 
-  it('软删除任务按 NOT_FOUND 处理且不调用标题模型', async () => {
-    vi.mocked(getDbClient).mockReturnValue({
-      drizzle: {
-        select: () => ({
-          from: () => ({
-            where: () => ({
-              limit: async () => [{ agentKind: 'codex', status: 'deleted' }],
-            }),
-          }),
-        }),
-      },
-    } as unknown as ReturnType<typeof getDbClient>);
+  it('活动 ACP 任务只用辅助模型重新起名', async () => {
+    mockTitleSessionRows([{ agentKind: 'acp', status: 'active' }]);
 
-    await expect(invokeRegenerate('deleted')).rejects.toThrow(/\[NOT_FOUND\]/);
+    await expect(invokeRegenerate('s1')).resolves.toEqual({ title: '任务标题' });
+    expect(h.generateTitleResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: 's1', agentKind: null }),
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    { label: '缺失', rows: [] },
+    { label: '软删除 ACP', rows: [{ agentKind: 'acp', status: 'deleted' }] },
+  ])('$label 任务返回 NOT_FOUND 且不调用标题模型', async ({ rows }) => {
+    mockTitleSessionRows(rows);
+
+    await expect(invokeRegenerate('s1')).rejects.toThrow('[NOT_FOUND]');
     expect(h.generateTitleResult).not.toHaveBeenCalled();
   });
 

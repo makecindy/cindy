@@ -1,4 +1,3 @@
-// Shim: openclaw/plugin-sdk/number-runtime → vendored normalization-core.
 export {
   MAX_TIMER_TIMEOUT_MS,
   addTimerTimeoutGraceMs,

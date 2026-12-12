@@ -2,7 +2,6 @@ import { Brain } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
-/** 思考开关：视觉对齐 FastModeToggle，仅开/关两档的模型使用。 */
 export function ThinkingToggle({
   enabled,
   onToggle,
@@ -28,7 +27,7 @@ export function ThinkingToggle({
     <button
       type="button"
       className={cn(
-        'flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2',
+        'flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2',
         'bg-transparent transition-colors hover:bg-[var(--model-trigger-hover)]',
       )}
       onClick={onToggle}

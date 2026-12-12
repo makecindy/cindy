@@ -53,7 +53,6 @@ async function merge(leftFile: string, rightFile: string, output: string): Promi
     const target = writer(handle);
     let a = await left.next(); let b = await right.next();
     while (!a.done || !b.done) {
-      // Stable ties retain the original opendir order, matching Array.sort.
       if (b.done || (!a.done && compare(a.value, b.value) <= 0)) {
         await target.write(a.value!); a = await left.next();
       } else { await target.write(b.value); b = await right.next(); }
@@ -65,9 +64,6 @@ async function merge(leftFile: string, rightFile: string, output: string): Promi
   await Promise.all([fs.unlink(leftFile), fs.unlink(rightFile)]);
 }
 
-/** Preserve native alphabetical precedence without retaining a directory's Dirents.
- * Large roots use byte-bounded runs and a logarithmic list of merge levels. Only
- * names/types go to a private OS temporary directory, never Skill contents. */
 export async function* orderedSkillDirectories(directory: string, budget: ImportReadBudget): AsyncGenerator<Entry> {
   let staging: string | undefined; let sequence = 0;
   let chunk: Entry[] = []; let bytes = 0;
@@ -87,7 +83,6 @@ export async function* orderedSkillDirectories(directory: string, budget: Import
       await target.flush();
     } finally { await handle.close(); }
     chunk = []; bytes = 0;
-    // Merge while enumerating; even the list of run filenames stays bounded.
     let level = 0;
     while (levels[level]) {
       file = await combine(levels[level]!, file);
@@ -107,7 +102,6 @@ export async function* orderedSkillDirectories(directory: string, budget: Import
     if (!staging) { yield* chunk.sort(compare); return; }
     if (chunk.length) await spill();
     let file: string | undefined;
-    // Higher levels contain earlier entries; preserve their precedence on ties.
     for (let level = levels.length - 1; level >= 0; level--) {
       if (levels[level]) file = file ? await combine(file, levels[level]!) : levels[level];
     }

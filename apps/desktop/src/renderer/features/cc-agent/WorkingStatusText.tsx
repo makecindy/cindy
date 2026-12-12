@@ -1,10 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
-/** Product cadence, independent of the theme's animation duration. */
 export const WORKING_STATUS_MIN_INTERVAL_MS = 1000;
 
-/** Mount only for an active lifecycle. Unmounting cancels all pending copy. */
 export function WorkingStatusText({ text }: { text: string }) {
   const reducedMotion = useReducedMotion();
   const element = useRef<HTMLSpanElement>(null);
@@ -55,7 +53,6 @@ export function WorkingStatusText({ text }: { text: string }) {
       current.fading = false;
       setFading(false);
     } else if (current.fading) {
-      // Keep the original fade deadline; its callback consumes the latest copy.
       if (reducedMotion) {
         clearTimeout(current.timer);
         commitLatest();

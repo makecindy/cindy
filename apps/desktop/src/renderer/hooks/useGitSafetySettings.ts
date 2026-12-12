@@ -1,3 +1,4 @@
+import { useAppSettingsRevision } from './useAppSettingsRevision';
 import { useCallback, useEffect, useState } from 'react';
 
 import {
@@ -88,6 +89,7 @@ export function useGitSafetySettings(): {
   setAutoSnapshotEnabled: (next: boolean) => Promise<void>;
   reset: () => Promise<void>;
 } {
+  const settingsRevision = useAppSettingsRevision('git-safety');
   const [mode, setModeState] = useState<GitSafetyMode>(getGitSafetyMode);
   const [autoSnapshotEnabled, setEnabledState] = useState<boolean>(getGitSafetyAutoSnapshotEnabled);
   const [isCustomized, setIsCustomized] = useState(false);
@@ -146,8 +148,6 @@ export function useGitSafetySettings(): {
       if (!cancelled) {
         setModeState(next);
         setEnabledState(next !== 'off');
-        // The mode mirror cannot carry isCustomized. Refresh main's complete
-        // wire state so Settings windows also converge on override/reset changes.
         if (source === 'storage') void refresh(() => cancelled).catch(() => undefined);
       }
     });
@@ -156,7 +156,7 @@ export function useGitSafetySettings(): {
       unsubscribe();
       unsubscribeMode();
     };
-  }, [refresh]);
+  }, [refresh, settingsRevision]);
 
   return { mode, autoSnapshotEnabled, isCustomized, setMode, setAutoSnapshotEnabled, reset };
 }
@@ -169,13 +169,6 @@ export function useGitSafetyAutoSnapshotEnabled(): boolean {
   return enabled;
 }
 
-/**
- * Codex Rewind safety gate for local and device-link sessions.
- *
- * Local sessions use the existing synchronous renderer mirror. Device-link
- * sessions must read the controlled device's setting because snapshots are
- * created there, not in the controller window.
- */
 export function useGitSafetyAutoSnapshotEnabledForDevice(deviceId?: string): boolean {
   const localEnabled = useGitSafetyAutoSnapshotEnabled();
   const [remoteEnabled, setRemoteEnabled] = useState<boolean>(
@@ -214,7 +207,6 @@ export function useGitSafetyAutoSnapshotEnabledForDevice(deviceId?: string): boo
   return deviceId ? remoteEnabled : localEnabled;
 }
 
-/** device-link:被控设备下线 / 断链时驱逐其 Git safety setting cache。 */
 export function evictDeviceGitSafetySettings(deviceId: string): void {
   remoteCache.delete(deviceId);
   remoteInflight.delete(deviceId);
@@ -225,6 +217,5 @@ export async function prefetchDeviceGitSafetySettings(deviceId: string): Promise
   try {
     await fetchRemoteGitSafetyAutoSnapshotEnabled(deviceId);
   } catch {
-    // Opening a remote session will retry; until then Codex Rewind stays hidden.
   }
 }

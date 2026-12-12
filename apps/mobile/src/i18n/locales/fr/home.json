@@ -1,0 +1,8 @@
+{
+  "drawer": {
+    "openA11y": "Ouvrir la liste des tâches",
+    "closeA11y": "Fermer la liste des tâches",
+    "home": "Accueil",
+    "empty": "Aucune tâche"
+  }
+}

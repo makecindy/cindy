@@ -1,14 +1,13 @@
-/** Owner-bound checks shared by asynchronous Ghost delivery paths. */
-
 export interface GhostOwnerScope {
-  /** Capture the owner before the first asynchronous operation. */
   capture(): unknown;
-  /** Check the captured in-process owner and generation. */
   isCurrent(scope: unknown): boolean;
-  /** Check that the captured process-local owner boundary is still settled. */
   isStable(scope: unknown): boolean;
-  /** Stop stale runtime work and discard owner-bound buffered work. */
   onInvalidated?(ghostId: string): void;
+}
+
+export function durableOwnerScopeKey(scopeKey: string): string {
+  const parsed = /^(local|cloud|signed-out):(.+):([0-9]+)$/.exec(scopeKey);
+  return parsed ? parsed[1] + ':' + parsed[2] : scopeKey;
 }
 
 export function isGhostOwnerScopeUsable(

@@ -1,21 +1,19 @@
-/**
- * Electron 无关的 SQLite migration runner。
- *
- * 生产入口负责解析 drizzle 目录与备份；这里只维护迁移回放语义，
- * 让 main 进程和测试共享同一套执行规则。
- */
-
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import type Database from 'better-sqlite3';
 
+export const MIGRATION_SQL_FILE_RE = /^\d{4}_.*\.sql$/;
+
+const WORKER_MIGRATION_SNAPSHOT_ENV_KEY = 'cindy:localDb:migrationDirectorySnapshot';
+const WORKER_SNAPSHOT_DEV_TTL_MS = 30_000;
+
 export interface MigrationFile {
-  /** 文件名前 4 位转数字。0000 → 0。 */
   seq: number;
   fileName: string;
   sqlPath: string;
-  /** drizzle/scripts/{NNNN_xxx}.ts 若存在则在事务内执行。 */
   tsScriptPath?: string;
 }
 
@@ -40,8 +38,7 @@ export interface MigrationRuntimeIdentity {
 }
 
 export interface MigrationRuntimeManifest {
-  version: 1;
-  /** 首次引入 sidecar 时由当前 primary 明确认领的 legacy schema 上界。 */
+  version: 1 | 2;
   legacyBaselineVersion: number;
   migrations: MigrationRuntimeIdentity[];
 }
@@ -49,11 +46,6 @@ export interface MigrationRuntimeManifest {
 export type MigrationRuntimeManifestErrorCode =
   | 'applied-migration-missing-from-application';
 
-/**
- * A stable, structured failure for callers that need to distinguish an older
- * application package from migration identity drift. Both cases remain
- * fail-closed: old code must never open a newer local schema.
- */
 export class MigrationRuntimeManifestError extends Error {
   readonly name = 'MigrationRuntimeManifestError';
 
@@ -99,38 +91,423 @@ export interface MigrationCompatibilityReport {
 export interface RunMigrationReplayOptions {
   drizzleDir: string;
   currentVersion?: number;
+  pending?: MigrationFile[];
   scriptLoader?: (scriptPath: string) => unknown;
   onMigrationStart?: (migration: MigrationFile) => void;
   onMigrationApplied?: (migration: MigrationFile, durationMs: number) => void;
   onMigrationHistoryWriteFailed?: (failure: MigrationHistoryWriteFailure) => void;
 }
 
-/**
- * 计算 migration sql 文件指纹。normalize 行尾消除 Windows CRLF 与 Unix LF 差异。
- */
-export function hashMigrationFile(filePath: string): string {
-  const raw = fs.readFileSync(filePath, 'utf-8');
+export interface MigrationFileStatSignature {
+  size: number;
+  mtimeNs: string;
+  ctimeNs: string;
+}
+
+export interface MigrationDirectorySnapshot {
+  drizzleDir: string;
+  dirMtimeMs: number;
+  dirMtimeNs: string;
+  scriptsDirMtimeNs: string | null;
+  sqlFileCount: number;
+  sqlFileNames: string[];
+  migrations: MigrationFile[];
+  sqlHashesByFileName: Record<string, string>;
+  sqlFileStatsByFileName: Record<string, MigrationFileStatSignature>;
+  scriptHashesByFileName: Record<string, string | null>;
+  scriptFileStatsByFileName: Record<string, MigrationFileStatSignature | null>;
+  includeScriptHashes: boolean;
+}
+
+export interface WorkerMigrationSnapshot extends MigrationDirectorySnapshot {
+  dbFilePath: string;
+  publishedAtMs: number;
+  isPackaged: boolean;
+}
+
+export type MigrationStartupSnapshotScope = Map<string, MigrationDirectorySnapshot>;
+
+let activeStartupSnapshotScope: MigrationStartupSnapshotScope | null = null;
+
+export function beginMigrationStartupSnapshotScope(): {
+  scope: MigrationStartupSnapshotScope;
+  restore: () => void;
+} {
+  const previous = activeStartupSnapshotScope;
+  const scope: MigrationStartupSnapshotScope = new Map();
+  activeStartupSnapshotScope = scope;
+  let restored = false;
+  return {
+    scope,
+    restore: () => {
+      if (restored) return;
+      restored = true;
+      if (activeStartupSnapshotScope === scope) {
+        activeStartupSnapshotScope = previous;
+      }
+    },
+  };
+}
+
+export function hashMigrationContent(raw: string): string {
   const normalized = raw.replace(/\r\n/g, '\n');
   return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
-/**
- * 生成 migration 实际执行面的完整指纹：SQL 与可选 companion TS 缺一不可。
- *
- * `migration_history` 是既有数据库契约，只记录 SQL hash；runtime manifest 作为
- * userData 内的并行启动旁路元数据补齐 TS 身份，无需篡改历史 migration 或 schema。
- */
-export function createMigrationRuntimeManifest(drizzleDir: string): MigrationRuntimeManifest {
+export function hashMigrationFile(filePath: string): string {
+  return hashMigrationContent(fs.readFileSync(filePath, 'utf-8'));
+}
+
+export function listMigrationSqlFileNames(drizzleDir: string): string[] {
+  return fs
+    .readdirSync(drizzleDir)
+    .filter((fileName) => MIGRATION_SQL_FILE_RE.test(fileName))
+    .sort();
+}
+
+function parseMigrationSeq(fileName: string): number {
+  return parseInt(fileName.slice(0, 4), 10);
+}
+
+function readMigrationScriptNames(drizzleDir: string): Set<string> | null {
+  const scriptsDir = path.join(drizzleDir, 'scripts');
+  try {
+    return new Set(fs.readdirSync(scriptsDir));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function toMigrationFile(
+  drizzleDir: string,
+  fileName: string,
+  scriptNames: Set<string> | null,
+): MigrationFile {
+  const seq = parseMigrationSeq(fileName);
+  const sqlPath = path.join(drizzleDir, fileName);
+  const tsBaseName = fileName.replace(/\.sql$/, '.ts');
+  const tsScriptPath = scriptNames?.has(tsBaseName)
+    ? path.join(drizzleDir, 'scripts', tsBaseName)
+    : undefined;
+  return {
+    seq,
+    fileName,
+    sqlPath,
+    tsScriptPath,
+  };
+}
+
+function readFileStatSignature(filePath: string): MigrationFileStatSignature {
+  const stat = fs.statSync(filePath, { bigint: true });
+  return {
+    size: Number(stat.size),
+    mtimeNs: stat.mtimeNs.toString(),
+    ctimeNs: stat.ctimeNs.toString(),
+  };
+}
+
+function readDirectoryMtimeNs(dirPath: string): string | null {
+  try {
+    return fs.statSync(dirPath, { bigint: true }).mtimeNs.toString();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw err;
+  }
+}
+
+function isFileStatSignature(value: unknown): value is MigrationFileStatSignature {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<MigrationFileStatSignature>;
+  return (
+    typeof candidate.size === 'number' &&
+    typeof candidate.mtimeNs === 'string' &&
+    typeof candidate.ctimeNs === 'string'
+  );
+}
+
+function fileStatSignatureMatches(
+  filePath: string,
+  expected: MigrationFileStatSignature | undefined,
+): boolean {
+  if (!isFileStatSignature(expected)) return false;
+  let actual: MigrationFileStatSignature;
+  try {
+    actual = readFileStatSignature(filePath);
+  } catch {
+    return false;
+  }
+  return (
+    actual.size === expected.size &&
+    actual.mtimeNs === expected.mtimeNs &&
+    actual.ctimeNs === expected.ctimeNs
+  );
+}
+
+function isSnapshotDirectoryCurrent(
+  snapshot: MigrationDirectorySnapshot,
+  resolvedDir: string,
+  liveSqlFileNames?: readonly string[],
+): boolean {
+  if (snapshot.drizzleDir !== resolvedDir) return false;
+  let currentDirMtimeNs: string;
+  try {
+    currentDirMtimeNs = fs.statSync(resolvedDir, { bigint: true }).mtimeNs.toString();
+  } catch {
+    return false;
+  }
+  if (currentDirMtimeNs !== snapshot.dirMtimeNs) return false;
+  if (liveSqlFileNames) {
+    if (liveSqlFileNames.length !== snapshot.sqlFileCount) return false;
+    for (let i = 0; i < liveSqlFileNames.length; i += 1) {
+      if (liveSqlFileNames[i] !== snapshot.sqlFileNames[i]) return false;
+    }
+  }
+  if (snapshot.sqlFileCount > 0) {
+    let currentScriptsDirMtimeNs: string | null;
+    try {
+      currentScriptsDirMtimeNs = readDirectoryMtimeNs(path.join(resolvedDir, 'scripts'));
+    } catch {
+      return false;
+    }
+    if (currentScriptsDirMtimeNs !== snapshot.scriptsDirMtimeNs) return false;
+  }
+  for (const fileName of snapshot.sqlFileNames) {
+    if (
+      !fileStatSignatureMatches(
+        path.join(resolvedDir, fileName),
+        snapshot.sqlFileStatsByFileName[fileName],
+      )
+    ) {
+      return false;
+    }
+  }
+  if (snapshot.includeScriptHashes) {
+    for (const migration of snapshot.migrations) {
+      const expectedScriptStat = snapshot.scriptFileStatsByFileName[migration.fileName];
+      if (migration.tsScriptPath) {
+        if (
+          !fileStatSignatureMatches(
+            path.join(resolvedDir, 'scripts', path.basename(migration.tsScriptPath)),
+            expectedScriptStat ?? undefined,
+          )
+        ) {
+          return false;
+        }
+      } else if (expectedScriptStat !== null) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function createMigrationDirectorySnapshot(
+  drizzleDir: string,
+  options: { includeScriptHashes?: boolean } = {},
+): MigrationDirectorySnapshot {
+  const includeScriptHashes = options.includeScriptHashes ?? false;
+  const resolvedDir = path.resolve(drizzleDir);
+  const dirStat = fs.statSync(resolvedDir, { bigint: true });
+  const dirMtimeMs = Number(dirStat.mtimeMs);
+  const dirMtimeNs = dirStat.mtimeNs.toString();
+  const sqlFileNames = listMigrationSqlFileNames(resolvedDir);
+  const scriptsDir = path.join(resolvedDir, 'scripts');
+  const scriptsDirMtimeNs = sqlFileNames.length > 0 ? readDirectoryMtimeNs(scriptsDir) : null;
+  const scriptNames = scriptsDirMtimeNs !== null ? readMigrationScriptNames(resolvedDir) : null;
+  const migrations = sqlFileNames.map<MigrationFile>((fileName) =>
+    toMigrationFile(drizzleDir, fileName, scriptNames),
+  );
+  const sqlHashesByFileName: Record<string, string> = {};
+  const sqlFileStatsByFileName: Record<string, MigrationFileStatSignature> = {};
+  const scriptHashesByFileName: Record<string, string | null> = {};
+  const scriptFileStatsByFileName: Record<string, MigrationFileStatSignature | null> = {};
+  for (const migration of migrations) {
+    sqlFileStatsByFileName[migration.fileName] = readFileStatSignature(migration.sqlPath);
+    sqlHashesByFileName[migration.fileName] = hashMigrationFile(migration.sqlPath);
+    if (includeScriptHashes) {
+      if (migration.tsScriptPath) {
+        scriptFileStatsByFileName[migration.fileName] = readFileStatSignature(
+          migration.tsScriptPath,
+        );
+        scriptHashesByFileName[migration.fileName] = hashMigrationFile(migration.tsScriptPath);
+      } else {
+        scriptFileStatsByFileName[migration.fileName] = null;
+        scriptHashesByFileName[migration.fileName] = null;
+      }
+    }
+  }
+  return {
+    drizzleDir: resolvedDir,
+    dirMtimeMs,
+    dirMtimeNs,
+    scriptsDirMtimeNs,
+    sqlFileCount: sqlFileNames.length,
+    sqlFileNames,
+    migrations,
+    sqlHashesByFileName,
+    sqlFileStatsByFileName,
+    scriptHashesByFileName,
+    scriptFileStatsByFileName,
+    includeScriptHashes,
+  };
+}
+
+function getOrCreateStartupSnapshot(
+  drizzleDir: string,
+  includeScriptHashes: boolean,
+): MigrationDirectorySnapshot {
+  const resolvedDir = path.resolve(drizzleDir);
+  if (activeStartupSnapshotScope) {
+    const cached = activeStartupSnapshotScope.get(resolvedDir);
+    if (cached && isSnapshotDirectoryCurrent(cached, resolvedDir)) {
+      if (includeScriptHashes && !cached.includeScriptHashes) {
+        for (const migration of cached.migrations) {
+          if (migration.tsScriptPath) {
+            cached.scriptFileStatsByFileName[migration.fileName] = readFileStatSignature(
+              migration.tsScriptPath,
+            );
+            cached.scriptHashesByFileName[migration.fileName] = hashMigrationFile(
+              migration.tsScriptPath,
+            );
+          } else {
+            cached.scriptFileStatsByFileName[migration.fileName] = null;
+            cached.scriptHashesByFileName[migration.fileName] = null;
+          }
+        }
+        cached.includeScriptHashes = true;
+      }
+      return cached;
+    }
+    if (cached) {
+      activeStartupSnapshotScope.delete(resolvedDir);
+    }
+  }
+  const snapshot = createMigrationDirectorySnapshot(drizzleDir, { includeScriptHashes });
+  if (activeStartupSnapshotScope) {
+    activeStartupSnapshotScope.set(resolvedDir, snapshot);
+  }
+  return snapshot;
+}
+
+export function getReusableMigrationDirectorySnapshot(
+  drizzleDir: string,
+  liveSqlFileNames?: readonly string[],
+): MigrationDirectorySnapshot | null {
+  if (!activeStartupSnapshotScope) return null;
+  const resolvedDir = path.resolve(drizzleDir);
+  const cached = activeStartupSnapshotScope.get(resolvedDir);
+  if (!cached) return null;
+  if (!isSnapshotDirectoryCurrent(cached, resolvedDir, liveSqlFileNames)) {
+    activeStartupSnapshotScope.delete(resolvedDir);
+    return null;
+  }
+  return cached;
+}
+
+export function publishWorkerMigrationSnapshot(
+  snapshot: MigrationDirectorySnapshot,
+  dbFilePath: string,
+  isPackaged: boolean,
+): void {
+  const payload: WorkerMigrationSnapshot = {
+    ...snapshot,
+    dbFilePath: path.resolve(dbFilePath),
+    publishedAtMs: Date.now(),
+    isPackaged,
+  };
+  try {
+    setEnvironmentData(WORKER_MIGRATION_SNAPSHOT_ENV_KEY, payload);
+  } catch {
+  }
+}
+
+export function clearWorkerMigrationSnapshot(): void {
+  try {
+    setEnvironmentData(WORKER_MIGRATION_SNAPSHOT_ENV_KEY, undefined);
+  } catch {
+  }
+}
+
+export function readWorkerMigrationSnapshot(
+  drizzleDir: string,
+  dbFilePath: string,
+  liveSqlFileNames?: readonly string[],
+): WorkerMigrationSnapshot | null {
+  let raw: unknown;
+  try {
+    raw = getEnvironmentData(WORKER_MIGRATION_SNAPSHOT_ENV_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<WorkerMigrationSnapshot>;
+  if (
+    typeof candidate.drizzleDir !== 'string' ||
+    typeof candidate.dbFilePath !== 'string' ||
+    typeof candidate.dirMtimeMs !== 'number' ||
+    typeof candidate.dirMtimeNs !== 'string' ||
+    (candidate.scriptsDirMtimeNs !== null && typeof candidate.scriptsDirMtimeNs !== 'string') ||
+    typeof candidate.sqlFileCount !== 'number' ||
+    !Array.isArray(candidate.sqlFileNames) ||
+    !Array.isArray(candidate.migrations) ||
+    !candidate.sqlHashesByFileName ||
+    typeof candidate.sqlHashesByFileName !== 'object' ||
+    !candidate.sqlFileStatsByFileName ||
+    typeof candidate.sqlFileStatsByFileName !== 'object' ||
+    !candidate.scriptHashesByFileName ||
+    typeof candidate.scriptHashesByFileName !== 'object' ||
+    !candidate.scriptFileStatsByFileName ||
+    typeof candidate.scriptFileStatsByFileName !== 'object' ||
+    typeof candidate.includeScriptHashes !== 'boolean' ||
+    typeof candidate.publishedAtMs !== 'number' ||
+    typeof candidate.isPackaged !== 'boolean'
+  ) {
+    return null;
+  }
+  const resolvedDir = path.resolve(drizzleDir);
+  const resolvedDbPath = path.resolve(dbFilePath);
+  if (candidate.drizzleDir !== resolvedDir || candidate.dbFilePath !== resolvedDbPath) {
+    return null;
+  }
+  if (!candidate.isPackaged && Date.now() - candidate.publishedAtMs > WORKER_SNAPSHOT_DEV_TTL_MS) {
+    return null;
+  }
+  const snapshot = candidate as WorkerMigrationSnapshot;
+  if (!isSnapshotDirectoryCurrent(snapshot, resolvedDir, liveSqlFileNames)) {
+    return null;
+  }
+  return snapshot;
+}
+
+function buildRuntimeManifestFromSnapshot(
+  snapshot: MigrationDirectorySnapshot,
+): MigrationRuntimeManifest {
   return {
     version: 1,
     legacyBaselineVersion: -1,
-    migrations: listMigrations(drizzleDir).map((migration) => ({
+    migrations: snapshot.migrations.map((migration) => ({
       seq: migration.seq,
       fileName: migration.fileName,
-      sqlHash: hashMigrationFile(migration.sqlPath),
-      scriptHash: migration.tsScriptPath ? hashMigrationFile(migration.tsScriptPath) : null,
+      sqlHash: snapshot.sqlHashesByFileName[migration.fileName],
+      scriptHash: snapshot.includeScriptHashes
+        ? (snapshot.scriptHashesByFileName[migration.fileName] ?? null)
+        : (migration.tsScriptPath ? hashMigrationFile(migration.tsScriptPath) : null),
     })),
   };
+}
+
+export function createMigrationRuntimeManifest(
+  drizzleDir: string,
+  precomputedSnapshot?: MigrationDirectorySnapshot,
+): MigrationRuntimeManifest {
+  const snapshot =
+    precomputedSnapshot && precomputedSnapshot.includeScriptHashes
+      ? precomputedSnapshot
+      : getOrCreateStartupSnapshot(drizzleDir, true);
+  return buildRuntimeManifestFromSnapshot(snapshot);
 }
 
 export function migrationRuntimeManifestPath(dbFilePath: string): string {
@@ -146,6 +523,7 @@ function writeMigrationRuntimeManifestFile(
   fs.writeFileSync(tempPath, `${JSON.stringify(manifest)}\n`, {
     encoding: 'utf8',
     mode: 0o600,
+    flush: true,
   });
   try {
     fs.renameSync(tempPath, targetPath);
@@ -153,7 +531,6 @@ function writeMigrationRuntimeManifestFile(
     try {
       fs.unlinkSync(tempPath);
     } catch {
-      /* rename 成功或清理失败都不影响目标文件。 */
     }
   }
 }
@@ -170,10 +547,6 @@ function sameRuntimeIdentity(
   );
 }
 
-/**
- * 0062 的 companion 曾在已发布版本中只改动了一处注释，产生了短暂的错误指纹。
- * 这里只允许该错误指纹单向收敛回最初发布的 canonical 指纹；其它 identity 变化仍失败关闭。
- */
 function isKnownRuntimeIdentityRepair(
   applied: MigrationRuntimeIdentity,
   canonical: MigrationRuntimeIdentity,
@@ -218,7 +591,7 @@ function readMigrationRuntimeManifest(dbFilePath: string): MigrationRuntimeManif
       fs.readFileSync(migrationRuntimeManifestPath(dbFilePath), 'utf8'),
     ) as MigrationRuntimeManifest;
     if (
-      parsed.version !== 1 ||
+      (parsed.version !== 1 && parsed.version !== 2) ||
       !Number.isSafeInteger(parsed.legacyBaselineVersion) ||
       !Array.isArray(parsed.migrations)
     ) {
@@ -231,25 +604,21 @@ function readMigrationRuntimeManifest(dbFilePath: string): MigrationRuntimeManif
   }
 }
 
-/**
- * primary 在执行 migration 前准备 runtime identity intent。
- *
- * 已经落入 `schema_version` 的 identity 永远不可被另一 checkout 覆盖；只有尚未执行的
- * pending 部分可以随当前 checkout 重写。sidecar 首次出现时，无法追溯旧版本 companion
- * TS 的历史 hash，因此由持有 writer lease 的 primary 一次性认领 legacy baseline，之后
- * 同一 seq 的身份永久冻结。intent 先于 DB 事务写入；若进程中途退出，下一次启动依据
- * 实际 schema_version 只冻结已提交部分，未执行部分仍可安全替换。
- */
 export function prepareMigrationRuntimeManifest(
   dbFilePath: string,
   drizzleDir: string,
   databaseVersion: number,
+  hostWriter = false,
 ): { bootstrappedLegacyBaseline: boolean } {
   if (!Number.isSafeInteger(databaseVersion) || databaseVersion < -1) {
     throw new Error(`invalid database schema_version for runtime manifest: ${databaseVersion}`);
   }
   const expected = createMigrationRuntimeManifest(drizzleDir);
+  if (hostWriter && databaseVersion > (expected.migrations.at(-1)?.seq ?? -1)) {
+    throw new Error('WRITER_UPGRADE_REQUIRED: 请升级 Cindy 后重新启动。');
+  }
   const existing = readMigrationRuntimeManifest(dbFilePath);
+  if (existing?.version === 2 && !hostWriter) throw new Error('HOST_PROFILE_ADOPTED: 请使用新版 Cindy 客户端连接本机 Host。');
   if (existing) {
     const expectedBySeq = new Map(expected.migrations.map((identity) => [identity.seq, identity]));
     const existingBySeq = new Map(existing.migrations.map((identity) => [identity.seq, identity]));
@@ -279,7 +648,7 @@ export function prepareMigrationRuntimeManifest(
   }
 
   const next: MigrationRuntimeManifest = {
-    version: 1,
+    version: hostWriter ? 2 : 1,
     legacyBaselineVersion: existing?.legacyBaselineVersion ?? databaseVersion,
     migrations: expected.migrations,
   };
@@ -290,23 +659,10 @@ export function prepareMigrationRuntimeManifest(
 }
 
 export function listMigrations(drizzleDir: string): MigrationFile[] {
-  const files = fs
-    .readdirSync(drizzleDir)
-    .filter((fileName) => /^\d{4}_.*\.sql$/.test(fileName))
-    .sort();
-
-  return files.map<MigrationFile>((fileName) => {
-    const seq = parseInt(fileName.slice(0, 4), 10);
-    const sqlPath = path.join(drizzleDir, fileName);
-    const tsBaseName = fileName.replace(/\.sql$/, '.ts');
-    const tsScriptPath = path.join(drizzleDir, 'scripts', tsBaseName);
-    return {
-      seq,
-      fileName,
-      sqlPath,
-      tsScriptPath: fs.existsSync(tsScriptPath) ? tsScriptPath : undefined,
-    };
-  });
+  const files = listMigrationSqlFileNames(drizzleDir);
+  if (files.length === 0) return [];
+  const scriptNames = readMigrationScriptNames(drizzleDir);
+  return files.map<MigrationFile>((fileName) => toMigrationFile(drizzleDir, fileName, scriptNames));
 }
 
 export function readSchemaVersion(db: Database.Database): number {
@@ -319,32 +675,48 @@ export function readSchemaVersion(db: Database.Database): number {
   }
 }
 
+export function readMigrationStartVersion(db: Database.Database): number {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_meta'").get()) {
+    return -1;
+  }
+  const version = readRecordedSchemaVersion(db);
+  if (version === null) throw new Error('invalid migration_meta schema_version');
+  return version;
+}
+
+function readRecordedSchemaVersion(db: Database.Database): number | null {
+  const row = db.prepare(`SELECT value FROM migration_meta WHERE key='schema_version'`).get() as
+    { value: unknown } | undefined;
+  if (!row || typeof row.value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(row.value)) {
+    return null;
+  }
+  const version = Number(row.value);
+  return Number.isSafeInteger(version) ? version : null;
+}
+
 function readSchemaVersionStrict(db: Database.Database): number | null {
   try {
-    const row = db.prepare(`SELECT value FROM migration_meta WHERE key='schema_version'`).get() as
-      { value: unknown } | undefined;
-    if (!row || typeof row.value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(row.value)) {
-      return null;
-    }
-    const version = Number(row.value);
-    return Number.isSafeInteger(version) ? version : null;
+    return readRecordedSchemaVersion(db);
   } catch {
     return null;
   }
 }
 
-export function listPendingMigrations(drizzleDir: string, currentVersion: number): MigrationFile[] {
-  return listMigrations(drizzleDir).filter((migration) => migration.seq > currentVersion);
+export function listPendingMigrations(
+  drizzleDir: string,
+  currentVersion: number,
+  sqlFileNames?: readonly string[],
+): MigrationFile[] {
+  const pendingFiles = (sqlFileNames ?? listMigrationSqlFileNames(drizzleDir)).filter(
+    (fileName) => parseMigrationSeq(fileName) > currentVersion,
+  );
+  if (pendingFiles.length === 0) return [];
+  const scriptNames = readMigrationScriptNames(drizzleDir);
+  return pendingFiles.map<MigrationFile>((fileName) =>
+    toMigrationFile(drizzleDir, fileName, scriptNames),
+  );
 }
 
-/**
- * 只读核对数据库 migration 状态是否与当前 checkout 完全一致。
- *
- * 该检查专门守住共享 userData 的 passive dev：它既不能把旧 primary 正在使用的库
- * 升级，也不能用旧代码打开已被新 checkout 升级过的库。除 schema_version 必须相等
- * 外，migration_history 的 seq / 文件名 / 内容 hash 也必须逐条完全匹配；任何不可读
- * 状态都 fail closed。函数不写数据库，调用方可在通过后直接跳过 migration。
- */
 export function checkMigrationCompatibility(
   db: Database.Database,
   drizzleDir: string,
@@ -352,13 +724,9 @@ export function checkMigrationCompatibility(
 ): MigrationCompatibilityReport {
   const strictDatabaseVersion = readSchemaVersionStrict(db);
   const databaseVersion = strictDatabaseVersion ?? -1;
-  let migrations: MigrationFile[];
-  let expectedHashes: Map<number, string>;
+  let snapshot: MigrationDirectorySnapshot;
   try {
-    migrations = listMigrations(drizzleDir);
-    expectedHashes = new Map(
-      migrations.map((migration) => [migration.seq, hashMigrationFile(migration.sqlPath)]),
-    );
+    snapshot = getOrCreateStartupSnapshot(drizzleDir, Boolean(dbFilePath));
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     return {
@@ -368,6 +736,13 @@ export function checkMigrationCompatibility(
       issues: [{ kind: 'manifest-unavailable', error }],
     };
   }
+  const migrations = snapshot.migrations;
+  const expectedHashes = new Map(
+    migrations.map((migration) => [
+      migration.seq,
+      snapshot.sqlHashesByFileName[migration.fileName],
+    ]),
+  );
 
   const checkoutVersion = migrations.at(-1)?.seq ?? -1;
   const issues: MigrationCompatibilityIssue[] = [];
@@ -437,7 +812,7 @@ export function checkMigrationCompatibility(
     try {
       const raw = fs.readFileSync(migrationRuntimeManifestPath(dbFilePath), 'utf8');
       const actual = JSON.parse(raw) as MigrationRuntimeManifest;
-      const expected = createMigrationRuntimeManifest(drizzleDir);
+      const expected = createMigrationRuntimeManifest(drizzleDir, snapshot);
       if (
         actual.version !== 1 ||
         !Array.isArray(actual.migrations) ||
@@ -461,37 +836,50 @@ export function checkMigrationCompatibility(
   };
 }
 
-// 0084 落地时违背了「ALTER TABLE ADD COLUMN 不能直接写进 migration SQL」的可重放
-// 惯例(SQLite 无 IF NOT EXISTS 列语义;正确形态见 0075/0076:SQL 置空 + companion
-// 用 PRAGMA table_info 守卫),而文件本体已随 main 永久冻结、不可回改。这里在
-// runner 侧补等效守卫:目标列已存在时按已生效处理,跳过 SQL 本体,schema_version
-// 与 migration history 照常推进。只允许命中登记在册的冻结缺陷,不为后续 migration
-// 提供任何通用容错——新迁移必须自带守卫。
 const FROZEN_REPLAY_DEFECT_GUARDS: Record<string, (db: Database.Database) => boolean> = {
   '0084_small_gwen_stacy.sql': (db) => {
     const columns = db
       .prepare(`PRAGMA table_info('schedules')`)
       .all() as Array<{ name: string }>;
-    // 表不存在(仅合成/残缺库;真实库自 0010 起必有)时裸 ALTER 必然报错,
-    // 与其中断整条迁移链不如按 no-op 跳过;列已存在则为重放,同样跳过。
     if (columns.length === 0) return true;
     return columns.some((column) => column.name === 'notify_wecom_group');
   },
 };
+
+function runMigrationCompanion(
+  db: Database.Database,
+  migration: MigrationFile,
+  run: (db: Database.Database) => void,
+): void {
+  if (
+    migration.fileName !== '0085_skinny_iron_man.sql' ||
+    !db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'agent_meta'").get()
+  ) {
+    run(db);
+    return;
+  }
+
+  db.exec(`CREATE TEMP VIEW messages AS SELECT * FROM main.messages
+    WHERE CASE WHEN json_valid(agent_meta)
+      THEN json_extract(agent_meta, '$.turnCost.kind') IS NOT 'value-estimate'
+      ELSE 0 END`);
+  run(db);
+  db.exec('DROP VIEW temp.messages');
+}
 
 export function runMigrationReplay(
   db: Database.Database,
   options: RunMigrationReplayOptions,
 ): MigrationReplayResult {
   const currentVersion = options.currentVersion ?? readSchemaVersion(db);
-  const pending = listPendingMigrations(options.drizzleDir, currentVersion);
+  const pending = options.pending ?? listPendingMigrations(options.drizzleDir, currentVersion);
   const scriptLoader = options.scriptLoader ?? loadScriptWithRequire;
 
   for (const migration of pending) {
     options.onMigrationStart?.(migration);
     const startedAt = Date.now();
     const sql = fs.readFileSync(migration.sqlPath, 'utf-8');
-    const contentHash = hashMigrationFile(migration.sqlPath);
+    const contentHash = hashMigrationContent(sql);
     const tx = db.transaction(() => {
       if (!FROZEN_REPLAY_DEFECT_GUARDS[migration.fileName]?.(db)) {
         db.exec(sql);
@@ -503,7 +891,7 @@ export function runMigrationReplay(
         if (typeof script?.run !== 'function') {
           throw new Error(`${migration.fileName} 同名 TS 脚本未导出 run()`);
         }
-        script.run(db);
+        runMigrationCompanion(db, migration, script.run);
       }
       writeSchemaVersion(db, migration.seq);
       writeMigrationHistory(
@@ -526,9 +914,7 @@ export function runMigrationReplay(
 }
 
 function loadScriptWithRequire(scriptPath: string): unknown {
-  // require 而非 import：生产 Electron 以 CommonJS 加载 raw TS 配套脚本。
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require(scriptPath);
+  return createRequire(import.meta.url)(scriptPath);
 }
 
 function writeSchemaVersion(db: Database.Database, seq: number): void {
@@ -553,7 +939,7 @@ function writeMigrationHistory(
     ).run(seq, fileName, contentHash, Date.now());
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!/no such table/i.test(msg)) {
+    if (!(seq < 26 && msg === 'no such table: migration_history')) {
       onFailure?.({ seq, fileName, contentHash, error: err });
     }
   }

@@ -57,8 +57,6 @@ describe('remoteContentScriptsUnverified', () => {
         rewrites: () => coverage === 'rewrite' ? [{ from: [A], to: REWRITTEN }] : [],
       });
       await expect(remoteContentScriptsUnverified(A, facts)).resolves.toBe(false);
-      // The persistent overflow is not cleared: a different, uncovered task base
-      // must still skip scripts, even after that generation.
       await expect(remoteContentScriptsUnverified(TIP, facts)).resolves.toBe(true);
       expect(facts.unverifiedRemoteOverflow?.()).toBe(true);
     },
@@ -100,19 +98,15 @@ describe('remoteContentScriptsUnverified', () => {
   });
 
   it('keeps the provenance across an adopted rewrite of the taken-over content', async () => {
-    // An official update rebased the personal commits: the content survives under
-    // new hashes, and the unverified tip travels through the rewrite record.
     const rewritten = {
       ...trust({ ancestry: [[TIP, FROM], [REWRITTEN, A]] }),
       unverifiedRemote: () => [TIP],
       rewrites: () => [{ from: [FROM], to: REWRITTEN }],
     };
     await expect(remoteContentScriptsUnverified(A, rewritten)).resolves.toBe(true);
-    // A version published from somewhere else does not verify the rewritten content…
     await expect(
       remoteContentScriptsUnverified(A, { ...rewritten, published: () => [B] }),
     ).resolves.toBe(true);
-    // …but a generated personal version that covers it does.
     await expect(
       remoteContentScriptsUnverified(A, {
         ...rewritten,

@@ -1,107 +1,240 @@
-/**
- * watch — daemon 端的 workdir 文件监听(P4)。
- *
- * 实现选型:Node 内建 `fs.watch(dir, { recursive: true })`。
- *  - 远端跑在 bundled Node(≥22)上,Linux(inotify 递归模拟)/ macOS(FSEvents)
- *    都原生支持 recursive;不引原生依赖(@parcel/watcher 的 prebuilt .node
- *    进不了 esbuild 单文件 bundle,这正是它留在 desktop 侧的原因)。
- *  - fs.watch 只报 'rename' | 'change' + 相对 filename:'rename' 不区分
- *    add/unlink,用一次 lstat 判存在性映射到 FileTreeEvent 的 add/unlink。
- *
- * 过滤(与 desktop 本地 watcher 同语义):
- *  - ignore matcher(.gitignore + builtin)兜底,file/dir 双查任一命中即丢;
- *  - `.xdt-tmp` 原子写中间产物直接丢(防前端 ghost row);
- *  - 50ms 窗口按 (type, relPath) coalesce,吸收 agent 批量写盘的事件风暴——
- *    消费端(desktop → renderer fetchDir)按父目录 refetch,重复事件只是
- *    浪费 IPC,合并无语义损失。
- *
- * 生命周期:per-workdir 单 watcher(重复 watchStart 幂等);stdin EOF /
- * watchStop 时 close。事件经注入的 emit 回调发 `fileTree` 帧。
- */
-
 import { watch as fsWatch, promises as fs, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import {
+  createEventIgnoreMatcher,
   loadIgnoreMatcher,
   scopedLogger,
+  WATCH_ALWAYS_IGNORE,
   XDT_TMP_SUFFIX,
   type Matcher,
 } from '@cindy/file-browser-core';
 
 const log = scopedLogger('file-service/watch');
 
+const eventAlwaysIgnore = createEventIgnoreMatcher();
+
+const alwaysIgnoreNamesLower = new Set(
+  (WATCH_ALWAYS_IGNORE as readonly string[]).map((name) => name.toLowerCase()),
+);
+
+function isInsideAlwaysIgnoredDir(relPath: string): boolean {
+  const segments = relPath.split('/');
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    if (alwaysIgnoreNamesLower.has(segments[i].toLowerCase())) return true;
+  }
+  return false;
+}
+
+function isAlwaysIgnoredDirItself(relPath: string): boolean {
+  const last = relPath.slice(relPath.lastIndexOf('/') + 1);
+  return alwaysIgnoreNamesLower.has(last.toLowerCase());
+}
+
 export interface RemoteFileTreeEvent {
   workdir: string;
   type: 'add' | 'change' | 'unlink';
-  /** workdir-relative POSIX path */
   relPath: string;
 }
 
 interface WatchEntry {
   watcher: FSWatcher;
   matcher: Matcher;
-  /** coalesce 缓冲:key = `${type}::${relPath}`。 */
+  hideMetaFiles: boolean;
+  showIgnoredDirs: boolean;
   pending: Map<string, RemoteFileTreeEvent>;
   flushTimer: NodeJS.Timeout | null;
 }
 
+interface WatchFilterOptions {
+  hideMetaFiles: boolean;
+  showIgnoredDirs: boolean;
+}
+
+interface ConsumerIntent {
+  options: WatchFilterOptions;
+  committed: WatchFilterOptions | null;
+}
+
+function normalizeWatchOptions(opts: {
+  hideMetaFiles?: boolean;
+  showIgnoredDirs?: boolean;
+}): WatchFilterOptions {
+  return { hideMetaFiles: opts.hideMetaFiles ?? true, showIgnoredDirs: opts.showIgnoredDirs === true };
+}
+
+function sameWatchOptions(a: WatchFilterOptions, b: WatchFilterOptions): boolean {
+  return a.hideMetaFiles === b.hideMetaFiles && a.showIgnoredDirs === b.showIgnoredDirs;
+}
+
 const COALESCE_MS = 50;
+
+const RECONCILE_RETRY_BASE_MS = 500;
+const RECONCILE_RETRY_MAX_MS = 8_000;
+const RECONCILE_RETRY_BACKOFF_CAP = 5;
 
 export class WorkdirWatchManager {
   private readonly entries = new Map<string, WatchEntry>();
-  /** 启动中的 workdir:has 判定与 entries.set 之间隔着 loadIgnoreMatcher 的
-   *  await,并发 start(双窗口 / 重连 replay)会双双通过判定,各建一个原生
-   *  watcher——事件双份、先建的那个 watchStop 够不着直到 daemon 退出。
-   *  并发请求 piggyback 同一个启动 promise。 */
   private readonly starting = new Map<string, Promise<void>>();
-  /** 启动窗口内收到 stop 的 workdir:startInner 完成时不装 watcher(装完即拆),
-   *  否则快速开关文件浏览会留下无人再来 stop 的孤儿原生 watcher。 */
   private readonly stopDuringStart = new Set<string>();
+  private readonly desired = new Map<string, Map<string, ConsumerIntent>>();
+
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly retryAttempts = new Map<string, number>();
+
+  private static readonly DEFAULT_CONSUMER = 'default';
   private readonly emit: (event: RemoteFileTreeEvent) => void;
 
   constructor(emit: (event: RemoteFileTreeEvent) => void) {
     this.emit = emit;
   }
 
-  /** 幂等启动。matcher 加载失败 / fs.watch 抛错向上冒(RPC 返回 OPERATION_FAILED)。 */
-  async start(workdir: string, opts: { hideMetaFiles?: boolean } = {}): Promise<void> {
-    if (this.entries.has(workdir)) return;
-    const inflight = this.starting.get(workdir);
-    if (inflight) return inflight;
-    const run = this.startInner(workdir, opts);
-    this.starting.set(workdir, run);
+  async start(
+    workdir: string,
+    opts: { hideMetaFiles?: boolean; showIgnoredDirs?: boolean } = {},
+    consumerId: string = WorkdirWatchManager.DEFAULT_CONSUMER,
+  ): Promise<void> {
+    const consumers = this.desired.get(workdir) ?? new Map<string, ConsumerIntent>();
+    const attempted = normalizeWatchOptions(opts);
+    consumers.set(consumerId, {
+      options: attempted,
+      committed: consumers.get(consumerId)?.committed ?? null,
+    });
+    this.desired.set(workdir, consumers);
     try {
-      await run;
-    } finally {
-      this.starting.delete(workdir);
-      this.stopDuringStart.delete(workdir);
+      await this.reconcile(workdir);
+      this.clearReconcileRetry(workdir);
+      const settled = this.desired.get(workdir)?.get(consumerId);
+      if (settled && settled.options === attempted) settled.committed = attempted;
+    } catch (err) {
+      const current = this.desired.get(workdir)?.get(consumerId);
+      if (current && current.options === attempted) {
+        if (current.committed) {
+          current.options = current.committed;
+        } else {
+          this.desired.get(workdir)?.delete(consumerId);
+          if (this.desired.get(workdir)?.size === 0) this.desired.delete(workdir);
+        }
+      }
+      void this.reconcile(workdir)
+        .then(() => this.retryAttempts.delete(workdir))
+        .catch((rerr) => {
+          log.warn('watch reconcile after rollback failed', workdir, String(rerr));
+          this.scheduleReconcileRetry(workdir);
+        });
+      throw err;
     }
   }
 
-  private async startInner(workdir: string, opts: { hideMetaFiles?: boolean }): Promise<void> {
+  private async reconcile(workdir: string): Promise<void> {
+    for (;;) {
+      const inflight = this.starting.get(workdir);
+      if (inflight) {
+        await inflight;
+        continue;
+      }
+      const want = this.effectiveOptions(workdir);
+      if (!want) {
+        this.closeEntry(workdir);
+        return;
+      }
+      const existing = this.entries.get(workdir);
+      if (existing) {
+        if (sameWatchOptions(existing, want)) return;
+        this.closeEntry(workdir, { flushPending: true });
+      }
+      const run = this.startInner(workdir, want);
+      this.starting.set(workdir, run);
+      try {
+        await run;
+      } finally {
+        this.starting.delete(workdir);
+        this.stopDuringStart.delete(workdir);
+      }
+    }
+  }
+
+  private effectiveOptions(workdir: string): WatchFilterOptions | null {
+    const consumers = this.desired.get(workdir);
+    if (!consumers || consumers.size === 0) return null;
+    let showIgnoredDirs = false;
+    let showMetaFiles = false;
+    for (const intent of consumers.values()) {
+      if (intent.options.showIgnoredDirs) showIgnoredDirs = true;
+      if (!intent.options.hideMetaFiles) showMetaFiles = true;
+    }
+    return { showIgnoredDirs, hideMetaFiles: !showMetaFiles };
+  }
+
+  private scheduleReconcileRetry(workdir: string): void {
+    if (this.retryTimers.has(workdir)) return;
+    if (!this.desired.has(workdir)) return;
+    const attempt = (this.retryAttempts.get(workdir) ?? 0) + 1;
+    const capped = Math.min(attempt, RECONCILE_RETRY_BACKOFF_CAP);
+    this.retryAttempts.set(workdir, capped);
+    if (attempt === RECONCILE_RETRY_BACKOFF_CAP + 1) {
+      log.warn('watch reconcile still failing, retrying at capped backoff', workdir);
+    }
+    const delay = Math.min(
+      RECONCILE_RETRY_BASE_MS * 2 ** (capped - 1),
+      RECONCILE_RETRY_MAX_MS,
+    );
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(workdir);
+      void this.reconcile(workdir)
+        .then(() => this.retryAttempts.delete(workdir))
+        .catch((err) => {
+          log.warn('watch reconcile retry failed', workdir, String(err));
+          this.scheduleReconcileRetry(workdir);
+        });
+    }, delay);
+    timer.unref?.();
+    this.retryTimers.set(workdir, timer);
+  }
+
+  private clearReconcileRetry(workdir: string): void {
+    const timer = this.retryTimers.get(workdir);
+    if (timer) {
+      clearTimeout(timer);
+      this.retryTimers.delete(workdir);
+    }
+    this.retryAttempts.delete(workdir);
+  }
+
+  private async startInner(workdir: string, opts: WatchFilterOptions): Promise<void> {
     const matcher = await loadIgnoreMatcher(workdir, {
-      hideMetaFiles: opts.hideMetaFiles ?? true,
+      hideMetaFiles: opts.hideMetaFiles,
       honorVcsIgnore: false,
+      showIgnoredDirs: opts.showIgnoredDirs,
     });
 
-    const entry: WatchEntry = { watcher: null as unknown as FSWatcher, matcher, pending: new Map(), flushTimer: null };
+    const entry: WatchEntry = {
+      watcher: null as unknown as FSWatcher,
+      matcher,
+      hideMetaFiles: opts.hideMetaFiles,
+      showIgnoredDirs: opts.showIgnoredDirs,
+      pending: new Map(),
+      flushTimer: null,
+    };
     const watcher = fsWatch(workdir, { recursive: true }, (eventType, filename) => {
-      // filename 偶发 null(平台边缘情况),无法定位目标 — 丢弃,聚焦刷新兜底。
       if (!filename) return;
       void this.handleRaw(workdir, entry, eventType, filename.toString());
     });
     watcher.on('error', (err) => {
-      // watcher 挂了(权限 / 目录被删):log 后移除,消费端靠手动刷新。
       log.warn('fs.watch error, dropping watcher', workdir, String(err));
-      this.stop(workdir);
+      if (this.entries.get(workdir) !== entry) return;
+      this.closeEntry(workdir, { flushPending: true });
+      void this.reconcile(workdir)
+        .then(() => this.retryAttempts.delete(workdir))
+        .catch((rerr) => {
+          log.warn('watch reconcile after error failed', workdir, String(rerr));
+          this.scheduleReconcileRetry(workdir);
+        });
     });
     entry.watcher = watcher;
     if (this.stopDuringStart.delete(workdir)) {
-      // 启动期间来了 stop(调用方的登记已清,不会再发第二次 stop):当场拆掉。
       try {
         watcher.close();
       } catch {
-        // already closed
       }
       log.info('watch start cancelled by stop during startup', workdir);
       return;
@@ -110,24 +243,57 @@ export class WorkdirWatchManager {
     log.info('watch started', workdir);
   }
 
-  stop(workdir: string): void {
-    // 还在启动窗口:打标记让 startInner 完成时自拆(entries 里此刻还没有它)。
+  stop(workdir: string, consumerId: string = WorkdirWatchManager.DEFAULT_CONSUMER): void {
+    const consumers = this.desired.get(workdir);
+    if (consumers) {
+      consumers.delete(consumerId);
+      if (consumers.size > 0) {
+        void this.reconcile(workdir)
+          .then(() => this.retryAttempts.delete(workdir))
+          .catch((err) => {
+            log.warn('watch reconcile after partial stop failed', workdir, String(err));
+            this.scheduleReconcileRetry(workdir);
+          });
+        return;
+      }
+      this.desired.delete(workdir);
+    }
+    this.clearReconcileRetry(workdir);
     if (this.starting.has(workdir)) this.stopDuringStart.add(workdir);
+    this.closeEntry(workdir);
+  }
+
+  private flushPending(entry: WatchEntry): void {
+    if (entry.flushTimer) {
+      clearTimeout(entry.flushTimer);
+      entry.flushTimer = null;
+    }
+    if (entry.pending.size === 0) return;
+    const batch = [...entry.pending.values()];
+    entry.pending.clear();
+    for (const evt of batch) this.emit(evt);
+  }
+
+  private closeEntry(workdir: string, opts?: { flushPending?: boolean }): void {
     const entry = this.entries.get(workdir);
     if (!entry) return;
     this.entries.delete(workdir);
-    if (entry.flushTimer) clearTimeout(entry.flushTimer);
+    if (opts?.flushPending) this.flushPending(entry);
+    else if (entry.flushTimer) clearTimeout(entry.flushTimer);
     try {
       entry.watcher.close();
     } catch {
-      // already closed
     }
     log.info('watch stopped', workdir);
   }
 
   stopAll(): void {
+    this.desired.clear();
+    for (const timer of this.retryTimers.values()) clearTimeout(timer);
+    this.retryTimers.clear();
+    this.retryAttempts.clear();
     for (const workdir of [...this.starting.keys()]) this.stopDuringStart.add(workdir);
-    for (const workdir of [...this.entries.keys()]) this.stop(workdir);
+    for (const workdir of [...this.entries.keys()]) this.closeEntry(workdir);
   }
 
   private async handleRaw(
@@ -139,14 +305,14 @@ export class WorkdirWatchManager {
     const relPath = rawFilename.split(path.sep).join('/');
     if (relPath === '' || relPath.startsWith('..')) return;
     if (relPath.endsWith(XDT_TMP_SUFFIX)) return;
-    // matcher 不知道路径是 file 还是 dir,双查任一命中即丢(同 desktop watcher)。
     if (entry.matcher.ignores(relPath, false) && entry.matcher.ignores(relPath, true)) return;
+    if (isInsideAlwaysIgnoredDir(relPath)) return;
+    if (!isAlwaysIgnoredDirItself(relPath) && eventAlwaysIgnore.ignores(relPath, true)) return;
 
     let type: RemoteFileTreeEvent['type'];
     if (eventType === 'change') {
       type = 'change';
     } else {
-      // 'rename' = add 或 unlink,lstat 判存在性。
       try {
         await fs.lstat(path.join(workdir, relPath));
         type = 'add';
@@ -162,9 +328,7 @@ export class WorkdirWatchManager {
     if (entry.flushTimer) return;
     entry.flushTimer = setTimeout(() => {
       entry.flushTimer = null;
-      const batch = [...entry.pending.values()];
-      entry.pending.clear();
-      for (const evt of batch) this.emit(evt);
+      this.flushPending(entry);
     }, COALESCE_MS);
     entry.flushTimer.unref?.();
   }

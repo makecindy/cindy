@@ -1,50 +1,96 @@
-/**
- * secondaryWindow —— 判断当前 renderer 是否运行在「在新窗口打开」开出来的副窗口里。
- *
- * 副窗口由 main/secondary-windows.ts 用启动参数 `?secondaryWindow=1` 打开(查询参数
- * 在 hash 之前,不影响 hash router 路由)。副窗口据此:
- *   - 默认折叠侧栏(MainLayout getInitialCollapsed)
- *   - 关闭按钮走"只关本窗"语义、跳过主窗那套退出确认(WindowControls)
- *
- * 单次读取启动 URL 即可,值在窗口生命周期内不变。
- */
+import { useSyncExternalStore } from 'react';
+
+import type { SecondaryWindowAssignment } from '../../shared/secondaryWindow';
+
+let activeAssignment: SecondaryWindowAssignment | null = null;
+let initialRightSidebarClaimArmed: boolean | null = null;
+const assignmentSubscribers = new Set<() => void>();
+
+function notifyAssignmentSubscribers(): void {
+  for (const subscriber of [...assignmentSubscribers]) subscriber();
+}
+
+function readSearchParam(name: string): string | null {
+  try {
+    const value = new URLSearchParams(window.location.search).get(name);
+    return value && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isSecondaryWindow(): boolean {
-  try {
-    return new URLSearchParams(window.location.search).get('secondaryWindow') === '1';
-  } catch {
-    return false;
-  }
+  return readSearchParam('secondaryWindow') === '1';
 }
 
-/**
- * 副窗口启动时要定位到的 sessionId(由 main/secondary-windows.ts 写进启动参数
- * `?bootSession=<id>`，可选 `?bootDevice=<id>`)。SecondaryWindowBootGate 读它,经
- * resolveSessionRoute 解析
- * 出 canonical route(普通 / Orca lead / worker)后再 navigate,避免 main 端写死
- * 单 session 路由导致 Orca 会话退化成单栏。
- *
- * 与 isSecondaryWindow 同样只读一次启动 URL,值在窗口生命周期内不变。
- */
+export function isPrewarmedSecondaryWindowQuery(): boolean {
+  return isSecondaryWindow() && readSearchParam('spare') === '1';
+}
+
+export function isSecondaryWindowWaitingForAssignment(): boolean {
+  return isPrewarmedSecondaryWindowQuery() && activeAssignment === null;
+}
+
+export function subscribeSecondaryWindowAssignment(cb: () => void): () => void {
+  assignmentSubscribers.add(cb);
+  return () => {
+    assignmentSubscribers.delete(cb);
+  };
+}
+
+export function useIsSecondaryWindowWaitingForAssignment(): boolean {
+  return useSyncExternalStore(
+    subscribeSecondaryWindowAssignment,
+    isSecondaryWindowWaitingForAssignment,
+  );
+}
+
+export function getSecondaryWindowAssignment(): SecondaryWindowAssignment | null {
+  return activeAssignment;
+}
+
+export function applySecondaryWindowAssignment(assignment: SecondaryWindowAssignment): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('spare');
+  url.searchParams.set('bootSession', assignment.sessionId);
+  if (assignment.deviceId) url.searchParams.set('bootDevice', assignment.deviceId);
+  else url.searchParams.delete('bootDevice');
+  if (assignment.messageClientId) url.searchParams.set('bootMessage', assignment.messageClientId);
+  else url.searchParams.delete('bootMessage');
+  window.history.replaceState(window.history.state, '', url);
+  activeAssignment = assignment;
+  initialRightSidebarClaimArmed = true;
+  notifyAssignmentSubscribers();
+}
+
+export function consumePendingSecondaryWindowRightSidebarClaim(): boolean {
+  if (!isSecondaryWindow()) return false;
+  if (initialRightSidebarClaimArmed === null) {
+    initialRightSidebarClaimArmed =
+      !isPrewarmedSecondaryWindowQuery() && readSearchParam('bootSession') !== null;
+  }
+  if (!initialRightSidebarClaimArmed) return false;
+  initialRightSidebarClaimArmed = false;
+  return true;
+}
+
 export function getBootSessionId(): string | null {
-  try {
-    const id = new URLSearchParams(window.location.search).get('bootSession');
-    return id && id.length > 0 ? id : null;
-  } catch {
-    return null;
-  }
+  if (activeAssignment?.sessionId) return activeAssignment.sessionId;
+  return readSearchParam('bootSession');
 }
 
-/** Device-link origin carried by a task drag into a secondary window. */
 export function getBootDeviceId(): string | null {
-  try {
-    const id = new URLSearchParams(window.location.search).get('bootDevice');
-    return id && id.length > 0 ? id : null;
-  } catch {
-    return null;
-  }
+  if (activeAssignment) return activeAssignment.deviceId ?? null;
+  return readSearchParam('bootDevice');
 }
 
-/** Optional message anchor; the boot gate retains it across canonical task routing. */
 export function getBootMessageClientId(): string | null {
-  return new URLSearchParams(window.location.search).get('bootMessage') || null;
+  if (activeAssignment) return activeAssignment.messageClientId ?? null;
+  return readSearchParam('bootMessage');
+}
+
+export function __resetSecondaryWindowStateForTests(): void {
+  activeAssignment = null;
+  initialRightSidebarClaimArmed = null;
+  assignmentSubscribers.clear();
 }

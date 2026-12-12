@@ -14,10 +14,6 @@ export type DialogueDeviceTargetResolution =
   | { status: 'pending' }
   | { status: 'ready'; target: DialogueDeviceTarget | null };
 
-/**
- * “对话”分组的新建入口只在作用域明确指向一台远程机器时继承设备。
- * “所有”、本机、混合或多台远程机器都没有唯一目标，继续使用既有本机默认。
- */
 export function resolveDialogueDeviceTarget(
   selectedMachineId: MachineSelection,
   devices: readonly SwitcherDevice[],

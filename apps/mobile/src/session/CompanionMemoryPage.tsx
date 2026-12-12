@@ -15,18 +15,15 @@ export interface CompanionMemoryPageProps {
   memoryEnabled: boolean;
 }
 
-/** Android / default rendering of the saved-memories page; state lives in `useCompanionMemory`. */
 export function CompanionMemoryPage({ memory: m, online, botName, memoryEnabled }: CompanionMemoryPageProps) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const tr = (key: string, values?: Record<string, string>) => t(`devices.companionProfile.${key}`, values);
-  // Same as iOS: failures and conflicts read in the error colour; neutral states stay secondary.
   const note = (text: string, alert = false, error = alert) => <Text selectable accessibilityRole={alert ? 'alert' : undefined} style={[styles.note, error && styles.error]}>{text}</Text>;
   const date = (timestamp: number | undefined, withTime = false) => companionMemoryDate(timestamp, i18n.language, tr('memoryToday'), withTime);
   const receipt = m.receipt ? <Text accessibilityLiveRegion="polite" style={styles.note}>{m.receipt}</Text> : null;
   const spinner = <ActivityIndicator accessibilityLabel={t('devices.resources.loading')} color={colors.textSecondary} style={styles.spinner} />;
-  // Text rows like the iOS form buttons; `busy` keeps the in-flight spinner on the acting row.
   const action = (label: string, onPress: () => void, blocked: boolean, testID: string, { destructive = false, busy = false } = {}) =>
     <CompanionSettingsRow icon={null} label={label} onPress={onPress} disabled={blocked} busy={busy} destructive={destructive} testID={testID} />;
 
@@ -54,7 +51,6 @@ export function CompanionMemoryPage({ memory: m, online, botName, memoryEnabled 
             <Pressable key={entry.resourceId} accessibilityRole="button" accessibilityLabel={entry.title} onPress={() => m.open(entry.resourceId)}
               style={({ pressed }) => [styles.row, index > 0 && styles.separator, pressed && styles.pressed]} testID={`companionMemory.${entry.id}`}>
               <View style={styles.rowText}>
-                {/* Memory off: saved memories stay readable; only the title steps back, as on iOS. */}
                 <Text numberOfLines={2} style={[styles.rowTitle, !memoryEnabled && styles.rowTitleOff]} testID={`companionMemory.${entry.id}.title`}>{entry.title}</Text>
                 {entry.preview ? <Text numberOfLines={2} style={styles.preview}>{entry.preview}</Text> : null}
               </View>
@@ -119,7 +115,6 @@ export function CompanionMemoryPage({ memory: m, online, botName, memoryEnabled 
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  // Rendered inside the settings sheet's padded content column.
   content: { gap: spacing.lg },
   stack: { gap: spacing.sm },
   field: { gap: spacing.sm },

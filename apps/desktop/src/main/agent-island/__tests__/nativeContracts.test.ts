@@ -1,7 +1,3 @@
-// Native helper contract tier: Swift cannot be imported by the JS host tests.
-// Preserve cross-runtime display/protocol, focus ownership and wake-refresh
-// contracts here; process recovery remains in MacAgentIslandNativeHost.test.ts.
-// Minimal failures are missing native protocol fields, activation or stale metrics.
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 

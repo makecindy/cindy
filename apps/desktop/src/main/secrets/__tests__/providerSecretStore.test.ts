@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { safeStorage } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -9,10 +10,6 @@ const sessionState = vi.hoisted(() => ({
   dataOwnerId: null as string | null,
 }));
 
-// providerSecretStore 顶层 `import { app, safeStorage } from 'electron'` —— 这些测试
-// 注入自己的 SecretStorageIo,不会走默认 electronSecretIo,因此 electron mock 只为
-// 让 import 链在 node 测试环境下可加载(app.getPath 给个 tmp 目录即可)。
-// 严格快照用例走真实 fs + safeStorage 分支,通过 electronState 切换目录与解密结果。
 const electronState = vi.hoisted(() => ({
   userData: '/tmp/xdt-provider-secret-test',
   encryptionAvailable: false,
@@ -46,13 +43,16 @@ vi.mock('../../appSessionState', () => ({
 
 import {
   createProviderSecretStore,
+  providerSecretSavedForSetup,
+  storeCustomMcpToken,
   botEnvironmentSecretIo,
   readCustomProviderHeadersForMutation,
   readCustomProviderKeyForMutation,
   readGhostSecretStrict,
+  readGhostOauthManifestForUninstall,
   readGhostSecretTailFromIo,
   migrateGhostSecrets,
-  setMivoSecretAliasVerifier,
+  listGhostAccountReferenceKeys,
   resolveOwnerScopedSecretStorageKey,
   setProviderSecretsClearedListener,
   UNRECOVERABLE_PROVIDER_CREDENTIAL,
@@ -74,7 +74,6 @@ import {
   REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY,
 } from '../../../shared/providerSecrets';
 
-/** 内存版 SecretStorageIo:按"存储键名"读写一个 Map,模拟 safeStorage 文件层。 */
 function createMemoryIo(): SecretStorageIo & { store: Map<string, string> } {
   const store = new Map<string, string>();
   return {
@@ -92,6 +91,68 @@ function createMemoryIo(): SecretStorageIo & { store: Map<string, string> } {
     list: () => [...store.keys()],
   };
 }
+
+it('enumerates only current-owner account reference names without opening records', () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-reference-names-'));
+  const previousSession = { ...sessionState }, previousElectron = { ...electronState };
+  sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'reference-owner'; electronState.userData = userData;
+  const read = vi.spyOn(fs, 'readFileSync');
+  const decrypt = vi.spyOn(safeStorage, 'decryptString');
+  let restoreList: (() => void) | undefined;
+  try {
+    const dir = path.join(userData, 'safe-storage'); fs.mkdirSync(dir);
+    for (const key of ['owner_reference-owner_ghost_secret_target_token-reused-credential',
+      'owner_reference-owner_ghost_secret_target_oauth-accounts', 'owner_reference-owner_ghost_secret_target_token',
+      'owner_reference-owner_provider_oauth_example', 'owner_other-owner_ghost_secret_target_other-reused-credential']) {
+      fs.writeFileSync(path.join(dir, key + '.enc'), 'unread-test-record');
+    }
+    const list = vi.spyOn(fs, 'readdirSync'); restoreList = () => list.mockRestore();
+    const result = listGhostAccountReferenceKeys(['target']);
+    expect(result.map(item => ({ ...item, keys: [...item.keys].sort() }))).toEqual([
+      { instanceKey: 'target', keys: ['oauth-accounts', 'token-reused-credential'] },
+    ]);
+    expect(list).toHaveBeenCalledOnce(); expect(read).not.toHaveBeenCalled(); expect(decrypt).not.toHaveBeenCalled();
+    expect(listGhostAccountReferenceKeys([])).toEqual([]); expect(list).toHaveBeenCalledOnce();
+  } finally {
+    restoreList?.(); read.mockRestore(); decrypt.mockRestore();
+    Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+it('quarantines only the unreadable OAuth manifest during uninstall', () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-unreadable-oauth-'));
+  const previousSession = { ...sessionState }, previousElectron = { ...electronState };
+  const key = 'oauth-accounts';
+  const ownerPrefix = 'owner_uninstall-owner_';
+  const encrypted = Buffer.from('fake-encrypted-manifest').toString('base64');
+  try {
+    Object.assign(sessionState, { mode: 'cloud', dataOwnerId: 'uninstall-owner' });
+    Object.assign(electronState, { userData, encryptionAvailable: false });
+    const dir = path.join(userData, 'safe-storage');
+    fs.mkdirSync(dir);
+    const active = `${ownerPrefix}${ghostSecretStorageKey('consumer', key)}.enc`;
+    const other = `${ownerPrefix}${ghostSecretStorageKey('other', key)}.enc`;
+    for (const file of [active, other]) fs.writeFileSync(path.join(dir, file), encrypted);
+    expect(() => readGhostOauthManifestForUninstall('consumer', key)).toThrow('safeStorage is unavailable');
+    expect(fs.readdirSync(dir).sort()).toEqual([active, other].sort());
+    electronState.encryptionAvailable = true;
+    electronState.decryptString = () => { throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.'); };
+    expect(() => readGhostSecretStrict('consumer', key)).toThrow();
+    expect(readGhostOauthManifestForUninstall('consumer', key)).toBeNull();
+    const quarantined = fs.readdirSync(dir).find(file => file !== other);
+    expect(quarantined).toMatch(/^owner_uninstall-owner_ghost_quarantined_oauth_[a-f0-9]+\.enc$/);
+    expect(fs.readFileSync(path.join(dir, quarantined!), 'utf8')).toBe(encrypted);
+    expect(isRendererAccessibleSafeStorageKey(quarantined!.slice(ownerPrefix.length, -4))).toBe(false);
+    expect(listGhostAccountReferenceKeys(['consumer'])).toEqual([{ instanceKey: 'consumer', keys: [] }]);
+    electronState.decryptString = () => 'recovered';
+    expect(readGhostSecretStrict('consumer', key)).toBeNull();
+    expect(readGhostSecretStrict('other', key)).toBe('recovered');
+  } finally {
+    Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+});
 
 describe('ghost secret relocation rollback', () => {
   const source = ghostSecretStorageKey('helper', 'one');
@@ -204,42 +265,34 @@ describe('providerSecrets registry', () => {
     expect(ghostSecretHintStorageKey('_ns__acme__helper', 'token')).toBe(
       'ghost_hint__ns__acme__helper_token',
     );
-    expect(ghostSecretStorageKey('_ns__xd__xd-mivo', 'mivo_api_key', true)).toBe(
+    expect(ghostSecretStorageKey('_ns__xd__xd-mivo', 'mivo_api_key')).toBe(
       'ghost_secret__ns__xd__xd-mivo_mivo_api_key',
     );
-    expect(ghostSecretStorageKey('_ns__xd__xd-mivo', 'mivo_api_key', true)).not.toBe(
-      ghostSecretStorageKey('xd-mivo', 'mivo_api_key', true),
+    expect(ghostSecretStorageKey('_ns__xd__xd-mivo', 'mivo_api_key')).not.toBe(
+      ghostSecretStorageKey('xd-mivo', 'mivo_api_key'),
     );
     expect(ghostSecretStorageKey('_ns__acme__xd-mivo', 'mivo_api_key')).toBe(
       'ghost_secret__ns__acme__xd-mivo_mivo_api_key',
     );
     expect(ghostSecretStorageKey('_ns__acme__xd-mivo', 'mivo_api_key')).not.toBe(
-      ghostSecretStorageKey('xd-mivo', 'mivo_api_key', true),
+      ghostSecretStorageKey('xd-mivo', 'mivo_api_key'),
     );
   });
 
-  it('官方别名:cindy-web-search 的凭证映射到历史 brave/tavily 存储键(老用户零迁移)', () => {
-    // 与「工具密钥」时代同一 .enc 文件:老用户已填 key 对意识立即生效,
-    // lizi_web_search MCP 也照读同一份。
-    expect(ghostSecretStorageKey('cindy-web-search', 'brave_api_key')).toBe(providerSecretStorageKey('brave'));
-    expect(ghostSecretStorageKey('cindy-web-search', 'tavily_api_key')).toBe(providerSecretStorageKey('tavily'));
-    // 别名只对登记过的 (ghostId, key) 生效:同 id 其它 key、其它意识同名 key 都走缺省命名空间。
-    expect(ghostSecretStorageKey('cindy-web-search', 'other_key')).toBe('ghost_secret_cindy-web-search_other_key');
-    expect(ghostSecretStorageKey('third-party', 'brave_api_key')).toBe('ghost_secret_third-party_brave_api_key');
-  });
-
-  it('官方别名:xd-mivo 的 mivo_api_key 映射到历史 mivo 存储键(老用户零迁移)', () => {
-    expect(ghostSecretStorageKey('xd-mivo', 'mivo_api_key', true)).toBe(providerSecretStorageKey('mivo'));
-    expect(ghostSecretStorageKey('xd-mivo', 'mivo_api_key')).not.toBe(providerSecretStorageKey('mivo'));
-    expect(ghostSecretStorageKey('_ns__xd__xd-mivo', 'mivo_api_key')).not.toBe(providerSecretStorageKey('mivo'));
-    expect(ghostSecretStorageKey('xd-mivo', 'other_key')).toBe('ghost_secret_xd-mivo_other_key');
-    expect(ghostSecretStorageKey('third-party', 'mivo_api_key')).toBe('ghost_secret_third-party_mivo_api_key');
+  it('plugin keys do not resolve historical provider aliases', () => {
+    for (const [id, secret, provider] of [
+      ['cindy-web-search', 'brave_api_key', 'brave'],
+      ['cindy-web-search', 'tavily_api_key', 'tavily'],
+      ['xd-mivo', 'mivo_api_key', 'mivo'],
+    ] as const) {
+      expect(ghostSecretStorageKey(id, secret)).toBe(`ghost_secret_${id}_${secret}`);
+      expect(ghostSecretStorageKey(id, secret)).not.toBe(providerSecretStorageKey(provider));
+    }
   });
 
   it('意识凭证尾指纹:键名独立前缀(ghost_hint_)+ 短值不产指纹', () => {
     expect(ghostSecretHintStorageKey('my-ghost', 'api_key')).toBe('ghost_hint_my-ghost_api_key');
     expect(() => ghostSecretHintStorageKey('x/../evil', 'k')).toThrow(/illegal characters/);
-    // 指纹永远走 ghost_hint_ 命名空间,官方别名(密文键)不牵连它。
     expect(ghostSecretHintStorageKey('xd-mivo', 'mivo_api_key')).toBe('ghost_hint_xd-mivo_mivo_api_key');
 
     expect(deriveGhostSecretTail('mivo_abcdefgh1234')).toBe('1234');
@@ -249,7 +302,6 @@ describe('providerSecrets registry', () => {
   });
 
   it('every registered storage key is a valid safe-storage key name', () => {
-    // 与 bootstrap-electron 的 isValidKey 同正则;新增供应商若键名非法这里会红。
     const valid = /^[a-zA-Z0-9_-]+$/;
     for (const id of PROVIDER_SECRET_IDS) {
       expect(providerSecretStorageKey(id)).toMatch(valid);
@@ -298,19 +350,16 @@ describe('providerSecrets registry', () => {
         fs.writeFileSync(path.join(secretDir, `${scopedKey}.enc`), garbage, 'utf-8');
       }
 
-      // 密文存在但解不开:第三态,而不是抛错(#3821)。
       expect(readCustomProviderKeyForMutation(providerId, 'codex')).toBe(
         UNRECOVERABLE_PROVIDER_CREDENTIAL,
       );
       expect(readCustomProviderHeadersForMutation(providerId, 'codex')).toBe(
         UNRECOVERABLE_PROVIDER_CREDENTIAL,
       );
-      // 解得开但不是合法头 map:同样是内容层面的永久损坏。
       electronState.decryptString = () => '["not","an","object"]';
       expect(readCustomProviderHeadersForMutation(providerId, 'codex')).toBe(
         UNRECOVERABLE_PROVIDER_CREDENTIAL,
       );
-      // 文件在、但 safeStorage 暂时不可用:仍然抛错,不能当成可覆盖。
       electronState.encryptionAvailable = false;
       expect(() => readCustomProviderKeyForMutation(providerId, 'codex')).toThrow(
         /encryption is unavailable/,
@@ -354,7 +403,6 @@ describe('providerSecretStore', () => {
     const store = createProviderSecretStore(io);
     expect(store.set('xd', 'sk-test')).toBe(true);
     expect(store.get('xd')).toBe('sk-test');
-    // 落盘用的是 registry 解析出的"存储键名",而非 provider id 本身。
     expect(io.store.get('api_key')).toBe('sk-test');
     expect(io.store.has('xd')).toBe(false);
   });
@@ -376,7 +424,6 @@ describe('providerSecretStore', () => {
     store.set('xd', 'sk-x');
     expect(store.remove('xd')).toEqual({ success: true });
     expect(store.get('xd')).toBeNull();
-    // 再删一次(已不存在)仍成功(幂等)。
     expect(store.remove('xd')).toEqual({ success: true });
   });
 
@@ -421,57 +468,15 @@ describe('readGhostSecretTailFromIo(尾指纹读取 + 老键懒回填)', () => {
   it('老键无指纹但密文存在 → 懒回填:补截落库并返回', () => {
     io.store.set(ghostSecretStorageKey('my-ghost', 'api_key'), 'mivo_abcdefgh5678');
     expect(readGhostSecretTailFromIo(io, 'my-ghost', 'api_key')).toBe('5678');
-    // 回填已落库,下次直接命中预截值。
     expect(io.store.get(ghostSecretHintStorageKey('my-ghost', 'api_key'))).toBe('5678');
   });
 
-  it.each([
-    ['helper', 'api_key'],
-    ['xd-feishu', 'oauth_accounts'],
-    ['_ns__xd__xd-feishu', 'oauth_accounts'],
-    ['_ns__xd__xd-mivo', 'mivo_api_key'],
-    ['xd-mivo', 'oauth_accounts'],
-  ])('reads %s/%s without loading unrelated Mivo install facts', (instanceKey, secretKey) => {
-    const verifier = vi.fn(() => { throw new Error('Mivo install facts unavailable'); });
-    setMivoSecretAliasVerifier(verifier);
-    io.store.set(ghostSecretStorageKey(instanceKey, secretKey), 'fake-secret-value-1234');
-    try {
-      expect(readGhostSecretTailFromIo(io, instanceKey, secretKey)).toBe('1234');
-      expect(verifier).not.toHaveBeenCalled();
-    } finally {
-      setMivoSecretAliasVerifier(null);
-    }
-  });
-
-  it('rechecks Mivo alias eligibility after a successful historical-key read', () => {
-    const verifier = vi.fn(() => true);
-    setMivoSecretAliasVerifier(verifier);
-    io.store.set(ghostSecretStorageKey('xd-mivo', 'mivo_api_key', true), 'fake-mivo-legacy-9999');
-    try {
-      expect(readGhostSecretTailFromIo(io, 'xd-mivo', 'mivo_api_key')).toBe('9999');
-      verifier.mockReturnValue(false);
-      expect(readGhostSecretTailFromIo(io, 'xd-mivo', 'mivo_api_key')).toBeNull();
-    } finally {
-      setMivoSecretAliasVerifier(null);
-    }
-  });
-
-  it('官方别名键(xd-mivo 老用户)同样能懒回填', () => {
-    setMivoSecretAliasVerifier((id) => id === 'xd-mivo');
-    io.store.set(ghostSecretStorageKey('xd-mivo', 'mivo_api_key', true), 'mivo_legacy_key_9999');
-    expect(readGhostSecretTailFromIo(io, 'xd-mivo', 'mivo_api_key')).toBe('9999');
-    expect(io.store.get(ghostSecretHintStorageKey('xd-mivo', 'mivo_api_key'))).toBe('9999');
-    setMivoSecretAliasVerifier(null);
-  });
-
-  it('a name-only Mivo cannot read the historical secret or its cached hint', () => {
-    io.store.set(ghostSecretStorageKey('xd-mivo', 'mivo_api_key', true), 'mivo_legacy_key_9999');
-    io.store.set(ghostSecretHintStorageKey('xd-mivo', 'mivo_api_key'), '9999');
-    setMivoSecretAliasVerifier(null);
+  it('reads only a migrated instance key and never the old provider alias', () => {
+    io.store.set(providerSecretStorageKey('mivo'), 'old-provider-secret-9999');
     expect(readGhostSecretTailFromIo(io, 'xd-mivo', 'mivo_api_key')).toBeNull();
-    setMivoSecretAliasVerifier((id) => id === 'xd-mivo');
-    expect(readGhostSecretTailFromIo(io, 'xd-mivo', 'mivo_api_key')).toBe('9999');
-    setMivoSecretAliasVerifier(null);
+    io.store.set(ghostSecretStorageKey('xd-mivo', 'mivo_api_key'), 'migrated-secret-1234');
+    expect(readGhostSecretTailFromIo(io, 'xd-mivo', 'mivo_api_key')).toBe('1234');
+    expect(readGhostSecretTailFromIo(io, '_ns__local__xd-mivo', 'mivo_api_key')).toBeNull();
   });
 
   it('没存过 / 值太短不产指纹 → null 且不落回填键', () => {
@@ -526,13 +531,12 @@ describe('providerSecretStore account boundary (clearAll + reconcileOwner)', () 
     expect(res).toEqual({ cleared: true });
     expect(io.store.has('provider_oauth_acme')).toBe(false);
     expect(io.store.has('provider_key_myor_claude-code')).toBe(false);
-    expect(io.store.get('unrelated_key')).toBe('keep-me'); // 前缀外的键不受影响
+    expect(io.store.get('unrelated_key')).toBe('keep-me');
   });
 
   it('clearAll also sweeps dynamic custom MCP bearer tokens (mcp_token_*)', () => {
     const store = createProviderSecretStore(io);
     store.set('xd', 'sk-x');
-    // 自定义 MCP token 键是动态的,不走 provider 枚举,直接写进底层 IO 模拟 safeStorage 落盘。
     io.store.set(customMcpSecretStorageKey('dida365'), 'mcp-secret-1');
     io.store.set(customMcpSecretStorageKey('slack'), 'mcp-secret-2');
     store.clearAll();
@@ -565,10 +569,10 @@ describe('providerSecretStore account boundary (clearAll + reconcileOwner)', () 
 
   it('reconcileOwner on first login (no prior owner) keeps keys and records owner', () => {
     const store = createProviderSecretStore(io);
-    store.set('xd', 'sk-x'); // 模拟升级前本机已有 key
+    store.set('xd', 'sk-x');
     const res = store.reconcileOwner('user-A');
     expect(res).toEqual({ cleared: false });
-    expect(store.get('xd')).toBe('sk-x'); // 升级后首次登录不丢 key
+    expect(store.get('xd')).toBe('sk-x');
     expect(store.getOwnerUserId()).toBe('user-A');
   });
 
@@ -645,6 +649,160 @@ it('checks companion environment presence without decrypting or unlocking the va
     expect(botEnvironmentSecretIo.has(key)).toBe(true);
     expect(botEnvironmentSecretIo.remove(key)).toBe(true);
     expect(fs.readdirSync(directory)).toEqual(['unrelated.enc']);
+  } finally {
+    Object.assign(electronState, previous); Object.assign(sessionState, previousSession);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('setup builtin secret presence', () => {
+  it('uses only the current owner standard slot and propagates IO failures without decrypting', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-presence-'));
+    const decrypt = vi.fn(() => { throw new Error('must not decrypt before consent'); });
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      electronState.decryptString = decrypt;
+      const dir = path.join(root, 'safe-storage');
+      fs.mkdirSync(dir);
+      const logical = providerSecretStorageKey('brave');
+      fs.writeFileSync(path.join(dir, `${logical}.enc`), 'invalid-unscoped-test');
+      expect(providerSecretSavedForSetup('brave')).toBe(false);
+      const scoped = resolveOwnerScopedSecretStorageKey(logical)!;
+      fs.writeFileSync(path.join(dir, `${scoped}.enc`), 'invalid-owner-test');
+      expect(providerSecretSavedForSetup('brave')).toBe(true);
+      sessionState.dataOwnerId = 'owner-b';
+      expect(providerSecretSavedForSetup('brave')).toBe(false);
+      sessionState.dataOwnerId = null;
+      expect(providerSecretSavedForSetup('brave')).toBe(false);
+      sessionState.dataOwnerId = 'owner-a';
+      const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
+        throw Object.assign(new Error('test permission failure'), { code: 'EACCES' });
+      });
+      try {
+        expect(() => providerSecretSavedForSetup('brave')).toThrow('test permission failure');
+        expect(decrypt).not.toHaveBeenCalled();
+      } finally {
+        stat.mockRestore();
+      }
+    } finally {
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('custom MCP token replacement', () => {
+  it.each(['encrypt', 'write', 'rename'] as const)(
+    'preserves old ciphertext and cleans its temporary file after %s failure', (failure) => {
+      const previousSession = { ...sessionState };
+      const previousElectron = { ...electronState };
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-atomic-'));
+      const realWrite = fs.writeFileSync;
+      const spies: Array<{ mockRestore(): void }> = [];
+      try {
+        sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+        electronState.userData = root; electronState.encryptionAvailable = true;
+        const directory = path.join(root, 'safe-storage');
+        fs.mkdirSync(directory);
+        const key = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey('test-mcp'))!;
+        const target = path.join(directory, `${key}.enc`);
+        const old = Buffer.from('old fake ciphertext').toString('base64');
+        fs.writeFileSync(target, old);
+        spies.push(vi.spyOn(safeStorage, 'encryptString').mockImplementation(() => {
+          if (failure === 'encrypt') throw new Error('fake encryption failure');
+          return Buffer.from('new fake ciphertext');
+        }));
+        if (failure === 'write') {
+          spies.push(vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+            realWrite(file, String(data).slice(0, 4), options);
+            throw new Error('fake partial write failure');
+          }));
+        }
+        if (failure === 'rename') {
+          spies.push(vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+            throw new Error('fake replacement refusal');
+          }));
+        }
+        expect(storeCustomMcpToken('test-mcp', 'fake-new-token')).toBe(false);
+        expect(fs.readFileSync(target, 'utf8')).toBe(old);
+        expect(fs.readdirSync(directory)).toEqual([`${key}.enc`]);
+      } finally {
+        for (const spy of spies.reverse()) spy.mockRestore();
+        Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('replaces only the active owner slot after writing ciphertext, with private file permissions', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-atomic-'));
+    const realRename = fs.renameSync;
+    const spies: Array<{ mockRestore(): void }> = [];
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, 'old-A');
+      sessionState.dataOwnerId = 'owner-b';
+      const other = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(other, 'old-B');
+      sessionState.dataOwnerId = 'owner-a';
+      const encrypted = Buffer.from('new fake ciphertext');
+      spies.push(vi.spyOn(safeStorage, 'encryptString').mockReturnValue(encrypted));
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+        expect(path.dirname(String(source))).toBe(directory);
+        expect(destination).toBe(target);
+        expect(fs.readFileSync(target, 'utf8')).toBe('old-A');
+        expect(fs.readFileSync(source, 'utf8')).toBe(encrypted.toString('base64'));
+        if (process.platform !== 'win32') expect(fs.statSync(source).mode & 0o777).toBe(0o600);
+        realRename(source, destination);
+      });
+      spies.push(rename);
+      expect(storeCustomMcpToken('test-mcp', 'fake-new-token')).toBe(true);
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(target, 'utf8')).toBe(encrypted.toString('base64'));
+      expect(fs.readFileSync(other, 'utf8')).toBe('old-B');
+      expect(fs.readdirSync(directory).sort()).toEqual([path.basename(target), path.basename(other)].sort());
+      sessionState.dataOwnerId = null;
+      expect(storeCustomMcpToken('test-mcp', 'fake-signed-out')).toBe(false);
+      sessionState.dataOwnerId = 'owner-a'; electronState.encryptionAvailable = false;
+      expect(storeCustomMcpToken('test-mcp', 'fake-unavailable')).toBe(false);
+      expect(fs.readFileSync(target, 'utf8')).toBe(encrypted.toString('base64'));
+      expect(rename).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const spy of spies.reverse()) spy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+it('detects and removes orphaned resource archives only for the current owner', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-resource-cleanup-'));
+  const previous = { ...electronState }, previousSession = { ...sessionState };
+  try {
+    electronState.userData = root; electronState.encryptionAvailable = false;
+    sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'resource-owner';
+    const key = `bot_environment_${'b'.repeat(64)}`;
+    const directory = path.join(root, 'safe-storage', `${resolveOwnerScopedSecretStorageKey(key)}.resources`);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'interrupted.enc.tmp'), 'encrypted fixture');
+    expect(botEnvironmentSecretIo.has(key)).toBe(true);
+    sessionState.dataOwnerId = 'other-owner';
+    expect(botEnvironmentSecretIo.has(key)).toBe(false);
+    await botEnvironmentSecretIo.removeResourceFiles(key, () => {});
+    expect(fs.existsSync(directory)).toBe(true);
+    sessionState.dataOwnerId = 'resource-owner';
+    await botEnvironmentSecretIo.removeResourceFiles(key, () => {});
+    expect(botEnvironmentSecretIo.has(key)).toBe(false);
   } finally {
     Object.assign(electronState, previous); Object.assign(sessionState, previousSession);
     fs.rmSync(root, { recursive: true, force: true });

@@ -58,11 +58,11 @@ describe('installLock(final-switch 共享互斥)', () => {
   it('release 幂等,且迟到的旧 release 不会误释放后来者', () => {
     const first = tryAcquireSkillInstallLock('skill-e', 'market-install');
     first!();
-    first!(); // 重复调用无副作用
+    first!();
 
     const second = tryAcquireSkillInstallLock('skill-e', 'learn-apply');
     expect(second).not.toBeNull();
-    first!(); // 旧凭据迟到释放 —— 不得删掉 second 的持有
+    first!();
     expect(getSkillInstallLockOwner('skill-e')).toBe('learn-apply');
     second!();
     expect(getSkillInstallLockOwner('skill-e')).toBeNull();

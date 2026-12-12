@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
-export interface ComposerNativeRowProps {
+import type { CommonViewModifierProps } from '@expo/ui/swift-ui';
+export interface ComposerNativeRowProps extends CommonViewModifierProps {
   leading?: ReactNode;
   accessory?: ReactNode;
+  quickMenu?: ReactNode;
   optionsIcon?: ReactNode;
   selectionIcon?: ReactNode;
   title: string;

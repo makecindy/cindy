@@ -286,6 +286,29 @@ describe("iLink HTTP boundary", () => {
     });
   });
 
+  it("propagates long-poll timeouts so the host can reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      const api = new IlinkApiClient({
+        baseUrl: "https://ilinkai.weixin.qq.com",
+        token: "fake-token",
+        botAgent: "Cindy/1.0.0",
+        longPollTimeoutMs: 5,
+        fetch: async (_input, init) => await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          }, { once: true });
+        }),
+      });
+      const pending = api.getUpdates("cursor", signal());
+      const rejected = expect(pending).rejects.toMatchObject({ code: "TIMEOUT", retryable: true });
+      await vi.advanceTimersByTimeAsync(5);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("maps HTTP failures to stable secret-free errors", async () => {
     const api = new IlinkApiClient({
       baseUrl: "https://ilinkai.weixin.qq.com",
@@ -341,6 +364,38 @@ describe("iLink HTTP boundary", () => {
         bot_agent: "Cindy/1.1.21",
       },
     });
+  });
+
+  it("preserves the numeric iLink ret on send rejection without exposing response details", async () => {
+    const api = new IlinkApiClient({
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      token: "fake-token",
+      botAgent: "Cindy/1.0.0",
+      fetch: async () =>
+        new Response(JSON.stringify({ ret: 1205, detail: "private server detail" })),
+    });
+    await expect(
+      api.sendText(
+        {
+          peerId: "peer",
+          text: "hello",
+          contextToken: "context",
+          clientId: "rejected-text",
+        },
+        signal(),
+      ),
+    ).rejects.toMatchObject({ code: "SEND_REJECTED", ret: 1205, retryable: true });
+    await expect(
+      api.sendText(
+        {
+          peerId: "peer",
+          text: "hello",
+          contextToken: "context",
+          clientId: "rejected-text-2",
+        },
+        signal(),
+      ),
+    ).rejects.not.toThrow(/private server detail/);
   });
 
   it("uploads encrypted media and sends the returned CDN reference", async () => {

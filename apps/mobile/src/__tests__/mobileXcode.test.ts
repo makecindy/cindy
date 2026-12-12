@@ -60,11 +60,12 @@ describe('mobile simulator region 参数', () => {
       DEFAULT_PORT: 8081, portArgs: { port: 8082, passthrough: [] },
       portInUse: async () => false, ensureAndroidTarget: vi.fn(), spawn,
       console: { log: vi.fn(), error: vi.fn() },
-      process: { env: { KEEP: 'inherited', EXPO_PUBLIC_CINDY_AUTH_REGION: region === 'cn' ? 'global' : 'cn',
+      process: { on: vi.fn(), env: { KEEP: 'inherited', EXPO_PUBLIC_CINDY_AUTH_REGION: region === 'cn' ? 'global' : 'cn',
         CINDY_USE_LOCAL_REGION_CONFIG: '0', EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL: 'https://stale.invalid' } },
       resolvePnpmInvocation: (args, options) => resolvePnpmInvocation(args, { ...options, platform: 'darwin', execPath: '/node' }),
       usablePnpmExecPath, existsSync: () => false,
       mobileDir: '/repo/apps/mobile', worktreeRoot: '/repo', buildEnv, region,
+      prepareMetroLog: () => null, removeMetroLog: () => {}, metroLogEnv: () => ({}),
       branch: 'test', commit: '123', sourceIdentity: 'test@123',
     });
     expect(spawn).toHaveBeenCalledWith('pnpm', ['exec', 'expo', 'start', '--dev-client', '--port', '8082'],
@@ -126,9 +127,6 @@ describe('mobile:xcode workspace 选择', () => {
 });
 
 describe('mobile:xcode 完整开发链路', () => {
-  // Execute main with only filesystem/process boundaries injected. The former
-  // source checks could not prove that region survives the Xcode-to-Metro bridge
-  // or that an occupied 8081 refuses before changing the generated project.
   it.each([
     { name: 'defaults to global despite a stale cn shell', argv: [], region: 'global', owner: 'free', sameEnv: false },
     { name: 'forwards explicit cn', argv: ['--region=cn'], region: 'cn', owner: 'free', sameEnv: false },
@@ -162,7 +160,7 @@ describe('mobile:xcode 完整开发链路', () => {
       existsSync: (target) => files.has(target), readFileSync: (target) => files.get(target), writeFileSync,
       portInUse, listenerPid: () => '4242', cwdOfPid: () => owner === 'local' ? mobileDir : resolve('/other-checkout/apps/mobile'),
       isInside: (root, cwd) => cwd === mobileDir && root === worktreeRoot,
-      execFileSync, podInstallBounded, readdirSync: () => ['Pods.xcworkspace', 'Cindy.xcworkspace'],
+      execFileSync, podInstallBounded, withUserGemPodOnPath: ({ env }: { env: object }) => env, withUserCargoOnPath: ({ env }: { env: object }) => env, readdirSync: () => ['Pods.xcworkspace', 'Cindy.xcworkspace'],
       selectMobileXcodeWorkspace, mobileXcodeGeneratedDir,
     });
     if (error) {

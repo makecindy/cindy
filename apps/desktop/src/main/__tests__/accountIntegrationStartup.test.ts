@@ -64,8 +64,6 @@ describe('startAccountIntegrationsAfterOwnerDbReady', () => {
       isOwnerCurrent: vi.fn((ownerId) => ownerId === activeOwner),
     });
 
-    // Model logout/account replacement completing while the old onReady
-    // callback is awaiting another account startup hook.
     activeOwner = 'owner-b';
 
     expect(startAccountIntegrationsAfterOwnerDbReady('owner-a', deps)).toBe(false);

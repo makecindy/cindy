@@ -1,8 +1,3 @@
-/**
- * Faithful port of the self-contained error helpers from upstream
- * `src/infra/errors.ts`. The only upstream coupling was `redactSensitiveText`,
- * which we redirect to the local conservative redactor. No logger/config graph.
- */
 import { redactSensitiveText } from './redact.js';
 
 export function extractErrorCode(err: unknown): string | undefined {

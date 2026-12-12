@@ -4,8 +4,6 @@ import { unquoteFontFamily } from '@/components/settings/fontFamilyValue';
 
 describe('unquoteFontFamily', () => {
   it('strips surrounding double quotes for trigger labels', () => {
-    // Regression: a stored value like `"PingFang SC"` used to render the literal
-    // quotes in the trigger button. The label must be clean.
     expect(unquoteFontFamily('"PingFang SC"')).toBe('PingFang SC');
   });
 

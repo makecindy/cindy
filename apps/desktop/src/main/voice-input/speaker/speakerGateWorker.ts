@@ -4,16 +4,8 @@ import { createRequire } from 'node:module';
 
 import type { SpeakerWorkerRequest, SpeakerWorkerResponse } from './speakerWorkerProtocol';
 
-/*
- * Speaker-gate inference thread. sherpa-onnx runs ONNX models synchronously,
- * so it lives here instead of on Electron main. Requests are handled strictly
- * one at a time in arrival order; the host relies on that ordering.
- */
-
 const SAMPLE_RATE = 16_000;
 const VAD_FRAME = 512;
-// Gate runs keep their own VAD state. Old runs are evicted instead of freed
-// explicitly, so a run that ended without cleanup cannot leak.
 const MAX_VAD_SESSIONS = 4;
 
 type SherpaVad = {
@@ -52,7 +44,6 @@ const vadSessions = new Map<string, SherpaVad>();
 
 function loadSherpa(): SherpaModule {
   if (!sherpa) {
-    // Native addon: shipped unpacked next to the app, never bundled.
     sherpa = createRequire(__filename)('sherpa-onnx-node') as SherpaModule;
   }
   return sherpa;
@@ -85,7 +76,6 @@ function requireExtractor(): SherpaExtractor {
 function sessionVad(session: string): SherpaVad {
   let vad = vadSessions.get(session);
   if (vad) {
-    // Keep recently used sessions at the end for eviction order.
     vadSessions.delete(session);
   } else {
     vad = createVad();
@@ -160,7 +150,6 @@ function handle(request: SpeakerWorkerRequest): SpeakerWorkerResponse {
       for (let i = 0; i < frames; i += 1) {
         vad.acceptWaveform(request.samples.subarray(i * VAD_FRAME, (i + 1) * VAD_FRAME));
         flags[i] = vad.isDetected() ? 1 : 0;
-        // Only the per-frame flag is used; finished segments would pile up.
         drain(vad);
       }
       return { id: request.id, ok: true, flags };

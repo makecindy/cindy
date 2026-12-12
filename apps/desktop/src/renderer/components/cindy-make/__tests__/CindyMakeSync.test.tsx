@@ -60,7 +60,6 @@ describe('Sync status line', () => {
     await show({ done: { at: 1, ref: 'v1.2.0', held: 'v1.3.0' } });
     expect(screen.getByText('已同步到官方 v1.2.0')).toBeTruthy();
     expect(screen.getByText(/官方 v1\.3\.0 已发布/)).toBeTruthy();
-    // Polite live text; the version summary keeps the single status region.
     expect(screen.queryByRole('status')).toBeNull();
   });
 
@@ -122,7 +121,6 @@ describe('Sync status line', () => {
     fireEvent.click(screen.getByRole('button', { name: zhCN.cindyMake.sync.keep.local }));
     expect(onKeep).toHaveBeenCalledWith('local');
     unmount();
-    // Not after an abandoned official update: there is nothing to choose between.
     await show({ error: 'cancelled', abandoned: 'official' }, 'zh-CN', { onKeep });
     expect(screen.queryByRole('button', { name: zhCN.cindyMake.sync.keep.github })).toBeNull();
   });

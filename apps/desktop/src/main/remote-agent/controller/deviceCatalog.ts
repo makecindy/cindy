@@ -1,19 +1,18 @@
-/**
- * 运行 Agent 的另一台电脑的模型目录(本机主进程读取)。
- *
- * 那台电脑经设备互联的 `maker:provider:list` 给出去敏后的供应商视图；Agent 在那台运行的任务
- * (以及它的协同 Worker)按这份目录选模型与来源。与渲染端 useDeviceProviders 同一个通道、同一份
- * 投影；只做最小校验，缺少 routing 的 Agent 补空 entry(与渲染端解析边界一致)。
- * 读取时只留那台电脑开了「允许被远程调用」的供应商(`remoteInvocationEnabled === true`)：
- * 换模型、协同 Worker、定时任务的默认来源都只能落在这些供应商上。
- */
-import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
-import type { ProviderView } from '@cindy/model-providers';
+import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, readProviderMetadataContinuity, readProviderShareGroupSize, scrubSharedProvider } from '@cindy/device-link';
+import { effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, isModelVisible, remoteInvocationModels, type ProviderView, type AgentKind } from '@cindy/model-providers';
+
+import { remoteProviderDisableKey, isProviderDisabled, type ModelDisableOverrides } from '@cindy/model-providers';
+import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
+import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow.js';
+
+import type { ProviderMetadataReadOptions } from '../../device-link/providerMetadataContinuity.js';
 
 type RemoteInvoke = (
   deviceId: string,
   channel: string,
   args: unknown[],
+  options?: ProviderMetadataReadOptions & { liveProviderMetadata?: true; preSend?: () => void },
 ) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -24,7 +23,6 @@ function isModel(value: unknown): boolean {
   return isRecord(value) && typeof value.id === 'string' && value.id.length > 0;
 }
 
-/** 解析那台电脑的供应商视图；格式不对时抛错(调用方按「目录不可用」处理)。 */
 export function parseDeviceProviderViews(value: unknown): ProviderView[] {
   if (!isRecord(value) || !Array.isArray(value.providers)) throw new Error('Invalid provider list response');
   return value.providers.flatMap((item): ProviderView[] => {
@@ -48,13 +46,97 @@ export function parseDeviceProviderViews(value: unknown): ProviderView[] {
   });
 }
 
-/** 读那台电脑允许被远程调用的供应商视图。 */
-export async function readDeviceProviderViews(invoke: RemoteInvoke, deviceId: string): Promise<ProviderView[]> {
-  const result = await invoke(deviceId, 'maker:provider:list', [
+export interface DeviceProviderCatalogRead {
+  views: ProviderView[];
+  stale: boolean;
+  remainingMs?: number;
+}
+
+export async function readDeviceProviderCatalog(
+  invoke: RemoteInvoke,
+  deviceId: string,
+  options: {
+    visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean; waitForRefresh?: true; preSend?: () => void;
+    readDisableOverrides?: () => ModelDisableOverrides;
+  } = {},
+): Promise<DeviceProviderCatalogRead> {
+  const args = [
     { capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] },
-  ]);
+  ];
+  const invokeOptions: NonNullable<Parameters<RemoteInvoke>[3]> = {
+    ...(options.waitForRefresh ? { waitForRefresh: true } : {}),
+    ...(options.live ? { liveProviderMetadata: true } : options.ownFreshness ? { ownFreshness: true } : {}),
+    ...(options.preSend ? { preSend: options.preSend } : {}),
+  };
+  const result = Object.keys(invokeOptions).length > 0
+    ? await invoke(deviceId, 'maker:provider:list', args, invokeOptions)
+    : await invoke(deviceId, 'maker:provider:list', args);
   if (!result.ok) {
     throw Object.assign(new Error(result.error?.message ?? 'provider list unavailable'), { code: result.error?.code });
   }
-  return parseDeviceProviderViews(result.result).filter((view) => view.remoteInvocationEnabled === true);
+  const continuity = readProviderMetadataContinuity(result.result);
+  const stale = continuity?.stale === true;
+  const remainingMs = continuity?.remainingMs;
+  const offered = parseDeviceProviderViews(result.result).filter((view) => view.remoteInvocationEnabled === true).map(remoteInvocationModels);
+  const access = isProviderShareAgentDeviceId(deviceId) ? undefined
+    : (options.readDisableOverrides ?? readModelDisableOverrides)();
+  const providers = isProviderShareAgentDeviceId(deviceId) && !options.groupMember
+    ? offered.map(scrubSharedProvider)
+    : offered.map(provider => isProviderDisabled(access, remoteProviderDisableKey(deviceId, provider.id))
+      ? { ...provider, suspended: true } : provider);
+  if (!options.visibleOnly) return { views: providers, stale, ...(remainingMs !== undefined ? { remainingMs } : {}) };
+  const visibility = isRecord(result.result) && isRecord(result.result.modelVisibilityOverrides)
+    ? result.result.modelVisibilityOverrides : {};
+  return { views: providers.map((provider) => ({ ...provider, models: {
+    ...provider.models,
+    ...Object.fromEntries(provider.agents.map((agent) => [agent,
+      (provider.models[agent] ?? []).filter((model) => {
+        const override = visibility[`${agent}:${provider.id}:${model.id}`];
+        return isModelVisible(typeof override === 'boolean' ? override : undefined, model.defaultEnabled);
+      }).map((model) => ({ ...model, defaultEnabled: true }))])),
+  } })), stale, ...(remainingMs !== undefined ? { remainingMs } : {}) };
+}
+
+export async function readDeviceProviderViews(
+  invoke: RemoteInvoke,
+  deviceId: string,
+  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean } = {},
+): Promise<ProviderView[]> {
+  return (await readDeviceProviderCatalog(invoke, deviceId, options)).views;
+}
+
+export function resolveDeviceHandoffWindow(
+  catalog: DeviceProviderCatalogRead, deviceId: string, agentKind: AgentKind, model: string, providerId: string | null,
+): number | null {
+  if (catalog.stale) return null;
+  const providers = catalog.views;
+  const selected = providerId ?? effectiveSourceIdForModel(providers, null, model, agentKind);
+  const provider = providers.find(view => view.id === selected);
+  if (!provider || (isProviderShareAgentDeviceId(deviceId) && readProviderShareGroupSize(provider) !== null)) return null;
+  return resolveVerifiedContextWindow({ providers }, agentKind, provider.id, model);
+}
+
+interface RemoteProviderRoute {
+  agentDeviceId: string;
+  agentKind: AgentKind;
+  providerId: string | null;
+  model: string;
+}
+
+export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: DeviceProviderCatalogRead) {
+  const providers = catalog.views;
+  const providerId = route.providerId ?? effectiveSourceIdForModel(providers, null, route.model, route.agentKind);
+  const provider = providers.find((p) => p.id === providerId && p.connected && !p.suspended && p.agents.includes(route.agentKind));
+  const model = provider && getModel(provider, route.model, route.agentKind);
+  if (!provider || !model || !isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) {
+    throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote provider or model is unavailable.');
+  }
+  return {
+    provider, model,
+    verifiedContextWindow: resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, providerId),
+  };
+}
+
+export async function readRemoteProviderRoute(route: RemoteProviderRoute, invoke: RemoteInvoke) {
+  return resolveRemoteProviderRoute(route, await readDeviceProviderCatalog(invoke, route.agentDeviceId));
 }

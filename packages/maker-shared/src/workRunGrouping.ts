@@ -1,20 +1,54 @@
 import { HISTORY_GAP_SPLIT_MS } from "./historyGap.js";
 
-/** Platform projections own item shapes, card visibility, timestamps and stable keys. */
+interface LegacyContextCard {
+  clientId: string;
+  systemCardType?: string;
+  systemCardData?: Readonly<Record<string, unknown>>;
+}
+
+export function collapseLegacyIdleGapCards<T extends object>(
+  items: readonly T[],
+  readCard: (item: T) => LegacyContextCard | undefined,
+): (T & { collapsedClientIds?: readonly string[] })[] {
+  const visible: (T & { collapsedClientIds?: readonly string[] })[] = [];
+  let previous: LegacyContextCard | undefined;
+  let collapsedClientIds: string[] | undefined;
+  for (const item of items) {
+    const card = readCard(item);
+    const current = card?.systemCardType === 'context-rebuild' && card.systemCardData?.reason === 'idle-gap'
+      ? card : undefined;
+    if (previous && current
+      && previous.systemCardData?.handoff === current.systemCardData?.handoff
+      && previous.systemCardData?.handoffCoverage === current.systemCardData?.handoffCoverage) {
+      collapsedClientIds ??= [];
+      collapsedClientIds.push(previous.clientId);
+      visible[visible.length - 1] = { ...item, collapsedClientIds };
+    } else {
+      visible.push(item);
+      collapsedClientIds = undefined;
+    }
+    previous = current;
+  }
+  return visible;
+}
+
+export interface WorkProcessFoldState {
+  openTail: number;
+  running: boolean;
+}
+
 export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
   isUserBoundary(item: TItem): boolean;
-  /** A recovery closes the interrupted attempt without requiring a final answer. */
   isContinuationBoundary?(item: TItem): boolean;
   isAnswer(item: TItem): boolean;
+  canPrependToAnswer?(item: TItem): boolean;
   isSealedAnswer(item: TItem): boolean;
   isCompactBoundary(item: TItem): boolean;
   isActivity(item: TItem): item is TChild;
-  /** Excludes running tasks, delivery prose and platform-specific persistent cards. */
   isArchivable(item: TItem): item is TChild;
   startTimestamp(item: TItem): number | null;
   endTimestamp(item: TItem): number | null;
   boundaryTimestamp(item: TItem | undefined): number | null;
-  /** Preserve each projection's treatment of reordered user rows. */
   userBoundaryEnd(item: TItem, previousEnd: number | null): number | null;
   createGroup(
     run: TChild[],
@@ -27,15 +61,16 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
     next: TItem | undefined,
     boundary: number | null,
   ): TItem;
-  /** Only the mobile plan projection currently needs a streaming flag on standalone cards. */
   activeStandalone?(item: TItem, afterCompletedBoundary: boolean): TItem;
+  createProcessFold?(
+    children: TItem[],
+    next: TItem | undefined,
+    boundary: number | null,
+    state: WorkProcessFoldState,
+  ): TItem;
+  foldAnswerTail?: boolean;
 }
 
-/**
- * Shared turn/answer grouping, independent of React, transport and source message shapes.
- * User rows and unloaded history gaps split turns; only the active tail stays streaming.
- * Input items retain their identity unless the platform decorates a standalone card.
- */
 export function groupWorkRuns<TItem, TChild extends TItem>(
   items: readonly TItem[],
   isSessionStreaming: boolean,
@@ -48,8 +83,6 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
   const flushTurn = (activeTail: boolean, resumed = false) => {
     if (turn.length === 0) return;
     if (activeTail && isSessionStreaming) {
-      // A new run's status can arrive before its user row. A durable done seal still
-      // closes the loaded work before it; only subsequent content may stay active.
       let completedIndex = -1;
       for (let index = turn.length - 1; index >= 0; index--) {
         if (adapter.isAnswer(turn[index]) && adapter.isSealedAnswer(turn[index])) {
@@ -92,10 +125,8 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
       start - previousEnd > HISTORY_GAP_SPLIT_MS
     ) {
       flushTurn(false);
-      // The user boundary on the far side of a gap cannot contribute to this duration.
       turnStart = null;
     }
-    // A recovery closes only the contiguous loaded turn, never work across a gap.
     if (adapter.isUserBoundary(item)) {
       flushTurn(false, adapter.isContinuationBoundary?.(item) === true);
       out.push(item);
@@ -105,7 +136,6 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
     }
     turn.push(item);
     const end = adapter.endTimestamp(item);
-    // Parallel tasks can finish out of order; missing timestamps must not erase the anchor.
     if (end !== null)
       previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
   }
@@ -113,7 +143,6 @@ export function groupWorkRuns<TItem, TChild extends TItem>(
   return out;
 }
 
-/** Active and legacy turns both fold contiguous activities, with different tail status. */
 function groupActivityRuns<TItem, TChild extends TItem>(
   items: readonly TItem[],
   turnStart: number | null,
@@ -132,19 +161,20 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   const out: TItem[] = [];
+  const groups = new Set<TItem>();
   let run: TChild[] = [];
   let runLastIndex = -1;
   let previousBoundary = turnStart;
   const flushRun = (next?: TItem) => {
     if (run.length === 0) return;
-    out.push(
-      adapter.createGroup(
-        run,
-        next,
-        active && runLastIndex > lastCompletedBoundary,
-        previousBoundary,
-      ),
+    const group = adapter.createGroup(
+      run,
+      next,
+      active && runLastIndex > lastCompletedBoundary,
+      previousBoundary,
     );
+    groups.add(group);
+    out.push(group);
     run = [];
   };
   for (let index = 0; index < items.length; index++) {
@@ -163,10 +193,63 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   flushRun();
+  return adapter.createProcessFold
+    ? foldProcessPhases(out, groups, turnStart, active, adapter)
+    : out;
+}
+
+function foldProcessPhases<TItem, TChild extends TItem>(
+  items: TItem[],
+  groups: ReadonlySet<TItem>,
+  turnStart: number | null,
+  active: boolean,
+  adapter: WorkRunGroupingAdapter<TItem, TChild>,
+): TItem[] {
+  const createFold = adapter.createProcessFold;
+  if (!createFold || groups.size === 0) return items;
+  const answer = new Set<number>();
+  let end = items.length - 1;
+  while (end >= 0 && !groups.has(items[end]) && !adapter.isAnswer(items[end])) end--;
+  for (; end >= 0 && !groups.has(items[end]) && adapter.isAnswer(items[end]); end--) answer.add(end);
+  const folds = (index: number) =>
+    groups.has(items[index]) || (!answer.has(index) && adapter.isArchivable(items[index]));
+  let lastWork = -1;
+  for (let index = items.length - 1; index >= 0 && lastWork < 0; index--) {
+    if (folds(index)) lastWork = index;
+  }
+
+  const out: TItem[] = [];
+  let start = 0;
+  const flush = (stop: number) => {
+    const children = items.slice(start, stop);
+    if (children.length === 0) return;
+    let openTail = 0;
+    if (answer.size === 0 && stop - 1 === lastWork && groups.has(children[children.length - 1])) {
+      openTail = 1;
+      while (openTail < children.length && !groups.has(children[children.length - 1 - openTail])) {
+        openTail++;
+      }
+    }
+    if (children.length < 2 || openTail >= children.length || !children.some((child) => groups.has(child))) {
+      out.push(...children);
+      return;
+    }
+    const boundary = start === 0 ? turnStart : adapter.boundaryTimestamp(items[start - 1]);
+    out.push(createFold(children, items[stop], boundary, {
+      openTail,
+      running: active && stop - 1 === lastWork,
+    }));
+  };
+  for (let index = 0; index < items.length; index++) {
+    if (folds(index)) continue;
+    flush(index);
+    out.push(items[index]);
+    start = index + 1;
+  }
+  flush(items.length);
   return out;
 }
 
-/** Seal-aware final answers remain visible; old histories fall back to the last answer. */
 function groupAnsweredTurn<TItem, TChild extends TItem>(
   items: readonly TItem[],
   turnStart: number | null,
@@ -184,10 +267,6 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
   if (lastAnswer < 0) return null;
 
   if (sealed.length > 0) {
-    // Background wake-ups (async agents, background shells) seal several SDK turns under
-    // one user row. Unless recovery supersedes this attempt, the last seal is its answer.
-    // Other seals stay visible only when their answer run carries a delivery, and then
-    // the whole run stays together so an intro is never split from its report.
     let segmentStart = 0;
     for (const sealedIndex of sealed) {
       let lastActivity = -1;
@@ -201,7 +280,8 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
       while (
         answerStart > lastActivity + 1 &&
         answerStart > segmentStart &&
-        adapter.isAnswer(items[answerStart - 1])
+        adapter.isAnswer(items[answerStart - 1]) &&
+        adapter.canPrependToAnswer?.(items[answerStart - 1]) !== false
       ) {
         answerStart--;
       }
@@ -235,7 +315,8 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
     if (lastActivity >= 0) {
       while (
         answerStart > lastActivity + 1 &&
-        adapter.isAnswer(items[answerStart - 1])
+        adapter.isAnswer(items[answerStart - 1]) &&
+        adapter.canPrependToAnswer?.(items[answerStart - 1]) !== false
       )
         answerStart--;
     }
@@ -244,27 +325,132 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
     }
   }
 
-  // Recovery has superseded the interrupted attempt. Its short progress prose belongs
-  // in the work fold even when the last activity never produced a final answer.
-  // Error/interaction cards and delivery prose still follow isArchivable.
   const out: TItem[] = [];
   let run: TChild[] = [];
   let previousBoundary = turnStart;
-  const flushRun = (next?: TItem) => {
-    if (run.length === 0) return;
-    out.push(adapter.createCompletedGroup(run, next, previousBoundary));
+  let beforeAnswer: {
+    index: number;
+    run: TChild[];
+    next: TItem;
+    boundary: number | null;
+    answerMs: number | null;
+  } | null = null;
+  const foldTail = (tail: TChild[]): boolean => {
+    const target = beforeAnswer;
+    if (target === null || target.answerMs === null || adapter.foldAnswerTail === false) return false;
+    for (const child of tail) {
+      const startMs = adapter.startTimestamp(child);
+      if (startMs === null || startMs > target.answerMs) return false;
+    }
+    out[target.index] = adapter.createCompletedGroup(
+      [...target.run, ...tail],
+      target.next,
+      target.boundary,
+    );
+    beforeAnswer = null;
+    return true;
+  };
+  const flushRun = (next?: TItem): TChild[] => {
+    const flushed = run;
     run = [];
+    if (flushed.length === 0) return flushed;
+    if (!foldTail(flushed)) {
+      out.push(adapter.createCompletedGroup(flushed, next, previousBoundary));
+    }
+    return flushed;
   };
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
     if (!answers.has(index) && adapter.isArchivable(item)) {
       run.push(item);
-    } else {
-      flushRun(item);
-      out.push(item);
-      previousBoundary = adapter.boundaryTimestamp(item);
+      continue;
     }
+    const groupIndex = out.length;
+    const flushed = flushRun(item);
+    const grouped = out.length > groupIndex;
+    out.push(item);
+    if (!answers.has(index)) {
+      beforeAnswer = null;
+    } else if (grouped) {
+      beforeAnswer = {
+        index: groupIndex,
+        run: flushed,
+        next: item,
+        boundary: previousBoundary,
+        answerMs: adapter.boundaryTimestamp(item),
+      };
+    } else if (beforeAnswer !== null) {
+      beforeAnswer.answerMs = adapter.boundaryTimestamp(item);
+    }
+    previousBoundary = adapter.boundaryTimestamp(item);
   }
   flushRun();
   return out;
+}
+
+
+export function groupTeammateProcess<T extends { key: string }>(
+  items: readonly T[],
+  adapter: {
+    isProgress(item: T): boolean;
+    isRecovery(item: T): boolean;
+    children(item: T): readonly T[] | undefined;
+    start(item: T): number | null;
+    end(item: T): number | null;
+    streaming(item: T): boolean;
+    create(children: T[], key: string, streaming: boolean, start: number | null, end: number | null): T;
+    isReply?(item: T): boolean;
+    isBoundaryStart?(item: T): boolean;
+    isHiddenBoundary?(item: T): boolean;
+  },
+): T[] {
+  const result: T[] = [];
+  let pending: T[] = [];
+  let previousEnd: number | null = null;
+  let anchor: string | undefined;
+  let boundaryStart: number | null = null;
+  const firstKey = (item: T): string => item.key.replace(/^work-(?:summary-)?/, '').replace(/^(?:msg|thinking|tools)-/, '');
+  const flush = (nextReplyStart: number | null = null) => {
+    if (!pending.length) return;
+    const starts = pending.map(adapter.start).filter((v): v is number => v !== null);
+    const hasLeadingGroupStart = Boolean(adapter.children(pending[0]!)) && adapter.start(pending[0]!) !== null;
+    if (!hasLeadingGroupStart && boundaryStart !== null && (!starts.length || boundaryStart <= Math.min(...starts))) {
+      starts.push(boundaryStart);
+    }
+    const minStart = starts.length ? Math.min(...starts) : null;
+    const ends = pending.map(adapter.end).filter((v): v is number => v !== null);
+    if (nextReplyStart !== null && (minStart === null || nextReplyStart >= minStart)) {
+      ends.push(nextReplyStart);
+    }
+    result.push(adapter.create(
+      pending,
+      `work-journal-${anchor ?? firstKey(pending[0]!)}`,
+      pending.some(adapter.streaming),
+      minStart,
+      ends.length ? Math.max(...ends) : null,
+    ));
+    pending = [];
+    boundaryStart = null;
+  };
+  for (const item of items) {
+    const start = adapter.start(item);
+    if (previousEnd !== null && start !== null && start - previousEnd > HISTORY_GAP_SPLIT_MS) {
+      flush();
+      anchor = undefined;
+      boundaryStart = null;
+    }
+    const hiddenBoundary = adapter.isHiddenBoundary?.(item) === true;
+    if (!hiddenBoundary && (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item))) {
+      pending.push(item);
+    } else {
+      flush(!hiddenBoundary && adapter.isReply?.(item) ? start : null);
+      if (!hiddenBoundary) result.push(item);
+      anchor = item.key;
+      boundaryStart = hiddenBoundary || adapter.isBoundaryStart?.(item) ? start : null;
+    }
+    const end = adapter.end(item);
+    if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
+  }
+  flush();
+  return result;
 }

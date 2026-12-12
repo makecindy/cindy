@@ -1,7 +1,3 @@
-/**
- * textOneshotPinOptions.test.ts — 快问快答目录钉的编码、清单构建与声明解析。
- */
-
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
 
@@ -42,6 +38,16 @@ describe('encodeCatalogPin / decodeCatalogPin', () => {
       agentKind: 'codex',
       model: 'codex/gpt-5.5',
     });
+    expect(decodeCatalogPin(encodeCatalogPin('custom-1', 'claude-code', 'qwen3:8b'))).toEqual({
+      providerId: 'custom-1',
+      agentKind: 'claude-code',
+      model: 'qwen3:8b',
+    });
+    expect(decodeCatalogPin(encodeCatalogPin('opencode-go', 'pi', 'step-5-preview-free'))).toEqual({
+      providerId: 'opencode-go',
+      agentKind: 'pi',
+      model: 'step-5-preview-free',
+    });
     expect(decodeCatalogPin('cat:custom-1:claude-code:qwen3:8b')).toEqual({
       providerId: 'custom-1',
       agentKind: 'claude-code',
@@ -68,8 +74,9 @@ describe('encodeCatalogPin / decodeCatalogPin', () => {
       'cat:xd:codex',
       'cat::codex:m',
       'cat:xd::m',
-      'cat:xd:pi:m',
       'cat:xd:codex:',
+      'cat:xd:unknown-agent:m',
+      'remote-cat:other:cat:xd:codex:m',
     ]) {
       expect(decodeCatalogPin(bad), bad).toBeNull();
     }
@@ -82,7 +89,7 @@ describe('buildTextOneshotPinOptions', () => {
       catalogOf(
         provider({
           id: 'xd',
-          name: 'Cindy Gateway',
+          name: 'Cindy AI · 心动',
           models: { codex: [chat('codex/gpt-5.5', { name: 'GPT 5.5 折扣' })] },
         }),
         provider({
@@ -99,8 +106,8 @@ describe('buildTextOneshotPinOptions', () => {
     expect(options).toEqual([
       {
         id: 'cat:xd:codex:codex/gpt-5.5',
-        label: 'Codex · GPT 5.5 折扣 · Cindy AI',
-        group: 'Cindy AI',
+        label: 'Codex · GPT 5.5 折扣 · Cindy AI · 心动',
+        group: 'Cindy AI · 心动',
         providerId: 'xd',
         agentKind: 'codex',
         modelId: 'codex/gpt-5.5',
@@ -175,11 +182,7 @@ describe('buildTextOneshotPinOptions', () => {
               chat('gpt-plain'),
               chat('img-1', { mode: 'image_generation' }),
               chat('codex/gpt-5.5', { mode: 'responses' }),
-              // mode 缺省 + group 是已知非聊天分类:权威判据(isChatEligible)拒,
-              // 自建宽判据曾会放行进钉档清单(钉死不回落 = 恒失败)。
               chat('seedream-5', { group: 'image' }),
-              // mode/group 都缺、id 也不认识的条目:权威判据按厂商兜底组**放行**
-              // (宁放勿拦,与新建对话清单同口径),这里如实锁定该行为。
               chat('mystery-1'),
             ],
           },
@@ -194,29 +197,34 @@ describe('buildTextOneshotPinOptions', () => {
     ]);
   });
 
-  it('pi-only 供应商与缺 routing 的 agent 不进清单', () => {
+  it('pi 档:缺 routing 不进清单;声明完整的 pi runtime 声明即出线(含 anthropic-messages)', () => {
     const options = buildTextOneshotPinOptions(
       catalogOf(
         provider({ id: 'pi-prov', agents: ['pi'], models: { pi: [chat('pi-m')] as never } }),
         provider({
-          id: 'half',
+          id: 'pi-full',
           source: 'user',
-          agents: ['codex', 'claude-code'],
-          routing: { codex: { upstream: 'https://up.example.com', authStrategy: 'api-key-header' } },
-          models: {
-            codex: [chat('gpt-m-codex', { group: 'custom:half' })],
-            'claude-code': [chat('m-cc', { group: 'custom:half' })],
-          },
+          agents: ['pi'],
+          routing: { pi: { upstream: 'https://up.example.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+          models: { pi: [chat('pi-m', { group: 'custom:pi-full' })] },
+        }),
+        provider({
+          id: 'pi-anthropic',
+          source: 'user',
+          agents: ['pi'],
+          routing: { pi: { upstream: 'https://up.example.com', authStrategy: 'api-key-header', wireProtocol: 'anthropic-messages' } },
+          models: { pi: [chat('pi-m2', { group: 'custom:pi-anthropic' })] },
         }),
       ),
       undefined,
     );
-    expect(options.map((o) => o.id)).toEqual(['cat:half:codex:gpt-m-codex']);
+    expect(options.map((o) => [o.id, o.agentSuffix])).toEqual([
+      ['cat:pi-full:pi:pi-m', 'Pi'],
+      ['cat:pi-anthropic:pi:pi-m2', 'Pi'],
+    ]);
   });
 
   it('自定义供应商:routing 禁用 / 鉴权策略不支持 / 缺上游 → 排除;结构完整 → 收', () => {
-    // group 镜像 buildUserProvider 的 custom:<id>:未知组 + 用户供应商 = 用户显式
-    // 配置的对话模型,权威判据直接放行(不再吃 id 启发式)。
     const custom = (id: string, routing: Provider['routing']) =>
       provider({
         id,
@@ -250,9 +258,7 @@ describe('buildTextOneshotPinOptions', () => {
   });
 
   it('自定义供应商 wire 与执行侧出线不一致的组合不进清单', () => {
-    // 执行侧:claude-code 恒发 anthropic-messages;codex 发不出 anthropic-messages
-    // (会被静默当 responses)。配置错线的组合钉上恒失败,清单提前过滤。
-    const custom = (id: string, agentKind: 'codex' | 'claude-code', wireProtocol?: string) =>
+    const custom = (id: string, agentKind: 'codex' | 'claude-code' | 'pi', wireProtocol?: string) =>
       provider({
         id,
         source: 'user',
@@ -273,6 +279,11 @@ describe('buildTextOneshotPinOptions', () => {
         custom('cx-chat', 'codex', 'openai-chat'),
         custom('cx-anthropic', 'codex', 'anthropic-messages'),
         custom('cx-default', 'codex'),
+        custom('cx-google', 'codex', 'google-generative-ai'),
+        custom('pi-chat', 'pi', 'openai-chat'),
+        custom('pi-anthropic', 'pi', 'anthropic-messages'),
+        custom('pi-google', 'pi', 'google-generative-ai'),
+        custom('pi-default', 'pi'),
       ),
       undefined,
     );
@@ -280,6 +291,9 @@ describe('buildTextOneshotPinOptions', () => {
       'cat:cc-anthropic:claude-code:m',
       'cat:cx-chat:codex:m',
       'cat:cx-default:codex:m',
+      'cat:pi-chat:pi:m',
+      'cat:pi-anthropic:pi:m',
+      'cat:pi-default:pi:m',
     ]);
   });
 
@@ -349,14 +363,12 @@ describe('buildTextOneshotPinOptions', () => {
       provider({ id: 'xd', name: 'GW', models: { codex: [chat('gpt-a')] } }),
       provider({ id: 'xai', name: 'xAI', models: { codex: [chat('grok-4')] } }),
     );
-    // 缺省(未传/空排序):xd 提到最前,其余保持目录序。
     expect(
       buildTextOneshotPinOptions(catalog, undefined).map((o) => o.providerId),
     ).toEqual(['xd', 'openai', 'xai']);
     expect(
       buildTextOneshotPinOptions(catalog, undefined, []).map((o) => o.providerId),
     ).toEqual(['xd', 'openai', 'xai']);
-    // 用户显式排序(设置页拖拽的那份)全听用户的。
     expect(
       buildTextOneshotPinOptions(catalog, undefined, ['xai', 'openai']).map((o) => o.providerId),
     ).toEqual(['xai', 'openai', 'xd']);
@@ -416,7 +428,6 @@ describe('buildTextOneshotPinOptions', () => {
     expect(
       buildTextOneshotPinOptions(catalog, undefined, undefined, onlyXd).map((o) => o.providerId),
     ).toEqual(['xd']);
-    // 同名模型两家都有:xd 未配置 → 落到 openai;openai 也未配置 → xai。
     const noXd = (p: Provider) => p.id !== 'xd';
     expect(resolveOneshotCatalogModel(catalog, undefined, 'gpt-5.5', undefined, noXd)).toEqual({
       providerId: 'openai',
@@ -446,7 +457,6 @@ describe('resolveOneshotCatalogModel', () => {
       agentKind: 'codex',
       model: 'codex/gpt-5.5',
     });
-    // 停用是 (供应商,模型) 粒度:xd 的该模型在两个 agent 下同灭,落到下一供应商。
     expect(
       resolveOneshotCatalogModel(catalog, { disabledModels: { 'xd:codex/gpt-5.5': true } }, 'codex/gpt-5.5'),
     ).toEqual({ providerId: 'openai', agentKind: 'codex', model: 'codex/gpt-5.5' });

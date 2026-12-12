@@ -52,7 +52,6 @@ describe('Bot runtime restart', () => {
     expect(sendToSessionLocks.has('hung-restart')).toBe(true);
     expect(deps.rebuild).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
-    // Other teammates continue normally throughout the hung close.
     await withSendToSessionLock('other-bot', send);
     settle();
     await vi.advanceTimersByTimeAsync(0);

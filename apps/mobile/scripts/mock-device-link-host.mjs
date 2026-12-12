@@ -13,8 +13,6 @@ const DEFAULT_DEVICE_NAME = 'XDMaker Mock Mac';
 const DEFAULT_SESSION_ID = 'mock-session-1';
 const MOCK_WORKTREE_BRANCHES = ['main', 'feature/mobile-worktree', 'release/mobile'];
 
-// 日志脱敏:session id 可能来自 env / 真实本地 db,只打印首尾预览,不落明文
-// (CodeQL js/clear-text-logging)。
 function idPreview(value) {
   const s = String(value ?? '');
   if (s.length <= 8) return s;
@@ -60,7 +58,7 @@ if (options.dryRun) {
   console.log(`- device-link api base: ${deviceLinkApiBase}`);
   console.log(`- device id: ${deviceId}`);
   console.log(`- device name: ${deviceName}`);
-  console.log(`- session id: ${idPreview(state.sessionId ?? sessionId)}`); // lgtm[js/clear-text-logging]
+  console.log(`- session id: ${idPreview(state.sessionId ?? sessionId)}`);
   console.log(`- source: ${realDbPath ? 'real-db' : `mock:${scenario}`}`);
   if (realDbPath) {
     console.log(`- real db: ${state.realDb?.dbPath ?? realDbPath}`);
@@ -261,7 +259,7 @@ async function handleInvoke(controllerId, channel, args) {
       maybeThrowVisualSessionFailure(targetSessionId);
       const list = state.pendingInteractions.get(targetSessionId) ?? [];
       if (debug) {
-        console.error(`[mock-device-link-host] pending sessionId=${idPreview(targetSessionId)} count=${list.length}`); // lgtm[js/clear-text-logging]
+        console.error(`[mock-device-link-host] pending sessionId=${idPreview(targetSessionId)} count=${list.length}`);
       }
       return list;
     }
@@ -328,6 +326,8 @@ async function handleInvoke(controllerId, channel, args) {
       return patchAndBroadcast(String(args[0] ?? sessionId), { effort: String(args[1] ?? '') });
     case 'maker:set-permission-mode':
       return patchAndBroadcast(String(args[0] ?? sessionId), { permissionMode: String(args[1] ?? '') });
+    case 'maker:set-plan-mode':
+      return patchAndBroadcast(String(args[0] ?? sessionId), { planModeEnabled: args[1] === true });
     case 'maker:set-fast-mode':
       return patchAndBroadcast(String(args[0] ?? sessionId), { fastMode: args[1] === true });
     case 'maker:set-extra-dirs':
@@ -336,7 +336,22 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:get-context-usage':
       return { contextTokens: 12_000, maxContextTokens: 200_000, percent: 0.06 };
     case 'maker:fork':
-      return forkSession(String(args[0] ?? sessionId));
+      if (args[0] && typeof args[0] === 'object') {
+        if (args[0].action === 'capabilities') {
+          return { forkRequestVersion: 1, historyHandoff: true };
+        }
+        if (args[0].action === 'create' || args[0].action === 'status') {
+          return handleForkRequest(args[0]);
+        }
+        const error = new Error('[INVALID_PARAMS] Invalid fork request');
+        error.code = 'INVALID_PARAMS';
+        throw error;
+      }
+      return forkSession(String(args[0] ?? sessionId), {
+        messageClientId: typeof args[1] === 'string' ? args[1] : undefined,
+      });
+    case 'maker:input:session-reference-capability':
+      return { supported: true, version: 1 };
     case 'maker:rewind:preview':
       return { canRewind: true, filesChanged: [], insertions: 0, deletions: 0 };
     case 'maker:rewind:commit':
@@ -362,7 +377,10 @@ async function handleInvoke(controllerId, channel, args) {
     case 'worktree:create':
       return createMockWorktree(args[0]);
     case 'worktree:discard-precreated':
+    case 'worktree:cancel-precreated':
       return discardMockPrecreatedWorktree(args[0]);
+    case 'worktree:removal-preview':
+      return { hasWorktree: false, dirty: false };
     case 'text-file:read-preview':
       return readTextFilePreview(args[0]?.filePath);
     case 'maker:schedule:list':
@@ -422,8 +440,6 @@ async function handleInvoke(controllerId, channel, args) {
         audioBytes: 4096,
       };
     case 'device-link:voice:credential-sync': {
-      // 与 desktop dispatch 语义对齐:穿透 credential 同步已下线,手机语音改走
-      // Cindy 官方托管服务;旧手机据此拿到可读错误而不是 CHANNEL_NOT_ALLOWED。
       const err = new Error('手机语音输入已改用 Cindy 官方语音服务,请升级手机版。');
       err.code = 'VOICE_CREDENTIAL_SYNC_REMOVED';
       throw err;
@@ -974,12 +990,10 @@ function resolveRealDbPath(dbPath, Database) {
       const stat = fs.statSync(candidate);
       scored.push({ path: candidate, sessionCount, messageCount, mtimeMs: stat.mtimeMs });
     } catch {
-      // Ignore unrelated SQLite files or old DBs that do not match the current schema.
     } finally {
       try {
         db?.close();
       } catch {
-        // best effort
       }
     }
   }
@@ -1276,11 +1290,6 @@ function listMessages(id, opts = {}) {
   return filtered.slice(-limit);
 }
 
-/**
- * Native E2E does not create real git directories, but the worktree fixture mirrors the
- * Desktop IPC response shapes and ownership transition closely enough to exercise the
- * mobile two-step flow: pre-create a worktree, then claim it with maker:create-session.
- */
 function createMockWorktreeState(mockState) {
   const baseRepos = new Set(
     mockState.sessions
@@ -1514,8 +1523,6 @@ async function enqueueMessage(controllerId, id, queued) {
 }
 
 function createSession(opts = {}) {
-  // 对齐真实被控端 readCreateSessionOpts:控制端预生成的 id 原样采用(maker-core
-  // 对 provided id 幂等),缺省才由 mock 生成——新建会话乐观管线依赖这一契约。
   const id = typeof opts?.id === 'string' && opts.id ? opts.id : `mock-created-${Date.now()}`;
   const workingDir = typeof opts?.workingDir === 'string' ? opts.workingDir : '/tmp/xdt-maker-mobile-e2e';
   const precreatedWorktree = mockWorktree.bySessionId.get(id);
@@ -1548,6 +1555,33 @@ function createSession(opts = {}) {
 }
 
 function agentCapabilities(agentKind) {
+  const hostFlags = {
+    planMode: { supported: true },
+    supportsSessionAgentSwitch: true,
+    supportsModelWindowSwitchGuard: true,
+    supportsSessionAgentSwitchCas: true,
+    supportsRemoteModelWindowRebuild: true,
+    supportsQueueHeadRetry: true,
+    supportsOrcaWorkerPermissionMode: true,
+    supportsOrcaWorkerUpdate: true,
+    supportsDeferredOrcaUiAssignment: true,
+    supportsOrcaWorkerAgentDevice: true,
+    supportsOrcaWorkerModelGroup: true,
+    supportsSideChatChildId: true,
+    supportsOrcaAgentRelocation: true,
+    supportsOrcaRemoteWorkerAgentRelocation: true,
+    supportsScheduleIntervalNullClear: true,
+    supportsSchedulePreRunHook: true,
+    supportsScheduleDesktopNotification: true,
+    supportsScheduleModelSelection: true,
+    supportsScheduleAgentDeviceSelection: true,
+    supportsSchedulePrTrigger: true,
+    supportsScheduleWebhookTrigger: true,
+    supportsSchedulePluginEventTrigger: true,
+    supportsScheduleWebhookMaxRuns: true,
+    supportsScheduleModelGroup: true,
+    supportsRemoteScheduleDirectoryCheck: true,
+  };
   if (agentKind === 'codex') {
     return {
       availableModels: [{
@@ -1568,7 +1602,7 @@ function agentCapabilities(agentKind) {
         { id: 'ask', displayName: 'Ask' },
         { id: 'acceptEdits', displayName: 'Accept Edits' },
       ],
-      supportsSessionAgentSwitch: true,
+      ...hostFlags,
     };
   }
   return {
@@ -1601,9 +1635,10 @@ function agentCapabilities(agentKind) {
     permissionModes: [
       { id: 'ask', displayName: 'Ask' },
       { id: 'acceptEdits', displayName: 'Accept Edits' },
-      { id: 'plan', displayName: 'Plan' },
+      { id: 'auto', displayName: 'Auto Approval' },
+      { id: 'bypassPermissions', displayName: 'Full Access' },
     ],
-    supportsSessionAgentSwitch: true,
+    ...hostFlags,
   };
 }
 
@@ -1715,14 +1750,65 @@ function applyPendingAgentSwitchIntent(id) {
   });
 }
 
-function forkSession(id) {
+function forkReceipts() {
+  state.forkReceipts ??= new Map();
+  return state.forkReceipts;
+}
+
+function forkSession(id, opts = {}) {
   const source = getSession(id);
-  const forked = { ...source, id: `mock-fork-${Date.now()}`, title: `Fork of ${source.title}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const seq = (state.forkSeq = (state.forkSeq ?? 0) + 1);
+  const target = opts.target;
+  const agentKind = target?.agentKind
+    ? (target.agentKind === 'claude-code' ? 'cc' : target.agentKind)
+    : source.agentKind;
+  const nowIso = new Date().toISOString();
+  const forked = {
+    ...source,
+    id: `mock-fork-${Date.now()}-${seq}`,
+    title: `Fork of ${source.title}`,
+    parentSessionId: source.id,
+    ...(typeof opts.messageClientId === 'string' && opts.messageClientId ? { forkedAtMessageId: opts.messageClientId } : {}),
+    agentKind,
+    ...(target?.model ? { model: target.model } : {}),
+    ...(target && 'providerId' in target ? { providerId: target.providerId } : {}),
+    ...(target?.effort !== undefined ? { effort: target.effort } : {}),
+    ...(target?.fastMode !== undefined ? { fastMode: target.fastMode } : {}),
+    ...(target && 'agentDeviceId' in target ? { agentDeviceId: target.agentDeviceId } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
   state.sessions.unshift(forked);
-  state.messages.set(forked.id, [...(state.messages.get(id) ?? [])]);
+  state.messages.set(forked.id, [...(state.messages.get(source.id) ?? [])]);
   state.projections.set(forked.id, emptyProjection(forked.id));
   broadcast('local-db:sessions:created', { sessionId: forked.id });
   return forked;
+}
+
+function handleForkRequest(req) {
+  const requestId = typeof req.requestId === 'string' ? req.requestId : '';
+  const sourceSessionId = typeof req.sourceSessionId === 'string' && req.sourceSessionId ? req.sourceSessionId : sessionId;
+  const messageClientId = typeof req.messageClientId === 'string' ? req.messageClientId : '';
+  const target = req.target;
+  const fingerprint = JSON.stringify([sourceSessionId, messageClientId, target ?? null]);
+  const existing = requestId ? forkReceipts().get(requestId) : undefined;
+  if (existing) {
+    if (existing.fingerprint !== fingerprint) {
+      const error = new Error('[INVALID_PARAMS] Fork request does not match its original source, message or target');
+      error.code = 'INVALID_PARAMS';
+      throw error;
+    }
+    return existing.receipt;
+  }
+  if (req.action === 'status') return { state: 'not-sent' };
+  const forked = forkSession(sourceSessionId, { messageClientId, target });
+  const receipt = {
+    state: 'complete',
+    session: forked,
+    outcome: target ? 'history-handoff' : 'native',
+  };
+  if (requestId) forkReceipts().set(requestId, { fingerprint, receipt });
+  return receipt;
 }
 
 function projectionFor(id) {
@@ -2045,7 +2131,7 @@ function maybeScheduleVisualTransition(controllerId, topic) {
 
 function maybeThrowVisualSessionFailure(targetSessionId) {
   if (debug) {
-    console.error(`[mock-device-link-host] maybe visual failure scenario=${scenario} target=${idPreview(targetSessionId)}`); // lgtm[js/clear-text-logging]
+    console.error(`[mock-device-link-host] maybe visual failure scenario=${scenario} target=${idPreview(targetSessionId)}`);
   }
   if (scenario !== 'visual' || targetSessionId !== 'visual-offline') return;
   const err = new Error('[NOT_CONNECTED] visual offline fixture');
@@ -2264,7 +2350,6 @@ function normalizeBaseUrl(value) {
   return value.trim().replace(/\/$/, '');
 }
 
-// deriveDeviceLinkApiBase 收敛至共享 lib(仅本地 3333→3335 端口推导;生产域名分支已随 apiBaseUrl 退役删除)
 import { deriveDeviceLinkApiBase } from './lib/device-link-base.mjs';
 
 function sleep(ms) {

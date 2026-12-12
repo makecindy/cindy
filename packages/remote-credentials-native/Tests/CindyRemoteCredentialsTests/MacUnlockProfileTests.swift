@@ -1,8 +1,9 @@
 #if os(macOS)
+import ApplicationServices
 import XCTest
 @testable import CindyRemoteCredentials
 
-final class MacUnlockProfileTests: XCTestCase {
+@MainActor final class MacUnlockProfileTests: XCTestCase {
   private func node(_ parent: Int?, _ role: String, _ identifier: String = "", subrole: String = "",
     matches: Bool = false, enabled: Bool = true, writable: Bool = false, press: Bool = false) -> MacUnlockProfile.Node {
     .init(parent: parent, role: role, subrole: subrole, identifier: identifier,
@@ -24,7 +25,6 @@ final class MacUnlockProfileTests: XCTestCase {
     XCTAssertEqual(try MacUnlockProfile.selectWindow([valid, empty]), 0)
     let collapsed = [node(nil, "AXWindow", "login"), node(0, "AXStaticText", "FocusedUser", matches: true)]
     XCTAssertEqual(try MacUnlockProfile.selectWindow([empty, collapsed]), 1)
-    // A button need not exist yet; selection must survive its later appearance.
     XCTAssertEqual(try MacUnlockProfile.selectWindow([empty, Array(valid.dropLast())]), 1)
   }
   func testRejectsAmbiguousOrUnavailableDisplaySurfaces() {
@@ -72,7 +72,6 @@ final class MacUnlockProfileTests: XCTestCase {
     XCTAssertEqual(try MacUnlockProfile.presentationLabel(collapsed), 1)
     XCTAssertThrowsError(try MacUnlockProfile.presentationLabel(valid))
     for id in ["ResetPasswordTitle", "ResetUsingRecoveryButton"] {
-      // Passive recovery help beside the normal secure login field is not a recovery dialog.
       XCTAssertNoThrow(try MacUnlockProfile.selectField(valid + [node(0, "AXButton", id)]))
       XCTAssertEqual(try MacUnlockProfile.select(valid + [node(0, "AXButton", id)]).submit, 4)
       XCTAssertThrowsError(try MacUnlockProfile.selectField([node(nil, "AXWindow", "login"), node(0, "AXButton", id)]))
@@ -104,6 +103,115 @@ final class MacUnlockProfileTests: XCTestCase {
     XCTAssertThrowsError(try MacUnlockProfile.select(nodes))
     nodes = valid; nodes[4] = node(1, "AXButton", "LUIBUTTON_GO", enabled: false, press: true)
     XCTAssertThrowsError(try MacUnlockProfile.select(nodes))
+  }
+
+  func testSubmitOnceWithTrace() async throws {
+    let h = SubmissionHarness(valid: valid)
+    try await h.run()
+    XCTAssertEqual(h.writes, 1)
+    XCTAssertEqual(h.presses, 1)
+    XCTAssertTrue(h.events.contains("finalCheck:success"))
+    XCTAssertTrue(h.events.contains("press:success"))
+    XCTAssertTrue(h.events.contains("wait:success"))
+  }
+  func testFinalCheckFailureNoPress() async {
+    for mode in 0...2 {
+      let h = SubmissionHarness(valid: valid)
+      if mode == 0 { h.currentErrorAt = 5 }
+      if mode == 1 { h.validateErrorAt = 3 }
+      if mode == 2 { h.finalElements = [0, 1, 2, 3, 99] }
+      do {
+        try await h.run()
+        XCTFail("expected final check to fail")
+      } catch {}
+      XCTAssertEqual(h.writes, 1)
+      XCTAssertEqual(h.presses, 0)
+      XCTAssertTrue(h.events.contains(mode == 0 ? "finalCheck:cancelled" : "finalCheck:failed"))
+    }
+  }
+  func testCannotCompleteNoRepress() async throws {
+    let h = SubmissionHarness(valid: valid)
+    h.pressStatus = .cannotComplete
+    try await h.run()
+    XCTAssertEqual(h.presses, 1)
+    XCTAssertTrue(h.events.contains("press:cannotComplete"))
+    XCTAssertTrue(h.events.contains("wait:success"))
+  }
+  func testWaitTimeoutNoRepress() async {
+    let h = SubmissionHarness(valid: valid)
+    h.unlockOnPress = false
+    do {
+      try await h.run()
+      XCTFail("expected unlock timeout")
+    } catch {}
+    XCTAssertEqual(h.presses, 1)
+    XCTAssertTrue(h.events.contains("wait:failed"))
+  }
+  func testCancelAfterPressNoRepress() async {
+    let h = SubmissionHarness(valid: valid)
+    h.currentErrorAt = 6
+    do {
+      try await h.run()
+      XCTFail("expected cancellation while waiting")
+    } catch {}
+    XCTAssertEqual(h.presses, 1)
+    XCTAssertTrue(h.events.contains("wait:cancelled"))
+  }
+  func testMissingButtonNoPress() async {
+    let h = SubmissionHarness(valid: valid)
+    h.snapshots = [Array(valid.dropLast()), Array(valid.dropLast())]
+    do {
+      try await h.run()
+      XCTFail("expected submit button timeout")
+    } catch {}
+    XCTAssertEqual(h.writes, 1)
+    XCTAssertEqual(h.presses, 0)
+    XCTAssertTrue(h.events.contains("button:failed"))
+  }
+}
+
+@MainActor
+private final class SubmissionHarness {
+  var snapshots: [[MacUnlockProfile.Node]]
+  var elements: [[Int]]
+  var finalElements: [Int]?
+  var currentErrorAt: Int?
+  var validateErrorAt: Int?
+  var pressStatus = AXError.success
+  var unlockOnPress = true
+  var writes = 0, presses = 0, currentCalls = 0, validateCalls = 0
+  var time = 0.0
+  var unlocked = false
+  var events: [String] = []
+  init(valid: [MacUnlockProfile.Node]) {
+    let fieldOnly = Array(valid.dropLast())
+    let nodes = [fieldOnly, fieldOnly, valid, valid]
+    snapshots = nodes
+    elements = nodes.indices.map { Array(0..<nodes[$0].count) }
+  }
+  func run() async throws {
+    try await MacUnlockSubmission.run(
+      field: 3,
+      current: {
+        currentCalls += 1
+        if currentCalls == currentErrorAt { throw CredentialError.cancelled }
+      },
+      validate: {
+        let call = validateCalls
+        validateCalls += 1
+        if call == validateErrorAt { throw CredentialError.unlockUnavailable }
+        let index = min(call, snapshots.count - 1)
+        if call == 3, let finalElements { return (finalElements, snapshots[index]) }
+        return (elements[index], snapshots[index])
+      },
+      same: ==,
+      write: { _ in writes += 1; return .success },
+      press: { _ in presses += 1; unlocked = unlockOnPress; return pressStatus },
+      unlocked: { unlocked },
+      record: { stage, result in events.append("\(stage.rawValue):\(result.rawValue)") },
+      now: { time },
+      sleep: { time += Double($0) / 1_000_000_000 }
+    )
   }
 }
 #endif

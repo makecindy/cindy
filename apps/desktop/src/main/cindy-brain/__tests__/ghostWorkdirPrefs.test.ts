@@ -1,9 +1,3 @@
-/**
- * ghostWorkdirPrefs.test.ts — 目录级禁用偏好的纯函数单测(normalize +
- * 目录键归一化)。写路径 roundtrip 与生效链路(花名册/清单过滤、ghost_call
- * 兜底)见 mcp-integrations/__tests__/ghostWorkdirGate.test.ts。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

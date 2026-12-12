@@ -20,7 +20,6 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 
-/** Capture before the remote read, never when the eventual snapshot is written. */
 export function remoteHistoryCacheWriter(deviceId: string, sessionId: string) {
   const owner = getDataOwnerGeneration();
   const token = sessionCacheInvalidationToken(sessionId);
@@ -36,8 +35,6 @@ export function remoteHistoryCacheWriter(deviceId: string, sessionId: string) {
       snapshot.error
     )
       return;
-    // A page can be ready while its expanded work is still refreshing. Do not
-    // replace the last usable mirror with a projection whose detail is omitted.
     const currentDetails = currentRemoteHistoryDetails(snapshot);
     if (historyWorkSummaries(snapshot.items).some((summary) =>
       snapshot.expanded.has(summary.key) && !currentDetails.has(summary.key))) return;

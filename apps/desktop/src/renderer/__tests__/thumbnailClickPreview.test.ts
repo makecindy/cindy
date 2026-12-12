@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * attachment-thumb-click (2026-04-19), PR #6196 thread PRRT_kwDOTgdRUs6tKu23.
- * Production entry: mount ComposerAttachments.ThumbnailStrip and click its real
- * preview/remove buttons; observe the selected lightbox's source/path/name or
- * the removal callback without a preview or bubbled click.
- * The removed source guard and existing file-card/lightbox tests never exercised
- * this tray. Minimal inputs: one cached image, one .txt file and their remove
- * buttons. tier: unit (jsdom); no disk, Electron or editor runtime is needed.
- * Restore this module's original path because no existing component harness
- * mounts ThumbnailStrip; do not add these cases to the source-only guard files.
- * Standalone: pnpm exec vitest run src/renderer/__tests__/thumbnailClickPreview.test.ts
- * --maxWorkers=1: 3 passed, 2.04 s wall (Vitest 1.14 s; tests 122 ms), 2026-10-16.
- */
 import { createElement } from 'react';
 import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -19,8 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ThumbnailStrip } from '../components/new-chat/ComposerAttachments';
 import type { AttachedFile } from '../lib/fileTypes';
 
-// These adapters expose the lightbox boundary's actual props as DOM. Routing,
-// preview state and click handling all remain in the real ThumbnailStrip.
 vi.mock('@/components/chat/ImageLightbox', () => ({
   ImageLightbox: ({ src, onClose }: { src: string; onClose: () => void }) =>
     createElement('div', { role: 'dialog', 'aria-label': 'image preview' },
@@ -33,7 +18,6 @@ vi.mock('@/components/chat/TextLightbox', () => ({
   }) => createElement('div', { role: 'dialog', 'aria-label': fileName },
     createElement('output', null, filePath),
     createElement('button', { onClick: onClose }, 'Close preview')),
-  // Size formatting is outside this preview-routing regression.
   formatBytes: vi.fn(() => 'fixture size'),
 }));
 vi.mock('@/components/chat/ImageHoverPreview', () => ({ ImageHoverPreview: () => null }));
@@ -41,8 +25,6 @@ vi.mock('../components/new-chat/AttachmentTypeThumb', () => ({ AttachmentTypeThu
 vi.mock('@/hooks/useStableTranslation', () => ({
   useStableTranslation: () => ({ t: (key: string) => key }),
 }));
-// Keep the real shouldOpenTextLightbox extension decision, replacing only its
-// external error/remote-opening dependencies (unused for the .txt fixture).
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/lib/remoteFileOpen', () => ({ openRemoteChatFile: vi.fn() }));

@@ -66,7 +66,6 @@ function createFallbackCapture(rate: number): Capture {
   const output: number[] = [];
   const engine = new WebMicAudioEngine({ workletUrl: '', chunkMs: 40 });
   engine.onPcm16k(({ pcm16k }) => output.push(...new Int16Array(pcm16k)));
-  // Feed the same boundary as ScriptProcessorNode. No device or browser is needed.
   const fallback = engine as unknown as {
     handleInputFrame: (input: Float32Array, sourceRate: number) => void;
   };
@@ -87,7 +86,6 @@ function feedChunks(capture: Capture, input: Float32Array, sizes: number[]): voi
   }
 }
 
-// Offline oracle uses absolute positions, independent of streaming carry/state.
 function expectedPcm(input: Float32Array, rate: number): number[] {
   const ratio = rate / 16_000;
   const count = rate === 16_000 ? input.length : Math.ceil((input.length - 1) / ratio);
@@ -129,7 +127,6 @@ describe.each([
         feedChunks(capture, input, sizes);
         await capture.drain();
         expect(capture.output).toHaveLength(expected.length);
-        // At most one PCM unit of rounding error from fractional-rate accumulation.
         const error = Math.max(...capture.output.map((value, i) => Math.abs(value - expected[i])));
         expect(error).toBeLessThanOrEqual(1);
       }
@@ -142,7 +139,6 @@ describe.each([
     const original = input.slice();
     capture.feed(input);
     expect(input).toEqual(original);
-    // The browser may overwrite its input buffer on the next render quantum.
     input.fill(-1);
     await capture.drain();
     expect(capture.output).toEqual(expectedPcm(original, 16_000));

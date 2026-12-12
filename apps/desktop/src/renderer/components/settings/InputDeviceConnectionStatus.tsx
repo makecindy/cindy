@@ -2,12 +2,6 @@ import { cn } from '@/lib/utils';
 
 export type InputDeviceConnectionTone = 'connected' | 'error' | 'neutral';
 
-/**
- * Shared connection status for input-device rows (Work Louder, Xbox, …).
- *
- * DESIGN.md treats these as Micro Label status badges, and status dots are the
- * sanctioned way to carry hue. One device must not invent a text-only variant.
- */
 export function InputDeviceConnectionStatus({
   label,
   tone,

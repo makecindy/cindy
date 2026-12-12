@@ -33,4 +33,27 @@ describe('rich content admission', () => {
     const other = new RichContentRuntime();
     cache.set('a', '123'); expect(other.get('a')).toBeUndefined();
   });
+  it('clears pending admission timers without discarding cached measurements and bounds active slots', () => {
+    vi.useFakeTimers();
+    const runtime = new RichContentRuntime();
+    runtime.set('height', '320');
+    const pending = vi.fn();
+    runtime.request(pending);
+    runtime.clearPending();
+    vi.runAllTimers();
+    expect(pending).not.toHaveBeenCalled();
+    expect(runtime.get('height')).toBe('320');
+
+    const granted: string[] = [];
+    const releaseA = runtime.requestSlot('table-body', 'a', 2, () => granted.push('a'));
+    const releaseB = runtime.requestSlot('table-body', 'b', 2, () => granted.push('b'));
+    const releaseC = runtime.requestSlot('table-body', 'c', 2, () => granted.push('c'));
+    vi.advanceTimersByTime(400);
+    expect(granted).toEqual(['a', 'b']);
+    releaseA();
+    vi.advanceTimersByTime(400);
+    expect(granted).toEqual(['a', 'b', 'c']);
+    releaseB();
+    releaseC();
+  });
 });

@@ -21,8 +21,6 @@ export function useCindyMakeActivity(
     (listener: () => void) => (enabled ? cindyMakeState.subscribe(listener) : idle),
     [enabled, generation.dataOwnerId, generation.generation],
   );
-  // Rows select a primitive for their own task: package counters and other tasks'
-  // progress must not redraw the entire sidebar on every installation update.
   const getSnapshot = useCallback(() => {
     if (!enabled) return undefined;
     if (cindyMakeState.getSnapshot().personalBuildSessionIds?.includes(session.id))

@@ -1,25 +1,6 @@
+import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewButton, PreviewScrim } from './PreviewChrome';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
-/**
- * ToolPayloadLightbox
- * ---------------------------------------------------------------------------
- * F11 / F12 (cc-agent-compact-blocks v2) — full-screen overlay for showing
- * tool payloads:
- *   - mode: 'diff' → renders file diffs (Claude Edit/Write or Codex file_change)
- *   - mode: 'json' → renders Input JSON + tool_result side-by-side blocks
- *   - mode: 'text' → renders a single plain-text block (in-memory content,
- *     e.g. ChatInput 长文本粘贴 chip 的预览 — 无文件路径可给 TextLightbox)
- *
- * Pattern intentionally mirrors TextLightbox: portal to body, 80vw/80vh
- * doc card, Esc / backdrop close, scroll-lock on the message stream
- * container. Kept as a SEPARATE component (rather than overloading
- * TextLightbox) because:
- *   - TextLightbox loads file content via IPC + Web Worker syntax-highlight,
- *     none of which is needed here.
- *   - textLightbox.test.ts contains tight source-scan invariants; adding a
- *     mode dispatch there would risk breaking unrelated assertions.
- *   - Separation keeps each lightbox's concerns minimal and easy to reason
- *     about.
- */
 
 import {
   CHAT_LIGHTBOX_ICON_BUTTON_CLASS,
@@ -32,6 +13,7 @@ import { createPortal } from 'react-dom';
 import { Copy, Download, FileText, Folder, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { cn, basename } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -44,6 +26,7 @@ import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { resolveToolFilePath } from '@/lib/localPathResolver';
 import { downloadRemoteChatEntry } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export type ToolDiffSegment =
   | {
@@ -51,7 +34,6 @@ export type ToolDiffSegment =
       oldString: string;
       newString: string;
       label?: string;
-      /** Pair-level analysis shared with the compact row when available. */
       analysis?: DiffDetails;
     }
   | {
@@ -64,7 +46,6 @@ export interface ToolDiffFile {
   key: string;
   filePath: string;
   diffs: ToolDiffSegment[];
-  /** Full source segments used by Copy; rendering may be bounded separately. */
   copyDiffs?: ToolDiffSegment[];
   omittedDiffCount?: number;
 }
@@ -72,23 +53,17 @@ export interface ToolDiffFile {
 export type ToolPayloadMode =
   | {
       kind: 'diff';
-      /** Claude Edit/Write and Codex file_change share this file-oriented model. */
       files: ToolDiffFile[];
     }
   | {
       kind: 'json';
-      /** Display title — usually the tool name + a short subtitle. */
       title: string;
-      /** Raw input object — JSON.stringify'd for display. */
       toolInput: unknown;
-      /** Optional tool_result text. Empty / missing → only Input shown. */
       toolResult?: string;
     }
   | {
       kind: 'text';
-      /** Display title(调用方已本地化)。 */
       title: string;
-      /** 原样展示的纯文本内容。 */
       text: string;
     };
 
@@ -100,9 +75,7 @@ export interface ToolPayloadTextEditConfig {
 
 interface ToolPayloadLightboxProps {
   payload: ToolPayloadMode;
-  /** Focus return target — usually the chip / chevron that opened us. */
   triggerRef?: React.RefObject<HTMLElement | null>;
-  /** Opt-in editor for text payloads. Diff / JSON and ordinary text stay read-only. */
   textEdit?: ToolPayloadTextEditConfig;
   onClose: () => void;
 }
@@ -114,12 +87,13 @@ export function ToolPayloadLightbox({
   onClose,
 }: ToolPayloadLightboxProps) {
   const { t } = useTranslation();
-  // 会话文件来源:remote 时 diff 的"定位文件"改为下载缓存副本后定位。
   const fileCtx = useChatSessionFile();
   const [isVisible, setIsVisible] = useState(false);
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
   const isClosingRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useLightboxLayerPresence();
   const isEditingText = payload.kind === 'text' && textEdit !== undefined;
   const diffFiles = payload.kind === 'diff' ? payload.files : [];
   const singleDiffFile = diffFiles.length === 1 ? diffFiles[0] : null;
@@ -134,7 +108,6 @@ export function ToolPayloadLightbox({
         try {
           trigger.focus({ preventScroll: true });
         } catch {
-          /* noop */
         }
       }
       onClose();
@@ -146,8 +119,6 @@ export function ToolPayloadLightbox({
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // Text payloads own focus while open so the native Edit > Select All command
-  // stays scoped to the pasted text instead of selecting the conversation behind it.
   useEffect(() => {
     if (payload.kind !== 'text') return;
     const textarea = textareaRef.current;
@@ -183,16 +154,19 @@ export function ToolPayloadLightbox({
     handleClose();
   }, [draftText, handleClose, payload.kind, textEdit]);
 
-  // Esc key
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleClose();
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
   }, [handleClose]);
 
-  // Scroll lock — same selector as TextLightbox / ImageLightbox
   useEffect(() => {
     const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
     if (container) container.style.overflowY = 'hidden';
@@ -201,7 +175,6 @@ export function ToolPayloadLightbox({
     };
   }, []);
 
-  // ── Toolbar bits ────────────────────────────────────────────────────────
   const displayName =
     payload.kind === 'diff'
       ? singleDiffFile
@@ -263,11 +236,7 @@ export function ToolPayloadLightbox({
 
   async function showInFolder() {
     if (payload.kind !== 'diff' || payload.files.length !== 1) return;
-    // 模型可能给相对路径(Claude file_path / Codex change path)—— 先按会话
-    // workingDir 补成绝对路径,show-item-in-folder 只接受绝对路径。
     const filePath = resolveToolFilePath(payload.files[0].filePath, fileCtx.workingDir);
-    // remote 会话:远端路径本机不存在(或更糟,存在同路径本机文件)——
-    // 下载到本地后定位下载的文件。
     if (isRemoteFileOrigin(fileCtx.origin)) {
       await downloadRemoteChatEntry(fileCtx.origin, fileCtx.workingDir, filePath);
       return;
@@ -280,12 +249,13 @@ export function ToolPayloadLightbox({
 
   const overlay = (
     <div
+      ref={overlayRef}
       data-tool-payload-lightbox-overlay
+      data-lightbox-layer
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 9999,
-        background: 'var(--overlay-lightbox)',
+        zIndex: Z_INDEX_LAYERS.fullscreen,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -295,129 +265,34 @@ export function ToolPayloadLightbox({
         cursor: 'default',
       }}
     >
-      <button
-        type="button"
-        aria-label={t('chat.lightbox.close')}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          border: 0,
-          padding: 0,
-          background: 'transparent',
-          cursor: 'default',
-        }}
-        onClick={handleClose}
-      />
+      <PreviewScrim onClose={handleClose} zIndex={0} />
       <div
         data-tool-payload-lightbox-card
-        className={cn(
-          'cursor-auto flex flex-col overflow-hidden rounded-xl',
-          'border border-[var(--msg-tool-card-border)]',
-          'bg-[var(--msg-tool-card-bg)]',
-        )}
-        style={{
-          width: '80vw',
-          height: '80vh',
-          maxWidth: '1600px',
-          maxHeight: '1200px',
-          position: 'relative',
-          zIndex: 1,
-        }}
+        className={cn('cursor-auto flex flex-col pt-16', PREVIEW_PANEL_CLASS)}
+        style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
       >
-        {/* Toolbar */}
-        <div
-          className={cn(
-            'flex items-center justify-between',
-            'h-14 shrink-0 px-5',
-            'border-b border-[var(--msg-tool-card-border)]',
-          )}
-        >
-          <Tooltip.Root>
-            <Tooltip.Trigger asChild>
-              <button
-                type="button"
-                onClick={copyTitle}
-                className={cn(
-                  'flex items-center gap-2 min-w-0',
-                  'rounded-full px-1 -mx-1 py-0.5',
-                  CHAT_FOCUS_CLASS,
-                  'hover:bg-[var(--msg-code-inline-bg)] transition-colors',
-                  'text-left cursor-pointer',
-                )}
-              >
-                {singleDiffFile ? (
-                  <FileTypeIcon name={singleDiffFile.filePath} size={16} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
-                ) : (
-                  <FileText size={16} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
-                )}
-                <span
-                  className={cn(
-                    'font-semibold text-14',
-                    'text-[var(--msg-tool-card-text)]',
-                    'truncate',
-                  )}
-                >
-                  {displayName}
-                </span>
-              </button>
-            </Tooltip.Trigger>
-            <Tooltip.Content>
+        <PreviewHeader
+          name={displayName}
+          onClose={handleClose}
+          actions={
+            <PreviewButton label={t('chat.lightbox.copyContent')} onClick={copyContent}>
+              <Copy className="h-4 w-4" />
+            </PreviewButton>
+          }
+          menu={
+            <>
+              <DropdownMenuItem onClick={copyTitle}>
               {payload.kind === 'diff'
                 ? t('chat.lightbox.clickToCopyPath')
                 : t('chat.lightbox.clickToCopy')}
-            </Tooltip.Content>
-          </Tooltip.Root>
+            </DropdownMenuItem>
+            {payload.kind === 'diff' && singleDiffFile ? (
+                <DropdownMenuItem onClick={showInFolder}>{revealLabel}</DropdownMenuItem>
+              ) : null}
+            </>
+          }
+        />
 
-          <div className="flex items-center gap-1">
-            {payload.kind === 'diff' && singleDiffFile && (
-              <Tooltip.Root>
-                <Tooltip.Trigger asChild>
-                  <button
-                    type="button"
-                    onClick={showInFolder}
-                    className={CHAT_LIGHTBOX_ICON_BUTTON_CLASS}
-                    aria-label={revealLabel}
-                  >
-                    {remoteFile ? (
-                      <Download size={18} className="text-[var(--msg-tool-card-chevron)]" />
-                    ) : (
-                      <Folder size={18} className="text-[var(--msg-tool-card-chevron)]" />
-                    )}
-                  </button>
-                </Tooltip.Trigger>
-                <Tooltip.Content>{revealLabel}</Tooltip.Content>
-              </Tooltip.Root>
-            )}
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  onClick={copyContent}
-                  className={CHAT_LIGHTBOX_ICON_BUTTON_CLASS}
-                  aria-label={t('chat.lightbox.copyContent')}
-                >
-                  <Copy size={18} className="text-[var(--msg-tool-card-chevron)]" />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Content>{t('chat.lightbox.copyContent')}</Tooltip.Content>
-            </Tooltip.Root>
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className={CHAT_LIGHTBOX_ICON_BUTTON_CLASS}
-                  aria-label={t('chat.lightbox.close')}
-                >
-                  <X size={20} className="text-[var(--msg-tool-card-chevron)]" />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Content>{t('chat.lightbox.close')}</Tooltip.Content>
-            </Tooltip.Root>
-          </div>
-        </div>
-
-        {/* Body */}
         <div
           className={cn(
             'flex-1 px-5 py-4 select-text',
@@ -559,22 +434,6 @@ export function ToolPayloadLightbox({
             </Button>
           </div>
         )}
-      </div>
-
-      <div
-        className="mt-5 flex items-center gap-2 select-none"
-        style={{ position: 'relative', zIndex: 1 }}
-      >
-        <span
-          className={cn(
-            'rounded-[4px] border px-1.5 py-[2px]',
-            'text-11 font-medium',
-            'text-white/60 border-white/40',
-          )}
-        >
-          Esc
-        </span>
-        <span className="text-12 text-white/40">{t('chat.textLightbox.closeHint')}</span>
       </div>
     </div>
   );

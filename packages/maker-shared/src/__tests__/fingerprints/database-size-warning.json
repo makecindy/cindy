@@ -1,0 +1,7 @@
+{
+  "database-size-warning:get-settings": "d8cd1e0bdb6fb8f4",
+  "database-size-warning:get-status": "e0c6c82236a92e97",
+  "database-size-warning:measure": "c9bd9ed1d781ef24",
+  "database-size-warning:reset-settings": "3788a2987f6c1e1b",
+  "database-size-warning:set-settings": "243ee38faa168f76"
+}

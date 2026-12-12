@@ -10,7 +10,6 @@ import { createLinuxViewerDisplay, supportsLinuxViewerDisplay } from './linuxVie
 const exec = promisify(execFile);
 let build: Promise<string> | undefined;
 
-/** Prototype only: SPI is not shipped until supported OS/signing tests are complete. */
 export async function viewerDisplaySupported(): Promise<boolean> {
   if (process.platform === 'linux') return supportsLinuxViewerDisplay();
   try {
@@ -42,7 +41,6 @@ async function binary(): Promise<string> {
       await fs.access(target);
       return target;
     } catch {
-      /* Compile this version. */
     }
     await fs.mkdir(directory, { recursive: true });
     const temporary = `${target}.${process.pid}.tmp`;
@@ -81,7 +79,6 @@ export interface ViewerDisplayHandle {
   dispose(): void;
 }
 
-/** CoreGraphics completion precedes Electron's display projection. */
 export async function waitForDisplayRestore(
   displayId: string,
   expected: { width: number; height: number } | undefined,
@@ -92,7 +89,6 @@ export async function waitForDisplayRestore(
     requireCurrent();
     const displays = screen.getAllDisplays();
     const display = displays.find((item) => String(item.id) === displayId);
-    // An unplugged source has no remaining geometry to restore.
     if (
       released(displays) &&
       (!display ||
@@ -110,7 +106,6 @@ export async function waitForDisplayRestore(
   throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
 }
 
-/** The helper owns one temporary mirror, never a global persistent display preference. */
 export async function createViewerDisplay(
   sourceDisplayId: string,
   isCurrent: () => boolean,
@@ -187,7 +182,6 @@ export async function createViewerDisplay(
         child.stdin.write(`${JSON.stringify({ sourceDisplayId, width, height })}\n`);
       });
       virtualDisplayId = result.id;
-      // CoreGraphics replies before Electron necessarily observes the display change.
       for (let attempt = 0; attempt < 40; attempt++) {
         if (closed || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
         const actual = screen.getAllDisplays().find((d) => d.id === result.id);
@@ -219,7 +213,7 @@ export async function createViewerDisplay(
     dispose() {
       if (closed) return;
       closed = true;
-      child.stdin.end(); // EOF restores the source mode and releases the virtual display.
+      child.stdin.end();
       const timer = setTimeout(() => child.kill('SIGTERM'), 1500);
       timer.unref();
       child.once('exit', () => clearTimeout(timer));

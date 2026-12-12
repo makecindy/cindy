@@ -90,6 +90,36 @@ describe('pi session tree adapter', () => {
     expect(() => piRetryBranch(retryTree(settings), '0')).toThrow('no failed response');
   });
 
+  it('allows omission context edits around repeated empty failures', () => {
+    const omit = { type: 'context_edit', targetId: 'failed', replacement: null };
+    expect(piRetryBranch(retryTree([emptyFailure, omit, emptyFailure, omit]), '0')).toEqual({
+      parentId: null,
+      requestTooLarge: true,
+    });
+  });
+
+  it('does not treat an omission edit alone as a failed response', () => {
+    expect(() => piRetryBranch(retryTree([{ type: 'context_edit', targetId: '0', replacement: null }]), '0'))
+      .toThrow('no failed response');
+  });
+
+  it.each([
+    { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
+    { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
+    { spelling: 'an unrelated transport failure', errorMessage: 'upstream returned 502 Bad Gateway', requestTooLarge: false },
+  ])('scores $spelling as requestTooLarge=$requestTooLarge', ({ errorMessage, requestTooLarge }) => {
+    expect(piRetryBranch(retryTree([{
+      type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage },
+    }]), '0')).toEqual({ parentId: null, requestTooLarge });
+  });
+
+  it('still protects a context edit that replaces message content', () => {
+    expect(() => piRetryBranch(retryTree([
+      emptyFailure,
+      { type: 'context_edit', targetId: '1', replacement: 'rewritten' },
+    ]), '0')).toThrow('discard output or session state');
+  });
+
   it.each([
     { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'partial' }] } },
     { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [{ type: 'toolCall', name: 'bash' }] } },
@@ -99,6 +129,35 @@ describe('pi session tree adapter', () => {
   ])('still protects output and other session state after settings changes: %j', entry => {
     expect(() => piRetryBranch(retryTree([emptyFailure, ...settings, entry]), '0'))
       .toThrow('discard output or session state');
+  });
+
+  it('distinguishes a native extension call from old and new Cindy subagent calls', () => {
+    const toolCall = (id: string, name: string) => ({
+      type: 'toolCall', id, name, arguments: {},
+    });
+    const data = retryTree([
+      { type: 'message', message: { role: 'assistant', content: [toolCall('same-call-id', 'subagent')] } },
+      { type: 'message', message: { role: 'assistant', content: [
+        toolCall('same-call-id', 'subagent'), toolCall('built-in', 'cindy_subagent'),
+      ] } },
+      { type: 'custom', customType: 'cindy-native-subagent-call', data: { toolCallId: 'same-call-id' } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: 'same-call-id', content: 'extension result' } },
+    ]);
+    const snapshot = normalizePiSessionTree(data);
+    expect(snapshot.activePathIds).toEqual(['0', '1', '2', '4']);
+    expect(snapshot.roots[0].children[0].children[0].children).toEqual([
+      expect.objectContaining({ id: '4', parentId: '2', role: 'tool' }),
+    ]);
+    expect(normalizePiSessionTree({ ...data, leafId: '3' }).leafId).toBe('2');
+    const expectedCalls = [
+      { toolUseId: 'same-call-id', toolName: 'subagent', input: {} },
+      { toolUseId: 'same-call-id', toolName: 'dynamic:subagent', input: {} },
+      { toolUseId: 'built-in', toolName: 'subagent', input: {} },
+    ];
+    for (const leafId of ['4', '2']) {
+      expect(activePiHistoryFromTree({ ...data, leafId }).filter(message => message.role === 'tool_use')
+        .map(message => message.content)).toEqual(expectedCalls);
+    }
   });
 
   it('restores gateway calls using the same tool contract as live events', () => {

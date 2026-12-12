@@ -1,10 +1,4 @@
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
-/**
- * Atomic Tiptap node for file, directory, Agent, command, conversation and
- * project references in the composer. The React NodeView keeps all reference
- * kinds on the same visual/interaction contract while renderHTML remains the
- * clipboard and draft-serialization fallback.
- */
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
 import { useEffect, useState } from 'react';
@@ -14,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   Globe2,
+  ListTodo,
   MessageSquareQuote,
   Monitor,
   Plug,
@@ -29,7 +24,6 @@ import { parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { resolvePastedSessionMessageText } from './sessionLinkPaste';
 
 export interface MentionChipAttrs {
-  /** Chip kind — decides icon + trailing slash behaviour + serialization. */
   kind:
     | 'file'
     | 'dir'
@@ -40,22 +34,16 @@ export interface MentionChipAttrs {
     | 'browser-tab'
     | 'desktop-window'
     | 'bot'
+    | 'todo'
     | 'plugin-resource'
     | 'plugin-capability';
-  /** Visible basename, Agent name, command, conversation title/message or project name. */
   label: string;
-  /** Serialization path/deep-link. */
   path: string;
-  /** Resolved session/project labels serialize as explicit Markdown labels. */
   titled?: boolean;
-  /** Readable target message body for the agent-facing projection. */
   agentText?: string;
   agentTextTruncated?: boolean;
-  /** Plugin display name for an opaque business-resource reference. */
   sourceLabel?: string;
-  /** Plugin-provided one-line resource summary. */
   sourceDescription?: string;
-  /** Host-verified Plugin identity for a Host capability invocation chip. */
   pluginId?: string;
 }
 
@@ -75,6 +63,7 @@ function MentionIcon({ attrs }: { attrs: MentionChipAttrs }) {
   if (attrs.kind === 'browser-tab') return <Globe2 aria-hidden />;
   if (attrs.kind === 'desktop-window') return <Monitor aria-hidden />;
   if (attrs.kind === 'bot') return <Bot aria-hidden />;
+  if (attrs.kind === 'todo') return <ListTodo aria-hidden />;
   if (attrs.kind === 'plugin-resource') return <Plug aria-hidden />;
   return parseSessionDeepLinkHref(attrs.path)?.messageClientId ? (
     <MessageSquareQuote aria-hidden />
@@ -155,8 +144,6 @@ function MentionChipNodeView({ node, selected }: NodeViewProps) {
         tooltip={tooltip}
         ariaLabel={displayLabel(attrs)}
         selected={selected}
-        // ProseMirror atomic node:chip 整体被选中 / 删除,内部文字不参与
-        // selection(外层 wrapper 也已 userSelect: none,这里显式声明意图)。
         textSelectable={false}
         className={attrs.kind === 'slash' ? 'text-[var(--chat-input-text)]' : undefined}
       />
@@ -286,7 +273,6 @@ export const MentionChipNode = Node.create<Record<string, never>, Record<string,
   },
 });
 
-/** Lucide path fallback used by ProseMirror DOM serialization. */
 const ICON_PATHS: Record<Exclude<MentionChipAttrs['kind'], 'slash'>, string[]> = {
   file: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4'],
   dir: [
@@ -320,6 +306,13 @@ const ICON_PATHS: Record<Exclude<MentionChipAttrs['kind'], 'slash'>, string[]> =
     'M15 13v2',
     'M9 13v2',
     'M6 18h12a2 2 0 0 0 2-2v-4a6 6 0 0 0-6-6h-4a6 6 0 0 0-6 6v4a2 2 0 0 0 2 2Z',
+  ],
+  todo: [
+    'M4 5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z',
+    'm3 17 2 2 4-4',
+    'M13 6h8',
+    'M13 12h8',
+    'M13 18h8',
   ],
   'plugin-resource': ['M12 22v-5', 'M9 8V2', 'M15 8V2', 'M18 8v5a6 6 0 0 1-12 0V8Z'],
   'plugin-capability': [

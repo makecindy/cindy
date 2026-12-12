@@ -1,11 +1,3 @@
-/**
- * 入站帧的时间戳必须是规范 HLC。
- *
- * 定序靠字符串字典序,前提是所有时间戳都符合定长格式。`~`(码位高于所有 base36
- * 字符)构成的假时间戳会在每一次 LWW 比较里胜出,而且它会被持久化并继续同步出去 ——
- * 那个字段此后在所有设备上都改不动了。这类帧必须在进合并之前就被挡住。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -33,10 +25,10 @@ describe('规范 HLC', () => {
   it('认得出合法与非法形状', () => {
     expect(isCanonicalHlc('0000000rs4.0000.node-a')).toBe(true);
     expect(isCanonicalHlc('~~~~')).toBe(false);
-    expect(isCanonicalHlc('0000000rs4.0000.')).toBe(false); // nodeId 为空
-    expect(isCanonicalHlc('0000000rs4.0000.a.b')).toBe(false); // nodeId 含 '.'
-    expect(isCanonicalHlc('0000000rs4.000.node-a')).toBe(false); // counter 段长度不对
-    expect(isCanonicalHlc('ZZZZZZZZZZ.0000.node-a')).toBe(false); // 大写不是 base36 输出
+    expect(isCanonicalHlc('0000000rs4.0000.')).toBe(false);
+    expect(isCanonicalHlc('0000000rs4.0000.a.b')).toBe(false);
+    expect(isCanonicalHlc('0000000rs4.000.node-a')).toBe(false);
+    expect(isCanonicalHlc('ZZZZZZZZZZ.0000.node-a')).toBe(false);
     expect(isCanonicalHlc(42)).toBe(false);
   });
 
@@ -92,7 +84,6 @@ describe('版本向量', () => {
 
     expect(versionVectorDominates(vectorMerged, vectorA)).toBe(true);
     expect(versionVectorDominates(vectorMerged, vectorB)).toBe(true);
-    // 并发的两份互不包含 —— 这正是「只比最大 HLC」判不出来的情况。
     expect(versionVectorDominates(vectorA, vectorB)).toBe(false);
     expect(versionVectorDominates(vectorB, vectorA)).toBe(false);
   });
@@ -145,7 +136,6 @@ describe('数值字段的校验', () => {
     expect(isValidSyncState(poison((item) => { item.counters = { 'node-a': 1.5 }; }))).toBe(false);
     expect(isValidSyncState(poison((item) => { item.counters = { 'node-a': Number.MAX_SAFE_INTEGER + 2 }; })))
       .toBe(false);
-    // 0 是合法的:别名可能被减到 0 之后仍留在结构里。
     expect(isValidSyncState(poison((item) => { item.counters = { 'node-a': 0 }; }))).toBe(true);
   });
 });

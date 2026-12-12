@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DragWindowLike, ScreenLike } from '../windowManualDrag';
 import { WindowManualDragController } from '../windowManualDrag';
 
-/** 可编程光标 + 单显示器 workArea 的 ScreenLike 假件。 */
 function makeScreen(workAreaY = 25) {
   const cursor = { x: 500, y: 300 };
   const screen: ScreenLike = {
@@ -19,6 +18,7 @@ function makeWindow(x = 100, y = 100) {
     maximized: false,
     fullScreen: false,
     position: [x, y] as [number, number],
+    size: [813, 607] as [number, number],
     isDestroyed() {
       return this.destroyed;
     },
@@ -33,6 +33,13 @@ function makeWindow(x = 100, y = 100) {
     },
     setPosition(nx: number, ny: number) {
       this.position = [nx, ny];
+    },
+    getBounds() {
+      return { x: this.position[0], y: this.position[1], width: this.size[0], height: this.size[1] };
+    },
+    setBounds(bounds: { x: number; y: number; width: number; height: number }) {
+      this.position = [bounds.x, bounds.y];
+      this.size = [bounds.width, bounds.height];
     },
   };
   return win satisfies DragWindowLike & Record<string, unknown>;
@@ -54,7 +61,6 @@ describe('WindowManualDragController', () => {
     controller.start(win);
     expect(controller.isDragging()).toBe(true);
 
-    // 按下时 offset = (400, 200);光标移动后窗口应保持该偏移
     cursor.x = 700;
     cursor.y = 400;
     vi.advanceTimersByTime(16);
@@ -63,10 +69,99 @@ describe('WindowManualDragController', () => {
     controller.stop();
     expect(controller.isDragging()).toBe(false);
 
-    // stop 后不再跟随
     cursor.x = 900;
     vi.advanceTimersByTime(64);
     expect(win.position).toEqual([300, 200]);
+  });
+
+  it('preserves the starting size through movement and stationary polling at fractional DPI', () => {
+    const { screen, cursor } = makeScreen();
+    const win = makeWindow();
+    const updates = vi.spyOn(win, 'setBounds');
+    win.setPosition = (x, y) => {
+      win.position = [x, y];
+      win.size = [win.size[0] + 1, win.size[1] + 1];
+    };
+    const controller = new WindowManualDragController(screen, 16);
+
+    controller.start(win);
+    cursor.x += 40;
+    cursor.y += 20;
+    vi.advanceTimersByTime(16);
+    expect(win.position).toEqual([140, 120]);
+    expect(win.size).toEqual([813, 607]);
+    vi.advanceTimersByTime(160);
+    expect(win.size).toEqual([813, 607]);
+    expect(updates).toHaveBeenCalledTimes(1);
+    controller.stop();
+
+    win.size = [901, 701];
+    controller.start(win);
+    cursor.x += 20;
+    vi.advanceTimersByTime(32);
+    expect(win.position).toEqual([160, 120]);
+    expect(win.size).toEqual([901, 701]);
+    controller.stop();
+  });
+
+  it('delegates native movement until stop or native failure, without writing DIP bounds', () => {
+    const { screen } = makeScreen();
+    const win = makeWindow();
+    const bounds = vi.spyOn(win, 'setBounds');
+    const follow = vi.fn(() => true);
+    const controller = new WindowManualDragController(screen, 16, 1000, () => follow);
+    controller.start(win);
+    vi.advanceTimersByTime(16);
+    expect(follow).toHaveBeenCalledTimes(1);
+    controller.stop();
+    vi.advanceTimersByTime(32);
+    expect(follow).toHaveBeenCalledTimes(1);
+
+    controller.start(win);
+    follow.mockReturnValue(false);
+    vi.advanceTimersByTime(16);
+    expect(controller.isDragging()).toBe(false);
+    expect(bounds).not.toHaveBeenCalled();
+  });
+
+  it('hands a system move to the OS without polling or overwriting its snapped bounds', () => {
+    const { screen, cursor } = makeScreen();
+    const win = makeWindow();
+    const bounds = vi.spyOn(win, 'setBounds');
+    const controller = new WindowManualDragController(screen, 16, 1000, () => 'system');
+    controller.start(win);
+    win.position = [0, 0];
+    win.size = [960, 1040];
+    cursor.x = 0;
+    vi.advanceTimersByTime(1100);
+    controller.stop(win);
+    expect(bounds).not.toHaveBeenCalled();
+    expect(win.getBounds()).toEqual({ x: 0, y: 0, width: 960, height: 1040 });
+    expect(controller.isDragging()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('falls back to fixed bounds when native drag initialization throws', () => {
+    const { screen, cursor } = makeScreen();
+    const win = makeWindow();
+    const error = new Error('GetCursorPos failed');
+    const report = vi.fn();
+    const controller = new WindowManualDragController(screen, 16, 1000, () => {
+      throw error;
+    }, report);
+
+    expect(() => controller.start(win)).not.toThrow();
+    expect(report).toHaveBeenCalledWith(error);
+    cursor.x += 40;
+    cursor.y += 20;
+    vi.advanceTimersByTime(16);
+    expect(win.position).toEqual([140, 120]);
+    expect(win.size).toEqual([813, 607]);
+    controller.stop(win);
+    cursor.x += 40;
+    vi.advanceTimersByTime(16);
+    expect(win.position).toEqual([140, 120]);
+    expect(controller.isDragging()).toBe(false);
   });
 
   it('clamps window y to the display workArea top (menu bar)', () => {
@@ -75,7 +170,6 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(win);
-    // 光标推到屏幕最顶,窗口 y 不得高于 workArea.y
     cursor.y = 0;
     vi.advanceTimersByTime(16);
     expect(win.position[1]).toBe(25);
@@ -132,19 +226,15 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(winB);
-    // 窗口 A 遗留 / 延迟到达的 stop 不能清掉 B 正在进行的拖拽
     controller.stop(winA);
     expect(controller.isDragging()).toBe(true);
     cursor.x = 600;
     vi.advanceTimersByTime(16);
-    // y 原始目标 0,被 workArea.y=25 钳制
     expect(winB.position).toEqual([100, 25]);
 
-    // owner 自己的 stop 正常生效
     controller.stop(winB);
     expect(controller.isDragging()).toBe(false);
 
-    // 拖拽结束后任意窗口的 stop 都是 no-op(不抛错、不复活)
     controller.stop(winA);
     expect(controller.isDragging()).toBe(false);
   });
@@ -156,7 +246,6 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(winB);
-    // B 拖拽进行中,A 的延迟 start 不得抢占(停掉 B、让 A 粘附光标)
     controller.start(winA);
 
     cursor.x = 600;
@@ -165,7 +254,6 @@ describe('WindowManualDragController', () => {
     expect(winA.position).toEqual([100, 100]);
     expect(winB.position).toEqual([100, 50]);
 
-    // owner(B)的 stop 仍然有效:owner 身份未被延迟 start 篡改
     controller.stop(winB);
     expect(controller.isDragging()).toBe(false);
   });
@@ -176,9 +264,8 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(win);
-    // 同窗口新手势(前一次 stop 丢失):以最新按下点重建 offset
     win.position = [200, 200];
-    controller.start(win); // offset 变为 (300, 100)
+    controller.start(win);
 
     cursor.x = 600;
     cursor.y = 350;

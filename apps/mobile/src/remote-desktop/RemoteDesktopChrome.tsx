@@ -1,5 +1,6 @@
 import { RemoteDesktopActionButton } from "./RemoteDesktopActionButton";
 import type { ReactNode } from "react";
+import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import {
   Keyboard,
@@ -42,6 +43,7 @@ export function RemoteDesktopToolbar({
   onWorkspaceRight,
   onOmarchyMenu,
   windowOnly,
+  device,
 }: {
   landscape: boolean;
   canControl: boolean;
@@ -54,8 +56,8 @@ export function RemoteDesktopToolbar({
   onWorkspaceLeft?: () => void;
   onWorkspaceRight?: () => void;
   onOmarchyMenu?: () => void;
-  /** 代输入 window view: no desktop to navigate, so only keyboard and settings. */
   windowOnly?: boolean;
+  device?: { buttons: RemoteDesktopDeviceButton[]; keyboard: boolean };
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -66,6 +68,7 @@ export function RemoteDesktopToolbar({
     press(): void;
     selected?: boolean;
     disabled?: boolean;
+    label?: string;
   }> = [
     {
       key: onWorkspaceLeft ? "workspaceLeft" : "allWindows",
@@ -103,22 +106,28 @@ export function RemoteDesktopToolbar({
       selected: operations,
     },
   ];
-  // 代输入 window view: no desktop to navigate, so only keyboard and settings.
-  const shown = windowOnly
-    ? actions.filter(({ key }) => key === "keyboard" || key === "operations")
-    : actions;
+  const shown: typeof actions = device
+    ? [
+        ...device.buttons.map((button) => ({ ...button, disabled: !canControl })),
+        ...actions.filter(
+          ({ key }) => (key === "keyboard" && device.keyboard) || key === "operations",
+        ),
+      ]
+    : windowOnly
+      ? actions.filter(({ key }) => key === "keyboard" || key === "operations")
+      : actions;
   return (
     <View
       style={[styles.toolbar, landscape && styles.rail]}
       testID="remoteDesktop.toolbar"
     >
       {(landscape ? [...shown].reverse() : shown).map(
-        ({ key, icon: Icon, press, selected, disabled }) => (
+        ({ key, icon: Icon, press, selected, disabled, label }) => (
           <RemoteDesktopActionButton
             key={key}
             testID={`remoteDesktop.${key}`}
             accessibilityRole="button"
-            accessibilityLabel={t(`remoteDesktop.${key}`)}
+            accessibilityLabel={label ?? t(`remoteDesktop.${key}`)}
             accessibilityState={{ selected, disabled }}
             disabled={disabled}
             onPress={press}
@@ -135,7 +144,7 @@ export function RemoteDesktopToolbar({
               color={colors.textPrimary}
             />
             <Text numberOfLines={2} style={styles.label}>
-              {t(`remoteDesktop.${key}`)}
+              {label ?? t(`remoteDesktop.${key}`)}
             </Text>
           </RemoteDesktopActionButton>
         ),
@@ -144,8 +153,13 @@ export function RemoteDesktopToolbar({
   );
 }
 
-// Keep the panel inside the viewport so it can anchor at the bottom or right
-// without covering the four tools or resizing the remote desktop underneath it.
+export interface RemoteDesktopDeviceButton {
+  key: string;
+  icon: LucideIcon;
+  label: string;
+  press(): void;
+}
+
 export function RemoteDesktopPanel({
   landscape,
   topInset,
@@ -238,7 +252,7 @@ const makeStyles = (colors: ThemeColors) =>
     rail: {
       flexDirection: "column",
       flex: 1,
-      width: 64,
+      width: ANDROID_SIDE_TOOLBAR_WIDTH,
       justifyContent: "space-around",
     },
     tool: {

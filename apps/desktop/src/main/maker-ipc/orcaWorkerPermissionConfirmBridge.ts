@@ -15,6 +15,7 @@ export type OrcaWorkerPermissionConfirmDecision =
 export interface OrcaWorkerPermissionConfirmCopy {
   title: string;
   description: string;
+  action?: { toolName: string; input: Record<string, unknown>; confirmation: string };
 }
 
 export interface OrcaWorkerPermissionConfirmBridgeDeps {
@@ -25,18 +26,13 @@ export interface OrcaWorkerPermissionConfirmBridgeDeps {
 
 interface PendingConfirmEntry {
   sessionId: string;
+  isCurrentOwner?: () => boolean;
   request: Extract<InteractionRequest, { kind: 'permission' }>;
   promise: Promise<OrcaWorkerPermissionConfirmDecision>;
   resolve: (decision: OrcaWorkerPermissionConfirmDecision) => void;
   timeoutId: ReturnType<typeof setTimeout>;
 }
 
-/**
- * start_team 把 Worker 默认权限从 Auto 提升到 Full access 前的宿主确认桥。
- *
- * 这条确认由 Main 主动发起，不依赖 MCP / Agent 自己的审批回调，因此即使 Lead
- * 当前已是 Full access、底层 SDK 跳过 canUseTool，模型也不能自行越过它。
- */
 export class OrcaWorkerPermissionConfirmBridge {
   private readonly pending = new Map<string, PendingConfirmEntry>();
   private readonly pendingRequestIdBySession = new Map<string, string>();
@@ -46,20 +42,23 @@ export class OrcaWorkerPermissionConfirmBridge {
   request(
     sessionId: string,
     copy: OrcaWorkerPermissionConfirmCopy,
+    isCurrentOwner?: () => boolean,
   ): Promise<OrcaWorkerPermissionConfirmDecision> {
     const existingRequestId = this.pendingRequestIdBySession.get(sessionId);
     const existing = existingRequestId ? this.pending.get(existingRequestId) : undefined;
-    if (existing) return existing.promise;
+    if (existing) return copy.action
+      ? Promise.resolve({ confirmed: false, reason: 'cancelled' })
+      : existing.promise;
 
     const requestId = randomUUID();
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
       kind: 'permission',
       requestId,
-      toolName: 'mcp__cindy_orca__start_team',
-      input: { worker_permission_mode: 'bypassPermissions' },
+      toolName: copy.action?.toolName ?? 'mcp__cindy_orca__start_team',
+      input: copy.action ? structuredClone(copy.action.input) : { worker_permission_mode: 'bypassPermissions' },
       title: copy.title,
       description: copy.description,
-      metadata: { hostOwnedConfirmation: 'orca_worker_full_access' },
+      metadata: { hostOwnedConfirmation: copy.action?.confirmation ?? 'orca_worker_full_access' },
     };
     let settlePromise!: (decision: OrcaWorkerPermissionConfirmDecision) => void;
     const promise = new Promise<OrcaWorkerPermissionConfirmDecision>((resolve) => {
@@ -70,6 +69,7 @@ export class OrcaWorkerPermissionConfirmBridge {
     }, this.deps.timeoutMs ?? HOST_CONFIRM_TIMEOUT_MS);
     this.pending.set(requestId, {
       sessionId,
+      isCurrentOwner,
       request,
       promise,
       resolve: settlePromise,
@@ -87,6 +87,11 @@ export class OrcaWorkerPermissionConfirmBridge {
     return Array.from(this.pending.values())
       .filter((entry) => sessionId === undefined || entry.sessionId === sessionId)
       .map((entry) => ({ sessionId: entry.sessionId, request: entry.request }));
+  }
+
+  hasPendingForSession(sessionId: string): boolean {
+    const requestId = this.pendingRequestIdBySession.get(sessionId);
+    return requestId !== undefined && this.pending.get(requestId)?.isCurrentOwner?.() === true;
   }
 
   hasPending(requestId: string): boolean {
@@ -124,10 +129,17 @@ export class OrcaWorkerPermissionConfirmBridge {
   }
 
   cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
-    for (const [requestId, entry] of Array.from(this.pending.entries())) {
-      if (entry.sessionId !== sessionId) continue;
-      this.settle(requestId, { confirmed: false, reason }, reason);
-    }
+    this.captureCleanupForSession(sessionId, reason)();
+  }
+
+  captureCleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): () => void {
+    const entries = Array.from(this.pending.entries()).filter(([, entry]) => entry.sessionId === sessionId);
+    return () => {
+      for (const [requestId, entry] of entries) {
+        if (this.pending.get(requestId) !== entry) continue;
+        this.settle(requestId, { confirmed: false, reason }, reason);
+      }
+    };
   }
 
   private settle(

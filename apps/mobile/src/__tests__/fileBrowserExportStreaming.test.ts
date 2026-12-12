@@ -93,7 +93,6 @@ describe('file browser playback and download', () => {
       await vi.runAllTimersAsync();
       expect(await pending).toBe('https://example.test/movie');
     } finally { vi.useRealTimers(); }
-    // Old hosts without `uploaded` stay silent; values are clamped to the file size.
     expect(onProgress.mock.calls).toEqual([[0, 1000], [400, 1000], [1000, 1000]]);
   });
 });

@@ -59,28 +59,45 @@ describe('provider usage rows', () => {
     const rows = rowsFromHistory(history());
     const filter = { range: '7d' as const, todayKey: '2026-10-17', party: 'self', computer: 'all' };
     expect(filterUsageRows(rows, filter).map((row) => row.day)).toEqual(['2026-10-17', '2026-10-12']);
-    // 按人表不按使用方筛：所有人都在。
     expect(filterUsageRows(rows, filter, { party: true }).map((row) => row.party)).toEqual(['self', 'self', 'member:m1', 'relay:mini']);
     expect(filterUsageRows(rows, { ...filter, range: 'today', party: 'all', computer: 'local' }).map((row) => row.party))
       .toEqual(['self', 'relay:mini']);
     expect(filterUsageRows(rows, { ...filter, range: 'day:2026-09-01' })).toHaveLength(1);
-    // 图表不按时间段筛。
     expect(filterUsageRows(rows, filter, { range: true })).toHaveLength(3);
   });
 
-  it('sums tokens as input plus output, keeps cache hit rate and never adds amounts in different currencies', () => {
+  it('includes cache reads and writes without changing the input breakdown, hit rate or amount', () => {
     const rows = rowsFromHistory(history());
     const totals = summarizeUsageRows([
       ...rows.slice(0, 2),
-      { ...rows[0]!, cacheReadTokens: 30, inputTokens: 10, outputTokens: 0, amount: null },
+      { ...rows[0]!, cacheReadTokens: 30, cacheCreateTokens: 7, inputTokens: 10, outputTokens: 0, amount: null },
     ]);
-    expect(totals).toMatchObject({ tokens: 121, inputTokens: 120, turns: 3, amount: { amount: 2, currency: 'USD' } });
-    expect(totals.cacheHitRate).toBeCloseTo(30 / 150);
+    expect(totals).toMatchObject({
+      tokens: 158, inputTokens: 120, outputTokens: 1, cacheReadTokens: 30, cacheCreateTokens: 7,
+      turns: 3, amount: { amount: 2, currency: 'USD' },
+    });
+    expect(totals.cacheHitRate).toBeCloseTo(30 / 157);
     expect(summarizeUsageRows([rows[0]!, { ...rows[1]!, amount: { amount: 7, currency: 'CNY' } }]).amount).toBeNull();
+    expect(summarizeUsageRows([]).amount).toBeNull();
     expect(summarizeUsageRows([]).cacheHitRate).toBeNull();
   });
 
-  it('orders computers as the group lists them, then removed ones by usage, then earlier unattributed usage', () => {
+  it('prices only rows that have both tokens and an estimated amount', () => {
+    const rows = rowsFromHistory(history());
+    const priced = { ...rows[0]!, inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, amount: { amount: 3, currency: 'USD' as const } };
+    const unpriced = { ...priced, inputTokens: 9_000, amount: null };
+    const amountOnly = { ...priced, inputTokens: 0, amount: { amount: 5, currency: 'USD' as const } };
+    const totals = summarizeUsageRows([priced, unpriced, amountOnly]);
+    expect(totals).toMatchObject({ tokens: 10_000, amount: { amount: 8, currency: 'USD' } });
+    expect(totals).toMatchObject({ pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
+    expect(summarizeUsageRows([unpriced, amountOnly])).toMatchObject({ pricedTokens: 0, pricedAmount: null });
+    expect(summarizeUsageRows([priced, { ...priced, amount: { amount: 1, currency: 'CNY' } }]).pricedAmount).toBeNull();
+    const cnyAmountOnly = { ...amountOnly, amount: { amount: 5, currency: 'CNY' as const } };
+    expect(summarizeUsageRows([priced, cnyAmountOnly]))
+      .toMatchObject({ amount: null, pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
+  });
+
+  it('orders current computers as the group lists them and merges removed or unattributed history into one earlier bucket', () => {
     const rows = rowsFromHistory({
       ...history(),
       self: {
@@ -95,16 +112,19 @@ describe('provider usage rows', () => {
       members: [],
     });
     expect(computerOrder(['local', 'device:studio:xd'], rows)).toEqual([
-      'local', 'device:studio:xd', 'device:old:xd', 'device:gone:xd', null,
+      'local', 'device:studio:xd', null,
     ]);
   });
 
-  it('ranks models by tokens across the whole history and totals each day for the heatmap', () => {
-    const rows = rowsFromHistory(history());
-    expect(keysByTokens(rows, modelKeyOf)).toEqual(['claude-code opus', 'claude-code sonnet']);
+  it('ranks cache-only models by total tokens and includes them in the heatmap', () => {
+    const rows = rowsFromHistory(history()).map((row) => row.model === 'sonnet'
+      ? { ...row, inputTokens: 0, outputTokens: 0, cacheReadTokens: 200 }
+      : row);
+    expect(keysByTokens(rows, modelKeyOf)).toEqual(['claude-code sonnet', 'claude-code opus']);
     expect(usageRowsByDay(rows)).toEqual(expect.arrayContaining([
       { day: '2026-10-17', tokens: 15 },
       { day: '2026-10-12', tokens: 100 },
+      { day: '2026-09-01', tokens: 200 },
     ]));
   });
 

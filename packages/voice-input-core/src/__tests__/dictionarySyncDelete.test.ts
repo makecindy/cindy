@@ -1,15 +1,3 @@
-/**
- * 删除语义矩阵。
- *
- * 删除是这套同步里最容易做错的一环:做浅了,一台设备删掉的词会被另一台的旧状态
- * 复活;做深了(比如按主键记永久墓碑),用户删掉之后重新添加的同名词又会被自己
- * 的旧墓碑压住。这里把两个方向的失败模式都钉住。
- *
- * 另外 desktop 单机语义在同步之后必须保持不变:
- *  - 删自动词条 → 写抑制集合,后台学习不再把它加回来;
- *  - 删手动词条 → 不写抑制集合,之后自动学习可以合法地重新学出来。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -78,10 +66,8 @@ describe('dictionary sync — 删除传播', () => {
     expect(entryTexts(b.state)).toEqual(['LiteLLM']);
 
     remove(a, 'litellm', 2_000);
-    // B 离线三天后才收到 A 的状态。
     b.state = mergeSyncStates(b.state, a.state);
     expect(entryTexts(b.state)).toEqual([]);
-    // 反向合并同样不会把它带回来。
     a.state = mergeSyncStates(a.state, b.state);
     expect(entryTexts(a.state)).toEqual([]);
   });
@@ -92,7 +78,6 @@ describe('dictionary sync — 删除传播', () => {
     learn(a, 'LiteLLM', 1_000);
     b.state = mergeSyncStates(b.state, a.state);
 
-    // A 删除的同时,B 在离线状态下对同一条词继续学习。
     remove(a, 'litellm', 2_000);
     learn(b, 'LiteLLM', 2_100);
     learn(b, 'LiteLLM', 2_200);
@@ -105,8 +90,6 @@ describe('dictionary sync — 删除传播', () => {
   });
 
   it('删除手动词条同样跨设备传播 —— 这条路径只有墓碑一道保险', () => {
-    // 自动词条的删除有「墓碑 + 抑制」双保险,单看它测不出墓碑传播是否真的生效;
-    // 手动词条不写抑制,是墓碑传播的唯一验证路径。
     const a = device('a');
     const b = device('b');
     addManual(a, 'Cindy', 1_000);
@@ -128,7 +111,6 @@ describe('dictionary sync — 删除传播', () => {
     remove(a, 'orca', 2_000);
     b.state = mergeSyncStates(b.state, a.state);
 
-    // B 收到抑制之后再学习:不重建。
     learn(b, 'Orca', 3_000);
     expect(entryTexts(b.state)).toEqual([]);
     expect(candidateTexts(b.state)).toEqual([]);
@@ -142,7 +124,6 @@ describe('dictionary sync — 删除传播', () => {
     b.state = mergeSyncStates(b.state, a.state);
     remove(a, 'orca', 2_000);
 
-    // B 先在本地独立学出一个自己的化身,再收到 A 的删除与抑制。
     learn(b, 'Orca', 2_100);
     b.state = mergeSyncStates(b.state, a.state);
     expect(entryTexts(b.state)).toEqual([]);
@@ -162,7 +143,6 @@ describe('dictionary sync — 删除传播', () => {
 
     learn(a, 'Cindy', 3_000);
     expect(entryTexts(a.state)).toEqual(['Cindy']);
-    // 重新学出来的是全新化身,计数从零起。
     expect(materializeDictionary(a.state).entries[0].frequency).toBe(1);
   });
 
@@ -173,12 +153,10 @@ describe('dictionary sync — 删除传播', () => {
     remove(a, 'orca', 2_000);
     expect(entryTexts(a.state)).toEqual([]);
 
-    // 手动添加不受抑制集合限制 —— 用户显式要它回来。
     addManual(a, 'Orca', 3_000);
     const materialized = materializeDictionary(a.state);
     expect(materialized.entries.map((entry) => entry.text)).toEqual(['Orca']);
     expect(materialized.entries[0].source).toBe('manual');
-    // 旧化身的计数没有被带回来。
     expect(materialized.entries[0].frequency).toBe(1);
   });
 
@@ -189,7 +167,7 @@ describe('dictionary sync — 删除传播', () => {
     b.state = mergeSyncStates(b.state, a.state);
 
     remove(a, 'orca', 2_000);
-    addManual(b, 'Orca', 2_000); // B 并不知道 A 删了
+    addManual(b, 'Orca', 2_000);
 
     const forward = mergeSyncStates(a.state, b.state);
     const backward = mergeSyncStates(b.state, a.state);
@@ -231,7 +209,7 @@ describe('dictionary sync — 删除传播', () => {
     const b = device('b');
     learn(a, 'LiteLLM', 1_000);
     b.state = mergeSyncStates(b.state, a.state);
-    const staleSnapshot = b.state; // 删除之前的旧快照,稍后反复送达
+    const staleSnapshot = b.state;
     remove(a, 'litellm', 2_000);
     b.state = mergeSyncStates(b.state, a.state);
 
@@ -285,9 +263,7 @@ describe('dictionary sync — 墓碑回收', () => {
       ttlMs: DEFAULT_TOMBSTONE_TTL_MS,
     });
     expect(entryTexts(collected)).toEqual([]);
-    // 化身必须随墓碑一起消失 —— 只删墓碑会让词条立刻复活。
     expect(Object.keys(collected.records['litellm']?.incarnations ?? {})).toEqual([]);
-    // 抑制不参与回收,自动词条仍然不会被后台学习重建。
     expect(materializeDictionary(collected).suppressedTexts).toEqual(['LiteLLM']);
   });
 

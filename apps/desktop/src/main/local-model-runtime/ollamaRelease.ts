@@ -2,10 +2,12 @@ export const OLLAMA_GITHUB_API_LATEST = 'https://api.github.com/repos/ollama/oll
 export const OLLAMA_DARWIN_ASSET_NAME = 'ollama-darwin.tgz';
 export const OLLAMA_WINDOWS_AMD64_ASSET_NAME = 'ollama-windows-amd64.zip';
 export const OLLAMA_WINDOWS_ARM64_ASSET_NAME = 'ollama-windows-arm64.zip';
+export const OLLAMA_LINUX_AMD64_ASSET_NAME = 'ollama-linux-amd64.tar.zst';
+export const OLLAMA_LINUX_ARM64_ASSET_NAME = 'ollama-linux-arm64.tar.zst';
 
 const VERSION_RE = /^v?(\d+\.\d+\.\d+)$/;
 const ALLOWED_GITHUB_ASSET_RE =
-  /^\/ollama\/ollama\/releases\/download\/v\d+\.\d+\.\d+\/(?:ollama-darwin\.tgz|ollama-windows-amd64\.zip|ollama-windows-arm64\.zip)$/;
+  /^\/ollama\/ollama\/releases\/download\/v\d+\.\d+\.\d+\/(?:ollama-darwin\.tgz|ollama-windows-amd64\.zip|ollama-windows-arm64\.zip|ollama-linux-amd64\.tar\.zst|ollama-linux-arm64\.tar\.zst)$/;
 const DOWNLOAD_HOSTS = new Set([
   'github.com',
   'release-assets.githubusercontent.com',
@@ -40,6 +42,8 @@ export function sidecarAssetNameFor(
   if (platform === 'darwin') return OLLAMA_DARWIN_ASSET_NAME;
   if (platform === 'win32' && arch === 'arm64') return OLLAMA_WINDOWS_ARM64_ASSET_NAME;
   if (platform === 'win32' && arch === 'x64') return OLLAMA_WINDOWS_AMD64_ASSET_NAME;
+  if (platform === 'linux' && arch === 'arm64') return OLLAMA_LINUX_ARM64_ASSET_NAME;
+  if (platform === 'linux' && arch === 'x64') return OLLAMA_LINUX_AMD64_ASSET_NAME;
   return null;
 }
 

@@ -1,14 +1,13 @@
-/**
- * remoteCmdIpc.test.ts —— desktop-cmd:run 被控端 handler 单测。
- * 覆盖:参数校验(空 cmdLine / 非法类型)、cwd 过 remote-workdir-guard(fail-closed:
- * 不放行即拒绝,不落 spawn)、guard 通过后透传 runShellCommand 结果。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
-  isAllowed: vi.fn(async () => true),
+  checkWorkingDir: vi.fn(
+    async (): Promise<
+      | { allowed: true; source: 'filesystem'; workingDir?: string }
+      | { allowed: false; reason: 'invalid' | 'not-found' | 'not-directory' | 'unavailable' | 'timeout' }
+    > => ({ allowed: true, source: 'filesystem' }),
+  ),
   runShellCommand: vi.fn(async (opts: { cmdLine: string; cwd: string }) => ({
     cmdLine: opts.cmdLine,
     cwd: opts.cwd,
@@ -33,7 +32,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../device-link/remote-workdir-guard.js', () => ({
-  isRemoteWorkingDirAllowed: h.isAllowed,
+  checkRemoteWorkingDir: h.checkWorkingDir,
 }));
 vi.mock('../builtins.js', () => ({
   runShellCommand: h.runShellCommand,
@@ -48,9 +47,10 @@ function invokeHandler(input: unknown): Promise<unknown> {
 }
 
 beforeEach(() => {
-  h.isAllowed.mockClear();
+  h.checkWorkingDir.mockReset();
+  h.checkWorkingDir.mockResolvedValue({ allowed: true, source: 'filesystem' });
   h.runShellCommand.mockClear();
-  registerRemoteCmdIpc(); // 幂等:重复调用不重复注册
+  registerRemoteCmdIpc();
 });
 
 describe('desktop-cmd:run handler', () => {
@@ -59,14 +59,33 @@ describe('desktop-cmd:run handler', () => {
       exitCode: number;
       stdout: string;
     };
-    expect(h.isAllowed).toHaveBeenCalledWith('/known/dir');
+    expect(h.checkWorkingDir).toHaveBeenCalledWith('/known/dir');
     expect(h.runShellCommand).toHaveBeenCalledWith({ cmdLine: 'ls -la', cwd: '/known/dir' });
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('ok');
   });
 
+  it('guard 展开 ~/ 路径 → 使用探测通过的绝对 workingDir 执行命令', async () => {
+    h.checkWorkingDir.mockResolvedValueOnce({
+      allowed: true,
+      source: 'filesystem',
+      workingDir: '/Users/alice/.dotfiles',
+    });
+    const result = (await invokeHandler({ cmdLine: 'pwd', cwd: '~/.dotfiles' })) as {
+      cwd: string;
+      exitCode: number;
+    };
+    expect(h.checkWorkingDir).toHaveBeenCalledWith('~/.dotfiles');
+    expect(h.runShellCommand).toHaveBeenCalledWith({
+      cmdLine: 'pwd',
+      cwd: '/Users/alice/.dotfiles',
+    });
+    expect(result.cwd).toBe('/Users/alice/.dotfiles');
+    expect(result.exitCode).toBe(0);
+  });
+
   it('guard 拒绝 → INVALID_PARAMS,fail-closed 不落 spawn', async () => {
-    h.isAllowed.mockResolvedValueOnce(false);
+    h.checkWorkingDir.mockResolvedValueOnce({ allowed: false, reason: 'not-found' });
     await expect(invokeHandler({ cmdLine: 'ls', cwd: '/evil/dir' })).rejects.toThrow(
       /\[INVALID_PARAMS\]/,
     );

@@ -1,25 +1,22 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const testState = vi.hoisted(() => ({
-  prefsFileContent: '',
+  profileDir: '',
   warn: vi.fn(),
 }));
 
-vi.mock('electron', () => ({
-  app: {
-    getPath: () => '/tmp/cindy-test-userdata',
-  },
-}));
+vi.mock('electron', () => ({ app: { getPath: () => testState.profileDir } }));
 
-vi.mock('node:fs', () => ({
-  default: {
-    existsSync: () => true,
-    readFileSync: () => testState.prefsFileContent,
-    writeFileSync: vi.fn(),
-    renameSync: vi.fn(),
-    unlinkSync: vi.fn(),
-  },
-}));
+beforeEach(async () => {
+  testState.profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-prefs-log-'));
+  testState.warn.mockClear();
+});
+afterEach(async () => {
+  await fs.rm(testState.profileDir, { recursive: true, force: true });
+});
 
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({
@@ -30,9 +27,11 @@ vi.mock('../../logger.js', () => ({
   }),
 }));
 
+import { readSshHostPrefs } from '../ssh-host-prefs-store';
+
 describe('ssh-host-prefs-store proxy URL logging', () => {
   it('never copies rejected proxy credentials into the prefs-load warning', async () => {
-    testState.prefsFileContent = JSON.stringify({
+    await fs.writeFile(path.join(testState.profileDir, 'ssh-host-prefs.json'), JSON.stringify({
       host1: {
         autoConnect: false,
         agentProxy: {
@@ -42,9 +41,7 @@ describe('ssh-host-prefs-store proxy URL logging', () => {
             'http://sensitive-user:sensitive-password@proxy.example:8080/path?token=secret',
         },
       },
-    });
-
-    const { readSshHostPrefs } = await import('../ssh-host-prefs-store');
+    }));
     expect(readSshHostPrefs().host1?.agentProxy).toBeUndefined();
 
     const warningContext = testState.warn.mock.calls.find(
@@ -57,7 +54,7 @@ describe('ssh-host-prefs-store proxy URL logging', () => {
   });
 
   it('does not copy a rejected tunnel target into the prefs-load warning', async () => {
-    testState.prefsFileContent = JSON.stringify({
+    await fs.writeFile(path.join(testState.profileDir, 'ssh-host-prefs.json'), JSON.stringify({
       host2: {
         autoConnect: false,
         agentProxy: {
@@ -68,10 +65,7 @@ describe('ssh-host-prefs-store proxy URL logging', () => {
           remotePort: 17893,
         },
       },
-    });
-
-    vi.resetModules();
-    const { readSshHostPrefs } = await import('../ssh-host-prefs-store');
+    }));
     expect(readSshHostPrefs().host2?.agentProxy).toBeUndefined();
 
     const warningContext = testState.warn.mock.calls.find(

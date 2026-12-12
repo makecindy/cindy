@@ -1,9 +1,11 @@
+import { pluginUiApprovalNotice } from "./pluginUiApprovalNotice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   BackHandler,
   Image,
+  Keyboard,
   Pressable,
   Platform,
   RefreshControl,
@@ -19,10 +21,14 @@ import {
   useLocalSearchParams,
 } from "expo-router";
 import {
+  pluginVisualDemosEnabled,
   pluginVisualPreview,
   pluginVisualScenario,
 } from "@/debug/pluginVisualFixture";
+import { setPluginMarketVisualScenario } from "@/debug/pluginMarketVisualFixture";
+import { seedPluginChecksForVisualMock } from "@/debug/pluginChecksVisualFixture";
 import type { SearchBarCommands } from "react-native-screens";
+import { resolveIosSearchBarPlacement } from "@/platform/chrome/nativeSearchBarOptions";
 import { goBackGuarded } from "@/utils/backGuard";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
@@ -67,10 +73,34 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
+import { PluginOriginalSettings } from "./PluginOriginalSettings";
+import { PluginTaskSettings } from "./PluginTaskSettings";
+import { PluginReadmePage } from "./PluginReadmePage";
+import { pluginConclusionListed, usePluginCheckConclusions, usePluginManagement, usePluginPendingChecks } from "./usePluginManagement";
+import { PluginManagementMenu } from "./PluginManagementMenu";
+import { PluginManagementConfirmation } from "./PluginManagementConfirmation";
+import { PluginNotice, type PluginNoticeProps } from "./PluginNotice";
+import { createPluginManagementClient } from "./pluginManagementClient";
+import {
+  marketItemMatchesPlugin,
+  pluginApprovalToken,
+  samePluginMarketSourceIdentity,
+} from "./pluginManagementTypes";
 import { pluginDetailModel } from "./pluginDetailModel";
-import { PluginDirectoryView } from "./PluginDirectoryView";
+import {
+  PluginDirectoryView,
+  type PluginDirectorySegment,
+} from "./PluginDirectoryView";
+import { usePluginMarket } from "./usePluginMarket";
+import { pluginOperationHold, samePluginSlotHolder, usePluginManagementSlot, type PluginSlotHolder, type PluginSlotToken } from "./pluginManagementSlot";
+import { PluginPendingChecksSheet, type PluginOperationLine } from "./PluginPendingChecksSheet";
+import { usePluginPrompt } from "./usePluginPrompt";
+import { PluginMarketSection } from "./PluginMarketSection";
+import { PluginMarketDetailView } from "./PluginMarketDetailView";
+import { FileBrowserSegmentedControl } from "@/session/FileBrowserSegmentedControl";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginTaskPicker } from "./PluginTaskPicker";
+import { PluginComputerPicker } from "./PluginComputerPicker";
 import { PluginPage } from "./PluginPage";
 import { invokePlugin } from "./pluginClient";
 import { sortPluginItems } from "./pluginListOrder";
@@ -84,9 +114,13 @@ function PluginDirectory() {
     router = useRouter(),
     focused = useIsFocused();
   const { t, i18n } = useTranslation();
-  const { preview } = useLocalSearchParams<{ preview?: string }>();
+  const { preview, market: marketPreview, checks: checksPreview } = useLocalSearchParams<{
+    preview?: string;
+    market?: string;
+    checks?: string;
+  }>();
   const previewSelection = useRef<string | undefined>(undefined);
-  const { invoke } = useDeviceLink();
+  const { invoke, connectionEpoch } = useDeviceLink();
   const { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
   const { width } = useWindowDimensions();
@@ -105,27 +139,129 @@ function PluginDirectory() {
     [devices.devices],
   );
   const list = useRemoteResourceList("plugins", targets);
-  const listFailed = Boolean(
-    devices.error || (targets.length > 0 && list.error),
-  );
-  const directoryLoading = Boolean(devices.loading || list.loading);
   const [deviceId, setDeviceId] = useState("");
+  const selectedComputer = targets.find((host) => host.deviceId === deviceId);
+  const selectedListError = deviceId ? list.errorForDevice(deviceId) : list.error;
+  const listFailed = Boolean(
+    devices.error || (targets.length > 0 && selectedListError),
+  );
+  const oldComputer = !!selectedComputer && /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED/.test(selectedListError ?? "")
+    && (selectedListError ?? "").includes("channel 'maker:remote-resources:list' not allowed remotely");
+  const partialListFailure = !deviceId && targets.some(host => !!list.errorForDevice(host.deviceId))
+    && targets.some(host => !list.errorForDevice(host.deviceId));
+  const directoryLoading = Boolean(devices.loading || list.loading);
   const [query, setQuery] = useState("");
+  const [segment, setSegment] = useState<PluginDirectorySegment>("installed");
+  useEffect(() => {
+    if (setPluginMarketVisualScenario(marketPreview, pluginVisualDemosEnabled()))
+      setSegment("market");
+  }, [marketPreview]);
+  const [settingsNotice, setSettingsNotice] = useState("");
+  const transientScope = useRef("");
   const [selected, setSelected] = useState<{
     row: HostedRemoteCollectionItem;
     surface?: PluginPageSurface;
   }>();
+  const noticeScope = JSON.stringify([
+    selected?.row.key,
+    selected?.surface,
+    auth.accountGeneration,
+    connectionEpoch,
+    focused,
+  ]);
+  const showSettingsNotice = (notice: string) => {
+    transientScope.current = noticeScope;
+    setSettingsNotice(notice);
+  };
   const [detailOpen, setDetailOpen] = useState(false);
   const [detail, setDetail] = useState<RemoteResource>();
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailFailed, setDetailFailed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [readmeOpen, setReadmeOpen] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const enableLock = useRef(false);
+  const toggleToken = useRef<PluginSlotToken | null>(null);
   const [taskPicker, setTaskPicker] = useState(false);
   const [pageTitle, setPageTitle] = useState("");
-  const searchVisible = Platform.OS === "ios" && (!selected || wide);
+  const liveSelection = useRef({
+    epoch: connectionEpoch,
+    key: selected?.row.key,
+    focused,
+    online: selected ? list.isOnline(selected.row.host) : false,
+  });
+  liveSelection.current = {
+    epoch: connectionEpoch,
+    key: selected?.row.key,
+    focused,
+    online: selected
+      ? targets.some((host) => host.deviceId === selected.row.host.deviceId) &&
+        list.isOnline(selected.row.host)
+      : false,
+  };
+  const managementHost = selected?.row.host;
+  const management = usePluginManagement(
+    managementHost?.deviceId,
+    !!managementHost &&
+      targets.some((host) => host.deviceId === managementHost.deviceId) &&
+      list.isOnline(managementHost),
+    focused,
+    selected?.row.key,
+  );
+  const liveManagement = useRef(management.controller);
+  liveManagement.current = management.controller;
+  const managed = management.state?.snapshot?.ghosts.find(
+    (plugin) => plugin.instanceKey === selected?.row.item.ref.id,
+  );
+  const marketItem = managed
+    ? management.state?.snapshot?.market.items.find((item) =>
+        marketItemMatchesPlugin(item, managed),
+      )
+    : undefined;
+  const managementPending =
+    !!management.state &&
+    (management.state.busy ||
+      ["running", "confirmation", "unknown"].includes(management.state.outcome));
+  const { slot, holders, holderOn } = usePluginManagementSlot();
+  const holder = holderOn(selected?.row.host.deviceId);
+  const { confirm: prompt, dialog: promptDialog } = usePluginPrompt();
+  const tell = (title: string, message?: string) => { void prompt({ title: t(title), message: message ? t(message) : undefined, confirmLabel: t("plugins.gotIt") }); };
+  const slotHolderOf = (row: HostedRemoteCollectionItem, name?: string): PluginSlotHolder => ({
+    name: name ?? resolveRemoteText(row.item.display.title, i18n.language),
+    deviceId: row.host.deviceId, deviceName: row.host.deviceName, instanceKey: row.item.ref.id, rowKey: row.key,
+    ...(row.key === selected?.row.key && managed ? { ghostId: managed.manifest.id } : {}) });
+  const market = usePluginMarket({
+    visible: focused && (segment === "market" || !!query.trim()) && (wide || !selected),
+    focused,
+    targets,
+    isOnline: list.isOnline,
+    installedDeviceId: deviceId,
+    query,
+    onInstallStart: () => { searchBar.current?.blur(); Keyboard.dismiss(); },
+  });
+  const managementLocked = managementPending || (!!selected && !slot.available(slotHolderOf(selected.row, managed?.manifest.name)));
+  const managementReady =
+    management.state?.capability === "supported" &&
+    !management.state.errorCode &&
+    !!management.state.snapshot &&
+    management.state.online;
+  const managementAvailable = managementReady && !managementLocked;
+  const marketDetail = selected ? null : market.detail;
+  const marketView = {
+    ...market,
+    openDetail: (item: Parameters<typeof market.openDetail>[0]) => {
+      detailGeneration.current += 1;
+      setSelected(undefined);
+      market.openDetail(item);
+    },
+    refresh: async () => {
+      if (!query.trim()) devices.refresh();
+      await market.refresh();
+    },
+  };
+
+  const searchVisible =
+    Platform.OS === "ios" && ((!selected && !marketDetail) || wide);
   const latestQuery = useRef(query);
   latestQuery.current = query;
   const searchBar = useMemo(() => {
@@ -136,8 +272,6 @@ function PluginDirectory() {
       },
       set current(bar: SearchBarCommands | null) {
         current = bar;
-        // Stack options attach UISearchBar after the page effect has run.
-        // Initialize on attachment, never replay JS updates over native typing.
         bar?.setText(latestQuery.current);
       },
     };
@@ -148,7 +282,7 @@ function PluginDirectory() {
         ? {
             ref: searchBar,
             placeholder: t("plugins.search"),
-            placement: "stacked" as const,
+            ...resolveIosSearchBarPlacement(),
             hideWhenScrolling: false,
             hideNavigationBar: false,
             obscureBackground: false,
@@ -166,28 +300,43 @@ function PluginDirectory() {
   );
   useEffect(() => {
     setPageTitle("");
-  }, [selected?.row.key, selected?.surface]);
+    setSettingsNotice("");
+  }, [
+    selected?.row.key,
+    selected?.surface,
+    auth.accountGeneration,
+    connectionEpoch,
+    focused,
+  ]);
+  useEffect(() => {
+    if (!settingsNotice) return;
+    const timer = setTimeout(() => setSettingsNotice(""), 4000);
+    return () => clearTimeout(timer);
+  }, [settingsNotice]);
   const pageBack = useRef<(() => void) | null>(null);
   const registerBack = useCallback((handler: (() => void) | null) => {
     pageBack.current = handler;
   }, []);
   const goBack = useCallback(() => {
-    if (settingsOpen) setSettingsOpen(false);
+    if (readmeOpen) setReadmeOpen(false);
+    else if (settingsOpen) setSettingsOpen(false);
     else if (detailOpen && selected?.surface) setDetailOpen(false);
     else if (selected?.surface && pageBack.current) pageBack.current();
     else if (selected && !wide) {
       detailGeneration.current += 1;
       setSelected(undefined);
-    } else goBackGuarded(router);
-  }, [detailOpen, settingsOpen, selected, wide, router]);
+    } else if (marketDetail && !wide) market.closeDetail();
+    else goBackGuarded(router);
+  }, [detailOpen, readmeOpen, settingsOpen, selected, wide, router, marketDetail, market.closeDetail]);
+  useEffect(() => setReadmeOpen(false), [selected?.row.key, detailOpen]);
   useEffect(() => {
-    if (!focused || !selected || wide) return;
+    if (!focused || (!selected && !marketDetail) || wide) return;
     const listener = BackHandler.addEventListener("hardwareBackPress", () => {
       goBack();
       return true;
     });
     return () => listener.remove();
-  }, [focused, selected, wide, goBack]);
+  }, [focused, selected, marketDetail, wide, goBack]);
   const detailGeneration = useRef(0),
     recentTouched = useRef(false);
   const recentOwner = useRef(getMobileAuthOwner()).current;
@@ -211,7 +360,6 @@ function PluginDirectory() {
               value.filter((key) => typeof key === "string").slice(0, 100),
             );
         } catch {
-          /* optional local history */
         }
       })
       .catch(() => {});
@@ -238,6 +386,16 @@ function PluginDirectory() {
   const scopedItems = list.items.filter(
     ({ host }) => !deviceId || host.deviceId === deviceId,
   );
+  const androidDirectoryUnconfirmed =
+    Platform.OS === "android" &&
+    !scopedItems.length &&
+    targets.some(
+      (host) => (!deviceId || host.deviceId === deviceId) && !list.isOnline(host),
+    );
+  const androidDirectoryLoading =
+    directoryLoading || (androidDirectoryUnconfirmed && list.syncing);
+  const androidListFailed =
+    listFailed || (androidDirectoryUnconfirmed && !androidDirectoryLoading);
   const items = sortPluginItems(
     scopedItems.filter(({ item }) =>
       `${text(item.display.title)} ${item.display.subtitle ? text(item.display.subtitle) : ""}`
@@ -246,9 +404,19 @@ function PluginDirectory() {
     ),
     recent,
   );
+  const listFailureMessage = oldComputer
+    ? t("plugins.updateComputer", { device: selectedComputer.deviceName })
+    : t(partialListFailure ? "plugins.partialListUnavailable"
+      : items.length ? "plugins.listUnavailable" : "plugins.listLoadFailed");
+  const refreshDirectory = async () => {
+    devices.refresh();
+    await management.controller?.reconcile();
+    await list.refresh();
+  };
   const showDetail = async (row: HostedRemoteCollectionItem) => {
     const generation = ++detailGeneration.current,
       owner = getMobileAuthOwner();
+    market.closeDetail();
     setSelected((current) =>
       current?.row.key === row.key ? { ...current, row } : { row },
     );
@@ -294,7 +462,6 @@ function PluginDirectory() {
         setDetailLoading(false);
     }
   };
-  // Returning from a task or reconnecting may invalidate the previous Host facts.
   const selectedOnline = selected ? list.isOnline(selected.row.host) : false;
   const previousFocus = useRef(focused);
   const previousConnection = useRef({
@@ -317,7 +484,7 @@ function PluginDirectory() {
       selected &&
       detailOpen &&
       selectedOnline &&
-      !enableLock.current &&
+      !toggleToken.current &&
       (returned || reconnected || (!detailLoading && !detail && !detailFailed))
     )
       void showDetail(selected.row);
@@ -356,6 +523,7 @@ function PluginDirectory() {
       return;
     }
     detailGeneration.current += 1;
+    market.closeDetail();
     setDetailOpen(false);
     setSettingsOpen(false);
     setSelected({ row, surface: action.id.slice(5) as PluginPageSurface });
@@ -372,19 +540,36 @@ function PluginDirectory() {
     },
     [router, selected],
   );
-  const selectDevice = () =>
-    Alert.alert(t("plugins.computer"), undefined, [
-      { text: t("plugins.allComputers"), onPress: () => setDeviceId("") },
-      ...targets.map((host) => ({
-        text: host.deviceName,
-        onPress: () => setDeviceId(host.deviceId),
-      })),
-      { text: t("plugins.cancel"), style: "cancel" },
-    ]);
+  const selectDirectoryDevice = (id: string) => {
+    if (
+      selected &&
+      id !== deviceId &&
+      id && id !== selected.row.host.deviceId
+    ) {
+      detailGeneration.current += 1;
+      setSelected(undefined);
+      setDetail(undefined);
+      setSettingsOpen(false);
+    }
+    setDeviceId(id);
+  };
+  const [devicePicker, setDevicePicker] = useState<number | null>(null);
+  const selectDevice = () => setDevicePicker(detailGeneration.current);
+  const closeDevicePicker = () => setDevicePicker(null);
+  const chooseDevice = (id: string) => {
+    setDevicePicker(null);
+    if (
+      devicePicker !== detailGeneration.current ||
+      !liveSelection.current.focused ||
+      !isMobileAuthOwnerCurrent(recentOwner)
+    )
+      return;
+    selectDirectoryDevice(id);
+  };
   const icon = (row: HostedRemoteCollectionItem) => {
     const uri = row.item.display.avatar?.value;
     return uri &&
-      /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+      /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
       <Image source={{ uri }} style={styles.icon} />
     ) : (
       <View style={[styles.icon, styles.fallback]}>
@@ -449,28 +634,125 @@ function PluginDirectory() {
       </Pressable>
     </View>
   );
+  const targetOnline = (id: string) => { const host = targets.find((candidate) => candidate.deviceId === id); return !!host && list.isOnline(host); };
+  const checks = usePluginPendingChecks(targetOnline, focused, targets.map((candidate) => candidate.deviceId));
+  const conclusions = usePluginCheckConclusions();
+  const [checksOpen, setChecksOpen] = useState(false);
+  const operationLines: PluginOperationLine[] = [
+    ...checks.map((check) => ({ key: check.operationId, entry: check.entry, who: check.who, check })),
+    ...holders.filter((token) => !checks.some((check) => samePluginSlotHolder(check.who, token.who)))
+      .map((token) => ({ key: "slot:" + token.id, entry: token.entry, who: token.who })),
+    ...conclusions.filter((item) => pluginConclusionListed(item) && !checks.some((check) => check.operationId === item.operationId))
+      .map((item) => ({ key: item.operationId, entry: item.entry, who: item.who, concluded: item.readback })),
+  ];
+  const noticeLines = operationLines;
+  const lone = noticeLines.length === 1 ? noticeLines[0] : undefined;
+  const settledLine = (line: PluginOperationLine) => !!line.concluded && line.concluded !== "failed" && line.concluded !== "pending";
+  const waitingLine = (line: PluginOperationLine) => line.concluded === "failed"
+    || (!!line.check && (line.check.waiting || line.check.state.outcome === "unknown"));
+  const loneWaits = !!lone && waitingLine(lone);
+  const loneSettled = !!lone && settledLine(lone);
+  const manyTitle = noticeLines.every(settledLine) ? "plugins.checks.settledMany"
+    : noticeLines.some((line) => settledLine(line) || waitingLine(line)) ? "plugins.checks.attentionMany" : "plugins.checks.many";
+  const holderNoticeProps: PluginNoticeProps | undefined = noticeLines.length ? {
+    testID: "plugins.slotHolder", icon: "info", compact: true,
+    title: !lone ? t(manyTitle, { count: noticeLines.length })
+      : t(loneWaits ? "plugins.checks.waitingOne" : loneSettled ? "plugins.checks.settledOne" : "plugins.slot.holder", { name: lone.who.name, device: lone.who.deviceName }),
+    actions: [{ label: t("plugins.slot.show"), testID: "plugins.slotHolder.show", onPress: () => setChecksOpen(true) }],
+    onPress: () => setChecksOpen(true),
+  } : undefined;
+  const noticeInList = Platform.OS === "ios" && !wide;
+  const holderNotice = holderNoticeProps && !noticeInList ? (
+    <View style={[styles.holderNotice, wide && styles.holderNoticeWide]}>
+      <PluginNotice {...holderNoticeProps} />
+    </View>
+  ) : null;
+  const pageNotice = noticeInList ? holderNoticeProps : undefined;
+  const showInstalled = !!query.trim() || segment === "installed";
+  const showMarket = !!query.trim() || segment === "market";
+  const installedDirectory = (
+    <>
+      {androidDirectoryLoading && !items.length ? (
+        <ActivityIndicator color={colors.textSecondary} />
+      ) : null}
+      <View style={styles.inline}>
+        <Text style={[styles.groupLabel, { flex: 1 }]}>
+          {t("plugins.installed")}
+        </Text>
+      </View>
+      <View style={styles.groupCard}>{items.map(renderRow)}</View>
+      {!androidDirectoryLoading && !androidListFailed && !items.length ? (
+        <View style={styles.empty}>
+          <Puzzle size={iconSize.xl} color={colors.textTertiary} />
+          <Text style={styles.preview}>
+            {t(
+              query
+                ? "plugins.noResults"
+                : targets.length
+                  ? "plugins.noPlugins"
+                  : "plugins.noComputer",
+            )}
+          </Text>
+          {!targets.length ? (
+            <Pressable
+              style={styles.button}
+              onPress={() => router.push("/devices/manage")}
+            >
+              <Text style={styles.controlText}>
+                {t("plugins.connectComputer")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      {androidListFailed ? (
+        <View>
+          <Text style={styles.note}>
+            {listFailureMessage}
+          </Text>
+          {!oldComputer && !items.length && !androidDirectoryLoading ? (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.button}
+              onPress={() => {
+                devices.refresh();
+                void list.refresh();
+              }}
+            >
+              <Text style={styles.controlText}>
+                {t("plugins.detail.action.retry")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+    </>
+  );
   const directory =
     Platform.OS === "ios" ? (
       <View style={[styles.directory, wide && styles.sidebar]}>
         <PluginDirectoryView
           targets={targets}
           deviceId={deviceId}
-          onDeviceChange={setDeviceId}
+          onDeviceChange={selectDirectoryDevice}
           query={query}
           items={items}
           selectedKey={wide ? selected?.row.key : undefined}
           loading={directoryLoading}
           error={listFailed}
+          errorMessage={listFailureMessage}
+          retryable={!oldComputer}
           isOnline={(row) => list.isOnline(row.host)}
-          onRefresh={async () => {
-            devices.refresh();
-            await list.refresh();
-          }}
+          onRefresh={refreshDirectory}
           onOpen={open}
           onDetail={(row) => {
             void showDetail(row);
           }}
           onConnectComputer={() => router.push("/devices/manage")}
+          segment={segment}
+          onSegmentChange={setSegment}
+          market={marketView}
+          pageNotice={pageNotice}
         />
       </View>
     ) : (
@@ -479,30 +761,40 @@ function PluginDirectory() {
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
+          scrollEventThrottle={200}
+          onScroll={({ nativeEvent: n }) => {
+            if (showMarket && n.layoutMeasurement.height + n.contentOffset.y >= n.contentSize.height - 240)
+              market.loadMore();
+          }}
           refreshControl={
             <RefreshControl
-              refreshing={list.refreshing}
+              refreshing={
+                (showInstalled && list.refreshing) ||
+                (showMarket && market.refreshing)
+              }
               onRefresh={() => {
-                devices.refresh();
-                void list.refresh();
+                if (showInstalled) void refreshDirectory();
+                if (showMarket) void marketView.refresh();
               }}
               tintColor={colors.textSecondary}
             />
           }
         >
           <View style={styles.controls}>
-            <Pressable
-              accessibilityRole="button"
-              style={styles.device}
-              onPress={selectDevice}
-            >
-              <Monitor size={iconSize.sm} color={colors.textSecondary} />
-              <Text style={styles.controlText}>
-                {targets.find((h) => h.deviceId === deviceId)?.deviceName ??
-                  t("plugins.allComputers")}
-              </Text>
-              <ChevronDown size={iconSize.sm} color={colors.textSecondary} />
-            </Pressable>
+            {showInstalled ? (
+              <Pressable
+                accessibilityRole="button"
+                style={styles.device}
+                onPress={selectDevice}
+              >
+                <Monitor size={iconSize.sm} color={colors.textSecondary} />
+                <Text style={styles.controlText}>
+                  {targets.find((h) => h.deviceId === deviceId)?.deviceName ??
+                    t("plugins.allComputers")}
+                </Text>
+                <ChevronDown size={iconSize.sm} color={colors.textSecondary} />
+              </Pressable>
+            ) : null}
             <View style={styles.search}>
               <Search size={iconSize.md} color={colors.textTertiary} />
               <TextInput
@@ -515,76 +807,40 @@ function PluginDirectory() {
                 clearButtonMode="while-editing"
               />
             </View>
+            {!query.trim() ? (
+              <FileBrowserSegmentedControl
+                accessibilityLabel={t("plugins.market.segmentsLabel")}
+                testID="plugins.segment"
+                value={segment}
+                onChange={(next) =>
+                  setSegment(next === "market" ? "market" : "installed")
+                }
+                options={[
+                  { value: "installed", label: t("plugins.installed") },
+                  { value: "market", label: t("plugins.market.title") },
+                ]}
+              />
+            ) : null}
           </View>
-          {directoryLoading && !items.length ? (
-            <ActivityIndicator color={colors.textSecondary} />
-          ) : null}
-          <View style={styles.inline}>
-            <Text style={[styles.groupLabel, { flex: 1 }]}>
-              {t("plugins.installed")}
-            </Text>
-          </View>
-          <View style={styles.groupCard}>{items.map(renderRow)}</View>
-          {!directoryLoading && !listFailed && !items.length ? (
-            <View style={styles.empty}>
-              <Puzzle size={iconSize.xl} color={colors.textTertiary} />
-              <Text style={styles.preview}>
-                {t(
-                  query
-                    ? "plugins.noResults"
-                    : targets.length
-                      ? "plugins.noPlugins"
-                      : "plugins.noComputer",
-                )}
-              </Text>
-              {!targets.length ? (
-                <Pressable
-                  style={styles.button}
-                  onPress={() => router.push("/devices/manage")}
-                >
-                  <Text style={styles.controlText}>
-                    {t("plugins.connectComputer")}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-          {listFailed ? (
-            <View>
-              <Text style={styles.note}>
-                {t(
-                  items.length
-                    ? "plugins.listUnavailable"
-                    : "plugins.listLoadFailed",
-                )}
-              </Text>
-              {!items.length && !directoryLoading ? (
-                <Pressable
-                  accessibilityRole="button"
-                  style={styles.button}
-                  onPress={() => {
-                    devices.refresh();
-                    void list.refresh();
-                  }}
-                >
-                  <Text style={styles.controlText}>
-                    {t("plugins.detail.action.retry")}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
+          {showInstalled ? installedDirectory : null}
+          {showMarket ? (
+            <PluginMarketSection
+              market={marketView}
+              onConnectComputer={() => router.push("/devices/manage")}
+            />
           ) : null}
         </ScrollView>
+        <PluginComputerPicker
+          visible={devicePicker !== null}
+          targets={targets}
+          deviceId={deviceId}
+          onSelect={chooseDevice}
+          onClose={closeDevicePicker}
+        />
       </View>
     );
   const enable = async (enabled: boolean) => {
-    if (
-      !selected ||
-      !detail ||
-      enableLock.current ||
-      !list.isOnline(selected.row.host)
-    )
-      return;
+    if (!selected || !detail || !list.isOnline(selected.row.host)) return;
     const actionId = enabled ? "enable" : "disable";
     if (
       !selected.row.item.actions?.some(
@@ -598,16 +854,18 @@ function PluginDirectory() {
     const current = () =>
       generation === detailGeneration.current &&
       isMobileAuthOwnerCurrent(owner);
-    enableLock.current = true;
+    const token = slot.tryAcquire("enable", slotHolderOf(row));
+    if (!token) return;
+    toggleToken.current = token;
     setBusy(true);
     try {
       await invokePlugin(invoke, row.host.deviceId, row.item.ref.id, actionId);
     } catch {
-      if (current()) Alert.alert(t("plugins.actionFailed"));
+      if (current()) tell("plugins.notice.title.managementFailed", "plugins.actionFailed");
     } finally {
-      // A failed reply may follow an applied write; confirm by reading, never replaying it.
       if (current()) await showDetail(row);
-      enableLock.current = false;
+      if (toggleToken.current === token) toggleToken.current = null;
+      slot.release(token);
       if (isMobileAuthOwnerCurrent(owner)) setBusy(false);
       void list.refresh();
     }
@@ -631,6 +889,223 @@ function PluginDirectory() {
         detailFailed || demoScenario?.state === "loadFailed",
       )
     : undefined;
+  const uncertainFactsRead = useRef<string | undefined>(undefined);
+  const uncertainConfiguration = model?.status === "setupUnknown" || model?.configuration?.items.some((item) => item.state === "unknown");
+  useEffect(() => {
+    if (!uncertainConfiguration || !selected || !focused || !online || detailLoading || detailFailed) return;
+    const row = selected.row, generation = detailGeneration.current, owner = getMobileAuthOwner(), epoch = connectionEpoch;
+    const key = JSON.stringify([row.key, auth.accountGeneration, connectionEpoch]);
+    if (uncertainFactsRead.current === key) return;
+    uncertainFactsRead.current = key;
+    void getRemoteResource(invoke, row.host, row.item.ref, i18n.language, ["plugin-capabilities"]).then((resource) => {
+      if (generation === detailGeneration.current && liveSelection.current.epoch === epoch && isMobileAuthOwnerCurrent(owner) && liveSelection.current.key === row.key && liveSelection.current.focused && liveSelection.current.online) setDetail(resource);
+    }).catch(() => { });
+  }, [uncertainConfiguration, selected?.row.key, focused, online, detailLoading, detailFailed, connectionEpoch, auth.accountGeneration]);
+  const renderedGeneration = detailGeneration.current;
+  const knownTarget = (deviceId: string) => targets.some((candidate) => candidate.deviceId === deviceId);
+  const refreshedFor = useRef<Set<string> | undefined>(undefined);
+  refreshedFor.current ??= new Set(conclusions.map((item) => item.operationId));
+  useEffect(() => {
+    for (const conclusion of conclusions) {
+      if (refreshedFor.current!.has(conclusion.operationId)) continue;
+      refreshedFor.current!.add(conclusion.operationId);
+      if (conclusion.entry === "market-install" || !conclusion.shown) void list.refresh();
+    }
+  }, [conclusions]);
+  const [deciding, setDeciding] = useState<string | null>(null);
+  const decidingCheck = deciding ? checks.find((check) => check.operationId === deciding) : undefined;
+  useEffect(() => {
+    if (!decidingCheck) { if (deciding) setDeciding(null); return; }
+    return decidingCheck.view();
+  }, [decidingCheck?.operationId]);
+  useEffect(() => {
+    if (decidingCheck && decidingCheck.state.outcome !== "confirmation" && !decidingCheck.state.busy) setDeciding(null);
+  }, [decidingCheck?.state.outcome, decidingCheck?.state.busy]);
+  useEffect(() => {
+    if (!checksPreview || !pluginVisualDemosEnabled()) return;
+    let live = true;
+    void seedPluginChecksForVisualMock(checksPreview).then((after) => {
+      if (!live || !after) return;
+      setChecksOpen(true);
+      setTimeout(() => { if (live) after(); }, 400);
+    });
+    return () => { live = false; };
+  }, [checksPreview]);
+  const decide = (operationId: string) => {
+    const check = checks.find((item) => item.operationId === operationId);
+    if (!check || !check.decide()) return false;
+    setChecksOpen(false);
+    setDeciding(operationId);
+    return true;
+  };
+  const manageAction = async (action: string) => {
+    if (
+      !managementAvailable ||
+      !selected ||
+      !management.controller ||
+      liveManagement.current !== management.controller ||
+      renderedGeneration !== detailGeneration.current ||
+      liveSelection.current.key !== selected.row.key ||
+      !liveSelection.current.focused ||
+      !liveSelection.current.online
+    )
+      return;
+    const controller = management.controller,
+      row = selected.row,
+      expectedGeneration = detailGeneration.current,
+      owner = getMobileAuthOwner();
+    const current = () =>
+      expectedGeneration === detailGeneration.current &&
+      liveManagement.current === controller &&
+      isMobileAuthOwnerCurrent(owner) &&
+      liveSelection.current.key === row.key &&
+      liveSelection.current.focused &&
+      liveSelection.current.online;
+    const reportPreflightFailure = () => {
+      const state = controller.getState();
+      if (!current() || state.outcome !== "failed" || state.operationId) return;
+      if (state.errorCode === "PLUGIN_SOURCE_UNVERIFIED") tell("plugins.management.sourceUnverifiedTitle", "plugins.management.sourceUnverified");
+      else if (state.errorCode === "PLUGIN_SOURCE_CHANGED") tell("plugins.management.sourceChangedTitle", "plugins.management.sourceChanged");
+      else if (state.errorCode === "PLUGIN_CONSENT_CHANGED") tell("plugins.notice.title.managementFailed", "plugins.notice.consentSource.consentChanged");
+      else tell("plugins.notice.title.managementFailed");
+    };
+    if (action === "uninstall" && managed) {
+      const plugin = managed;
+      if (!slot.available(slotHolderOf(row, plugin.manifest.name))) return;
+      void prompt({
+        title: t("plugins.management.uninstallTitle", { name: plugin.manifest.name }),
+        message: t("plugins.management.uninstallBody", { device: row.host.deviceName }),
+        cancelLabel: t("plugins.cancel"),
+        confirmLabel: t("plugins.management.uninstall"),
+        destructive: true,
+        cancelable: true,
+        onConfirm: () => {
+          if (!current()) return;
+          const token = slot.tryAcquire("uninstall", slotHolderOf(row, plugin.manifest.name));
+          if (token) void controller.uninstall(plugin, pluginOperationHold(slot, token)).then(reportPreflightFailure);
+        },
+      });
+    } else if (action === "update" && marketItem && managed) {
+      const displayed = marketItem;
+      const token = slot.tryAcquire("update", slotHolderOf(row, managed.manifest.name));
+      if (!token) return;
+      const hold = pluginOperationHold(slot, token);
+      let handedOver = false;
+      const updateCurrent = () => current() && hold.guard();
+      try {
+        const client = createPluginManagementClient({
+          invoke,
+          deviceId: row.host.deviceId,
+          isCurrent: updateCurrent,
+        });
+        const next = await client.detail(displayed.pluginId);
+        if (!updateCurrent()) return;
+        if (next.releaseId !== displayed.releaseId) {
+          await controller.refresh();
+          if (current()) tell("plugins.management.releaseChangedTitle", "plugins.management.releaseChanged");
+          return;
+        }
+        if (next.sourceType !== "server") {
+          if (!next.sourceIdentity) { tell("plugins.management.sourceUnverifiedTitle", "plugins.management.sourceUnverified"); return; }
+          if (displayed.sourceIdentity && !samePluginMarketSourceIdentity(next.sourceIdentity, displayed.sourceIdentity)) {
+            await controller.refresh();
+            if (current()) tell("plugins.management.sourceChangedTitle", "plugins.management.sourceChanged");
+            return;
+          }
+        }
+        handedOver = true;
+        await controller.install(next, managed, hold);
+        reportPreflightFailure();
+      } catch {
+        if (current()) tell("plugins.management.state.readFailedTitle", "plugins.management.state.readFailed");
+      } finally {
+        if (!handedOver) hold.onSettled();
+      }
+    }
+  };
+  const managementActions = [
+    ...(marketItem?.installState === "update-available" && managed
+      ? [
+          {
+            id: "update",
+            title: t("plugins.management.updateTo", { version: marketItem.version }),
+            disabled: !managementAvailable,
+          },
+        ]
+      : []),
+    ...(managed && !managed.builtin
+      ? [
+          {
+            id: "uninstall",
+            title: t("plugins.management.uninstall"),
+            destructive: true,
+            disabled: !managementAvailable,
+          },
+        ]
+      : []),
+  ];
+  const completedOperation = useRef<{ operationId: string; row?: HostedRemoteCollectionItem; generation: number;
+    owner: ReturnType<typeof getMobileAuthOwner>; settled: boolean } | undefined>(undefined);
+  useEffect(() => {
+    const state = management.state, controller = management.controller;
+    if (!state || state.outcome !== "succeeded" || !state.operationId || !controller) return;
+    if (completedOperation.current?.operationId !== state.operationId) {
+      const row = selected?.row;
+      completedOperation.current = { operationId: state.operationId, row, generation: detailGeneration.current,
+        owner: getMobileAuthOwner(), settled: false };
+      void list.refresh();
+      if (row) market.invalidate(row.host.deviceId);
+    }
+    const done = completedOperation.current!;
+    if (done.settled || state.finalReadback !== "read") return;
+    done.settled = true;
+    const { row, generation, owner } = done;
+    if (!row || liveManagement.current !== controller || !isMobileAuthOwnerCurrent(owner)) return;
+    if (generation !== detailGeneration.current) return;
+    const refreshed = controller.getState();
+    if (!refreshed.online) return;
+    const snapshot = refreshed.snapshot;
+    const viewed = snapshot?.ghosts.find(
+      (item) => item.instanceKey === row.item.ref.id,
+    );
+    if (viewed) {
+      if (!selected?.surface || detailOpen) void showDetail(row);
+    } else if (snapshot) {
+      detailGeneration.current += 1;
+      setSelected(undefined);
+      setDetail(undefined);
+    }
+  }, [management.state?.outcome, management.state?.operationId, management.state?.finalReadback]);
+  const failedOperationNotice = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const state = management.state;
+    if (!focused || !selected || state?.outcome !== "failed" || !state.operationId) return;
+    const key = JSON.stringify([selected.row.key, auth.accountGeneration, connectionEpoch, state.operationId]);
+    if (failedOperationNotice.current === key) return;
+    failedOperationNotice.current = key;
+    const detailKey = state.errorCode === "GHOST_REINSTALL_CLEANUP_PENDING"
+      ? "plugins.reinstallCleanupPending"
+      : state.errorCode === "GHOST_REINSTALL_STARTUP_CLEANUP_PENDING"
+        ? "plugins.reinstallStartupCleanupPending"
+        : undefined;
+    tell("plugins.notice.title.managementFailed", detailKey);
+  }, [management.state?.outcome, management.state?.operationId, management.state?.errorCode, selected?.row.key, focused, auth.accountGeneration, connectionEpoch]);
+  const showInstalledOf = (who: { deviceId: string }) => {
+    if (!knownTarget(who.deviceId)) return;
+    setChecksOpen(false);
+    setQuery("");
+    searchBar.current?.setText("");
+    setReadmeOpen(false);
+    setSettingsOpen(false);
+    if (selected) {
+      detailGeneration.current += 1;
+      setSelected(undefined);
+      setDetail(undefined);
+    }
+    if (market.detail) market.closeDetail();
+    if (targets.some((host) => host.deviceId === who.deviceId)) setDeviceId(who.deviceId);
+    setSegment("installed");
+  };
   const newTask = () => {
     if (!selected || !model || busy || !online || !detail || !enabled) return;
     if (!model.canUseTasks) return;
@@ -640,12 +1115,17 @@ function PluginDirectory() {
       params: {
         deviceId: selected.row.host.deviceId,
         deviceName: selected.row.host.deviceName,
+        deviceExplicit: "1",
         draft: t("plugins.taskDraft", {
           name: text(selected.row.item.display.title),
         }),
       },
     });
   };
+  const originalSettings =
+    !!managed &&
+    !!model?.hasSettings &&
+    management.state?.snapshot?.settingsPage === true;
   const resolveStatus = () => {
     if (!selected || !model || busy) return;
     switch (model.statusAction) {
@@ -653,6 +1133,7 @@ function PluginDirectory() {
         router.push("/devices/manage");
         break;
       case "retry":
+        void management.controller?.reconcile();
         void showDetail(selected.row);
         break;
       case "enable":
@@ -660,16 +1141,56 @@ function PluginDirectory() {
         break;
       case "reconnect":
       case "settings":
-        Alert.alert(t("plugins.detail.computerSettings"));
+        if (originalSettings) setSettingsOpen(true);
+        else tell("plugins.detail.computerSettingsTitle", "plugins.detail.computerSettings");
         break;
     }
   };
+  const noticeOwner = getMobileAuthOwner();
+  const originalSettingsContent = selected && originalSettings && managed ? (
+    <PluginOriginalSettings
+      key={JSON.stringify([selected.row.host.deviceId, managed.instanceKey, pluginApprovalToken(managed), connectionEpoch])}
+      identity={{
+        deviceId: selected.row.host.deviceId,
+        instanceId: managed.instanceKey,
+        expectedInstalledApproval: pluginApprovalToken(managed),
+      }}
+      active={focused && online && detailOpen && !managementPending && !holder}
+      onNotice={(notice) => {
+        if (
+          renderedGeneration === detailGeneration.current &&
+          liveSelection.current.key === selected.row.key &&
+          liveSelection.current.focused &&
+          isMobileAuthOwnerCurrent(noticeOwner)
+        )
+          showSettingsNotice(notice);
+      }}
+    />
+  ) : undefined;
+  const taskSettingsAvailable = model?.taskPreferences && managed?.approval.state === "approved" &&
+    managed.enabled && enabled && online && focused && detailOpen && !busy &&
+    managementReady && (!holder || holder.entry === "task-settings") && !detailLoading && !detailFailed;
   const detailView =
     selected && model ? (
       <PluginDetailView
         row={selected.row}
         enabled={enabled}
-        busy={busy || detailLoading}
+        busy={busy || detailLoading || !!holder || managementPending}
+        statusRecoveryBusy={busy || detailLoading}
+        pageNotice={pageNotice}
+        uiApprovalNotice={pluginUiApprovalNotice(managed, management.state, management.controller, t, false,
+          { slot, who: slotHolderOf(selected.row, managed?.manifest.name) })}
+        managementNotice={management.state?.outcome === "unknown" ? {
+          testID: "plugins.managementUnknown",
+          title: t("plugins.notice.title.resultUnknown"),
+          icon: "warning",
+          actions: [{
+            label: t("plugins.management.checkResult"),
+            testID: "plugins.checkManagementResult",
+            disabled: !online || management.state.busy,
+            onPress: () => { void management.controller?.reconcile(); },
+          }],
+        } : undefined}
         online={online}
         model={model}
         previewLabel={
@@ -677,16 +1198,32 @@ function PluginDirectory() {
             ? t("plugins.demo.hint") + " · " + demoScenario.label
             : undefined
         }
+        settingsContent={
+          originalSettingsContent || (taskSettingsAvailable && managed) ? (
+            <View style={{ gap: spacing.lg }}>
+              {taskSettingsAvailable && managed ? (
+                <PluginTaskSettings
+                  key={JSON.stringify(["tasks", selected.row.host.deviceId, managed.instanceKey, pluginApprovalToken(managed), connectionEpoch])}
+                  deviceId={selected.row.host.deviceId}
+                  pluginId={managed.instanceKey}
+                  holder={slotHolderOf(selected.row, managed.manifest.name)}
+                  pushRefreshActive={focused}
+                />
+              ) : null}
+              {originalSettingsContent}
+            </View>
+          ) : undefined
+        }
         settingsOpen={settingsOpen}
         onEnabledChange={(value) => {
           if (model.canToggle) void enable(value);
         }}
         onOpen={(surface) => open(selected.row, surface)}
+        onOpenReadme={model.readme ? () => setReadmeOpen(true) : undefined}
         onNewTask={() => newTask()}
         onChooseTask={() => {
           if (model.canUseTasks && !busy) setTaskPicker(true);
         }}
-        onSettings={() => setSettingsOpen(true)}
         onResolveStatus={resolveStatus}
       />
     ) : (
@@ -700,12 +1237,26 @@ function PluginDirectory() {
       <SimpleStackHeader
         title={
           selected && !wide
-            ? (settingsOpen && t("plugins.settings")) ||
+            ? (readmeOpen && t("plugins.detail.readme")) ||
+              (settingsOpen && t("plugins.settings")) ||
               (!detailOpen && selected.surface && pageTitle) ||
               text(selected.row.item.display.title)
-            : t("plugins.title")
+            : marketDetail && !wide
+              ? marketDetail.item.name
+              : t("plugins.title")
         }
         onBack={goBack}
+        rightToolbar={
+          Platform.OS === "ios" &&
+          selected &&
+          !(selected.surface && !detailOpen) ? (
+            <PluginManagementMenu
+              nativeToolbar
+              actions={managementActions}
+              onAction={(action) => void manageAction(action)}
+            />
+          ) : undefined
+        }
         right={
           selected?.surface && !detailOpen ? (
             <Pressable
@@ -717,6 +1268,13 @@ function PluginDirectory() {
             >
               <Info size={iconSize.md} color={colors.textPrimary} />
             </Pressable>
+          ) : selected ? (
+            Platform.OS === "ios" ? undefined : (
+              <PluginManagementMenu
+                actions={managementActions}
+                onAction={(action) => void manageAction(action)}
+              />
+            )
           ) : undefined
         }
       />
@@ -745,9 +1303,50 @@ function PluginDirectory() {
           }}
         />
       ) : null}
+      {selected && management.state && management.controller ? (
+        <PluginManagementConfirmation
+          key={JSON.stringify([
+            selected.row.key,
+            auth.accountGeneration,
+            connectionEpoch,
+          ])}
+          state={management.state}
+          controller={management.controller}
+          deviceName={selected.row.host.deviceName}
+          active={focused && online && detailOpen}
+        />
+      ) : null}
+      {market.confirmation ? (
+        <PluginManagementConfirmation
+          key={JSON.stringify([
+            "market",
+            auth.accountGeneration,
+            connectionEpoch,
+          ])}
+          state={market.confirmation.state}
+          controller={market.confirmation.controller}
+          deviceName={market.confirmation.deviceName}
+          active={focused && market.confirmation.state.online}
+        />
+      ) : null}
+      {holderNotice}
+      {promptDialog}
+      {decidingCheck && !(selected && detailOpen && focused && online && management.controller === decidingCheck.controller) ? (
+        <PluginManagementConfirmation
+          key={JSON.stringify(["check", decidingCheck.operationId, auth.accountGeneration, connectionEpoch])}
+          state={decidingCheck.state}
+          controller={decidingCheck.controller}
+          deviceName={decidingCheck.who.deviceName}
+          active={focused && decidingCheck.state.online}
+        />
+      ) : null}
+      <PluginPendingChecksSheet visible={checksOpen} lines={operationLines} conclusions={conclusions} isOnline={targetOnline}
+        listed={knownTarget} onDecide={decide}
+        onClose={() => setChecksOpen(false)}
+        onShowInstalled={showInstalledOf} />
       <View style={styles.layout}>
-        {wide || !selected ? directory : null}
-        {wide || selected ? (
+        {wide || (!selected && !marketDetail) ? directory : null}
+        {wide || selected || marketDetail ? (
           <View style={styles.main}>
             {selected?.surface ? (
               <View style={[styles.main, detailOpen && styles.hidden]}>
@@ -764,7 +1363,34 @@ function PluginDirectory() {
                 />
               </View>
             ) : null}
-            {!selected?.surface || detailOpen ? detailView : null}
+            {!selected?.surface || detailOpen
+              ? readmeOpen && selected
+                ? (
+                    <PluginReadmePage
+                      key={selected.row.key}
+                      deviceId={selected.row.host.deviceId}
+                      pluginId={selected.row.item.ref.id}
+                    />
+                  )
+                : marketDetail
+                  ? (
+                      <PluginMarketDetailView
+                        key={marketDetail.item.pluginId}
+                        detail={marketDetail}
+                        market={marketView}
+                        pageNotice={pageNotice}
+                      />
+                    )
+                  : detailView
+              : null}
+            {settingsNotice && transientScope.current === noticeScope ? (
+              <View pointerEvents="none" style={styles.toast}>
+                <PluginNotice
+                  testID="plugins.transientNotice"
+                  title={settingsNotice}
+                />
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -773,6 +1399,14 @@ function PluginDirectory() {
 }
 const makeStyles = (c: ThemeColors) =>
   StyleSheet.create({
+    holderNotice: { paddingHorizontal: spacing.lg + spacing.xs, paddingTop: spacing.sm },
+    holderNoticeWide: { maxWidth: 560 },
+    toast: {
+      position: "absolute",
+      top: spacing.md,
+      left: spacing.lg + spacing.xs,
+      right: spacing.lg + spacing.xs,
+    },
     hidden: { display: "none" },
     root: { flex: 1, backgroundColor: c.surface },
     layout: { flex: 1, flexDirection: "row" },

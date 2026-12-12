@@ -137,7 +137,6 @@ describe('buildWorkflowTreeModel', () => {
     const model = buildWorkflowTreeModel({ entries, fileProgress: file, taskStatus: 'running' })!;
     expect(model.logs).toEqual(['starting research', 'found sources']);
     expect(model.groups[0].detail).toBe('parallel web search');
-    // 运行中(非终态)不做 agent 字段回填,state 保持 entries 原样
     expect(model.groups[0].agents[0].state).toBe('running');
   });
 
@@ -154,9 +153,7 @@ describe('buildWorkflowTreeModel', () => {
   it('任务终态时按 label+phaseTitle 从文件回填 resultPreview/durationMs/error(只补缺不覆盖,撞名取首个)', () => {
     const entries: WorkflowProgressEntry[] = [
       phaseEntry(0, 'P'),
-      // 缺 resultPreview/durationMs → 应回填
       agentEntry(1, { agentId: 'a1', label: 'w', phaseTitle: 'P', state: 'done' }),
-      // entries 已有 resultPreview → 不覆盖;durationMs 仍回填
       agentEntry(2, {
         agentId: 'a2',
         label: 'v',
@@ -168,11 +165,9 @@ describe('buildWorkflowTreeModel', () => {
     const file = fileProgress({
       status: 'completed',
       agents: [
-        // 与 a1 同 label+phaseTitle 的两条 → 取首个
         fileAgent({ label: 'w', phaseTitle: 'P', state: 'done', resultPreview: 'first', durationMs: 1000 }),
         fileAgent({ label: 'w', phaseTitle: 'P', state: 'done', resultPreview: 'second', durationMs: 2000 }),
         fileAgent({ label: 'v', phaseTitle: 'P', state: 'done', resultPreview: 'from file', durationMs: 3000 }),
-        // label 相同但 phaseTitle 不同 → 不得匹配
         fileAgent({ label: 'w', phaseTitle: 'Other', state: 'failed', error: 'wrong phase' }),
       ],
     });
@@ -228,7 +223,6 @@ describe('buildWorkflowTreeModel', () => {
     });
     const model = buildWorkflowTreeModel({ fileProgress: file, taskStatus: 'failed' })!;
     expect(model.groups[0].agents.find((r) => r.key === 'fx')!.state).toBe('error');
-    // stopped 是终态,不修正
     expect(model.groups[0].agents.find((r) => r.key === 'fy')!.state).toBe('stopped');
   });
 
@@ -256,7 +250,6 @@ describe('buildWorkflowTreeModel', () => {
     const withoutFile = buildWorkflowTreeModel({ entries, taskStatus: 'running', usage })!;
     expect(withoutFile.aggregate).toMatchObject({ totalTokens: 111, totalToolCalls: 22, durationMs: 3333 });
 
-    // 文件在场但字段缺失 → 逐字段回退 usage
     const partialFile = buildWorkflowTreeModel({
       entries,
       fileProgress: fileProgress({ totalTokens: 999 }),
@@ -270,7 +263,6 @@ describe('buildWorkflowTreeModel', () => {
     const entries: WorkflowProgressEntry[] = [
       agentEntry(0, { agentId: 'a1', label: 'l1', state: 'done' }),
     ];
-    // 文件已有终态结论(killed)→ 覆盖 taskStatus
     const terminalFile = buildWorkflowTreeModel({
       entries,
       fileProgress: fileProgress({ status: 'killed' }),
@@ -278,7 +270,6 @@ describe('buildWorkflowTreeModel', () => {
     })!;
     expect(terminalFile.aggregate.status).toBe('killed');
 
-    // 文件还是 running(记录滞后)→ 用 taskStatus
     const staleFile = buildWorkflowTreeModel({
       entries,
       fileProgress: fileProgress({ status: 'running' }),
@@ -286,7 +277,6 @@ describe('buildWorkflowTreeModel', () => {
     })!;
     expect(staleFile.aggregate.status).toBe('completed');
 
-    // 无文件 → taskStatus
     const noFile = buildWorkflowTreeModel({ entries, taskStatus: 'running' })!;
     expect(noFile.aggregate.status).toBe('running');
   });
@@ -303,7 +293,6 @@ describe('buildWorkflowTreeModel', () => {
     })!;
     expect(withCount.aggregate.agentCount).toBe(7);
 
-    // 运行期文件快照滞后(agentCount 还是 0 而实时行已 spawn)→ 不得盖过行数。
     const staleFile = buildWorkflowTreeModel({
       entries,
       fileProgress: fileProgress({ agentCount: 0 }),
@@ -335,7 +324,6 @@ describe('buildWorkflowTreeModel', () => {
 
   it('终态时事件流断在非终态而文件已有终态结论 → 采纳文件 state,不误标 error', () => {
     const entries: WorkflowProgressEntry[] = [
-      // 事件流丢了收尾帧:a1 停在 progress,a2 停在 running
       agentEntry(0, { agentId: 'a1', label: 'alpha', phaseTitle: 'P', state: 'progress' }),
       agentEntry(1, { agentId: 'a2', label: 'beta', phaseTitle: 'P', state: 'running' }),
       phaseEntry(2, 'P'),
@@ -344,7 +332,6 @@ describe('buildWorkflowTreeModel', () => {
       status: 'completed',
       agents: [
         fileAgent({ label: 'alpha', phaseTitle: 'P', state: 'done', resultPreview: 'ok' }),
-        // beta 在文件里也没收口 → 仍走终态修正
         fileAgent({ label: 'beta', phaseTitle: 'P', state: 'running' }),
       ],
     });
@@ -355,7 +342,6 @@ describe('buildWorkflowTreeModel', () => {
   });
 
   it('taskStatus 停在 running 而文件已终态(掉线丢终态通知)→ 同样触发回填与终态修正', () => {
-    // 终态判定必须与 aggregate.status 同源:否则头部显示 done,行却永远转圈。
     const entries: WorkflowProgressEntry[] = [
       phaseEntry(0, 'P'),
       agentEntry(1, { agentId: 'a1', label: 'alpha', phaseTitle: 'P', state: 'progress' }),
@@ -379,7 +365,6 @@ describe('buildWorkflowTreeModel', () => {
     const entries: WorkflowProgressEntry[] = [
       phaseEntry(0, 'Scan'),
       agentEntry(1, { agentId: 'a1', label: 'alpha', phaseIndex: 0, state: 'progress' }),
-      // phaseIndex 对不上任何 phase 条目 → 仍走孤儿区,不误挂
       agentEntry(2, { agentId: 'a2', label: 'beta', phaseIndex: 9, state: 'progress' }),
     ];
     const model = buildWorkflowTreeModel({ entries, taskStatus: 'running' })!;
@@ -391,7 +376,6 @@ describe('buildWorkflowTreeModel', () => {
   });
 
   it('同 phase 同 label 的多 agent 按 agentId 精确回填,不再撞名共享首条', () => {
-    // parallel 同 prompt 编队的 label 天然相同 —— agentId 才是行身份。
     const entries: WorkflowProgressEntry[] = [
       phaseEntry(0, 'P'),
       agentEntry(1, { agentId: 'a1', label: 'verify', phaseTitle: 'P', state: 'done' }),

@@ -1,37 +1,3 @@
-/**
- * 群聊发件箱：用户点发送后立即在时间线末尾显示自己的消息，不等 main / 服务器回执。
- *
- * 只是 renderer 内存里的展示状态，不持久化，也不替代 main 的幂等与服务器的权威时间线：
- * - 每条消息保存 composer 交来的完整发送输入（`BotGroupSendInput`，附件除外——附件在
- *   入队时就开始烧录标注，提交时序列化），提交与重试都原样发出，这里不挑字段；新增发送字段只需
- *   composer 放进 `input`，显示、回执与重试自动带上。
- * - `input.clientId` 是身份，失败重试沿用同一个 clientId，main 与服务器据此去重，
- *   所以这里绝不自动重发。
- * - 同一个群的提交按发出顺序一条一条交给 main，保持用户看到的先后。
- * - 回执带回的 `messageId` 是替换依据：时间线读到这条消息就收起临时气泡；回执之后开始的
- *   一次重读即使没读到（被挤出最新一页），也说明它已进历史，同样收起。
- * - 推送重读可能先于回执到达。此时只对正在提交的那一条（同群同时最多一条）做显示上的
- *   去重：基线之后出现、未被任何回执认领、正文与附件数一致的自己的消息视为它，回执到达后
- *   仍以 messageId 为准。
- * - 附件：临时消息从输入的附件生成列表；带手绘标注的图片烧录完成后改用烧录后的本地预览
- *   （同一份烧录结果也用于提交与重试，不重复烧录；放回输入框的仍是带笔迹的原件）。真实消息到了
- *   而服务器副本还没下载好（没有 url / path，或还没出现在列表里——main 只列已下载的副本）时，按同一 messageId
- *   把本地预览接到真实消息上，直到副本可用（见 `mergeBotGroupLocalAttachments`）。
- * - 离开输入框的附件不再受草稿保护：发件箱条目持有的图片地址（含标注原图与烧录副本）登记进
- *   存储清理的保护清单，条目移除时同步撤下；已确认消息的本地预览不登记——发送时 main 已在群的
- *   `bot-group-attachment` 引用下固定这些图片。尚未进入消息的暂存文件按归属回收：还没开始提交的条目
- *   （排队中、已失败）归发件箱，群被删除（含不在当前页的群：列表里消失且读取确认已不存在）时
- *   立即回收；已开始提交的条目归它的那次请求，条目在烧录期间被丢弃就不再发出并回收，
- *   已交给 main 的等结果——成功（已进入消息）不碰，失败才回收。main 的发送在 IPC 返回前读完
- *   全部本地文件，失败时不留任何引用暂存路径的本地记录（服务端只引用已上传的副本）。
- *   切换账号时同样按此发出回收，但 main 只删当前账号暂存目录里的副本，而 renderer 看到切换时
- *   main 已在新账号（或边界）下：前一账号的副本留在它自己的暂存目录，renderer 无法再删，
- *   不在发件箱范围内（main 的暂存副本按账号划界）。
- * - 失败时交还输入框（输入框空着才交还，见 `registerBotGroupComposer`），否则留在时间线上
- *   显示没发出去，可重试或编辑；失败时输入框不在（切群、分享模式），回来注册输入框时同样交还。
- * - 切换到另一个账号时整体清空，旧账号的迟到回执一律丢弃；同账号的 generation 修复、认证边界
- *   短暂发布的 null、退出后重新登录同一账号都不清空。群被删除时丢弃该群的条目。
- */
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -39,6 +5,8 @@ import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from 
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { isExplicitBotGroupOutboxSubmission } from '../../../shared/botGroupOutboxStorage';
+import type { BotGroupOutboxStoredEntry, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../shared/botGroupOutboxStorage';
 import type {
   BotGroupAttachment,
   BotGroupErrorCode,
@@ -51,33 +19,29 @@ import { toBotGroupAttachmentInputs } from './botGroupAttachments';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
+import {
+  isNonRetryableChatAuthErrorCode,
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
 
 export type BotGroupOutboxStatus = 'sending' | 'sent' | 'failed';
 
-/** The send as main receives it; attachments are prepared from `files` (see `prepared`). */
 export type BotGroupOutboxSendInput = Omit<BotGroupSendInput, 'attachments'>;
 
-/** What the composer hands over when the user presses send. */
 export interface BotGroupOutboxDraft {
-  /** Sent unchanged on every (re)try; `groupId` and `clientId` identify the entry. */
   input: BotGroupOutboxSendInput;
-  /** Same-attempt identity from `botGroupSendSignature`: a changed field means a new clientId. */
   signature: string;
-  /** The composer text as typed, put back on failure. */
   draft: string;
-  /** Composer-only state put back with the draft (which typed @ picked which teammate). */
   tracked: readonly BotGroupTrackedMention[];
-  /** The 引用回复 picked for this message, put back with the draft; `input.quote` is what goes out. */
   quote?: BotGroupQuoteView | null;
   files: readonly AttachedFile[];
-  /** Scope for burning drawn annotations into images (see botGroupAttachmentScope). */
   attachmentScope: string;
+  enqueueOperationId?: string;
+  editSource?: { groupId: string; clientId: string; revision: number };
 }
 
-/**
- * Identity of one send attempt: every field of the input except the clientId, plus the
- * attachments. A failed send may reuse its clientId only while this is unchanged.
- */
 export function botGroupSendSignature(input: BotGroupOutboxSendInput, attachmentSignature: string): string {
   return JSON.stringify([{ ...input, clientId: undefined }, attachmentSignature]);
 }
@@ -85,48 +49,41 @@ export function botGroupSendSignature(input: BotGroupOutboxSendInput, attachment
 export interface BotGroupOutboxEntry extends BotGroupOutboxDraft {
   status: BotGroupOutboxStatus;
   createdAt: number;
-  /** Highest timeline sequence known when the user pressed send: the message shows after it. */
   after: number;
-  /** The attachments as the timeline shows them (the burned-in copies once `prepared`). */
   attachments: readonly BotGroupAttachment[];
-  /** `files` with drawn annotations burned in; reused by every (re)try. */
   prepared?: readonly AttachedFile[];
-  /** From the receipt. */
   messageId?: string;
-  /** Order of the receipt against timeline reads (see `beginBotGroupTimelineRead`). */
   receiptTick?: number;
-  /** Highest timeline sequence known when this entry's request started; set only while in flight. */
   baseline?: number;
-  /** i18n key explaining a failure. */
   errorKey?: string;
-  /** False when main refused the message itself: resending it unchanged can only fail again. */
   retryable?: boolean;
+  retryAt?: number;
+  entryRevision?: number;
+  queueOrdinal?: number;
+  editHold?: { operationId: string; revision: number };
+  coordinated?: boolean;
+  enqueueOperationId?: string;
+  legacyNeedsExplicitSubmit?: boolean;
 }
 
-/** The mounted composer of a group: takes a failed message back into the input when it is empty. */
 export interface BotGroupComposerHandle {
   restore: (entry: BotGroupOutboxEntry) => boolean;
+  prepareRestore?: () => (() => boolean) | null;
   notifyFailed: (errorKey: string) => void;
 }
 
 interface GroupOutbox {
   entries: readonly BotGroupOutboxEntry[];
   chain: Promise<void>;
-  /** Recent receipt ids: a re-read can never mistake them for the message still in flight. */
   claimed: string[];
   latestSequence: number;
-  /** Local attachment previews of confirmed messages, by messageId, until the server copy is usable. */
   previews: ReadonlyMap<string, readonly BotGroupAttachment[]>;
 }
 
 const CLAIMED_LIMIT = 64;
-/**
- * Refusals of the message's own content (a quoted original or a named teammate that is gone,
- * invalid fields or files): only 编辑 can change the outcome, so 重试 is not offered.
- */
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
-  'QUOTE_UNAVAILABLE',
-  'MENTION_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN', 'QUOTE_UNAVAILABLE',
+  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS',
   'INVALID_ATTACHMENT',
   'ATTACHMENT_TOO_LARGE',
@@ -134,11 +91,6 @@ const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
 const NO_PREVIEWS: ReadonlyMap<string, readonly BotGroupAttachment[]> = new Map();
 const EMPTY: readonly BotGroupOutboxEntry[] = [];
 
-/**
- * The account the outbox holds messages for: the last non-null data owner. Only a different
- * account replaces it — not a same-owner generation repair, not the null an auth boundary
- * publishes for a moment, not signing back in to the same account.
- */
 let account = getDataOwnerGeneration().dataOwnerId;
 
 function accountChanged(): boolean {
@@ -150,14 +102,8 @@ let tick = 0;
 const groups = new Map<string, GroupOutbox>();
 const composers = new Map<string, BotGroupComposerHandle>();
 const listeners = new Set<() => void>();
-/** One burn-in per message, shared by the bubble and its submission. */
-const preparing = new Map<string, Promise<readonly AttachedFile[]>>();
+const preparing = new Map<string, { revision: number | undefined; promise: Promise<readonly AttachedFile[]> }>();
 
-/**
- * Media only this outbox still refers to; storage cleanup must not sweep it. Previews of
- * confirmed messages are not listed: the send pinned those images under the group's
- * `bot-group-attachment` reference in main.
- */
 function protectHeldMedia(): void {
   const urls: string[] = [];
   const add = (file: { url?: string | null; annotationSourceUrl?: string }) => {
@@ -178,16 +124,266 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-/** Staged copies only a message that never reached a message still points at. */
 function releaseStaged(files: readonly AttachedFile[]): void {
   if (files.length > 0) cleanupStagedChatAttachmentFiles(files);
 }
 
-/** Entries whose `submit` has started: that request owns their files until it settles. */
 const submitting = new Set<string>();
 const entryKey = (groupId: string, clientId: string) => `${groupId}\n${clientId}`;
+const durable = () => botGroupApi()?.botGroupOutbox;
+const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
+let coordinatorInstance: string | undefined;
+let coordinatorRevision = 0;
+let hostOwnsOutbox = false;
+const retiredInstances = new Set<string>();
+const enqueuing = new Set<string>();
+const editOperations = new Map<string, { revision: number; operationId: string }>();
+type OutboxAuthControl = {
+  pause: (capturedEpoch: number) => 'paused' | 'recovered' | 'inactive';
+  resume: () => void;
+  epoch: () => number;
+};
+const wakeCoordinators = new Set<() => void>();
+const authControls = new Set<OutboxAuthControl>();
+const wakeCoordinator = () => { for (const wake of wakeCoordinators) wake(); };
+const captureAuthEpochs = () => new Map([...authControls].map(control => [control, control.epoch()]));
+const pauseAuthControls = (epochs: ReadonlyMap<OutboxAuthControl, number>): boolean => {
+  let retryNeeded = false;
+  for (const control of authControls) {
+    const captured = epochs.get(control) ?? control.epoch();
+    if (control.pause(captured) === 'recovered') retryNeeded = true;
+  }
+  return retryNeeded;
+};
+const resumeAuthControls = () => { for (const control of authControls) control.resume(); };
 
-/** Drop entries the outbox still owns; a request in progress settles its own (see `submit`). */
+const waitingForSend = (entry: BotGroupOutboxEntry) =>
+  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
+
+function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = false): void {
+  if (retiredInstances.has(result.instanceId)) return;
+  if (coordinatorInstance && coordinatorInstance !== result.instanceId) {
+    retiredInstances.add(coordinatorInstance);
+    coordinatorRevision = 0;
+  }
+  coordinatorInstance = result.instanceId;
+  if (result.revision < coordinatorRevision || result.unchanged) return;
+  coordinatorRevision = result.revision;
+  hostOwnsOutbox = result.legacyNeedsExplicitSubmit === true;
+  const received = new Set(result.entries.map(row => entryKey(row.input.groupId, row.input.clientId)));
+  if (full) for (const group of groups.values()) {
+    group.entries = group.entries.filter(row => received.has(entryKey(row.input.groupId, row.input.clientId))
+      || enqueuing.has(entryKey(row.input.groupId, row.input.clientId)));
+  }
+  for (const value of result.entries) {
+    const raw = value as unknown as BotGroupOutboxEntry;
+    const row = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
+      ? { ...raw, status: 'failed' as const, legacyNeedsExplicitSubmit: true }
+      : raw;
+    const group = groupOf(row.input.groupId);
+    group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId), row]
+      .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
+  }
+  emit();
+}
+
+async function coordinate(request: BotGroupOutboxCommandRequest): Promise<BotGroupOutboxCommandResult> {
+  const call = coordinator();
+  if (!call) throw new Error('OUTBOX_COORDINATION_UNAVAILABLE');
+  const result = await call(request);
+  if (!isDataOwnerGenerationCurrent(request.owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  applyCoordinatorResult(result, true);
+  return result;
+}
+
+async function refreshCoordinator(): Promise<void> {
+  await coordinate({ action: 'snapshot', owner: getDataOwnerGeneration(),
+    ...(coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
+}
+
+function persist(entry: BotGroupOutboxEntry): Promise<unknown> {
+  if (coordinator()) return Promise.resolve();
+  return durable()?.({ action: 'put', owner: getDataOwnerGeneration(), entry: entry as unknown as BotGroupOutboxStoredEntry }) ?? Promise.resolve();
+}
+function forgetSaved(entry: BotGroupOutboxEntry): void {
+  const { groupId, clientId } = entry.input;
+  if (coordinator()) {
+    if (entry.entryRevision !== undefined) void coordinate({ action: 'remove', owner: getDataOwnerGeneration(),
+      groupId, clientId, entryRevision: entry.entryRevision }).catch(() => undefined);
+    return;
+  }
+  void durable()?.({ action: 'remove', owner: getDataOwnerGeneration(), groupId, clientId }).catch(() => undefined);
+}
+
+export function startBotGroupOutbox(): () => void {
+  ensureOwner();
+  const owner = getDataOwnerGeneration();
+  let stopped = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let pollingActive = false;
+  let accessDenied = false;
+  let authPaused = false;
+  let authRecoveryEpoch = 0;
+  let reconcileRetryPending = false;
+  const current = () => !stopped && isDataOwnerGenerationCurrent(owner);
+  const detachBackgroundPolling = () => {
+    clearInterval(timer);
+    timer = undefined;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (pollingActive) {
+      pollingActive = false;
+      window.removeEventListener('online', tick);
+      window.removeEventListener('focus', tick);
+    }
+  };
+  const attachBackgroundPolling = () => {
+    if (stopped || pollingActive) return;
+    pollingActive = true;
+    timer = setInterval(tick, 5_000);
+    window.addEventListener('online', tick);
+    window.addEventListener('focus', tick);
+  };
+  const pauseForAuth = (capturedEpoch: number): 'paused' | 'recovered' | 'inactive' => {
+    if (!current()) return 'inactive';
+    if (authRecoveryEpoch !== capturedEpoch) return 'recovered';
+    authPaused = true;
+    detachBackgroundPolling();
+    return 'paused';
+  };
+  const resumeFromAuth = () => {
+    if (!current() || !authPaused) return;
+    authPaused = false;
+    attachBackgroundPolling();
+    tick();
+  };
+  const run = async () => {
+    if (!current() || !owner.dataOwnerId || !coordinator()) return;
+    const requestAuthEpoch = authRecoveryEpoch;
+    try {
+      await refreshCoordinator();
+    } catch (error) {
+      if (!current()) return;
+      const authCode = nonRetryableChatAuthErrorCode(error);
+      if (isRecoverableOnAuthStateChange(authCode)) return pauseForAuth(requestAuthEpoch) === 'recovered';
+      if (authCode) {
+        accessDenied = true;
+        detachBackgroundPolling();
+      }
+      throw error;
+    }
+    if (!current()) return;
+    if (accessDenied) {
+      accessDenied = false;
+      if (!authPaused) attachBackgroundPolling();
+    }
+    if (authPaused) return;
+    let nextRetryAt = Infinity;
+    for (const [groupId, group] of groups) {
+      const first = group.entries.find(waitingForSend);
+      if (first && first.retryable !== false && !submitting.has(entryKey(groupId, first.input.clientId))) {
+        if (first.retryAt === undefined) {
+          if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
+          else schedule(groupId, first.input.clientId);
+        } else if (first.status === 'sending') {
+          if (first.retryAt <= Date.now()) schedule(groupId, first.input.clientId);
+          else nextRetryAt = Math.min(nextRetryAt, first.retryAt);
+        }
+      }
+    }
+    clearTimeout(retryTimer);
+    if (Number.isFinite(nextRetryAt)) {
+      retryTimer = setTimeout(tick, Math.min(2_147_483_647, Math.max(0, nextRetryAt - Date.now())));
+    }
+    if (!reconciling) {
+      reconciling = true;
+      reconcileRetryPending = false;
+      void reconcileReceipts().catch(() => undefined).finally(() => {
+        reconciling = false;
+        if (reconcileRetryPending && current() && !authPaused) {
+          reconcileRetryPending = false;
+          tick();
+        }
+      });
+    }
+  };
+  const reconcileReceipts = async () => {
+    for (const [groupId, group] of groups) {
+      if (!current() || authPaused) return;
+      if (group.entries.some(entry => entry.status === 'sent')) {
+        const token = beginBotGroupTimelineRead();
+        const requestAuthEpoch = authRecoveryEpoch;
+        const options = group.entries.some(entry => entry.input.conversationKind === 'direct')
+          ? { conversationKind: 'direct' as const } : undefined;
+        let result = options ? await botGroupApi()!.getBotGroup(groupId, options) : await botGroupApi()!.getBotGroup(groupId);
+        if (!current()) return;
+        if (result.ok) {
+          noteBotGroupTimeline(groupId, result.group.messages, token);
+          while (result.ok && result.group.hasMoreBefore && group.entries.some(entry => entry.status === 'sent')) {
+            const before = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
+            if (!Number.isFinite(before)) break;
+            result = await botGroupApi()!.getBotGroup(groupId, { ...options, beforeSequence: before });
+            if (!current()) return;
+            if (!result.ok) {
+              if (isRecoverableOnAuthStateChange(result.errorCode)) {
+                if (pauseForAuth(requestAuthEpoch) === 'recovered') reconcileRetryPending = true;
+                return;
+              }
+              break;
+            }
+            noteBotGroupTimeline(groupId, result.group.messages, token);
+            const oldest = result.group.pageOldestSequence ?? Math.min(...result.group.messages.map(message => message.sequence));
+            if (oldest >= before) break;
+          }
+        }
+        else if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') discardBotGroupOutbox(groupId);
+        else if (isRecoverableOnAuthStateChange(result.errorCode)) {
+          if (pauseForAuth(requestAuthEpoch) === 'recovered') reconcileRetryPending = true;
+          return;
+        }
+      }
+    }
+  };
+  let reconciling = false;
+  let running = false;
+  const tick = () => {
+    if (running) return;
+    running = true;
+    void run().catch(() => false).then(retryAfterAuth => {
+      running = false;
+      if (retryAfterAuth && current() && !authPaused) tick();
+    });
+  };
+  const off = botGroupApi()?.onBotGroupOutboxChanged?.(event => {
+    if (event.owner.dataOwnerId === owner.dataOwnerId && event.owner.generation === owner.generation) tick();
+  });
+  const offAuth = typeof window !== 'undefined' && typeof window.electronAPI?.onAuthStateChange === 'function'
+    ? window.electronAPI.onAuthStateChange((state) => {
+      if (!current() || !isSameOwnerAuthenticatedState(state, owner)) return;
+      authRecoveryEpoch += 1;
+      resumeFromAuth();
+    })
+    : undefined;
+  const offGroupChanged = botGroupApi()?.onBotGroupChanged?.((_payload, stamp) => {
+    if (!current() || !authPaused) return;
+    if (stamp && (stamp.dataOwnerId !== owner.dataOwnerId || stamp.ownerGeneration !== owner.generation)) return;
+    authRecoveryEpoch += 1;
+    resumeFromAuth();
+  });
+  const localAuthControl: OutboxAuthControl = { pause: pauseForAuth, resume: resumeFromAuth, epoch: () => authRecoveryEpoch };
+  wakeCoordinators.add(tick);
+  authControls.add(localAuthControl);
+  attachBackgroundPolling();
+  tick();
+  return () => {
+    stopped = true; detachBackgroundPolling(); off?.(); offAuth?.(); offGroupChanged?.();
+    if (!accessDenied && isDataOwnerGenerationCurrent(owner)) void coordinator()?.({ action: 'release', owner }).catch(() => undefined);
+    wakeCoordinators.delete(tick);
+    authControls.delete(localAuthControl);
+  };
+}
+
 function releaseUnsubmitted(groupId: string, entries: readonly BotGroupOutboxEntry[]): void {
   for (const entry of entries) {
     if (entry.status !== 'sent' && !submitting.has(entryKey(groupId, entry.input.clientId))) releaseStaged(entry.files);
@@ -198,13 +394,16 @@ function ensureOwner(): void {
   if (!accountChanged()) return;
   const previous = account;
   account = getDataOwnerGeneration().dataOwnerId;
-  // Nothing was held for another account yet: whatever is here was written for this one.
   if (previous === null) return;
   generation += 1;
-  // The previous account's queued and failed sends go with it; one being submitted settles itself.
-  for (const [groupId, group] of groups) releaseUnsubmitted(groupId, group.entries);
+  if (!durable()) for (const [groupId, group] of groups) releaseUnsubmitted(groupId, group.entries);
   groups.clear();
   preparing.clear();
+  editOperations.clear();
+  coordinatorInstance = undefined;
+  coordinatorRevision = 0;
+  hostOwnsOutbox = false;
+  retiredInstances.clear();
   protectHeldMedia();
 }
 
@@ -225,14 +424,17 @@ function update(groupId: string, clientId: string, patch: Partial<BotGroupOutbox
   if (!group || index < 0) return null;
   const next = { ...group.entries[index]!, ...patch };
   group.entries = group.entries.map((entry, at) => (at === index ? next : entry));
+  void persist(next).catch(() => undefined);
   emit();
   return next;
 }
 
 function remove(groupId: string, clientId: string): void {
   const group = groups.get(groupId);
-  if (!group || !group.entries.some((entry) => entry.input.clientId === clientId)) return;
-  group.entries = group.entries.filter((entry) => entry.input.clientId !== clientId);
+  const entry = group?.entries.find(row => row.input.clientId === clientId);
+  if (!group || !entry) return;
+  group.entries = group.entries.filter(row => row !== entry);
+  forgetSaved(entry);
   emit();
 }
 
@@ -249,8 +451,7 @@ function displayAttachments(files: readonly AttachedFile[]): BotGroupAttachment[
   }));
 }
 
-/** Show the message at once and queue it behind the group's earlier sends. */
-export function enqueueBotGroupSend(draft: BotGroupOutboxDraft): void {
+export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<void> {
   const { groupId, clientId } = draft.input;
   const group = groupOf(groupId);
   const entry: BotGroupOutboxEntry = {
@@ -264,18 +465,33 @@ export function enqueueBotGroupSend(draft: BotGroupOutboxDraft): void {
     after: group.latestSequence,
   };
   group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
-  // Sent again after 编辑 (same clientId): a burn that failed before is tried afresh.
   preparing.delete(entryKey(groupId, clientId));
   emit();
+  if (coordinator()) {
+    const owner = getDataOwnerGeneration();
+    const key = entryKey(groupId, clientId);
+    enqueuing.add(key);
+    try {
+      const result = await coordinate({ action: 'enqueue', owner, entry: entry as unknown as BotGroupOutboxStoredEntry,
+        enqueueOperationId: draft.enqueueOperationId ?? crypto.randomUUID(), ...(draft.editSource ? { editSource: draft.editSource } : {}) });
+      if (result.accepted !== true) throw new Error('OUTBOX_ENQUEUE_NOT_ACCEPTED');
+    } catch (error) {
+      if (isDataOwnerGenerationCurrent(owner)) {
+        group.entries = group.entries.filter(row => row !== entry);
+        emit();
+        void refreshCoordinator().catch(() => undefined);
+      }
+      throw error;
+    } finally { enqueuing.delete(key); }
+  } else if (durable()) {
+    group.entries = group.entries.filter(row => row !== entry);
+    emit();
+    throw new Error('OUTBOX_COORDINATION_UNAVAILABLE');
+  }
   schedule(groupId, clientId);
-  // Burn annotations in now, not when the message's turn comes: the bubble shows the result.
-  if (entry.files.length > 0) void prepare(groupId, clientId).catch(() => undefined);
+  if (!coordinator() && entry.files.length > 0) void prepare(groupId, clientId).catch(() => undefined);
 }
 
-/**
- * The message's files with annotations burned in, once. A failure stays until 重试 clears it:
- * the early burn's failure is the message's, it never goes out on a second try nobody asked for.
- */
 function prepare(groupId: string, clientId: string): Promise<readonly AttachedFile[]> {
   const entry = groups.get(groupId)?.entries.find((candidate) => candidate.input.clientId === clientId);
   if (!entry) return Promise.reject(new Error('OUTBOX_ENTRY_GONE'));
@@ -283,48 +499,98 @@ function prepare(groupId: string, clientId: string): Promise<readonly AttachedFi
   if (entry.files.length === 0) return Promise.resolve([]);
   const key = `${groupId}\n${clientId}`;
   const existing = preparing.get(key);
-  if (existing) return existing;
+  if (existing && existing.revision === entry.entryRevision) return existing.promise;
   const requestGeneration = generation;
+  const requestOwner = getDataOwnerGeneration();
   const pending = materializeAnnotatedAttachmentsForSend(entry.files, entry.attachmentScope, { burnFailure: 'abort' })
     .then((files) => {
       const prepared = files ?? [];
-      if (requestGeneration === generation) {
+      const current = groups.get(groupId)?.entries.find(row => row.input.clientId === clientId);
+      if (requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner)
+        && current?.entryRevision === entry.entryRevision && !current?.editHold) {
         update(groupId, clientId, { prepared, attachments: displayAttachments(prepared) });
       }
-      if (preparing.get(key) === pending) preparing.delete(key);
+      if (preparing.get(key)?.promise === pending) preparing.delete(key);
       return prepared;
     });
-  preparing.set(key, pending);
+  preparing.set(key, { revision: entry.entryRevision, promise: pending });
   return pending;
 }
 
-/** 重试 on a message that did not go out: the same clientId, so main returns any copy it already has. */
 export function retryBotGroupSend(groupId: string, clientId: string): void {
   ensureOwner();
   const entry = groups.get(groupId)?.entries.find((candidate) => candidate.input.clientId === clientId);
-  if (!entry || entry.status !== 'failed' || entry.retryable === false) return;
-  // A burn that failed is tried again now, on the user's 重试.
+  if (!entry || entry.status !== 'failed' || entry.retryable === false || entry.editHold) return;
+  if (entry.legacyNeedsExplicitSubmit) {
+    void enqueueBotGroupSend({
+      input: { ...entry.input }, signature: entry.signature, draft: entry.draft, tracked: [...entry.tracked],
+      quote: entry.quote, files: [...entry.files], attachmentScope: entry.attachmentScope,
+      enqueueOperationId: entry.enqueueOperationId ?? entry.input.clientId,
+    }).catch(() => undefined);
+    return;
+  }
+  if (coordinator()) {
+    preparing.delete(entryKey(groupId, clientId));
+    if ((hostOwnsOutbox || entry.retryAt !== undefined) && entry.entryRevision !== undefined) {
+      void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
+        .then(() => { schedule(groupId, clientId); wakeCoordinator(); }).catch(() => undefined);
+      return;
+    }
+    schedule(groupId, clientId);
+    return;
+  }
   preparing.delete(entryKey(groupId, clientId));
   update(groupId, clientId, { status: 'sending', errorKey: undefined });
   schedule(groupId, clientId);
 }
 
-/** 编辑: hand a message that did not go out back to the composer. False when the input is busy. */
-export function editBotGroupSend(groupId: string, clientId: string): boolean {
+export async function editBotGroupSend(groupId: string, clientId: string): Promise<boolean> {
   ensureOwner();
+  const owner = getDataOwnerGeneration();
   const entry = groups.get(groupId)?.entries.find((candidate) => candidate.input.clientId === clientId);
   const composer = composers.get(groupId);
-  if (!entry || entry.status !== 'failed' || !composer?.restore(entry)) return false;
-  remove(groupId, clientId);
-  return true;
+  if (!entry || entry.status !== 'failed' || !composer) return false;
+  if (!coordinator()) {
+    if (durable() || !composer.restore(entry)) return false;
+    remove(groupId, clientId);
+    return true;
+  }
+  const canRestore = composer.prepareRestore?.();
+  if (canRestore === null || entry.entryRevision === undefined) return false;
+  const key = entryKey(groupId, clientId);
+  const previous = editOperations.get(key);
+  const operationId = entry.editHold?.operationId
+    ?? (previous?.revision === entry.entryRevision ? previous.operationId : crypto.randomUUID());
+  editOperations.set(key, { revision: entry.entryRevision, operationId });
+  let result: BotGroupOutboxCommandResult;
+  try {
+    result = await coordinate({ action: 'edit', owner, groupId, clientId, entryRevision: entry.entryRevision, operationId });
+  } catch (error) {
+    if (isDataOwnerGenerationCurrent(owner)) void refreshCoordinator().catch(() => undefined);
+    throw error;
+  }
+  const held = result.entries.find(row => row.input.groupId === groupId && row.input.clientId === clientId) as unknown as BotGroupOutboxEntry | undefined;
+  if (!held?.editHold || held.editHold.operationId !== operationId) throw new Error('OUTBOX_EDIT_NOT_COMMITTED');
+  if (editOperations.get(key)?.operationId === operationId) editOperations.delete(key);
+  preparing.delete(key);
+  wakeCoordinator();
+  if (!held || composers.get(groupId) !== composer || !isDataOwnerGenerationCurrent(owner) || (canRestore && !canRestore())) return false;
+  return composer.restore(held);
+}
+
+export async function discardFailedBotGroupSend(entry: BotGroupOutboxEntry, owner: ReturnType<typeof getDataOwnerGeneration>): Promise<void> {
+  if (!isDataOwnerGenerationCurrent(owner) || entry.status !== 'failed' || entry.entryRevision === undefined) return;
+  const { groupId, clientId } = entry.input;
+  await coordinate({ action: 'remove', owner, groupId, clientId, entryRevision: entry.entryRevision });
+  wakeCoordinator();
 }
 
 function schedule(groupId: string, clientId: string): void {
   const group = groupOf(groupId);
   const requestGeneration = generation;
-  // Kept by the request itself: after an account switch the entry is gone but its files are not.
+  const requestOwner = getDataOwnerGeneration();
   const files = group.entries.find((entry) => entry.input.clientId === clientId)?.files ?? [];
-  group.chain = group.chain.then(() => submit(groupId, clientId, requestGeneration, files)).catch(() => undefined);
+  group.chain = group.chain.then(() => submit(groupId, clientId, requestGeneration, files, requestOwner)).catch(() => undefined);
 }
 
 async function submit(
@@ -332,25 +598,96 @@ async function submit(
   clientId: string,
   requestGeneration: number,
   files: readonly AttachedFile[],
+  requestOwner: ReturnType<typeof getDataOwnerGeneration>,
 ): Promise<void> {
-  // An account switch nothing else noticed yet (no group open) settles the outbox here.
   ensureOwner();
-  const isCurrent = () => requestGeneration === generation && !accountChanged();
-  // Dropped before its turn (account switch, deleted group): whoever dropped it released its files.
+  const isCurrent = () => requestGeneration === generation && !accountChanged()
+    && (!durable() || isDataOwnerGenerationCurrent(requestOwner));
   if (!isCurrent()) return;
   const group = groups.get(groupId);
   const entry = group?.entries.find((candidate) => candidate.input.clientId === clientId);
-  if (!group || !entry || entry.status !== 'sending') return;
-  // From here this request owns the files. Still the outbox's message: same account, still listed.
+  if (!group || !entry || !waitingForSend(entry) || (entry.status === 'failed' && !(coordinator() && entry.retryable !== false))) return;
+  if (entry.retryAt !== undefined && (entry.status === 'failed' || entry.retryAt > Date.now())) return;
+  if (durable() && group.entries.slice(0, group.entries.indexOf(entry)).some(waitingForSend)) return;
   const owned = () =>
     isCurrent() && (groups.get(groupId)?.entries.some((candidate) => candidate.input.clientId === clientId) ?? false);
   const key = entryKey(groupId, clientId);
   submitting.add(key);
+  let retryAfterAuthRecovery = false;
   try {
-    await submitOwned(group, entry, owned, files);
+    if (coordinator()) retryAfterAuthRecovery = await submitCoordinated(group, entry, owned);
+    else await submitOwned(group, entry, owned, files);
   } finally {
     submitting.delete(key);
+    const current = group.entries.find(row => row.input.clientId === clientId);
+    const hasQueuedFollower = current?.status === 'sent' && group.entries.some(waitingForSend);
+    if (retryAfterAuthRecovery || hasQueuedFollower || (current?.status === 'sending' && current.retryAt !== undefined && current.retryAt > Date.now())) {
+      wakeCoordinator();
+    }
   }
+}
+
+function confirmSent(group: GroupOutbox, entry: BotGroupOutboxEntry, messageId: string): void {
+  const { groupId, clientId } = entry.input;
+  group.claimed = [...group.claimed, messageId].slice(-CLAIMED_LIMIT);
+  update(groupId, clientId, { status: 'sent', messageId, receiptTick: ++tick, baseline: undefined });
+}
+
+async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<boolean> {
+  const { groupId, clientId } = entry.input;
+  if (entry.entryRevision === undefined || entry.editHold) return false;
+  const owner = getDataOwnerGeneration();
+  let execution: BotGroupOutboxExecution | undefined;
+  let stage: 'claim' | 'materialize' | 'prepare' | 'send' = 'claim';
+  let retryAfterAuthRecovery = false;
+  try {
+    const claim = await coordinate({ action: 'claim', owner, groupId, clientId, entryRevision: entry.entryRevision,
+    });
+    execution = claim.execution;
+    if (!execution || !owned()) return false;
+    update(groupId, clientId, { baseline: group.latestSequence });
+    stage = 'materialize';
+    const prepared = await prepare(groupId, clientId);
+    if (!owned()) return false;
+    stage = 'prepare';
+    const saved = await coordinate({ action: 'prepared', owner, execution,
+      prepared: [...prepared], attachments: displayAttachments(prepared) });
+    execution = saved.execution ?? execution;
+    if (!owned()) return false;
+    stage = 'send';
+    const sendAuthEpochs = captureAuthEpochs();
+    const result = await botGroupApi()!.sendBotGroupMessage({ ...entry.input,
+      ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}) }, execution);
+    if (!owned()) return false;
+    const current = group.entries.find(row => row.input.clientId === clientId);
+    if (current?.entryRevision !== execution.entryRevision || current.editHold) return false;
+    if (result.ok) {
+      confirmSent(group, entry, result.messageId);
+      resumeAuthControls();
+    } else if (result.retryAt !== undefined && !isRecoverableOnAuthStateChange(result.errorCode)) {
+      resumeAuthControls();
+      await refreshCoordinator();
+    } else {
+      if (isRecoverableOnAuthStateChange(result.errorCode)) {
+        if (pauseAuthControls(sendAuthEpochs)) retryAfterAuthRecovery = true;
+      } else if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) {
+        resumeAuthControls();
+      }
+      update(groupId, clientId, { status: 'failed', baseline: undefined,
+        retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
+        errorKey: botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.sendFailed'),
+        ...(result.errorCode === 'QUOTE_UNAVAILABLE' ? { quote: null } : {}) });
+    }
+  } catch (error) {
+    if (execution && stage === 'materialize' && isDataOwnerGenerationCurrent(owner)) {
+      await coordinate({ action: 'fail', owner, execution,
+        errorKey: isAnnotationBurnInError(error) ? 'chat.media.annotateBurnFailedNotSent' : 'bots.groupChat.composer.sendFailed',
+        retryable: true }).catch(() => undefined);
+    }
+  } finally {
+    if (isDataOwnerGenerationCurrent(owner)) void refreshCoordinator().catch(() => undefined);
+  }
+  return retryAfterAuthRecovery;
 }
 
 async function submitOwned(
@@ -366,39 +703,35 @@ async function submitOwned(
   let retryable = true;
   try {
     if (!api) throw new Error('HOST_NOT_READY');
-    // Drawn annotations are burned in first, as in a task; a failure keeps everything for a retry.
     const prepared = await prepare(groupId, clientId);
-    // Dropped while annotations were burning in: it never reaches main.
     if (!owned()) {
-      releaseStaged(files);
+      if (!durable()) releaseStaged(files);
       return;
     }
+    const saved = groups.get(groupId)?.entries.find(row => row.input.clientId === clientId);
+    if (saved) await persist(saved);
+    if (!owned()) return;
     const result: BotGroupSendResult = await api.sendBotGroupMessage({
       ...entry.input,
       ...(prepared.length > 0 ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
     });
     if (!owned()) {
-      // A late answer for a dropped message: keep what went out, release what did not. Main has
-      // read the files by the time it answers.
-      if (!result.ok) releaseStaged(files);
+      if (!result.ok && !durable()) releaseStaged(files);
       return;
     }
     if (result.ok) {
-      group.claimed = [...group.claimed, result.messageId].slice(-CLAIMED_LIMIT);
-      update(groupId, clientId, { status: 'sent', messageId: result.messageId, receiptTick: ++tick, baseline: undefined });
+      confirmSent(group, entry, result.messageId);
       return;
     }
-    // An original that is no longer available is not put back with the draft.
     if (result.errorCode === 'QUOTE_UNAVAILABLE') update(groupId, clientId, { quote: null });
-    retryable = !CONTENT_REFUSALS.has(result.errorCode);
+    retryable = !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode);
     errorKey =
       result.errorCode === 'INVALID_PARAMS' && prepared.length > 0
         ? 'bots.groupChat.composer.attachmentsFailed'
         : botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.sendFailed');
   } catch (error) {
-    // Burn-in failed (never sent) or the call failed without an answer from main's handler.
     if (!owned()) {
-      releaseStaged(files);
+      if (!durable()) releaseStaged(files);
       return;
     }
     if (isAnnotationBurnInError(error)) errorKey = 'chat.media.annotateBurnFailedNotSent';
@@ -406,35 +739,28 @@ async function submitOwned(
   const failed = update(groupId, clientId, { status: 'failed', errorKey, retryable, baseline: undefined });
   if (!failed) return;
   const composer = composers.get(groupId);
-  if (composer?.restore(failed)) remove(groupId, clientId);
-  composer?.notifyFailed(errorKey);
+  if (!durable() && composer?.restore(failed)) remove(groupId, clientId);
+  if (!durable() || !retryable) composer?.notifyFailed(errorKey);
 }
 
-/** Mark the start of a timeline read; pass the token to `noteBotGroupTimeline` when it lands. */
 export function beginBotGroupTimelineRead(): number {
   return ++tick;
 }
 
-/**
- * A timeline read for this group succeeded. Receipts it contains, or that came back before
- * the read started, are settled: the server timeline now speaks for them.
- */
 export function noteBotGroupTimeline(groupId: string, messages: readonly BotGroupMessageView[], readToken: number): void {
   const group = groupOf(groupId);
   group.latestSequence = messages.reduce((latest, message) => Math.max(latest, message.sequence), group.latestSequence);
   const byId = new Map(messages.map((message) => [message.id, message]));
   const settled = (entry: BotGroupOutboxEntry) =>
     entry.status === 'sent' &&
-    ((entry.messageId !== undefined && byId.has(entry.messageId)) || (entry.receiptTick ?? Infinity) < readToken);
+    ((entry.messageId !== undefined && byId.has(entry.messageId)) || (!durable() && (entry.receiptTick ?? Infinity) < readToken));
   const previews = new Map(group.previews);
   let changed = false;
-  // A settled message keeps its local previews until the timeline has a usable copy of each.
   for (const entry of group.entries) {
     if (settled(entry) && entry.messageId && entry.attachments.length > 0) previews.set(entry.messageId, entry.attachments);
   }
   for (const [messageId, local] of previews) {
     const message = byId.get(messageId);
-    // A message deleted meanwhile (here or on another device) shows no attachments at all.
     if (message && (message.deleted || botGroupLocalAttachmentsSettled(message.attachments, local))) previews.delete(messageId);
   }
   if (previews.size !== group.previews.size || [...previews].some(([id, value]) => group.previews.get(id) !== value)) {
@@ -442,7 +768,6 @@ export function noteBotGroupTimeline(groupId: string, messages: readonly BotGrou
     changed = true;
   }
   if (group.entries.some(settled)) {
-    // Messages sent later stay below the settled ones: their anchors move past the real message.
     let floor = -Infinity;
     const kept: BotGroupOutboxEntry[] = [];
     for (const entry of group.entries) {
@@ -451,6 +776,7 @@ export function noteBotGroupTimeline(groupId: string, messages: readonly BotGrou
         continue;
       }
       const sequence = entry.messageId ? byId.get(entry.messageId)?.sequence : undefined;
+      forgetSaved(entry);
       if (sequence !== undefined) floor = Math.max(floor, sequence);
     }
     group.entries = kept;
@@ -459,20 +785,10 @@ export function noteBotGroupTimeline(groupId: string, messages: readonly BotGrou
   if (changed) emit();
 }
 
-/** A server attachment that can be shown: an image with its address or a file on this computer. */
 function isUsable(attachment: BotGroupAttachment): boolean {
   return Boolean(attachment.url || attachment.path);
 }
 
-/**
- * Pair the server's attachments of a message with the local ones it was sent with. The server
- * keeps the order they were sent in, so equal counts pair by position. Main lists a copy only
- * once it is downloaded, and downloads finish in any order: then a name that is unique among
- * the local files pairs by name, while files sharing a name cannot be told apart and keep their
- * local previews (their server copies wait unshown) until the counts match. Local names are the
- * burned-in ones (see `prepared`), as on the server. Returns, for each local attachment, the
- * server copy it matches (or undefined), plus the server attachments no local name accounts for.
- */
 function pairLocalAttachments(server: readonly BotGroupAttachment[], local: readonly BotGroupAttachment[]) {
   if (server.length === local.length) return { pairs: [...server], extra: [] as BotGroupAttachment[] };
   const counts = new Map<string, number>();
@@ -483,10 +799,6 @@ function pairLocalAttachments(server: readonly BotGroupAttachment[], local: read
   return { pairs, extra: server.filter((copy) => !counts.has(copy.name)) };
 }
 
-/**
- * What a confirmed message shows: each attachment's server copy once it is usable, the local
- * preview until then (under the server's id when known), in the order the user sent them.
- */
 export function mergeBotGroupLocalAttachments(
   server: readonly BotGroupAttachment[],
   local: readonly BotGroupAttachment[],
@@ -502,7 +814,6 @@ export function mergeBotGroupLocalAttachments(
   ];
 }
 
-/** Every local attachment has a usable server copy: the preview is no longer needed. */
 function botGroupLocalAttachmentsSettled(
   server: readonly BotGroupAttachment[],
   local: readonly BotGroupAttachment[],
@@ -510,31 +821,25 @@ function botGroupLocalAttachmentsSettled(
   return pairLocalAttachments(server, local).pairs.every((echo) => echo !== undefined && isUsable(echo));
 }
 
-/**
- * The group was deleted: nothing of it is left to send or show. Staged copies of files that
- * never reached a message go too; the draft no longer lists them, so nothing else would.
- */
 export function discardBotGroupOutbox(groupId: string): void {
   ensureOwner();
   const group = groups.get(groupId);
   if (!group) return;
-  groups.delete(groupId);
-  releaseUnsubmitted(groupId, group.entries);
+  const retained = group.entries.filter(entry => entry.legacyNeedsExplicitSubmit);
+  for (const entry of group.entries) if (!entry.legacyNeedsExplicitSubmit) forgetSaved(entry);
+  if (retained.length) {
+    group.entries = retained;
+    group.previews = NO_PREVIEWS;
+  } else groups.delete(groupId);
+  if (!coordinator()) releaseUnsubmitted(groupId, group.entries);
   emit();
 }
 
 let unwatchGroupList: (() => void) | null = null;
 const verifying = new Set<string>();
 const retryTimers = new Set<ReturnType<typeof setTimeout>>();
-/** A read that was not definite (thrown, or a failure other than NOT_FOUND) is tried again. */
 export const BOT_GROUP_GONE_RETRY_MS = [5_000, 30_000, 120_000] as const;
 
-/**
- * Groups deleted while their page is closed (or from another device) send no event this
- * outbox sees. The group list does: a group that drops out of it is read once more, and only
- * a definite NOT_FOUND discards its outbox (a legacy id still resolves). A read that fails is
- * retried a few times on its own: the event that dropped the group may never come again.
- */
 function watchGroupList(): void {
   if (unwatchGroupList) return;
   unwatchGroupList = subscribeBotGroups(() => {
@@ -551,15 +856,15 @@ function verifyGroupGone(groupId: string, attempt: number): void {
   const api = botGroupApi();
   if (!api) return;
   const requestGeneration = generation;
-  // A read that spans an owner change (same-account repair, an auth boundary's null) is no answer.
   const requestOwner = getDataOwnerGeneration();
   let definite = false;
   verifying.add(groupId);
-  void api
-    .getBotGroup(groupId)
+  const options = group.entries.some(entry => entry.input.conversationKind === 'direct')
+    ? { conversationKind: 'direct' as const } : undefined;
+  void (options ? api.getBotGroup(groupId, options) : api.getBotGroup(groupId))
     .then((result) => {
       if (!isDataOwnerGenerationCurrent(requestOwner)) return;
-      definite = result.ok || result.errorCode === 'NOT_FOUND';
+      definite = result.ok || result.errorCode === 'NOT_FOUND' || isNonRetryableChatAuthErrorCode(result.errorCode);
       if (requestGeneration === generation && !result.ok && result.errorCode === 'NOT_FOUND') discardBotGroupOutbox(groupId);
     })
     .catch(() => undefined)
@@ -575,14 +880,10 @@ function verifyGroupGone(groupId: string, attempt: number): void {
     });
 }
 
-/**
- * The group's composer is on screen. A message that failed while it was away (another group,
- * share mode) comes back into it now, the same way as a failure seen in place.
- */
 export function registerBotGroupComposer(groupId: string, handle: BotGroupComposerHandle): () => void {
   composers.set(groupId, handle);
   const failed = groups.get(groupId)?.entries.find((entry) => entry.status === 'failed');
-  if (failed && handle.restore(failed)) {
+  if (failed && !durable() && handle.restore(failed)) {
     remove(groupId, failed.input.clientId);
     handle.notifyFailed(failed.errorKey ?? 'bots.groupChat.composer.sendFailed');
   }
@@ -592,19 +893,11 @@ export function registerBotGroupComposer(groupId: string, handle: BotGroupCompos
 }
 
 export interface BotGroupOutboxProjection {
-  /** Server message id → local client id, to keep the same rendered row. */
   replacements: ReadonlyMap<string, string>;
-  /** Entries still shown under the timeline. */
   pending: BotGroupOutboxEntry[];
-  /** Local attachment previews to lay over timeline messages, by message id. */
   localAttachments: ReadonlyMap<string, readonly BotGroupAttachment[]>;
 }
 
-/**
- * Split the outbox against the timeline. A receipt already in the timeline is no longer
- * pending; so is the one request in flight once a re-read shows an unclaimed copy of it (see
- * above). Either way the real message keeps the local attachment previews until usable.
- */
 export function projectBotGroupOutbox(
   entries: readonly BotGroupOutboxEntry[],
   messages: readonly BotGroupMessageView[],
@@ -616,7 +909,6 @@ export function projectBotGroupOutbox(
   if (entries.length === 0) return { pending: [], localAttachments, replacements };
   const claimedIds = new Set(claimed);
   const sequenceOf = new Map(messages.map((message) => [message.id, message.sequence]));
-  // A message sent later never shows above an earlier one the timeline already has.
   let floor = -Infinity;
   const pending: BotGroupOutboxEntry[] = [];
   const shown = (entry: BotGroupOutboxEntry) => {
@@ -658,11 +950,6 @@ export type BotGroupTimelineRow =
   | { message: BotGroupMessageView; entry?: undefined }
   | { entry: BotGroupOutboxEntry; message?: undefined };
 
-/**
- * The timeline with the messages still in the outbox where they were sent: each after the
- * messages the timeline had then, so a failed message never moves below later ones. Both lists
- * are in order (messages by sequence, entries as sent), so the anchors only grow.
- */
 export function interleaveBotGroupOutbox(
   messages: readonly BotGroupMessageView[],
   pending: readonly BotGroupOutboxEntry[],
@@ -702,7 +989,6 @@ export function useBotGroupOutbox(groupId: string): readonly BotGroupOutboxEntry
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/** Test-only reset of the module state. */
 export function resetBotGroupOutboxForTests(): void {
   generation += 1;
   account = getDataOwnerGeneration().dataOwnerId;
@@ -715,4 +1001,12 @@ export function resetBotGroupOutboxForTests(): void {
   unwatchGroupList?.();
   unwatchGroupList = null;
   composers.clear();
+  enqueuing.clear();
+  editOperations.clear();
+  coordinatorInstance = undefined;
+  coordinatorRevision = 0;
+  hostOwnsOutbox = false;
+  retiredInstances.clear();
+  wakeCoordinators.clear();
+  authControls.clear();
 }

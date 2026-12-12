@@ -1,35 +1,51 @@
-import { FileTypeIcon } from '@/components/ui/file-type-icon';
+import { usePreviewFocusReturn } from './PreviewChrome';
+import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import { openHtmlFileByPreference } from './messageLinkActions';
+import { DocSearchBar } from '@/features/cc-agent/workdir-browse/DocSearchBar';
+import {
+  AttachmentCollectionPreview,
+  useOpeningCollection,
+  ActivePreviewCollection,
+} from './AttachmentCollection';
+import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
+import { FocusScope } from '@radix-ui/react-focus-scope';
+import { isFileUrlHostHref, normalizeMarkdownImageSrc, toLocalFileUrl } from '@/lib/localPathResolver';
+import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { AttachmentCollectionContext } from './AttachmentCollectionContext';
+import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
+import {
+  assignMarkdownGalleryOccurrences,
+  extractMarkdownGalleryImages,
+} from './markdownImageTargets';
+import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
+import {
+  PREVIEW_PANEL_CLASS,
+  PREVIEW_PANEL_STYLE,
+  PreviewHeader,
+  PreviewFooter,
+  PreviewButton,
+  PreviewScrim,
+  LoadingPreview,
+} from './PreviewChrome';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-/**
- * TextLightbox
- * ---------------------------------------------------------------------------
- * Full-screen text-file preview overlay rendered via React Portal.
- *
- * text-lightbox spec (2026-04-19):
- *   F3  Overlay via --overlay-lightbox + centered Doc Card (80vw/80vh, 12px radius)
- *   F4  Toolbar (file-text · name · · · size · external-link · copy) +
- *       scrollable body containing the plain-text content.
- *   F5  超限状态（> OVERSIZE_LIMIT_MB）：triangle-alert + title + dynamic copy +
- *       单个 Black-Pill 系统打开 CTA。
- *   F6  Esc OR click on Overlay backdrop closes; clicks inside Doc Card stay.
- *
- * Sibling: ImageLightbox.tsx — same Portal/scroll-lock/Esc/fade pattern.
- * Difference: this lightbox has interactive widgets (Toolbar, body), so the
- * backdrop is a separate background button behind the Doc Card. Per F6, only
- * the backdrop and Esc close.
- */
-
-import { CHAT_LIGHTBOX_ICON_BUTTON_CLASS, CHAT_FOCUS_CLASS } from './chatChrome';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, Download, ExternalLink, Folder, TriangleAlert, X } from 'lucide-react';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
+import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
+import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
+import { formatBytes } from './formatBytes';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
-import { Tooltip } from '@/components/ui/tooltip';
 import { detectRenderable } from '@/lib/textPreview';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { observeFileTransferProgressText } from '@/lib/fileTransferProgress';
@@ -40,61 +56,33 @@ import {
 } from '@/lib/remoteFileOpen';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { PlaintextEditor, type PlaintextEditorHandle } from '@/components/markdown/PlaintextEditor';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SpreadsheetTable } from '@/features/cc-agent/workdir-browse/SpreadsheetTable';
+import { parseDelimitedPreview } from '@/features/cc-agent/workdir-browse/lib/csvParser';
+import { delimiterForSpreadsheetPath, isCsvPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+
+const FileLightbox = lazy(() =>
+  import('./FileLightbox').then((module) => ({ default: module.FileLightbox })),
+);
 
 interface TextLightboxProps {
-  /** Absolute path of the file being previewed. */
+  trackPresence?: boolean;
   filePath: string;
-  /** Display name shown in the toolbar. Defaults to the path's basename. */
   fileName?: string;
-  /** Optional 1-based line number parsed from markdown file references. */
   initialLine?: number;
-  /**
-   * F6 — focus return target. The lightbox restores keyboard focus to this
-   * element when closed (Esc / backdrop click), per spec "关闭后焦点回到入口
-   * 元素". Pass the chip <button> ref so the user's tab stop survives the
-   * round-trip. Optional: when omitted, focus falls back to document.body.
-   */
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
+  changedBadge?: ReactNode;
+  refreshToken?: number;
+  onRefreshed?: (fresh: boolean) => void;
 }
 
-// Renderer-side bytes cap. Mirrors the main-process MAX_PREVIEW_MB; the
-// IPC response also carries `limitMb` so dynamic copy stays single-sourced.
 const OVERSIZE_LIMIT_MB = 10;
 const OVERSIZE_LIMIT = OVERSIZE_LIMIT_MB * 1024 * 1024;
-const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = 9999;
-const TEXT_LIGHTBOX_TOOLTIP_STYLE = {
-  zIndex: TEXT_LIGHTBOX_OVERLAY_Z_INDEX + 1,
-} as const;
+const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = Z_INDEX_LAYERS.fullscreen;
 
-/**
- * Format a byte count for display in the toolbar (`3.4 MB`, `812 KB`, `73 B`).
- * Mirrors the spec wording — no thin-space, no parentheses, just "<n> <unit>".
- */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : mb.toFixed(1)} MB`;
-  const gb = mb / 1024;
-  return `${gb.toFixed(1)} GB`;
-}
-
-/**
- * Markdown line-scroll anchor selection (pure, unit-tested).
- *
- * Given the `[data-source-line]` markers MarkdownRenderer emits (each carrying
- * the 1-based source line of the block it renders) and a target line, pick the
- * marker to scroll to: the one whose source line is the LARGEST value still
- * `<= targetLine`. That's the block that contains — or most closely precedes —
- * the requested line, since a block starting at line N covers lines until the
- * next marker. Entries with a non-finite line or a line past the target are
- * ignored. Returns null when nothing qualifies (e.g. target is above the first
- * marker), letting the caller fall back to height-based estimation.
- */
 export function pickSourceLineAnchor<T extends { line: number }>(
   entries: readonly T[],
   targetLine: number,
@@ -113,91 +101,204 @@ type LoadState =
   | { phase: 'oversize'; size: number; limitMb: number }
   | { phase: 'error'; message: string };
 
-export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onClose }: TextLightboxProps) {
+export function TextLightbox(props: TextLightboxProps) {
+  const items = useOpeningCollection(props.filePath);
+  useLightboxLayerPresence(!items && props.trackPresence !== false);
+  if (items)
+    return (
+      <AttachmentCollectionPreview
+        items={items}
+        source={props.filePath}
+        initialLine={props.initialLine}
+        triggerRef={props.triggerRef}
+        onClose={props.onClose}
+      />
+    );
+  const kind = attachmentPreviewKind(props.filePath);
+  return kind === 'text' ||
+    kind === 'markdown' ||
+    kind === 'html' ||
+    /\.(mmd|mermaid)$/i.test(props.filePath) ? (
+    <TextDocumentLightbox {...props} />
+  ) : (
+    <Suspense
+      fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
+    >
+      <FileLightbox {...props} trackPresence={false} />
+    </Suspense>
+  );
+}
+
+function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
   const { t } = useTranslation();
+  const restorePreviewFocus = usePreviewFocusReturn();
+  const collection = useContext(ActivePreviewCollection);
   const [isVisible, setIsVisible] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
-  // 远程会话(device-link / SSH):filePath 是远端绝对路径,内容经 chat-file:fetch
-  // 取回缓存副本后 READ_CACHED 读取;本机操作(打开 / 定位)一律对副本进行。
-  // 聊天流外(文件浏览器等)context 是 local 默认值 → 走原有本机读取,零变化。
   const sessionFileCtx = useChatSessionFile();
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
+  const previewRemoteMediaOrigin = useMemo(
+    () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
+    [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
+  );
   const [remoteCopy, setRemoteCopy] = useState<{ cachePath: string; stale: boolean } | null>(null);
   const [fetchProgressText, setFetchProgressText] = useState<string | null>(null);
   const isClosingRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const initialLineScrollKeyRef = useRef<string | null>(null);
 
   const displayName = useMemo(() => fileName ?? basename(filePath), [fileName, filePath]);
   const renderable = useMemo(() => detectRenderable(filePath), [filePath]);
-  // text-lightbox-trigger-extension F1: links in the previewed markdown
-  // resolve relative to the previewed file's own directory, not the chat
-  // session cwd. Pure-string parent-dir derivation so we don't need IPC.
+  const isCsv = useMemo(() => isCsvPath(filePath), [filePath]);
   const fileParentDir = useMemo(() => {
     const idx = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
     if (idx < 0) return filePath;
-    // POSIX root case: '/x.md' → idx=0, slice(0,0)='' loses the root.
-    // Preserve '/' so resolveLocalPath keeps cwd semantics correct.
     if (idx === 0) return filePath.startsWith('/') ? '/' : filePath.slice(0, 1);
     return filePath.slice(0, idx);
   }, [filePath]);
 
   const [showSpinner, setShowSpinner] = useState(false);
+  const onRefreshedRef = useRef(onRefreshed);
+  onRefreshedRef.current = onRefreshed;
+
+  const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
+    ? Math.floor(initialLine)
+    : null;
+  const csvTargetLine = isCsv ? targetLine : null;
+  const [showSource, setShowSource] = useState(csvTargetLine !== null);
+  useEffect(() => {
+    setShowSource(csvTargetLine !== null);
+  }, [filePath, csvTargetLine]);
+  const showingCsvTable = isCsv && !showSource;
+  const csvTable = useMemo(() => {
+    if (!showingCsvTable || loadState.phase !== 'ready') return null;
+    return parseDelimitedPreview(loadState.content, {
+      delimiter: delimiterForSpreadsheetPath(filePath),
+    });
+  }, [filePath, loadState, showingCsvTable]);
+  const [wordWrap, setWordWrap] = useState(true);
+  const [lineNumbers, setLineNumbers] = useState(true);
+  const [search, setSearch] = useState(false);
+  const [query, setQuery] = useState('');
+  const [matches, setMatches] = useState(0);
+  const [match, setMatch] = useState(0);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [retry, setRetry] = useState(0);
+  const openSearch = () => {
+    setShowSource(true);
+    setSearch(true);
+  };
+  useEffect(() => {
+    if (!search) {
+      editorRef.current?.search.clear();
+      return;
+    }
+    searchInput.current?.focus();
+    const count = editorRef.current?.search.findAll(query) ?? 0;
+    setMatches(count);
+    setMatch(0);
+    if (count) editorRef.current?.search.setActive(0);
+  }, [search, query, showSource, loadState.phase]);
+  const selectMatch = (delta: number) => {
+    if (!matches) return;
+    const next = (match + delta + matches) % matches;
+    setMatch(next);
+    editorRef.current?.search.setActive(next);
+  };
 
   const contentReady =
     loadState.phase === 'oversize' ||
     loadState.phase === 'error' ||
     loadState.phase === 'ready';
-  // 远端会话:「定位 / 系统打开」操作的是缓存副本,副本未取回前按钮置灰,
-  // 避免点击静默无响应(本地会话恒可用,行为不变)。
   const localActionsReady = !remoteOrigin || remoteCopy !== null;
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
     setIsVisible(false);
-    // F6 focus return: restore focus to the trigger chip BEFORE the parent
-    // unmounts the lightbox. Wrapping in setTimeout (matched to the fade-out
-    // duration) keeps the visual close + focus return in lockstep, mirroring
-    // ImageLightbox's pattern. Guard against the trigger having been removed
-    // from the DOM in the interim (e.g. message stream re-rendered).
     setTimeout(() => {
       const trigger = triggerRef?.current;
       if (trigger && document.contains(trigger)) {
         try {
           trigger.focus({ preventScroll: true });
         } catch {
-          /* noop */
         }
       }
       onClose();
     }, 200);
   }, [onClose, triggerRef]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: filePath/initialLine 需要触发滚动状态重置。
   useEffect(() => {
     initialLineScrollKeyRef.current = null;
   }, [filePath, initialLine]);
 
-  // Trigger fade-in on mount (mirrors ImageLightbox)
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  // F6: Esc key listener
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleClose();
-    };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [handleClose]);
+  useEffect(acquireFindInPage, []);
+  const isCovered = useCallback(() => !overlayRef.current || isLightboxCovered(overlayRef.current) ||
+    overlayRef.current.contains(document.fullscreenElement), []);
+  useAppShortcut('find-in-page', (event) => {
+    if (event.defaultPrevented || event.keyCode === 229 || isCovered() ||
+        (renderable.kind === 'markdown' && !showSource)) return false;
+    setShowSource(true);
+    setSearch(true);
+    queueMicrotask(() => {
+      searchInput.current?.focus();
+      searchInput.current?.select();
+    });
+    return true;
+  }, { stopImmediate: true });
 
-  // F6: Scroll lock on the message stream's scroll container.
-  // Same selector ImageLightbox uses; keeping it in sync prevents the page
-  // behind the overlay from scrolling under wheel/touchpad input.
+  useEffect(() => {
+    let fullscreen = Boolean(overlayRef.current?.contains(document.fullscreenElement));
+    let exitedFullscreenAt = -Infinity;
+    let handledFullscreenExit = false;
+    const onFullscreenChange = () => {
+      const next = Boolean(overlayRef.current?.contains(document.fullscreenElement));
+      if (fullscreen && !next) {
+        exitedFullscreenAt = handledFullscreenExit ? -Infinity : performance.now();
+      }
+      fullscreen = next;
+      handledFullscreenExit = false;
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') exitedFullscreenAt = -Infinity;
+    };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const overlay = overlayRef.current;
+      if (!overlay || isLightboxCovered(overlay)) return;
+      if (isPreviewPopupKeyEvent(e, overlay)) return;
+      const ownsNativeFullscreen = overlay.contains(document.fullscreenElement);
+      if (fullscreen || ownsNativeFullscreen || performance.now() - exitedFullscreenAt < 250) {
+        exitedFullscreenAt = -Infinity;
+        handledFullscreenExit = fullscreen || ownsNativeFullscreen;
+        return;
+      }
+      if (search) {
+        e.preventDefault();
+        setSearch(false);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      handleClose();
+    };
+    document.addEventListener('keydown', onEscape);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      document.removeEventListener('keydown', onEscape);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
+  }, [handleClose, search, renderable.kind, showSource]);
+
   useEffect(() => {
     const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
     if (container) container.style.overflowY = 'hidden';
@@ -206,24 +307,22 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
     };
   }, []);
 
-  // 1-second grace period before showing the loading spinner. If content
-  // becomes ready within 1s the user sees it directly ("instant open").
-  // Otherwise the spinner appears to communicate work is still in progress.
   useEffect(() => {
     if (contentReady) return;
     const timer = setTimeout(() => setShowSpinner(true), 1000);
     return () => clearTimeout(timer);
   }, [contentReady]);
 
-  // F4 / F5: load file on mount. Threshold + limit value come from the IPC
-  // response so we don't have to re-statically encode the MB number in two places.
   useEffect(() => {
     let cancelled = false;
+    setLoadState({ phase: 'loading' });
     setFetchProgressText(null);
     const progress = remoteOrigin ? observeFileTransferProgressText(setFetchProgressText) : null;
+    const reportRefresh = (fresh: boolean) => {
+      if (refreshToken > 0) onRefreshedRef.current?.(fresh);
+    };
     (async () => {
       try {
-        // 远程:先取回缓存副本(同 identity 与侧边栏共享,命中秒回),再读副本。
         if (remoteOrigin) {
           const fetched = await fetchChatFileToCache(
             remoteOrigin, sessionFileCtx.workingDir, filePath, progress?.requestId,
@@ -232,31 +331,35 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
           if (cancelled) return;
           if (!fetched.ok) {
             setLoadState({ phase: 'error', message: chatFileErrorText(fetched.code) });
+            reportRefresh(false);
             return;
           }
           setRemoteCopy({ cachePath: fetched.cachePath, stale: fetched.stale });
           if (fetched.size > OVERSIZE_LIMIT) {
             setLoadState({ phase: 'oversize', size: fetched.size, limitMb: OVERSIZE_LIMIT_MB });
+            reportRefresh(false);
             return;
           }
           const read = await window.electronAPI.fileBrowser.readCached({ cachePath: fetched.cachePath });
           if (cancelled) return;
           if (read.ok && read.kind === 'text') {
-            // stale 兜底副本 size 未知(-1):以内容长度近似,只影响工具栏展示。
             const size = fetched.size >= 0 ? fetched.size : read.content.length;
             setLoadState({ phase: 'ready', content: read.content, size });
+            reportRefresh(!fetched.stale);
             return;
           }
           setLoadState({
             phase: 'error',
             message: read.ok ? t('chat.textLightbox.unreadable') : read.message,
           });
+          reportRefresh(false);
           return;
         }
         const res = await window.electronAPI.readTextFilePreview({ filePath });
         if (cancelled) return;
         if (res.success && typeof res.data === 'string') {
           setLoadState({ phase: 'ready', content: res.data, size: res.size });
+          reportRefresh(true);
           return;
         }
         if (res.reason === 'oversize') {
@@ -265,18 +368,21 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
             size: res.size,
             limitMb: res.limitMb ?? OVERSIZE_LIMIT_MB,
           });
+          reportRefresh(false);
           return;
         }
         setLoadState({
           phase: 'error',
           message: res.error || t('chat.textLightbox.unreadable'),
         });
+        reportRefresh(false);
       } catch (err) {
         if (cancelled) return;
         setLoadState({
           phase: 'error',
           message: err instanceof Error ? err.message : String(err),
         });
+        reportRefresh(false);
       } finally {
         progress?.dispose();
       }
@@ -285,21 +391,22 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
       cancelled = true;
       progress?.dispose();
     };
-  }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t]);
+  }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
 
   useEffect(() => {
-    if (!contentReady || loadState.phase !== 'ready') return;
-    if (initialLine == null || !Number.isFinite(initialLine) || initialLine <= 0) return;
+    if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
 
-    const line = Math.floor(initialLine);
+    const line = targetLine;
     const scrollKey = `${filePath}:${line}:${renderable.kind}`;
     if (initialLineScrollKeyRef.current === scrollKey) return;
-    initialLineScrollKeyRef.current = scrollKey;
 
     if (renderable.kind !== 'markdown') {
       const raf = requestAnimationFrame(() => {
-        editorRef.current?.scrollToLine(line);
+        const editor = editorRef.current;
+        if (!editor) return;
+        editor.scrollToLine(line);
+        initialLineScrollKeyRef.current = scrollKey;
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -316,13 +423,13 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
         const targetRect = target.getBoundingClientRect();
         const scrollerRect = scroller.getBoundingClientRect();
         scroller.scrollTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
+        initialLineScrollKeyRef.current = scrollKey;
       }
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [contentReady, filePath, initialLine, loadState.phase, renderable.kind]);
+  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine]);
 
-  // F3 toolbar：点击文件名复制完整路径；F4：点击右侧 Copy 复制全文。
   async function copyPath() {
     try {
       await navigator.clipboard.writeText(filePath);
@@ -342,9 +449,6 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
     }
   }
 
-  // 远程会话:系统打开对**本地缓存副本**进行(远端路径在本机无意义,直呼
-  // openPath 是误开本机同路径文件的隐患),定位改为「下载到本地」(落到系统下载
-  // 文件夹);copyPath 仍复制远端原始路径(用户要的是"这个文件在远端哪里")。
   async function openInSystem() {
     const target = remoteOrigin ? remoteCopy?.cachePath : filePath;
     if (!target) return;
@@ -365,10 +469,6 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
     }
   }
 
-  // Determine displayed size for toolbar — prefer the latest known size.
-  // During the Loading phase we render an em-dash ("—") as a stable
-  // placeholder so the Toolbar size slot doesn't shift width when the read
-  // resolves. Matches design node `PSTiX` in the Loading frame.
   const displaySize =
     loadState.phase === 'ready' || loadState.phase === 'oversize'
       ? formatBytes(loadState.size)
@@ -380,14 +480,39 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
   const oversizeSizeText = showOversize ? formatBytes(loadState.size) : '';
   const oversizeLimitMb = showOversize ? loadState.limitMb : OVERSIZE_LIMIT_MB;
 
+  const documentGalleryImages = useMemo<readonly GalleryImage[]>(() => {
+    if (loadState.phase !== 'ready' || renderable.kind !== 'markdown' || showSource) return [];
+    const extracted = extractMarkdownGalleryImages(loadState.content, {
+      preserveLineCount: initialLine != null,
+    });
+    if (extracted.length === 0) return [];
+    const out: GalleryImage[] = [];
+    for (const { target, section, occurrence } of assignMarkdownGalleryOccurrences(extracted, filePath)) {
+      const mediaOrigin = isFileUrlHostHref(target, fileParentDir)
+        ? undefined
+        : previewRemoteMediaOrigin;
+      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true, mediaOrigin);
+      if (!normalized) continue;
+      const src = rewriteToRemoteMediaOrigin(normalized, mediaOrigin);
+      out.push({
+        src,
+        scope: filePath,
+        target,
+        occurrence: { section, index: occurrence },
+      });
+    }
+    return out;
+  }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
+
   const overlay = (
     <div
       data-text-lightbox-overlay
+      data-lightbox-layer
+      ref={overlayRef}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: TEXT_LIGHTBOX_OVERLAY_Z_INDEX,
-        background: 'var(--overlay-lightbox)',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -397,156 +522,118 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
         cursor: 'default',
       }}
     >
-      <button
-        type="button"
-        aria-label={t('chat.lightbox.close')}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          border: 0,
-          padding: 0,
-          background: 'transparent',
-          cursor: 'default',
-        }}
-        onClick={handleClose}
-      />
-      {/* F3: Doc Card — clicks inside MUST NOT close (per F6 异常流). */}
+      <PreviewScrim onClose={handleClose} zIndex={0} />
       <div
         data-text-lightbox-card
+        data-text-lightbox-search-host={renderable.kind === 'markdown' && !showSource ? '' : undefined}
         className={cn(
-          'cursor-auto flex flex-col overflow-hidden rounded-xl',
-          'border border-[var(--msg-tool-card-border)]',
-          'bg-[var(--msg-tool-card-bg)]',
+          'cursor-auto flex flex-col pt-16',
+          collection && 'pb-16',
+          PREVIEW_PANEL_CLASS,
         )}
-        style={{
-          width: '80vw',
-          height: '80vh',
-          maxWidth: '1600px',
-          maxHeight: '1200px',
-          position: 'relative',
-          zIndex: 1,
-        }}
+        style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
       >
-        {/* Toolbar — file-text · name · · · size · open · copy */}
-        <div
-          className={cn(
-            'flex items-center justify-between',
-            'h-14 shrink-0 px-5',
-            'border-b border-[var(--msg-tool-card-border)]',
-          )}
-        >
-          {/* Left — clicking filename copies the FULL path (F3 toolbar 三段). */}
-          {/* v5: 原生 title 替换为 Radix Tooltip(默认 sans) — 短文案提示。 */}
-          <Tooltip.Root>
-            <Tooltip.Trigger asChild>
-              <button
-                type="button"
-                onClick={copyPath}
-                className={cn(
-                  'flex items-center gap-2 min-w-0',
-                  'rounded-full px-1 -mx-1 py-0.5',
-                  CHAT_FOCUS_CLASS,
-                  'hover:bg-[var(--msg-code-inline-bg)] transition-colors',
-                  'text-left cursor-pointer',
-                )}
+        <PreviewHeader
+          name={displayName}
+          detail={[displaySize, remoteCopy?.stale ? t('chat.remoteFile.staleBadge') : null]
+            .filter(Boolean)
+            .join(' · ')}
+          onClose={handleClose}
+          onSave={
+            localActionsReady
+              ? () => {
+                  void window.electronAPI
+                    .saveMediaAs({ url: toLocalFileUrl(remoteCopy?.cachePath ?? filePath) })
+                    .catch(() => toast.error(t('chat.media.saveFailed')));
+                }
+              : undefined
+          }
+          actions={
+            <>
+              {changedBadge}
+              <PreviewButton
+                label={t('attachmentPreview.find')}
+                onClick={openSearch}
+                disabled={loadState.phase !== 'ready'}
               >
-                <FileTypeIcon name={filePath} size={16} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
-                <span
-                  className={cn(
-                    'font-semibold text-14',
-                    'text-[var(--msg-tool-card-text)]',
-                    'truncate',
-                  )}
-                >
-                  {displayName}
-                </span>
-                {displaySize && (
-                  <>
-                    <span className="shrink-0 text-14 text-[var(--cmd-palette-item-meta)]">·</span>
-                    <span className="shrink-0 text-12 text-[var(--msg-tool-card-chevron)]">
-                      {displaySize}
-                    </span>
+                <Search className="h-4 w-4" />
+              </PreviewButton>
+              <PreviewButton
+                label={t('chat.textLightbox.copyAll')}
+                onClick={copyContent}
+                disabled={loadState.phase !== 'ready'}
+              >
+                <Copy className="h-4 w-4" />
+              </PreviewButton>
                   </>
-                )}
-                {remoteCopy?.stale && (
-                  // 断线兜底的历史副本:提示内容可能不是远端最新版本。
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-[4px] border border-[var(--msg-tool-card-border)]',
-                      'px-1.5 py-[1px] text-11 text-[var(--msg-tool-card-chevron)]',
-                    )}
-                  >
-                    {t('chat.remoteFile.staleBadge')}
-                  </span>
-                )}
-              </button>
-            </Tooltip.Trigger>
-            <Tooltip.Content style={TEXT_LIGHTBOX_TOOLTIP_STYLE}>
-              {t('chat.lightbox.clickToCopyPath')}
-            </Tooltip.Content>
-          </Tooltip.Root>
-
-          {/* Right — Show in folder + Copy content + Close (Open in System moved to Oversize CTA only). */}
-          {/* v5: 原生 title 替换为 Radix Tooltip(默认 sans) — 短文案提示。 */}
-          <div className="flex items-center gap-1">
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  onClick={showInFolder}
-                  aria-label={remoteOrigin ? t('chat.remoteFile.downloadToLocal') : t('chat.lightbox.openInExplorer')}
-                  disabled={!localActionsReady}
-                  className={CHAT_LIGHTBOX_ICON_BUTTON_CLASS}
+          }
+          menu={
+            <>
+              {attachmentPreviewKind(filePath) === 'html' ? (
+                <DropdownMenuItem
+                  onClick={() => {
+                    void openHtmlFileByPreference(
+                      sessionFileCtx.sessionId ?? '',
+                      filePath,
+                      t,
+                      sessionFileCtx,
+                      'sidebar',
+                    );
+                  }}
                 >
-                  {remoteOrigin ? (
-                    <Download size={18} className="text-[var(--msg-tool-card-chevron)]" />
-                  ) : (
-                    <Folder size={18} className="text-[var(--msg-tool-card-chevron)]" />
+                  {t('attachmentPreview.rendered')}
+                </DropdownMenuItem>
+              ) : null}
+              {renderable.kind === 'markdown' || isCsv ? (
+                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                  {t(
+                    isCsv
+                      ? showSource
+                        ? 'ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'
+                        : 'ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'
+                      : showSource
+                        ? 'attachmentPreview.rendered'
+                        : 'attachmentPreview.source',
                   )}
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Content style={TEXT_LIGHTBOX_TOOLTIP_STYLE}>
+                </DropdownMenuItem>
+              ) : null}
+              <DropdownMenuItem onClick={() => setWordWrap((value) => !value)}>
+                <WrapText className="mr-2 h-4 w-4" />
+                {t('attachmentPreview.wrap')}
+                {wordWrap ? ' ✓' : ''}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setLineNumbers((value) => !value)}>
+                <ListOrdered className="mr-2 h-4 w-4" />
+                {t('attachmentPreview.lineNumbers')}
+                {lineNumbers ? ' ✓' : ''}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={copyPath}>
+              {t('chat.lightbox.clickToCopyPath')}
+            </DropdownMenuItem>
+              <DropdownMenuItem onClick={showInFolder}
+                  disabled={!localActionsReady}>
                 {remoteOrigin ? t('chat.remoteFile.downloadToLocal') : t('chat.lightbox.openInExplorer')}
-              </Tooltip.Content>
-            </Tooltip.Root>
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  onClick={copyContent}
-                  aria-label={t('chat.textLightbox.copyAll')}
-                  disabled={loadState.phase !== 'ready'}
-                  className={CHAT_LIGHTBOX_ICON_BUTTON_CLASS}
-                >
-                  <Copy size={18} className="text-[var(--msg-tool-card-chevron)]" />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Content style={TEXT_LIGHTBOX_TOOLTIP_STYLE}>
-                {t('chat.textLightbox.copyAll')}
-              </Tooltip.Content>
-            </Tooltip.Root>
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  aria-label={t('chat.lightbox.close')}
-                  className={CHAT_LIGHTBOX_ICON_BUTTON_CLASS}
-                >
-                  <X size={20} className="text-[var(--msg-tool-card-chevron)]" />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Content style={TEXT_LIGHTBOX_TOOLTIP_STYLE}>
-                {t('chat.lightbox.close')}
-              </Tooltip.Content>
-            </Tooltip.Root>
-          </div>
-        </div>
+              </DropdownMenuItem>
+            </>
+          }
+        />
 
-        {/* Body */}
+        {search ? (
+          <div className="absolute right-4 top-[72px] z-page-float">
+            <DocSearchBar
+              ref={searchInput}
+              query={query}
+              total={matches}
+              activeIndex={match}
+              onChange={setQuery}
+              onNext={() => selectMatch(1)}
+              onPrev={() => selectMatch(-1)}
+              onClose={() => setSearch(false)}
+            />
+          </div>
+        ) : null}
         {!contentReady &&
           (showSpinner ? (
-            // 1 秒宽限期后再显示 spinner：快速打开保持即时感，慢加载仍能反馈进度。
             <div
               className={cn(
                 'flex flex-1 flex-col items-center justify-center gap-3',
@@ -556,13 +643,11 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
               <Spinner size={32} className="text-[var(--msg-tool-card-chevron)]" />
               <div>
                 {remoteOrigin
-                  ? fetchProgressText ?? t('chat.remoteFile.fetching')
+                  ? (fetchProgressText ?? t('chat.remoteFile.fetching'))
                   : t('chat.textLightbox.loading')}
               </div>
             </div>
           ) : (
-            // Grace period — card is open but body is empty; keeps the
-            // toolbar visible so the user knows the window responded.
             <div className="flex-1" />
           ))}
 
@@ -574,18 +659,19 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
             )}
           >
             <TriangleAlert size={32} className="text-[var(--msg-tool-card-chevron)]" />
-            <div className="text-14 font-semibold text-[var(--msg-tool-card-text)]">
+            <div className="text-14 font-medium text-[var(--msg-tool-card-text)]">
               {t('chat.textLightbox.cannotRead')}
             </div>
             <div className="text-13 text-[var(--msg-tool-card-chevron)]">
               {loadState.message}
             </div>
+            <Button onClick={() => setRetry((value) => value + 1)}>
+              {t('attachmentPreview.retry')}
+            </Button>
           </div>
         )}
 
         {showOversize && (
-          // F5: 超限状态包含警告图标、标题、动态容量说明和单个 CTA。
-          // 文案统一走 i18n，CTA 继续使用 --lightbox-cta-* token，确保各主题对比度稳定。
           <div
             className={cn(
               'flex flex-1 flex-col items-center justify-center gap-4 p-6',
@@ -593,7 +679,7 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
             )}
           >
             <TriangleAlert size={40} className="text-[var(--msg-tool-card-chevron)]" />
-            <div className="text-16 font-semibold text-[var(--msg-tool-card-text)]">
+            <div className="text-16 font-medium text-[var(--msg-tool-card-text)]">
               {t('chat.textLightbox.oversizeTitle')}
             </div>
             <div
@@ -617,13 +703,60 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
           </div>
         )}
 
+        {contentReady && loadState.phase === 'ready' && isCsv && (
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface)] px-4 py-1.5">
+            <SegmentedControl
+              density="sm"
+              value={showSource ? 'source' : 'table'}
+              onValueChange={(next) => setShowSource(next === 'source')}
+              aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
+              options={[
+                {
+                  value: 'table',
+                  label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView'),
+                },
+                {
+                  value: 'source',
+                  label: t('ccAgent.workdirBrowse.fileBody.spreadsheet.sourceView'),
+                },
+              ]}
+            />
+            {csvTable && (csvTable.totalRows > 0 || csvTable.totalColumns > 0) ? (
+              <span className="shrink-0 select-none text-11 tabular-nums text-[var(--text-tertiary)]">
+                {t('ccAgent.workdirBrowse.fileBody.spreadsheet.dimensions', {
+                  rows: csvTable.totalRows.toLocaleString(),
+                  cols: csvTable.totalColumns.toLocaleString(),
+                })}
+              </span>
+            ) : null}
+          </div>
+        )}
+
         {contentReady &&
           loadState.phase === 'ready' &&
-          (renderable.kind === 'text' || renderable.kind === 'code') && (
+          showingCsvTable &&
+          csvTable && (
+            <div className="min-h-0 flex-1">
+              <SpreadsheetTable
+                rows={csvTable.rows}
+                totalRows={csvTable.totalRows}
+                totalColumns={csvTable.totalColumns}
+                truncatedRows={csvTable.truncatedRows}
+                truncatedColumns={csvTable.truncatedColumns}
+                headerMode="first-row"
+              />
+            </div>
+          )}
+
+        {contentReady &&
+          loadState.phase === 'ready' &&
+          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}
               readOnly
+              wordWrap={wordWrap}
+              showLineNumbers={lineNumbers}
               initialValue={loadState.content}
               language={renderable.kind === 'code' ? renderable.lang : undefined}
               className="min-h-0 flex-1 text-[var(--msg-tool-card-text)]"
@@ -632,59 +765,51 @@ export function TextLightbox({ filePath, fileName, initialLine, triggerRef, onCl
 
         {contentReady &&
           loadState.phase === 'ready' &&
-          renderable.kind === 'markdown' && (
-            // Markdown body — same MarkdownRenderer used by chat bubbles, so the
-            // visual (headings, tables, fenced code, GFM checklists) stays in
-            // lockstep. Wrapper owns scroll + padding because MarkdownRenderer
-            // emits flow content with its own margins.
+          renderable.kind === 'markdown' &&
+          !showSource && (
             <div
               ref={bodyScrollRef}
+              data-text-lightbox-search-root
               className={cn(
                 'flex-1 overflow-y-auto overflow-x-hidden',
                 'text-14 leading-[1.6]',
                 'text-[var(--msg-tool-card-text)]',
                 'select-text',
-                // 文稿弹窗是阅读视图,代码块横向滚动条不利于阅读 —
-                // 覆写 MarkdownRenderer 默认的 overflow-x-auto,改为软换行。
-                // 仅作用于本弹窗作用域,聊天气泡仍保持原行为。
                 '[&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_pre]:overflow-x-visible',
-                // 两侧 gutter 常驻,避免滚动条出现时 mx-auto 居中相对
-                // "扣掉滚动条后的可用宽度"导致整列偏左。
                 '[scrollbar-gutter:stable_both-edges]',
               )}
             >
               <div className="mx-auto max-w-5xl px-6 py-5">
-                <MarkdownRenderer
-                  workingDir={fileParentDir}
-                  content={loadState.content}
-                  emitSourceLines={initialLine != null}
-                />
+                <AttachmentCollectionContext.Provider value={null}>
+                  <ImageGalleryContext.Provider value={documentGalleryImages}>
+                    <ImageGalleryScopeContext.Provider value={filePath}>
+                      <MarkdownRenderer
+                        workingDir={fileParentDir}
+                        content={loadState.content}
+                        emitSourceLines={initialLine != null}
+                        remoteMediaOrigin={previewRemoteMediaOrigin}
+                        enableDocumentGallery
+                        gallerySection={filePath}
+                      />
+                    </ImageGalleryScopeContext.Provider>
+                  </ImageGalleryContext.Provider>
+                </AttachmentCollectionContext.Provider>
               </div>
             </div>
           )}
 
-      </div>
-
-      {/* F6 提示 footer：位于 backdrop 上，不压到卡片内部。 */}
-      <div
-        className="mt-5 flex items-center gap-2 select-none"
-        style={{ position: 'relative', zIndex: 1 }}
-      >
-        <span
-          className={cn(
-            'rounded-[4px] border px-1.5 py-[2px]',
-            'text-11 font-medium',
-            'text-white/60 border-white/40',
-          )}
-        >
-          Esc
-        </span>
-        <span className="text-12 text-white/40">{t('chat.textLightbox.closeHint')}</span>
+        {collection ? <PreviewFooter /> : null}
       </div>
     </div>
   );
 
-  return createPortal(overlay, document.body);
+  const documentView = createPortal(
+    <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild>
+      {overlay}
+    </FocusScope>, document.body);
+  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
+    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
+  return documentView;
 }
 
 export const __test_internals = {

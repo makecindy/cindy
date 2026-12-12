@@ -1,24 +1,31 @@
-/**
- * device-link 被控端 dispatch 单测:runInvoke 的双层校验(被控开关 + allowlist)
- * 与 invoke-registry 的 dispatchLocalInvoke。
- */
+vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async value => value) }));
+vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn() }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clearControllerPlatforms, setControllerPlatform } from '../device-link/controllerPlatform.js';
 
+vi.mock('../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => false }));
 let remoteControlEnabled = true;
 let revokedControllers: string[] = [];
-vi.mock('../device-link/settings-store', () => ({
+vi.mock('../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({ remoteControlEnabled, revokedControllers }),
 }));
 const diagnosticLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => diagnosticLog }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-  app: { getVersion: () => '1.0.0' },
+  app: { getVersion: () => '1.0.0', getPath: () => '/tmp/cindy-dispatch-test' },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
-// This suite exercises dispatch authorization, not authenticated ICE HTTP setup.
+vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({
+  delegatedProviderShareGuestAccess: () => null,
+  locallyProvenProviderShareDelegation: () => false,
+  delegatedProviderShareLeases: () => [], invalidateProviderShareDelegation: vi.fn(),
+}));
 vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
-vi.mock('../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: vi.fn(async () => []) }));
-// media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
+vi.mock('../remote-desktop/iceConfig', () => ({
+  loadDesktopIceServers: vi.fn(async () => []),
+  loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
+}));
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
 const transcribeRemoteVoiceInputMock = vi.hoisted(() => vi.fn());
@@ -27,6 +34,12 @@ const adviseAndRecordVoiceInputDictionaryLearningMock = vi.hoisted(() => vi.fn()
 vi.mock('../voice-input/index.js', () => ({
   adviseAndRecordVoiceInputDictionaryLearning: adviseAndRecordVoiceInputDictionaryLearningMock,
 }));
+const filePeerOverride = vi.hoisted(() => ({ request: null as null | ((...args: unknown[]) => Promise<unknown>) }));
+vi.mock('../device-link/filePeer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../device-link/filePeer')>();
+  return { ...actual, requestFilePeer: (...args: Parameters<typeof actual.requestFilePeer>) =>
+    (filePeerOverride.request ? filePeerOverride.request(...args) : actual.requestFilePeer(...args)) as ReturnType<typeof actual.requestFilePeer> };
+});
 
 import {
   markRemoteSettingPersistedInsideHandler,
@@ -39,7 +52,7 @@ import {
   handleControllerOffline,
   __testing as dispatchTesting,
   type ActiveController,
-} from '../device-link/dispatch';
+} from '../device-link/dispatch.desktop';
 import { __testing as registry, dispatchLocalInvoke } from '../device-link/invoke-registry';
 import {
   deviceLinkInvokeControllerSupports,
@@ -58,8 +71,8 @@ beforeEach(() => {
   remoteControlEnabled = true;
   revokedControllers = [];
   registry.reset();
-  dispatchTesting.reset(); // 清订阅 registry / tap / onControllersChanged / activeClient
-  setRemoteWorkingDirGuard(null); // 默认不注入,行为同生产未就绪态(放行)
+  dispatchTesting.reset();
+  setRemoteWorkingDirGuard(null);
   setRemoteReviewInputGuard(null);
   setRemoteSettingsPersist(null);
   fetchLocalMediaToOssMock.mockReset();
@@ -106,7 +119,7 @@ describe('runInvoke 双层校验', () => {
 
   it('已撤销访问权限的控制端 → ACCESS_REVOKED(早于 allowlist 判定)', async () => {
     revokedControllers = ['ctrl'];
-    registry.register('maker:list-active', () => ['s']); // 即便 channel 合法也被挡
+    registry.register('maker:list-active', () => ['s']);
     const r = await runInvoke('ctrl', { channel: 'maker:list-active', args: [] });
     expect(r).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
   });
@@ -481,7 +494,6 @@ describe('dispatchLocalInvoke', () => {
     registry.register('maker:set-model', handler as never);
     const result = await dispatchLocalInvoke('maker:set-model', [2, 3]);
     expect(result).toBe(5);
-    // 合成 event 作为首参
     expect(handler).toHaveBeenCalledWith(expect.anything(), 2, 3);
   });
 
@@ -490,11 +502,10 @@ describe('dispatchLocalInvoke', () => {
   });
 });
 
-// ─── 被控端控制链路生命周期(M5)──────────────────────────────────────────────
-
 import {
   wireInboundDispatch,
   setControllersChangedListener,
+  setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   setSessionsSubscribedListener,
   setControllerDisplayName,
@@ -504,24 +515,39 @@ import {
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   dropAllControllers,
+  setRemoteAgentHandler,
+  setProviderGroupRemoteHandler,
+  publishHostTaskActivity,
   pushSessionActivityToController,
-} from '../device-link/dispatch';
+  remoteInvokeEpoch,
+} from '../device-link/dispatch.desktop';
 import {
   applyControllerDisplayNameDirectorySnapshot,
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
 } from '../device-link/controllerDisplayNameFreshness';
+import { setRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary';
 import { hasBroadcastTapListener, tapWindowBroadcast } from '../device-link/broadcast-tap';
 import {
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+  DeviceLinkClient,
   DeviceLinkError,
+  PROTOCOL_VERSION,
+  PROVIDER_GROUP_REMOTE_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
   SESSION_ACTIVITY_CHANNEL,
+  parseTransportPayload,
   type Envelope,
 } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { MAKER_PUSH } from '../maker-ipc/channels';
+import { SESSION_INVOKE_REPLAY } from '@cindy/agent-net';
+import { createGroupContinuityExecutor } from '../provider-group/continuityExecutor';
+import { deviceAccessGeneration, isControllerAccessAllowed, remoteControlAccessGeneration,
+  syncRemoteControlAccessGeneration } from '../device-link/remoteControlAccess';
 
-/** 最小 fake client:捕获 onFrame handler,记录出站调用 */
 function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'online') {
   let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
   let status = initialStatus;
@@ -539,6 +565,7 @@ function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'on
       frameHandler = cb;
       return () => {};
     },
+    onInboundPeerReleased: () => () => {},
     sendLinkAccept: (dst: string, requestId: string) => calls.linkAccept.push({ dst, requestId }),
     closeLink: (dst: string, reason: string) => calls.closed.push({ dst, reason }),
     sendPush: (dst: string, channel: string, payload: unknown) => {
@@ -570,9 +597,18 @@ function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'on
 }
 
 describe('被控端控制链路生命周期', () => {
+  it.each(['user', 'toggle-off', 'shutdown'] as const)('passes the teardown intent to the Agent host: %s', reason => {
+    const { client } = makeFakeClient();
+    const abortAll = vi.fn();
+    setRemoteAgentHandler({ handle: vi.fn(), abortAll });
+    try {
+      dropAllControllers(client, reason);
+      expect(abortAll).toHaveBeenCalledExactlyOnceWith(reason === 'shutdown' ? 'app-quit' : 'navigation');
+    } finally { setRemoteAgentHandler(null); }
+  });
+
   beforeEach(() => {
     setControllersChangedListener(null);
-    // 清掉可能残留的 controllers:dropAll 需要 client,改用重置 listener 后逐个 close
   });
 
   it('link-open(开关开)→ 回 link-accept + 记录控制端名 + 激活 broadcast-tap', () => {
@@ -582,9 +618,13 @@ describe('被控端控制链路生命周期', () => {
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
 
+    const onAccepted = vi.fn(() => expect(calls.linkAccept).toHaveLength(1));
+    setOrdinaryPeerLinkAcceptedListener(onAccepted);
+
     feed({ v: 1, kind: 'link-open', id: 'r1', src: 'ctrl-a', payload: { controllerName: 'MacBook', protocolVersion: 1, appVersion: '1.0.0' } });
 
     expect(calls.linkAccept).toHaveLength(1);
+    expect(onAccepted).toHaveBeenCalledExactlyOnceWith('ctrl-a');
     const ctrls = getActiveControllers();
     expect(ctrls).toEqual([{ deviceId: 'ctrl-a', name: 'MacBook' }]);
     expect(hasBroadcastTapListener()).toBe(true);
@@ -616,7 +656,6 @@ describe('被控端控制链路生命周期', () => {
       });
     };
 
-    // 目录先于 link 到达时先预存名称，之后的控制帧仍以数据库名展示。
     applyDirectoryName('MacBook-Pro-2');
     feed(subFrame('ctrl-a', SUB, ['session:s1'], 'Chriss-MacBook-Pro-2.local'));
     expect(getActiveControllers()).toEqual([
@@ -705,8 +744,6 @@ describe('被控端控制链路生命周期', () => {
     expect(rememberName).not.toHaveBeenCalled();
     expect(forgetName).not.toHaveBeenCalled();
 
-    // 旧协议 presence 只改过当前 metadata，没有写入权威 map；空目录名仍必须
-    // 强制重算回退，不能因 delete(false) 留下旧主机名。
     setControllerDisplayName(deviceId, '');
     expect(getActiveControllers()).toEqual([{ deviceId, name: '12345678' }]);
 
@@ -777,17 +814,23 @@ describe('被控端控制链路生命周期', () => {
     expect(getActiveControllers()).toEqual([{ deviceId, name: '12345678' }]);
   });
 
-  it('link-open(开关关)→ 不 accept、不记录', () => {
-    remoteControlEnabled = false;
+  it.each(['disabled', 'revoked'] as const)('link-open(%s)→ 不 accept、不触发订阅恢复', (reason) => {
+    remoteControlEnabled = reason !== 'disabled';
+    if (reason === 'revoked') revokedControllers = ['ctrl-b'];
+    const onAccepted = vi.fn();
+    setOrdinaryPeerLinkAcceptedListener(onAccepted);
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
     feed({ v: 1, kind: 'link-open', id: 'r2', src: 'ctrl-b', payload: { controllerName: 'X', protocolVersion: 1, appVersion: '1' } });
     expect(calls.linkAccept).toHaveLength(0);
     expect(getActiveControllers()).toHaveLength(0);
+    expect(onAccepted).not.toHaveBeenCalled();
   });
 
   it('link-accept 发送失败时不提交幽灵控制端订阅', async () => {
     remoteControlEnabled = true;
+    const onAccepted = vi.fn();
+    setOrdinaryPeerLinkAcceptedListener(onAccepted);
     const { client, feed } = makeFakeClient();
     const mutableClient = client as unknown as {
       sendLinkAccept: (dst: string, requestId: string) => void;
@@ -813,6 +856,7 @@ describe('被控端控制链路生命周期', () => {
 
     expect(getActiveControllers()).toEqual([]);
     expect(hasBroadcastTapListener()).toBe(false);
+    expect(onAccepted).not.toHaveBeenCalled();
   });
 
   it('弱网下 link-close 写 socket 失败也会完成本地 dropAll 清理', () => {
@@ -858,6 +902,27 @@ describe('被控端控制链路生命周期', () => {
 
     expect(dispatchTesting.queuedPushesFor('ctrl-drop-queue')).toEqual([]);
     expect(hasBroadcastTapListener()).toBe(false);
+  });
+
+  it('gives every own computer the provider switches as they are, with merged connections behind their pool', async () => {
+    const { client, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    registry.register('maker:provider:list', () => ({
+      providers: [
+        { id: 'anthropic', name: 'Anthropic', agents: [], models: {}, remoteInvocationEnabled: false },
+        { id: 'openai', name: 'OpenAI', agents: [], models: {}, remoteInvocationEnabled: false },
+        { id: 'old-openai', name: 'Old OpenAI', agents: [], models: {}, remoteInvocationEnabled: true, subscriptionPoolAlias: true },
+      ],
+    }));
+    for (const src of ['ctrl-own-a', 'ctrl-own-b']) {
+      feed({ v: 1, kind: 'link-open', id: `open-${src}`, src, payload: { controllerName: src, protocolVersion: 1, appVersion: '2.0.0' } });
+      const listed = await runInvoke(src, { channel: 'maker:provider:list', args: [] }) as { result: { providers: Record<string, unknown>[] } };
+      expect(listed.result.providers).toEqual([
+        expect.objectContaining({ id: 'anthropic', remoteInvocationEnabled: false }),
+        expect.objectContaining({ id: 'openai', remoteInvocationEnabled: false }),
+        expect.objectContaining({ id: 'old-openai', subscriptionPoolAlias: true }),
+      ]);
+    }
   });
 
   it('link-open capability controls whether provider projection includes new logo kinds', async () => {
@@ -909,6 +974,12 @@ describe('被控端控制链路生命周期', () => {
       .not.toHaveProperty('logoKind');
   });
 
+  it.each(['xd', 'cindy'] as const)('preserves the host Cindy AI identity: %s', async (logoKind) => {
+    registry.register('maker:provider:list', () => ({ providers: [{ id: 'xd', name: 'Cindy AI', logoKind, routing: {} }] }));
+    const result = await runInvoke('ctrl-list-only', { channel: 'maker:provider:list', args: [{ capabilities: ['provider-logo-kinds-v2'] }] });
+    expect(result).toMatchObject({ ok: true, result: { providers: [{ id: 'xd', logoKind }] } });
+  });
+
   it('listing-only invoke can negotiate new logo kinds without link-open', async () => {
     registry.register('maker:provider:list', () => ({
       providers: [{
@@ -952,6 +1023,48 @@ describe('被控端控制链路生命周期', () => {
       'ctrl-malformed-cap',
       'provider-logo-kinds-v2',
     )).toBe(false);
+  });
+
+  it('keeps the invoke memory marker across a disconnect and changes it once the memory is cleared', () => {
+    remoteControlEnabled = true;
+    const { client, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-epoch', SUB, ['session:s1'], 'E'));
+    const before = remoteInvokeEpoch('ctrl-epoch');
+    handleControllerOffline('ctrl-epoch');
+    expect(remoteInvokeEpoch('ctrl-epoch')).toBe(before);
+    feed({ v: 1, kind: 'link-close', src: 'ctrl-epoch', payload: { reason: 'user' } });
+    const afterClose = remoteInvokeEpoch('ctrl-epoch');
+    expect(afterClose).not.toBe(before);
+    dropAllControllers(client, 'toggle-off');
+    expect(remoteInvokeEpoch('ctrl-epoch')).not.toBe(afterClose);
+  });
+
+  it('responds to a replay after cache eviction without running the accepted write again', async () => {
+    remoteControlEnabled = true;
+    const handler = vi.fn(() => ({ accepted: true }));
+    registry.register('maker:send', handler);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    const observedClient = client as { sendInvokeResult: (...args: [string, string, unknown]) => void };
+    const send = observedClient.sendInvokeResult;
+    let onResult: () => void;
+    observedClient.sendInvokeResult = (...args) => { send(...args); onResult(); };
+    const request = (frame: Envelope) => new Promise<void>((resolve) => { onResult = resolve; feed(frame); });
+    const payload = { channel: 'maker:send', args: ['s1', 'hello'] };
+    const original: Envelope = { v: 1, kind: 'invoke', id: 'original', src: 'ctrl-a', payload };
+    await request(original);
+    const resume = { ...original, payload: { ...payload, [SESSION_INVOKE_REPLAY]: true } };
+    await request(resume);
+    expect(handler).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 128; index++) {
+      await request({ ...original, src: 'ctrl-b', id: 'other-' + index });
+    }
+    await request(resume);
+    expect(calls.invokeResult.at(-1)).toMatchObject({
+      requestId: 'original', payload: { ok: false, error: { code: 'INVOKE_TIMEOUT' } },
+    });
+    expect(handler).toHaveBeenCalledTimes(129);
   });
 
   it('link-close clears remembered routing and queued pushes', () => {
@@ -1089,7 +1202,6 @@ describe('被控端控制链路生命周期', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(1);
 
-    // presence offline 是弱网瞬断信号，不能把已执行但未发出的结果清掉。
     handleControllerOffline('ctrl-a');
     blocked = false;
     dispatchTesting.flushRemoteInvokeResultOutbox();
@@ -1245,9 +1357,323 @@ describe('被控端控制链路生命周期', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it('满执行队列下（per-controller 16 与 global 64），加入已有 listing 单飞不再误拒 BACKPRESSURE 且严格按 src 隔离', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    const listActive = vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve([]));
+    }));
+    const getCaps = vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    }));
+    registry.register('maker:list-active', listActive);
+    registry.register('maker:get-capabilities', getCaps);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+
+    const perCtrl = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const globalLimit = dispatchTesting.remoteInvokeInFlightLimit;
+    const controllersToFill = Math.floor(globalLimit / perCtrl);
+
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-leader', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+    for (let i = 1; i < perCtrl; i += 1) {
+      feed({
+        v: 1, kind: 'invoke', id: `ctrl0-active-${i}`, src: 'ctrl-0',
+        payload: { channel: 'maker:list-active', args: [] },
+      });
+    }
+    for (let c = 1; c < controllersToFill; c += 1) {
+      for (let i = 0; i < perCtrl; i += 1) {
+        feed({
+          v: 1, kind: 'invoke', id: `ctrl${c}-active-${i}`, src: `ctrl-${c}`,
+          payload: { channel: 'maker:list-active', args: [] },
+        });
+      }
+    }
+    await vi.waitFor(() => {
+      expect(getCaps).toHaveBeenCalledTimes(1);
+      expect(listActive).toHaveBeenCalledTimes(globalLimit - 1);
+    });
+
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-join-1', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-other-arg', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['codex'] },
+    });
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl-other-cap', src: 'ctrl-other',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'ctrl0-cap-other-arg', payload: busy });
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-other', requestId: 'ctrl-other-cap', payload: busy });
+    });
+    expect(calls.invokeResult.find((call) => call.requestId === 'ctrl0-cap-join-1')).toBeUndefined();
+    expect(getCaps).toHaveBeenCalledTimes(1);
+
+    capReleases.forEach((release) => release());
+    activeReleases.forEach((release) => release());
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-0',
+        requestId: 'ctrl0-cap-leader',
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-0',
+        requestId: 'ctrl0-cap-join-1',
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    });
+    expect(getCaps).toHaveBeenCalledTimes(1);
+  });
+
+  it('合并 waiter 受 per-controller 与 global 防 DoS 上限约束，且不挤占其它控制端的执行槽位', async () => {
+    remoteControlEnabled = true;
+    const capReleases: Array<() => void> = [];
+    const providerReleases: Array<() => void> = [];
+    registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => {
+      capReleases.push(() => resolve({ ok: true }));
+    })));
+    registry.register('maker:provider:list', vi.fn(() => new Promise((resolve) => {
+      providerReleases.push(() => resolve({ providers: [] }));
+    })));
+    const listActive = vi.fn(() => Promise.resolve(['s-live']));
+    registry.register('maker:list-active', listActive);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+    const globalWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersGlobalLimit;
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+
+    feed({ v: 1, kind: 'invoke', id: 'c0-cap-leader', src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'c0-prov-leader', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    const firstSplit = 10;
+    const secondSplit = perCtrlWaiterLimit - firstSplit;
+    for (let i = 0; i < firstSplit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `c0-cap-w-${i}`, src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    for (let i = 0; i < secondSplit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `c0-prov-w-${i}`, src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    }
+    feed({ v: 1, kind: 'invoke', id: 'c0-prov-w-over', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'c0-prov-w-over', payload: busy });
+    });
+
+    const extraControllers = Math.floor(globalWaiterLimit / perCtrlWaiterLimit) - 1;
+    for (let c = 1; c <= extraControllers; c += 1) {
+      const src = `ctrl-${c}`;
+      feed({ v: 1, kind: 'invoke', id: `c${c}-cap-leader`, src, payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+      feed({ v: 1, kind: 'invoke', id: `c${c}-prov-leader`, src, payload: { channel: 'maker:provider:list', args: [] } });
+      for (let i = 0; i < firstSplit; i += 1) {
+        feed({ v: 1, kind: 'invoke', id: `c${c}-cap-w-${i}`, src, payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+      }
+      for (let i = 0; i < secondSplit; i += 1) {
+        feed({ v: 1, kind: 'invoke', id: `c${c}-prov-w-${i}`, src, payload: { channel: 'maker:provider:list', args: [] } });
+      }
+    }
+    feed({ v: 1, kind: 'invoke', id: 'c-over-leader', src: 'ctrl-over', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'c-over-w-global', src: 'ctrl-over', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-over', requestId: 'c-over-w-global', payload: busy });
+    });
+
+    feed({ v: 1, kind: 'invoke', id: 'c-fresh-exec', src: 'ctrl-fresh', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-fresh', requestId: 'c-fresh-exec', payload: { ok: true, result: ['s-live'] },
+      });
+    });
+    expect(listActive).toHaveBeenCalledTimes(1);
+
+    capReleases.forEach((release) => release());
+    providerReleases.forEach((release) => release());
+    await vi.waitFor(() => {
+      expect(calls.invokeResult.filter((call) => (call.payload as { ok?: boolean }).ok === true).length)
+        .toBeGreaterThanOrEqual(globalWaiterLimit + 2);
+    });
+
+    let resolveRevoked!: (value: unknown) => void;
+    registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => { resolveRevoked = resolve; })));
+    feed({ v: 1, kind: 'invoke', id: 'rev-leader', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'rev-waiter', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    await vi.waitFor(() => expect(resolveRevoked).toBeTypeOf('function'));
+    revokedControllers = ['ctrl-rev'];
+    dispatchTesting.purgeRevokedController('ctrl-rev');
+    resolveRevoked({ availableModels: [{ id: 'secret' }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-rev')).toEqual([]);
+  });
+
+  it('发送背压期间，已准入的合并等待者回包拥有对称 outbox 槽位，恢复后完整补发且不挤占普通执行配额', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    registry.register('maker:list-active', vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve(['s-ok']));
+    })));
+    registry.register('maker:get-capabilities', vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    })));
+
+    const { client, calls, feed } = makeFakeClient();
+    const mutableClient = client as unknown as {
+      sendInvokeResult: (dst: string, requestId: string, payload: unknown) => void;
+    };
+    const sendInvokeResult = mutableClient.sendInvokeResult;
+    let blockedForCtrlA = true;
+    mutableClient.sendInvokeResult = (dst, requestId, payload) => {
+      if (dst === 'ctrl-a' && blockedForCtrlA) {
+        throw new DeviceLinkError('BACKPRESSURE', 'socket buffer full');
+      }
+      sendInvokeResult(dst, requestId, payload);
+    };
+    wireInboundDispatch(client);
+
+    const perCtrlExecLimit = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const perFlightWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerFlightLimit;
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+
+    feed({ v: 1, kind: 'invoke', id: 'cap-leader', src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    for (let i = 1; i < perCtrlExecLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `exec-${i}`, src: 'ctrl-a', payload: { channel: 'maker:list-active', args: [] } });
+    }
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `waiter-${i}`, src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    await vi.waitFor(() => {
+      expect(capReleases).toHaveLength(1);
+      expect(activeReleases).toHaveLength(perCtrlExecLimit - 1);
+    });
+
+    activeReleases.forEach((release) => release());
+    capReleases.forEach((release) => release());
+    const expectedQueued = perCtrlExecLimit + perFlightWaiterLimit;
+    await vi.waitFor(() => {
+      expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(expectedQueued);
+    });
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-a')).toEqual([]);
+
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'exec-overflow', { ok: true, result: [] }, 'maker:list-active',
+    )).toBe(false);
+    const remainingWaiterSlots = perCtrlWaiterLimit - perFlightWaiterLimit;
+    for (let i = 0; i < remainingWaiterSlots; i += 1) {
+      expect(dispatchTesting.sendInvokeResultSafe(
+        client, 'ctrl-a', `extra-waiter-${i}`, { ok: true, result: { agent: 'claude-code' } },
+        'maker:get-capabilities', ['claude-code'], undefined, true,
+      )).toBe(true);
+    }
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'waiter-overflow', { ok: true, result: { agent: 'claude-code' } },
+      'maker:get-capabilities', ['claude-code'], undefined, true,
+    )).toBe(false);
+
+    feed({ v: 1, kind: 'invoke', id: 'ctrl-b-exec', src: 'ctrl-b', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => expect(activeReleases).toHaveLength(perCtrlExecLimit));
+    activeReleases[perCtrlExecLimit - 1]!();
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-b', requestId: 'ctrl-b-exec', payload: { ok: true, result: ['s-ok'] },
+      });
+    });
+
+    blockedForCtrlA = false;
+    dispatchTesting.flushRemoteInvokeResultOutbox();
+    expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(0);
+    const ctrlAReplies = calls.invokeResult.filter((call) => call.dst === 'ctrl-a');
+    expect(ctrlAReplies).toHaveLength(perCtrlExecLimit + perCtrlWaiterLimit);
+    expect(ctrlAReplies).toContainEqual({
+      dst: 'ctrl-a',
+      requestId: 'cap-leader',
+      payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+    });
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      expect(ctrlAReplies).toContainEqual({
+        dst: 'ctrl-a',
+        requestId: `waiter-${i}`,
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    }
+  });
+
+  it.each([false, true])('交互类 invoke 在 per-controller 名额用满后仍被执行,读取照旧 BACKPRESSURE (remoteAgent=%s)', async remoteAgent => {
+    remoteControlEnabled = true;
+    const releaseLists: Array<() => void> = [];
+    registry.register('local-db:sessions:list', vi.fn(() => new Promise<unknown[]>((resolve) => {
+      releaseLists.push(() => resolve([]));
+    })));
+    const releaseControls: Array<() => void> = [];
+    const enqueue = vi.fn(() => new Promise(resolve => {
+      releaseControls.push(() => resolve({ accepted: true }));
+    }));
+    if (remoteAgent) setRemoteAgentHandler({ handle: enqueue, abortAll: vi.fn() });
+    else registry.register('maker:input:enqueue', enqueue);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    const limit = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const extra = dispatchTesting.remoteInvokeInteractiveExtraPerController;
+    for (let index = 0; index < limit; index += 1) {
+      feed({ v: 1, kind: 'invoke', id: `list-${index}`, src: 'ctrl-a', payload: {
+        channel: 'local-db:sessions:list', args: [20, 'all', { fresh: true, index }],
+      } });
+    }
+    for (let index = 0; index < extra + 1; index += 1) {
+      feed({ v: 1, kind: 'invoke', id: `send-${index}`, src: 'ctrl-a', payload: {
+        ...(remoteAgent ? { channel: 'maker:remote-agent:v1', args: [{ op: 'call', runId: 'run',
+          callId: `stop-${index}`, method: 'abort', payload: { json: [] } }] }
+          : { channel: 'maker:input:enqueue', args: ['s1', { text: `hello ${index}` }] }),
+      } });
+    }
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(extra));
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+    await vi.waitFor(() => expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-a', requestId: `send-${extra}`, payload: busy }));
+    feed({ v: 1, kind: 'invoke', id: 'list-late', src: 'ctrl-a', payload: {
+      channel: 'local-db:sessions:list', args: [20, 'all', { fresh: true, index: 'late' }],
+    } });
+    await vi.waitFor(() => expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-a', requestId: 'list-late', payload: busy }));
+    releaseLists.forEach(release => release());
+    releaseControls.forEach(release => release());
+    await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(limit + extra + 2));
+    if (remoteAgent) setRemoteAgentHandler(null);
+  });
+
+  it('会话上的文件块整窗在途时都被执行，不因每个控制端的字节上限被打回', async () => {
+    remoteControlEnabled = true;
+    const held: Array<() => void> = [];
+    filePeerOverride.request = () => new Promise((resolve) => { held.push(() => resolve('{"ok":true,"result":{}}')); });
+    try {
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      const body = 'A'.repeat(Math.ceil((1024 * 1024) / 3) * 4);
+      for (let index = 0; index < 3; index += 1) {
+        feed({ v: 1, kind: 'invoke', id: `block-${index}`, src: 'ctrl-a', payload: { channel: 'device-link:file-peer',
+          args: [{ action: 'stream-rpc', connection: '00000000-0000-4000-8000-000000000000', payload: `{"offset":${index}}`, body }] } });
+      }
+      await vi.waitFor(() => expect(held).toHaveLength(3));
+      expect(calls.invokeResult.filter((call) => (call.payload as { ok?: boolean }).ok === false)).toEqual([]);
+      for (const release of held) release();
+      await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(3));
+    } finally {
+      filePeerOverride.request = null;
+    }
+  });
+
   it('sessions:list fresh 请求不并入已有 listing 单飞', async () => {
     remoteControlEnabled = true;
-    let resolvers: Array<(value: unknown[]) => void> = [];
+    const resolvers: Array<(value: unknown[]) => void> = [];
     const handler = vi.fn(() => new Promise<unknown[]>((resolve) => {
       resolvers.push(resolve);
     }));
@@ -1271,6 +1697,50 @@ describe('被控端控制链路生命周期', () => {
     expect(calls.invokeResult).toEqual(expect.arrayContaining([
       expect.objectContaining({ requestId: 'fresh-1', payload: { ok: true, result: [{ id: 'old' }] } }),
       expect.objectContaining({ requestId: 'fresh-2', payload: { ok: true, result: [{ id: 'new' }] } }),
+    ]));
+  });
+
+  it('sessions:list 等价默认参数与 tagCatalog 共享被控端单飞，不同过滤参数保持隔离', async () => {
+    remoteControlEnabled = true;
+    const resolvers: Array<(value: unknown[]) => void> = [];
+    const handler = vi.fn(() => new Promise<unknown[]>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    registry.register('local-db:sessions:list', handler);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'eq-1',
+      src: 'ctrl-a',
+      payload: { channel: 'local-db:sessions:list', args: [null, null, { tagCatalog: 1 }] },
+    });
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'eq-2',
+      src: 'ctrl-a',
+      payload: { channel: 'local-db:sessions:list', args: [20, 'all', { includePinned: false }] },
+    });
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'distinct-pinned',
+      src: 'ctrl-a',
+      payload: { channel: 'local-db:sessions:list', args: [20, 'all', { includePinned: true }] },
+    });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    resolvers[0]?.([{ id: 'unpinned' }]);
+    resolvers[1]?.([{ id: 'pinned' }]);
+    await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(3));
+    expect(calls.invokeResult).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        requestId: 'eq-1',
+        payload: { ok: true, result: { format: 'session-tag-catalog-v1', sessions: [{ id: 'unpinned' }], tags: [] } },
+      }),
+      expect.objectContaining({ requestId: 'eq-2', payload: { ok: true, result: [{ id: 'unpinned' }] } }),
+      expect.objectContaining({ requestId: 'distinct-pinned', payload: { ok: true, result: [{ id: 'pinned' }] } }),
     ]));
   });
 
@@ -1369,7 +1839,6 @@ describe('被控端控制链路生命周期', () => {
     feed(queuedInvoke);
     await vi.waitFor(() => expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(1));
 
-    // 用不同 requestId 推进 completed cache，确保最早的 original 已被容量淘汰。
     let sent = 0;
     for (const batchSize of [50, 50, 30]) {
       for (let offset = 0; offset < batchSize; offset++) {
@@ -1448,6 +1917,35 @@ describe('被控端控制链路生命周期', () => {
       },
     }));
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['maker:input:enqueue', undefined],
+    ['maker:remote-agent:v1', [{ op: 'reply', runId: 'run', requestId: 'answer', payload: { json: { type: 'interaction', result: {} } } }]],
+  ] as const)('交互类 %s 的结果在 per-controller outbox 用满后仍有预留位置,读取结果照旧被拒', (channel, args) => {
+    const client = {
+      sendInvokeResult: () => {
+        throw new DeviceLinkError('BACKPRESSURE', 'socket buffer full');
+      },
+    } as never;
+    const limit = dispatchTesting.remoteInvokeResultOutboxPerControllerLimit;
+    const extra = dispatchTesting.remoteInvokeInteractiveExtraPerController;
+    for (let index = 0; index < limit; index++) {
+      expect(dispatchTesting.sendInvokeResultSafe(
+        client, 'ctrl-a', `invoke-reserve-read-${index}`, { ok: true, result: index }, 'maker:list-active',
+      )).toBe(true);
+    }
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'invoke-reserve-read-over', { ok: true, result: 'x' }, 'maker:list-active',
+    )).toBe(false);
+    for (let index = 0; index < extra; index++) {
+      expect(dispatchTesting.sendInvokeResultSafe(
+        client, 'ctrl-a', `invoke-reserve-send-${index}`, { ok: true, result: index }, channel, args ? [...args] : undefined,
+      )).toBe(true);
+    }
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'invoke-reserve-send-over', { ok: true, result: 'x' }, channel, args ? [...args] : undefined,
+    )).toBe(false);
   });
 
   it('多个控制端的 invoke-result outbox 仍受全局消息上限保护', () => {
@@ -2013,12 +2511,9 @@ describe('被控端控制链路生命周期', () => {
   });
 });
 
-// ─── 订阅 registry + topic-scoped fan-out + set-* 持久化回流(push 驱动重构)──────
-
 const SUB = 'device-link:subscribe';
 const UNSUB = 'device-link:unsubscribe';
 
-/** feed 一个 subscribe/unsubscribe 控制帧(走 invoke 帧承载)。 */
 function subFrame(
   src: string,
   channel: string,
@@ -2071,13 +2566,9 @@ describe('被控端订阅 registry + topic 转发', () => {
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
 
-    // 对端(另一台桌面)作为控制端订阅本机 sessions
     feed(subFrame('ctrl-desktop', SUB, ['sessions'], 'OtherMac'));
     calls.push.length = 0;
 
-    // 对端作为**被控端**对另一条方向的 link 做瞬时重置 → 发来 transport-timeout。
-    // 互控场景下这不得清掉它作为控制端的订阅/记忆路由——否则反向实时推送
-    // 静默断流而对端毫不知情。
     feed({
       v: 1,
       kind: 'link-close',
@@ -2089,7 +2580,6 @@ describe('被控端订阅 registry + topic 转发', () => {
       { dst: 'ctrl-desktop', channel: 'local-db:sessions:created', payload: { sessionId: 's1' } },
     ]);
 
-    // 永久关闭(user)仍完整清理
     calls.push.length = 0;
     feed({ v: 1, kind: 'link-close', src: 'ctrl-desktop', payload: { reason: 'user' } });
     tapWindowBroadcast('local-db:sessions:created', { sessionId: 's2' });
@@ -2127,7 +2617,6 @@ describe('被控端订阅 registry + topic 转发', () => {
       },
     ]);
 
-    // 只订阅了 sessions → maker:event(session:s1)不转发(bandwidth scoping)
     calls.push.length = 0;
     tapWindowBroadcast('maker:event', { sessionId: 's1', event: {} });
     expect(calls.push).toEqual([]);
@@ -2175,7 +2664,6 @@ describe('被控端订阅 registry + topic 转发', () => {
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'step 2' });
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's2', phase: 'running', compactDetail: 'other' });
         expect(calls.push).toEqual([]);
-        // 同一会话只保留最新值 → 暂存里只有 s1 + s2 两个键
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(2);
 
         setReliableSendQueueDepth(0);
@@ -2221,7 +2709,6 @@ describe('被控端订阅 registry + topic 转发', () => {
           },
         ]);
 
-        // 非背压错误(如 PAYLOAD_TOO_LARGE)丢弃该条,后续帧不受影响
         calls.push.length = 0;
         failNextPush(new DeviceLinkError('PAYLOAD_TOO_LARGE', 'too large'));
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's3', phase: 'running', compactDetail: 'x' });
@@ -2235,6 +2722,33 @@ describe('被控端订阅 registry + topic 转发', () => {
           },
         ]);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('delivers authorized task summaries only to capable subscribers', async () => {
+      vi.useFakeTimers();
+      remoteControlEnabled = true;
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      let hidden = false;
+      setRemoteBotSessionLookup(async () => hidden ? 'hidden' : 'ordinary');
+      try {
+        feed(subFrame('phone', SUB, ['sessions'], 'iPhone', [TASK_ACTIVITY_CAPABILITY]));
+        feed(subFrame('legacy', SUB, ['sessions'], 'Mac'));
+        const summary = { schemaVersion: 1, revision: 1, waitingCount: 1, runningCount: 0, unreadCount: 0,
+          selected: { sessionId: 'task', title: 'Task', status: 'attention' } } as const;
+        publishHostTaskActivity(() => summary);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(calls.push.filter(item => item.channel === TASK_ACTIVITY_SNAPSHOT)).toEqual([
+          { dst: 'phone', channel: TASK_ACTIVITY_SNAPSHOT, payload: summary },
+        ]);
+        hidden = true;
+        publishHostTaskActivity(() => summary, 'phone');
+        await vi.advanceTimersByTimeAsync(500);
+        expect(calls.push.at(-1)).toEqual({ dst: 'phone', channel: TASK_ACTIVITY_SNAPSHOT, payload: { unavailable: true } });
+      } finally {
+        setRemoteBotSessionLookup(null);
         vi.useRealTimers();
       }
     });
@@ -2256,7 +2770,6 @@ describe('被控端订阅 registry + topic 转发', () => {
         },
       ]);
 
-      // 未订阅 sessions 的控制端:不投递、不暂存
       calls.push.length = 0;
       pushSessionActivityToController('ctrl-unknown', { sessionId: 's1', phase: 'running', compactDetail: 'replay' });
       expect(calls.push).toEqual([]);
@@ -2272,19 +2785,16 @@ describe('被控端订阅 registry + topic 转发', () => {
         feed(subFrame('ctrl-a', SUB, ['sessions'], 'MacA'));
         calls.push.length = 0;
 
-        // 背压下暂存 → 随后 relay 离线
         setReliableSendQueueDepth(dispatchTesting.sessionActivityWindowSoftCap);
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false });
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(1);
         setStatus('connecting');
         setReliableSendQueueDepth(0);
 
-        // 离线期间定时器照常触发:不投递、不丢暂存、继续自我调度
         await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs * 3);
         expect(calls.push).toEqual([]);
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(1);
 
-        // 恢复在线:无需新活动事件/重订阅,下一轮重试自动投递
         setStatus('online');
         await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
         expect(calls.push).toEqual([
@@ -2323,6 +2833,481 @@ describe('被控端订阅 registry + topic 转发', () => {
         vi.useRealTimers();
       }
     });
+
+    it.each(['LINK_NOT_OPEN', 'NOT_CONNECTED'] as const)(
+      '%s 瞬态断链不丢弃队列也不刷 WARN，中止当轮排空并在链路恢复后送达最新态',
+      async (errorCode) => {
+        vi.useFakeTimers();
+        diagnosticLog.warn.mockClear();
+        try {
+          remoteControlEnabled = true;
+          let failClosed = false;
+          let pushReadable = true;
+          const progressListeners = new Set<(peer: string) => void>();
+          const pushed: Array<{ dst: string; channel: string; payload: unknown }> = [];
+          let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
+          const client = {
+            getStatus: () => 'online' as const,
+            onFrame: (cb: (env: Envelope) => unknown | Promise<unknown>) => {
+              frameHandler = cb;
+              return () => {};
+            },
+            onInboundPeerReleased: () => () => {},
+            onPeerSendProgress: (cb: (peer: string) => void) => {
+              progressListeners.add(cb);
+              return () => progressListeners.delete(cb);
+            },
+            sendLinkAccept: vi.fn(),
+            closeLink: vi.fn(),
+            canSendPush: (dst: string) => dst !== 'ctrl-closed' || pushReadable,
+            hasReliableSendProgress: () => true,
+            getReliableSendQueueDepth: () => 0,
+            sendPush: (dst: string, channel: string, payload: unknown) => {
+              if (dst === 'ctrl-closed' && failClosed) {
+                throw new DeviceLinkError(errorCode, 'control link is closed');
+              }
+              pushed.push({ dst, channel, payload });
+            },
+            sendInvokeResult: vi.fn(),
+          };
+          let releaseAuth!: () => void;
+          const authGate = new Promise<void>((resolve) => { releaseAuth = resolve; });
+          let gateActive = true;
+          setRemoteBotSessionLookup(async () => {
+            if (gateActive) await authGate;
+            return 'ordinary';
+          });
+          wireInboundDispatch(client as never);
+          const feed = (env: Envelope) => frameHandler?.(env);
+          feed(subFrame('ctrl-closed', SUB, ['sessions'], 'MacClosed'));
+          feed(subFrame('ctrl-healthy', SUB, ['sessions'], 'MacHealthy'));
+          pushed.length = 0;
+
+          for (let i = 0; i < 60; i++) {
+            tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: `s-${i}`, phase: 'running', compactDetail: `v1-${i}` });
+          }
+          failClosed = true;
+          gateActive = false;
+          releaseAuth();
+          await vi.advanceTimersByTimeAsync(0);
+
+          expect(pushed.filter((item) => item.dst === 'ctrl-healthy')).toHaveLength(60);
+          expect(pushed.filter((item) => item.dst === 'ctrl-closed')).toHaveLength(0);
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(60);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+          pushReadable = false;
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-0', phase: 'completed', compactDetail: 'final-0' });
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(60);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+          failClosed = false;
+          pushReadable = true;
+          for (const cb of progressListeners) cb('ctrl-closed');
+          await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
+
+          const deliveredClosed = pushed.filter((item) => item.dst === 'ctrl-closed');
+          expect(deliveredClosed).toHaveLength(60);
+          expect(deliveredClosed).toContainEqual({
+            dst: 'ctrl-closed',
+            channel: SESSION_ACTIVITY_CHANNEL,
+            payload: { sessionId: 's-0', phase: 'completed', compactDetail: 'final-0' },
+          });
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(0);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+        } finally {
+          setRemoteBotSessionLookup(null);
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it('真实 DeviceLinkClient 显式关闭控制链路时，300 条活动态 0 丢弃 0 WARN 且停滞驻停无空转定时器，重开链路后全量送达最新态并隔离健康端', async () => {
+      vi.useFakeTimers();
+      diagnosticLog.warn.mockClear();
+      const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+      const sent: Envelope[] = [];
+      const socket = {
+        bufferedAmount: 0,
+        on(event: string, cb: (...args: unknown[]) => void) {
+          handlers.set(event, [...(handlers.get(event) ?? []), cb]);
+        },
+        send(text: string) {
+          sent.push(JSON.parse(text) as Envelope);
+        },
+        close() {
+          for (const cb of handlers.get('close') ?? []) cb(1000);
+        },
+        emit(event: string, ...args: unknown[]) {
+          for (const cb of handlers.get(event) ?? []) cb(...args);
+        },
+        push(frame: Envelope) {
+          socket.emit('message', { toString: () => JSON.stringify(frame) });
+        },
+        ackLatest(dst: string) {
+          const tail = sent.filter((frame) => frame.dst === dst && parseTransportPayload(frame.payload)).at(-1);
+          if (!tail) return;
+          const { meta } = parseTransportPayload(tail.payload)!;
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'push',
+            src: dst,
+            payload: {
+              channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+              payload: { streamId: meta.streamId, ackSeq: meta.seq },
+            },
+          });
+        },
+      };
+      const client = new DeviceLinkClient({
+        getWsUrl: () => 'ws://fixture',
+        getToken: async () => 'fixture',
+        getHello: () => ({
+          deviceName: 'host',
+          platform: 'darwin',
+          appVersion: '1.0.0',
+          remoteControlEnabled: true,
+          busy: false,
+        }),
+        createWebSocket: () => socket as never,
+        timing: { pingIntervalMs: 600_000 },
+      });
+      const unbind = wireInboundDispatch(client);
+      try {
+        remoteControlEnabled = true;
+        client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        socket.emit('open');
+        socket.push({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: { serverProtocolVersion: 1, deviceId: 'host', userId: 'u1' },
+        });
+        for (const peer of ['ctrl-closed', 'ctrl-healthy']) {
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'link-open',
+            id: `open-${peer}-1`,
+            src: peer,
+            payload: {
+              controllerName: peer,
+              protocolVersion: 1,
+              appVersion: '1.0.0',
+              capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+              transportStreamId: `${peer}-stream-1`,
+              transportBaseSeq: 1,
+            },
+          });
+          subscriptions.subscribe(peer, ['sessions'], peer);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.canSendPush('ctrl-closed')).toBe(true);
+        expect(client.canSendPush('ctrl-healthy')).toBe(true);
+
+        client.closeLink('ctrl-closed', 'user');
+        expect(client.canSendPush('ctrl-closed')).toBe(false);
+        expect(client.canSendPush('ctrl-healthy')).toBe(true);
+        sent.length = 0;
+
+        for (let i = 0; i < 300; i++) {
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: `sess-${i}`, phase: 'running', compactDetail: `v1-${i}` });
+        }
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 'sess-0', phase: 'completed', compactDetail: 'final-0' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 'sess-0', patch: { title: 'renamed-while-closed' } });
+
+        const reliablePayloadsFor = (dst: string) => {
+          const bySeq = new Map<number, { channel?: string; payload?: unknown }>();
+          for (const frame of sent) {
+            if (frame.dst !== dst) continue;
+            const parsed = parseTransportPayload(frame.payload);
+            if (!parsed) continue;
+            bySeq.set(parsed.meta.seq, JSON.parse(parsed.data) as { channel?: string; payload?: unknown });
+          }
+          return [...bySeq.values()];
+        };
+
+        expect(reliablePayloadsFor('ctrl-closed')).toHaveLength(0);
+        expect(reliablePayloadsFor('ctrl-healthy').filter((p) => p.channel === SESSION_ACTIVITY_CHANNEL).length).toBeGreaterThan(0);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(300);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-closed')).toBe(1);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(300);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-closed')).toBe(1);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(reliablePayloadsFor('ctrl-closed')).toHaveLength(0);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+
+        socket.push({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-ctrl-closed-2',
+          src: 'ctrl-closed',
+          payload: {
+            controllerName: 'ctrl-closed',
+            protocolVersion: 1,
+            appVersion: '1.0.0',
+            capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+            transportStreamId: 'ctrl-closed-stream-2',
+            transportBaseSeq: 1,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.canSendPush('ctrl-closed')).toBe(true);
+
+        for (let step = 0; step < 50 && (dispatchTesting.sessionActivityStageSize('ctrl-closed') > 0
+          || dispatchTesting.sessionPatchStageSize('ctrl-closed') > 0); step++) {
+          await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
+          socket.ackLatest('ctrl-closed');
+        }
+        const closedPayloads = reliablePayloadsFor('ctrl-closed');
+        const closedActivities = closedPayloads
+          .filter((p) => p.channel === SESSION_ACTIVITY_CHANNEL)
+          .map((p) => p.payload as { sessionId: string; phase: string; compactDetail: string });
+        const closedPatches = closedPayloads
+          .filter((p) => p.channel === 'local-db:sessions:patched')
+          .map((p) => p.payload);
+        expect(closedActivities).toHaveLength(300);
+        expect(closedActivities).toContainEqual({ sessionId: 'sess-0', phase: 'completed', compactDetail: 'final-0' });
+        expect(closedPatches).toEqual([{ sessionId: 'sess-0', patch: { title: 'renamed-while-closed' } }]);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-closed')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-closed')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-closed')).toBe(false);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+      } finally {
+        unbind();
+        client.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it('清理路径完整回收活跃定时器，无孤儿 timer 残留', async () => {
+      vi.useFakeTimers();
+      try {
+        remoteControlEnabled = true;
+        const { client, calls, feed, setReliableSendQueueDepth } = makeFakeClient();
+        wireInboundDispatch(client);
+        feed(subFrame('ctrl-a', SUB, ['sessions'], 'MacA'));
+        feed(subFrame('ctrl-b', SUB, ['sessions'], 'MacB'));
+        calls.push.length = 0;
+
+        setReliableSendQueueDepth(dispatchTesting.sessionActivityWindowSoftCap);
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'a' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's1', patch: { title: 't1' } });
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-a')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-a')).toBe(true);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-b')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-b')).toBe(true);
+
+        handleControllerOffline('ctrl-a');
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-a')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-a')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-a')).toBe(false);
+
+        dispatchTesting.reset();
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-b')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-b')).toBe(false);
+
+        setReliableSendQueueDepth(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(calls.push).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['legacy', 'reliable-socket-backpressure'] as const)(
+      '真实 DeviceLinkClient 在无对端 ACK 唤醒条件（%s）下持续背压超过驻停阈值时不永久驻停，背压解除后无需重连或新事件即可自动送达',
+      async (mode) => {
+        vi.useFakeTimers();
+        diagnosticLog.warn.mockClear();
+        const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+        const sent: Envelope[] = [];
+        const socket = {
+          bufferedAmount: 0,
+          on(event: string, cb: (...args: unknown[]) => void) {
+            handlers.set(event, [...(handlers.get(event) ?? []), cb]);
+          },
+          send(text: string) {
+            sent.push(JSON.parse(text) as Envelope);
+          },
+          close() {
+            for (const cb of handlers.get('close') ?? []) cb(1000);
+          },
+          emit(event: string, ...args: unknown[]) {
+            for (const cb of handlers.get(event) ?? []) cb(...args);
+          },
+          push(frame: Envelope) {
+            socket.emit('message', { toString: () => JSON.stringify(frame) });
+          },
+        };
+        const client = new DeviceLinkClient({
+          getWsUrl: () => 'ws://fixture',
+          getToken: async () => 'fixture',
+          getHello: () => ({
+            deviceName: 'host',
+            platform: 'darwin',
+            appVersion: '1.0.0',
+            remoteControlEnabled: true,
+            busy: false,
+          }),
+          createWebSocket: () => socket as never,
+          timing: { pingIntervalMs: 600_000 },
+        });
+        const unbind = wireInboundDispatch(client);
+        try {
+          remoteControlEnabled = true;
+          client.start();
+          await vi.advanceTimersByTimeAsync(1);
+          socket.emit('open');
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: { serverProtocolVersion: 1, deviceId: 'host', userId: 'u1' },
+          });
+          socket.push({
+            v: PROTOCOL_VERSION,
+            kind: 'link-open',
+            id: 'open-bp-1',
+            src: 'ctrl-bp',
+            payload: {
+              controllerName: 'BackpressurePeer',
+              protocolVersion: 1,
+              appVersion: '1.0.0',
+              capabilities: mode === 'legacy' ? [] : [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+              ...(mode === 'legacy' ? {} : { transportStreamId: 'bp-stream-1', transportBaseSeq: 1 }),
+            },
+          });
+          subscriptions.subscribe('ctrl-bp', ['sessions'], 'BackpressurePeer');
+          await vi.advanceTimersByTimeAsync(0);
+          expect(client.hasReliableSendProgress('ctrl-bp')).toBe(mode !== 'legacy');
+
+          sent.length = 0;
+          socket.bufferedAmount = 16 * 1024 * 1024;
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-bp', phase: 'completed', compactDetail: 'done' });
+          tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's-bp', patch: { title: 'bp-title' } });
+
+          await vi.advanceTimersByTimeAsync(15_000);
+          expect(sent).toEqual([]);
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-bp')).toBe(1);
+          expect(dispatchTesting.sessionPatchStageSize('ctrl-bp')).toBe(1);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-bp')).toBe(true);
+          expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-bp')).toBe(true);
+
+          socket.bufferedAmount = 0;
+          await vi.advanceTimersByTimeAsync(5_500);
+
+          const decoded = sent
+            .filter((frame) => frame.dst === 'ctrl-bp' && frame.kind === 'push')
+            .map((frame) => {
+              const reliable = parseTransportPayload(frame.payload);
+              return (reliable ? JSON.parse(reliable.data) : frame.payload) as { channel?: string; payload?: unknown };
+            });
+          expect(decoded).toContainEqual({
+            channel: SESSION_ACTIVITY_CHANNEL,
+            payload: { sessionId: 's-bp', phase: 'completed', compactDetail: 'done' },
+          });
+          expect(decoded).toContainEqual({
+            channel: 'local-db:sessions:patched',
+            payload: { sessionId: 's-bp', patch: { title: 'bp-title' } },
+          });
+          expect(dispatchTesting.sessionActivityStageSize('ctrl-bp')).toBe(0);
+          expect(dispatchTesting.sessionPatchStageSize('ctrl-bp')).toBe(0);
+          expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-bp')).toBe(false);
+          expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-bp')).toBe(false);
+          expect(diagnosticLog.warn).not.toHaveBeenCalled();
+        } finally {
+          unbind();
+          client.stop();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it('驻停队列在 link-open 切到无进度回调传输且发送窗暂满时恢复有界轮询，窗口静默排空后自动送达', async () => {
+      vi.useFakeTimers();
+      diagnosticLog.warn.mockClear();
+      let hasProgress = true;
+      let queueDepth = 32;
+      const pushed: Array<{ dst: string; channel: string; payload: unknown }> = [];
+      let frameHandler: ((env: Envelope) => unknown | Promise<unknown>) | null = null;
+      const client = {
+        getStatus: () => 'online' as const,
+        onFrame: (cb: (env: Envelope) => unknown | Promise<unknown>) => {
+          frameHandler = cb;
+          return () => {};
+        },
+        onInboundPeerReleased: () => () => {},
+        onPeerSendProgress: () => () => {},
+        sendLinkAccept: vi.fn(),
+        closeLink: vi.fn(),
+        canSendPush: () => true,
+        hasReliableSendProgress: () => hasProgress,
+        getReliableSendQueueDepth: () => queueDepth,
+        sendPush: (dst: string, channel: string, payload: unknown) => {
+          pushed.push({ dst, channel, payload });
+        },
+        sendInvokeResult: vi.fn(),
+      };
+      const unbind = wireInboundDispatch(client as never);
+      const feed = (env: Envelope) => frameHandler?.(env);
+      try {
+        remoteControlEnabled = true;
+        feed(subFrame('ctrl-handoff', SUB, ['sessions'], 'HandoffPeer'));
+        pushed.length = 0;
+
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-ho', phase: 'completed', compactDetail: 'done' });
+        tapWindowBroadcast('local-db:sessions:patched', { sessionId: 's-ho', patch: { title: 'handoff-title' } });
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(pushed).toEqual([]);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-handoff')).toBe(1);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-handoff')).toBe(1);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(false);
+
+        hasProgress = false;
+        feed({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id: 'open-agent-net-handoff',
+          src: 'ctrl-handoff',
+          payload: { controllerName: 'HandoffPeer', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pushed).toEqual([]);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(true);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(true);
+
+        queueDepth = 0;
+        await vi.advanceTimersByTimeAsync(5_500);
+        expect(pushed).toContainEqual({
+          dst: 'ctrl-handoff',
+          channel: SESSION_ACTIVITY_CHANNEL,
+          payload: { sessionId: 's-ho', phase: 'completed', compactDetail: 'done' },
+        });
+        expect(pushed).toContainEqual({
+          dst: 'ctrl-handoff',
+          channel: 'local-db:sessions:patched',
+          payload: { sessionId: 's-ho', patch: { title: 'handoff-title' } },
+        });
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-handoff')).toBe(0);
+        expect(dispatchTesting.sessionPatchStageSize('ctrl-handoff')).toBe(0);
+        expect(dispatchTesting.sessionActivityStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(dispatchTesting.sessionPatchStageHasActiveTimer('ctrl-handoff')).toBe(false);
+        expect(diagnosticLog.warn).not.toHaveBeenCalled();
+      } finally {
+        unbind();
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('订阅 session:<id> → heavy 事件转发 + 横幅亮;纯 sessions 不亮横幅', () => {
@@ -2333,10 +3318,10 @@ describe('被控端订阅 registry + topic 转发', () => {
     wireInboundDispatch(client);
 
     feed(subFrame('ctrl-a', SUB, ['sessions']));
-    expect(changes.at(-1)).toEqual([]); // 纯 sessions → 无横幅
+    expect(changes.at(-1)).toEqual([]);
 
     feed(subFrame('ctrl-a', SUB, ['session:s1'], 'MacA'));
-    expect(changes.at(-1)).toEqual([{ deviceId: 'ctrl-a', name: 'MacA' }]); // 横幅亮
+    expect(changes.at(-1)).toEqual([{ deviceId: 'ctrl-a', name: 'MacA' }]);
 
     tapWindowBroadcast('maker:event', { sessionId: 's1', event: { t: 1 } });
     expect(calls.push).toContainEqual({
@@ -2672,6 +3657,55 @@ describe('被控端订阅 registry + topic 转发', () => {
     expect(JSON.stringify(calls.push[0].payload)).not.toContain(`${kind}-1`);
   });
 
+  it('device-link keeps uniform ghost_grant_confirm IDs and omits inline previews for mobile and unknown controllers', () => {
+    remoteControlEnabled = true;
+    clearControllerPlatforms();
+    setControllerPlatform('ctrl-desktop', 'darwin');
+    setControllerPlatform('ctrl-web', 'web');
+    setControllerPlatform('ctrl-mobile', 'ios');
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-desktop', SUB, ['session:s1']));
+    feed(subFrame('ctrl-web', SUB, ['session:s1']));
+    feed(subFrame('ctrl-mobile', SUB, ['session:s1']));
+    feed(subFrame('ctrl-unknown', SUB, ['session:s1']));
+
+    const previewDataUrl = 'data:image/png;base64,AAAA';
+    const request = {
+      kind: 'ghost_grant_confirm',
+      remoteConfirmSupported: true,
+      requestId: 'ghost-grant-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments',
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png', previewDataUrl }],
+    };
+    const withoutPreviews = {
+      ...request,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png' }],
+    };
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: 's1', request });
+
+    const byDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    expect(byDst.get('ctrl-desktop')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-web')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-mobile')).toEqual({ sessionId: 's1', request: withoutPreviews });
+    expect(byDst.get('ctrl-unknown')).toEqual({ sessionId: 's1', request: withoutPreviews });
+
+    calls.push.length = 0;
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId: 's1',
+      requestId: 'ghost-grant-1',
+      reason: 'resolved',
+      resolvedAs: 'allow',
+    });
+    const dismissedByDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    for (const peer of ['ctrl-desktop', 'ctrl-web', 'ctrl-mobile', 'ctrl-unknown']) {
+      expect(dismissedByDst.get(peer)).toMatchObject({ requestId: 'ghost-grant-1' });
+    }
+    clearControllerPlatforms();
+  });
+
   it('device-link dismisses a Desktop-only status with its opaque request id', () => {
     remoteControlEnabled = true;
     const { client, calls, feed } = makeFakeClient();
@@ -2868,6 +3902,224 @@ describe('远程 set-* 持久化回流', () => {
     expect(persist).not.toHaveBeenCalled();
   });
 
+  it('does not write back a deferred credential route after Device Link dispatch', async () => {
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { registerSessionSetModelHandler } = await import('../maker-ipc/sessionSetModelHandler.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider, getSessionProvider } =
+      await import('../maker-host/session-provider-store.js');
+    const { PendingCredentialSwitchService } = await import('../maker-ipc/pendingCredentialSwitch.js');
+    const id = 'sess-1';
+    const row = { status: 'active', agentKind: 'codex', model: 'old', providerId: 'old-source',
+      effort: 'low', fastMode: false, sdkSessionId: null, contextTokens: 0, contextWindow: 0 };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    const runtime = { id, model: row.model, agentKind: 'codex' as const, isTurnRunning: () => true };
+    const maker = { getSession: () => runtime, listActiveSessions: () => [runtime], closeSession: vi.fn(),
+      getSessionMeta: async () => ({ agentKind: 'codex' }) };
+    const pending = new PendingCredentialSwitchService({ maker });
+    const persistSessionFields = vi.fn();
+    const broadcastSessionPatched = vi.fn();
+    const writeBack = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker, pendingCredentialSwitchHolder: pending, agentSwitchPending: new Map(), agentSwitchDeps: {},
+      assertReviewSettingsUnlocked: async () => {}, assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'codex', isSessionInTurn: () => true,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => undefined,
+      getCodexProxyAuthInjectionState: () => null, getPendingCredentialSwitchTarget: () => pending.get(id),
+      getDesktopProviderService: () => ({ listProviders: async () => [] }),
+      registerPendingCredentialSwitchForSession: async (_sessionId: string, target: import('../maker-ipc/pendingCredentialSwitch.js').PendingCredentialSwitchTarget) =>
+        pending.register(id, { ...target, agentKind: 'codex' }),
+      broadcastSessionPatched, broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      persistSessionFields, markRemoteSettingPersistedInsideHandler, log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    setRemoteSettingsPersist(writeBack);
+    const assertTrustedSender = vi.fn();
+    registerSessionSetModelHandler({ handle: registry.register }, {
+      isDeviceLinkInvoke, assertTrustedSender,
+      apply: (...args) => selector(...args, { source: 'user', applyingUserSelectionOnSend: true }),
+    });
+    try {
+      const result = await runInvoke('ctrl-a', { channel: 'maker:set-model', args: [id, 'next', 'next-source'] });
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      expect(result.result).toMatchObject({ deferred: true });
+      expect(pending.get(id)).toMatchObject({ model: 'next', providerId: 'next-source' });
+      expect(assertTrustedSender).not.toHaveBeenCalled();
+      expect(writeBack).not.toHaveBeenCalled();
+      expect(persistSessionFields).not.toHaveBeenCalled();
+      expect(getSessionProvider(id)).toBe('old-source');
+      expect(broadcastSessionPatched).toHaveBeenCalledExactlyOnceWith(id, {
+        agentSwitchIntent: { targetAgentKind: 'codex', model: 'next', providerId: 'next-source', effort: 'low', fastMode: false },
+      });
+    } finally {
+      pending.clear(id); clearSessionProvider(id); clearCurrentDbClient();
+    }
+  });
+
+  it('lists all missing Pi window checks and stops the remote send before changing the model', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { applyPendingAgentSwitchIfIdle } = await import('../maker-ipc/sessionAgentSwitchHandler.js');
+    const { registerSessionSetModelHandler } = await import('../maker-ipc/sessionSetModelHandler.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider, getSessionProvider } =
+      await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    type SwitchDeps = import('../maker-ipc/sessionAgentSwitchHandler.js').MakerSessionAgentSwitchHandlerDeps;
+    const id = 'pi-window-task';
+    const row = { status: 'active', agentKind: 'pi', model: 'old', providerId: 'old-source',
+      effort: null, fastMode: false, sdkSessionId: 'pi-history', contextTokens: null };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const runtime = { id, model: row.model, agentKind: 'pi' as const, isTurnRunning: () => false,
+      previewModelSwitch: async () => ({ action: 'hot' }), getUsageSnapshot: () => ({}), setModel: vi.fn() };
+    const maker = { getSession: () => runtime, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map();
+    const persistSessionFields = vi.fn();
+    const deliver = vi.fn();
+    const writeBack = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker, agentSwitchPending: pending, agentSwitchDeps: {},
+      assertReviewSettingsUnlocked: async () => {}, assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({ listProviders: async () => [
+        { id: 'next-source', connected: true, models: { pi: [{ id: 'next', efforts: [] }] } },
+      ] }),
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler, persistSessionFields, log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const switchDeps = {
+      getLiveSession: maker.getSession, pendingSwitches: pending, log: diagnosticLog,
+      selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+          selector(sessionId, model, providerId, undefined, selection, options),
+      }),
+    } as unknown as SwitchDeps;
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    setRemoteSettingsPersist(writeBack);
+    registerSessionSetModelHandler({ handle: registry.register }, {
+      isDeviceLinkInvoke, assertTrustedSender: vi.fn(),
+      apply: (...args) => selector(...args, { source: 'user' }),
+    });
+    registry.register('maker:send', async () => {
+      await applyPendingAgentSwitchIfIdle(switchDeps, id);
+      deliver();
+    });
+    try {
+      const pick = await runInvoke('ctrl-a', { channel: 'maker:set-model', args: [id, 'next', 'next-source'] });
+      expect(pick).toMatchObject({ ok: true, result: { pendingUntilSend: true } });
+      expect(pending.get(id)).toMatchObject({ deviceLinkModelSelectionOrigin: 'owner', model: 'next' });
+      const result = await runInvoke('ctrl-a', { channel: 'maker:send', args: [id, 'hello'] });
+      if (result.ok) throw new Error('Remote send unexpectedly succeeded');
+      expect(result.error).toMatchObject({ code: 'IPC_ERROR', message: expect.stringMatching(/^\[PRECONDITION_FAILED\]/) });
+      expect(result.error.message).toContain('the task has no context usage reading');
+      expect(result.error.message).toContain('the current context window could not be verified');
+      expect(result.error.message).toContain('target model next-source/next has no verified context window');
+      expect(result.error.message).toContain('Switch back to the previous model or switch models on the computer running this task.');
+      expect(deliver).not.toHaveBeenCalled();
+      expect(runtime.setModel).not.toHaveBeenCalled();
+      expect(maker.closeSession).not.toHaveBeenCalled();
+      expect(persistSessionFields).not.toHaveBeenCalled();
+      expect(writeBack).not.toHaveBeenCalled();
+      expect(getSessionProvider(id)).toBe(row.providerId);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  it('marks same-engine local intent with explicit targetAgentDeviceId=null under a remote scheduled baseline', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    const id = 'codex-under-remote-sched';
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-same',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    const row = {
+      status: 'active',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'auto',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: 'codex-1',
+      contextTokens: null,
+      scheduledModelBaseline: remoteBaseline,
+    };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const maker = { getSession: () => null, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map<string, Record<string, unknown>>();
+    const onPendingSwitchChanged = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker,
+      agentSwitchPending: pending,
+      agentSwitchDeps: { onPendingSwitchChanged },
+      assertReviewSettingsUnlocked: async () => {},
+      assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'codex',
+      isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({
+        listProviders: async () => [
+          { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-5.4', efforts: ['medium', 'high'] }] } },
+        ],
+      }),
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler,
+      persistSessionFields: vi.fn(),
+      log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        selector(sessionId, model, providerId, undefined, selection, options),
+    });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      const result = await selectSameAgentModel(id, {
+        targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false,
+      }, false);
+      expect(result).toMatchObject({ deferred: true, pendingUntilSend: true });
+      expect(pending.get(id)).toMatchObject({
+        sameAgentSelection: true,
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        targetAgentDeviceId: null,
+      });
+      expect(onPendingSwitchChanged).toHaveBeenCalledWith(id, expect.objectContaining({
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+      }));
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
   it.each([['maker:set-permission-mode','ask'],['maker:set-plan-mode',true]])('%s commits inside the handler without a later duplicate write', async (channel,value) => {
     const persist = vi.fn();
     setRemoteSettingsPersist(persist);
@@ -2969,6 +4221,8 @@ describe('remote subscription data reads', () => {
       ok: true, result: { providerId: 'account-2', fiveHour: { utilization: 12 } },
     });
     expect(reader).toHaveBeenCalledWith('account-2');
+    await runInvoke('ctrl', { channel, args: ['account-2', true] });
+    expect(reader).toHaveBeenLastCalledWith('account-2', { fresh: true });
     expect(ipcHandler).not.toHaveBeenCalled();
     reader.mockClear();
     await expect(runInvoke('ctrl', { channel, args: [42] })).resolves.toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringContaining('[INVALID_PARAMS]') } });
@@ -2980,5 +4234,171 @@ describe('remote subscription data reads', () => {
     revokedControllers = ['ctrl'];
     await expect(runInvoke('ctrl', { channel, args: ['account-2'] })).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
     expect(reader).not.toHaveBeenCalled();
+  });
+});
+
+type F23Grant = {
+  id: string; group: string; controller: string; providerId: string;
+  agentKind: 'codex'; model: string; fastPolicyRequired: boolean; remainingMs: number;
+};
+
+function f23Grant(id: string, controller: string): F23Grant {
+  return { id, group: 'openai', controller, providerId: 'openai', agentKind: 'codex',
+    model: 'model', fastPolicyRequired: false, remainingMs: 1_800_000 };
+}
+
+function f23Prepare(src: string, grant: F23Grant) {
+  return runInvoke(src, { channel: PROVIDER_GROUP_REMOTE_CHANNEL,
+    args: [{ action: 'continuity-prepare', grant }] });
+}
+
+function f23ContinuityRequest(
+  action: 'continuity-inspect' | 'continuity-admit', id: string, owner: string, sessionId: string,
+) {
+  return { channel: PROVIDER_GROUP_REMOTE_CHANNEL,
+    args: [{ action, id, ownerDeviceId: owner, sessionId }] };
+}
+
+function f23Executor() {
+  return createGroupContinuityExecutor({
+    capture: (origin, controller) => {
+      const controlGeneration = remoteControlAccessGeneration();
+      const originAccess = deviceAccessGeneration(origin);
+      const controllerAccess = deviceAccessGeneration(controller);
+      return () => controlGeneration === remoteControlAccessGeneration()
+        && originAccess === deviceAccessGeneration(origin)
+        && controllerAccess === deviceAccessGeneration(controller)
+        && isControllerAccessAllowed(origin) && isControllerAccessAllowed(controller);
+    },
+    inspect: async () => ({ running: 0, fastPolicyRequired: false }),
+    bindFast: async () => undefined,
+    wall: Date.now,
+    mono: () => performance.now(),
+  });
+}
+
+function f23SetHandler(executor: ReturnType<typeof createGroupContinuityExecutor>) {
+  setProviderGroupRemoteHandler({
+    handle: (controller, raw) => executor.handle(controller, raw),
+    decorateProviderList: (result) => result,
+    sharedGroupSize: () => null,
+  });
+}
+
+describe('F2-3 dispatch permission observation', () => {
+  beforeEach(() => {
+    remoteControlEnabled = true;
+    revokedControllers = [];
+    syncRemoteControlAccessGeneration();
+  });
+
+  it('fences a retained grant when the real invoke gate observes remote control off', async () => {
+    const executor = f23Executor();
+    f23SetHandler(executor);
+    const owner = 'f23-owner-off', controller = 'f23-ctrl-off';
+    const retainedId = 'f23-off-retained';
+    try {
+      await expect(f23Prepare(owner, f23Grant(retainedId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
+        .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
+
+      remoteControlEnabled = false;
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'while-off')))
+        .resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+
+      remoteControlEnabled = true;
+      const replay = await runInvoke(controller,
+        f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-restore'));
+      expect(replay.ok).toBe(false);
+      expect(replay).toMatchObject({ error: { message: expect.stringContaining('ACCESS_REVOKED') } });
+
+      const freshId = 'f23-off-fresh';
+      await expect(f23Prepare(owner, f23Grant(freshId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', freshId, owner, 'fresh')))
+        .resolves.toMatchObject({ ok: true, result: { id: freshId } });
+      const neighborId = 'f23-off-neighbor';
+      await expect(f23Prepare(owner, f23Grant(neighborId, 'f23-ctrl-off-neighbor'))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke('f23-ctrl-off-neighbor',
+        f23ContinuityRequest('continuity-admit', neighborId, owner, 'neighbor')))
+        .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
+    } finally {
+      setProviderGroupRemoteHandler(null);
+    }
+  });
+
+  it('fences only the revoked controller observed by the wire admission gate', async () => {
+    const executor = f23Executor();
+    f23SetHandler(executor);
+    const owner = 'f23-owner-revoked', controller = 'f23-ctrl-revoked', neighbor = 'f23-ctrl-neighbor';
+    const retainedId = 'f23-revoked-retained', neighborId = 'f23-revoked-neighbor';
+    try {
+      await expect(f23Prepare(owner, f23Grant(retainedId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(f23Prepare(owner, f23Grant(neighborId, neighbor))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
+        .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
+      await expect(runInvoke(neighbor, f23ContinuityRequest('continuity-admit', neighborId, owner, 'before-neighbor')))
+        .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
+
+      const generationBefore = deviceAccessGeneration(controller);
+      revokedControllers = [controller];
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      feed({ v: 1, kind: 'invoke', id: 'f23-revoked-denied-1', src: controller,
+        payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'while-revoked') });
+      await vi.waitFor(() => expect(calls.invokeResult).toContainEqual(expect.objectContaining({
+        dst: controller, requestId: 'f23-revoked-denied-1',
+        payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }),
+      })));
+
+      feed({ v: 1, kind: 'invoke', id: 'f23-revoked-denied-2', src: controller,
+        payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'repeat-revoked') });
+      await vi.waitFor(() => expect(calls.invokeResult).toContainEqual(expect.objectContaining({
+        dst: controller, requestId: 'f23-revoked-denied-2',
+        payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }),
+      })));
+
+      revokedControllers = [];
+      feed({ v: 1, kind: 'invoke', id: 'f23-revoked-replay', src: controller,
+        payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-restore') });
+      await vi.waitFor(() => expect(calls.invokeResult.some(row => row.requestId === 'f23-revoked-replay')).toBe(true));
+      const replayResult = calls.invokeResult.find(row => row.requestId === 'f23-revoked-replay')!;
+      expect(replayResult.payload).toMatchObject({ ok: false, error: {
+        message: expect.stringContaining('ACCESS_REVOKED') } });
+      expect(deviceAccessGeneration(controller)).toBe(generationBefore + 1);
+
+      await expect(runInvoke(neighbor, f23ContinuityRequest('continuity-admit', neighborId, owner, 'neighbor-after')))
+        .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
+      const freshId = 'f23-revoked-fresh';
+      await expect(f23Prepare(owner, f23Grant(freshId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', freshId, owner, 'fresh')))
+        .resolves.toMatchObject({ ok: true, result: { id: freshId } });
+    } finally {
+      setProviderGroupRemoteHandler(null);
+    }
+  });
+
+  it('fences a retained grant when link-open observes remote control off before the poll', async () => {
+    const executor = f23Executor();
+    f23SetHandler(executor);
+    const owner = 'f23-owner-link', controller = 'f23-ctrl-link';
+    const retainedId = 'f23-link-retained';
+    try {
+      await expect(f23Prepare(owner, f23Grant(retainedId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
+        .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
+      remoteControlEnabled = false;
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      feed({ v: 1, kind: 'link-open', id: 'f23-link-open', src: controller,
+        payload: { controllerName: 'controller', protocolVersion: 1, appVersion: '1.0.0' } });
+      expect(calls.linkAccept).toHaveLength(0);
+      remoteControlEnabled = true;
+      const replay = await runInvoke(controller,
+        f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-link-open'));
+      expect(replay.ok).toBe(false);
+      expect(replay).toMatchObject({ error: { message: expect.stringContaining('ACCESS_REVOKED') } });
+    } finally {
+      setProviderGroupRemoteHandler(null);
+    }
   });
 });

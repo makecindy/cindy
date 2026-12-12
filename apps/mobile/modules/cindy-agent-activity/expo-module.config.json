@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["CindyAgentActivityModule"] },
+  "android": { "modules": ["app.cindy.agentactivity.CindyAgentActivityModule"] }
+}

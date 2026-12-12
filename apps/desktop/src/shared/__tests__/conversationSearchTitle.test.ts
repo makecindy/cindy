@@ -1,10 +1,3 @@
-/**
- * conversationSearchTitle —— 会话搜索「匹配串 = 渲染串」的唯一出口。
- *
- * main 用它算 titleMatchIndices、renderer 用它渲染结果行,两端必须逐字一致,
- * 否则未起名会话的高亮下标会落在别的字上。这里锁住那份契约。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
@@ -29,7 +22,6 @@ describe('conversationSearchTitle', () => {
     const label = 'Untitled session';
     const projected = conversationSearchTitle(DEFAULT_DRAFT_SESSION_TITLE, label);
     expect(projected).toBe(label);
-    // 原始哨兵长度 9、label 长度 16 —— 若一端用原串一端用投影串,下标必然越界/错位。
     expect(DEFAULT_DRAFT_SESSION_TITLE.length).not.toBe(projected.length);
   });
 });

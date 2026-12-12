@@ -1,10 +1,3 @@
-/**
- * destructiveGuard.test.ts
- * ---------------------------------------------------------------------------
- * 守卫只服务于飞书 bot 等"硬禁删除"场景,误判=用户体验崩溃,漏判=数据丢失。
- * 这里把所有关键正例/负例钉死,后续修规则必须保持全绿。
- */
-
 import { describe, it, expect } from 'vitest';
 import { checkDestructiveToolCall } from '../destructiveGuard';
 
@@ -32,7 +25,7 @@ describe('checkDestructiveToolCall — tool name match', () => {
     'AskUserQuestion',
     'ExitPlanMode',
     'mcp__pencil__batch_design',
-    'mcp__feishu__docx_read', // contains no destructive keyword
+    'mcp__feishu__docx_read',
   ];
   for (const name of negatives) {
     it(`allows tool name "${name}" (no command input)`, () => {
@@ -74,11 +67,11 @@ describe('checkDestructiveToolCall — Bash command match', () => {
   const allowCommands = [
     'ls -la',
     'cat package.json',
-    'echo "harm" && echo "term"', // word-boundary safety: no standalone rm
+    'echo "harm" && echo "term"',
     'node script.js --term',
     'git status',
     'git log --oneline',
-    'echo "delete this manually" > note.txt', // string content shouldn't matter; "delete" not a shell verb here, also Bash doesn't have a delete cmd
+    'echo "delete this manually" > note.txt',
     'pnpm install',
     'curl https://example.com',
     'mv old.txt new.txt',

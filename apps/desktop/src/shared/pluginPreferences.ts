@@ -1,7 +1,6 @@
 import type { PluginTaskPreferences } from '@cindy/device-link';
 import type { GhostManifest } from './ghost';
 
-/** Non-secret Host controls; the plugin's own fields remain in its settings page. */
 export interface RemotePluginPreferenceSnapshot {
   revision: string;
   tasks?: PluginTaskPreferences;

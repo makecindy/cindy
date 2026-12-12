@@ -4,37 +4,31 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { TerminalPromptRequest } from '../service.js';
-import { createSystemProcessProbe, verifyAskpassChain, type ProcessProbe } from './processChain.js';
-
-/**
- * Terminal password prompts for 代输入. Each local task's shell gets
- * `SUDO_ASKPASS` / `SSH_ASKPASS` / `GIT_ASKPASS` pointing at a tiny helper.
- * When `sudo -A`, `ssh` or git over HTTPS needs a password, the helper asks
- * Cindy over a private Unix socket; Cindy verifies the asking program, shows
- * the owner a one-step card, and returns the answer to that program only.
- *
- * Nothing here logs prompts, commands or answers.
- */
+import { createSystemProcessProbe, verifyAskpassChain, verifyAskpassRecoveryChain, type ProcessProbe, type VerifiedAsker } from './processChain.js';
 
 export const INPUT_HANDOFF_ROUTE_ENV = 'CINDY_INPUT_HANDOFF_ROUTE';
 const ROUTE_HEADER = 'x-cindy-route';
 const PID_HEADER = 'x-cindy-pid';
 const PROMPT_MAX_BYTES = 4096;
 
+export interface AuthRecoveryRequest {
+  sessionId: string;
+  prompt: string;
+  asker: VerifiedAsker;
+}
+
 export interface AskpassHostDeps {
+  getAuthRecovery?(request: AuthRecoveryRequest): Promise<string | null>;
   startTerminalPrompt(request: TerminalPromptRequest): { ok: true; abandon?(): void } | { ok: false };
-  /** Teammate owner switch, current policy. Resolves true when 代输入 is off for the task. */
   isDisabledForSession(sessionId: string): Promise<boolean>;
   probe?: ProcessProbe;
   uid?: number;
   tmpRoot?: string;
   platform?: NodeJS.Platform;
-  /** Values already set by the user win; ours fill only what is absent. */
   baseEnv?: NodeJS.ProcessEnv;
   logger?: { warn(message: string, context?: Record<string, unknown>): void };
 }
 
-/** POSIX sh helper. It holds no secret; the route value comes from the task env. */
 export function askpassHelperScript(socketPath: string): string {
   const quoted = `'${socketPath.replace(/'/g, `'\\''`)}'`;
   return [
@@ -45,7 +39,15 @@ export function askpassHelperScript(socketPath: string): string {
     '[ -n "$route" ] && [ -S "$sock" ] || exit 1',
     'curl=/usr/bin/curl',
     '[ -x "$curl" ] || exit 1',
-    // exec keeps this pid, so Cindy can check that the asker is this process's parent.
+    'if [ "${CINDY_INPUT_HANDOFF_PREFER_TERMINAL:-}" != "1" ]; then',
+    `  recovery=$("$curl" -sf --max-time 25 --unix-socket "$sock" \\`,
+    `    -H "${ROUTE_HEADER}: $route" -H "${PID_HEADER}: $$" \\`,
+    '    --data-urlencode "prompt=$1" http://cindy/auth-recovery) || recovery=',
+    '  if [ -n "$recovery" ]; then',
+    '    printf "%s\\n" "$recovery" >&2',
+    '    exit 1',
+    '  fi',
+    'fi',
     `exec "$curl" -sS -f --no-buffer --max-time 3700 --unix-socket "$sock" \\`,
     `  -H "${ROUTE_HEADER}: $route" -H "${PID_HEADER}: $$" \\`,
     '  --data-urlencode "prompt=$1" http://cindy/askpass',
@@ -81,17 +83,12 @@ export class AskpassHost {
     return this.dir ? path.join(this.dir, 'askpass') : null;
   }
 
-  /** Creates the private directory, helper and socket once; recreates them if the OS cleaned tmp. */
   prepare(): Promise<void> {
     if (!this.supported) return Promise.resolve();
     this.preparing ??= this.doPrepare().finally(() => { this.preparing = null; });
     return this.preparing;
   }
 
-  /**
-   * Variables for the commands of one local task. Deterministic for a task in
-   * this app run, so a respawned agent process gets byte-identical env.
-   */
   envFor(sessionId: string): Record<string, string> {
     const helper = this.helperPath;
     if (!this.supported || !helper || !sessionId) return {};
@@ -110,7 +107,6 @@ export class AskpassHost {
     for (const [name, value] of Object.entries(wanted)) {
       if (name === INPUT_HANDOFF_ROUTE_ENV || !base[name]) out[name] = value;
     }
-    // Without our askpass, forcing it would break the user's own setup.
     if (!out.SSH_ASKPASS) delete out.SSH_ASKPASS_REQUIRE;
     return out;
   }
@@ -135,7 +131,6 @@ export class AskpassHost {
     const socket = path.join(dir, 's');
     await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
     const server = http.createServer((req, res) => void this.handle(req, res));
-    // Owners may take minutes to answer; the helper bounds its own wait.
     server.requestTimeout = 0;
     server.headersTimeout = 10_000;
     server.timeout = 0;
@@ -157,15 +152,26 @@ export class AskpassHost {
       if (!res.headersSent) res.writeHead(403, { 'content-type': 'text/plain' });
       res.end();
     };
-    if (req.method !== 'POST' || req.url !== '/askpass') return refuse('request');
+    const recovery = req.url === '/auth-recovery';
+    if (req.method !== 'POST' || (!recovery && req.url !== '/askpass')) return refuse('request');
     const sessionId = this.routes.get(String(req.headers[ROUTE_HEADER] ?? ''));
     const pid = Number(req.headers[PID_HEADER]);
     const prompt = await readPrompt(req).catch(() => null);
     if (!sessionId || !Number.isSafeInteger(pid) || prompt === null) return refuse('request');
-    const verdict = await verifyAskpassChain(this.probe, pid, this.socketPath ?? '\u0000', this.uid);
+    const verdict = recovery
+      ? await verifyAskpassRecoveryChain(this.probe, pid, this.helperPath ?? '\u0000', this.uid)
+      : await verifyAskpassChain(this.probe, pid, this.socketPath ?? '\u0000', this.uid);
     if (!verdict.ok) return refuse(verdict.reason);
     if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) return refuse('disabled');
-    // The body is consumed, so only the connection tells whether the asker is still waiting.
+    if (recovery) {
+      const message = await this.deps.getAuthRecovery?.({ sessionId, prompt, asker: verdict.asker })
+        .catch(() => null);
+      if (req.socket.destroyed) return;
+      if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) return refuse('disabled');
+      res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+      res.end(message ?? '');
+      return;
+    }
     if (req.socket.destroyed) return;
 
     let settled = false;

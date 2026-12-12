@@ -3,8 +3,6 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { RecoveryArchiveResult, RecoveryArchiveTask } from './recoveryArchiveTask';
 
-// Recovery includes ignored build dependencies, so allow large local archives while
-// still bounding an operation that never replies. This is not a retry budget.
 export const RECOVERY_ARCHIVE_TIMEOUT_MS = 30 * 60_000;
 
 export function runRecoveryArchiveTask<T extends RecoveryArchiveTask>(task: T): Promise<RecoveryArchiveResult<T>> {
@@ -15,8 +13,6 @@ export function runRecoveryArchiveTask<T extends RecoveryArchiveTask>(task: T): 
       if (finishing) return;
       finishing = true;
       clearTimeout(timer);
-      // Do not release the caller's resource lock while the worker can still write.
-      // Keep the error listener until termination to absorb a racing worker error.
       void worker.terminate().then(() => {
         worker.removeAllListeners();
         if (error) reject(error);
@@ -35,7 +31,6 @@ export function runRecoveryArchiveTask<T extends RecoveryArchiveTask>(task: T): 
     worker.once('exit', (code) => {
       finish(new Error(`worktree recovery worker exited before replying (${code})`));
     });
-    // Attaching message listeners refs the port; unref only after installing them.
     worker.unref();
     timer.unref();
   });

@@ -32,16 +32,15 @@ function find(element: Element, type: string): Element | undefined {
   }
 }
 
-// Unit: execute the production JSX branch and inspect delivered native props.
-// iOS 26 double safe-area and Android Fabric clipping are separate regressions;
-// source strings could pass even when later spreads overrode the effective props.
 function renderProject(searchOpen: boolean) {
   const inset = { contentInsetAdjustmentBehavior: 'automatic' };
   const scope: Record<string, unknown> = {
     createElement, projectWorkingDir: '/project', sections: [], displaySections: [],
-    showConnectionBanner: false, loading: false, status: 'connected', styles: {}, effectiveError: null,
+    showConnectionBanner: false, showCachedHistoryNotice: false, localNetworkStatus: 'available',
+    loading: false, status: 'connected', styles: {}, effectiveError: null,
     simpleScrollScreenSafeAreaEdges: () => ['left', 'right', 'bottom'],
     simpleScrollInsetProps: inset, usesNativeStackHeader: () => true, headerHeight: 88,
+    insets: { left: 0, right: 72 },
     t: (key: string) => key, projectName: 'Project', deviceName: 'Computer', deviceId: 'device',
     goBackGuarded: vi.fn(), guardedPush: vi.fn(), router: {}, loadSessions: vi.fn(),
     colors: { textSecondary: 'secondary' }, spacing: { xxl: 24 }, disclosure: { controller: {} },
@@ -51,7 +50,7 @@ function renderProject(searchOpen: boolean) {
   };
   for (const name of ['SafeAreaView', 'SimpleStackHeader', 'View', 'ListDisclosureScope',
     'SectionList', 'DeviceListCell', 'RefreshControl', 'HomeSearchBar', 'MainWindowActionGroup',
-    'RemoteListSyncingPlaceholder']) scope[name] = name;
+    'RemoteListSyncingPlaceholder', 'AgentNetRefusalBanner']) scope[name] = name;
   const tree = new Function(...Object.keys(scope), compiled + '; return renderProject();')(
     ...Object.values(scope),
   ) as Element;
@@ -63,6 +62,7 @@ describe('device detail project list native layout', () => {
     const { tree, inset } = renderProject(searchOpen);
     expect(tree.props.edges).toEqual(['left', 'right', 'bottom']);
     expect(find(tree, 'SimpleStackHeader')?.props.scrollEdge).toBe(true);
+    expect(find(tree, 'View')?.props.style[1]).toMatchObject({ left: 0, right: 72 });
     const list = find(tree, 'SectionList')!;
     expect(list.props).toMatchObject({ ...inset, removeClippedSubviews: false });
     const search = find(list.props.ListHeaderComponent, searchOpen ? 'HomeSearchBar' : 'MainWindowActionGroup');

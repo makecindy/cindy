@@ -8,6 +8,7 @@ import { WorkerListToolbar, workerTabsScrollStep } from '../RolePillDropdown';
 import { __resetWorkerAttentionStoreForTest, hasWorkerAttention, markWorkerAttention } from '../lib/workerAttentionStore';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
@@ -102,8 +103,6 @@ describe('WorkerTabsList overflow scrolling', () => {
     vi.useRealTimers();
   });
 
-  // Replaces RolePill's source-only clear guard with the real attention store:
-  // hidden selection must retain the notification until its view is visible.
   it('retains hidden selected-worker attention and clears only the visible live worker', () => {
     const live = worker();
     const done = worker({ workerId: 'worker-done', sessionId: 'session-done', status: 'done', focused: false });

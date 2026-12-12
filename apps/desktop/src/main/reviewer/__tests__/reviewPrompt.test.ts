@@ -369,8 +369,6 @@ describe('buildReviewPrompt', () => {
   });
 
   it('reviews the branch against its base once the work is committed', () => {
-    // A committed branch leaves a clean tree, so without branch evidence the
-    // review would silently fall back to whatever the last turn happened to be.
     const result = buildReviewPrompt({
       context: [],
       workspace: null,
@@ -389,7 +387,6 @@ describe('buildReviewPrompt', () => {
     expect(result.targetKind).toBe('changes');
     expect(result.prompt).toContain('origin/main');
     expect(result.prompt).toContain('src/feature.ts');
-    // The last turn must not stand in for the branch when both are present.
     expect(result.prompt).not.toContain('src/unrelated.ts');
   });
 
@@ -429,9 +426,6 @@ describe('buildReviewPrompt', () => {
   });
 
   it('says so when the branch diff was unreadable and there is no change set', () => {
-    // Context alone is enough for the preflight to launch, so this path is
-    // reachable; without the note the reviewer would be told there is simply
-    // no Git evidence and conclude the branch is unchanged.
     const result = buildReviewPrompt({
       context: [{ role: 'user', text: '看看这个分支' }],
       workspace: null,
@@ -446,7 +440,6 @@ describe('buildReviewPrompt', () => {
   });
 
   it('says so when the branch diff was expected but unreadable', () => {
-    // Falling back silently would let a one-turn review look like a full one.
     const result = buildReviewPrompt({
       context: [],
       workspace: null,

@@ -39,7 +39,6 @@ describe('Bot Skill config', () => {
         { path: paths[0], enabled: true }, { path: paths[1], enabled: false },
         { path: policy.catalog[0]!.path, enabled: false },
       ]));
-      // A scoped native discovery error wins over a previously granted path.
       expect(buildCodexBotSkillConfigOverrides(policy, { grants,
         skills: [{ path: paths[0]!, enabled: false }],
       })['skills.config']).toEqual(expect.arrayContaining([{ path: paths[0], enabled: false }]));
@@ -120,6 +119,26 @@ describe('Bot Skill config', () => {
 });
 
 describe('Bot MCP config', () => {
+  it.each([
+    { selected: true, available: true, catalogued: true, allowed: true },
+    { selected: false, available: true, catalogued: true, allowed: false },
+    { selected: true, available: false, catalogued: true, allowed: false },
+    { selected: true, available: true, catalogued: false, allowed: false },
+  ])('honors the selected collaboration capability ($selected, $available, $catalogued)', ({ selected, available, catalogued, allowed }) => {
+    const config = buildCodexBotMcpConfigOverrides({
+      mode: 'allowlist',
+      configured: selected ? ['cindy_orca', 'cindy_group_history'] : [],
+      catalog: [
+        ...(catalogued ? [{ name: 'cindy_orca', source: 'builtin' as const, available }] : []),
+        { name: 'cindy_group_history', source: 'builtin' },
+      ],
+    }, new Set(['cindy_orca', 'cindy_group_history']));
+
+    if (allowed) expect(config).not.toHaveProperty('mcp_servers.cindy_orca.enabled');
+    else expect(config).toHaveProperty('mcp_servers.cindy_orca.enabled', false);
+    expect(config).toHaveProperty('mcp_servers.cindy_group_history.enabled', false);
+  });
+
   it('keeps shared plugin discovery and explicitly selected MCP servers', () => {
     expect(buildCodexBotMcpConfigOverrides({
       mode: 'allowlist',
@@ -133,6 +152,7 @@ describe('Bot MCP config', () => {
         { name: 'custom.with.dot', source: 'custom' },
       ],
     }, new Set(['cindy_memory', 'cindy_helper', 'cindy', 'cindy_group_history', 'cindy_orca', 'custom-a', 'custom.with.dot']))).toEqual({
+      'features.apps': false,
       'mcp_servers.cindy_group_history.enabled': false,
       'mcp_servers.cindy_orca.enabled': false,
       'mcp_servers."custom.with.dot".enabled': false,
@@ -140,12 +160,10 @@ describe('Bot MCP config', () => {
   });
 
   it('does not manufacture invalid disabled-only transport entries', () => {
-    expect(buildCodexBotMcpConfigOverrides({ mode: 'allowlist', configured: [], catalog: [{ name: 'cindy_contacts', source: 'builtin' }] }, new Set())).toEqual({});
+    expect(buildCodexBotMcpConfigOverrides({ mode: 'allowlist', configured: [], catalog: [{ name: 'cindy_contacts', source: 'builtin' }] }, new Set())).toEqual({ 'features.apps': false });
   });
 
   it('keeps an explicitly configured builtin capability server enabled', () => {
-    // The docs toolset mounts cindy_docs through the same explicit allowlist
-    // as custom MCPs; it must not be pinned off like ambient builtins.
     expect(buildCodexBotMcpConfigOverrides({
       mode: 'allowlist',
       configured: ['cindy_docs'],
@@ -156,10 +174,31 @@ describe('Bot MCP config', () => {
         { name: 'cindy_scheduler', source: 'builtin' },
       ],
     }, new Set(['cindy_memory', 'cindy_helper', 'cindy_docs', 'cindy_scheduler', 'cindy', 'cindy_group_history', 'cindy_orca', 'cindy_docs']))).toEqual({
+      'features.apps': false,
       'mcp_servers.cindy_scheduler.enabled': false,
       'mcp_servers.cindy_group_history.enabled': false,
       'mcp_servers.cindy_orca.enabled': false,
     });
+  });
+
+  it('disables an unselected transport named codex_apps', () => {
+    expect(buildCodexBotMcpConfigOverrides({
+      mode: 'allowlist', configured: [],
+      catalog: [{ name: 'codex_apps', source: 'custom' }, { name: 'other_service', source: 'custom' }],
+    }, new Set(['codex_apps', 'other_service']))).toEqual({
+      'features.apps': false,
+      'mcp_servers.codex_apps.enabled': false,
+      'mcp_servers.other_service.enabled': false,
+    });
+  });
+
+  it.each([true, false])('preserves the native Apps selection (allowed=%s)', (allowed) => {
+    expect(buildCodexBotMcpConfigOverrides({
+      mode: 'allowlist', configured: allowed ? ['codex_apps'] : [],
+      catalog: [{ name: 'codex_apps', source: 'harness', available: true }],
+    }, new Set())).toEqual(allowed ? {} : { 'features.apps': false });
+    expect(buildCodexBotMcpConfigOverrides(undefined, new Set())).toEqual({});
+    expect(buildCodexBotMcpConfigOverrides({ mode: 'inherit', configured: [], catalog: [] }, new Set())).toEqual({});
   });
 });
 

@@ -1,4 +1,3 @@
-/** Offline retirement catalog. Metadata only: never grants or implements a capability. */
 export interface FeatureRetirement {
   id: string;
   copyKey: string;
@@ -9,17 +8,15 @@ export interface FeatureRetirement {
     sidebarKinds?: readonly string[];
     builtinToolsetIds?: readonly string[];
   };
-  replacement?: { ghostId: string; marketId: string; name: string };
+  replacement?: { ghostId: string; marketId: string; previousGhostIds?: readonly string[] };
 }
 
 export interface InstalledFeatureRetirement {
   id: string;
-  /** Installed and enabled when first observed, before runtime projection disables it. */
   eligible: boolean;
   unread: boolean;
 }
 
-/** Keep entries across releases so users who skip versions still receive the notice. */
 export const FEATURE_RETIREMENTS: readonly FeatureRetirement[] = [
   {
     id: 'embedded-ios-simulator',
@@ -32,16 +29,20 @@ export const FEATURE_RETIREMENTS: readonly FeatureRetirement[] = [
       builtinToolsetIds: ['ios-simulator'],
     },
     replacement: {
-      ghostId: 'baguette-simulator',
+      ghostId: 'cindy-simulator',
       marketId: 'cb93909aaa6ac600bbc2f6b8a',
-      name: 'Baguette',
+      previousGhostIds: ['baguette-simulator'],
     },
   },
 ];
 
-/** Retired built-ins must not reappear through saved companion selections. */
+const REMOVED_BUILTIN_TOOLSET_IDS: readonly string[] = ['contacts'];
+
 export function isRetiredBuiltinToolset(id: string): boolean {
-  return FEATURE_RETIREMENTS.some(({ source }) => source.builtinToolsetIds?.includes(id));
+  return (
+    REMOVED_BUILTIN_TOOLSET_IDS.includes(id) ||
+    FEATURE_RETIREMENTS.some(({ source }) => source.builtinToolsetIds?.includes(id))
+  );
 }
 
 export function findFeatureRetirement(manifest: {

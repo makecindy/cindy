@@ -67,7 +67,6 @@ beforeEach(() => {
   publish();
   mocks.prefs.mockReturnValue({ model: 'gpt-5.5-codex', providerId: null, effort: 'medium' });
   mocks.create.mockResolvedValue({ id: 'new-task' });
-  // These are remote POSIX paths, independent of the Windows controller.
   mocks.stat.mockResolvedValue({ kind: 'dir', resolvedPath: '/Users/test/project' });
   mocks.mkdir.mockResolvedValue({ resolvedPath: '/Users/test/project' });
   mocks.confirm.mockResolvedValue(true);

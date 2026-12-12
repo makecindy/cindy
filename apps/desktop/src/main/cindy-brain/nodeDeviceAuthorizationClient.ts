@@ -1,7 +1,6 @@
 import { PLUGIN_OAUTH_TTL_MS, parseDeviceAuthorizationUrl } from '@cindy/device-link';
 import type { NodeRequestScopes } from './nodeRequestScope.js';
 
-/** Bootstrap-private transport. The captured scope survives stream callback context loss. */
 export class NodeDeviceAuthorizationClient {
   private nextId = 1;
   private readonly pending = new Map<

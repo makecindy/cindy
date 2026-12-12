@@ -1,0 +1,76 @@
+---
+// Replaces Starlight's git-based "Last updated" with the date the page was
+// last checked against the code (frontmatter `verified`).
+const { entry, lang } = Astro.locals.starlightRoute;
+const verified = entry.data.verified;
+const isZh = lang.toLowerCase().startsWith('zh');
+const label = entry.data.generated
+  ? (isZh ? '自动生成于' : 'Generated')
+  : (isZh ? '最后核对' : 'Verified');
+const revision = entry.data.verifiedRevision;
+const date = entry.data.generated ? new Date() : verified;
+const dateStr = date ? date.toISOString().slice(0, 10) : null;
+---
+
+{dateStr && (
+  <p class="cindy-verified">
+    <span class="cindy-verified-label">{label}</span>
+    <time datetime={dateStr}>{dateStr}</time>
+    {revision && (
+      <a
+        class="cindy-rev-badge"
+        href={`https://github.com/makecindy/cindy/commit/${revision}`}
+        rel="noreferrer"
+        target="_blank"
+      >
+        {revision.slice(0, 8)}
+      </a>
+    )}
+    <a class="cindy-raw-link" href={Astro.url.pathname.replace(/\/?$/, '/index.md')}>
+      Markdown
+    </a>
+  </p>
+)}
+
+<style>
+  .cindy-verified {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    font-family: var(--cindy-font-mono);
+    font-size: 0.725rem;
+    letter-spacing: 0.04em;
+    color: var(--cindy-fg-subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cindy-verified-label {
+    color: var(--cindy-fg-subtle);
+  }
+
+  .cindy-verified time {
+    color: var(--cindy-fg-muted);
+  }
+
+  .cindy-rev-badge,
+  .cindy-raw-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.14rem 0.45rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: var(--cindy-surface);
+    color: var(--cindy-fg-muted) !important;
+    text-decoration: none !important;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .cindy-rev-badge:hover,
+  .cindy-raw-link:hover {
+    color: var(--cindy-red-text) !important;
+    border-color: var(--cindy-red);
+    background: var(--cindy-red-soft);
+  }
+</style>

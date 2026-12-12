@@ -14,8 +14,8 @@ vi.mock('../botGroupStore', () => ({ useBotGroupList: () => ({ groups: mocks.gro
 vi.mock('@/lib/toast', () => ({ toast: { success: mocks.success, error: mocks.error } }));
 vi.mock('../BotGroupCreateDialog', async importOriginal => ({
   ...await importOriginal<typeof import('../BotGroupCreateDialog')>(),
-  BotGroupCreateDialog: (props: { initialBotIds?: string[]; onCreated: (id: string) => void }) => {
-    mocks.createDialog(props.initialBotIds);
+  BotGroupCreateDialog: (props: { privateChatBotId?: string; onCreated: (id: string) => void }) => {
+    mocks.createDialog(props.privateChatBotId);
     return <div role="dialog"><button type="button" onClick={() => props.onCreated('new-room')}>create</button></div>;
   },
 }));
@@ -59,14 +59,27 @@ it('offers no entry for a teammate that is not on this computer', () => {
   expect(screen.queryByRole('button', { name: /triggerFor/ })).toBeNull();
 });
 
-it('starts a new group with this teammate preselected and opens it', () => {
+it('keeps the menu selection signal on its tooltip trigger until closed', async () => {
+  render(<BotAddToGroupMenu botId="bot-1" />);
+  const button = screen.getByRole('button', { name: trigger });
+  expect(button.getAttribute('data-state')).toBe('closed');
+  openMenu();
+  const menu = await screen.findByRole('menu');
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(button.getAttribute('data-state')).toBe('open');
+  fireEvent.keyDown(menu, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  expect(button.getAttribute('data-state')).toBe('closed');
+});
+
+it('starts a new group with this teammate fixed and opens it', () => {
   render(<BotAddToGroupMenu botId="bot-1" />);
   openMenu();
   expect(mocks.refresh).toHaveBeenCalled();
   fireEvent.click(screen.getByRole('menuitem', { name: k('newGroup') }));
-  expect(mocks.createDialog).toHaveBeenCalledWith(['bot-1']);
+  expect(mocks.createDialog).toHaveBeenCalledWith('bot-1');
   fireEvent.click(screen.getByRole('button', { name: 'create' }));
-  expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/new-room');
+  expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/new-room', { state: { createdGroupInvite: 'new-room' } });
   expect(mocks.manage).not.toHaveBeenCalled();
 });
 
@@ -76,7 +89,6 @@ it('lists only shared groups the teammate can still join and adds it through the
   const items = (await screen.findAllByRole('menuitem')).map(item => item.textContent);
   expect(items).toContain('产品组');
   for (const hidden of ['已在群', '已归档', '旧本地群']) expect(items).not.toContain(hidden);
-  // Before anything runs, the submenu names who is being added; each row names where.
   expect(screen.getByText(`${k('addTo')}:${JSON.stringify({ name: '小可' })}`)).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: '产品组' })); });
   expect(mocks.manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'room-a', action: { type: 'member', actorId: 'actor-1', action: 'invite' } });

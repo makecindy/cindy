@@ -1,24 +1,3 @@
-/**
- * useConfirmSwitchAwayIfDirty —— 切走当前 active 文件之前的统一 dirty 拦截。
- *
- * 用在所有"会让 active 文件被换掉"的入口:
- *   - WorkdirBrowseRoute.handleActivate(file tab 切换)
- *   - WorkdirBrowseSidebar.handleSelectFile(文件树点击)
- *   - WorkdirBrowseSidebar.handleOpenMatch(搜索结果跳转)
- *   - WorkdirBrowseSidebar.handleBack / handleSwitchProject(离开当前文件上下文)
- *
- * 行为:
- *   - 切到同一文件 → 直接放行(不打扰)。
- *   - 没有 active FileBodyView / 不 dirty → 直接放行。
- *   - dirty → 弹三选一 dialog:
- *       保存(primary)   → save() 成功才放行,失败留在原文件(由 FileBodyView
- *                          内部显示 saveError)。
- *       不保存(tertiary) → 放行,丢弃改动。
- *       取消(cancel/Esc) → 阻止切换,留在当前文件。
- *
- * 返回值:Promise<boolean>。true = 放行执行切换;false = 阻止。
- */
-
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -44,7 +23,6 @@ export function useConfirmSwitchAwayIfDirty() {
       });
       if (choice === 'cancel') return false;
       if (choice === 'tertiary') return true;
-      // choice === 'confirm' → 触发保存,成功才放行;失败留在原文件让用户看错误。
       return await handle.save();
     },
     [confirmThree, t],

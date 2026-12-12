@@ -1,20 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { cacheOutboxHistory } from '@/session/outboxHistoryCache';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { cacheOutboxHistory, hasObservedOutboxHistory, observedOutboxHistory } from '@/session/outboxHistoryCache';
+import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheSessionMessagesIfCurrent, captureSessionMessageCacheWriteAuthority, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { remoteSessionStore, useSessionMessages } from '@/session/remoteSessionStore';
 import { clearRemoteHistoryViews, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 import type { RemoteMessage } from '@/session/types';
 
+type Effect = () => void | (() => void);
+interface Mount { refs: { current: unknown }[]; effects: { deps?: readonly unknown[]; cleanup?: () => void }[];
+  pending: (() => void)[]; cursor: { ref: number; effect: number } }
 const state = vi.hoisted(() => ({ rows: [] as RemoteMessage[], fail: false,
-  effects: [] as Array<() => void | (() => void)>,
+  effects: [] as Effect[], mount: null as Mount | null, rawWrites: 0,
   files: new Map<string, string>(), raw: new Map<string, string>() }));
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
-  useEffect: (effect: () => void | (() => void)) => { state.effects.push(effect); },
-  useRef: <T>(current: T) => ({ current }),
+  useEffect: (effect: Effect, deps?: readonly unknown[]) => {
+    const mount = state.mount;
+    if (!mount) { state.effects.push(effect); return; }
+    const index = mount.cursor.effect++;
+    const slot = mount.effects[index];
+    if (slot && deps && slot.deps?.length === deps.length && deps.every((dep, i) => Object.is(dep, slot.deps![i]))) return;
+    mount.pending.push(() => { slot?.cleanup?.(); mount.effects[index] = { deps, cleanup: effect() || undefined }; });
+  },
+  useRef: <T>(current: T) => {
+    const mount = state.mount;
+    if (!mount) return { current };
+    const index = mount.cursor.ref++;
+    return (mount.refs[index] ??= { current }) as { current: T };
+  },
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));
 vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global' }));
@@ -31,6 +46,7 @@ vi.mock('@/session/messageCacheStorage', () => ({ messageCacheStorage: {
   getItem: async (key: string) => state.raw.get(key) ?? null,
   setItem: async (key: string, value: string) => {
     if (state.fail) throw new Error('disk full');
+    state.rawWrites += 1;
     state.raw.set(key, value);
   },
 } }));
@@ -55,7 +71,6 @@ async function opened(rows: RemoteMessage[], error?: string) {
   return { entry, source };
 }
 const save = (current = () => true) => cacheOutboxHistory('d', 's', 'sent', current);
-// Run the production hook's effect lifecycle without loading a native renderer.
 function flushUnmount(rendered: RemoteMessage[]) {
   const latest = state.rows;
   state.rows = rendered;
@@ -64,8 +79,21 @@ function flushUnmount(rendered: RemoteMessage[]) {
   state.rows = latest;
   for (const cleanup of cleanups) cleanup?.();
 }
+function mountSessionMessages() {
+  const mount: Mount = { refs: [], effects: [], pending: [], cursor: { ref: 0, effect: 0 } };
+  return {
+    render(rows: RemoteMessage[]) {
+      state.rows = rows;
+      state.mount = mount;
+      mount.cursor = { ref: 0, effect: 0 };
+      try { useSessionMessages('s', 'd'); } finally { state.mount = null; }
+      mount.pending.splice(0).forEach(commit => commit());
+    },
+    unmount() { mount.effects.forEach(slot => slot?.cleanup?.()); },
+  };
+}
 beforeEach(() => {
-  state.rows = [row('sent', 2)]; state.fail = false; setMobileAuthOwner('a');
+  state.rows = [row('sent', 2)]; state.fail = false; state.mount = null; state.rawWrites = 0; setMobileAuthOwner('a');
   vi.spyOn(remoteSessionStore, 'getMessages').mockImplementation(() => state.rows);
   vi.spyOn(remoteSessionStore, 'getSessionRetention').mockReturnValue('regular');
 });
@@ -77,9 +105,14 @@ afterEach(async () => {
 });
 
 describe('outbox to offline history handoff', () => {
-  // Regression: reopened old tasks retain host-owned bubbles even though history
-  // already cached their user rows. Existing cases always populated the raw store.
-  // Unit: a cached user row, empty raw window, and no network response must suffice.
+  it('recognizes only the original user ID in the matching device and task history', async () => {
+    state.rows = [];
+    await opened([row('sent', 2)]);
+    expect(hasObservedOutboxHistory('d', 's', 'sent')).toBe(true);
+    expect(hasObservedOutboxHistory('another-device', 's', 'sent')).toBe(false);
+    expect(hasObservedOutboxHistory('d', 'another-task', 'sent')).toBe(false);
+    expect(hasObservedOutboxHistory('d', 's', 'another-id')).toBe(false);
+  });
   it('hands off a cached user row without fetching it back into the raw window', async () => {
     const { source } = await opened([row('sent', 2)]);
     expect(await save()).toBe(true);
@@ -129,6 +162,23 @@ describe('outbox to offline history handoff', () => {
   it('does not leave a sent bubble forever after it ages out of the cached window', async () => {
     await opened([row('newer', 3)]);
     expect(await save()).toBe(true);
+  });
+  it('settles an aged-out send after restart using its persisted historyAnchor when raw history is empty', async () => {
+    state.rows = [];
+    await opened([row('newer', 3)]);
+    const agedOutAnchor = { createdAt: row('sent', 2).createdAt, rowid: 2 };
+    const laggingAnchor = { createdAt: row('future', 5).createdAt, rowid: 5 };
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, laggingAnchor)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, agedOutAnchor)).toBe(true);
+    expect(await readHistoryDisk(historyDiskAuthority('d', 's'))).not.toBeNull();
+  });
+  it('extracts the host ordering anchor from observed history in store or mounted view', async () => {
+    state.rows = [];
+    const sent = row('sent', 2);
+    await opened([sent]);
+    expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
+    expect(observedOutboxHistory('d', 's', 'missing')).toBe(false);
   });
   it('keeps a new send when older history was imported with larger rowids', async () => {
     await opened([{ ...row('imported', 1), rowid: 100 }]);
@@ -210,11 +260,85 @@ describe('outbox to offline history handoff', () => {
   it('does not release a row removed by clear or rewind', async () => {
     const { entry, source } = await opened([row('sent', 2)]);
     state.rows = [];
-    // reset refreshes an active view: the host must reflect the deletion too,
-    // rather than reintroducing the row as new authoritative history.
     source.readHistoryView.mockResolvedValue({ version: 1, items: [], hasMore: false, nextCursor: null });
     entry.view.reset();
     await clearHistoryDisk('d', 's');
     expect(await save()).toBe(false);
+  });
+  it('defers the debounced raw write while a reply is still streaming, then writes once settled', async () => {
+    vi.useFakeTimers();
+    const hook = mountSessionMessages();
+    try {
+      const streaming: RemoteMessage = { ...row('reply', 3), role: 'assistant', agentMeta: { isStreaming: true } };
+      hook.render([row('sent', 2), streaming]);
+      hook.render([row('sent', 2), { ...streaming, content: 'message reply, more' }]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(state.rawWrites).toBe(0);
+      hook.render([row('sent', 2), { ...streaming, agentMeta: { turnCompleted: true } }]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(state.rawWrites).toBe(1);
+      expect([...state.raw.values()].join('')).toContain('message reply');
+      hook.unmount();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(state.rawWrites).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('flushes the deferred snapshot on unmount while the reply is still streaming', async () => {
+    const streaming: RemoteMessage = { ...row('reply', 3), role: 'assistant', agentMeta: { isStreaming: true } };
+    state.rows = [row('sent', 2), streaming];
+    flushUnmount(state.rows);
+    await vi.waitFor(async () => {
+      expect((await getCachedSessionMessages('d', 's')).map(message => message.id)).toEqual(['sent', 'reply']);
+    });
+  });
+  it('waits for an active Phase-2 gap bridge before overwriting a fuller disk snapshot during outbox handoff', async () => {
+    const priorRows = Array.from({ length: 10 }, (_, idx) => row(`p-${idx + 1}`, idx + 1));
+    const auth = historyDiskAuthority('d', 's');
+    await writeHistoryDisk(auth, {
+      items: projectHistoryView(priorRows, false),
+      details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null,
+      ready: true, loading: false, error: null,
+    });
+    const latestRows = [row('m-20', 20), row('sent', 21)];
+    let releaseGap!: (page: HistoryViewPage<RemoteMessage>) => void;
+    const source = {
+      readHistoryView: vi.fn((_sid: string, before?: string) => {
+        if (!before) {
+          return Promise.resolve({
+            version: 1 as const,
+            items: projectHistoryView(latestRows, false),
+            hasMore: true,
+            nextCursor: 'm-20',
+          });
+        }
+        return new Promise<HistoryViewPage<RemoteMessage>>(resolve => { releaseGap = resolve; });
+      }),
+      readWorkDetails: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+      setHistoryExpanded: async () => {},
+    };
+    const entry = getRemoteHistoryView('d', 's', source);
+    let settled = false;
+    releases.push(mountRemoteHistoryView(entry, source, true, () => { settled = true; }));
+    await vi.waitFor(() => expect(settled).toBe(true));
+    await entry.view.refresh();
+    expect(entry.view.isBridgingGap()).toBe(true);
+
+    expect(await save()).toBe(false);
+    expect((await readHistoryDisk(auth))?.items).toHaveLength(10);
+
+    releaseGap({
+      version: 1,
+      items: projectHistoryView([priorRows[9], row('m-15', 15)], false),
+      hasMore: true,
+      nextCursor: priorRows[9].id,
+    });
+    await vi.waitFor(() => expect(entry.view.isBridgingGap()).toBe(false));
+    expect(await save()).toBe(true);
+    const persisted = await readHistoryDisk(auth);
+    expect(persisted?.items).toHaveLength(13);
+    expect(persisted?.items[0]?.key).toBe('p-1');
+    expect(persisted?.items.at(-1)?.key).toBe('sent');
   });
 });

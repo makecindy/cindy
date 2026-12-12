@@ -118,6 +118,18 @@ export function endSessionDragPreview(sourceWindow: BrowserWindow): void {
   controller.end(sourceWindow);
 }
 
+export function beginSidebarTabDragPreview(
+  sourceWindow: BrowserWindow,
+  label: string,
+  palette: SessionDragPreviewPalette,
+): void {
+  controller.begin(sourceWindow, label, palette);
+}
+
+export function endSidebarTabDragPreview(sourceWindow: BrowserWindow): void {
+  controller.end(sourceWindow);
+}
+
 export function consumeNativeSessionDragOpenResult(
   sourceWindow: BrowserWindow,
   sessionId: string,

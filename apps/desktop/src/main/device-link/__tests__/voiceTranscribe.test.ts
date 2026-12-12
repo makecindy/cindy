@@ -1,15 +1,8 @@
-/**
- * voiceTranscribe.test.ts — 手机语音输入在被控桌面端的转写编排。
- *
- * 这里只测 device-link 信任边界内的编排:OSS 下载、大小校验、复用桌面
- * voice-input batch ASR、best-effort 清理。真实 ASR provider 由 voice-input
- * 自己的测试覆盖。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const downloadToBuffer = vi.hoisted(() => vi.fn());
 const removeRemote = vi.hoisted(() => vi.fn());
-vi.mock('../mediaTransfer.js', () => ({
+vi.mock('../mediaTransfer.desktop.js', () => ({
   downloadToBuffer,
   removeRemote,
 }));

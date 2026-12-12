@@ -4,14 +4,11 @@ interface ResolveDisplayContextWindowOptions {
   sdkContextWindow: number;
   modelContextWindow?: number;
   verifiedContextWindow?: number | null;
-  /** Total capacity resolved from native CLI config/metadata, not its usable-window report. */
   nativeContextWindow?: number | null;
   nativeContextPending?: boolean;
-  /** Codex must not use provider metadata or a usable-window snapshot as its total. */
   runtimeWindowAuthoritative?: boolean;
 }
 
-/** Runtime snapshots already contain the applied working budget. Catalogs only fill missing data. */
 export function resolveDisplayContextWindow({
   sdkContextWindow,
   modelContextWindow,

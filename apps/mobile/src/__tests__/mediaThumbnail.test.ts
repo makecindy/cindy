@@ -28,14 +28,10 @@ const idle: MediaThumbnailResolveState = { status: 'idle' };
 describe('shouldAutoResolveMediaThumbnail', () => {
   it('auto-resolves only non-previewable desktop-local images with a resolver', () => {
     expect(shouldAutoResolveMediaThumbnail(image('xdt-image://cache/a.png'), true)).toBe(true);
-    // 已可直接预览 → 不取件
     expect(shouldAutoResolveMediaThumbnail(image('https://x/a.png', true), true)).toBe(false);
-    // 非桌面端 scheme → 不取件
     expect(shouldAutoResolveMediaThumbnail(image('https://x/a.png'), true)).toBe(false);
     expect(shouldAutoResolveMediaThumbnail(image(''), true)).toBe(false);
-    // 无取件回调 → 不取件
     expect(shouldAutoResolveMediaThumbnail(image('xdt-image://cache/a.png'), false)).toBe(false);
-    // video / audio 永远不自动取件
     expect(shouldAutoResolveMediaThumbnail({ kind: 'video', url: 'xdt-video://cache/a.mp4', previewable: false }, true)).toBe(false);
     expect(shouldAutoResolveMediaThumbnail({ kind: 'audio', url: 'xdt-audio://cache/a.mp3', previewable: false }, true)).toBe(false);
   });
@@ -72,10 +68,8 @@ describe('mediaThumbnailPhase', () => {
 
 describe('attachmentImageDisplaySize', () => {
   it('contains landscape and portrait images inside the max box preserving aspect ratio', () => {
-    // 横图:宽超限 → 以宽为约束
     expect(attachmentImageDisplaySize({ width: 1400, height: 700 }, 280, 180))
       .toEqual({ width: 280, height: 140 });
-    // 竖图(截图典型):高超限 → 以高为约束
     expect(attachmentImageDisplaySize({ width: 1170, height: 2532 }, 280, 180))
       .toEqual({ width: 83, height: 180 });
   });
@@ -86,7 +80,6 @@ describe('attachmentImageDisplaySize', () => {
   });
 
   it('falls back to a max-box placeholder frame while dimensions are unknown or invalid', () => {
-    // 横图居多,max 框比例占位比正方形更接近最终尺寸,缩小换帧跳变(rule 7)
     expect(attachmentImageDisplaySize(null, 280, 180)).toEqual({ width: 280, height: 180 });
     expect(attachmentImageDisplaySize({ width: -1, height: -1 }, 280, 180))
       .toEqual({ width: 280, height: 180 });

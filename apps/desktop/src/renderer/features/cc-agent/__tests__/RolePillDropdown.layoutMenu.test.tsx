@@ -1,13 +1,57 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Profiler } from 'react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import type { WorkerInfo } from '../hooks/useWorkers';
 import { WorkerListToolbar } from '../RolePillDropdown';
+import {
+  addSessionAttention,
+  clearSessionAttention,
+  getSessionAttentionKinds,
+} from '@/lib/sessionAttentionStore';
+import {
+  markWorkerAttention,
+  __resetWorkerAttentionStoreForTest,
+} from '../lib/workerAttentionStore';
+
+const chat = vi.hoisted(() => ({
+  statuses: new Map<string, SessionStatusInfo>(),
+  listeners: new Set<() => void>(),
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    getRunningSnapshot: () => chat.statuses,
+    subscribeAll: (listener: () => void) => {
+      chat.listeners.add(listener);
+      return () => chat.listeners.delete(listener);
+    },
+  },
+}));
+function setPendingAsk(sessionId: string, pending: boolean) {
+  chat.statuses = new Map(chat.statuses).set(sessionId, {
+    isRunning: true,
+    hasError: false,
+    hasPendingAskUser: pending,
+    hasPendingPermission: false,
+    hasPendingPlanReview: false,
+    hasPendingPluginSetup: false,
+  });
+  for (const listener of chat.listeners) listener();
+}
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, values?: { totalCount: number; activeCount: number }) =>
+      key === 'orca.rolePill.workerCountSummary' && values
+        ? `${values.totalCount} workers · ${values.activeCount} running`
+        : key,
+  }),
 }));
 
 vi.mock('@/hooks/useAppShortcut', () => ({
@@ -18,7 +62,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
 }));
 
-// 与 RolePillDropdown.tsx 顶部的 hover 时序常量保持一致。
 const HOVER_OPEN_DELAY_MS = 60;
 const HOVER_CLOSE_DELAY_MS = 160;
 
@@ -61,10 +104,24 @@ function menuButton(): HTMLElement {
   return screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' });
 }
 
-// Tip 与 Radix Tooltip 都不产生 DOM 包装节点，⋮ 按钮的父元素即菜单 wrapper。
 function wrapperOf(element: HTMLElement): HTMLElement {
   return element.parentElement as HTMLElement;
 }
+
+it('uses remote activity to breathe on a Worker before the workflow snapshot catches up', () => {
+  const current = worker({ status: 'idle' });
+  const { container } = renderToolbar({ worker: current, workers: [current], pluginEngineDeviceId: 'host' });
+  try {
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'running', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).not.toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'completed', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+  } finally {
+    act(() => clearRemoteSessionActivity());
+    cleanup();
+  }
+});
 
 describe('WorkerLayoutMenu hover interaction', () => {
   beforeEach(() => {
@@ -76,6 +133,41 @@ describe('WorkerLayoutMenu hover interaction', () => {
     vi.useRealTimers();
     cleanup();
   });
+
+  it.each(['tabs', 'dropdown'])(
+    '%s 标题只数 running，但创建上限仍计入空闲、完成和出错 Worker',
+    (layout) => {
+      localStorage.setItem('orca-worker-list-layout-v1', layout);
+      const workers = (['running', 'running', 'idle', 'done', 'error'] as const).map(
+        (status, index) =>
+          worker({
+            workerId: `worker-${index}`,
+            sessionId: `session-${index}`,
+            status,
+            focused: index === 0,
+          }),
+      );
+      const onOpenCreate = vi.fn();
+      const onOpenSettings = vi.fn();
+      renderToolbar({
+        worker: workers[0],
+        workers,
+        selectedWorkerId: workers[0].workerId,
+        activeWorkerCount: 5,
+        softLimit: 3,
+        hardLimit: 5,
+        onOpenCreate,
+        onOpenSettings,
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' }));
+      expect(onOpenSettings).toHaveBeenCalledOnce();
+      expect(onOpenCreate).not.toHaveBeenCalled();
+      fireEvent.click(
+        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
+      );
+      expect(screen.getByText('5 workers · 2 running')).toBeTruthy();
+    },
+  );
 
   it('hover 后经打开延迟临时展开菜单', () => {
     renderToolbar();
@@ -155,5 +247,211 @@ describe('WorkerLayoutMenu hover interaction', () => {
     fireEvent.click(menuButton());
     fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutDropdown' }));
     expect(screen.queryByText('orca.rolePill.workersHeader')).toBeNull();
+  });
+});
+
+describe('Worker list task attention', () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => {
+    cleanup();
+    for (const id of getSessionAttentionKinds().keys())
+      clearSessionAttention(id, { intent: 'explicit' });
+    __resetWorkerAttentionStoreForTest();
+    chat.statuses = new Map();
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+    __resetStickySessionOriginForTest();
+  });
+
+  it.each(['tabs', 'dropdown'] as const)(
+    '%s：本机 Worker 关闭任务错误后，运行态仍 error 也清除列表错误并恢复蓝/绿点',
+    (layout) => {
+      localStorage.setItem('orca-worker-list-layout-v1', layout);
+      const current = worker();
+      const hidden = worker({
+        workerId: 'worker-b',
+        sessionId: 'session-b',
+        role: 'reviewer',
+        focused: false,
+        status: 'error',
+      });
+      addSessionAttention(hidden.sessionId, 'error');
+      const view = renderToolbar({ worker: current, workers: [current, hidden] });
+      const openList = () =>
+        fireEvent.click(
+          layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /^developer/ }),
+        );
+
+      expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
+      openList();
+      const row = screen.getAllByRole('button', { name: /reviewer.*gpt-5.4/ })[0];
+      const ordinaryRow = screen.getByRole('button', { name: /developer.*gpt-5.4/ });
+      expect(row.className).toBe(ordinaryRow.className);
+      const errorDot = within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' });
+      expect(errorDot.textContent).toBe('');
+      expect(errorDot.firstElementChild?.className).toContain('var(--card-status-error)');
+
+      act(() => {
+        clearSessionAttention(hidden.sessionId, { intent: 'explicit' });
+        addSessionAttention(hidden.sessionId, 'awaiting');
+        markWorkerAttention(hidden.workerId);
+      });
+      expect(screen.queryByLabelText('orca.rolePill.errorBadgeAria')).toBeNull();
+      expect(within(row).getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
+      expect(screen.queryByLabelText('orca.rolePill.unread')).toBeNull();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
+
+      act(() => addSessionAttention(current.sessionId, 'awaiting'));
+      expect(screen.getAllByLabelText('orca.rolePill.awaitingBadgeAria').length).toBe(
+        layout === 'tabs' ? 2 : 1,
+      );
+      act(() => addSessionAttention(current.sessionId, 'error'));
+      const currentButton = screen.getByRole('button', { name: /^developer/ });
+      expect(within(currentButton).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
+      if (layout === 'dropdown')
+        expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
+      act(() => {
+        clearSessionAttention(current.sessionId, { intent: 'explicit' });
+        clearSessionAttention(hidden.sessionId, { intent: 'explicit' });
+      });
+      expect(screen.queryByLabelText('orca.rolePill.errorBadgeAria')).toBeNull();
+      expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
+      const unreadDot = { name: 'orca.rolePill.unread' };
+      if (layout === 'dropdown') {
+        const trigger = screen.getByRole('button', { name: /^developer/ });
+        expect(within(trigger).queryByRole('img', unreadDot)).toBeNull();
+      } else {
+        expect(screen.getByRole('img', unreadDot).textContent).toBe('');
+      }
+      openList();
+      const unreadRow = screen.getByRole('button', { name: /reviewer.*gpt-5.4/ });
+      expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
+      view.rerender(
+        <WorkerListToolbar
+          worker={hidden}
+          workers={[
+            { ...current, focused: false },
+            { ...hidden, focused: true },
+          ]}
+          selectedWorkerId={hidden.workerId}
+          activeWorkerCount={1}
+          softLimit={5}
+          hardLimit={8}
+          onSwitchFocus={vi.fn()}
+          onOpenCreate={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onArchiveWorker={vi.fn()}
+        />,
+      );
+      expect(screen.queryByLabelText('orca.rolePill.unread')).toBeNull();
+    },
+  );
+
+  it('keeps the current error row distinct from its focusable actions', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'dropdown');
+    const selected = worker();
+    const onEditWorker = vi.fn();
+    const onSwitchFocus = vi.fn();
+    addSessionAttention(selected.sessionId, 'error');
+    renderToolbar({ onEditWorker, onSwitchFocus });
+    fireEvent.click(screen.getByRole('button', { name: /^(?!.*gpt-5\.4)developer/ }));
+    const row = screen.getByRole('button', { name: /^developer.*gpt-5\.4/ });
+    expect(row.getAttribute('aria-current')).toBe('true');
+    expect(within(row).getByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeTruthy();
+    const edit = screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    const archive = screen.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' });
+    expect(row.contains(edit)).toBe(false);
+    expect(row.contains(archive)).toBe(false);
+    edit.focus();
+    expect(document.activeElement).toBe(edit);
+    fireEvent.click(edit);
+    expect(onEditWorker).toHaveBeenCalledWith(selected.workerId);
+    expect(onSwitchFocus).not.toHaveBeenCalled();
+  });
+
+  it.each(['execution-device', 'remote-worker', 'remote-lead'] as const)('%s 不读本机同 id 的任务提醒，仍保留运行态 error；错误压过完成未读', (location) => {
+    const remote = worker({
+      executionDevice: location === 'execution-device' ? {
+        deviceId: 'other-device',
+        remoteSessionId: 'remote-session',
+        deviceName: 'Other Mac',
+        reachable: true,
+        workingDir: null,
+      } : undefined,
+    });
+    const leadSessionId = 'remote-lead';
+    if (location !== 'execution-device') {
+      remoteProjectsStore.pinSessionOrigin('other-device', location === 'remote-lead' ? leadSessionId : remote.sessionId);
+    }
+    addSessionAttention(remote.sessionId, 'error');
+    const view = renderToolbar({ worker: remote, workers: [remote], leadSessionId });
+    expect(screen.queryByLabelText('orca.rolePill.errorBadgeAria')).toBeNull();
+    act(() => addSessionAttention(remote.sessionId, 'awaiting'));
+    expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
+    view.unmount();
+    markWorkerAttention(remote.workerId);
+    renderToolbar({
+      leadSessionId,
+      worker: remote,
+      workers: [{ ...remote, focused: false, status: 'error' }],
+      selectedWorkerId: null,
+      clearAttentionWhenVisible: false,
+    });
+    expect(screen.getByLabelText('orca.rolePill.errorBadgeAria')).toBeTruthy();
+    expect(screen.queryByLabelText('orca.rolePill.unread')).toBeNull();
+  });
+
+  it.each(['tabs', 'dropdown'] as const)(
+    '%s：切回后任务 awaiting 已清，未处理确认仍亮，处理后消失',
+    (layout) => {
+      localStorage.setItem('orca-worker-list-layout-v1', layout);
+      const current = worker();
+      renderToolbar();
+      act(() => {
+        setPendingAsk(current.sessionId, true);
+        addSessionAttention(current.sessionId, 'awaiting');
+      });
+      act(() => clearSessionAttention(current.sessionId));
+      expect(getSessionAttentionKinds().has(current.sessionId)).toBe(false);
+      expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
+      fireEvent.click(
+        layout === 'tabs' ? menuButton() : screen.getByRole('button', { name: /developer/ }),
+      );
+      expect(screen.getAllByLabelText('orca.rolePill.awaitingBadgeAria').length).toBe(2);
+      act(() => setPendingAsk(current.sessionId, false));
+      expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
+    },
+  );
+
+  it('其他任务的提醒变化不重新渲染 Worker 列表', () => {
+    const onRender = vi.fn();
+    const current = worker();
+    render(
+      <Profiler id="workers" onRender={onRender}>
+        <WorkerListToolbar
+          worker={current}
+          workers={[current]}
+          selectedWorkerId={current.workerId}
+          activeWorkerCount={1}
+          softLimit={5}
+          hardLimit={8}
+          onSwitchFocus={vi.fn()}
+          onOpenCreate={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onArchiveWorker={vi.fn()}
+        />
+      </Profiler>,
+    );
+    onRender.mockClear();
+    act(() => addSessionAttention('unrelated-session', 'error'));
+    expect(onRender).not.toHaveBeenCalled();
+    act(() => {
+      setPendingAsk('unrelated-session', true);
+      for (let i = 0; i < 100; i++) setPendingAsk(current.sessionId, false);
+    });
+    expect(onRender).not.toHaveBeenCalled();
+    act(() => addSessionAttention(current.sessionId, 'awaiting'));
+    expect(onRender).toHaveBeenCalled();
+    expect(screen.getByLabelText('orca.rolePill.awaitingBadgeAria')).toBeTruthy();
   });
 });

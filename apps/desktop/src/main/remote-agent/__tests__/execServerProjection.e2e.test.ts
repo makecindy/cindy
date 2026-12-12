@@ -13,6 +13,159 @@ const REPO = path.resolve(__dirname, '../../../../../..');
 const CODEX = path.join(REPO, 'apps', 'codex-package-bin', process.platform + '-' + process.arch, 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
 
 describe.skipIf(!fs.existsSync(CODEX))('native exec-server workspace projection', () => {
+  it.skipIf(process.platform !== 'win32')('enforces a POSIX agent workspace policy on the Windows executor without removing unsupported restrictions', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-sandbox-')));
+    const codexHome = path.join(root, 'codex-home');
+    fs.mkdirSync(codexHome);
+    const project = path.join(root, 'project');
+    fs.mkdirSync(project);
+    fs.mkdirSync(path.join(project, '.git'));
+    fs.writeFileSync(path.join(project, 'denied.txt'), 'isolated fixture');
+    const virtual = '/Users/agent/workspace';
+    const workspace = new ExecutorWorkspace({ workingDir: project, aliases: [{ from: virtual, to: project }] });
+    workspace.setVirtualRoot('/Users/agent');
+    const messages: Array<Record<string, any>> = [];
+    let parts = '';
+    const relay = new ExecServerRelay({
+      codexPath: CODEX, cwd: project, workspace, authorize: () => ({ ok: true }),
+      env: { ...process.env, CODEX_HOME: codexHome },
+      push: async (frames) => {
+        for (const frame of frames) {
+          if (frame.kind !== 'message') continue;
+          parts += frame.data;
+          if (!frame.more) { messages.push(JSON.parse(parts)); parts = ''; }
+        }
+      },
+    });
+    const send = (message: unknown) => relay.handle({ t: 'ws', connId: 'sandbox', kind: 'message', data: JSON.stringify(message) });
+    let backgroundPid: number | undefined;
+    const sandbox = {
+      permissions: { type: 'managed', network: 'restricted', file_system: { type: 'restricted', entries: [
+        { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
+        { path: { type: 'path', path: `file://${virtual}` }, access: 'write' },
+        { path: { type: 'path', path: `file://${virtual}/.git` }, access: 'read' },
+      ] } },
+      cwd: `file://${virtual}`, userHomeDir: 'file:///Users/agent',
+      temporaryDirectories: [`file://${virtual}`], windowsSandboxLevel: 'disabled',
+    };
+    const params = {
+      argv: [process.execPath, '-e', `const fs=require('node:fs');let r={};fs.writeFileSync('allowed.txt','ok');r.workspaceWrite=fs.readFileSync('allowed.txt','utf8')==='ok';for(const [k,p] of ${JSON.stringify([['outsideDenied', path.join(root, 'outside.txt')], ['gitDenied', path.join(project, '.git', 'outside.txt')]])}){try{fs.writeFileSync(p,'escape');r[k]=false}catch(e){r[k]=e.code==='EACCES'||e.code==='EPERM'}}console.log(JSON.stringify(r));if(!Object.values(r).every(Boolean))process.exitCode=3;`],
+      cwd: `file://${virtual}`, env: { SystemRoot: process.env.SystemRoot, TEMP: project, TMP: project }, tty: false, sandbox,
+    };
+    try {
+      relay.handle({ t: 'ws', connId: 'sandbox', kind: 'open', path: '/ws/exec-server' });
+      send({ id: 1, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
+      await expect.poll(() => messages.find(item => item.id === 1), { timeout: 5000 }).toBeDefined();
+      send({ method: 'initialized', params: {} });
+      send({ id: 2, method: 'process/start', params: { ...params, processId: 'workspace' } });
+      await expect.poll(() => messages.find(item => item.id === 2), { timeout: 5000 }).toBeDefined();
+      expect(messages.find(item => item.id === 2)?.error).toBeUndefined();
+      expect(messages.find(item => item.id === 2)?.result.sandboxType).toBe('windowsRestrictedToken');
+      await expect.poll(() => messages.find(item => item.method === 'process/exited'), { timeout: 5000 }).toBeDefined();
+      expect(messages.find(item => item.method === 'process/exited')?.params.exitCode).toBe(0);
+      const output = messages.filter(item => item.method === 'process/output').map(item => Buffer.from(item.params.chunk, 'base64').toString()).join('');
+      expect(JSON.parse(output)).toEqual({ workspaceWrite: true, outsideDenied: true, gitDenied: true });
+      expect(fs.existsSync(path.join(root, 'outside.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(project, '.git', 'outside.txt'))).toBe(false);
+      const shell = messages.find(item => item.id === 1)?.result.environmentInfo.shell;
+      expect(shell.name).toBe('powershell');
+      send({ id: 3, method: 'process/start', params: { ...params, processId: 'shell',
+        argv: [shell.path, '-NoLogo', '-NoProfile', '-Command', "[Console]::WriteLine('CINDY_SANDBOX_SHELL_OK')"],
+      } });
+      await expect.poll(() => messages.find(item => item.id === 3), { timeout: 5000 }).toBeDefined();
+      expect(messages.find(item => item.id === 3)?.error).toBeUndefined();
+      await expect.poll(() => messages.find(item => item.method === 'process/exited' && item.params.processId === 'shell'), { timeout: 5000 }).toBeDefined();
+      expect(messages.find(item => item.method === 'process/exited' && item.params.processId === 'shell')?.params.exitCode).toBe(0);
+      expect(messages.filter(item => item.method === 'process/output' && item.params.processId === 'shell')
+        .map(item => Buffer.from(item.params.chunk, 'base64').toString()).join('')).toContain('CINDY_SANDBOX_SHELL_OK');
+      send({ id: 4, method: 'process/start', params: { ...params, processId: 'deny-read', sandbox: {
+        ...sandbox, permissions: { ...sandbox.permissions, file_system: { ...sandbox.permissions.file_system, entries: [
+          ...sandbox.permissions.file_system.entries,
+          { path: { type: 'path', path: `file://${virtual}/denied.txt` }, access: 'deny' },
+        ] } },
+      } } });
+      await expect.poll(() => messages.find(item => item.id === 4), { timeout: 5000 }).toBeDefined();
+      expect(messages.find(item => item.id === 4)?.error.message).toContain('refusing to run unsandboxed');
+      send({ id: 5, method: 'process/start', params: { ...params, processId: 'background',
+        argv: [process.execPath, '-e', "console.log('CHILD_PID:'+process.pid);setInterval(()=>{},1000)"],
+      } });
+      await expect.poll(() => {
+        const output = messages.filter(item => item.method === 'process/output' && item.params.processId === 'background')
+          .map(item => Buffer.from(item.params.chunk, 'base64').toString()).join('');
+        const match = /CHILD_PID:(\d+)/.exec(output);
+        backgroundPid = match ? Number(match[1]) : undefined;
+        return backgroundPid;
+      }, { timeout: 5000 }).toBeGreaterThan(0);
+      relay.close();
+      await expect.poll(() => {
+        try { process.kill(backgroundPid!, 0); return false; } catch { return true; }
+      }, { timeout: 3000 }).toBe(true);
+    } finally {
+      relay.close();
+      if (backgroundPid) try { process.kill(backgroundPid); } catch { }
+      await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it('starts an executable through an alias without adding shell quoting', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-argv-')));
+    const programs = path.join(root, 'Program Files');
+    const executableName = process.platform === 'win32' ? 'node.exe' : 'node';
+    const executable = path.join(programs, executableName);
+    fs.mkdirSync(programs);
+    if (process.platform === 'win32') {
+      fs.copyFileSync(process.execPath, executable);
+    } else {
+      fs.symlinkSync(process.execPath, executable);
+    }
+    const virtual = '/agent/programs';
+    const workspace = new ExecutorWorkspace({ workingDir: root, aliases: [{ from: virtual, to: programs }] });
+    const messages: Array<Record<string, any>> = [];
+    const actions: ExecutorAction[] = [];
+    let parts = '';
+    const relay = new ExecServerRelay({
+      codexPath: CODEX,
+      cwd: root,
+      workspace,
+      authorize: (action) => { actions.push(action); return { ok: true }; },
+      push: async (frames) => {
+        for (const frame of frames) {
+          if (frame.kind !== 'message') continue;
+          parts += frame.data;
+          if (!frame.more) { messages.push(JSON.parse(parts)); parts = ''; }
+        }
+      },
+    });
+    const send = (message: unknown) => relay.handle({
+      t: 'ws', connId: 'argv', kind: 'message', data: JSON.stringify(message),
+    });
+    try {
+      relay.handle({ t: 'ws', connId: 'argv', kind: 'open', path: '/ws/exec-server' });
+      send({ id: 1, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
+      await expect.poll(() => messages.find((item) => item.id === 1), { timeout: 5000 }).toBeDefined();
+      expect(messages.find((item) => item.id === 1)?.error).toBeUndefined();
+      send({ method: 'initialized', params: {} });
+      send({ id: 2, method: 'process/start', params: {
+        processId: 'argv',
+        argv: [`${virtual}/${executableName}`, '-e', 'console.log(JSON.stringify(process.argv.slice(1)))', 'space in argument', 'literal "quotes"'],
+        cwd: pathToFileURL(root).href,
+        env: { PATH: programs, ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, TEMP: os.tmpdir() } : {}) },
+        tty: false,
+      } });
+      await expect.poll(() => messages.find((item) => item.id === 2), { timeout: 5000 }).toBeDefined();
+      expect(messages.find((item) => item.id === 2)?.error).toBeUndefined();
+      await expect.poll(() => messages.find((item) => item.method === 'process/exited'), { timeout: 5000 }).toBeDefined();
+      expect(messages.find((item) => item.method === 'process/exited')?.params.exitCode).toBe(0);
+      const output = messages.filter((item) => item.method === 'process/output')
+        .map((item) => Buffer.from(item.params.chunk, 'base64').toString()).join('');
+      expect(JSON.parse(output)).toEqual(['space in argument', 'literal "quotes"']);
+      expect(actions).toEqual([expect.objectContaining({ kind: 'exec', cwd: root })]);
+    } finally {
+      relay.close();
+      await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
   it('initializes and executes with virtual paths while the file and authorization stay on this computer', async () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-projection-')));
     const project = path.join(root, 'project');
@@ -61,8 +214,6 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server workspace projection'
       expect(actions).toEqual([expect.objectContaining({ kind: 'exec', cwd: project })]);
       expect(JSON.stringify(messages)).not.toContain(project.replace(/\\/g, '\\\\'));
 
-      // Pinned Codex 0.159.2 writes through fs/writeFile (dataBase64), not fs/writeBlock.
-      // Exercise its real wire contract and verify an edit keeps the file's original path spelling.
       const target = path.join(project, 'paths.json');
       const original = { out: path.join(project, 'build', 'out.txt'), label: 'before' };
       fs.writeFileSync(target, JSON.stringify(original));
@@ -79,4 +230,101 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server workspace projection'
       await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
+});
+
+describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('exec-server relay busy tracking', () => {
+  it('is busy while a started process runs, idle after it closes or its connection is dropped, and reset drops the exec-server', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exec-busy-')));
+    const workspace = new ExecutorWorkspace({ workingDir: root });
+    const messages: Array<{ id?: number; method?: string; params?: { processId?: string }; error?: unknown }> = [];
+    let parts = '';
+    let ended = 0;
+    let failNextPush = false;
+    const relay = new ExecServerRelay({
+      codexPath: CODEX,
+      cwd: root,
+      workspace,
+      authorize: (action) => (action.kind === 'exec' && action.command.includes('denied') ? { ok: false, reason: 'no' } : { ok: true }),
+      onProcessesEnded: () => {
+        ended += 1;
+      },
+      push: async (frames) => {
+        if (failNextPush) {
+          failNextPush = false;
+          throw new Error('link down');
+        }
+        for (const frame of frames) {
+          if (frame.kind !== 'message') continue;
+          parts += frame.data;
+          if (!frame.more) { messages.push(JSON.parse(parts)); parts = ''; }
+        }
+      },
+    });
+    const send = (message: unknown) => relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify(message) });
+    const start = (id: number, processId: string, script: string) => send({ id, method: 'process/start', params: {
+      processId, argv: ['/bin/sh', '-c', script], cwd: pathToFileURL(root).href, env: {}, tty: false,
+    } });
+    try {
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      expect(relay.busy()).toBe(false);
+      send({ id: 1, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
+      await expect.poll(() => messages.find((item) => item.id === 1), { timeout: 5000 }).toBeDefined();
+      send({ method: 'initialized', params: {} });
+
+      start(2, 'denied', 'echo denied');
+      await expect.poll(() => messages.find((item) => item.id === 2)?.error, { timeout: 5000 }).toBeDefined();
+      await expect.poll(() => relay.busy(), { timeout: 5000 }).toBe(false);
+      expect(ended).toBe(0);
+
+      start(3, 'short', 'exit 0');
+      await expect.poll(() => messages.some((item) => item.method === 'process/closed' && item.params?.processId === 'short'), { timeout: 5000 }).toBe(true);
+      await expect.poll(() => relay.busy(), { timeout: 5000 }).toBe(false);
+      expect(ended).toBe(1);
+
+      start(4, 'long', 'sleep 30');
+      await expect.poll(() => messages.some((item) => item.id === 4), { timeout: 5000 }).toBe(true);
+      expect(relay.busy()).toBe(true);
+      expect(ended).toBe(1);
+      send({ id: 5, method: 'process/terminate', params: { processId: 'long' } });
+      await expect.poll(() => messages.some((item) => item.method === 'process/closed' && item.params?.processId === 'long'), { timeout: 5000 }).toBe(true);
+      await expect.poll(() => relay.busy(), { timeout: 5000 }).toBe(false);
+      expect(ended).toBe(2);
+
+      start(6, 'local', 'sleep 30');
+      await expect.poll(() => messages.some((item) => item.id === 6), { timeout: 5000 }).toBe(true);
+      expect(relay.busy()).toBe(true);
+      failNextPush = true;
+      send({ id: 7, method: 'cindy/test-ping', params: {} });
+      await expect.poll(() => ended, { timeout: 5000 }).toBe(3);
+
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
+      send({ id: 8, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
+      await expect.poll(() => messages.find((item) => item.id === 8), { timeout: 5000 }).toBeDefined();
+      send({ method: 'initialized', params: {} });
+      start(10, 'dropped', 'sleep 30');
+      await expect.poll(() => messages.some((item) => item.id === 10), { timeout: 5000 }).toBe(true);
+      expect(relay.busy()).toBe(true);
+      relay.handle({ t: 'ws', connId: 'c1', kind: 'close' });
+      await expect.poll(() => relay.busy(), { timeout: 5000 }).toBe(false);
+      expect(ended).toBe(4);
+
+      relay.reset();
+      expect(relay.busy()).toBe(false);
+      relay.handle({ t: 'ws', connId: 'c2', kind: 'open', path: '/ws/exec-server' });
+      relay.handle({ t: 'ws', connId: 'c2', kind: 'message', data: JSON.stringify({ id: 9, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } }) });
+      await expect.poll(() => messages.find((item) => item.id === 9), { timeout: 5000 }).toBeDefined();
+
+      const sendC2 = (message: unknown) => relay.handle({ t: 'ws', connId: 'c2', kind: 'message', data: JSON.stringify(message) });
+      sendC2({ method: 'initialized', params: {} });
+      sendC2({ id: 11, method: 'process/start', params: {
+        processId: 'missing-binary', argv: [path.join(root, 'no-such-binary')], cwd: pathToFileURL(root).href, env: {}, tty: false,
+      } });
+      await expect.poll(() => messages.find((item) => item.id === 11), { timeout: 5000 }).toBeDefined();
+      expect(messages.find((item) => item.id === 11)?.error).toBeDefined();
+      await expect.poll(() => ended, { timeout: 5000 }).toBe(5);
+    } finally {
+      relay.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

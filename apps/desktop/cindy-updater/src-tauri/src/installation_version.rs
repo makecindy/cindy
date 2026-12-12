@@ -1,6 +1,3 @@
-/// Update only Windows' installed-version metadata after a verified launch.
-/// Embed the script so the elevated updater never executes a mutable .ps1 from
-/// the installation directory. No new dependency or change to the apply result.
 #[cfg(target_os = "windows")]
 pub fn sync(exe: &std::path::Path, key: &str) {
     use std::os::windows::process::CommandExt;
@@ -8,20 +5,21 @@ pub fn sync(exe: &std::path::Path, key: &str) {
     use std::time::{Duration, Instant};
 
     const SCRIPT: &str = include_str!("../../../resources/windows-installation-version.ps1");
-    // An elevated updater must not resolve powershell from its cwd or PATH.
     #[link(name = "kernel32")]
     extern "system" {
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     }
     let mut system_dir = [0u16; 32768];
-    // SAFETY: the buffer is writable and its declared length matches the array.
-    let len = unsafe { GetSystemDirectoryW(system_dir.as_mut_ptr(), system_dir.len() as u32) } as usize;
+    let len =
+        unsafe { GetSystemDirectoryW(system_dir.as_mut_ptr(), system_dir.len() as u32) } as usize;
     if len == 0 || len >= system_dir.len() {
         crate::logger::warn("[installer] system directory unavailable for metadata repair");
         return;
     }
     let powershell = std::path::PathBuf::from(String::from_utf16_lossy(&system_dir[..len]))
-        .join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
     let result = Command::new(powershell)
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("CINDY_VERSION_SYNC_KEY", key)
@@ -30,7 +28,7 @@ pub fn sync(exe: &std::path::Path, key: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .creation_flags(0x0800_0000)
         .spawn();
     let Ok(mut child) = result else {
         crate::logger::warn("[installer] version metadata helper unavailable");

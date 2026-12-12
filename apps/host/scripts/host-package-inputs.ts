@@ -1,0 +1,24 @@
+export const HOST_PACKAGE_MAIN = 'apps/host/src/main.ts';
+export const HOST_PACKAGE_SHIM = 'apps/web/shim.js';
+export const HOST_PACKAGE_RENDERER_CONFIG = 'apps/desktop/vite.renderer.config.ts';
+export const HOST_PACKAGE_ENDPOINTS = ['config/endpoint.json', 'config/endpoint.global.json'] as const;
+
+export const HOST_PACKAGE_PR_INPUTS = [
+  HOST_PACKAGE_MAIN,
+  HOST_PACKAGE_SHIM,
+  HOST_PACKAGE_RENDERER_CONFIG,
+  ...HOST_PACKAGE_ENDPOINTS,
+  'apps/host/src/background.mjs',
+  'apps/host/src/control.mjs',
+  'apps/host/src/profile-path.mjs',
+  'apps/host/src/runtime-layout.mjs',
+  'apps/host/src/runtime-lock.ts',
+  'apps/host/src/ipc-route.mjs',
+  'apps/host/src/server.mjs',
+  'apps/host/src/web-client-build.mjs',
+  'scripts/shared/client-endpoint-build-env.mjs',
+] as const;
+
+export function isElectronPackage(specifier: string): boolean {
+  return specifier === 'electron' || specifier.startsWith('electron/');
+}

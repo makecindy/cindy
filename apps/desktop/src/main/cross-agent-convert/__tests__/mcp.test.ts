@@ -47,7 +47,7 @@ describe('convertMcp — to-codex (.mcp.json → config.toml)', () => {
     const parsed = parseToml(await fs.readFile(dst, 'utf8')) as Record<string, unknown>;
     const ms = parsed.mcp_servers as Record<string, { command: string }>;
     expect(ms.newOne.command).toBe('a');
-    expect(ms.existing.command).toBe('user-original'); // 不覆盖
+    expect(ms.existing.command).toBe('user-original');
   });
 
   it('skips disabled servers', async () => {

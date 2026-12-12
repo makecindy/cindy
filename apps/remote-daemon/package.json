@@ -1,0 +1,35 @@
+{
+  "name": "@cindy/remote-daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cindy-remote-daemon": "./dist/daemon.mjs"
+  },
+  "scripts": {
+    "typecheck": "node ../../scripts/run-ts7-typecheck.mjs --mem-limit-mb 4096 --label remote-daemon -- --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:webrtc-e2e": "node --import tsx scripts/native-webrtc-chromium.e2e.mjs",
+    "test:upgrade-e2e": "node --import tsx scripts/upgrade-continuity.e2e.mjs",
+    "build": "node scripts/build.mjs",
+    "build:native-media": "node scripts/build-native-media.mjs",
+    "package:release": "node scripts/package-release.mjs"
+  },
+  "dependencies": {
+    "@cindy/agent-net": "workspace:*",
+    "@cindy/agent-net-protocol": "workspace:*",
+    "@cindy/agent-net-relay": "workspace:*",
+    "@cindy/device-link": "workspace:*",
+    "@cindy/maker-shared": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.1",
+    "playwright-core": "1.64.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.4"
+  }
+}

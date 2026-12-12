@@ -2,6 +2,12 @@ import { Facet, RangeSetBuilder, StateField, type ChangeSpec } from '@codemirror
 import { redo, undo } from '@codemirror/commands';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 
+import {
+  docSearchRangesField,
+  selectDocSearchRangesWithin,
+  type DocSearchRange,
+} from './docSearchRanges';
+
 export type TableMenuLabels = Record<TableAction, string>;
 
 const defaultTableMenuLabels: TableMenuLabels = {
@@ -55,22 +61,34 @@ type TableMenuEntry =
 
 export const markdownTableDecorationField = StateField.define({
   create(state) {
-    return buildMarkdownTableDecorations(state.doc);
+    return buildMarkdownTableDecorations(state.doc, readDocSearchRanges(state));
   },
   update(value, transaction) {
-    if (!transaction.docChanged) return value;
-    return buildMarkdownTableDecorations(transaction.state.doc);
+    const nextRanges = readDocSearchRanges(transaction.state);
+    const prevRanges = readDocSearchRanges(transaction.startState);
+    if (!transaction.docChanged && nextRanges === prevRanges) return value;
+    return buildMarkdownTableDecorations(transaction.state.doc, nextRanges);
   },
   provide: (field) => EditorView.decorations.from(field),
 });
 
-function buildMarkdownTableDecorations(doc: EditorView['state']['doc']) {
+function readDocSearchRanges(state: EditorView['state']): DocSearchRange[] {
+  return state.field(docSearchRangesField, false) ?? [];
+}
+
+function buildMarkdownTableDecorations(
+  doc: EditorView['state']['doc'],
+  searchRanges: DocSearchRange[],
+) {
   const builder = new RangeSetBuilder<Decoration>();
   let line = doc.line(1);
   while (line.number <= doc.lines) {
     const block = findMarkdownTableAtLineInDoc(doc, line.number);
     if (block) {
-      const widget = new MarkdownTableWidget(block);
+      const widget = new MarkdownTableWidget(
+        block,
+        selectDocSearchRangesWithin(searchRanges, block.from, block.to),
+      );
       builder.add(
         block.from,
         block.to,
@@ -97,7 +115,7 @@ export function findMarkdownTableAtLine(
   return findMarkdownTableAtLineInDoc(view.state.doc, lineNumber);
 }
 
-function findMarkdownTableAtLineInDoc(
+export function findMarkdownTableAtLineInDoc(
   doc: EditorView['state']['doc'],
   lineNumber: number,
 ): MarkdownTableBlock | null {
@@ -144,6 +162,138 @@ function isMarkdownTableSeparator(text: unknown): boolean {
   const cells = splitMarkdownTableRow(text).map((cell) => cell.trim());
   if (cells.length < 2) return false;
   return cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+export function collectMarkdownTableHiddenRanges(
+  doc: EditorView['state']['doc'],
+  blocks: MarkdownTableBlock[] = collectMarkdownTableBlocks(doc),
+): Array<{ from: number; to: number }> {
+  const out: Array<{ from: number; to: number }> = [];
+  for (const block of blocks) {
+    out.push(...complementOfCellTextRanges(doc, block));
+  }
+  return out;
+}
+
+export function collectMarkdownTableBlocks(
+  doc: EditorView['state']['doc'],
+): MarkdownTableBlock[] {
+  const blocks: MarkdownTableBlock[] = [];
+  let line = doc.line(1);
+  while (line.number <= doc.lines) {
+    const block = findMarkdownTableAtLineInDoc(doc, line.number);
+    if (block) {
+      blocks.push(block);
+      const blockEndLine = doc.lineAt(block.to).number;
+      if (blockEndLine >= doc.lines) break;
+      line = doc.line(blockEndLine + 1);
+      continue;
+    }
+    if (line.to >= doc.length) break;
+    line = doc.line(line.number + 1);
+  }
+  return blocks;
+}
+
+function complementOfCellTextRanges(
+  doc: EditorView['state']['doc'],
+  block: MarkdownTableBlock,
+): Array<{ from: number; to: number }> {
+  const visible: Array<{ from: number; to: number }> = [];
+  const hidden: Array<{ from: number; to: number }> = [];
+  const renderedColumns = getColumnCount(block.model);
+  const firstLine = doc.lineAt(block.from).number;
+  const lastLine = doc.lineAt(block.to).number;
+  for (let number = firstLine; number <= lastLine; number++) {
+    const line = doc.line(number);
+    if (isMarkdownTableSeparator(line.text)) continue;
+    const cells = splitMarkdownTableRowWithRanges(line.text, line.from);
+    for (let index = 0; index < cells.length; index++) {
+      const cell = cells[index];
+      if (index >= renderedColumns) {
+        if (cell.contentTo > cell.contentFrom) {
+          hidden.push({ from: cell.contentFrom, to: cell.contentTo });
+        }
+        continue;
+      }
+      if (cell.contentTo <= cell.contentFrom) continue;
+      visible.push({ from: cell.contentFrom, to: cell.contentTo });
+      hidden.push(...collectCellInlineMarkerRanges(cell));
+    }
+  }
+  visible.sort((a, b) => a.from - b.from);
+  const out: Array<{ from: number; to: number }> = [...hidden];
+  let cursor = block.from;
+  for (const span of visible) {
+    if (span.from > cursor) out.push({ from: cursor, to: span.from });
+    cursor = Math.max(cursor, span.to);
+  }
+  if (cursor < block.to) out.push({ from: cursor, to: block.to });
+  return mergeRanges(out);
+}
+
+type InlineMarkdownToken = {
+  kind: 'strong' | 'code' | 'break';
+  start: number;
+  end: number;
+  contentStart: number;
+  contentEnd: number;
+};
+
+const INLINE_MARKDOWN_RE = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/gi;
+
+function matchInlineMarkdownTokens(source: string): InlineMarkdownToken[] {
+  const tokens: InlineMarkdownToken[] = [];
+  for (const match of source.matchAll(INLINE_MARKDOWN_RE)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (match[0].toLowerCase().startsWith('<br')) {
+      tokens.push({ kind: 'break', start, end, contentStart: start, contentEnd: end });
+      continue;
+    }
+    const markerLength = match[2] != null ? 2 : 1;
+    tokens.push({
+      kind: match[2] != null ? 'strong' : 'code',
+      start,
+      end,
+      contentStart: start + markerLength,
+      contentEnd: end - markerLength,
+    });
+  }
+  return tokens;
+}
+
+function collectCellInlineMarkerRanges(
+  cell: { text: string; contentFrom: number; contentTo: number },
+): Array<{ from: number; to: number }> {
+  const text = cell.text.trim();
+  const tokens = matchInlineMarkdownTokens(text);
+  if (tokens.length === 0) return [];
+  const out: Array<{ from: number; to: number }> = [];
+  const base = cell.contentFrom;
+  for (const token of tokens) {
+    if (token.kind === 'break') {
+      out.push({ from: base + token.start, to: base + token.end });
+      continue;
+    }
+    out.push({ from: base + token.start, to: base + token.contentStart });
+    out.push({ from: base + token.contentEnd, to: base + token.end });
+  }
+  return out;
+}
+
+function mergeRanges(ranges: Array<{ from: number; to: number }>): Array<{ from: number; to: number }> {
+  const sorted = [...ranges].sort((a, b) => a.from - b.from || a.to - b.to);
+  const out: Array<{ from: number; to: number }> = [];
+  for (const span of sorted) {
+    const last = out[out.length - 1];
+    if (last && span.from <= last.to) {
+      last.to = Math.max(last.to, span.to);
+      continue;
+    }
+    out.push({ ...span });
+  }
+  return out;
 }
 
 export function parseMarkdownTable(text: string): MarkdownTableModel | null {
@@ -369,8 +519,22 @@ function escapeTableCell(text: string): string {
 }
 
 class MarkdownTableWidget extends WidgetType {
-  constructor(private readonly block: MarkdownTableBlock) {
+  constructor(
+    private readonly block: MarkdownTableBlock,
+    private readonly highlights: DocSearchRange[] = [],
+  ) {
     super();
+  }
+
+  updateDOM(dom: HTMLElement, view: EditorView, from: WidgetType): boolean {
+    const previous = from instanceof MarkdownTableWidget ? from : null;
+    if (!previous) return false;
+    if (previous.block.text !== this.block.text || previous.block.from !== this.block.from) {
+      return false;
+    }
+    if (sameSearchRanges(previous.highlights, this.highlights)) return true;
+    applyTableSearchHighlights(dom, this.block, this.highlights);
+    return true;
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -427,7 +591,7 @@ class MarkdownTableWidget extends WidgetType {
     thead.appendChild(headRow);
     table.appendChild(thead);
     this.block.model.header.forEach((cell, columnIndex) => {
-      headRow.appendChild(this.createCell(view, 'th', 0, columnIndex, cell.text, wrapper));
+      headRow.appendChild(this.createCell(view, 'th', 0, columnIndex, cell, wrapper));
     });
 
     const tbody = document.createElement('tbody');
@@ -436,7 +600,7 @@ class MarkdownTableWidget extends WidgetType {
       const tr = document.createElement('tr');
       tbody.appendChild(tr);
       row.forEach((cell, columnIndex) => {
-        tr.appendChild(this.createCell(view, 'td', rowIndex + 1, columnIndex, cell.text, wrapper));
+        tr.appendChild(this.createCell(view, 'td', rowIndex + 1, columnIndex, cell, wrapper));
       });
     });
 
@@ -452,7 +616,11 @@ class MarkdownTableWidget extends WidgetType {
   }
 
   eq(other: MarkdownTableWidget): boolean {
-    return this.block.text === other.block.text && this.block.from === other.block.from;
+    return (
+      this.block.text === other.block.text &&
+      this.block.from === other.block.from &&
+      sameSearchRanges(this.highlights, other.highlights)
+    );
   }
 
   private createControls(view: EditorView, root: HTMLElement): HTMLElement {
@@ -522,7 +690,7 @@ class MarkdownTableWidget extends WidgetType {
     tag: 'td' | 'th',
     rowIndex: number,
     columnIndex: number,
-    text: string,
+    model: MarkdownTableCell,
     root: HTMLElement,
   ): HTMLTableCellElement {
     const cell = document.createElement(tag);
@@ -530,8 +698,10 @@ class MarkdownTableWidget extends WidgetType {
     cell.spellcheck = false;
     cell.dataset.row = String(rowIndex);
     cell.dataset.column = String(columnIndex);
-    cell.dataset.sourceText = text;
-    renderInlineMarkdown(cell, text);
+    cell.dataset.sourceText = model.text;
+    const searchRanges = computeCellSearchRanges(model, this.highlights, this.block.from);
+    cell.dataset.searchHighlights = serializeSearchRanges(searchRanges);
+    renderInlineMarkdown(cell, model.text, [], searchRanges);
 
     if (tag === 'th') {
       const handle = document.createElement('span');
@@ -1083,7 +1253,12 @@ function rootOrSelf(cell: HTMLTableCellElement): Element {
 function renderTableCells(root: Element, active: HTMLTableCellElement | null): void {
   for (const cell of root.querySelectorAll<HTMLTableCellElement>('th, td')) {
     if (cell === active) continue;
-    renderInlineMarkdown(cell, cell.dataset.sourceText ?? '');
+    renderInlineMarkdown(
+      cell,
+      cell.dataset.sourceText ?? '',
+      [],
+      parseSearchRanges(cell.dataset.searchHighlights),
+    );
   }
   if (active) renderActiveCell(active);
 }
@@ -1107,45 +1282,175 @@ function isComposingTableCell(cell: HTMLTableCellElement): boolean {
   return cell.dataset.composing === 'true';
 }
 
+type RenderedCellSegment =
+  | { kind: 'text' | 'strong' | 'code'; text: string; renderedFrom: number; renderedTo: number }
+  | { kind: 'break'; renderedFrom: number; renderedTo: number };
+
+const SEARCH_HIGHLIGHT_CLASS = 'cm-doc-search-match';
+const SEARCH_ACTIVE_HIGHLIGHT_CLASS = 'cm-doc-search-match cm-doc-search-active';
+
 function renderInlineMarkdown(
   cell: HTMLTableCellElement,
   source: string,
   revealRanges: Array<{ from: number; to: number }> = [],
+  searchRanges: DocSearchRange[] = [],
 ): void {
   const handle = cell.querySelector('.cm-md-table-resize-handle');
   handle?.remove();
   cell.textContent = '';
   cell.dataset.revealRanges = serializeRevealRanges(revealRanges);
 
-  let pos = 0;
-  const pattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/gi;
-  for (const match of source.matchAll(pattern)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    if (start > pos) cell.appendChild(document.createTextNode(source.slice(pos, start)));
-    if (match[0].toLowerCase().startsWith('<br')) {
-      cell.appendChild(document.createElement('br'));
-      pos = end;
-      continue;
-    }
-    if (shouldRevealInlineMarkdown(start, end, revealRanges)) {
-      cell.appendChild(document.createTextNode(match[0]));
-      pos = end;
-      continue;
-    }
-    if (match[2] != null) {
-      const strong = document.createElement('strong');
-      strong.textContent = match[2];
-      cell.appendChild(strong);
-    } else if (match[3] != null) {
-      const code = document.createElement('code');
-      code.textContent = match[3];
-      cell.appendChild(code);
-    }
-    pos = end;
+  for (const segment of buildRenderedCellSegments(source, revealRanges)) {
+    appendRenderedCellSegment(cell, segment, searchRanges);
   }
-  if (pos < source.length) cell.appendChild(document.createTextNode(source.slice(pos)));
   if (handle) cell.appendChild(handle);
+}
+
+function buildRenderedCellSegments(
+  source: string,
+  revealRanges: Array<{ from: number; to: number }>,
+): RenderedCellSegment[] {
+  const segments: RenderedCellSegment[] = [];
+  let pos = 0;
+  let rendered = 0;
+
+  const pushText = (text: string): void => {
+    if (text.length === 0) return;
+    segments.push({ kind: 'text', text, renderedFrom: rendered, renderedTo: rendered + text.length });
+    rendered += text.length;
+  };
+
+  for (const token of matchInlineMarkdownTokens(source)) {
+    if (token.start > pos) pushText(source.slice(pos, token.start));
+    if (token.kind === 'break') {
+      segments.push({ kind: 'break', renderedFrom: rendered, renderedTo: rendered + 1 });
+      rendered += 1;
+    } else if (shouldRevealInlineMarkdown(token.start, token.end, revealRanges)) {
+      pushText(source.slice(token.start, token.end));
+    } else {
+      const text = source.slice(token.contentStart, token.contentEnd);
+      segments.push({ kind: token.kind, text, renderedFrom: rendered, renderedTo: rendered + text.length });
+      rendered += text.length;
+    }
+    pos = token.end;
+  }
+  if (pos < source.length) pushText(source.slice(pos));
+  return segments;
+}
+
+function appendRenderedCellSegment(
+  cell: HTMLTableCellElement,
+  segment: RenderedCellSegment,
+  searchRanges: DocSearchRange[],
+): void {
+  if (segment.kind === 'break') {
+    cell.appendChild(document.createElement('br'));
+    return;
+  }
+  const container =
+    segment.kind === 'strong'
+      ? document.createElement('strong')
+      : segment.kind === 'code'
+        ? document.createElement('code')
+        : null;
+
+  let cursor = segment.renderedFrom;
+  for (const range of sortedSearchRanges(searchRanges)) {
+    const from = Math.max(range.from, segment.renderedFrom);
+    const to = Math.min(range.to, segment.renderedTo);
+    if (to <= from) continue;
+    appendPlainText(container ?? cell, segment.text.slice(cursor - segment.renderedFrom, from - segment.renderedFrom));
+    const hit = document.createElement('span');
+    hit.className = range.active ? SEARCH_ACTIVE_HIGHLIGHT_CLASS : SEARCH_HIGHLIGHT_CLASS;
+    hit.textContent = segment.text.slice(from - segment.renderedFrom, to - segment.renderedFrom);
+    (container ?? cell).appendChild(hit);
+    cursor = to;
+  }
+  appendPlainText(
+    container ?? cell,
+    segment.text.slice(cursor - segment.renderedFrom),
+  );
+  if (container) cell.appendChild(container);
+}
+
+function appendPlainText(parent: Node, text: string): void {
+  if (text.length === 0) return;
+  parent.appendChild(document.createTextNode(text));
+}
+
+function sortedSearchRanges(ranges: DocSearchRange[]): DocSearchRange[] {
+  return [...ranges].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+function sameSearchRanges(a: DocSearchRange[], b: DocSearchRange[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (range, index) =>
+      range.from === b[index].from && range.to === b[index].to && range.active === b[index].active,
+  );
+}
+
+function computeCellSearchRanges(
+  model: MarkdownTableCell,
+  highlights: DocSearchRange[],
+  blockFrom: number,
+): DocSearchRange[] {
+  if (model.sourceFrom == null || model.sourceTo == null || highlights.length === 0) return [];
+  const cellFrom = blockFrom + model.sourceFrom;
+  const cellTo = blockFrom + model.sourceTo;
+  const out: DocSearchRange[] = [];
+  for (const range of highlights) {
+    const from = Math.max(range.from, cellFrom);
+    const to = Math.min(range.to, cellTo);
+    if (to <= from) continue;
+    out.push({
+      from: sourceOffsetToRenderedOffset(model.text, from - cellFrom, []),
+      to: sourceOffsetToRenderedOffset(model.text, to - cellFrom, []),
+      active: range.active,
+    });
+  }
+  return out;
+}
+
+function applyTableSearchHighlights(
+  root: HTMLElement,
+  block: MarkdownTableBlock,
+  highlights: DocSearchRange[],
+): void {
+  for (const cell of root.querySelectorAll<HTMLTableCellElement>('th, td')) {
+    const rowIndex = Number(cell.dataset.row);
+    const columnIndex = Number(cell.dataset.column);
+    if (!Number.isInteger(rowIndex) || !Number.isInteger(columnIndex)) continue;
+    const modelCell =
+      rowIndex === 0
+        ? block.model.header[columnIndex]
+        : block.model.rows[rowIndex - 1]?.[columnIndex];
+    if (!modelCell) continue;
+    const ranges = computeCellSearchRanges(modelCell, highlights, block.from);
+    cell.dataset.searchHighlights = serializeSearchRanges(ranges);
+    if (isComposingTableCell(cell) || document.activeElement === cell) continue;
+    renderInlineMarkdown(cell, cell.dataset.sourceText ?? '', [], ranges);
+  }
+}
+
+function serializeSearchRanges(ranges: DocSearchRange[]): string {
+  return ranges
+    .map((range) => `${range.from}:${range.to}${range.active ? ':a' : ''}`)
+    .join(',');
+}
+
+function parseSearchRanges(value: string | undefined): DocSearchRange[] {
+  if (!value) return [];
+  return value
+    .split(',')
+    .map((chunk) => {
+      const [from, to, flag] = chunk.split(':');
+      const fromNum = Number(from);
+      const toNum = Number(to);
+      if (!Number.isFinite(fromNum) || !Number.isFinite(toNum)) return null;
+      return { from: fromNum, to: toNum, active: flag === 'a' };
+    })
+    .filter((range): range is DocSearchRange => range != null);
 }
 
 function shouldRevealInlineMarkdown(

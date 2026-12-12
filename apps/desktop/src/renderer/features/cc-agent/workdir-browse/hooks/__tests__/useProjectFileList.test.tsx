@@ -37,8 +37,6 @@ describe('useProjectFileList', () => {
     _resetProjectFileListCache();
     mocks.listAllFiles.mockReset();
     mocks.listAllFiles.mockResolvedValue(listResult(['a.ts', 'src/b.ts']));
-    // hook 用 window.electronAPI 存在性判断 IPC 可用;实际调用走被 mock 的
-    // fileBrowserApiFor,这里只需要占位真值。
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       fileBrowser: { listAllFiles: () => undefined },
     };
@@ -80,7 +78,6 @@ describe('useProjectFileList', () => {
 
     rerender({ workdir: '/repo', enabled: false });
     rerender({ workdir: '/repo', enabled: true });
-    // fresh 缓存直接命中,不新增 IPC。
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
     expect(result.current.files).toEqual(['a.ts', 'src/b.ts']);
   });
@@ -101,13 +98,11 @@ describe('useProjectFileList', () => {
     await waitFor(() => expect(result.current.truncated).toBe(true));
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
-    // 31 秒后:普通 TTL 已过,但 truncated 快照仍然有效 → 不重拉。
     rerender({ workdir: '/big', enabled: false });
     vi.setSystemTime(new Date('2026-07-25T12:00:31Z'));
     rerender({ workdir: '/big', enabled: true });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
-    // 超过 5 分钟:truncated TTL 也过期 → 重拉。
     rerender({ workdir: '/big', enabled: false });
     vi.setSystemTime(new Date('2026-07-25T12:05:32Z'));
     rerender({ workdir: '/big', enabled: true });
@@ -122,10 +117,10 @@ describe('useProjectFileList', () => {
     act(() => {
       result.current.refresh();
     });
-    expect(mocks.listAllFiles).toHaveBeenCalledTimes(1); // 没有新扫描
+    expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
     rerender({ workdir: '/repo', enabled: true });
-    await waitFor(() => expect(mocks.listAllFiles).toHaveBeenCalledTimes(2)); // 缓存已失效 → 拉新
+    await waitFor(() => expect(mocks.listAllFiles).toHaveBeenCalledTimes(2));
   });
 
   it('refresh 在 enabled=true 时立即重拉(旧语义)', async () => {
@@ -144,12 +139,10 @@ describe('useProjectFileList', () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.error).toBe('RG_UNAVAILABLE');
 
-    // 清空筛选(enabled=false)再输入(enabled=true,缓存 30s 内命中):error 必须
-    // 还原,否则空 files + null error 会把"未索引"占位显示成"无匹配"。
     rerender({ workdir: '/remote', enabled: false });
     expect(result.current.error).toBe('RG_UNAVAILABLE');
     rerender({ workdir: '/remote', enabled: true });
-    expect(mocks.listAllFiles).toHaveBeenCalledTimes(1); // 缓存命中,无新 IPC
+    expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
     expect(result.current.error).toBe('RG_UNAVAILABLE');
     expect(result.current.files).toEqual([]);
   });
@@ -162,7 +155,6 @@ describe('useProjectFileList', () => {
     act(() => {
       result.current.refresh();
     });
-    // FilterResultList 只在 files 为空时显示"正在索引"占位,refresh 后必须清空。
     expect(result.current.files).toEqual([]);
 
     rerender({ workdir: '/repo', enabled: true });
@@ -177,14 +169,12 @@ describe('useProjectFileList', () => {
     const { result } = renderList({ workdir: '/repo', enabled: true });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
-    // 旧请求未完成时点刷新:必须发起第二次扫描(不 piggyback 已失效请求)。
     mocks.listAllFiles.mockResolvedValue(listResult(['fresh.ts']));
     act(() => {
       result.current.refresh();
     });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(2);
 
-    // 旧请求此刻才完成:其结果不得覆盖 state,最终展示的是新快照。
     await act(async () => {
       resolveOld(listResult(['stale.ts']));
       await Promise.resolve();
@@ -198,7 +188,6 @@ describe('useProjectFileList', () => {
       () => new Promise((_done, fail) => { rejectFetch = fail; }),
     );
     const first = renderList({ workdir: '/repo', enabled: true });
-    // 第二个实例在第一个 pending 时挂载:走 piggyback,不发新 IPC。
     const second = renderList({ workdir: '/repo', enabled: true });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
@@ -206,7 +195,6 @@ describe('useProjectFileList', () => {
       rejectFetch(new Error('boom'));
       await Promise.resolve();
     });
-    // 失败结果不进缓存,搭车方必须从 inflight 解析值拿到 error,而不是回读空缓存。
     await waitFor(() => expect(first.result.current.error).toContain('boom'));
     await waitFor(() => expect(second.result.current.error).toContain('boom'));
     expect(second.result.current.isLoading).toBe(false);
@@ -217,20 +205,16 @@ describe('useProjectFileList', () => {
     mocks.listAllFiles.mockImplementationOnce(
       () => new Promise((done) => { resolveOld = done; }),
     );
-    // X 发起请求(pending);Y 共享同一 cacheKey。
     const x = renderList({ workdir: '/repo', enabled: true });
     const y = renderList({ workdir: '/repo', enabled: true });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
-    // Y 触发 refresh:作废在途请求并发起新扫描。
     mocks.listAllFiles.mockResolvedValue(listResult(['fresh.ts']));
     act(() => {
       y.result.current.refresh();
     });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(2);
 
-    // 旧请求此刻完成:X 的回调因失效代数不匹配不能直接丢弃 —— 必须追上新请求,
-    // 否则 X 永久停在 isLoading(没有其它回调会再喂它)。
     await act(async () => {
       resolveOld(listResult(['stale.ts']));
       await Promise.resolve();
@@ -245,8 +229,6 @@ describe('useProjectFileList', () => {
     const { result, rerender } = renderList({ workdir: '/big', enabled: true });
     await waitFor(() => expect(result.current.truncated).toBe(true));
 
-    // truncated 快照 5 分钟 TTL 过期后重拉失败:回退缓存 files 时"结果过多"
-    // 标志不能静默消失 —— 列表仍是截断的。
     rerender({ workdir: '/big', enabled: false });
     vi.setSystemTime(new Date('2026-07-25T12:06:00Z'));
     mocks.listAllFiles.mockRejectedValueOnce(new Error('boom'));
@@ -264,18 +246,15 @@ describe('useProjectFileList', () => {
     const { result, rerender } = renderList({ workdir: '/repo', enabled: true });
     expect(mocks.listAllFiles).toHaveBeenCalledTimes(1);
 
-    // 拉取尚未完成时用户清空筛选并点了树刷新(失效缓存)。
     rerender({ workdir: '/repo', enabled: false });
     act(() => {
       result.current.refresh();
     });
-    // 在途请求此刻才完成:结果已因失效代数不匹配而不进缓存。
     await act(async () => {
       resolveFetch(listResult(['stale.ts']));
       await Promise.resolve();
     });
 
-    // 重新 enabled:缓存里没有可复用的快照 → 必须重新拉,而不是复用 stale.ts。
     mocks.listAllFiles.mockResolvedValue(listResult(['fresh.ts']));
     rerender({ workdir: '/repo', enabled: true });
     await waitFor(() => expect(result.current.files).toEqual(['fresh.ts']));

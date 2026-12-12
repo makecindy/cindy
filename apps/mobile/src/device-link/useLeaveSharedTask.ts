@@ -5,20 +5,20 @@ import { parseSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useSharedTaskConfirmation } from '@/session/useSharedTaskConfirmation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkActions } from './useDeviceLinkActions';
 import { useSharedTaskApi } from './useSharedTaskApi';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { markDeviceAccessRevoked } from './accessRevoked';
 import { revokedDevicesStore } from './revokedDevicesStore';
+import { notifySharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
 
-/** Exit directly from task details; cancelling never navigates or reloads the task. */
 export function useLeaveSharedTask({ deviceId, enabled, onLeft, onError }: {
   deviceId?: string; enabled: boolean; onLeft(): void; onError(message: string): void;
 }) {
   const { t } = useTranslation();
   const api = useSharedTaskApi();
   const confirmation = useSharedTaskConfirmation();
-  const { closeLink } = useDeviceLink();
+  const { closeLink } = useDeviceLinkActions();
   const pending = useRef<object | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -45,13 +45,14 @@ export function useLeaveSharedTask({ deviceId, enabled, onLeft, onError }: {
       if (!accepted || !current() || revokedDevicesStore.has(deviceId)) return;
       setBusy(true);
       await api.leave(peer.sharedTaskId);
+      notifySharedTaskMembershipChanged();
       if (!current()) return;
       markDeviceAccessRevoked(deviceId);
       closeLink(deviceId);
       remoteSessionStore.removeDevice(deviceId);
       onLeft();
     } catch (error) {
-      if (current()) onError(t(sharedTaskErrorKey(error)));
+      if (current()) onError(t(sharedTaskErrorKey(error, 'operation', api.transportPolicy?.())));
     } finally {
       if (pending.current === request) { pending.current = null; setBusy(false); }
     }

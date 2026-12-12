@@ -1,21 +1,24 @@
-/**
- * 远程 Agent 的本机会话句柄(控制端)。
- *
- * 对本机的 Maker / Session 来说，它就是一个普通的 AgentSessionHandle：方法调用经协议客户端
- * 交给对方电脑上真正运行的 Agent；同步读取的状态(用量、是否在跑、计划模式等)读本地镜像，
- * 镜像由对方事件流里的状态行更新；权限确认、问题与计划审阅由本机的交互回调回答。
- * 本机用户在确认卡上允许的文件 / 命令操作同时登记到执行器的权限上限里。
- */
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import fsp from 'node:fs/promises';
+import {
+  expandMessageContentSlashInvocation,
+  isTerminalAgentErrorEvent,
+  markSessionSendTerminal,
+  readSessionSendTerminalStatus,
+  MAIN_OWNED_SEND_CONTEXT,
+  TurnDispatchRejectedError,
+} from '@cindy/maker-core';
 
-import type { RemoteAgentMethod, RemoteAgentReply, RemoteAgentReverseRequest } from '@cindy/device-link';
+import { DeviceLinkError, type RemoteAgentMethod, type RemoteAgentReply, type RemoteAgentReverseRequest, type RemoteAgentTeardownReason } from '@cindy/device-link';
 import type {
   AgentEvent,
   AgentKind,
   AgentSessionHandle,
   AgentSessionTeardownOptions,
   BackgroundTaskSnapshot,
+  Capabilities,
   Effort,
+  EngineKind,
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
@@ -24,27 +27,38 @@ import type {
   UserMessage,
 } from '@cindy/maker-core';
 
+import { isClaudeLiveAccountRejection } from '../subscriptionAccountRejection';
+import { sharedTurnRejectionDiagnostic } from '../sharedTurnRejection';
 import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
-import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
-import { encodeSendOptions, encodeUserMessage } from '../wire';
-import { RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
+import { resolveExecutorShell } from '../executor/shell';
+import { describePermissionAction } from '@cindy/maker-shared';
+import {
+  hasProviderShareCredentialSessionApproval,
+  hasProviderShareCredentialTrustShare,
+  isProviderShareCredentialSessionApproval,
+  isProviderShareCredentialTrustShare,
+} from '../../../shared/providerShareCredentialConsent';
+import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
+import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
+import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
+import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 
 const MAX_REMEMBERED_SEND_CALLBACKS = 64;
 
-/** 对方运行的会话描述(open 成功时返回)。 */
 export interface RemoteStartedInfo {
   id: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   model: string;
   shadowDir: string;
-  /** Agent 主机上的虚拟镜像根。 */
   mirrorRoot?: string;
+  previousMirrorRoots?: string[];
   extraDirs?: string[];
   writableDirs?: string[];
   virtualWorkspace?: boolean;
+  imessageSendContext?: boolean;
   methods: string[];
   state: Record<string, unknown>;
   requestSessionId?: string;
@@ -54,7 +68,7 @@ export interface RemoteStartedInfo {
   codexProductPromptDelivery?: { threadId: string; historyHasProductPrompt: boolean };
 }
 
-export function parseStartedInfo(value: Record<string, unknown>, kind: AgentKind): RemoteStartedInfo {
+export function parseStartedInfo(value: Record<string, unknown>, kind: EngineKind): RemoteStartedInfo {
   const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
   const id = str(value.id);
   if (!id) throw new Error('[REMOTE_AGENT_INVALID] the other computer returned an invalid session');
@@ -65,7 +79,9 @@ export function parseStartedInfo(value: Record<string, unknown>, kind: AgentKind
     model: str(value.model) ?? '',
     shadowDir: str(value.shadowDir) ?? '',
     virtualWorkspace: value.virtualWorkspace === true,
+    imessageSendContext: value.imessageSendContext === true,
     ...(str(value.mirrorRoot) ? { mirrorRoot: str(value.mirrorRoot) } : {}),
+    previousMirrorRoots: Array.isArray(value.previousMirrorRoots) ? value.previousMirrorRoots.filter((item): item is string => typeof item === 'string') : [],
     extraDirs: Array.isArray(value.extraDirs) ? value.extraDirs.filter((item): item is string => typeof item === 'string') : [],
     writableDirs: Array.isArray(value.writableDirs) ? value.writableDirs.filter((item): item is string => typeof item === 'string') : [],
     methods: Array.isArray(value.methods) ? value.methods.filter((m): m is string => typeof m === 'string') : [],
@@ -82,20 +98,21 @@ export function parseStartedInfo(value: Record<string, unknown>, kind: AgentKind
   };
 }
 
-/** 单消费者事件队列。 */
 class EventQueue implements AsyncIterable<AgentEvent> {
-  private readonly items: AgentEvent[] = [];
+  private readonly items: Array<AgentEvent | (() => AgentEvent[])> = [];
   private waiter: (() => void) | null = null;
   private ended = false;
+  private finalEvent: (() => AgentEvent | undefined) | undefined;
 
-  push(event: AgentEvent): void {
+  push(event: AgentEvent | (() => AgentEvent[])): void {
     if (this.ended) return;
     this.items.push(event);
     this.waiter?.();
     this.waiter = null;
   }
 
-  end(): void {
+  end(finalEvent?: () => AgentEvent | undefined): void {
+    this.finalEvent = finalEvent;
     this.ended = true;
     this.waiter?.();
     this.waiter = null;
@@ -104,10 +121,17 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> {
     for (;;) {
       if (this.items.length) {
-        yield this.items.shift()!;
+        const item = this.items.shift()!;
+        if (typeof item === 'function') yield* item();
+        else yield item;
         continue;
       }
-      if (this.ended) return;
+      if (this.ended) {
+        const event = this.finalEvent?.();
+        this.finalEvent = undefined;
+        if (event) yield event;
+        return;
+      }
       await new Promise<void>((resolve) => {
         this.waiter = resolve;
       });
@@ -115,15 +139,10 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   }
 }
 
-/** 工具名(含 Claude Code 的 Cindy 工具前缀)到执行器操作的对应；用于登记本机用户的批准。 */
 const EXEC_TOOLS = new Set(['bash', 'powershell', 'exec', 'exec_command', 'shell', 'commandexecution']);
 const WRITE_TOOLS = new Set(['write', 'edit', 'multiedit', 'notebookedit', 'apply_patch', 'filechange', 'file_change']);
 const READ_TOOLS = new Set(['read', 'grep', 'find', 'ls', 'glob']);
 
-/**
- * Codex 的命令确认给的是 `/bin/zsh -lc 'cmd'` 这样的完整命令行，而 exec-server 收到的是
- * argv；两边都还原成 shell 里实际执行的那段脚本再比对。
- */
 export function innerShellScript(command: string): string {
   const match = /^(?:\S*\/)?(?:ba|z|da|k)?sh -l?c '((?:[^']|'\\'')*)'$/.exec(command.trim());
   return match ? match[1].replace(/'\\''/g, "'") : command;
@@ -132,10 +151,33 @@ export function innerShellScript(command: string): string {
 export function approvalActionsFor(
   request: InteractionRequest,
   workspace: ExecutorWorkspace,
+  pluginEngine = false,
+  cwd = workspace.workingDir,
 ): ExecutorAction[] {
   if (request.kind !== 'permission') return [];
-  const name = request.toolName.replace(/^mcp__cindy_exec__/, '').toLowerCase();
   const input = request.input ?? {};
+  if (pluginEngine) {
+    const action = describePermissionAction(request.toolName, input);
+    const tool = request.toolName.toLowerCase();
+    if (tool === 'bash' && action.kind === 'command' && action.preview === input.command) {
+      return [{
+        kind: 'exec',
+        command: workspace.mapCommand(action.preview, resolveExecutorShell().dialect),
+        cwd,
+      }];
+    }
+    const reads = tool === 'read';
+    if (!reads && tool !== 'write' && tool !== 'edit' && tool !== 'notebookedit') return [];
+    const target = tool === 'notebookedit' ? input.notebook_path : input.file_path;
+    if (action.kind !== (reads ? 'file-read' : 'file-write') || action.preview !== target) return [];
+    try {
+      const path = workspace.resolve(action.preview, cwd);
+      return reads ? [{ kind: 'read', path, exactFileApproval: true }] : [{ kind: 'write', path }];
+    } catch {
+      return [];
+    }
+  }
+  const name = request.toolName.replace(/^mcp__cindy_exec__/, '').toLowerCase();
   const actions: ExecutorAction[] = [];
   if (EXEC_TOOLS.has(name)) {
     const raw = input.command;
@@ -145,14 +187,12 @@ export function approvalActionsFor(
     const cwd = typeof input.cwd === 'string' ? workspace.resolve(input.cwd) : workspace.workingDir;
     if (command) actions.push({ kind: 'exec', command: workspace.mapCommand(innerShellScript(command)), cwd });
   }
-  // Codex 的改文件确认：逐个目标路径登记。
   if (Array.isArray(input.changes)) {
     for (const change of input.changes as Array<{ path?: unknown }>) {
       if (typeof change?.path !== 'string' || !change.path) continue;
       try {
         actions.push({ kind: 'write', path: workspace.resolve(change.path) });
       } catch {
-        // 路径不合法时不登记。
       }
     }
   }
@@ -161,88 +201,263 @@ export function approvalActionsFor(
     .find((value): value is string => typeof value === 'string' && value.length > 0);
   if (target && (WRITE_TOOLS.has(name) || READ_TOOLS.has(name))) {
     try {
-      actions.push({ kind: WRITE_TOOLS.has(name) ? 'write' : 'read', path: workspace.resolve(target) });
+      actions.push({ kind: READ_TOOLS.has(name) ? 'read' : 'write', path: workspace.resolve(target) });
     } catch {
-      // 路径不合法时不登记。
     }
   }
-  // 受邀者任务里本机提供的 WebFetch：登记批准过的地址。
   if (name === 'webfetch' && typeof input.url === 'string' && input.url.trim()) {
     actions.push({ kind: 'fetch', url: input.url.trim() });
   }
   return actions;
 }
 
+export interface RemoteAgentLink {
+  guardRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
+  live(): Promise<RemoteAgentRunClient | null>;
+  ensure(): Promise<RemoteAgentRunClient>;
+  begin(): () => void;
+  close(mode: 'close' | 'detach', reason: RemoteAgentTeardownReason): Promise<void>;
+}
+
+export function fixedRemoteAgentLink(client: RemoteAgentRunClient): RemoteAgentLink {
+  return {
+    live: async () => client,
+    ensure: async () => client,
+    begin: () => () => undefined,
+    close: (mode, reason) => client.close(mode, reason),
+  };
+}
+
+export interface SharedLiveQuotaRejection {
+  readonly callId: string;
+  readonly error: RemoteAgentRemoteError;
+}
+
+export interface SharedReconnectSendEvidence {
+  handedToTransport: boolean;
+  captureLiveQuota?: 'initial' | 'replacement';
+  assertBeforeWrite?(): void;
+  liveQuotaRejection?: SharedLiveQuotaRejection;
+  failure?: { kind: 'preparation' | 'rejected' | 'not-written' | 'unconfirmed'; error: unknown };
+}
+
 export interface RemoteHandleDeps {
-  client: RemoteAgentRunClient;
+  runtimeSelectionDeviceId?: string;
+  sharedReconnectSendEvidence?(): SharedReconnectSendEvidence | undefined;
+  getExecutorCwd?(): string;
+  link?: RemoteAgentLink;
+  client?: RemoteAgentRunClient;
   started: RemoteStartedInfo;
   workspace: ExecutorWorkspace;
   recordApproval(action: ExecutorAction): void;
-  /** 用户停止或关闭时立即收起本机确认，不等远端 RPC 返回。 */
   cancelPendingConfirmations?(): void;
+  onAbort?(): void;
   onInvalidResumeSession?: (expectedSdkSessionId: string) => Promise<boolean>;
-  /** 读本机图片(随消息带给对方)。 */
   readImage?: (path: string) => Promise<Buffer>;
-  /** 改写来自对方的事件(如把 Cindy 工具名换回 Agent 自带工具名)。 */
   mapEvent?: (event: AgentEvent) => AgentEvent;
   newId(): string;
-  /** 权限档 / 附加目录等变化时同步给执行器。 */
   onPermissionMode?: (mode: string) => void;
   onPlanMode?: (enabled: boolean) => void;
-  onExtraDirs?: (dirs: string[]) => void;
-  /** 可写目录变化时同步给执行器(在对方确认成功后调用，保持两边一致)。 */
+  onExtraDirs?: (dirs: string[], libraryRoot?: string | null) => void;
   onWritableDirs?: (dirs: string[]) => void;
-  /** 本机 MCP 身份引用的 vendorOptions 同步更新。 */
   onVendorOptions?: (patch: Record<string, unknown>) => void;
-  /** 句柄关闭后释放本机资源(执行器、MCP 身份等)。 */
+  onModel?: (model: string, opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null }) => void;
+  onEffort?: (effort: Effort) => void;
+  onFastMode?: (enabled: boolean | 'ultrafast') => void;
+  onThinkingEnabled?: (enabled: boolean) => void;
+  onAutoReviewFallback?: () => void;
   dispose(): Promise<void>;
-  /** 供应商组(分享的人)：这次发送要不要告诉对方开始新的一轮(用户亲自接手过)。 */
+  log?: { warn(message: string, meta?: Record<string, unknown>): void };
   takeGroupNewRound?(): boolean;
+  listLocalBackgroundTasks?(): BackgroundTaskSnapshot[];
+  stopLocalBackgroundTask?(taskId: string): boolean;
+  findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
+  peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
+  expandSlashInvocation?: (text: string) => Promise<string | null>;
 }
 
-/** 本机自己发起的确认的内容(确认卡上显示的工具、参数与说明)。 */
-export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'>;
+export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'> & {
+  onTrustShare?: () => Promise<void>;
+};
 
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
   onEvent(event: unknown): void;
+  forkReadProjection(): RemoteEventProjection;
+  emitLocalEvent(event: AgentEvent): void;
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest): Promise<RemoteAgentReply> | null;
-  onClosed(reason: string, message?: string): void;
-  /**
-   * 本机自己发起的确认(不是 Agent 发来的)：走与 Agent 确认同一个确认卡通道，桌面、手机远控与 IM 都能
-   * 处理。只有本机提供了凭证授权建议的确认卡能返回会话级允许；交互还没接上或任务已结束时按拒绝处理。
-   */
+  onClosed(reason: string, message?: string, runId?: string): void;
+  onInterrupted(close: { reason: string; runId: string; endedRun?: 'native' | 'manual' }, onUnsettled?: () => void): void;
+  onIdleReclaimed(onDrained: (unfinished: boolean) => void): void;
+  afterQueuedEvents(onDrained: () => void): void;
+  hasActiveTurn(): boolean;
   confirm(request: LocalConfirmation, signal?: AbortSignal): Promise<ExecutorConfirmation>;
+  readState(): Readonly<Record<string, unknown>>;
+  isQuiet(): boolean;
+  onReconnected(started: RemoteStartedInfo): void;
+  notifyResumeLost(): void;
 }
 
 export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHandleController {
-  const { client, started } = deps;
+  const { started } = deps;
+  let imessageSendContext = started.imessageSendContext === true;
+  const link = deps.link ?? fixedRemoteAgentLink(deps.client!);
   const queue = new EventQueue();
   const projection = new RemoteEventProjection(deps.workspace);
   let state: Record<string, unknown> = { ...started.state };
+  const eventSource: AgentKind | undefined = started.agentKind === 'acp' ? undefined : started.agentKind;
   let resolver: InteractionResolver | null = null;
+  const capabilityListeners = new Set<(capabilities: Capabilities) => void>();
+  const notifyCapabilitiesIfChanged = (previous: unknown, next: unknown, force = false) => {
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return;
+    if (capabilityListeners.size === 0) return;
+    if (!force && JSON.stringify(previous) === JSON.stringify(next)) return;
+    const caps = next as Capabilities;
+    for (const listener of capabilityListeners) {
+      try {
+        listener(caps);
+      } catch {
+      }
+    }
+  };
   let disposed = false;
+  let teardownRequested = false;
+  let disposal: Promise<void> | null = null;
   const sendCallbacks = new Map<string, {
     onTranscriptUserEntry?: (entryId: string) => void | Promise<void>;
     onInteractionStateChange?: (state: 'waiting' | 'resolved' | 'cancelled') => void;
   }>();
   const readImage = deps.readImage ?? ((file: string) => fsp.readFile(file));
-  const supported = new Set(started.methods);
+  let supported = new Set(started.methods);
+  let carriedUsage: unknown;
+  let rewindPending = false;
+  let terminalOwnership = new RemoteTurnTerminalOwnership();
+  let sendOwnerOptions: SendOptions | undefined;
+  let terminalEventDelivered = false;
+  let liveQuotaProgress: { callId: string; observed: boolean; cancelled?: true; deferredAccountError?: AgentEvent } | undefined;
+  let abortRequested = false;
+  let activeTurn = state.turnRunning === true;
+  let interruption = 0;
+  let lastCloseDiagnostic: { reason: string; runId?: string; recoveryReason?: string } | null = null;
 
-  const dispose = async () => {
-    if (disposed) return;
-    disposed = true;
-    for (const projected of projection.flush()) queue.push(projected);
-    queue.end();
-    await deps.dispose().catch(() => undefined);
+  const hasActiveProductTurn = () => !abortRequested
+    && (readSessionSendTerminalStatus(sendOwnerOptions) === 'unsettled' || activeTurn);
+
+  const claude = started.agentKind === 'claude-code';
+  const accountErrorMessage = (event?: AgentEvent): string | undefined => {
+    const message = (event?.data as { message?: unknown } | null)?.message;
+    return typeof message === 'string' ? message : undefined;
   };
 
-  const call = (method: RemoteAgentMethod, ...args: unknown[]) => client.call(method, args);
+  const isDeferredPreDispatchAccountError = (event: AgentEvent): boolean => {
+    if (!isTerminalAgentErrorEvent(event)) return false;
+    const data = event.data as { code?: unknown; message?: unknown } | null;
+    if (claude) {
+      const message = accountErrorMessage(event);
+      if (!message) return false;
+      const code = typeof data?.code === 'string' ? data.code : /^\[([A-Z_]+)\]/.exec(message)?.[1];
+      return code !== undefined && code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && isClaudeLiveAccountRejection({ code, message });
+    }
+    return data?.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+      || (typeof data?.message === 'string' && data.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]'));
+  };
+
+  const deliverRemoteEvent = (input: AgentEvent): void => {
+    if (disposed) return;
+    let typed = input;
+    const currentTerminal = terminalOwnership.observe(typed);
+    const productProgress = startsRemoteProductTurn(typed);
+    if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
+    if (terminalEventDelivered && productProgress) {
+      abortRequested = false;
+      terminalEventDelivered = false;
+      activeTurn = true;
+    }
+    if (currentTerminal) terminalEventDelivered = true;
+    if (typed.type === 'image' && typed.source === 'codex'
+      && (typed.data as { kind?: unknown } | null)?.kind === 'generation') {
+      typed = { ...typed, data: { ...(typed.data as object), pathOrigin: 'remote-agent' } };
+    }
+    if (currentTerminal) activeTurn = false;
+    if (currentTerminal && typed.type === 'done') rewindPending = false;
+    for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
+  };
+
+  const dispose = (finalEvent?: () => AgentEvent | undefined): Promise<void> => {
+    if (disposal) return disposal;
+    disposed = true;
+    capabilityListeners.clear();
+    activeTurn = false;
+    state = { ...state, turnRunning: false, preparing: false };
+    for (const projected of projection.flush()) queue.push(projected);
+    queue.end(() => {
+      try { return finalEvent?.(); }
+      finally { sendOwnerOptions = undefined; }
+    });
+    disposal = Promise.resolve().then(() => deps.dispose());
+    return disposal;
+  };
+
+  const teardown = async (mode: 'close' | 'detach', opts?: AgentSessionTeardownOptions) => {
+    teardownRequested = true;
+    activeTurn = false;
+    deps.cancelPendingConfirmations?.();
+    const reason = opts?.reason ?? 'navigation';
+    const wireReason: RemoteAgentTeardownReason = reason;
+    if (reason === 'account-boundary') {
+      const [remote, local] = await Promise.allSettled([
+        Promise.resolve().then(() => link.close(mode, wireReason)),
+        dispose(),
+      ]);
+      if (remote.status === 'rejected') {
+        deps.log?.warn('remote agent: account-boundary close notification failed', {
+          error: String(remote.reason),
+        });
+      }
+      if (local.status === 'rejected') throw local.reason;
+      return;
+    }
+    try {
+      await link.close(mode, wireReason);
+    } catch (error) {
+      deps.log?.warn('remote agent: close notification failed', { reason, error: String(error) });
+    } finally {
+      await dispose();
+    }
+  };
+
+  const call = async (method: RemoteAgentMethod, ...args: unknown[]) => {
+    const end = link.begin();
+    try {
+      return await (await link.ensure()).call(method, args);
+    } finally {
+      end();
+    }
+  };
+  const callIfLive = async (method: RemoteAgentMethod, ...args: unknown[]): Promise<boolean> => {
+    const end = link.begin();
+    try {
+      const live = await link.live();
+      if (!live) return false;
+      await live.call(method, args);
+      return true;
+    } finally {
+      end();
+    }
+  };
+
+  let confirmedExtraDirs: {
+    client: RemoteAgentRunClient;
+    dirs: string[];
+    root: string | null | undefined;
+  } | undefined;
+  const clientsWithUnconfirmedExtraDirs = new WeakSet<RemoteAgentRunClient>();
+  let extraDirsSequence = 0;
+  let pendingExtraDirs = 0;
 
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
     const encoded = await encodeSendOptions(opts, readImage);
-    if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
     const wireMessage = await encodeUserMessage(message, readImage);
     const projectMessage = (wire: typeof wireMessage) => {
       if (typeof wire.content === 'string') wire.content = deps.workspace.mapTextForAgent(wire.content);
@@ -252,8 +467,24 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         return block;
       });
     };
-    projectMessage(wireMessage);
-    if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
+    const evidence = method === 'send' ? deps.sharedReconnectSendEvidence?.() : undefined;
+    let client: RemoteAgentRunClient;
+    try {
+      client = await link.ensure();
+    } catch (error) {
+      if (method !== 'send' || opts?.origin?.kind === 'goal' || !isRetryableLinkError(error)
+        || (error instanceof RemoteAgentRemoteError && error.phase === 'start')) throw error;
+      if (evidence) evidence.failure = { kind: 'preparation', error };
+      deps.log?.warn('remote agent: connection preparation failed before turn dispatch', { error: String(error) });
+      throw new TurnDispatchRejectedError(error instanceof Error ? error.message : String(error), { cause: error });
+    }
+    const origins = [opts?.turnPermissionPolicy?.origin, opts?.[MAIN_OWNED_SEND_CONTEXT]?.origin];
+    if (!imessageSendContext && origins.some(origin => origin?.kind === 'im' && origin.channel === 'imessage')) {
+      throw new RemoteAgentRemoteError({
+        code: 'REMOTE_AGENT_PEER_TOO_OLD',
+        message: '[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to preserve iMessage permissions.',
+      });
+    }
     const callId = deps.newId();
     if (encoded.onTranscriptUserEntry || encoded.onInteractionStateChange) {
       sendCallbacks.set(callId, {
@@ -264,11 +495,245 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         sendCallbacks.delete(sendCallbacks.keys().next().value as string);
       }
     }
-    await client.callWithId(callId, method, [wireMessage, encoded.wire]);
+    if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
+    if (deps.expandSlashInvocation) {
+      wireMessage.content = await expandMessageContentSlashInvocation(wireMessage.content, deps.expandSlashInvocation);
+    }
+    const localBackgroundNotice = method === 'send'
+      ? deps.peekReconnectLocalBackgroundJobsNote?.()
+      : undefined;
+    if (localBackgroundNotice) {
+      if (typeof wireMessage.content === 'string') {
+        wireMessage.content = wireMessage.content
+          ? `${wireMessage.content}\n\n${localBackgroundNotice.note}`
+          : localBackgroundNotice.note;
+      } else {
+        wireMessage.content = [...wireMessage.content, { type: 'text', text: localBackgroundNotice.note }];
+      }
+    }
+    projectMessage(wireMessage);
+    if (encoded.wire.cindy?.autoReviewSourceContent) projectMessage(encoded.wire.cindy.autoReviewSourceContent);
+    const beforeInterruption = interruption;
+    const previousOwnerOptions = sendOwnerOptions;
+    if (method === 'send') {
+      const previousActive = hasActiveProductTurn();
+      terminalOwnership.beginSend(previousActive || abortRequested, callId, previousActive, abortRequested);
+      sendOwnerOptions = opts;
+      abortRequested = false;
+      terminalEventDelivered = false;
+      activeTurn = true;
+    }
+    try {
+      await client.callWithId(callId, method, [wireMessage, encoded.wire], opts?.signal,
+        evidence && (() => {
+          evidence.assertBeforeWrite?.();
+          evidence.handedToTransport = true;
+          if (evidence.captureLiveQuota === 'initial') liveQuotaProgress = { callId, observed: false };
+        }), undefined, evidence?.captureLiveQuota === 'replacement');
+      if (method === 'send') {
+        terminalOwnership.acceptSend(callId);
+        localBackgroundNotice?.consume();
+      }
+    } catch (error) {
+      const rejectedByHost = error instanceof RemoteAgentRemoteError && error.phase !== 'start';
+      const quotaRejected = rejectedByHost && (claude ? isClaudeLiveAccountRejection(error.info)
+        : error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE')
+        && beforeInterruption === interruption && terminalOwnership.isDispatchCurrent(callId) && !terminalEventDelivered
+        && liveQuotaProgress?.callId === callId && !liveQuotaProgress.observed && !liveQuotaProgress.cancelled
+        && (!claude || (!opts?.signal?.aborted && (!liveQuotaProgress.deferredAccountError
+          || accountErrorMessage(liveQuotaProgress.deferredAccountError) === error.info.message)))
+        && evidence?.handedToTransport && evidence.captureLiveQuota === 'initial';
+      if (quotaRejected) {
+        if (liveQuotaProgress) liveQuotaProgress.deferredAccountError = undefined;
+        evidence.liveQuotaRejection = { callId, error };
+      }
+      const rejected = quotaRejected || (error instanceof RemoteAgentRemoteError && error.info.code === 'TURN_DISPATCH_REJECTED');
+      if (evidence?.handedToTransport
+        && (evidence.captureLiveQuota !== 'initial' || quotaRejected || !rejectedByHost)) {
+        const linkError = error instanceof Error ? error.cause : undefined;
+        const notWritten = linkError instanceof DeviceLinkError && linkError.inFlight === false;
+        evidence.failure = { kind: rejected ? 'rejected' : notWritten ? 'not-written' : 'unconfirmed', error };
+      }
+      if (method !== 'send' || beforeInterruption === interruption) {
+        if (method === 'send') {
+          if (sendOwnerOptions === opts && terminalOwnership.isDispatchCurrent(callId)
+            && !disposed && !teardownRequested) {
+            const previous = rejected ? terminalOwnership.rejectSend(callId) : undefined;
+            abortRequested = abortRequested || previous?.aborted === true;
+            activeTurn = !abortRequested && previous?.active === true;
+            terminalEventDelivered = previous?.terminal === true;
+            sendOwnerOptions = previousOwnerOptions;
+          }
+          if (rejected) {
+            throw new TurnDispatchRejectedError(error.message, {
+              cause: error,
+              diagnostic: sharedTurnRejectionDiagnostic(error.message),
+            });
+          }
+        }
+        throw error;
+      }
+    } finally {
+      if (liveQuotaProgress?.callId === callId) {
+        const deferred = liveQuotaProgress.deferredAccountError;
+        liveQuotaProgress = undefined;
+        if (deferred && !disposed) deliverRemoteEvent(deferred);
+      }
+    }
   }
 
-  const optional = <K extends keyof AgentSessionHandle>(method: RemoteAgentMethod, fn: AgentSessionHandle[K]) =>
-    (supported.has(method) ? { [method]: fn } : {}) as Partial<AgentSessionHandle>;
+  async function sendLikeTracked(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
+    const end = link.begin();
+    try {
+      await sendLike(method, message, opts);
+    } finally {
+      end();
+    }
+  }
+
+  const optionalMethods: Partial<Record<Exclude<RemoteAgentMethod, 'send' | 'steer' | 'abort' | 'setVendorOptions'>, unknown>> = {
+    requestGracefulStop: async () => {
+      await callIfLive('requestGracefulStop');
+    },
+    setModel: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1]) => {
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        const { remoteRuntimeWireModelId, assertScheduledModelCurrent, ...settings } = opts ?? {};
+        const receipt = live && await live.call('setModel', [model, opts && settings], assertScheduledModelCurrent);
+        if (opts?.remoteRuntimeAxes) {
+          assertRemoteRuntimeSelectionReceipt(receipt, {
+            deviceId: deps.runtimeSelectionDeviceId, providerId: opts.providerId, requestedModel: model,
+            wireModelId: remoteRuntimeWireModelId, ...opts.remoteRuntimeAxes,
+          });
+          if (opts.remoteRuntimeAxes.effort !== null) deps.onEffort?.(opts.remoteRuntimeAxes.effort);
+          deps.onFastMode?.(opts.remoteRuntimeAxes.fastMode);
+        } else if (!live) {
+          state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
+        }
+      } finally {
+        end();
+      }
+      deps.onModel?.(model, opts);
+      if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
+    },
+    requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        return live ? (await live.call('requiresModelSwitchRebuild', [model, opts])) === true : Boolean(opts?.remoteRuntimeAxes);
+      } finally {
+        end();
+      }
+    },
+    previewModelSwitch: (async (model: string, opts?: { providerId?: string | null }) =>
+      call('previewModelSwitch', model, opts)) as AgentSessionHandle['previewModelSwitch'],
+    setPermissionMode: async (mode: string) => {
+      await callIfLive('setPermissionMode', mode);
+      deps.onPermissionMode?.(mode);
+    },
+    setEffort: async (effort: Effort) => {
+      if (!await callIfLive('setEffort', effort)) state = { ...state, effort };
+      deps.onEffort?.(effort);
+    },
+    setFastMode: async (enabled: boolean | 'ultrafast') => {
+      if (!await callIfLive('setFastMode', enabled)) state = { ...state, fastMode: enabled };
+      deps.onFastMode?.(enabled);
+    },
+    setPlanMode: async (enabled: boolean) => {
+      if (!await callIfLive('setPlanMode', enabled)) {
+        state = {
+          ...state,
+          planMode: enabled,
+          ...('executionPlanMode' in state ? { executionPlanMode: enabled } : {}),
+        };
+      }
+      deps.onPlanMode?.(enabled);
+    },
+    setThinkingEnabled: async (enabled: boolean) => {
+      await callIfLive('setThinkingEnabled', enabled);
+      deps.onThinkingEnabled?.(enabled);
+    },
+    setExtraDirs: async (
+      dirs: string[],
+      libraryRoot?: string | null,
+      _remote?: Parameters<NonNullable<AgentSessionHandle['setExtraDirs']>>[2],
+      options?: Parameters<NonNullable<AgentSessionHandle['setExtraDirs']>>[3],
+    ) => {
+      deps.onExtraDirs?.(dirs, libraryRoot);
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        if (!live) {
+          confirmedExtraDirs = undefined;
+          return;
+        }
+        const virtualDirs = deps.workspace.virtualizeDirs(dirs);
+        const virtualRoot = libraryRoot ? deps.workspace.virtualizeDirs([libraryRoot])[0] : null;
+        if (!options?.rollback && confirmedExtraDirs?.client === live
+          && confirmedExtraDirs.root === virtualRoot
+          && confirmedExtraDirs.dirs.length === virtualDirs.length
+          && confirmedExtraDirs.dirs.every((dir, index) => dir === virtualDirs[index])) return;
+
+        confirmedExtraDirs = undefined;
+        const sequence = ++extraDirsSequence;
+        const canConfirm = pendingExtraDirs++ === 0;
+        let dispatched = false;
+        try {
+          await live.callWithId(deps.newId(), 'setExtraDirs', [virtualDirs, virtualRoot], undefined, () => {
+            dispatched = true;
+          });
+          if (canConfirm && sequence === extraDirsSequence && !clientsWithUnconfirmedExtraDirs.has(live)) {
+            confirmedExtraDirs = { client: live, dirs: virtualDirs, root: virtualRoot };
+          }
+        } catch (error) {
+          const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
+          const notWritten = transport instanceof DeviceLinkError && transport.inFlight === false;
+          if (dispatched && !notWritten && !(error instanceof RemoteAgentRemoteError)) {
+            clientsWithUnconfirmedExtraDirs.add(live);
+          }
+          throw error;
+        } finally {
+          pendingExtraDirs -= 1;
+        }
+      } finally {
+        end();
+      }
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      await callIfLive('setWritableDirs', deps.workspace.virtualizeDirs(dirs));
+      deps.onWritableDirs?.(dirs);
+    },
+    stopBackgroundTask: async (taskId: string) => {
+      if (deps.stopLocalBackgroundTask?.(taskId)) return;
+      if (!supported.has('stopBackgroundTask')) {
+        throw Object.assign(new Error("Capability 'stopBackgroundTask' not supported"), {
+          name: 'NotSupportedError',
+          capability: 'stopBackgroundTask',
+        });
+      }
+      await callIfLive('stopBackgroundTask', taskId);
+    },
+    resumeBackgroundTask: async (taskId: string, message: string, childId?: string) => {
+      await call('resumeBackgroundTask', taskId, message, childId);
+    },
+    compactSession: (async (instructions?: string) =>
+      call('compactSession', instructions)) as AgentSessionHandle['compactSession'],
+    getContextUsage: (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage'],
+    getCodexContextWindowInfo: (async () =>
+      call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo'],
+    useCindyAutoReviewFallback: async () => {
+      await callIfLive('useCindyAutoReviewFallback');
+      deps.onAutoReviewFallback?.();
+    },
+    previewRewindFiles: (async (userUuid: string) =>
+      call('previewRewindFiles', userUuid)) as AgentSessionHandle['previewRewindFiles'],
+    commitRewindFiles: (async (userUuid: string, priorAssistantUuid: string, opts?: unknown) => {
+      const result = await call('commitRewindFiles', userUuid, priorAssistantUuid, opts ?? null);
+      rewindPending = true;
+      return result;
+    }) as AgentSessionHandle['commitRewindFiles'],
+  };
 
   const handle: AgentSessionHandle = {
     get id() {
@@ -278,6 +743,16 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       return typeof state.requestSessionId === 'string' ? state.requestSessionId : started.requestSessionId;
     },
     agentKind: started.agentKind,
+    get negotiatedCapabilities() {
+      const value = state.negotiatedCapabilities;
+      return value && typeof value === 'object' && !Array.isArray(value) ? value as Capabilities : undefined;
+    },
+    onCapabilitiesChange: (listener) => {
+      capabilityListeners.add(listener);
+      return () => {
+        capabilityListeners.delete(listener);
+      };
+    },
     get model() {
       return typeof state.model === 'string' ? state.model : started.model;
     },
@@ -297,29 +772,31 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       return Array.isArray(state.disabledSkillPaths) ? state.disabledSkillPaths as string[] : undefined;
     },
 
-    send: (message, opts) => sendLike('send', message, opts),
-    steer: (message, opts) => sendLike('steer', message, opts),
+    send: (message, opts) => sendLikeTracked('send', message, opts),
+    steer: (message, opts) => sendLikeTracked('steer', message, opts),
     abort: async () => {
+      terminalOwnership.abort();
+      if (claude && liveQuotaProgress) liveQuotaProgress.cancelled = true;
+      abortRequested = true;
+      activeTurn = false;
       deps.cancelPendingConfirmations?.();
-      await call('abort');
+      deps.onAbort?.();
+      await callIfLive('abort');
     },
-    close: async (opts?: AgentSessionTeardownOptions) => {
-      deps.cancelPendingConfirmations?.();
-      try {
-        await client.close('close', opts?.reason ?? 'navigation');
-      } finally {
-        await dispose();
-      }
-    },
-    detach: async (opts?: AgentSessionTeardownOptions) => {
-      deps.cancelPendingConfirmations?.();
-      try {
-        await client.close('detach', opts?.reason ?? 'navigation');
-      } finally {
-        await dispose();
-      }
-    },
+    guardRemoteRunForArchive: (runId, phase) => link.guardRunForArchive?.(runId, phase) === true,
+    close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),
+    detach: (opts?: AgentSessionTeardownOptions) => teardown('detach', opts),
     events: () => queue,
+    getCloseDiagnostics: () => ({
+      remote: true,
+      disposed,
+      teardownRequested,
+      abortRequested,
+      terminalEventDelivered,
+      remoteCloseReason: lastCloseDiagnostic?.reason ?? null,
+      remoteRunId: lastCloseDiagnostic?.runId ?? null,
+      remoteRecoveryReason: lastCloseDiagnostic?.recoveryReason ?? null,
+    }),
     getUsageSnapshot: () => (state.usage && typeof state.usage === 'object'
       ? state.usage as UsageSnapshot
       : { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
@@ -330,76 +807,89 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     isPreparingUserTurn: () => state.preparing === true,
     getCurrentTurnId: () => (typeof state.currentTurnId === 'string' ? state.currentTurnId : null),
     getPlanMode: () => (typeof state.planMode === 'boolean' ? state.planMode : null),
-    getExecutionPlanMode: () => (typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null),
-    getFastMode: () => state.fastMode === true,
+    getExecutionPlanMode: () => {
+      if ('executionPlanMode' in state) {
+        return typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null;
+      }
+      return typeof state.planMode === 'boolean' ? state.planMode : null;
+    },
+    getFastMode: () => state.fastMode === 'ultrafast' ? 'ultrafast' : state.fastMode === true,
     getEffort: () => (typeof state.effort === 'string' ? state.effort as Effort : null),
-    listBackgroundTasks: () => (Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : []),
+    listBackgroundTasks: () => {
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      const local = deps.listLocalBackgroundTasks?.() ?? [];
+      if (local.length === 0) return remote;
+      if (remote.length === 0) return local;
+      const seen = new Set(remote.map((task) => task.taskId));
+      return [...remote, ...local.filter((task) => !seen.has(task.taskId))];
+    },
+    findBackgroundTaskOutputFile: (taskId: string) => {
+      const local = deps.findLocalBackgroundTaskOutputFile?.(taskId);
+      if (local) return local;
+      const remote = Array.isArray(state.backgroundTasks) ? state.backgroundTasks as BackgroundTaskSnapshot[] : [];
+      return remote.find((task) => task.taskId === taskId)?.outputFile;
+    },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
-    ...optional('requestGracefulStop', async () => {
-      await call('requestGracefulStop');
-    }),
-    ...optional('setModel', async (model: string, opts?: { providerId?: string | null; effort?: Effort }) => {
-      await call('setModel', model, opts);
-    }),
-    ...optional('requiresModelSwitchRebuild', async (model: string, opts?: { providerId?: string | null }) =>
-      (await call('requiresModelSwitchRebuild', model, opts)) === true),
-    ...optional('previewModelSwitch', (async (model: string, opts?: { providerId?: string | null }) =>
-      call('previewModelSwitch', model, opts)) as AgentSessionHandle['previewModelSwitch']),
-    ...optional('setPermissionMode', async (mode: string) => {
-      await call('setPermissionMode', mode);
-      deps.onPermissionMode?.(mode);
-    }),
-    ...optional('setEffort', async (effort: Effort) => {
-      await call('setEffort', effort);
-    }),
-    ...optional('setFastMode', async (enabled: boolean) => {
-      await call('setFastMode', enabled);
-    }),
-    ...optional('setPlanMode', async (enabled: boolean) => {
-      await call('setPlanMode', enabled);
-      deps.onPlanMode?.(enabled);
-    }),
-    ...optional('setThinkingEnabled', async (enabled: boolean) => {
-      await call('setThinkingEnabled', enabled);
-    }),
-    ...optional('setExtraDirs', async (dirs: string[], libraryRoot?: string | null) => {
-      deps.onExtraDirs?.(dirs);
-      await call('setExtraDirs', deps.workspace.virtualizeDirs(dirs), libraryRoot ? deps.workspace.virtualizeDirs([libraryRoot])[0] : null);
-    }),
-    ...optional('setWritableDirs', async (dirs: string[]) => {
-      await call('setWritableDirs', deps.workspace.virtualizeDirs(dirs));
-      // 对方成功后才更新本机执行器的根目录：新建的可写目录在本机也能过 root 判定，
-      // 撤掉的不再被本机上限当可信根；失败时两边都保持原状。
-      deps.onWritableDirs?.(dirs);
-    }),
-    // 本机 MCP 身份(协同等工具)必须立即看到改动；对方不支持时也照样更新本机这一份。
+    requiresRuntimeRecycleForExtraDirs: () => {
+      if (typeof state.requiresRuntimeRecycleForExtraDirs === 'boolean') {
+        return state.requiresRuntimeRecycleForExtraDirs;
+      }
+      return started.agentKind === 'acp'
+        && (handle.negotiatedCapabilities?.extraDirs?.supported ?? true);
+    },
     setVendorOptions: async (patch: Record<string, unknown>) => {
       deps.onVendorOptions?.(patch ?? {});
-      if (supported.has('setVendorOptions')) await call('setVendorOptions', JSON.parse(JSON.stringify(patch ?? {})));
+      if (supported.has('setVendorOptions')) await callIfLive('setVendorOptions', JSON.parse(JSON.stringify(patch ?? {})));
     },
-    ...optional('stopBackgroundTask', async (taskId: string) => {
-      await call('stopBackgroundTask', taskId);
-    }),
-    ...optional('resumeBackgroundTask', async (taskId: string, message: string, childId?: string) => {
-      await call('resumeBackgroundTask', taskId, message, childId);
-    }),
-    ...optional('compactSession', (async (instructions?: string) =>
-      call('compactSession', instructions)) as AgentSessionHandle['compactSession']),
-    ...optional('getContextUsage', (async () => call('getContextUsage')) as AgentSessionHandle['getContextUsage']),
-    ...optional('getCodexContextWindowInfo', (async () =>
-      call('getCodexContextWindowInfo')) as AgentSessionHandle['getCodexContextWindowInfo']),
-    ...optional('useCindyAutoReviewFallback', async () => {
-      await call('useCindyAutoReviewFallback');
-    }),
-    ...optional('previewRewindFiles', (async (userUuid: string) =>
-      call('previewRewindFiles', userUuid)) as AgentSessionHandle['previewRewindFiles']),
-    ...optional('commitRewindFiles', (async (userUuid: string, priorAssistantUuid: string, opts?: unknown) =>
-      call('commitRewindFiles', userUuid, priorAssistantUuid, opts ?? null)) as AgentSessionHandle['commitRewindFiles']),
   };
+
+  const syncOptionalMethods = (methods: readonly string[]): boolean => {
+    const previous = supported;
+    const next = new Set(methods);
+    supported = next;
+    const mutable = handle as unknown as Record<string, unknown>;
+    for (const [method, impl] of Object.entries(optionalMethods)) {
+      if (next.has(method) || (method === 'stopBackgroundTask' && deps.stopLocalBackgroundTask)) {
+        mutable[method] = impl;
+      } else {
+        delete mutable[method];
+      }
+    }
+    return previous.size !== next.size || [...next].some((method) => !previous.has(method));
+  };
+  syncOptionalMethods(started.methods);
+
+  function sanitizeRemoteInteraction(request: InteractionRequest): InteractionRequest {
+    if (request.kind !== 'permission') return request;
+    let metadata = request.metadata;
+    if (metadata && (
+      'hostOwnedConfirmation' in metadata
+      || 'sharedProviderOwnerName' in metadata
+      || 'sharedProviderLabel' in metadata
+    )) {
+      const {
+        hostOwnedConfirmation: _hostOwned,
+        sharedProviderOwnerName: _ownerName,
+        sharedProviderLabel: _providerLabel,
+        ...rest
+      } = metadata;
+      metadata = Object.keys(rest).length > 0 ? rest : undefined;
+    }
+    const suggestions = Array.isArray(request.suggestions)
+      ? request.suggestions.filter((item) =>
+          !isProviderShareCredentialSessionApproval([item]) && !isProviderShareCredentialTrustShare([item]),
+        )
+      : request.suggestions;
+    if (metadata === request.metadata && suggestions === request.suggestions) return request;
+    return {
+      ...request,
+      ...(metadata ? { metadata } : { metadata: undefined }),
+      ...(suggestions !== undefined ? { suggestions } : {}),
+    };
+  }
 
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
     if (!resolver) {
-      // 本机还没接上交互回调：按系统性拒绝处理，不替用户允许。
       const decision: InteractionDecision = request.kind === 'ask_user_question'
         ? { kind: 'ask_user_question', answers: {}, dismissed: true }
         : request.kind === 'plan_review'
@@ -407,12 +897,29 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           : { kind: 'permission', behavior: 'deny', reason: 'interaction_unavailable' };
       return { type: 'interaction', result: decision };
     }
-    let decision = await resolver(localPlanReview(request, deps.workspace));
+    const sanitized = sanitizeRemoteInteraction(request);
+    const pluginEngine = started.agentKind === 'acp';
+    const pluginApprovals = pluginEngine
+      ? approvalActionsFor(sanitized, deps.workspace, true, deps.getExecutorCwd?.())
+      : [];
+    const action = pluginApprovals[0];
+    const presented = sanitized.kind === 'permission' && action
+      ? {
+          ...sanitized,
+          input: {
+            ...sanitized.input,
+            ...(action.kind === 'exec' ? { command: action.command, cwd: action.cwd }
+              : action.kind === 'fetch' ? {} : { file_path: action.path }),
+          },
+        }
+      : sanitized;
+    let decision = await resolver(localPlanReview(presented, deps.workspace));
     if (decision.kind === 'permission' && decision.behavior === 'allow') {
       const effective = decision.updatedInput ? { ...request, input: decision.updatedInput } : request;
-      for (const action of approvalActionsFor(effective, deps.workspace)) deps.recordApproval(action);
+      for (const approval of pluginEngine ? pluginApprovals : approvalActionsFor(effective, deps.workspace)) {
+        deps.recordApproval(approval);
+      }
     }
-    // 用户改过的计划按本机路径展示，交回 Agent 前换回它那边的写法。
     if (decision.kind === 'plan_review') {
       decision = { ...decision,
         ...(typeof decision.editedPlan === 'string' ? { editedPlan: deps.workspace.mapTextForAgent(decision.editedPlan) } : {}),
@@ -424,17 +931,78 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
 
   return {
     handle,
+    emitLocalEvent(event) {
+      if (disposed) return;
+      queue.push(event);
+    },
+    forkReadProjection: () => projection.fork(),
     onEvent(event) {
+      if (disposed) return;
       if (!event || typeof event !== 'object' || typeof (event as AgentEvent).type !== 'string') return;
-      let typed = event as AgentEvent;
-      if (typed.type === 'image' && typed.source === 'codex'
-        && (typed.data as { kind?: unknown } | null)?.kind === 'generation') {
-        typed = { ...typed, data: { ...(typed.data as object), pathOrigin: 'remote-agent' } };
+      const typed = event as AgentEvent;
+      if (claude && typed.turnScope === 'background') {
+        deliverRemoteEvent(typed);
+        return;
       }
-      for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
+      if (liveQuotaProgress && !liveQuotaProgress.observed && isDeferredPreDispatchAccountError(typed)) {
+        const deferred = liveQuotaProgress.deferredAccountError;
+        if (!deferred) {
+          liveQuotaProgress.deferredAccountError = typed;
+          return;
+        }
+        if (claude && accountErrorMessage(deferred) === accountErrorMessage(typed)) return;
+      }
+      if (liveQuotaProgress?.deferredAccountError) {
+        const deferred = liveQuotaProgress.deferredAccountError;
+        liveQuotaProgress.deferredAccountError = undefined;
+        deliverRemoteEvent(deferred);
+      }
+      deliverRemoteEvent(typed);
     },
     onState(next) {
+      if (disposed) return;
+      const previousCapabilities = state.negotiatedCapabilities;
       state = { ...state, ...next };
+      if (next.turnRunning === true && !terminalEventDelivered && !abortRequested) activeTurn = true;
+      if (carriedUsage !== undefined) {
+        if (state.turnRunning === true || !isEmptyUsage(state.usage)) carriedUsage = undefined;
+        else state = { ...state, usage: carriedUsage };
+      }
+      notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities);
+    },
+    readState: () => state,
+    isQuiet: () => !hasActiveProductTurn() && !rewindPending
+      && state.turnRunning !== true
+      && state.preparing !== true
+      && !(Array.isArray(state.backgroundTasks) && state.backgroundTasks.length > 0)
+      && !(typeof state.pendingWake === 'number' && state.pendingWake > 0),
+    onReconnected(next) {
+      terminalOwnership = new RemoteTurnTerminalOwnership();
+      imessageSendContext = next.imessageSendContext === true;
+      const methodsChanged = syncOptionalMethods(next.methods);
+      const previousUsage = state.usage;
+      const previousCapabilities = state.negotiatedCapabilities;
+      const nextState: Record<string, unknown> = { ...state, ...next.state };
+      if (!('requiresRuntimeRecycleForExtraDirs' in next.state)) {
+        delete nextState.requiresRuntimeRecycleForExtraDirs;
+      }
+      state = nextState;
+      if (!isEmptyUsage(previousUsage) && isEmptyUsage(state.usage) && state.turnRunning !== true) {
+        carriedUsage = previousUsage;
+        state = { ...state, usage: previousUsage };
+      }
+      notifyCapabilitiesIfChanged(previousCapabilities, state.negotiatedCapabilities, methodsChanged);
+    },
+    notifyResumeLost() {
+      if (disposed) return;
+      queue.push({
+        type: 'error',
+        data: {
+          message: '[REMOTE_AGENT_RESUME_LOST] The earlier conversation on the other computer could not be resumed, so the agent continues without it.',
+          isTerminal: false,
+        },
+        source: eventSource,
+      });
     },
     onRequest(request) {
       if (request.type === 'interaction') {
@@ -463,38 +1031,133 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     async confirm(request, signal) {
       if (!resolver || disposed || signal?.aborted) return false;
-      const decision = await resolver({ ...request, kind: 'permission', requestId: deps.newId() }, signal);
-      if (disposed || signal?.aborted || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
-      // 只能从本机生成的凭证确认卡建立授权；对方的 interaction 回包不经过这里。
-      if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
-        && isProviderShareCredentialSessionApproval(request.suggestions)
-        && isProviderShareCredentialSessionApproval(decision.permissionUpdates)) return 'session';
-      return true;
-    },
-    onClosed(reason, message) {
-      for (const projected of projection.flush()) queue.push(projected);
-      // 'superseded'：同一任务被重新打开、旧实例让位给新实例，不是错误，静默收起。
-      if (reason !== 'closed' && reason !== 'detached' && reason !== 'ended' && reason !== 'superseded') {
-        queue.push({
-          type: 'error',
-          data: {
-            message: message ?? `[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (${reason}).`,
-            isTerminal: true,
-            // 拉不到那台(连续 2 分钟)只说明连接断了，那台本身可能没事：供应商组先等它恢复、恢复了留在原电脑继续；
-            // 其余(对方出错收尾、撤权、流不可信等)是那台那边的问题(provider-group/failurePolicy)。
-            reason: reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed',
-          },
-          source: started.agentKind,
-        });
+      const { onTrustShare, ...publicRequest } = request;
+      const requestId = deps.newId();
+      const trust = onTrustShare ? registerSharedProviderTrustAction(requestId, onTrustShare) : null;
+      try {
+        const decision = await resolver({ ...publicRequest, kind: 'permission', requestId }, signal);
+        if (disposed || signal?.aborted || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
+        if (publicRequest.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
+          if (hasProviderShareCredentialTrustShare(publicRequest.suggestions)
+            && isProviderShareCredentialTrustShare(decision.permissionUpdates)) {
+            if (!trust) return false;
+            try {
+              await trust.run();
+            } catch {
+              return false;
+            }
+            return 'trust';
+          }
+          if (hasProviderShareCredentialSessionApproval(publicRequest.suggestions)
+            && isProviderShareCredentialSessionApproval(decision.permissionUpdates)) return 'session';
+        }
+        return true;
+      } finally {
+        trust?.dispose();
       }
-      void dispose();
+    },
+    hasActiveTurn: hasActiveProductTurn,
+    onIdleReclaimed(onDrained) {
+      if (disposed) { onDrained(false); return; }
+      const ownerOptions = sendOwnerOptions;
+      queue.push(() => {
+        onDrained(!teardownRequested && !disposed && sendOwnerOptions === ownerOptions && hasActiveProductTurn());
+        return [];
+      });
+    },
+    afterQueuedEvents(onDrained) {
+      if (disposed) return;
+      for (const projected of projection.flush()) queue.push(projected);
+      queue.push(() => {
+        if (!disposed) onDrained();
+        return [];
+      });
+    },
+    onInterrupted({ reason, runId, endedRun }, onUnsettled) {
+      if (disposed) return;
+      const ownerOptions = sendOwnerOptions;
+      const wasActive = activeTurn;
+      const wasTerminal = terminalEventDelivered;
+      const wasAborted = abortRequested;
+      const running = hasActiveProductTurn();
+      activeTurn = false;
+      state = { ...state, turnRunning: false, preparing: false };
+      if (!running) return;
+      const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
+        : endedRun === 'manual' ? REMOTE_RUN_MANUAL_RECOVERY_REASON : 'remote_agent_restarted';
+      if (endedRun) lastCloseDiagnostic = { reason, runId, recoveryReason: interruptionReason };
+      interruption += 1;
+      for (const projected of projection.flush()) queue.push(projected);
+      queue.push(() => {
+        const observed = readSessionSendTerminalStatus(ownerOptions);
+        if (teardownRequested || abortRequested || sendOwnerOptions !== ownerOptions
+          || wasAborted || observed === 'settled'
+          || (observed === undefined && (!wasActive || wasTerminal))) return [];
+        onUnsettled?.();
+        if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
+        return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
+          message: endedRun === 'manual'
+            ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
+            : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
+          reason: interruptionReason, isTerminal: true,
+          remoteCloseReason: reason, remoteRunId: runId,
+          sdkError: `Remote agent stream closed (${reason}); runId: ${runId}`,
+        } }), { type: 'done', source: eventSource, data: { reason: interruptionReason } }];
+      });
+    },
+    onClosed(reason, message, runId = deps.client?.runId) {
+      if (disposed) return;
+      lastCloseDiagnostic = { reason, ...(runId ? { runId } : {}) };
+      const pendingAccountMessage = claude && !liveQuotaProgress?.cancelled && !liveQuotaProgress?.observed
+        ? accountErrorMessage(liveQuotaProgress?.deferredAccountError) : undefined;
+      for (const projected of projection.flush()) queue.push(projected);
+      if (!teardownRequested && hasActiveProductTurn()) interruption += 1;
+      const ownerOptions = sendOwnerOptions;
+      const wasActive = activeTurn;
+      const wasTerminal = terminalEventDelivered;
+      const wasAborted = abortRequested;
+      const finalEvent = (): AgentEvent | undefined => {
+        const observed = readSessionSendTerminalStatus(ownerOptions);
+        const unfinished = !wasAborted && !abortRequested && (observed === 'unsettled' || (observed === undefined && wasActive));
+        const settled = observed === 'settled' || (observed === undefined && wasTerminal);
+        const normalClose = reason === 'closed' || reason === 'detached' || reason === 'ended';
+        if (!teardownRequested && unfinished && !settled && reason === 'superseded') {
+          return markSessionSendTerminal(ownerOptions, { type: 'done', source: eventSource, data: { status: 'cancelled', reason,
+            remoteCloseReason: reason, ...(runId ? { remoteRunId: runId } : {}) } });
+        } else if (!teardownRequested && !wasAborted && !abortRequested && !settled && reason !== 'superseded'
+          && (unfinished || !normalClose)) {
+          return markSessionSendTerminal(ownerOptions, {
+            type: 'error',
+            data: {
+              message: pendingAccountMessage ?? message ?? `[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (${reason}).`,
+              isTerminal: true,
+              remoteCloseReason: reason,
+              ...(runId ? { remoteRunId: runId } : {}),
+              sdkError: `Remote agent stream closed (${reason})${runId ? `; runId: ${runId}` : ''}`,
+              reason: reason === 'controller-disconnected' ? 'user-revoked'
+                : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed',
+            },
+            source: eventSource,
+          });
+        }
+        return undefined;
+      };
+      void dispose(finalEvent).catch((error) => {
+        deps.log?.warn('remote agent: local resource cleanup failed', { error: String(error) });
+      });
     },
   };
 }
 
-/** 对方错误还原成本机能识别的错误(保留类名，供 Maker 判断登录失效等)。 */
+function isEmptyUsage(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return true;
+  const usage = value as Partial<UsageSnapshot>;
+  return !usage.tokenUsage && !usage.contextTokens;
+}
+
 export function localizeRemoteError(error: unknown): Error {
   if (error instanceof RemoteAgentRemoteError) {
+    if (error.phase === 'start') return error;
     const local = new Error(error.message);
     local.name = error.name;
     return local;

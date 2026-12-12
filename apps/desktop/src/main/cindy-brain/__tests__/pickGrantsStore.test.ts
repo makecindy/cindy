@@ -1,10 +1,3 @@
-/**
- * pickGrantsStore.test.ts — 亲选目录台账的 normalize 单测。
- * 存储真身经 createOverrideSettingsFile 落 userData,依赖 electron;这里
- * 只测纯函数(坏形态清洗/归一化/去重/条数上限),记账与对账链路由
- * pickSlot 与 ghostErrandRunner 的测试覆盖。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
@@ -15,6 +8,12 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 const { __testing, GRANTS_PER_GHOST } = await import('../pickGrantsStore');
 
 describe('normalize(台账清洗)', () => {
+  it('保留 Windows 新目录引用，旧路径记录不自动生成引用', () => {
+    const root = { ref: '00000000-0000-4000-8000-000000000001', path: 'C:\\projects\\chosen', dev: '1', ino: '2' };
+    expect(__testing.normalize({ grants: { g1: ['C:/projects/chosen'] }, roots: { g1: [root] } }))
+      .toEqual({ grants: { g1: ['C:/projects/chosen'] }, roots: { g1: [root] } });
+    expect(__testing.normalize({ grants: { g1: ['C:/projects/chosen'] } })).toEqual({ grants: { g1: ['C:/projects/chosen'] } });
+  });
   it('路径统一归一化存取:尾斜杠去掉,同目录不重复', () => {
     expect(
       __testing.normalize({

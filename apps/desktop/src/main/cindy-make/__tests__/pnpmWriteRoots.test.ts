@@ -37,8 +37,6 @@ describe.each([
     'transitive dependency',
     'Git resolution',
   ] as const)('refuses a repository outside the worktree in a %s', async (source) => {
-    // A file URL is a stable protocol representation; the path it names comes
-    // from this test's own temporary directory, never from a real user account.
     const repo = pathToFileURL(path.join(fixture, 'private repo')).href;
     const spec = `git+${repo}#main`;
     if (source === 'manifest dependency' || source === 'override') {

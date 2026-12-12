@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["maker:provider:custom:create", "maker:provider:custom:delete", "maker:provider:custom:disconnect", "maker:provider:custom:update"]
+}

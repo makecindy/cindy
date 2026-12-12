@@ -25,9 +25,6 @@ const server = createServer((req, res) => {
     void handleChatCompletion(req, res);
     return;
   }
-  // Cindy 托管语音面(voice-server mock):手机托管路径先在这里换一次性票据,
-  // 再按返回的 websocketUrl 连本 mock 的 realtime 端点;refine/refine-warmup
-  // 复用同一台 mock。ticket/鉴权不校验——e2e 只验证客户端链路形状。
   if (req.method === 'POST' && url.pathname === '/api/voice/sessions') {
     void handleManagedSessionCreate(req, res, url);
     return;
@@ -50,8 +47,6 @@ const server = createServer((req, res) => {
   writeJson(res, 404, { error: 'not_found' });
 });
 
-// 托管 ASR 链头(volcengine)走原生协议,本 mock 不实现——upgrade 阶段直接
-// destroy,让客户端按真实 fallback 逻辑切到 qwen realtime(mock 实现的协议)。
 const MANAGED_ASR_WS_PATHS = {
   'litellm-volcengine-sauc-asr': '/volcengine/api/v3/sauc/bigmodel_async',
   'litellm-qwen3-asr-flash-realtime': '/dashscope/api-ws/v1/realtime',
@@ -232,7 +227,6 @@ function writeJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
-// 内部错误细节只进本地终端;HTTP 响应回笼统信息(CodeQL js/stack-trace-exposure)。
 function writeInternalError(res, err) {
   console.error('[mock-voice-proxy] internal error:', err);
   writeJson(res, 500, { error: 'internal error' });

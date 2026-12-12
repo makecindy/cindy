@@ -1,36 +1,18 @@
-/*
- * Cindy-owned durable PI Subagent runner.
- *
- * The generated CommonJS file runs outside the parent PI process. It owns every
- * child process handle, writes bounded durable status/transcript artifacts, and
- * accepts stop/steer control requests through an atomic file protocol.
- *
- * **PID signalling rule.** The host does not signal a PID read from disk: only
- * this runner terminates the *children* it actually spawned, because a recycled
- * pid would otherwise let a stale record kill an unrelated process.
- *
- * **Account-boundary exception (deliberate).** Logout and account switch are a
- * credential-safety boundary: a durable child inherits direct BYOM credentials
- * through its spawn env, and those cannot be revoked the way a proxy token can.
- * A runner that stops consuming its stop mailbox therefore has to be killable
- * from the host. That is allowed for *this runner's own pid* only, and only
- * after strong identity verification: `runnerScript` below records the absolute
- * path of this generated file, which lives inside the run's UUID directory, and
- * the host must confirm the live process's command line still contains it
- * before signalling. Identity mismatch, or any inability to read the command
- * line, means the host does not signal (fail conservative). See
- * `verifyPiSubagentRunnerIdentity` in `pi-subagent-runs.ts`.
- */
+import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
+import { createPiCacheInputTracker } from './cache-input.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
 
 export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 
 const { spawn, spawnSync } = require('node:child_process');
-const { createHmac, randomUUID } = require('node:crypto');
+const { createHash, createHmac, randomUUID } = require('node:crypto');
+const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const path = require('node:path');
 
+const thinkingLevels = new Set(${JSON.stringify(PI_SUBAGENT_THINKING_LEVELS)});
 const STATUS_VERSION = 1;
 // Absolute path of this generated runner file, as the OS sees it in argv.
 const runnerScriptPath = typeof process.argv[1] === 'string' ? process.argv[1] : '';
@@ -61,6 +43,9 @@ const SESSION_TOKEN_ENV = 'CINDY_PI_SESSION_TOKEN';
 const RENAME_RETRY_ATTEMPTS = 10;
 const RENAME_RETRY_STEP_MS = 25;
 const RENAME_RETRY_MAX_MS = 100;
+const READ_RETRY_ATTEMPTS = 5;
+const READ_RETRY_STEP_MS = 10;
+const READ_RETRY_MAX_MS = 50;
 // Terminal status has no next tick to fall back on, so it gets its own, wider
 // budget (~5s of sleeps on top of each write's own rename retries).
 const TERMINAL_STATUS_ATTEMPTS = 20;
@@ -79,15 +64,29 @@ function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (_) {}
 }
 
+function isTransientFileShareError(error) {
+  const code = error && error.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+}
+
+function readJsonWithRetry(file) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return readJson(file);
+    } catch (error) {
+      if (!isTransientFileShareError(error) || attempt >= READ_RETRY_ATTEMPTS - 1) throw error;
+      sleepSync(Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS));
+    }
+  }
+}
+
 function renameWithRetry(tmp, file) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(tmp, file);
       return;
     } catch (error) {
-      const code = error && error.code;
-      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
-      if (!transient || attempt >= RENAME_RETRY_ATTEMPTS - 1) {
+      if (!isTransientFileShareError(error) || attempt >= RENAME_RETRY_ATTEMPTS - 1) {
         // Do not leave the staged copy behind: a caller that swallows this
         // error retries on its next tick and would accumulate one file per try.
         try { fs.unlinkSync(tmp); } catch (_) {}
@@ -98,11 +97,36 @@ function renameWithRetry(tmp, file) {
   }
 }
 
+function fsyncTempFd(fd) {
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    const code = error && error.code;
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw error;
+  }
+}
+
 function atomicWriteJson(file, value) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  const payload = JSON.stringify(value) + '\n';
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    // Flush file data before rename so a sudden OS crash/power loss cannot
+    // journal the new size/entry while leaving zero-filled data extents.
+    fsyncTempFd(fd);
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw error;
+  }
   renameWithRetry(tmp, file);
   try { fs.chmodSync(file, 0o600); } catch (_) {}
 }
@@ -372,6 +396,7 @@ function main() {
           status: task.status,
           model: task.displayModel || task.model,
           thinking: task.thinking,
+          observedThinking: task.observedThinking,
           toolUses: task.toolUses,
           usage: task.usage,
           usageSegments: task.usageSegments,
@@ -411,8 +436,8 @@ function main() {
 
   // The terminal status is the opposite case and must not reuse the path above:
   // scheduleStatus() refuses to re-arm once terminal, so a swallowed failure
-  // there is a permanent loss, and status.json is the only record the product
-  // reads back (nothing consumes result.json today) — the run would keep reading
+  // there is a permanent loss: product views still read status.json (only
+  // account-boundary recovery can use result.json), so the run keeps reading
   // as running until it aged into a stale diagnostic. Retry on a wider budget
   // instead; the runner is on its way out, so blocking here costs nothing.
   function flushTerminalStatus() {
@@ -434,9 +459,11 @@ function main() {
     }
   }
 
-  // result.json is a best-effort *attachment*, not the terminal record: nothing
-  // in the product reads it back, while status.json is what the Host converges
-  // on. So its write must never decide the run's outcome — letting it throw once
+  // result.json is a best-effort attachment; status.json remains the primary
+  // record. Account-boundary recovery can validate this independent terminal
+  // receipt if status is unreadable AND the OS confirms no runner/child remains.
+  // A signal attempt alone is not exit evidence. Its write must never decide the outcome:
+  // letting it throw once
   // turned a completed run into a published failure (the throw from the success
   // path landed in the failure handler, which rewrote state and republished),
   // and letting it throw from the failure path skipped the terminal status
@@ -504,7 +531,7 @@ function main() {
     }
     for (const file of files) {
       let control;
-      try { control = readJson(path.join(controlDir, file)); } catch (_) { continue; }
+      try { control = readJsonWithRetry(path.join(controlDir, file)); } catch (_) { continue; }
       if (!control || control.action !== 'stop' || control.version !== CONTROL_VERSION) continue;
       const requestId = typeof control.requestId === 'string' ? control.requestId : '';
       if (requestId && state.processedControlIds.has(requestId)) continue;
@@ -683,11 +710,17 @@ function main() {
       }).flatMap(function (file) {
         const filePath = path.join(controlDir, file);
         try {
-          const control = readJson(filePath);
+          const control = readJsonWithRetry(filePath);
           let modifiedAt = 0;
           try { modifiedAt = fs.statSync(filePath).mtimeMs; } catch (_) {}
           return [{ file: file, filePath: filePath, control: control, modifiedAt: modifiedAt }];
         } catch (error) {
+          if (error && error.code === 'ENOENT') return [];
+          // A transient Windows sharing lock (e.g. AV scanner or concurrent
+          // chmod) can outlast one retry burst. Keep the file for the next
+          // poll rather than treating a valid stop/approval as corrupt and
+          // deleting it.
+          if (isTransientFileShareError(error)) return [];
           safeAppendTranscript(state, {
             type: 'cindy.subagent.control_error',
             at: Date.now(),
@@ -815,6 +848,7 @@ function main() {
       childEnv.CINDY_PI_SUBAGENT_RUN_DIR = config.runDir;
       // Independent child turns do not share the parent welcome policy channel.
       delete childEnv.CINDY_PI_TURN_TOOL_POLICY;
+      delete childEnv.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
       delete childEnv.CINDY_PI_MCP_BRIDGE;
       for (const key of Object.keys(childEnv)) {
         if (key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_')) delete childEnv[key];
@@ -867,6 +901,7 @@ function main() {
       let settled = false;
       let agentSettled = false;
       let terminalError = '';
+      const cacheInputTracker = createPiCacheInputTracker(text => createHash('sha256').update(text).digest('hex'));
 
       function settle(code, signal, spawnError) {
         if (settled) return;
@@ -903,11 +938,31 @@ function main() {
         resolve();
       }
 
+      const stateRequestId = 'thinking-' + randomUUID();
       function handleLine(line) {
         if (!line.trim()) return;
         let event;
         try { event = JSON.parse(line); } catch (_) {
           safeAppendTranscript(state, { type: 'cindy.subagent.stdout', at: Date.now(), childId: task.childId, line: line });
+          return;
+        }
+        if (event.type === 'response' && event.id === stateRequestId) {
+          const level = event.success && event.command === 'get_state' && event.data && event.data.thinkingLevel;
+          if (thinkingLevels.has(level)) task.observedThinking = level;
+          scheduleStatus();
+          return;
+        }
+        if (event.type === 'thinking_level_changed') {
+          const level = event.thinkingLevel ?? event.level;
+          task.observedThinking = thinkingLevels.has(level) ? level : undefined;
+          scheduleStatus();
+        }
+        cacheInputTracker.observe(event);
+        if (event.type === 'extension_ui_request' && event.method === 'input' && event.title === 'cindy:cache-input') {
+          let request = {};
+          try { request = JSON.parse(typeof event.placeholder === 'string' ? event.placeholder : '{}'); } catch (_) {}
+          const receipt = !task.stopRequested && !state.stopRequested ? cacheInputTracker.read(request && request.key) : undefined;
+          send(task, { type: 'extension_ui_response', id: event.id, value: JSON.stringify(receipt || {}) });
           return;
         }
         safeAppendTranscript(state, { type: 'cindy.subagent.child_event', at: Date.now(), childId: task.childId, event: event });
@@ -1016,6 +1071,7 @@ function main() {
       });
       child.on('error', function (error) { settle(null, null, error); });
       child.on('close', function (code, signal) { settle(code, signal); });
+      send(task, { id: stateRequestId, type: 'get_state' });
       send(task, { id: 'prompt-' + randomUUID(), type: 'prompt', message: task.task });
       for (const command of task.pendingControls.splice(0)) send(task, command);
     });
@@ -1106,10 +1162,83 @@ function main() {
     return days * 86400 + hours * 3600 + minutes * 60 + seconds;
   }
 
+  let windowsStartTimeProbeLoaded = false;
+  let windowsStartTimeProbe = null;
+  let lastFallbackStartProbeAt = 0;
+  const FALLBACK_START_TIME_PROBE_INTERVAL_MS = 30000;
+
+  function tryRequireFromRunner(specifier) {
+    try { return require(specifier); } catch (_) {}
+    const anchors = [];
+    if (require.main && typeof require.main.filename === 'string') anchors.push(require.main.filename);
+    anchors.push(path.join(path.dirname(process.execPath), '..', 'package.json'));
+    anchors.push(path.join(path.dirname(process.execPath), 'resources', 'app', 'package.json'));
+    anchors.push(path.join(process.cwd(), 'package.json'));
+    for (let i = 0; i < anchors.length; i += 1) {
+      try { return createRequire(anchors[i])(specifier); } catch (_) {}
+    }
+    return null;
+  }
+
+  function loadWindowsStartTimeProbe() {
+    if (windowsStartTimeProbeLoaded) return windowsStartTimeProbe;
+    windowsStartTimeProbeLoaded = true;
+    if (process.platform !== 'win32') return null;
+    try {
+      const koffi = tryRequireFromRunner('koffi');
+      if (koffi) {
+        const kernel32 = koffi.load('kernel32.dll');
+        const openProcess = kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)');
+        const getProcessTimes = kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)');
+        const closeHandle = kernel32.func('int CloseHandle(uintptr_t)');
+        windowsStartTimeProbe = function (pid) {
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 4294967295) return null;
+          const handle = openProcess(0x1000, 0, pid);
+          if (BigInt(handle) === 0n) return null;
+          try {
+            const creation = Buffer.alloc(8);
+            const exit = Buffer.alloc(8);
+            const kernel = Buffer.alloc(8);
+            const user = Buffer.alloc(8);
+            if (!getProcessTimes(handle, creation, exit, kernel, user)) return null;
+            if (exit.readBigUInt64LE(0) !== 0n) return null;
+            const filetime = creation.readBigUInt64LE(0);
+            if (filetime <= 116444736000000000n) return null;
+            const seconds = Number((filetime - 116444736000000000n + 5000000n) / 10000000n);
+            return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+          } finally {
+            closeHandle(handle);
+          }
+        };
+        return windowsStartTimeProbe;
+      }
+    } catch (_) {}
+    try {
+      const addon = tryRequireFromRunner('napi-windows-process-start-time');
+      if (addon && typeof addon.getProcessStartTime === 'function') {
+        windowsStartTimeProbe = function (pid) {
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 4294967295) return null;
+          const raw = addon.getProcessStartTime(pid);
+          if (typeof raw !== 'string') return null;
+          const match = /^win32:(\d+)$/.exec(raw);
+          if (!match) return null;
+          const ticks = BigInt(match[1]);
+          if (ticks <= 621355968000000000n) return null;
+          const seconds = Number((ticks - 621355968000000000n + 5000000n) / 10000000n);
+          return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+        };
+        return windowsStartTimeProbe;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function probeProcessStartTimeSec(pid) {
     const now = Date.now();
     try {
       if (process.platform === 'win32') {
+        const nativeProbe = loadWindowsStartTimeProbe();
+        if (nativeProbe) return nativeProbe(pid);
         const probe = spawnSync('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
           '[int64]((Get-Process -Id ' + pid + ').StartTime.ToUniversalTime() - [datetime]\'1970-01-01\').TotalSeconds',
@@ -1132,6 +1261,13 @@ function main() {
     try { process.kill(config.parentPid, 0); } catch (error) { alive = error && error.code === 'EPERM'; }
     if (!alive) return false;
     if (typeof config.parentStartTimeSec !== 'number') return true;
+    if (process.platform === 'win32' && !loadWindowsStartTimeProbe()) {
+      const now = Date.now();
+      if (lastFallbackStartProbeAt > 0 && now - lastFallbackStartProbeAt < FALLBACK_START_TIME_PROBE_INTERVAL_MS) {
+        return true;
+      }
+      lastFallbackStartProbeAt = now;
+    }
     const liveStart = probeProcessStartTimeSec(config.parentPid);
     if (liveStart === null) return true;
     return Math.abs(liveStart - config.parentStartTimeSec) <= 5;
@@ -1293,8 +1429,32 @@ function main() {
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));
     flushTerminalStatus();
     fail(String(error));
+  }).then(exitRunner, function (error) {
+    fail('terminal publication failed: ' + String(error));
+    exitRunner();
   });
 }
 
-try { main(); } catch (error) { fail(error && error.stack ? error.stack : String(error)); }
+// The terminal status is the handover, and nothing of this run is left to do
+// once it is published. Exit explicitly instead of waiting for the event loop
+// to drain: Desktop runs this file in an Electron utilityProcess, which does
+// not end when its loop goes idle, so every finished run used to stay resident
+// (~50 MB each) until Cindy quit. A Node fork (Host) would exit either way.
+function exitRunner() {
+  const exit = function () { process.exit(); };
+  let pendingStderr = 0;
+  try { pendingStderr = process.stderr.writableLength || 0; } catch (_) {}
+  if (pendingStderr > 0) {
+    // Let the last diagnostic line reach a piped stderr, bounded.
+    process.stderr.once('drain', exit);
+    setTimeout(exit, 1000);
+    return;
+  }
+  exit();
+}
+
+try { main(); } catch (error) {
+  fail(error && error.stack ? error.stack : String(error));
+  exitRunner();
+}
 `;

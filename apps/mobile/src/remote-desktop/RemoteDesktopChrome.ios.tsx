@@ -54,7 +54,6 @@ import type {
   RemoteDesktopToolbar as Toolbar,
 } from "./RemoteDesktopChrome";
 
-// Match the task/header controls: no extra ring around the glass capsule.
 const target = navigationChrome.target;
 const inset = 0;
 const breadth = target + inset * 2;
@@ -65,7 +64,14 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
   const { t } = useTranslation();
   const groupStyle = useNativeGlassGroupStyle("clear");
   const glass = useLiquidGlassAvailable();
-  const allActions = [
+  const allActions: Array<{
+    key: string;
+    Icon: typeof Keyboard;
+    onPress(): void;
+    disabled: boolean;
+    selected: boolean;
+    label?: string;
+  }> = [
     {
       key: props.onWorkspaceLeft ? "workspaceLeft" : "allWindows",
       Icon: props.onWorkspaceLeft ? WorkspaceLeftIcon : AllWindowsIcon,
@@ -106,10 +112,24 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
       selected: props.operations,
     },
   ];
-  // 代输入 window view: no desktop to navigate, so only keyboard and settings.
-  const actions = props.windowOnly
-    ? allActions.filter(({ key }) => key === "keyboard" || key === "operations")
-    : allActions;
+  const device = props.device;
+  const actions = device
+    ? [
+        ...device.buttons.map((button) => ({
+          key: button.key,
+          Icon: button.icon,
+          onPress: button.press,
+          disabled: !props.canControl,
+          selected: false,
+          label: button.label,
+        })),
+        ...allActions.filter(
+          ({ key }) => (key === "keyboard" && device.keyboard) || key === "operations",
+        ),
+      ]
+    : props.windowOnly
+      ? allActions.filter(({ key }) => key === "keyboard" || key === "operations")
+      : allActions;
   const length = target * actions.length + inset * 2;
   const Stack = props.landscape ? VStack : HStack;
   return (
@@ -131,7 +151,7 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
         ]}
       >
         {(props.landscape ? [...actions].reverse() : actions).map(
-          ({ key, Icon, onPress, disabled: unavailable, selected }) => (
+          ({ key, Icon, onPress, disabled: unavailable, selected, label }) => (
             <Button
               key={key}
               onPress={onPress}
@@ -144,7 +164,7 @@ export function RemoteDesktopToolbar(props: ComponentProps<typeof Toolbar>) {
                   ? [background(glass ? clearPalette.selected : colors.surfaceChip, shapes.circle())]
                   : []),
                 accessibilityElement("ignore"),
-                accessibilityLabel(t(`remoteDesktop.${key}`)),
+                accessibilityLabel(label ?? t(`remoteDesktop.${key}`)),
                 accessibilityAddTraits(
                   selected ? ["isButton", "isSelected"] : ["isButton"],
                 ),
@@ -195,9 +215,6 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
   );
   const railTop =
     safe.top + Math.max(0, (size.height - safe.top - safe.bottom - length) / 2);
-  // Keep one RN surface for header and body. Changing SwiftUI siblings while
-  // it is presented can detach the hosted content; page navigation belongs
-  // inside the RN surface, while Sheet/Popover owns presentation only.
   const content = (
     <RNHostView>
       <View
@@ -306,13 +323,8 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
                     size.width - safe.left - safe.right - breadth - spacing.lg,
                   ),
                 }),
-                // A popover can offer less height than the window (Duo reserves
-                // its status rail). Let RNHostView receive that actual proposal
-                // instead of centering an oversized fixed frame and clipping the header.
                 frame({
                   minHeight: target,
-                  // Popover asks for an ideal size before assigning its bounds.
-                  // RN's flex ScrollView has no intrinsic height to offer here.
                   idealHeight: preferredPanelHeight,
                   maxHeight: preferredPanelHeight,
                 }),

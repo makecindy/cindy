@@ -1,17 +1,3 @@
-/**
- * unified-downloader — M4: Retry controller + error classification.
- * ---------------------------------------------------------------------------
- * Retry classification and backoff invariants are maintained in this module.
- *
- * Backoff: 1s, 2s, 4s, 8s, 16s, 30s (capped at maxDelayMs, ±25% jitter).
- *
- * Retryable codes: NETWORK, HTTP_5XX, per-attempt TIMEOUT. Other failures are permanent.
- *
- * The sleep between attempts is interruptible — if the AbortSignal fires while
- * we're backing off, we throw `ABORTED` immediately without waiting out the
- * full delay.
- */
-
 import { DownloadError, type RetryConfig, type Logger } from './types';
 
 export const DEFAULT_RETRY: RetryConfig = {
@@ -26,14 +12,20 @@ export interface RetryOptions {
   signal?: AbortSignal;
   logger: Logger;
   onRetry?: (e: { attempt: number; delayMs: number; cause: Error }) => void;
+  keptProgress?: () => number;
 }
+
+export const PROGRESS_RETRY_MIN_BYTES = 64 * 1024;
+export const PROGRESS_RETRY_LIMIT = 20;
 
 export async function withRetry<T>(task: () => Promise<T>, opts: RetryOptions): Promise<T> {
   const cfg: RetryConfig = { ...DEFAULT_RETRY, ...(opts.config ?? {}) };
   let attempt = 0;
+  let failures = 0;
+  let progressRetries = 0;
   let lastError: Error | null = null;
 
-  while (attempt < cfg.maxAttempts) {
+  while (failures < cfg.maxAttempts) {
     if (opts.signal?.aborted) throw new DownloadError('ABORTED', 'Download aborted');
     attempt++;
     try {
@@ -42,25 +34,34 @@ export async function withRetry<T>(task: () => Promise<T>, opts: RetryOptions): 
       lastError = err as Error;
 
       if (!isRetryable(err)) throw err;
-      if (attempt >= cfg.maxAttempts) throw err;
+      const slowProbe = err instanceof DownloadError && err.timeoutReason === 'slow';
+      const progressed =
+        !slowProbe &&
+        progressRetries < PROGRESS_RETRY_LIMIT &&
+        (opts.keptProgress?.() ?? 0) >= PROGRESS_RETRY_MIN_BYTES;
+      if (progressed) {
+        progressRetries++;
+        failures = 0;
+      } else if (!slowProbe) {
+        failures++;
+      }
+      if (failures >= cfg.maxAttempts) throw err;
       if (opts.signal?.aborted === true) {
         throw new DownloadError('ABORTED', 'aborted during retry');
       }
 
-      const delayMs = computeBackoff(attempt, cfg);
+      const delayMs = computeBackoff(Math.max(1, failures), cfg);
       const code = err instanceof DownloadError ? err.code : 'UNKNOWN';
       opts.logger.warn?.(
         `[downloader] attempt ${attempt} failed (${code}); retry in ${delayMs}ms`,
         { error: (err as Error).message },
       );
-      // attempt + 1 = the upcoming attempt (1-based as the spec promises).
       opts.onRetry?.({ attempt: attempt + 1, delayMs, cause: err as Error });
 
       await sleepInterruptible(delayMs, opts.signal);
     }
   }
 
-  // Unreachable in practice; throw last error to satisfy the type system.
   throw lastError ?? new DownloadError('NETWORK', 'unknown retry exhaustion');
 }
 
@@ -69,7 +70,6 @@ function isRetryable(err: unknown): boolean {
   return err.code === 'NETWORK' || err.code === 'HTTP_5XX' || err.code === 'TIMEOUT';
 }
 
-/** Backoff: min(base * 2^(attempt-1), max) * (1 ± jitterRatio) */
 function computeBackoff(attempt: number, cfg: RetryConfig): number {
   const exp = Math.min(cfg.baseDelayMs * Math.pow(2, attempt - 1), cfg.maxDelayMs);
   const jitter = (Math.random() * 2 - 1) * cfg.jitterRatio;

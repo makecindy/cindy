@@ -1,10 +1,3 @@
-// Router contract:
-//  - `.call` delegates to the currently-installed backend
-//  - `setBackend` disposes the OUTGOING backend (not the incoming)
-//  - same-instance swap is a no-op (idempotent)
-//  - outgoing-dispose failures are logged and swallowed (swap always succeeds)
-//  - `dispose` cleans up the active backend
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { BrowserControlResult } from '@cindy/browser-control-runtime';
@@ -129,7 +122,6 @@ describe('BackendRouter', () => {
     const router = new BackendRouter(ext, fakeLogger());
 
     await router.setBackend(rsb);
-    // ext already disposed by the swap; dispose() now should dispose rsb.
     await router.dispose();
 
     expect(ext.dispose).toHaveBeenCalledTimes(1);
@@ -170,9 +162,6 @@ describe('BackendRouter', () => {
   });
 
   it('an in-flight call against the outgoing backend resolves against that backend even after swap', async () => {
-    // The .call dispatches synchronously and reads `this.current` at call-time.
-    // Once a call is in flight, swapping the router does not retarget it — its
-    // promise resolves through the original (outgoing) backend's own promise.
     let resolveExt: (v: BrowserControlResult) => void = () => undefined;
     const extPending = new Promise<BrowserControlResult>((res) => {
       resolveExt = res;

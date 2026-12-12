@@ -1,7 +1,3 @@
-/**
- * 卡片回调入站: 白名单门 + 群卡片 senderId 归一成发卡 lane(消息侧同键,
- * /ctr 锁与接管 binding 才能对齐);私聊卡保持 operator.open_id。
- */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { feishuEvents } from '../events.js';
@@ -131,7 +127,6 @@ function collectCardActions(): IMCardActionEvent[] {
   return events;
 }
 
-/** handleCardAction 用 setImmediate 延迟一 tick 再 emit, 等它落地。 */
 async function settleImmediate(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
 }
@@ -165,6 +160,26 @@ afterAll(() => {
 });
 
 describe('feishu card action inbound', () => {
+  it('handles native form submissions with no button value after ACK', async () => {
+    await connect();
+    const id = 'a'.repeat(48);
+    const legacy = collectCardActions();
+    const received = vi.fn();
+    feishuEvents.on('taskCard', received);
+    try {
+      const button = { ...cardActionPayload(), event_id: 'one', action: {
+        name: 'cindy_form_' + id + '_3_2', tag: 'button', form_value: { note: '/reset' },
+      } };
+      expect(await mocks.eventHandlers['card.action.trigger']!(button)).toEqual({});
+      expect(received).not.toHaveBeenCalled();
+      await settleImmediate();
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({
+        actorOpenId: OWNER, revision: 3, cardId: id, formButton: 2,
+        chatId: 'oc_chat1', messageId: 'om_card1', fields: { note: '/reset' },
+      }));
+      expect(legacy).toEqual([]);
+    } finally { feishuEvents.off('taskCard', received); }
+  });
   it('normalizes group card senderId to the registered lane', async () => {
     mocks.resolveCardLane.mockReturnValue('g/oc_chat1/omt_t1');
     await connect();

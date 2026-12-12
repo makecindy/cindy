@@ -1,15 +1,3 @@
-/**
- * 市场缓存删除租约的行为回归。
- *
- * 这块反复出过七八轮同一类事故:每轮都是"又发现一个删除点没查租约"——交换旧
- * 目录、清理历史版本、清理暂存目录、移除来源、失败回滚,各自直接 `fs.rm`。行为
- * 用例覆盖已知路径;跨文件结构门禁由 ipcErrorBoundary.test.ts 的 guard 执行:
- *
- * 1. `sources/index.ts` 不得出现任何直接的文件系统删除——所有删除必须经
- *    `cacheLease.removeCachePath` 这个唯一入口。新增删除点会在这里失败。
- * 2. 守卫的判据是"路径重叠"(任一方向),因此整槽删、版本目录删、以及 git 的
- *    `<dest>.staging-*` 兄弟目录都落在同一条规则里,不需要各自记得判断。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +33,6 @@ function makeTree(): { root: string; slot: string; version: string; staging: str
   return { root, slot, version, staging };
 }
 
-/** 给"推迟的删除"留出执行窗口,用于断言它**没有**发生。 */
 async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
@@ -71,11 +58,9 @@ describe('cacheLease 删除守卫', () => {
   it('protects an ancestor delete while a descendant is leased (removeSource)', async () => {
     const tree = makeTree();
     await withCachePath(tree.version, async () => {
-      // 整槽递归删:租约在目标之下,同样必须被挡住。
       expect(await removeCachePath(tree.slot)).toBe(false);
       expect(fs.readFileSync(path.join(tree.version, 'file.txt'), 'utf8')).toBe('content');
     });
-    // Lease release starts async rm; await it instead of imposing a disk-speed deadline.
     await settleCachePathRemovals(tree.slot);
     expect(fs.existsSync(tree.slot)).toBe(false);
   });
@@ -84,8 +69,6 @@ describe('cacheLease 删除守卫', () => {
     const tree = makeTree();
     const sibling = `${tree.staging}.staging-abc`;
     await withCachePath(tree.staging, async () => {
-      // `<dest>.staging-<uuid>` 是兄弟目录而不是子目录,按路径分段比较盖不住它,
-      // 守卫用字符串前缀判据才拦得下。
       expect(await removeCachePath(sibling)).toBe(false);
       expect(fs.existsSync(sibling)).toBe(true);
     });
@@ -99,11 +82,9 @@ describe('cacheLease 删除守卫', () => {
     retainCachePath(tree.version);
     await removeCachePath(tree.version, { skipIf: () => stillCurrent });
     releaseCachePath(tree.version);
-    // 推迟执行时条件仍然成立 → 放弃删除。
     await settle();
     expect(fs.existsSync(tree.version)).toBe(true);
 
-    // 条件不再成立后重新排一次,这次真的删。
     stillCurrent = false;
     await removeCachePath(tree.version, { skipIf: () => stillCurrent });
     expect(fs.existsSync(tree.version)).toBe(false);
@@ -111,8 +92,6 @@ describe('cacheLease 删除守卫', () => {
 
   it('lets callers await an already-started removal before reusing the path', async () => {
     const tree = makeTree();
-    // 让 rm 变慢,模拟"删除已经启动、还没跑完"这个窗口。skipIf 只挡得住尚未开始的
-    // 删除;已经在跑的那笔必须能被复用方等到,否则它会落在刚重建出来的内容上。
     const realRm = fs.promises.rm;
     const spy = vi.spyOn(fs.promises, 'rm').mockImplementation(async (target, options) => {
       await new Promise((resolve) => setTimeout(resolve, 40));
@@ -121,14 +100,11 @@ describe('cacheLease 删除守卫', () => {
     try {
       retainCachePath(tree.version);
       await removeCachePath(tree.slot);
-      releaseCachePath(tree.version); // 触发推迟删除:此刻它开始跑但没结束
+      releaseCachePath(tree.version);
 
       await settleCachePathRemovals(tree.slot);
-      // 等到之后重建:内容不能再被那笔在途删除带走。
       fs.mkdirSync(tree.version, { recursive: true });
       fs.writeFileSync(path.join(tree.version, 'file.txt'), 'rebuilt');
-      // 等待必须**长于**上面模拟的 rm 耗时(40ms),否则在途删除还没落地就断言完了,
-      // 用例会在缺少 settleCachePathRemovals 时照样通过(没有牙齿)。
       await new Promise((resolve) => setTimeout(resolve, 150));
       expect(fs.readFileSync(path.join(tree.version, 'file.txt'), 'utf8')).toBe('rebuilt');
     } finally {
@@ -138,21 +114,17 @@ describe('cacheLease 删除守卫', () => {
 
   it('blocks a still-queued removal from starting while the path is leased for reuse', async () => {
     const tree = makeTree();
-    // 场景:移除来源时旧安装仍持有版本租约 → 整槽删除进 deferred(尚未启动)。
     retainCachePath(tree.version);
     let configured = false;
     await removeCachePath(tree.slot, { skipIf: () => configured });
 
-    // 复用方对整个槽持租约后再重建:此时 deferred 里那笔删除**启动不了**——
-    // 只等 inFlight 是不够的,它当时还没开始跑。
     retainCachePath(tree.slot);
-    releaseCachePath(tree.version); // 旧租约释放,但槽租约仍在
+    releaseCachePath(tree.version);
     fs.mkdirSync(tree.version, { recursive: true });
     fs.writeFileSync(path.join(tree.version, 'file.txt'), 'rebuilt');
     await settle();
     expect(fs.readFileSync(path.join(tree.version, 'file.txt'), 'utf8')).toBe('rebuilt');
 
-    // 配置在释放槽租约之前写入 → 释放时 skipIf 直接否决那笔删除。
     configured = true;
     releaseCachePath(tree.slot);
     await settle();

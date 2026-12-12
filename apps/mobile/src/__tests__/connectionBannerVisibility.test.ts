@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
+  isBlockingConnectionIssue,
+  isOptimisticConnectionError,
   resolveConnectionBannerSyncActionVisibility,
   resolveConnectionBannerVisibility,
   resolveEffectiveConnectionError,
   resolveHomeDeviceDisconnected,
+  resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 
 const base = {
@@ -28,49 +31,91 @@ it('does not infer shared task disconnection from the account device list', () =
 });
 
 describe('resolveConnectionBannerVisibility', () => {
-  it('normal connecting stays quiet, but real failures still surface during connecting', () => {
+  it('stays quiet during own-network reconnect/stopped, unstable flaps, and unresponsive probes', () => {
     const connecting = { ...base, offline: true, connecting: true, offlineLongEnough: true };
     expect(resolveConnectionBannerVisibility(connecting)).toBe(false);
-    expect(resolveConnectionBannerVisibility({ ...connecting, hasError: true })).toBe(true);
+    expect(resolveConnectionBannerVisibility({ ...connecting, hasError: true })).toBe(false);
     expect(resolveConnectionBannerVisibility({ ...connecting, hasIssue: true })).toBe(true);
-    expect(resolveConnectionBannerVisibility({ ...connecting, deviceUnresponsive: true })).toBe(true);
-    expect(resolveConnectionBannerVisibility({ ...connecting, hasUnstableIssue: true })).toBe(true);
-    expect(resolveConnectionBannerVisibility({ ...connecting, connecting: false })).toBe(true);
+    expect(resolveConnectionBannerVisibility({ ...connecting, deviceUnresponsive: true })).toBe(false);
+    expect(resolveConnectionBannerVisibility({ ...connecting, hasUnstableIssue: true })).toBe(false);
+    expect(resolveConnectionBannerVisibility({ ...connecting, connecting: false })).toBe(false);
     expect(resolveConnectionBannerVisibility(base)).toBe(false);
   });
+
   it('连接正常且无错误时不显示(不渲染常驻状态条)', () => {
     expect(resolveConnectionBannerVisibility(base)).toBe(false);
   });
 
-  it('请求级 error 立即显示', () => {
+  it('链路在线时的非网络请求级 error 允许显示', () => {
     expect(resolveConnectionBannerVisibility({ ...base, hasError: true })).toBe(true);
   });
 
-  it('目标设备熔断 open(电脑端未响应)即使 relay 仍 online 也立即显示', () => {
-    // 2026-07 事故形态:桌面进程活着、presence 恒 online,但 invoke 永不回包——
-    // 只看 status 的旧判定完全失明,unresponsive 必须是独立显示条件。
-    expect(resolveConnectionBannerVisibility({ ...base, deviceUnresponsive: true })).toBe(true);
+  it('目标设备熔断 open(电脑端未响应)与手机弱网黑洞不可区分，保持乐观静默', () => {
+    expect(resolveConnectionBannerVisibility({ ...base, deviceUnresponsive: true })).toBe(false);
   });
 
-  it('普通弱网断线:未超过防闪窗口不显示,超过后显示', () => {
+  it('普通弱网断线与服务重连保持乐观，不弹浮窗打扰用户', () => {
     expect(resolveConnectionBannerVisibility({ ...base, offline: true })).toBe(false);
-    expect(resolveConnectionBannerVisibility({ ...base, offline: true, offlineLongEnough: true })).toBe(true);
+    expect(resolveConnectionBannerVisibility({ ...base, offline: true, offlineLongEnough: true })).toBe(false);
   });
 
-  it('可分类连接问题(鉴权失效 / 被顶号等)在断线时立即显示,不等防闪窗口', () => {
+  it('阻塞类连接问题(鉴权失效 / 设备被移出 / 版本不匹配 / 连接数上限)在断线时显示', () => {
     expect(resolveConnectionBannerVisibility({ ...base, offline: true, hasIssue: true })).toBe(true);
   });
 
-  it('unstable 即使 relay 瞬时 online 也保持可见', () => {
-    expect(resolveConnectionBannerVisibility({ ...base, hasUnstableIssue: true })).toBe(true);
+  it('unstable 链路波动保持乐观静默', () => {
+    expect(resolveConnectionBannerVisibility({ ...base, hasUnstableIssue: true })).toBe(false);
+  });
+});
+
+describe('isBlockingConnectionIssue / isOptimisticConnectionError / resolveVisibleConnectionError', () => {
+  it('only treats non-self-healing connection issues as blocking', () => {
+    expect(isBlockingConnectionIssue(null)).toBe(false);
+    expect(isBlockingConnectionIssue({ kind: 'unstable' })).toBe(false);
+    expect(isBlockingConnectionIssue({ kind: 'replaced' })).toBe(false);
+    expect(isBlockingConnectionIssue({ kind: 'auth-failed' })).toBe(true);
+    expect(isBlockingConnectionIssue({ kind: 'device-removed' })).toBe(true);
+    expect(isBlockingConnectionIssue({ kind: 'too-many-connections' })).toBe(true);
+    expect(isBlockingConnectionIssue({ kind: 'version-mismatch' })).toBe(true);
+  });
+
+  it('suppresses own-network, transient, timeout, and unresponsive errors from visible banners', () => {
+    for (const error of [
+      '[NOT_CONNECTED] offline',
+      '[LINK_NOT_OPEN] link closed',
+      '[INVOKE_TIMEOUT] timed out',
+      '[REQUEST_TIMEOUT] timed out',
+      '[NETWORK_UNAVAILABLE] offline',
+      '[DEVICE_UNRESPONSIVE] circuit open',
+      '[DEVICE_OFFLINE] unavailable',
+      '[SYNC_TIMEOUT] timed out',
+      'Network request failed',
+      'fetch failed: java.net.UnknownHostException: Unable to resolve host "api.example.com": No address associated with hostname',
+    ]) {
+      expect(isOptimisticConnectionError(error)).toBe(true);
+      expect(resolveVisibleConnectionError(error, true)).toBeNull();
+      expect(resolveVisibleConnectionError(error, false)).toBeNull();
+    }
+  });
+
+  it('preserves permanent and actionable remote errors for visible banners', () => {
+    for (const error of [
+      '[ACCESS_REVOKED] access revoked by target device',
+      '[REMOTE_DISABLED] remote control disabled',
+      '[CHANNEL_NOT_ALLOWED] unsupported channel',
+      '[VERSION_MISMATCH] upgrade required',
+      '[INTERNAL] database error',
+      'claude-code not authenticated: no_key',
+      'request failed',
+    ]) {
+      expect(isOptimisticConnectionError(error)).toBe(false);
+      expect(resolveVisibleConnectionError(error, false)).toBe(error);
+    }
   });
 });
 
 describe('resolveEffectiveConnectionError', () => {
   it('熔断已关后残留的 DEVICE_UNRESPONSIVE 错误按陈旧丢弃(review P1)', () => {
-    // 屏幕在熔断 open 期间重试失败会把这类文案存进 error;探测成功自动关熔断
-    // 只翻转 deviceUnresponsive,不清屏幕 error——不丢弃的话恢复后 banner 会
-    // 带着"自动重试中"常驻到用户手动同步。
     expect(
       resolveEffectiveConnectionError('[DEVICE_UNRESPONSIVE] circuit open', false),
     ).toBeNull();

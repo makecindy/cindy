@@ -11,7 +11,7 @@ import {
 } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { hasExclusiveSharedLegacyUserDataAccess } from '../ownerNamespaceMigration.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { guardTrustedAppRendererIpcOnEvent } from '../security/trustedAppRenderer.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { ownerDatabasePath, readModelDefaultsProfileOrigin } from '../localDb/modelDefaultsProfile.js';
@@ -54,11 +54,6 @@ function readOwnerMarker(markerPath: string): OwnerMarkerRead {
   }
 }
 
-/**
- * Atomically binds the pre-account Renderer preference key to the stable local/cloud owner active
- * during this upgrade. The marker is model-visibility-specific: older general migrations may have
- * been claimed by a historical account and therefore cannot establish who owns this localStorage.
- */
 export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerClaim {
   const stamp = getActiveDataOwnerPushStamp();
   const session = getActiveAppSession();
@@ -103,7 +98,6 @@ export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerCla
       try {
         fs.unlinkSync(temporaryPath);
       } catch {
-        // The temporary marker is never authoritative until its hard link exists.
       }
     }
     state = readOwnerMarker(markerPath);
@@ -121,10 +115,17 @@ export function claimLegacyModelVisibilityOwner(): ModelVisibilityLegacyOwnerCla
   };
 }
 
-/** Register before the first BrowserWindow: preload uses a synchronous claim read during auth boot. */
 export function registerModelVisibilityOwnerClaimIpc(): void {
   ipcMain.on(MAKER_INVOKE.MODEL_VISIBILITY_LEGACY_OWNER_CLAIM_SYNC, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !guardTrustedAppRendererIpcOnEvent(
+        event,
+        MAKER_INVOKE.MODEL_VISIBILITY_LEGACY_OWNER_CLAIM_SYNC,
+      )
+    ) {
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = claimLegacyModelVisibilityOwner();
   });
 }

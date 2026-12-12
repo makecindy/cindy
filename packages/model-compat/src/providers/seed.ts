@@ -1,4 +1,3 @@
-/** Cindy provider policies, consolidated from codex-proxy-host. Route selection stays in the host. */
 import { isPlainObject } from "../object";
 
 export function seedToolChoiceReferencesRemovedTool(
@@ -29,8 +28,6 @@ export function sanitizeByteDanceSeedTools(body: Record<string, unknown>): Recor
       continue;
     }
     if (tool.type === 'web_search') {
-      // Seed cannot represent Codex's cache-only search policy. Dropping the
-      // tool preserves the caller's explicit prohibition on live web access.
       if (tool.external_web_access === false) {
         changed = true;
         continue;

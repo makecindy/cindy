@@ -1,4 +1,3 @@
-/** Runtime packages needed by the externalized Reviewer PDF canvas polyfill. */
 export function reviewPdfRuntimePackages(platform: string, arch: string): string[] {
   let binding: string | undefined;
   if (platform === 'darwin' && (arch === 'x64' || arch === 'arm64')) {

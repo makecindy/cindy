@@ -23,7 +23,6 @@ describe('PeerRecoveryScheduler', () => {
     const syncing = new Set<string>();
     const scheduler = new PeerRecoveryScheduler(async (id) => {
       await subscribed.promise;
-      // Home reseed marks syncing before its limiter starts the snapshot reads.
       syncing.add(id);
       return { retry: false };
     });
@@ -36,7 +35,6 @@ describe('PeerRecoveryScheduler', () => {
     expect(scheduler.getActiveDeviceIds().size).toBe(0);
     expect(feedback().deviceRecovery).toBe(true);
     syncing.delete('a');
-    // A failed hydrate may retain the ordinary error; only now is manual retry available.
     expect(feedback().deviceRecovery).toBe(false);
     expect(resolveHomeConnectionFeedback(null, syncing).error).toBeNull();
   });

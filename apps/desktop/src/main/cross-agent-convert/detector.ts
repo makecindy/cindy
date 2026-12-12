@@ -1,18 +1,12 @@
-/**
- * cross-agent-convert / detector
- *
- * 4 项独立判断（双向）。每一项"对面端有内容 ∧ 本端缺失" → 推入 items。
- *
- * 关键：用 codex 同款 `is_missing_or_empty_text_file` 语义 ——
- *   目标"不存在 OR trim 后为空" 才视为缺失。
- *
- * 集合类（agents/hooks）按子项粒度枚举：subItems 列出每个待转换的具体单位。
- * Skill 使用同一份 SKILL.md + 双目录兼容链接，不属于跨 Agent 格式转换。
- */
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
+import { planCodexHooks } from './codexHookPlan.js';
+
+import {
+  appendHookEvents, extractCodexEvents, hasMissingHookScripts, isPlainObject,
+  missingHookEvents, readCodexTomlHooks, readHookJson, unwrapNestedClaudeHooks,
+} from './hookConfig.js';
 
 import type {
   AgentKind,
@@ -26,7 +20,6 @@ export interface DetectInput {
   agentKind: AgentKind;
 }
 
-/** 文件不存在 OR 存在但 trim 后为空 → true。目录或非文件 → false。 */
 export async function isMissingOrEmptyTextFile(p: string): Promise<boolean> {
   try {
     const st = await fs.stat(p);
@@ -40,7 +33,6 @@ export async function isMissingOrEmptyTextFile(p: string): Promise<boolean> {
   }
 }
 
-/** 文件存在且 trim 后非空。 */
 export async function isNonEmptyTextFile(p: string): Promise<boolean> {
   try {
     const st = await fs.stat(p);
@@ -70,11 +62,6 @@ async function listFilesByExt(p: string, ext: string): Promise<string[]> {
   }
 }
 
-/**
- * 检测阶段要求 Claude agent 文件包含可解析 YAML 中的非空字符串 `name`，
- * 避免把普通 Markdown 误报为可迁移代理。转换器对缺少或假值 `name` 的源文件
- * 会跳过，但不在这里重复执行转换。
- */
 async function isConvertibleClaudeAgentFile(p: string): Promise<boolean> {
   try {
     const raw = await fs.readFile(p, 'utf8');
@@ -98,16 +85,12 @@ export async function detect(input: DetectInput): Promise<DetectResult> {
   const items: MigrationItem[] = [];
   const direction: MigrationDirection = input.agentKind === 'claude-code' ? 'to-claude' : 'to-codex';
 
-  // ── 第 1 项：CLAUDE.md ↔ AGENTS.md ────────────────────────────────────
   await detectAgentsMd(wd, direction, items);
 
-  // ── 第 2 项：agents/ ─────────────────────────────────────────────────
   await detectAgents(wd, direction, items);
 
-  // ── 第 3 项：hooks/ + settings.json/hooks.json ───────────────────────
   await detectHooks(wd, direction, items);
 
-  // ── 第 4 项：MCP ────────────────────────────────────────────────────
   await detectMcp(wd, direction, items);
 
   return { items };
@@ -116,18 +99,7 @@ export async function detect(input: DetectInput): Promise<DetectResult> {
 async function detectAgentsMd(wd: string, direction: MigrationDirection, items: MigrationItem[]): Promise<void> {
   const claudeMd = path.join(wd, 'CLAUDE.md');
   const agentsMd = path.join(wd, 'AGENTS.md');
-  if (direction === 'to-claude') {
-    if ((await isNonEmptyTextFile(agentsMd)) && (await isMissingOrEmptyTextFile(claudeMd))) {
-      items.push({
-        id: 'agents-md:0',
-        kind: 'agents-md',
-        direction,
-        label: 'AGENTS.md → CLAUDE.md',
-        source: agentsMd,
-        target: claudeMd,
-      });
-    }
-  } else {
+  if (direction === 'to-codex') {
     if ((await isNonEmptyTextFile(claudeMd)) && (await isMissingOrEmptyTextFile(agentsMd))) {
       items.push({
         id: 'agents-md:0',
@@ -146,7 +118,6 @@ async function detectAgents(wd: string, direction: MigrationDirection, items: Mi
   const codexAgents = path.join(wd, '.codex', 'agents');
 
   if (direction === 'to-claude') {
-    // codex/agents/<name>.toml → claude/agents/<name>.md
     if (!(await isDir(codexAgents))) return;
     const sourceFiles = await listFilesByExt(codexAgents, '.toml');
     if (sourceFiles.length === 0) return;
@@ -168,7 +139,6 @@ async function detectAgents(wd: string, direction: MigrationDirection, items: Mi
       })),
     });
   } else {
-    // claude/agents/<name>.md → codex/agents/<name>.toml
     if (!(await isDir(claudeAgents))) return;
     const sourceFiles = await listFilesByExt(claudeAgents, '.md');
     if (sourceFiles.length === 0) return;
@@ -204,42 +174,33 @@ async function detectAgents(wd: string, direction: MigrationDirection, items: Mi
 async function detectHooks(wd: string, direction: MigrationDirection, items: MigrationItem[]): Promise<void> {
   const claudeHooksDir = path.join(wd, '.claude', 'hooks');
   const claudeSettings = path.join(wd, '.claude', 'settings.json');
-  const codexHooksDir = path.join(wd, '.codex', 'hooks');
-  const codexHooksJson = path.join(wd, '.codex', 'hooks.json');
-
-  if (direction === 'to-claude') {
-    // 源：codex 端
-    const hasSourceDir = await isDir(codexHooksDir);
-    const hasSourceJson = await isNonEmptyTextFile(codexHooksJson);
-    if (!hasSourceDir && !hasSourceJson) return;
-    // 目标缺失判断：claude settings.json 不存在 / 不含 hooks 段，或 .claude/hooks/ 不存在
-    const claudeSettingsHasHooks = await fileHasJsonKey(claudeSettings, 'hooks');
-    const claudeHooksDirExists = await isDir(claudeHooksDir);
-    if (claudeSettingsHasHooks && claudeHooksDirExists) return;
-    items.push({
-      id: 'hooks:0',
-      kind: 'hooks',
-      direction,
-      label: 'Codex hooks → Claude hooks',
-      source: codexHooksJson, // converter 内部据此推算 dir
-      target: claudeSettings,
+  const codexDir = path.join(wd, '.codex');
+  const codexHooksDir = path.join(codexDir, 'hooks');
+  const codexHooksJson = path.join(codexDir, 'hooks.json');
+  if (direction === 'to-codex') {
+    const plan = await planCodexHooks(wd).catch(() => undefined);
+    if (plan) items.push({
+      id: plan.id, kind: 'hooks', direction, label: 'Claude hooks → Codex hooks',
+      source: claudeHooksDir, target: codexHooksJson, subItems: plan.subItems,
     });
-  } else {
-    const hasSourceDir = await isDir(claudeHooksDir);
-    const hasSourceJson = await fileHasJsonKey(claudeSettings, 'hooks');
-    if (!hasSourceDir && !hasSourceJson) return;
-    const codexHooksJsonExists = await isNonEmptyTextFile(codexHooksJson);
-    const codexHooksDirExists = await isDir(codexHooksDir);
-    if (codexHooksJsonExists && codexHooksDirExists) return;
-    items.push({
-      id: 'hooks:0',
-      kind: 'hooks',
-      direction,
-      label: 'Claude hooks → Codex hooks',
-      source: claudeHooksDir, // converter 据此推算 settings.json 路径
-      target: codexHooksJson,
-    });
+    return;
   }
+  const [claudeRoot, codexRoot, tomlEvents] = await Promise.all([
+    readHookJson(claudeSettings).catch(() => ({} as Record<string, unknown>)),
+    readHookJson(codexHooksJson).catch(() => ({} as Record<string, unknown>)),
+    readCodexTomlHooks(codexDir).catch(() => ({} as Record<string, unknown>)),
+  ]);
+  const rawClaudeHooks = isPlainObject(claudeRoot.hooks) ? claudeRoot.hooks : {};
+  const claudeEvents = unwrapNestedClaudeHooks(rawClaudeHooks);
+  const jsonEvents = extractCodexEvents(codexRoot);
+  const codexEvents = appendHookEvents(jsonEvents, missingHookEvents(tomlEvents, [jsonEvents]));
+  const missingScripts = await hasMissingHookScripts(codexHooksDir, claudeHooksDir);
+  if (!missingScripts && (!Object.keys(codexEvents).length ||
+    (claudeEvents === rawClaudeHooks && !Object.keys(missingHookEvents(codexEvents, [claudeEvents])).length))) return;
+  items.push({
+    id: 'hooks:0', kind: 'hooks', direction, label: 'Codex hooks → Claude hooks',
+    source: codexHooksJson, target: claudeSettings,
+  });
 }
 
 async function detectMcp(wd: string, direction: MigrationDirection, items: MigrationItem[]): Promise<void> {
@@ -247,9 +208,8 @@ async function detectMcp(wd: string, direction: MigrationDirection, items: Migra
   const codexConfigToml = path.join(wd, '.codex', 'config.toml');
 
   if (direction === 'to-claude') {
-    // 源：codex config.toml 含 [mcp_servers]
     if (!(await fileHasTomlSection(codexConfigToml, 'mcp_servers'))) return;
-    if (await fileHasJsonKey(mcpJson, 'mcpServers')) return; // 已有就不动（这里仍会让 converter 内部 merge 缺失项；保守起见 detector 直接跳过）
+    if (await fileHasJsonKey(mcpJson, 'mcpServers')) return;
     items.push({
       id: 'mcp:0',
       kind: 'mcp',
@@ -285,7 +245,6 @@ async function fileHasJsonKey(p: string, key: string): Promise<boolean> {
 async function fileHasTomlSection(p: string, sectionName: string): Promise<boolean> {
   try {
     const raw = await fs.readFile(p, 'utf8');
-    // 简单文本匹配 [section]，避免引入 TOML 解析依赖到 detector（converter 才需要）
     const re = new RegExp(`^\\s*\\[${sectionName}(\\.|\\])`, 'm');
     return re.test(raw);
   } catch {

@@ -16,6 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: () => {
     if (!h.trusted) throw new Error('untrusted');
   },
+  guardTrustedAppRendererIpcOnEvent: () => h.trusted,
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
@@ -23,7 +24,7 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: () => h.remote }));
-import { registerModelFavoritesSync } from '../modelFavoritesSync';
+import { applyHostModelFavorite, readHostModelPreferences, registerModelFavoritesSync } from '../modelFavoritesSync';
 import { MODEL_FAVORITES_APPLY, MODEL_FAVORITES_GET } from '@cindy/device-link';
 import {
   FAVORITE_HOST_READY,
@@ -78,11 +79,35 @@ it('times out without replaying a mutation', async () => {
   await rejected;
   expect(host.send).toHaveBeenCalledTimes(1);
 });
-it('rejects untrusted local invocations and stale-owner invalidations', () => {
+it('rejects untrusted local invocations and drops untrusted ipcMain.on events without throwing', async () => {
   h.remote = false;
   h.trusted = false;
   expect(() => h.handle.get(MODEL_FAVORITES_GET)!({})).toThrow('untrusted');
+  const untrustedHost = { id: 99, once: vi.fn(), isDestroyed: () => false, send: vi.fn() };
+  expect(() => h.on.get(FAVORITE_HOST_READY)!({ sender: untrustedHost })).not.toThrow();
+  expect(untrustedHost.once).not.toHaveBeenCalled();
+  expect(() =>
+    h.on.get(FAVORITE_HOST_CHANGED)!(
+      { sender: untrustedHost },
+      { dataOwnerId: 'a', ownerGeneration: 1 },
+    ),
+  ).not.toThrow();
+  expect(broadcast).not.toHaveBeenCalled();
   h.trusted = true;
+  h.remote = true;
+  const pendingRead = h.handle.get(MODEL_FAVORITES_GET)!({});
+  const reqId = host.send.mock.calls[0][1].requestId;
+  let settled = false;
+  void pendingRead.then(() => { settled = true; });
+  h.trusted = false;
+  expect(() =>
+    h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: reqId, items: [item] }),
+  ).not.toThrow();
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  h.trusted = true;
+  h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: reqId, items: [item] });
+  expect(await pendingRead).toEqual([item]);
   h.on.get(FAVORITE_HOST_CHANGED)!({ sender: host }, { dataOwnerId: 'b', ownerGeneration: 1 });
   expect(broadcast).not.toHaveBeenCalled();
 });
@@ -99,6 +124,33 @@ it.each([true, false])('codes host rejection or malformed reply (rejected=%s)', 
   const checked = expect(result).rejects.toMatchObject({ code: failed ? 'PRECONDITION_FAILED' : 'INTERNAL' });
   h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, {
     requestId: host.send.mock.calls[0][1].requestId, failed, items: 'invalid',
+  });
+  await checked;
+});
+
+it('serves main-side plugin reads with recents and mutations through the same host', async () => {
+  const recent = { providerId: 'account', modelId: 'model', agent: 'codex', effort: 'high' };
+  const read = readHostModelPreferences();
+  const readRequest = host.send.mock.calls[0][1];
+  expect(readRequest).toMatchObject({ recents: true });
+  expect(readRequest.mutation).toBeUndefined();
+  h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: readRequest.requestId, items: [item], recents: [recent] });
+  expect(await read).toEqual({ favorites: [item], recents: [recent] });
+
+  const apply = applyHostModelFavorite({ kind: 'remove', expected: item as never });
+  const applyRequest = host.send.mock.calls[1][1];
+  expect(applyRequest).toMatchObject({ mutation: { kind: 'remove', expected: item } });
+  expect(applyRequest.recents).toBeUndefined();
+  h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, { requestId: applyRequest.requestId, items: [] });
+  expect(await apply).toEqual([]);
+
+  void h.handle.get(MODEL_FAVORITES_GET)!({});
+  expect(host.send.mock.calls[2][1].recents).toBeUndefined();
+
+  const malformed = readHostModelPreferences();
+  const checked = expect(malformed).rejects.toMatchObject({ code: 'INTERNAL' });
+  h.on.get(FAVORITE_HOST_REPLY)!({ sender: host }, {
+    requestId: host.send.mock.calls[3][1].requestId, items: [item], recents: [{ ...recent, agent: 'other' }],
   });
   await checked;
 });

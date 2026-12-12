@@ -6,9 +6,6 @@ import { act, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
-// Run the production initializers and user-intent callback together. Restoring
-// history starts unfollowed; the callback deliberately no-ops when already so.
-// Testing either state in isolation would miss a permanently hidden indicator.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -45,7 +42,6 @@ describe('restored history indicator', () => {
       await act(async () => unpin());
       expect(following).toBe(false);
       expect(host.querySelector('button')!.hidden).toBe(false);
-      // Repeated manual input must not be needed to repair an initialization mismatch.
       await act(async () => unpin());
       expect(host.querySelector('button')!.hidden).toBe(false);
     } finally {

@@ -28,25 +28,25 @@ import { SpeakerProfileStorageUnavailableError, SpeakerProfileStore } from './sp
 
 const log = createLogger('voice-speaker');
 
-/** Platforms sherpa-onnx-node ships a prebuilt addon for and Cindy packages. */
-const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
+const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64']);
 const PROFILE_FILE_NAME = 'voice-speaker-profile.json';
 const MODEL_DIR_NAME = 'voice-models';
+
+export function isSpeakerFilterPlatformSupported(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): boolean {
+  return SUPPORTED_PLATFORMS.has(`${platform}-${arch}`);
+}
 
 export type SpeakerGateSettings = {
   speakerFilterEnabled: boolean;
   speakerFilterStrictness: SpeakerGateStrictness;
 };
 
-/**
- * "Recognize my voice" for desktop dictation: downloads the models on demand,
- * keeps this account's voiceprint, and builds the gate for a dictation run.
- * Every failure here leaves dictation working exactly as without the filter.
- */
 class SpeakerFilterService {
-  readonly supported = SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`);
+  readonly supported = isSpeakerFilterPlatformSupported();
   private readonly models = new SpeakerModelStore({
-    // Models carry no personal data and are shared by every account on this device.
     dir: () => path.join(app.getPath('userData'), MODEL_DIR_NAME),
     cdnBaseUrl: () => {
       try {
@@ -83,11 +83,7 @@ class SpeakerFilterService {
     };
   }
 
-  /**
-   * The gate for one dictation run, or undefined when the filter is off or
-   * not ready. Warms the worker so the first chunk is not held by model load.
-   */
-  createGate(settings: SpeakerGateSettings): SpeakerGate | undefined {
+  createGate(settings: SpeakerGateSettings, onFiltered?: () => void): SpeakerGate | undefined {
     if (!settings.speakerFilterEnabled || !this.supported) return undefined;
     if (!this.models.getModelPaths()) return undefined;
     const profile = this.profiles.read();
@@ -104,7 +100,6 @@ class SpeakerFilterService {
       threshold: thresholds.threshold,
       continueThreshold: thresholds.continueThreshold,
       onDecision: (decision) => {
-        // Counts and scores only; never audio or the voiceprint itself.
         if (decision.accepted) accepted += 1;
         else rejected += 1;
         log.debug('speaker gate decision', {
@@ -115,6 +110,7 @@ class SpeakerFilterService {
           acceptedSoFar: accepted,
           rejectedSoFar: rejected,
         });
+        if (!decision.accepted) onFiltered?.();
       },
       onPassthrough: (reason) => {
         log.warn('speaker gate passthrough', { reason });
@@ -125,7 +121,6 @@ class SpeakerFilterService {
   downloadModels(): void {
     if (!this.supported) return;
     void this.models.ensureDownloaded().catch(() => {
-      // State and a classified error are already recorded and broadcast.
     });
   }
 
@@ -248,7 +243,6 @@ export function registerVoiceSpeakerFilterIpc(): void {
 
 const MAX_CLIP_BYTES = VOICE_SPEAKER_ENROLLMENT_MAX_CLIP_SEC * SPEAKER_GATE_SAMPLE_RATE * 2;
 
-/** Exactly the expected number of PCM16 clips, each within the size limit. */
 export function parseEnrollmentClips(payload: unknown): ArrayBuffer[] | null {
   if (!payload || typeof payload !== 'object') return null;
   const clips = (payload as { clips?: unknown }).clips;

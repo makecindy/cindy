@@ -1,6 +1,5 @@
 import type { BotDelegationListResult } from '../../shared/botDelegation.js';
 
-/** Only the task-card view crosses device-link, never a database/runtime snapshot. */
 export function projectRemoteBotDelegations(result: BotDelegationListResult): BotDelegationListResult {
   if (!result.ok) return result;
   return { ok: true, delegations: result.delegations.map((row) => ({

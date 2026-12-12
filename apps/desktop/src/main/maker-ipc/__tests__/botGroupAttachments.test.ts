@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   dbSeen: [] as unknown[],
 }));
 
-vi.mock('../../cindy-media/blobStore.js', () => ({
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({
   parseBlobUrl: (url: string) => {
     const match = /^cindy-media:\/\/blobs\/([0-9a-f]{64})\.(\w+)$/.exec(url);
     return match ? { hash: match[1], ext: `.${match[2]}` } : null;
@@ -50,7 +50,7 @@ vi.mock('../../cindy-media/ingest.js', () => ({
     return { url: `cindy-media://blobs/${hash}.png`, hash, ext: '.png', refIds };
   }),
 }));
-vi.mock('../../device-link/mediaTransfer.js', () => ({
+vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({
   removeRemote: vi.fn(async (key: string) => { h.removed.push(key); }),
 }));
 vi.mock('../../device-link/remoteAttachment.js', () => ({
@@ -125,7 +125,6 @@ describe('bot group attachment store', () => {
       { id: 'i1', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 3, url: image.url, path: null },
       { id: 'i2', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 3, url: image.url, path: null },
       { id: 'f1', name: '需求.pdf', category: 'pdf', mimeType: 'application/pdf', size: 4, url: null, path: doc },
-      // The media store cannot take it, so members get it as a file.
       { id: 'f2', name: 'scan.heic', category: 'file', mimeType: 'image/heic', size: 4, url: null, path: odd },
     ]);
     expect(h.refs).toHaveLength(2);
@@ -134,7 +133,6 @@ describe('bot group attachment store', () => {
 
   it('never lets undoing one send unpin an image another send posted', async () => {
     const image = { id: 'i1', name: 'shot.png', path: 'x', category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${hash}.png` };
-    // The second send starts while the first is still waiting for its group's queue.
     const first = await store().prepare({ groupId: 'g1', attachments: [image] });
     const second = await store().prepare({ groupId: 'g1', attachments: [image] });
     if (!first.ok || !second.ok) throw new Error('prepare failed');
@@ -192,7 +190,6 @@ describe('bot group attachment store', () => {
     expect(path.dirname(path.dirname(brief!.path!))).toBe(dir);
     expect(path.basename(brief!.path!)).toBe('brief.pdf');
     expect(await fs.readFile(brief!.path!, 'utf8')).toBe('pdf-bytes');
-    // Nothing is left half-fetched next to the kept files.
     expect((await fs.readdir(dir)).filter((name) => name.startsWith('.incoming'))).toEqual([]);
 
     expect(h.removed).toEqual([]);

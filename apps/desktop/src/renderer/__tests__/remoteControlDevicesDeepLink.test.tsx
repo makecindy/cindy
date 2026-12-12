@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,7 +38,14 @@ const { deviceLinkSettings } = vi.hoisted(() => ({
 vi.mock('@/hooks/useDeviceLinkSettings', () => ({
   useDeviceLinkSettings: () => deviceLinkSettings,
 }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'cloud' }) }));
+const { authUser } = vi.hoisted(() => ({
+  authUser: { current: null as null | { id: string; orgId: string; membershipKind: 'org' } },
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ mode: 'cloud' }),
+  useOptionalAuthUser: () => authUser.current,
+  useOptionalDataOwnerGeneration: () => 0,
+}));
 vi.mock('../components/settings/MyDevicesPanel', () => ({
   MyDevicesPanel: ({
     variant,
@@ -61,8 +68,10 @@ vi.mock('../components/settings/RemoteSection', () => ({
 }));
 
 import { RemoteControlSection } from '@/components/settings/RemoteControlSection';
+import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { toast } from '@/lib/toast';
 
-// 收起态的 header 无障碍名里还会带上摘要文案,所以用前缀匹配。
 const devicesHeader = () =>
   screen.getByRole('button', { name: /^settings\.remoteControl\.sections\.myDevices/ });
 
@@ -101,15 +110,12 @@ afterEach(() => {
 
 describe('RemoteControlSection devices deep link', () => {
   it('renders the devices section expanded on the very first paint', () => {
-    // 用 SSR 渲染拿「effect 跑之前」的那一帧:放在 effect 里展开会先画一帧收起,
-    // 再把下方内容顶开一格。render() 会同步冲掉 effect,分辨不出这一帧。
     const firstPaint = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/settings?tab=remote-control&section=devices']}>
         <RemoteControlSection />
       </MemoryRouter>,
     );
 
-    // 只看「我的设备」那颗 header:SSH 子块默认收起,它的 aria-expanded=false 是对的。
     expect(firstPaint).toMatch(
       /aria-expanded="true"[\s\S]{0,300}?settings\.remoteControl\.sections\.myDevices/,
     );
@@ -131,8 +137,6 @@ describe('RemoteControlSection devices deep link', () => {
     fireEvent.click(screen.getByRole('button', { name: 'go devices' }));
     await waitFor(() => expect(devicesHeader().getAttribute('aria-expanded')).toBe('true'));
 
-    // 清 URL 的 effect 不能拿这一帧还没提交的 devicesOpen=false 把刚进来的深链清掉,
-    // 否则刷新/返回时这条链接就失效了。
     expect(currentSearch()).toContain('section=devices');
   });
 
@@ -224,5 +228,216 @@ describe('RemoteControlSection devices deep link', () => {
     expect(currentSearch()).not.toContain('device=');
     expect(currentSearch()).toContain('tab=remote-control');
     expect(screen.getByTestId('my-devices-panel-others').getAttribute('data-focus-device')).toBe('');
+  });
+});
+
+describe('RemoteControlSection with Agent-Net on', () => {
+  const phone = {
+    deviceId: 'phone-1',
+    name: 'Pixel',
+    platform: 'android',
+    appVersion: '1.0.0',
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: false,
+    controlEnabled: true,
+    isSelf: false,
+  };
+
+  beforeEach(() => {
+    localStorage.setItem('remoteConnection.v2', 'on');
+    _resetRemoteConnectionV2ForTests();
+    deviceLinkSettings.devices.push(phone);
+  });
+
+  afterEach(() => {
+    localStorage.removeItem('remoteConnection.v2');
+    _resetRemoteConnectionV2ForTests();
+    deviceLinkSettings.devices.splice(deviceLinkSettings.devices.indexOf(phone), 1);
+  });
+
+  it('lists every device in My devices above the topology', () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control']}>
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole('radio', { name: 'settings.remoteControl.v2.protocol.agentNet' }).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(devicesHeader().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('my-devices-panel-self')).toBeTruthy();
+    expect(screen.getByTestId('my-devices-panel-others')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Pixel/ })).toBeTruthy();
+  });
+
+  it('shows recent activity behind an icon instead of a separate card', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control']}>
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+
+    const tablists = screen.getAllByRole('tablist');
+    expect(tablists).toHaveLength(1);
+    expect(tablists[0]?.getAttribute('aria-label')).toBe('settings.remoteControl.v2.tabs.aria');
+    expect(screen.queryByRole('tab', { name: 'settings.remoteControl.v2.recent.title' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.v2.recent.title' }));
+    const popover = await screen.findByRole('dialog');
+    expect(popover.textContent).toContain('settings.remoteControl.v2.recent.empty');
+  });
+
+  it('hands a deep link to this computer to its card', () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control&section=devices&device=self']}>
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+
+    const panel = screen.getByTestId('my-devices-panel-self');
+    expect(panel.getAttribute('data-focus-device')).toBe('self');
+    expect(panel.getAttribute('data-focus-key')).toMatch(/^self:/);
+  });
+
+  it('focuses another device the deep link points at in My devices, not in the topology', () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control&section=devices&device=phone-1']}>
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+
+    expect(devicesHeader().getAttribute('aria-expanded')).toBe('true');
+    const panel = screen.getByTestId('my-devices-panel-others');
+    expect(panel.getAttribute('data-focus-device')).toBe('phone-1');
+    expect(panel.getAttribute('data-focus-key')).toMatch(/^phone-1:/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('RemoteControlSection cloud instance deep link', () => {
+  it('opens My devices and focuses the instance from the cloud instances link', () => {
+    render(
+      <MemoryRouter
+        initialEntries={[
+          '/settings?tab=remote-control&section=remoteControl.cloudInstances&device=cloud-1',
+        ]}
+      >
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+    expect(devicesHeader().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('my-devices-panel-others').getAttribute('data-focus-device')).toBe(
+      'cloud-1',
+    );
+  });
+
+  it('restores the expanded list without focusing anything when coming back from instance settings', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control&devices=open']}>
+        <LocationProbe />
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+    expect(devicesHeader().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('my-devices-panel-others').getAttribute('data-focus-device')).toBe('');
+    fireEvent.click(devicesHeader());
+    await waitFor(() => expect(currentSearch()).not.toContain('devices=open'));
+  });
+});
+
+describe('RemoteControlSection cloud computer row', () => {
+  const consoleUrl = 'https://console.example.test/console/orgs/org-1/personal/cloud';
+  const entry = (computer: unknown, canAdd = false) => ({
+    enabled: true,
+    membershipId: 'member-1',
+    organizationId: 'org-1',
+    url: consoleUrl,
+    computer,
+    canAdd,
+  });
+  let openExternal: ReturnType<typeof vi.fn>;
+
+  function renderWithEntry(value: unknown, opened = true) {
+    openExternal = vi.fn(async () => ({ success: opened }));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        remoteSsh: { list: vi.fn(async () => ({ hosts: [] })), onStatusChanged: vi.fn(() => vi.fn()) },
+        deviceLink: { cloudComputerEntry: vi.fn(async () => value) },
+        openExternal,
+      },
+    });
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=remote-control']}>
+        <RemoteControlSection />
+      </MemoryRouter>,
+    );
+  }
+
+  beforeEach(() => {
+    authUser.current = { id: 'member-1', orgId: 'org-1', membershipKind: 'org' };
+  });
+  afterEach(() => {
+    authUser.current = null;
+  });
+
+  it.each([
+    ['no cloud computer yet', entry(null), ['addCloud']],
+    ['one being prepared', entry({ status: 'creating' }), ['preparingCloud']],
+    ['a running one, room for another', entry({ status: 'linked' }, true), ['manageCloud', 'addCloud']],
+  ])('offers the actions for %s, pinned outside the collapsed list', async (_case, value, actions) => {
+    renderWithEntry(value);
+
+    for (const action of actions) {
+      expect(
+        await screen.findByRole('button', { name: `settings.remoteControl.cloudComputer.actions.${action}` }),
+      ).toBeTruthy();
+    }
+    expect(screen.getAllByRole('button', { name: /^settings\.remoteControl\.cloudComputer\.actions\./ })).toHaveLength(
+      actions.length,
+    );
+    expect(devicesHeader().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('opens the order form for 添加云主机 and the cloud page for 管理云主机', async () => {
+    renderWithEntry(entry({ status: 'linked' }, true));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.remoteControl.cloudComputer.actions.addCloud' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.cloudComputer.actions.manageCloud' }));
+
+    const [add, manage] = openExternal.mock.calls.map(([href]) => new URL(href as string));
+    expect(add.origin + add.pathname).toBe(consoleUrl);
+    expect(add.searchParams.get('add')).toBe('1');
+    expect(add.searchParams.get('app')).toBe(BRAND_IDENTITY.primaryScheme);
+    expect(manage.origin + manage.pathname).toBe(consoleUrl);
+    expect(manage.searchParams.has('add')).toBe(false);
+    expect(manage.searchParams.get('app')).toBe(BRAND_IDENTITY.primaryScheme);
+  });
+
+  it('shows no cloud computer row for an account without the entry', async () => {
+    authUser.current = null;
+    renderWithEntry(entry({ status: 'linked' }, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('my-devices-panel-self')).toBeTruthy();
+    expect(screen.queryByText('settings.remoteControl.cloudComputer.title')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^settings\.remoteControl\.cloudComputer\.actions\./ })).toBeNull();
+  });
+
+  it('tells the user when the browser does not open the cloud computer page', async () => {
+    const error = vi.spyOn(toast, 'error');
+    try {
+      renderWithEntry(entry({ status: 'linked' }), false);
+
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.remoteControl.cloudComputer.actions.manageCloud' }));
+
+      await waitFor(() => expect(error).toHaveBeenCalledWith('settings.remoteControl.cloudComputer.openFailed'));
+    } finally {
+      error.mockRestore();
+    }
   });
 });

@@ -3,18 +3,30 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFetchRaw, registerAccountUnavailableHandler, type ApiFetchOptions } from '@/api/client';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { SharedTaskScopeChangedError } from '@cindy/device-link';
 import { useSharedTaskApi } from '@/device-link/useSharedTaskApi';
+import {
+  __testing as relayRoutingTesting,
+  deviceLinkMediaApiBaseUrl,
+  isSelfHostedRelayBaseUrl,
+  setActiveSelfHostedRelay,
+} from '@/device-link/selfHostedRelayRouting';
 
 type ApiFetch = <T>(path: string, opts: Omit<ApiFetchOptions, 'token'>) => Promise<T>;
 const auth = vi.hoisted(() => ({ apiFetch: null as unknown as ApiFetch, accountGeneration: 1 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
-vi.mock('react', () => ({ useMemo: (factory: () => unknown) => factory() }));
-vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid' }));
+vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), useMemo: (factory: () => unknown) => factory() }));
+vi.mock('@/device-link/agentNetSharing', () => ({ isMobileAgentNetPrivateOwnedTask: () => false, joinMobileAgentNetSharedTask: async () => null,
+  mobileAgentNetSharedTaskTransportBlocker: () => null, mobileAgentNetSharedTaskTransportPolicy: () => ({ relayEnforcesAgentNet: false, onlyEncrypted: false }),
+  requestMobileAgentNetSharedTask: async () => null }));
+vi.mock('@/config/env', () => ({
+  DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
+  MOBILE_VISUAL_MOCK_ENABLED: false,
+  getOfficialDeviceLinkApiBaseUrl: () => 'https://official.example.invalid',
+  setDeviceLinkApiBaseOverride: () => {},
+}));
 
-// Execute the provider callback with in-memory auth dependencies, without native
-// login/storage. The shared-task hook and HTTP transport remain real.
 const source = ts.createSourceFile('AuthContext.tsx', readFileSync(resolve(process.cwd(), 'src/auth/AuthContext.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callback: ts.Expression | undefined;
 let refreshable: ts.FunctionDeclaration | undefined;
@@ -44,9 +56,12 @@ beforeEach(() => {
   refresh.mockResolvedValue('fake-refreshed-a');
   fetchMock.mockResolvedValue(response());
   vi.stubGlobal('fetch', fetchMock);
-  auth.apiFetch = new Function('getAccessToken', 'refresh', 'terminateSession', 'userRef', 'ApiError', 'apiFetchRaw', compiled + '; return request;')(getAccessToken, refresh, terminateSession, { current: { id: 'account-a' } }, ApiError, apiFetchRaw);
+  auth.apiFetch = new Function('getAccessToken', 'refresh', 'terminateSession', 'userRef', 'ApiError', 'apiFetchRaw', 'isSelfHostedRelayBaseUrl',
+    'getMobileAuthOwner', 'isMobileAuthOwnerCurrent', 'getSelfHostedRelayRouteGeneration', 'deviceIdRef', compiled + '; return request;')(
+    getAccessToken, refresh, terminateSession, { current: { id: 'account-a' } }, ApiError, apiFetchRaw, isSelfHostedRelayBaseUrl,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, () => 1, { current: null });
 });
-afterEach(() => { vi.unstubAllGlobals(); setMobileAuthOwner(null); });
+afterEach(() => { vi.unstubAllGlobals(); setMobileAuthOwner(null); relayRoutingTesting.reset(); });
 
 describe('shared-task HTTP account fence', () => {
   it('sends and refreshes once while the originating account remains current', async () => {
@@ -100,5 +115,26 @@ describe('shared-task HTTP account fence', () => {
     fetchMock.mockResolvedValueOnce(response(401));
     await expect(auth.apiFetch('/resource', { baseUrl: 'https://relay.example.invalid' })).resolves.toEqual(closed);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('keeps shared-task requests and attachments on the official service while a self-hosted relay is active', async () => {
+    setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: 'https://relay.home.example', credential: 'relay-credential', signing: null });
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ sharedTasks: [] }) } as unknown as Response);
+    await expect(useSharedTaskApi().list()).resolves.toEqual([]);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://official.example.invalid/api/device-link/shared-tasks');
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toMatch(/^Bearer /);
+    expect(deviceLinkMediaApiBaseUrl('cindy/device-link/shared-task/task-a/member/file.png')).toBe('https://official.example.invalid');
+    expect(deviceLinkMediaApiBaseUrl('cindy/device-link/account/file.png')).toBe('https://relay.example.invalid');
+  });
+
+  it('sends self-hosted relay requests with the relay credential only, without refresh or sign-out on 401', async () => {
+    setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: 'https://relay.home.example', credential: 'relay-credential', signing: null });
+    fetchMock.mockResolvedValue({ ok: false, status: 401, json: async () => null } as unknown as Response);
+    await expect(auth.apiFetch('/api/device-link/devices', { baseUrl: 'https://relay.home.example' }))
+      .rejects.toMatchObject({ code: 'RELAY_CREDENTIAL_INVALID', status: 401 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('CindyRelay relay-credential');
+    expect(getAccessToken).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(terminateSession).not.toHaveBeenCalled();
   });
 });

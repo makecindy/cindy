@@ -1,10 +1,3 @@
-/**
- * markdownAutosave 调度器单测:debounce 语义与 trailing save 回归。
- * 核心回归:定时器到期时保存在途(isSaving=true)必须重排补发,而不是丢弃
- * ——否则"最后一批修改撞上在途保存"会让 dirty 悬挂到用户下次按键,期间
- * 崩溃即丢字。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -63,13 +56,10 @@ describe('createMarkdownAutosave', () => {
     const autosave = make();
     autosave.schedule();
     saving = true;
-    // 到期时在途:不 save,重排。
     vi.advanceTimersByTime(DELAY);
     expect(saveCalls).toBe(0);
-    // 仍在途:继续重排,不忙等、不丢。
     vi.advanceTimersByTime(DELAY);
     expect(saveCalls).toBe(0);
-    // 在途结束 → 下一轮触发补发(trailing save)。
     saving = false;
     vi.advanceTimersByTime(DELAY);
     expect(saveCalls).toBe(1);
@@ -82,7 +72,6 @@ describe('createMarkdownAutosave', () => {
     autosave.cancel();
     vi.advanceTimersByTime(DELAY * 2);
     expect(saveCalls).toBe(0);
-    // cancel 后可重新 schedule。
     autosave.schedule();
     vi.advanceTimersByTime(DELAY);
     expect(saveCalls).toBe(1);
@@ -112,7 +101,7 @@ describe('normalizeBaseline', () => {
 
   it('makes LF editor value comparable against a CRLF disk baseline', () => {
     const disk = '# 标题\r\n正文\r\n';
-    const editorValue = '# 标题\n正文\n'; // CodeMirror 文档行尾恒为 LF
+    const editorValue = '# 标题\n正文\n';
     expect(editorValue === normalizeBaseline(disk)).toBe(true);
   });
 });

@@ -1,7 +1,3 @@
-/**
- * learn 状态卡的 store 行为:runId 幂等插入 + 提案就绪时移到消息流末尾
- * (卡片在 /learn 发出时插入,长叙述后停在顶部会被用户错过 —— Chris 实测反馈)。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const transportMocks = vi.hoisted(() => ({
@@ -111,19 +107,84 @@ describe('learn 状态卡 store 行为', () => {
     expect(msgs.at(-1)?.systemCardType).toBe('learn');
     expect(msgs.at(-1)?.clientId).toBe(cardClientId);
 
-    // 幂等:已在末尾时引用不变(不触发无谓重渲染)
     const before = makerChatStore.getSnapshot(id).messages;
     makerChatStore.moveLearnCardToEnd(id, 'r1');
     expect(makerChatStore.getSnapshot(id).messages).toBe(before);
 
-    // 未命中 runId 不动
     makerChatStore.moveLearnCardToEnd(id, 'r-missing');
     msgs = makerChatStore.getSnapshot(id).messages;
     expect(msgs.at(-1)?.systemCardType).toBe('learn');
   });
 });
 
+describe('voice call history projection', () => {
+  it('labels a host-receipted voice handoff without rewriting its original or role', async () => {
+    const id = sid('voice-handoff-history');
+    const original = '请在后台整理计划，然后退出语音模式。';
+    const clientId = 'voice-task:call:u1';
+    transportMocks.listMessages.mockResolvedValueOnce([
+      {
+        id: 'handoff-row', clientId, sessionId: id, role: 'user', content: original,
+        agentMeta: { autoReviewUserText: {
+          kind: 'agent-request', request: { userText: original, sessionId: id, clientId: 'u1' },
+        } }, createdAt: 1000,
+      },
+      {
+        id: 'ordinary-row', clientId: 'voice-task:call:u2', sessionId: id,
+        role: 'user', content: original, createdAt: 2000,
+      },
+    ] as never);
+    makerChatStore.ensureInitialMessages(id);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(id).historyLoaded).toBe(true));
+    const [handoff, ordinary] = makerChatStore.getSnapshot(id).messages;
+    expect(handoff).toMatchObject({
+      clientId, role: 'user', content: original,
+      systemCardType: 'voice-call-task', systemCardData: { text: original },
+    });
+    expect(ordinary.systemCardType).toBeUndefined();
+  });
+
+  it('restores the call as one expandable card without projecting turns as main messages', async () => {
+    const id = sid('voice-call-history');
+    const record = {
+      version: 1, callId: 'call', startedAt: 1000, endedAt: 2000, handoffs: [],
+      turns: [
+        { id: 'voice-input', role: 'user', text: 'Call-only context.', createdAt: 1100, complete: true },
+        { id: 'voice-reply', role: 'assistant', text: 'Hello.', createdAt: 1200, complete: true },
+      ],
+    };
+    transportMocks.listMessages.mockResolvedValueOnce([{
+      id: 'call-row', clientId: 'voice-call:call', sessionId: id,
+      role: 'assistant', content: '', agentMeta: { voiceCall: record }, createdAt: 1000,
+    }] as never);
+    makerChatStore.ensureInitialMessages(id);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(id).historyLoaded).toBe(true));
+    expect(makerChatStore.getSnapshot(id).messages).toMatchObject([{
+      clientId: 'voice-call:call', content: '', systemCardType: 'voice-call',
+      systemCardData: { record },
+    }]);
+  });
+});
+
 describe('agent switch 历史投影', () => {
+  it.each(['restored', 'fallback'] as const)('重新打开任务保留换电脑信息与 %s 状态', async (nativeHistory) => {
+    const id = sid(`agent-relocation-${nativeHistory}`);
+    const relocation = {
+      ...(nativeHistory === 'fallback' ? { handoffCoverage: 'complete' } : {}),
+      nativeHistory, resumed: nativeHistory === 'restored',
+      fromAgentDeviceId: 'test-mac-mini', fromAgentDeviceName: 'Test Mac mini',
+      toAgentDeviceId: 'test-macbook', toAgentDeviceName: 'Test MacBook',
+      switchReason: 'quota-rebalance',
+    };
+    transportMocks.listMessages.mockResolvedValueOnce([{
+      id: 'relocation-row', clientId: 'relocation', sessionId: id, role: 'agent_switch',
+      content: { fromAgentKind: 'codex', toAgentKind: 'codex', ...relocation }, createdAt: Date.now(),
+    }] as never);
+    makerChatStore.ensureInitialMessages(id);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(id).historyLoaded).toBe(true));
+    expect(makerChatStore.getSnapshot(id).messages[0].systemCardData).toMatchObject(relocation);
+  });
+
   it('保留 resumed=true,让桌面端显示已续接原生会话', async () => {
     const id = sid('agent-switch-resumed');
     transportMocks.listMessages.mockResolvedValueOnce([
@@ -153,6 +214,7 @@ describe('agent switch 历史投影', () => {
       .getSnapshot(id)
       .messages.find((message) => message.systemCardType === 'agent-switch');
     expect(card?.systemCardData).toMatchObject({ resumed: true });
+    expect(card?.systemCardData).not.toHaveProperty('toAgentDeviceId');
   });
 });
 
@@ -170,6 +232,7 @@ describe('context rebuild 历史投影', () => {
           contextRebuild: {
             reason: 'pi-prompt-timeout',
             handoff: 'stopped responding to prompts',
+            handoffCoverage: 'condensed',
           },
         },
         createdAt: Date.now(),
@@ -187,6 +250,7 @@ describe('context rebuild 历史投影', () => {
     expect(card?.systemCardData).toMatchObject({
       reason: 'pi-prompt-timeout',
       handoff: 'stopped responding to prompts',
+      handoffCoverage: 'condensed',
     });
   });
 });
@@ -213,7 +277,6 @@ describe('teammate result attachment history', () => {
   });
 });
 
-// Both initial history and live message insertion use the same stored-row projection.
 describe('MCP App read-only history', () => {
   it.each(['owner', 'guest', 'pending'])(
     'keeps public text and titles for %s card history',

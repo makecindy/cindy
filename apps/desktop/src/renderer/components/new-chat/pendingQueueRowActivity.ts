@@ -1,12 +1,3 @@
-/**
- * Pending queue row activity state.
- *
- * 行内操作按钮只应该在“正在指向这一行”或“键盘焦点仍在这一行内”时出现。
- * 之前把 hover 写成单一 selectedClientId,只有 enter 没有 leave,鼠标移走后
- * 最后一行会永久带着插话/编辑/删除按钮,看起来像队列内容的一部分。这里把
- * hover 与 focus 拆开,让鼠标离开能清掉 hover,同时保留键盘可访问性。
- */
-
 export interface PendingQueueRowActivityState {
   hoveredClientId: string | null;
   focusedClientId: string | null;
@@ -55,6 +46,24 @@ export function isPendingQueueRowActive(
   clientId: string,
 ): boolean {
   return state.hoveredClientId === clientId || state.focusedClientId === clientId;
+}
+
+export type PendingQueueBodyTipTarget = string | null;
+
+export interface PendingQueueBodyTipRow {
+  clientId: string;
+  syntheticTrigger: boolean;
+  editing: boolean;
+  dragActive: boolean;
+}
+
+export function isPendingQueueBodyTipOpen(
+  target: PendingQueueBodyTipTarget,
+  revealed: PendingQueueBodyTipTarget,
+  row: PendingQueueBodyTipRow,
+): boolean {
+  if (target === null || target !== revealed || target !== row.clientId) return false;
+  return !row.syntheticTrigger && !row.editing && !row.dragActive;
 }
 
 export function prunePendingQueueRowActivity(

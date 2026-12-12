@@ -7,8 +7,6 @@ import type { Maker } from '@cindy/maker-core';
 const { project, listAllInstalls, readDisabled } = vi.hoisted(() => ({
   project: vi.fn(), listAllInstalls: vi.fn(), readDisabled: vi.fn(() => []),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
-vi.mock('../customizationScanHost', () => ({ projectSkillList: project }));
 vi.mock('../registry', () => ({ registryService: { listAllInstalls } }));
 vi.mock('../activationPreferences', () => ({ readDisabledSkillPathsForListing: readDisabled, renameSkillWithActivation: vi.fn() }));
 vi.mock('../registryReconciliation', () => ({ reconcileScannedInstall: () => { throw new Error('Scan must not maintain installs'); } }));
@@ -26,7 +24,7 @@ describe('Main scan isolation', () => {
     project.mockResolvedValue(expected);
     const realpath = vi.spyOn(fs, 'realpathSync').mockImplementation(() => { throw new Error('Main must not resolve paths'); });
     try {
-      expect(await scanAllSkills({}, maker)).toBe(expected);
+      expect(await scanAllSkills({}, maker, [], [], project)).toBe(expected);
       expect(listAllInstalls).toHaveBeenCalledExactlyOnceWith({ readOnly: true });
       expect(project).toHaveBeenCalledWith(expect.objectContaining({ listed, registryEntries: [record] }));
       expect(realpath).not.toHaveBeenCalled();

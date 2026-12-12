@@ -1,27 +1,4 @@
 #!/usr/bin/env node
-/**
- * Deterministic multi-source vendoring sync for the neutral browser-control runtime.
- *
- * Sources (all version-pinned in browser-runtime.lock.json):
- *   1. extensions/browser/src/**          (GitHub tarball @ commit)  -> _generated/extension/
- *   2. packages/net-policy/src/**         (GitHub tarball, unpublished pkg) -> _generated/packages/net-policy/
- *   3. packages/normalization-core/src/** (GitHub tarball, unpublished pkg) -> _generated/packages/normalization-core/
- *   4. SSRF/security leaf closure under src/infra/** + src/security/** + src/config/zod-schema.* (tarball)
- *                                          -> _generated/leaf/
- *   5. @openclaw/fs-safe@<ver> npm dist    (NOT in repo; published) -> _generated/vendor/fs-safe/
- *
- * Import rewriting (mechanical, deterministic):
- *   - `openclaw/plugin-sdk/<x>`         -> ../shim/<x>.js              (hand-written shim)
- *   - `@openclaw/net-policy[/x]`        -> _generated/packages/net-policy/...
- *   - `@openclaw/normalization-core/x`  -> _generated/packages/normalization-core/x.js
- *   - `@openclaw/fs-safe[/x]`           -> _generated/vendor/fs-safe/dist/...
- *   - bare `from "../../config/zod-schema.proxy.js"` etc inside leaf closure stay relative
- *     because the leaf closure preserves the upstream src/ subtree shape under _generated/leaf/src/.
- *
- * _generated/ is GENERATED — do not edit. Edit src/shim/* or this script.
- *
- * Neutrality: upstream project name appears only here + in upstream/ metadata.
- */
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -55,19 +32,12 @@ function resolveRef(repoSlug, ref) {
     stdio: ['ignore', 'pipe', 'inherit'],
   }).trim();
 }
-/** Whether the `tar` on PATH is GNU tar (msys/GNU accept `--wildcards`;
- * bsdtar/libarchive — the Windows/macOS system default — rejects it). */
 let gnuTarChecked = false;
 let gnuTar = false;
 function isGnuTar() {
   if (!gnuTarChecked) {
     gnuTarChecked = true;
     try {
-      // Probe tar in the SAME environment that will execute it: on win32 the
-      // Node process PATH may resolve `tar` to System32\bsdtar while the Git
-      // sh resolves GNU tar — probing through the resolved sh keeps
-      // detection and execution consistent (Greptile P1 + codex-connector
-      // P1, round 4).
       const sh = resolvePosixShell('sh');
       if (!sh) throw new Error('no sh resolved');
       gnuTar = /GNU tar/i.test(
@@ -83,15 +53,6 @@ function isGnuTar() {
   return gnuTar;
 }
 function shHide(cmd) {
-  // Windows (msys) compatibility ONLY. On win32, msys GNU tar treats `C:\`
-  // drive letters as remote hosts and does not glob by default, so quoted
-  // Windows paths are converted to /c/... and tar gets --wildcards. On POSIX
-  // (incl. macOS BSD/libarchive tar) the command runs UNCHANGED — no
-  // GNU-only flags are injected, so other platforms keep upstream behavior.
-  // Locate a real sh up front: on win32 the PATH may only contain Git\cmd
-  // (without Git\bin), so a bare `sh` would ENOENT — the repo resolver finds
-  // the Git-bundled sh.exe in standard install locations (codex-connector
-  // P1, round 3). Non-win32 callers keep using their normal PATH ('sh').
   const sh = resolvePosixShell('sh');
   if (!sh) {
     throw new Error(
@@ -103,16 +64,9 @@ function shHide(cmd) {
     execFileSync(sh, ['-c', cmd], { stdio: ['ignore', 'ignore', 'inherit'] });
     return;
   }
-  // Inject --wildcards ONLY when the resolved tar is actually GNU tar: on
-  // win32 the PATH may resolve to the system bsdtar, which treats unsupported
-  // options as fatal errors (Greptile P1 round 1). bsdtar matches extraction
-  // paths as shell-style patterns natively, so no flag is needed there.
   const wildcards = isGnuTar() ? ' --wildcards' : '';
   const toMsys = (p) =>
     p
-      // Collapse JSON-escaped double backslashes FIRST: converting each `\\`
-      // separately would emit doubled separators like /c//Users//foo
-      // (Copilot P1, round 2).
       .replace(/\\\\/g, '\\')
       .replace(/^([A-Za-z]):[\\/]/, (_, d) => `/${d.toLowerCase()}/`)
       .replace(/\\/g, '/');
@@ -122,10 +76,6 @@ function shHide(cmd) {
   execFileSync(sh, ['-c', posix], { stdio: ['ignore', 'ignore', 'inherit'] });
 }
 
-/**
- * Preflight: the sync pulls upstream via `gh api` (tarball + commit resolve), so
- * a missing / unauthenticated gh CLI must fail loudly up front rather than mid-run.
- */
 function ghPreflight() {
   try {
     execFileSync('gh', ['auth', 'status'], { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -137,7 +87,6 @@ function ghPreflight() {
   }
 }
 
-/** Resolve a relative import inside a temp src tree to a .ts file path. */
 function tryTs(p) {
   if (/\.js$/.test(p)) p = p.replace(/\.js$/, '.ts');
   if (!/\.ts$/.test(p) && fs.existsSync(`${p}.ts`)) return `${p}.ts`;
@@ -147,12 +96,6 @@ function tryTs(p) {
   return null;
 }
 
-/**
- * Compute the transitive closure of SSRF/security leaf files, seeded from the
- * files the browser core imports out of src/infra/** + src/security/**.
- * Maps @openclaw/net-policy + normalization-core onto their tarball src.
- * Returns repo-relative paths under src/ (the leaf subtree we vendor verbatim).
- */
 function computeLeafClosure(repoTmp) {
   const SEEDS = [
     'src/infra/net/ssrf.ts',
@@ -174,7 +117,7 @@ function computeLeafClosure(repoTmp) {
       if (spec.startsWith(`${name}/`)) return tryTs(path.join(dir, spec.slice(name.length + 1)));
     }
     if (spec.startsWith('.')) return tryTs(path.resolve(path.dirname(file), spec));
-    return null; // node:, undici, ipaddr.js, zod, openclaw/plugin-sdk -> external/shim, not vendored as leaf
+    return null;
   }
   function walk(file) {
     if (!file || visited.has(file) || /\.test\.ts$/.test(file)) return;
@@ -190,12 +133,9 @@ function computeLeafClosure(repoTmp) {
     }
   }
   for (const s of SEEDS) walk(path.join(repoTmp, s));
-  // Normalize separators: on win32 path.relative emits '\', and the 'src/'
-  // prefix filter below is POSIX-separator based.
   return [...visited].map((f) => path.relative(repoTmp, f).split(path.sep).join('/')).sort();
 }
 
-/** Rewrite all bare/aliased imports for a generated file at `genRelFromGenRoot`. */
 function rewriteImports(source, genAbsFile) {
   const fileDir = path.dirname(genAbsFile);
   const rel = (toAbs) => {
@@ -238,16 +178,59 @@ function header(srcLabel) {
   );
 }
 
-/**
- * LOCAL PATCHES — durable edits to vendored upstream sources, re-applied on every
- * sync so they survive the wipe-and-replace pipeline (editing _generated/ by hand
- * does NOT survive). Keyed by the _generated-relative path. Patches use literal
- * replacements or a bounded transform made only from exact-count replacements;
- * missing/duplicate anchors throw so upstream refactors surface loudly instead of
- * silently dropping a patch. Keep these minimal and prefer src/shim/* for anything
- * that can live at the adapter boundary.
- */
 const LOCAL_PATCHES = {
+  "packages/net-policy/ip.ts": [
+    {
+      desc: "support explicit RFC 5180 benchmark fake-IP policy without allowing private networks",
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            'type BlockedIpv6Range = Ipv6Range | "discard";',
+            'type BlockedIpv6Range = Ipv6Range | "discard" | "benchmarking" | "orchid2";',
+          ],
+          [
+            "  allowUniqueLocalRange?: boolean;\n};",
+            "  allowUniqueLocalRange?: boolean;\n  /** Permit only RFC 5180 benchmark addresses (2001:2::/48) used by fake-IP DNS. */\n  allowBenchmarkingRange?: boolean;\n};",
+          ],
+          [
+            "const RFC2544_BENCHMARK_PREFIX:",
+            'const IPV6_BENCHMARK_PREFIX: [ipaddr.IPv6, number] = [ipaddr.IPv6.parse("2001:2::"), 48];\nconst RFC2544_BENCHMARK_PREFIX:',
+          ],
+          [
+            " * `allowUniqueLocalRange` is exposed (#74351); other reserved IPv6 ranges stay\n * unconditionally blocked because they have no documented fake-ip / proxy\n * use case.",
+            " * ULA and RFC 5180 benchmarking exemptions are exposed; other reserved IPv6\n * ranges stay blocked. Callers must explicitly opt in to each range.",
+          ],
+          [
+            "  if (BLOCKED_IPV6_SPECIAL_USE_RANGES.has(range)) {",
+            "  const inBenchmarkingRange = address.match(IPV6_BENCHMARK_PREFIX);\n  if (inBenchmarkingRange && options.allowBenchmarkingRange === true) {\n    return false;\n  }\n  if (inBenchmarkingRange || BLOCKED_IPV6_SPECIAL_USE_RANGES.has(range)) {",
+          ],
+        ]),
+    },
+  ],
+  "leaf/src/infra/net/ssrf.ts": [
+    {
+      desc: "support explicit RFC 5180 benchmark fake-IP policy without allowing private networks",
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            "  allowIpv6UniqueLocalRange?: boolean;\n",
+            "  allowIpv6UniqueLocalRange?: boolean;\n  /** Opt in to RFC 5180 benchmark fake-IP DNS answers; does not allow ULA. */\n  allowIpv6BenchmarkingRange?: boolean;\n",
+          ],
+          [
+            "    allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange === true,",
+            "    allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange === true,\n    allowIpv6BenchmarkingRange: policy.allowIpv6BenchmarkingRange === true,",
+          ],
+          [
+            "    if (policy.allowedHostnames?.length) {",
+            "    if (policy.allowIpv6BenchmarkingRange) {\n      merged.allowIpv6BenchmarkingRange = true;\n    }\n    if (policy.allowedHostnames?.length) {",
+          ],
+          [
+            "    allowUniqueLocalRange: policy?.allowIpv6UniqueLocalRange === true,",
+            "    allowUniqueLocalRange: policy?.allowIpv6UniqueLocalRange === true,\n    allowBenchmarkingRange: policy?.allowIpv6BenchmarkingRange === true,",
+          ],
+        ]),
+    },
+  ],
   'extension/src/browser/navigation-guard.ts': [
     {
       desc: 'allow explicit browser proxies only for public hostnames named in the strict hostname allowlist',
@@ -291,6 +274,86 @@ const LOCAL_PATCHES = {
     },
   ],
   'extension/src/browser/routes/agent.act.ts': [
+    {
+      desc: 'execute fixed structured DOM reads in an isolated world without the interaction grace delay',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";`,
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";
+import { readBrowserDom } from "../../../../../shim/browser-dom-read.js";`,
+        ],
+        [
+          `          const profileName = profileCtx.profile.name;
+          if (isExistingSession) {`,
+          `          // Only structured host reads enter this path. Arbitrary fn is
+          // ignored here, never trusted as a promise of read-only behavior.
+          if (action.kind === "evaluate" && body.domRead !== undefined && !isExistingSession) {
+            if (!evaluateEnabled) {
+              return jsonActError(res, 403, ACT_ERROR_CODES.evaluateDisabled,
+                browserEvaluateDisabledMessage("evaluate"));
+            }
+            const observed = await readBrowserDom({
+              cdpUrl, targetId: tab.targetId, spec: body.domRead,
+              timeoutMs: action.timeoutMs, ssrfPolicy,
+              browserProxyMode: navigationPolicy.browserProxyMode, signal: req.signal,
+            });
+            if ("blockedByDialog" in observed) {
+              return res.json({ ok: true, targetId: tab.targetId, ...observed });
+            }
+            return res.json({ ok: true, targetId: tab.targetId, url: observed.url, result: observed.value });
+          }
+          const profileName = profileCtx.profile.name;
+          if (isExistingSession) {`,
+        ],
+      ]),
+    },
+    {
+      desc: 'resolve the selected tab alias before comparing or executing action targets',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";`,
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";
+import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targets";`,
+        ],
+        [
+          `      await withRouteTabContext({
+        req,
+        res,
+        ctx,
+        targetId,
+        enforceCurrentUrlAllowed: shouldEnforceCurrentUrlForAct(action),
+        run: async ({ profileCtx, cdpUrl, tab, resolveTabUrl }) => {`,
+          `      const requestedAction = action;
+      await withRouteTabContext({
+        req,
+        res,
+        ctx,
+        targetId,
+        enforceCurrentUrlAllowed: shouldEnforceCurrentUrlForAct(action),
+        run: async ({ profileCtx, cdpUrl, tab, resolveTabUrl }) => {
+          let resolvedAction: BrowserActRequest;
+          try {
+            resolvedAction = resolveActionTargetIds(requestedAction, targetId, tab.targetId);
+          } catch {
+            return jsonActError(res, 403, ACT_ERROR_CODES.targetIdMismatch,
+              "action targetId must match request targetId");
+          }
+          const action = resolvedAction;`,
+        ],
+        [
+          `          if (action.targetId && action.targetId !== tab.targetId) {
+            return jsonActError(
+              res,
+              403,
+              ACT_ERROR_CODES.targetIdMismatch,
+              "action targetId must match request targetId",
+            );
+          }
+`,
+          ``,
+        ],
+      ]),
+    },
     {
       desc: 'carry the effective browser proxy mode through interaction navigation guards',
       transform: (source) => applyExactReplacements(source, [
@@ -611,8 +674,6 @@ const LOCAL_PATCHES = {
   browserProxyMode?: BrowserNavigationPolicyOptions["browserProxyMode"];
 }): Promise<void> {`,
         ],
-        // input/change handlers can assign location after files are set; run
-        // both the file assignment and the event dispatch inside the guard.
         [
           `  try {
     await locator.setInputFiles(resolvedPaths);
@@ -665,7 +726,6 @@ const LOCAL_PATCHES = {
     {
       desc: 'guard hover/drag/scrollIntoView/wait interactions with the same proxy navigation policy',
       transform: (source) => applyExactReplacements(source, [
-        // hover + scrollIntoView share this options signature.
         [
           `  ref?: string;
   selector?: string;
@@ -703,8 +763,6 @@ const LOCAL_PATCHES = {
   browserProxyMode?: BrowserNavigationPolicyOptions["browserProxyMode"];
   signal?: AbortSignal;`,
         ],
-        // hover: mouseover handlers can assign location; run the interaction
-        // navigation guard like click/press instead of skipping it.
         [
           `  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
@@ -740,7 +798,6 @@ const LOCAL_PATCHES = {
     });
   } catch (err) {`,
         ],
-        // drag: dragstart/drop handlers can assign location.
         [
           `  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
@@ -776,7 +833,6 @@ const LOCAL_PATCHES = {
     });
   } catch (err) {`,
         ],
-        // scrollIntoView: scroll handlers can assign location.
         [
           `  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
@@ -808,7 +864,6 @@ const LOCAL_PATCHES = {
     });
   } catch (err) {`,
         ],
-        // wait: wait.fn and observed load states can land on a new location.
         [
           `  try {
     if (typeof opts.timeMs === "number" && Number.isFinite(opts.timeMs)) {`,
@@ -826,7 +881,16 @@ const LOCAL_PATCHES = {
     cleanup();
   }
 }`,
-          `        await waitForStep(page.waitForFunction(fn, { timeout }));
+          `        // Pass a real function so Playwright caches its compilation between
+        // polls (string expressions re-eval and can fail under Trusted Types).
+        // Compile only on the host; execution stays in the page context.
+        const predicate = new Function(
+          "const value = (" + normalizeBrowserEvaluateFunctionSource(fn) + ")(); " +
+            "if (value && typeof value.then === 'function') { " +
+            "Promise.resolve(value).catch(() => {}); throw new Error('wait.fn requires a synchronous predicate'); } " +
+            "return value;",
+        ) as () => unknown;
+        await waitForStep(page.waitForFunction(predicate, undefined, { timeout }));
       }
     }
       },
@@ -842,9 +906,6 @@ const LOCAL_PATCHES = {
   }
 }`,
         ],
-        // Popups: window.open / target=_blank tabs opened by a guarded
-        // interaction bypass the per-page framenavigated listener; collect
-        // them from the context and validate/quarantine before returning.
         [
           `  const navPage = opts.page as unknown as NavigationObservablePage;
   let navigatedDuringAction = false;
@@ -976,12 +1037,6 @@ const POPUP_CHAIN_CLOSE_BUDGET_MS = 2_000;
 const UNTORN_DOWN_BROWSER_MESSAGE =
   "Navigation blocked: popup chain exceeded the validation budget and the browser could not be torn down; unvalidated pages may still be live";`,
         ],
-        // Capture (do not propagate) a main-navigation policy deny so the
-        // popup pass below still runs: an interaction can both navigate the
-        // main frame somewhere denied AND open a tab, and the popup must be
-        // validated/quarantined rather than left live. Precedence is resolved
-        // at the end. This also guarantees the context listener is detached on
-        // every path.
         [
           `  if (navigationObserved) {
     await assertPageNavigationCompletedSafely({`,
@@ -1331,10 +1386,6 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
   return result as T;
 }`,
         ],
-        // resize: page resize handlers can assign location; run the viewport
-        // change inside the same guard at the dispatch (the implementation
-        // lives in pw-tools-core.snapshot.ts, which cannot reach this
-        // file-private guard).
         [
           `    case "resize":
       await resizeViewportViaPlaywright({
@@ -1367,7 +1418,6 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
       break;
     }`,
         ],
-        // act dispatch: pass the policy into the four newly guarded branches.
         [
           `    case "hover":
       await hoverViaPlaywright({
@@ -1457,6 +1507,30 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
   ],
   'extension/src/browser/pw-session.ts': [
     {
+      desc: 'use Playwright local-path uploads only for a live browser managed by this runtime',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import path from "node:path";`,
+          `import path from "node:path";
+import { getBrowserControlState } from "../browser-control-state.js";
+import { isManagedLocalCdpConnection } from "openclaw/plugin-sdk/cdp-locality";`,
+        ],
+        [
+          `          const headers = getHeadersWithAuth(target);
+          // Bypass proxy for loopback CDP connections (#31219)`,
+          `          const headers = getHeadersWithAuth(target);
+          const isLocal = isManagedLocalCdpConnection(
+            normalized, target, getBrowserControlState()?.profiles.values() ?? [],
+          );
+          // Bypass proxy for loopback CDP connections (#31219)`,
+        ],
+        [
+          `chromium.connectOverCDP(target, { timeout, headers })`,
+          `chromium.connectOverCDP(target, { timeout, headers, isLocal })`,
+        ],
+      ]),
+    },
+    {
       desc: 'export a non-blocking quarantine so the popup-overflow path can mark a target unusable without awaiting close() (a hung page must not keep the interaction pending)',
       find: `// Quarantine and close a tab that OpenClaw itself navigated to a blocked URL.`,
       replace: `/**
@@ -1476,6 +1550,65 @@ export async function quarantineTargetWithoutClosing(opts: {
 }
 
 // Quarantine and close a tab that OpenClaw itself navigated to a blocked URL.`,
+    },
+    {
+      desc: 'bound the per-tab target-id probe: Target.attachToTarget can go unanswered for a tab mid-redirect, and every page lookup probes every tab, so one silent tab stalled read, snapshot and act on all tabs',
+      find: `async function pageTargetId(page: Page): Promise<string | null> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const info = (await session.send("Target.getTargetInfo")) as TargetInfoResponse;
+    const targetId = normalizeOptionalString(info?.targetInfo?.targetId) ?? "";
+    return targetId || null;
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}`,
+      replace: `/**
+ * Chrome can leave \`Target.attachToTarget\` unanswered for a tab in the middle of
+ * a redirect (seen: a 308 to the address another open tab already shows), and
+ * Playwright sets no deadline on it. Every page lookup probes every tab, so one
+ * silent tab used to stall read, snapshot and act on all tabs indefinitely.
+ * Every caller already treats a failed probe as "unknown"; a session that
+ * attaches after the deadline is detached instead of leaking.
+ */
+const PAGE_TARGET_ID_TIMEOUT_MS = 3_000;
+
+async function pageTargetId(page: Page): Promise<string | null> {
+  let expired = false;
+  let session: { detach(): Promise<void> } | undefined;
+  const probe = (async () => {
+    const attached = await page.context().newCDPSession(page);
+    if (expired) {
+      await attached.detach().catch(() => {});
+      return null;
+    }
+    session = attached;
+    try {
+      const info = (await attached.send("Target.getTargetInfo")) as TargetInfoResponse;
+      const targetId = normalizeOptionalString(info?.targetInfo?.targetId) ?? "";
+      return targetId || null;
+    } finally {
+      await attached.detach().catch(() => {});
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("page target lookup timed out")),
+      PAGE_TARGET_ID_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([probe, deadline]);
+  } catch (err) {
+    expired = true;
+    probe.catch(() => {});
+    void session?.detach().catch(() => {});
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}`,
     },
   ],
   'extension/src/browser/ssrf-policy-helpers.ts': [
@@ -1595,6 +1728,11 @@ export async function quarantineTargetWithoutClosing(opts: {
   ],
   'extension/src/browser/chrome.ts': [
     {
+      desc: 'read the selected managed Chrome profile for silent macOS startup',
+      find: `import path from "node:path";`,
+      replace: `import path from "node:path";\nimport { loadJsonFile } from "../../../../shim/json-store.js";`,
+    },
+    {
       desc: 'reuse the bounded CDP command helper for graceful Windows Chrome shutdown',
       find: `  openCdpWebSocket,\n} from "./cdp.helpers.js";`,
       replace: `  openCdpWebSocket,\n  withCdpSocket,\n} from "./cdp.helpers.js";`,
@@ -1661,9 +1799,26 @@ export async function quarantineTargetWithoutClosing(opts: {
       if (remainingMs <= 0) break;`,
     },
     {
-      desc: 'start headed automation Chrome without an empty foreground window',
+      desc: 'start headed automation Chrome without a foreground window while preserving macOS Quit',
       find: `  if (headlessMode.headless) {\n    args.push("--headless=new");\n    args.push("--disable-gpu");\n  }`,
-      replace: `  if (headlessMode.headless) {\n    args.push("--headless=new");\n    args.push("--disable-gpu");\n  } else {\n    args.push("--no-startup-window");\n  }`,
+      replace: `  if (headlessMode.headless) {
+    args.push("--headless=new");
+    args.push("--disable-gpu");
+  } else if ((params.platform ?? process.platform) === "darwin") {
+    // macOS already keeps a windowless app alive. --no-startup-window with CDP
+    // adds a REMOTE_DEBUGGING keep-alive that survives normal application Quit.
+    // Explicitly select the existing profile too: otherwise Chrome defers its
+    // startup profile activation until the first background tab is created.
+    const localState = loadJsonFile<{ profile?: { last_used?: unknown } }>(
+      path.join(userDataDir, "Local State"),
+    );
+    const lastUsed = localState?.profile?.last_used;
+    const profileDirectory =
+      typeof lastUsed === "string" && lastUsed.trim() ? lastUsed.trim() : "Default";
+    args.push("--silent-launch", "--profile-directory=" + profileDirectory);
+  } else {
+    args.push("--no-startup-window");
+  }`,
     },
     {
       desc: 'expose managed-profile PID lookup so the host can confirm process exit from the OS, not from CDP endpoint silence (a stalled Chrome stops answering while still alive)',
@@ -1783,6 +1938,407 @@ function clearChromeSingletonArtifacts(userDataDir: string) {`,
         downloadDir: DEFAULT_DOWNLOAD_DIR,
       });`,
     },
+    {
+      desc: 'contain Chrome spawn errors in bootstrap and launch, revalidate automatic executables and rediscover once after ENOENT',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import path from "node:path";`,
+          `import path from "node:path";
+import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
+        ],
+        [
+          `  if (proc.exitCode != null || proc.signalCode != null || proc.killed) {`,
+          `  if (proc.pid == null || proc.exitCode != null || proc.signalCode != null) {`,
+        ],
+        [
+          `    const timer = setTimeout(() => {
+      proc.off("exit", onExit);
+      proc.off("close", onExit);
+      resolve();
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve();
+    };`,
+          `    const onExit = () => {
+      clearTimeout(timer);
+      proc.off("exit", onExit);
+      proc.off("close", onExit);
+      resolve();
+    };
+    const timer = setTimeout(onExit, timeoutMs);`,
+        ],
+        [
+          `  const exe = resolveBrowserExecutable(resolved, profile);
+  if (!exe) {
+    throw new Error(
+      "No supported browser found (Chrome/Brave/Edge/Chromium on macOS, Linux, or Windows).",
+    );
+  }`,
+          `  const detectedExecutable = resolveBrowserExecutable(resolved, profile);
+  if (!detectedExecutable) {
+    throw new Error(
+      "No supported browser found (Chrome/Brave/Edge/Chromium on macOS, Linux, or Windows).",
+    );
+  }
+  let exe = detectedExecutable;`,
+        ],
+        [
+          `  const spawnOnce = () => {`,
+          `  // LOCAL PATCH: every spawn owns its errors, including profile bootstrap.
+  // Discovery is not cached, but an updater can remove Chrome after discovery.
+  let rediscoveredAfterEnoent = false;
+  const startupError = (err: unknown, stderrOutput: string, phase: "bootstrap" | "launch") => {
+    const redacted = redactToolPayloadText(stderrOutput);
+    const stderrHint = redacted
+      ? \`\\nChrome stderr:\\n\${redacted.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}\`
+      : "";
+    const hints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+    const metadata = err as NodeJS.ErrnoException & {
+      path?: string; spawnargs?: string[]; exitCode?: number; signal?: NodeJS.Signals;
+    };
+    return Object.assign(new Error(
+      \`Failed to start Chrome \${phase === "bootstrap" ? "profile bootstrap" : "CDP"} on port \${profile.cdpPort} for profile "\${profile.name}". \${safeChromeCdpErrorMessage(err)}\${hints}\${stderrHint}\`,
+      { cause: err },
+    ), {
+      code: metadata?.code, errno: metadata?.errno, syscall: metadata?.syscall,
+      path: metadata?.path, spawnargs: metadata?.spawnargs,
+      exitCode: metadata?.exitCode, signal: metadata?.signal,
+    });
+  };
+  const rediscoverMissingExecutable = (err: unknown, proc?: ChildProcess, wrapped = false) => {
+    if ((profile.executablePath ?? resolved.executablePath) || rediscoveredAfterEnoent) return false;
+    let missing = !wrapped && (err as NodeJS.ErrnoException)?.code === "ENOENT";
+    if (wrapped && proc?.exitCode === 127) {
+      // The shell's successful spawn hides Chrome's ENOENT. Require a fresh
+      // filesystem ENOENT for the exact executable, not just shell status 127
+      // (which also covers missing loaders/libraries and application failures).
+      try {
+        fs.statSync(exe.path);
+      } catch (statError) {
+        missing = (statError as NodeJS.ErrnoException)?.code === "ENOENT";
+      }
+    }
+    if (!missing) return false;
+    rediscoveredAfterEnoent = true;
+    const replacement = resolveBrowserExecutable(resolved, profile);
+    if (!replacement || replacement.path === exe.path) return false;
+    exe = replacement;
+    return true;
+  };
+  const spawnOnce = async (phase: "bootstrap" | "launch" = "launch") => {
+    if (!exists(exe.path)) {
+      const replacement = resolveBrowserExecutable(resolved, profile);
+      if (!replacement) {
+        throw new Error(\`Browser executable no longer exists: \${exe.path}\`);
+      }
+      exe = replacement;
+    }`,
+        ],
+        [
+          `    const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {
+      env,
+    });
+    return spawn(preparedSpawn.command, preparedSpawn.args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: preparedSpawn.env,
+    }) as unknown as ChildProcessWithoutNullStreams;`,
+          `    while (true) {
+      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });
+      let proc: ChildProcess | undefined;
+      let stderrOutput = "";
+      try {
+        proc = spawn(preparedSpawn.command, preparedSpawn.args, {
+          stdio: ["ignore", "ignore", "pipe"],
+          env: preparedSpawn.env,
+        }) as unknown as ChildProcessWithoutNullStreams;
+        const startup = monitorChromeStartup(proc, preparedSpawn.wrapped);
+        try {
+          // ENOENT is asynchronous; do not start polling before spawn succeeds.
+          await startup.spawned();
+          return startup;
+        } catch (err) {
+          await startup.drainStderr();
+          stderrOutput = startup.readStderr();
+          startup.dispose();
+          startup.proc.stderr?.destroy();
+          throw err;
+        }
+      } catch (err) {
+        if (!rediscoverMissingExecutable(err, proc, preparedSpawn.wrapped)) {
+          throw startupError(err, stderrOutput, phase);
+        }
+      }
+    }`,
+        ],
+        [
+          `    const bootstrap = spawnOnce();
+    const deadline = Date.now() + CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (exists(localStatePath) && exists(preferencesPath)) {
+        break;
+      }
+      await new Promise((r) => {
+        setTimeout(r, CHROME_BOOTSTRAP_PREFS_POLL_MS);
+      });
+    }
+    try {
+      bootstrap.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+    const exitDeadline = Date.now() + CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS;
+    while (Date.now() < exitDeadline) {
+      if (bootstrap.exitCode != null) {
+        break;
+      }
+      await new Promise((r) => {
+        setTimeout(r, CHROME_BOOTSTRAP_EXIT_POLL_MS);
+      });
+    }`,
+          `    const runBootstrap = async (): Promise<void> => {
+      const startup = await spawnOnce("bootstrap");
+      const bootstrap = startup.proc;
+      try {
+        const deadline = Date.now() + CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS;
+        while (Date.now() < deadline) {
+          if (exists(localStatePath) && exists(preferencesPath)) {
+            break;
+          }
+          await startup.delay(CHROME_BOOTSTRAP_PREFS_POLL_MS);
+        }
+      } catch (err) {
+        await startup.drainStderr();
+        const stderrOutput = startup.readStderr();
+        if (rediscoverMissingExecutable(err, bootstrap, startup.wrapped)) {
+          startup.dispose();
+          bootstrap.stderr?.destroy();
+          return await runBootstrap();
+        }
+        throw startupError(err, stderrOutput, "bootstrap");
+      } finally {
+        startup.dispose();
+        if (bootstrap.pid != null && bootstrap.exitCode == null && bootstrap.signalCode == null) {
+          try {
+            bootstrap.kill("SIGTERM");
+            await waitForChromeProcessExit(bootstrap, CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS);
+            if (bootstrap.exitCode == null && bootstrap.signalCode == null) {
+              bootstrap.kill("SIGKILL");
+            }
+          } finally {
+            bootstrap.stderr?.destroy();
+          }
+        } else {
+          bootstrap.stderr?.destroy();
+        }
+      }
+    };
+    await runBootstrap();`,
+        ],
+        [
+          `    const proc = spawnOnce();`,
+          `    const startup = await spawnOnce();
+    const proc = startup.proc;`,
+        ],
+        [
+          `    // Collect stderr for diagnostics in case Chrome fails to start.
+    // The listener is removed on success to avoid unbounded memory growth
+    // from a long-lived Chrome process that emits periodic warnings.
+    const stderrChunks: Buffer[] = [];
+    const onStderr = (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    };
+    proc.stderr?.on("data", onStderr);
+
+`,
+          ``,
+        ],
+        [
+          `        if (await isChromeReachable(profile.cdpUrl)) {`,
+          `        if (await startup.wait(isChromeReachable(profile.cdpUrl))) {`,
+        ],
+        [
+          `        await new Promise((r) => {
+          setTimeout(r, CHROME_LAUNCH_READY_POLL_MS);
+        });`,
+          `        await startup.delay(CHROME_LAUNCH_READY_POLL_MS);`,
+        ],
+        [
+          `          finalDiagnostic = await diagnoseChromeCdp(
+            profile.cdpUrl,
+            CHROME_REACHABILITY_TIMEOUT_MS,
+            CHROME_WS_READY_TIMEOUT_MS,
+          );`,
+          `          finalDiagnostic = await startup.wait(diagnoseChromeCdp(
+            profile.cdpUrl,
+            CHROME_REACHABILITY_TIMEOUT_MS,
+            CHROME_WS_READY_TIMEOUT_MS,
+          ));`,
+        ],
+        [
+          `          if (
+            allowSingletonRecovery &&
+            CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&
+            clearStaleChromeSingletonLocks(userDataDir)
+          ) {
+            log.warn(
+              \`Removed stale Chromium Singleton* locks for profile "\${profile.name}" and retrying launch.\`,
+            );
+            await terminateChromeForRetry(proc, userDataDir);
+            return await launchOnceAndWait(false);
+          }
+`,
+          ``,
+        ],
+        [
+          `          const stderrOutput =
+            normalizeOptionalString(Buffer.concat(stderrChunks).toString("utf8")) ?? "";
+          const redactedStderrOutput = redactToolPayloadText(stderrOutput);
+          const stderrHint = redactedStderrOutput
+            ? \`\\nChrome stderr:\\n\${redactedStderrOutput.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}\`
+            : "";
+          const launchHints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          throw new Error(
+            \`Failed to start Chrome CDP on port \${profile.cdpPort} for profile "\${profile.name}". \${diagnosticText}\${launchHints}\${stderrHint}\`,
+          );`,
+          `          throw new Error(diagnosticText);`,
+        ],
+        [
+          `    } finally {
+      // Chrome started successfully or launch failed — detach the stderr listener
+      // and release the buffer.
+      proc.stderr?.off("data", onStderr);
+      stderrChunks.length = 0;
+    }`,
+          `    } catch (err) {
+      await startup.drainStderr();
+      const stderrOutput = startup.readStderr();
+      if (rediscoverMissingExecutable(err, proc, startup.wrapped)) {
+        startup.dispose();
+        proc.stderr?.destroy();
+        return await launchOnceAndWait(allowSingletonRecovery);
+      }
+      if (
+        allowSingletonRecovery &&
+        CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&
+        clearStaleChromeSingletonLocks(userDataDir)
+      ) {
+        log.warn(
+          \`Removed stale Chromium Singleton* locks for profile "\${profile.name}" and retrying launch.\`,
+        );
+        startup.dispose();
+        await terminateChromeForRetry(proc, userDataDir);
+        proc.stderr?.destroy();
+        return await launchOnceAndWait(false);
+      }
+      if (proc.pid != null && proc.exitCode == null && proc.signalCode == null) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Preserve the startup error, including failed termination.
+        }
+      }
+      proc.stderr?.destroy();
+      throw startupError(err, stderrOutput, "launch");
+    } finally {
+      startup.dispose();
+    }`,
+        ],
+      ]),
+    },
+    {
+      desc: 'carry the host launch guard across profile writes and every managed Chrome spawn',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            'import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";',
+            'import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";' + '\nimport { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guard.js";',
+          ],
+          [
+            '  fs.mkdirSync(userDataDir, { recursive: true });\n  await ensureOutputDirectory(DEFAULT_DOWNLOAD_DIR);',
+            '  // A host write/owner guard revoked during reconciliation or CDP/port\n  // probing must refuse before the managed profile is written.\n  assertManagedLaunchAllowed();\n  fs.mkdirSync(userDataDir, { recursive: true });\n  await ensureOutputDirectory(DEFAULT_DOWNLOAD_DIR);',
+          ],
+          [
+            '  if (needsDecorate) {',
+            '  assertManagedLaunchAllowed();\n  if (needsDecorate) {',
+          ],
+          [
+            '      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });',
+            '      // Bootstrap, the launch, and the one ENOENT rediscovery retry all\n      // pass here: refuse every new process when the host guard was revoked.\n      assertManagedLaunchAllowed();\n      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });',
+          ],
+        ]),
+    },
+    {
+      desc: 'pass effective headless mode into browser executable resolution so macOS headless launches prefer chrome-headless-shell',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `async function ensureManagedChromePortAvailable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+  userDataDir: string,
+): Promise<void> {`,
+            `async function ensureManagedChromePortAvailable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+  userDataDir: string,
+  launchOptions?: ManagedBrowserHeadlessOptions,
+): Promise<void> {`,
+          ],
+          [
+            `    const exe = resolveBrowserExecutable(resolved, profile);`,
+            `    const exe = resolveBrowserExecutable(resolved, profile, launchOptions);`,
+          ],
+          [
+            `function resolveBrowserExecutable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+): BrowserExecutable | null {
+  return resolveBrowserExecutableForPlatform(
+    { ...resolved, executablePath: profile.executablePath ?? resolved.executablePath },
+    process.platform,
+  );
+}`,
+            `function resolveBrowserExecutable(
+  resolved: ResolvedBrowserConfig,
+  profile: ResolvedBrowserProfile,
+  launchOptions?: ManagedBrowserHeadlessOptions,
+): BrowserExecutable | null {
+  const headlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, launchOptions);
+  return resolveBrowserExecutableForPlatform(
+    { ...resolved, executablePath: profile.executablePath ?? resolved.executablePath },
+    process.platform,
+    { headless: headlessMode.headless },
+  );
+}`,
+          ],
+          [
+            `  await ensureManagedChromePortAvailable(resolved, profile, userDataDir);
+
+  const detectedExecutable = resolveBrowserExecutable(resolved, profile);`,
+            `  await ensureManagedChromePortAvailable(resolved, profile, userDataDir, launchOptions);
+
+  const detectedExecutable = resolveBrowserExecutable(resolved, profile, launchOptions);`,
+          ],
+          [
+            `    const replacement = resolveBrowserExecutable(resolved, profile);
+    if (!replacement || replacement.path === exe.path) return false;`,
+            `    const replacement = resolveBrowserExecutable(resolved, profile, launchOptions);
+    if (!replacement || replacement.path === exe.path) return false;`,
+          ],
+          [
+            `    if (!exists(exe.path)) {
+      const replacement = resolveBrowserExecutable(resolved, profile);`,
+            `    if (!exists(exe.path)) {
+      const replacement = resolveBrowserExecutable(resolved, profile, launchOptions);`,
+          ],
+        ]),
+    },
   ],
   'extension/src/browser/chrome.executables.ts': [
     {
@@ -1858,6 +2414,89 @@ function clearChromeSingletonArtifacts(userDataDir: string) {`,
     },
   ]);
 }`,
+    },
+    {
+      desc: 'prefer cached Playwright chrome-headless-shell on macOS when headless mode is requested to prevent Dock recent-apps pollution',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `/** Resolve the preferred Chromium-family executable for a platform. */
+export function resolveBrowserExecutableForPlatform(
+  resolved: ResolvedBrowserConfig,
+  platform: NodeJS.Platform,
+): BrowserExecutable | null {
+  if (resolved.executablePath) {
+    if (!exists(resolved.executablePath)) {
+      throw new Error(\`browser.executablePath not found: \${resolved.executablePath}\`);
+    }
+    return { kind: "custom", path: resolved.executablePath };
+  }
+
+  const detected = detectDefaultChromiumExecutable(platform);`,
+            `function findPlaywrightHeadlessShellExecutableMac(): BrowserExecutable | null {
+  const configured = normalizeOptionalString(process.env[PLAYWRIGHT_BROWSERS_PATH_ENV]);
+  const cacheDirs: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of [
+    configured && configured !== "0" ? configured : null,
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+  ]) {
+    if (dir && !seen.has(dir)) {
+      seen.add(dir);
+      cacheDirs.push(dir);
+    }
+  }
+  const archDirs =
+    process.arch === "arm64"
+      ? ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64", "chrome-headless-shell-mac"]
+      : ["chrome-headless-shell-mac-x64", "chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac"];
+  const candidates: Array<BrowserExecutable> = [];
+  for (const browserPath of cacheDirs) {
+    const entries = readSortedDirNames(browserPath)
+      .map((name) => {
+        const match = /^chromium_headless_shell-(\\d+)$/.exec(name);
+        return match ? { name, revision: Number.parseInt(match[1], 10) } : null;
+      })
+      .filter((entry): entry is { name: string; revision: number } => entry !== null)
+      .sort((a, b) => b.revision - a.revision);
+    for (const entry of entries) {
+      for (const archDir of archDirs) {
+        candidates.push({
+          kind: "chromium",
+          path: path.join(browserPath, entry.name, archDir, "chrome-headless-shell"),
+        });
+      }
+    }
+  }
+  return findFirstExecutable(candidates);
+}
+
+/** Resolve the preferred Chromium-family executable for a platform. */
+export function resolveBrowserExecutableForPlatform(
+  resolved: ResolvedBrowserConfig,
+  platform: NodeJS.Platform,
+  opts?: { headless?: boolean },
+): BrowserExecutable | null {
+  if (resolved.executablePath) {
+    if (!exists(resolved.executablePath)) {
+      throw new Error(\`browser.executablePath not found: \${resolved.executablePath}\`);
+    }
+    return { kind: "custom", path: resolved.executablePath };
+  }
+
+  // LOCAL PATCH (Cindy, via sync.mjs): On macOS in headless mode, prefer
+  // Playwright's standalone chrome-headless-shell over desktop .app bundles
+  // so headless launches do not register duplicate icons in macOS Dock recent-apps.
+  if (platform === "darwin" && (opts?.headless ?? resolved.headless) === true) {
+    const headlessShell = findPlaywrightHeadlessShellExecutableMac();
+    if (headlessShell) {
+      return headlessShell;
+    }
+  }
+
+  const detected = detectDefaultChromiumExecutable(platform);`,
+          ],
+        ]),
     },
   ],
   'extension/src/browser/config.ts': [
@@ -1988,11 +2627,6 @@ function applyExactReplacements(source, replacements) {
   return patched;
 }
 
-/**
- * Apply any LOCAL_PATCHES registered for `relDest` to upstream `raw`. Throws if a
- * patch anchor is gone (upstream drift). Returns the patched source + the applied
- * patch descriptors (recorded into the lock for provenance).
- */
 function applyLocalPatches(relDest, raw) {
   const patches = LOCAL_PATCHES[relDest];
   if (!patches) return { patched: raw, applied: [] };
@@ -2017,17 +2651,12 @@ function applyLocalPatches(relDest, raw) {
 }
 
 function writeGen(relDest, raw, srcLabel, hashes, appliedPatches) {
-  // Normalize to POSIX separators: LOCAL_PATCHES keys and the lock's patch
-  // records use '/', but path.join on win32 emits '\' — without this the
-  // patches silently never match on Windows.
   relDest = relDest.replace(/\\/g, '/');
   const { patched, applied } = applyLocalPatches(relDest, raw);
   if (appliedPatches) appliedPatches.push(...applied);
   const dest = path.join(genRoot, relDest);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, header(srcLabel) + rewriteImports(patched, dest));
-  // Hash the PATCHED source so the lock's contentHash reflects local patches —
-  // `--check` re-fetches upstream, re-applies patches, and must match.
   hashes[relDest] = sha256(Buffer.from(patched));
 }
 
@@ -2038,9 +2667,6 @@ function main() {
   const repoSlug = parseGithubRepo(lock.source.repo);
   const refArg = process.argv.find((a) => a.startsWith('--ref='));
   const ref = refArg ? refArg.slice('--ref='.length) : (lock.source.commit ?? 'main');
-  // Require an explicit pinned version — never fall back to a hardcoded default.
-  // A soft default would silently vendor an unpinned npm release (supply-chain
-  // risk) if the lock ever omitted it.
   const fsSafeVer = lock.fsSafe?.version;
   if (!fsSafeVer || typeof fsSafeVer !== 'string') {
     throw new Error(
@@ -2063,18 +2689,12 @@ function main() {
   const tar = path.join(tmp, 'oc.tar.gz');
   console.log('[browser-runtime] downloading repo tarball...');
   shHide(`gh api repos/${repoSlug}/tarball/${commit} > ${JSON.stringify(tar)}`);
-  // extract extensions/browser + the two workspace pkgs + the src/ leaf areas
   shHide(
     `tar -xzf ${JSON.stringify(tar)} -C ${JSON.stringify(tmp)} --strip-components=1 ` +
       `'*/extensions/browser' '*/packages/net-policy/src' '*/packages/normalization-core/src' '*/src/infra' '*/src/security' '*/src/config'`,
   );
-  const repoTmp = tmp; // strip-components=1 lands repo content directly under tmp
+  const repoTmp = tmp;
   const upstreamBrowser = path.join(repoTmp, 'extensions/browser');
-  // Assert every expected top-level source area actually extracted. A `tar` glob
-  // whose upstream path was moved/renamed extracts NOTHING silently — without this
-  // a partial/empty leaf closure could still "succeed" and quietly change
-  // counts/contentHash. Fail loudly + point at the fix, mirroring the same intent
-  // as the per-file `manifest file missing` guard below.
   const EXPECTED_DIRS = [
     'extensions/browser',
     'packages/net-policy/src',
@@ -2092,20 +2712,17 @@ function main() {
     }
   }
 
-  // wipe & regenerate
   fs.rmSync(genRoot, { recursive: true, force: true });
   fs.mkdirSync(genRoot, { recursive: true });
   const hashes = {};
   const appliedPatches = [];
 
-  // 1. browser core (133)
   for (const rel of manifest) {
     const srcFile = path.join(upstreamBrowser, rel);
     if (!fs.existsSync(srcFile)) throw new Error(`manifest file missing: ${rel}`);
     writeGen(path.join('extension', rel), fs.readFileSync(srcFile, 'utf8'), `extensions/browser/${rel}`, hashes, appliedPatches);
   }
 
-  // 2+3. vendored workspace packages (verbatim subtree)
   let packagesCount = 0;
   for (const [pkg, srcDir] of [
     ['net-policy', path.join(repoTmp, 'packages/net-policy/src')],
@@ -2118,14 +2735,11 @@ function main() {
     }
   }
 
-  // 4. SSRF/security leaf closure (preserve src/ subtree shape under leaf/)
   const leaf = computeLeafClosure(repoTmp).filter((p) => p.startsWith('src/'));
   for (const rel of leaf) {
     writeGen(path.join('leaf', rel), fs.readFileSync(path.join(repoTmp, rel), 'utf8'), rel, hashes, appliedPatches);
   }
 
-  // Every registered patch must have actually applied (a typo'd relDest key would
-  // otherwise silently never run); assert the applied set covers LOCAL_PATCHES.
   const expectedPatchCount = Object.values(LOCAL_PATCHES).reduce((n, arr) => n + arr.length, 0);
   if (appliedPatches.length !== expectedPatchCount) {
     throw new Error(
@@ -2134,19 +2748,17 @@ function main() {
     );
   }
 
-  // 5. fs-safe dist from npm (zero-dep ESM, vendored as a unit)
   console.log('[browser-runtime] packing @openclaw/fs-safe from npm...');
   const fsTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fssafe-'));
   shHide(`cd ${JSON.stringify(fsTmp)} && npm pack @openclaw/fs-safe@${fsSafeVer} >/dev/null 2>&1 && tar -xzf *.tgz`);
   const distSrc = path.join(fsTmp, 'package/dist');
   let fsSafeCount = 0;
   for (const f of fs.readdirSync(distSrc)) {
-    // vendor .js + .d.ts (skip maps to keep tree lean)
     if (f.endsWith('.js') || f.endsWith('.d.ts')) {
       const raw = fs.readFileSync(path.join(distSrc, f), 'utf8');
       const dest = path.join(genRoot, 'vendor/fs-safe/dist', f);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, raw); // fs-safe is self-contained; no rewrite needed
+      fs.writeFileSync(dest, raw);
       hashes[`vendor/fs-safe/dist/${f}`] = sha256(Buffer.from(raw));
       fsSafeCount++;
     }
@@ -2156,14 +2768,12 @@ function main() {
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.rmSync(fsTmp, { recursive: true, force: true });
 
-  // lock
   const counts = {
     core: manifest.length,
     packages: packagesCount,
     leaf: leaf.length,
     fsSafe: fsSafeCount,
   };
-  // true total across every vendored source (was previously the misleading core-only count)
   const fileCount = counts.core + counts.packages + counts.leaf + counts.fsSafe;
   const contentHash = sha256(Buffer.from(JSON.stringify(hashes)));
 
@@ -2173,8 +2783,6 @@ function main() {
   console.log(`[browser-runtime] contentHash=${contentHash.slice(0, 12)}`);
 
   if (checkMode) {
-    // Drift detection: recompute exactly like a normal run, but compare against the
-    // committed lock instead of writing. Exit non-zero on any contentHash/counts diff.
     const drift = [];
     if (lock.contentHash !== contentHash) {
       drift.push(`contentHash: committed=${lock.contentHash} recomputed=${contentHash}`);

@@ -4,7 +4,6 @@ export type IosAppStoreEnvironment = 'production' | 'sandbox' | 'xcode' | 'unkno
 export type IosAppDistributionSource = 'storekit2' | 'receipt' | 'unavailable';
 export type IosAppTransactionVerification = 'verified' | 'unverified' | 'unavailable';
 
-/** StoreKit-backed iOS installation-channel information exposed to app JavaScript. */
 export interface IosAppDistributionInfo {
   environment: IosAppStoreEnvironment;
   isTestFlight: boolean;
@@ -12,7 +11,6 @@ export interface IosAppDistributionInfo {
   verification: IosAppTransactionVerification;
 }
 
-/** Native Expo module contract implemented by XdtIosAppDistributionModule. */
 interface XdtIosAppDistributionNativeModule {
   getDistributionInfo(): Promise<IosAppDistributionInfo>;
 }
@@ -40,10 +38,6 @@ function isVerification(value: unknown): value is IosAppTransactionVerification 
   return value === 'verified' || value === 'unverified' || value === 'unavailable';
 }
 
-/**
- * Returns StoreKit distribution information. Missing native code and malformed
- * responses degrade to `unknown`; callers never need to catch native failures.
- */
 export async function getIosAppDistributionInfo(): Promise<IosAppDistributionInfo> {
   if (!nativeModule) return { ...UNKNOWN_INFO };
   try {
@@ -53,8 +47,6 @@ export async function getIosAppDistributionInfo(): Promise<IosAppDistributionInf
     }
     return {
       environment: info.environment,
-      // Require both signals to agree so an unexpected native payload cannot
-      // turn a production App Store build into a TestFlight classification.
       isTestFlight: info.environment === 'sandbox' && info.isTestFlight === true,
       source: info.source,
       verification: info.verification,
@@ -64,7 +56,6 @@ export async function getIosAppDistributionInfo(): Promise<IosAppDistributionInf
   }
 }
 
-/** True only when StoreKit (or its receipt fallback) identifies TestFlight. */
 export async function isIosTestFlightBuild(): Promise<boolean> {
   return (await getIosAppDistributionInfo()).isTestFlight;
 }

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcut_create_label">Cindy 바로가기</string>
+  <string name="cindy_shortcut_create_title">Cindy 바로가기 선택</string>
+  <string name="cindy_shortcut_pick_computer">컴퓨터 선택</string>
+  <string name="cindy_shortcut_pick_buddy">버디 선택</string>
+  <string name="cindy_shortcut_computer_auto">자동 (기본 온라인)</string>
+  <string name="cindy_shortcut_buddy_default">Cindy (기본값)</string>
+  <string name="cindy_shortcut_voice_new_task_short">음성 작업</string>
+  <string name="cindy_shortcut_voice_new_task_long">음성으로 새 작업</string>
+  <string name="cindy_shortcut_voice_new_task_named">음성 · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">음성 통화</string>
+  <string name="cindy_shortcut_voice_call_long">Cindy와 음성 통화</string>
+  <string name="cindy_shortcut_call_named">%1$s 통화</string>
+  <string name="cindy_shortcut_new_task_short">새 작업</string>
+  <string name="cindy_shortcut_new_task_long">새 작업</string>
+  <string name="cindy_shortcut_new_task_named">작업 · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">대기 작업</string>
+  <string name="cindy_shortcut_pending_tasks_long">대기 중인 작업 열기</string>
+  <string name="cindy_shortcut_remote_desktop_short">원격 데스크톱</string>
+  <string name="cindy_shortcut_remote_desktop_long">원격 데스크톱 열기</string>
+  <string name="cindy_shortcut_remote_desktop_named">데스크톱 · %1$s</string>
+  <string name="cindy_shortcut_usage_short">사용량 및 한도</string>
+  <string name="cindy_shortcut_usage_long">사용량 및 한도</string>
+  <string name="cindy_shortcut_automations_short">자동화</string>
+  <string name="cindy_shortcut_automations_long">자동화 열기</string>
+  <string name="cindy_tile_voice_new_task_label">Cindy 음성</string>
+  <string name="cindy_tile_voice_new_task_subtitle">새 작업</string>
+  <string name="cindy_tile_voice_call_label">Cindy 통화</string>
+  <string name="cindy_tile_voice_call_subtitle">음성 통화</string>
+  <string name="cindy_tile_pending_tasks_label">Cindy 작업</string>
+  <string name="cindy_tile_pending_tasks_subtitle">대기 중</string>
+  <string name="cindy_tile_status_waiting">%1$d건 대기</string>
+  <string name="cindy_tile_status_unread">%1$d건 미확인</string>
+  <string name="cindy_tile_status_running">%1$d건 실행 중</string>
+  <string name="cindy_tile_status_all_clear">모두 완료</string>
+</resources>

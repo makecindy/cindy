@@ -1,7 +1,3 @@
-/**
- * session-title-rename/index.ts —— rename_sessions 确认桥 holder。
- */
-
 import type {
   RenameSessionsConfirmBridge,
   RenameSessionsConfirmItem,

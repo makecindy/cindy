@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
-/**
- * sessionAttentionStore 的 intent 语义:被动清除(默认)不允许吞掉 'error' 红角标,
- * 显式清除(explicit)可清任何 kind,并把 intent 随 IPC 桥接给 main。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import {
   addSessionAttention,
@@ -11,6 +8,7 @@ import {
   clearSessionAttention,
   clearSessionAttentionMany,
   clearSystemSessionAttention,
+  flushPendingRemoteReceiptsForDevice,
   getSessionAttentionKind,
   hasSessionAttention,
   noteRemoteSessionSyncCompleted,
@@ -19,8 +17,13 @@ import {
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
+  getRemoteSessionActivity,
+  reconcileRemoteLegacyErrorTurn,
+  removeRemoteSessionActivityForDevice,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
 
@@ -38,7 +41,6 @@ describe('sessionAttentionStore clear intents', () => {
   });
 
   afterEach(() => {
-    // store 是模块级单例:清干净测试残留(explicit 保证连 error 一起清)。
     clearSessionAttentionMany(['s1', 's2', 's3', 'rs1'], { intent: 'explicit' });
     remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
     vi.clearAllMocks();
@@ -71,8 +73,6 @@ describe('sessionAttentionStore clear intents', () => {
   });
 
   it('explicit clear bridges the IPC even when there is no local badge entry (renderer reload)', () => {
-    // renderer 重载后本地 map 为空,但灵动岛可能仍挂着未读 error:
-    // explicit 清除(处置横幅 / 全部标为已读 / pending-alerts 派生收敛)必须照发桥接。
     expect(hasSessionAttention('s1')).toBe(false);
 
     expect(clearSessionAttention('s1', { intent: 'explicit' })).toBe(false);
@@ -149,8 +149,6 @@ describe('clearSystemSessionAttention 的远程路由', () => {
   });
 
   afterEach(() => {
-    // ready + 一轮完整 sync 把测试残留的挂起回执冲干净(mock 吞掉),再收回 ready,
-    // 保证模块级单例状态不跨用例泄漏(代数计数跨用例递增无妨,逻辑只看相对值)。
     setRemoteReceiptDisplayReady('rs1', true);
     noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
     setRemoteReceiptDisplayReady('rs1', false);
@@ -176,7 +174,6 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     setRemoteReceiptDisplayReady('rs1', true);
 
     clearSystemSessionAttention('rs1', 'passive');
-    // 入队后尚无新 sync:本地 IPC 照发,远程腿不发。
     expect(ipcClearMock).toHaveBeenCalledWith('rs1', 'passive');
     expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
@@ -189,9 +186,49 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     );
   });
 
+  it('consumes shared completion locally after display and fresh sync, without clearing the host', () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    const id = 'shared-session';
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', [{ id } as never]);
+    const completed = { sessionId: id, phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'turn-1' };
+    try {
+      applyRemoteSessionActivity(peer, completed);
+      clearSystemSessionAttention(id);
+      expect(getRemoteSessionActivity(id, peer)?.attention).toBe(true);
+      setRemoteReceiptDisplayReady(id, true);
+      noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+      expect(getRemoteSessionActivity(id, peer)?.attention ?? false).toBe(false);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      applyRemoteSessionActivity(peer, completed);
+      expect(getRemoteSessionActivity(id, peer)?.attention ?? false).toBe(false);
+      applyRemoteSessionActivity(peer, { ...completed, completionNotification: 'silent', compactDetail: 'Final summary' });
+      expect(getRemoteSessionActivity(id, peer)?.attention ?? false).toBe(false);
+      applyRemoteSessionActivity(peer, { ...completed, completionToken: 'turn-2' });
+      expect(getRemoteSessionActivity(id, peer)?.attention).toBe(true);
+      clearSystemSessionAttention(id);
+      noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+      applyRemoteSessionActivity(peer, { ...completed, completionToken: undefined, phase: 'running' });
+      clearSystemSessionAttention(id);
+      noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+      expect(getRemoteSessionActivity(id, peer)?.phase).toBe('running');
+      applyRemoteSessionActivity(peer, { ...completed, completionToken: undefined });
+      expect(getRemoteSessionActivity(id, peer)?.attention).toBe(true);
+      for (const phase of ['needs-interaction', 'error']) {
+        applyRemoteSessionActivity(peer, { ...completed, phase });
+        clearSystemSessionAttention(id);
+        noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+        expect(getRemoteSessionActivity(id, peer)).toMatchObject({ phase, attention: true });
+      }
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+    } finally {
+      clearSystemSessionAttention(id, 'explicit');
+      setRemoteReceiptDisplayReady(id, false);
+      remoteProjectsStore.setDeviceSessions(peer, 'Host', []);
+      removeRemoteSessionActivityForDevice(peer);
+    }
+  });
+
   it('explicit receipts release on display-ready without waiting for a fresh sync', () => {
-    // explicit 的证据来自触发源(用户处置横幅 / 显式操作),且 explicit 之后未必
-    // 再有 sync——若也卡新鲜度会饿死。
     seedRemote();
     setRemoteReceiptDisplayReady('rs1', true);
 
@@ -205,18 +242,15 @@ describe('clearSystemSessionAttention 的远程路由', () => {
   });
 
   it('preserves explicit receipts across a temporarily missing origin window', () => {
-    // relay 重连 / bootstrap 窗口:remoteProjectsStore 暂清 sessionId→deviceId 映射,
-    // 但视图靠 sticky remoteDeviceId 仍在展示(ready=true)。此时的 explicit 回执
-    // 必须入队保留,origin 回来后由 flush 触发点补发,不得当成本机会话丢弃。
     seedRemote();
     setRemoteReceiptDisplayReady('rs1', true);
-    remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []); // origin 暂缺
+    remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
 
     clearSystemSessionAttention('rs1', 'explicit');
-    expect(deviceLinkInvokeMock).not.toHaveBeenCalled(); // 挂起而非丢弃
+    expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
-    seedRemote(); // origin 回来
-    clearSystemSessionAttention('rs1', 'passive'); // 任一 flush 触发点
+    seedRemote();
+    clearSystemSessionAttention('rs1', 'passive');
     expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
     expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
       'dev1',
@@ -226,8 +260,6 @@ describe('clearSystemSessionAttention 的远程路由', () => {
   });
 
   it('restores explicit receipts to the queue when the tunnel fails transiently', async () => {
-    // 设备离线时 explicit 出队发送、重试耗尽:必须恢复入队而非吞掉——用户处置横幅
-    // 只发一次,error 免疫又挡住后续 passive,丢了 host 红点就永挂。
     vi.useFakeTimers();
     try {
       seedRemote();
@@ -235,12 +267,11 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
 
       clearSystemSessionAttention('rs1', 'explicit');
-      await vi.advanceTimersByTimeAsync(30_000); // 走完全部退避重试
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(deviceLinkInvokeMock.mock.calls.length).toBeGreaterThanOrEqual(2);
 
       deviceLinkInvokeMock.mockClear();
       deviceLinkInvokeMock.mockResolvedValue(undefined as never);
-      // 重连后的任一 flush 触发点(这里用 sync 完成)补发恢复的 explicit。
       noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
       expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
         'dev1',
@@ -252,14 +283,61 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     }
   });
 
+  it.each(['backoff', 'queued'] as const)('keeps a new explicit clear separate from a %s receipt during device reindexing', async stage => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+      if (stage === 'queued') await vi.advanceTimersByTimeAsync(30_000);
+
+      remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined);
+      clearSystemSessionAttention('rs1', 'explicit');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
+      remoteProjectsStore.setDeviceSessions('dev2', 'Other device', [{ id: 'rs1' } as never]);
+      flushPendingRemoteReceiptsForDevice('dev2');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev2', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      remoteProjectsStore.setDeviceSessions('dev2', 'Other device', []);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['dev1', 'dev2'])('suspends backoff without a device and only resumes for the original device (%s)', async nextDevice => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
+      remoteProjectsStore.setDeviceSessions(nextDevice, nextDevice, [{ id: 'rs1' } as never]);
+      flushPendingRemoteReceiptsForDevice(nextDevice);
+      if (nextDevice === 'dev1') {
+        expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      } else {
+        expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      remoteProjectsStore.setDeviceSessions(nextDevice, nextDevice, []);
+      vi.useRealTimers();
+    }
+  });
+
   it('explicit receipts never wait on sync freshness (no display-sourced tier)', () => {
-    // 2026-07 统一:曾有第三档 'explicit-display'(banner 在视图内驻留即回执),
-    // 连带一套 releaseGen 对账门槛确认「展示的不是复访缓存的旧错误」。红点改成未处理
-    // 告警的派生投影后,展示不再产生已读,该档失去全部触发源已删除 —— 现在 explicit
-    // 只来自用户处置动作,一律 origin 可解析即发,不卡任何新鲜度门槛。
     seedRemote();
     setRemoteReceiptDisplayReady('rs1', true);
-    // 有在飞 sync 也不影响:explicit 不看放行代。
     noteRemoteSessionSyncStarted('rs1');
 
     clearSystemSessionAttention('rs1', 'explicit');
@@ -271,16 +349,13 @@ describe('clearSystemSessionAttention 的远程路由', () => {
   });
 
   it('downgrades stale explicit receipts when new unread arrives while pending', () => {
-    // explicit 只覆盖到用户动作那一刻:挂起(此处 origin 暂缺)期间被控端产生新
-    // 未读,旧 explicit 降级为 passive 重新走门槛,不得清掉用户没见过的新内容。
     seedRemote();
     setRemoteReceiptDisplayReady('rs1', true);
-    remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []); // origin 暂缺 → 挂起
+    remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
 
-    clearSystemSessionAttention('rs1', 'explicit'); // action 类,入队时无未读
+    clearSystemSessionAttention('rs1', 'explicit');
     expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
-    // 新未读上升沿 → 旧 explicit 降级 passive。
     applyRemoteSessionActivity('dev1', {
       sessionId: 'rs1',
       phase: 'completed',
@@ -288,8 +363,7 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       compactDetail: '',
     });
 
-    seedRemote(); // origin 回来
-    // passive 门槛齐备(ready + 新一代 sync + 非 error)后才以 passive 发出。
+    seedRemote();
     noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
     expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
     expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
@@ -300,46 +374,40 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     removeRemoteSessionActivityEntry('rs1', 'dev1');
   });
 
-  it('aborts in-flight retries when new unread arrives, then re-queues as passive', async () => {
-    // 出队后退避重试期间被控端产生新未读:下一次尝试前中止旧回执(不得清掉新未读),
-    // 按降级语义重新入队为 passive。
+  it.each(['backoff', 'queued'] as const)('never sends a stale %s receipt for a new completion', async stage => {
     vi.useFakeTimers();
     try {
       seedRemote();
       setRemoteReceiptDisplayReady('rs1', true);
+      const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'first' };
+      applyRemoteSessionActivity('dev1', completed);
       deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
 
-      clearSystemSessionAttention('rs1', 'explicit'); // action 类直发 → 首次尝试失败进退避
+      clearSystemSessionAttention('rs1', 'explicit');
       expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
 
-      // 退避窗口内新未读上升沿(era 递增)。
-      applyRemoteSessionActivity('dev1', {
-        sessionId: 'rs1',
-        phase: 'completed',
-        attention: true,
-        compactDetail: '',
-      });
+      if (stage === 'queued') await vi.advanceTimersByTimeAsync(30_000);
+      applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'second' });
       deviceLinkInvokeMock.mockClear();
       deviceLinkInvokeMock.mockResolvedValue(undefined as never);
-      await vi.advanceTimersByTimeAsync(30_000); // 走完剩余退避:尝试前核对 era → 中止
-      expect(deviceLinkInvokeMock).not.toHaveBeenCalled(); // 旧 explicit 未被重试发出
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
-      // 降级后的 passive 走完整门槛(ready + 新一代 sync + 非 error)后放行。
       noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
-      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
-        'dev1',
-        'notification:clear-session-attention',
-        ['rs1', 'passive'],
-      );
-      removeRemoteSessionActivityEntry('rs1', 'dev1');
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toMatchObject({ attention: true, completionToken: 'second' });
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'explicit']);
+      await vi.advanceTimersByTimeAsync(0);
     } finally {
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
       vi.useRealTimers();
     }
   });
 
   it('falls back to the terminal-error probe when the activity mirror is missing', () => {
-    // 活动镜像缺条目(推送丢失 / 未达)时,error 免疫回落消息层探针:探到终止错误
-    // 同样按住 passive,等 explicit 升级。
     seedRemote();
     setRemoteReceiptDisplayReady('rs1', true);
     setRemoteTerminalErrorProbe(() => true);
@@ -371,10 +439,8 @@ describe('clearSystemSessionAttention 的远程路由', () => {
 
     clearSystemSessionAttention('rs1', 'passive');
     noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
-    // error 未读对 passive 免疫(打过去会先清被控端 Dock 角标)。
     expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
-    // explicit(报错 UI 真实展示)把挂起 intent 升级后立即放行。
     clearSystemSessionAttention('rs1', 'explicit');
     expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
       'dev1',
@@ -392,7 +458,6 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     const inflight = noteRemoteSessionSyncStarted('rs1');
     clearSystemSessionAttention('rs1', 'passive');
     noteRemoteSessionSyncCompleted('rs1', inflight);
-    // 入队前启动的 sync 数据可能早于触发事件 → 不放行。
     expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
 
     const fresh = noteRemoteSessionSyncStarted('rs1');
@@ -408,8 +473,6 @@ describe('clearSystemSessionAttention 的远程路由', () => {
   it('explicit receipts bypass display-ready (mark-read targets unopened sessions); passive stays gated', () => {
     seedRemote();
 
-    // 未打开会话(无 display-ready)的显式标已读:RunHistoryPane / 自动化菜单
-    // 「全部标为已读」——必须立即送达,否则永远等不到 display-ready。
     clearSystemSessionAttention('rs1', 'explicit');
     expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
     expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
@@ -418,8 +481,6 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       ['rs1', 'explicit'],
     );
 
-    // passive 三道门槛(display-ready / 新鲜 sync / error 免疫)不变:无 ready 时
-    // 即使有新鲜 sync 也挂起,ready 落地才放。
     deviceLinkInvokeMock.mockClear();
     clearSystemSessionAttention('rs1', 'passive');
     noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
@@ -433,5 +494,370 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       ['rs1', 'passive'],
     );
     setRemoteReceiptDisplayReady('rs1', false);
+  });
+
+  it.each(['reject', 'host-read', 'new-completion', 'legacy'] as const)('settles desktop attention only for the original unread completion (%s)', async scenario => {
+    seedRemote();
+    const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Turn 1', completionToken: 'tok-1' };
+    applyRemoteSessionActivity('dev1', completed);
+    let reject!: (error: Error) => void;
+    deviceLinkInvokeMock.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    clearSystemSessionAttention('rs1', 'explicit');
+    expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    if (scenario === 'host-read') applyRemoteSessionActivity('dev1', { ...completed, attention: false });
+    if (scenario === 'new-completion') applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'tok-2' });
+    reject(new Error(scenario === 'legacy' ? 'CHANNEL_NOT_ALLOWED' : 'PERMISSION_DENIED'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(getRemoteSessionActivity('rs1', 'dev1')?.completionToken).toBe(
+      scenario === 'reject' ? 'tok-1' : scenario === 'new-completion' ? 'tok-2' : undefined,
+    );
+    removeRemoteSessionActivityEntry('rs1', 'dev1');
+  });
+
+  it('clears remote terminal dots optimistically at 0ms, suppresses stale replays, and flushes offline failures on device reconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed',
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-1',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      expect(getRemoteSessionActivity('rs1', 'dev1')?.attention).toBe(true);
+
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      applyRemoteSessionActivity('dev1', completed);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined as never);
+
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev1',
+        'notification:clear-session-attention',
+        ['rs1', 'explicit'],
+      );
+
+      applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'tok-2', compactDetail: 'Turn 2 done' });
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toMatchObject({
+        phase: 'completed',
+        attention: true,
+        completionToken: 'tok-2',
+      });
+    } finally {
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['explicit', 'passive'] as const)('coalesces repeated clears of the same completion (%s first)', async intent => {
+    seedRemote();
+    const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'overlap' };
+    applyRemoteSessionActivity('dev1', completed);
+    let resolveFirst!: () => void;
+    deviceLinkInvokeMock
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+      .mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
+    try {
+      setRemoteReceiptDisplayReady('rs1', true);
+      clearSystemSessionAttention('rs1', intent);
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', intent]);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+      resolveFirst();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      applyRemoteSessionActivity('dev1', completed);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    } finally {
+      resolveFirst?.();
+      deviceLinkInvokeMock.mockReset().mockResolvedValue(undefined);
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
+
+  it('keeps an admitted passive receipt queued when another passive clear arrives without an origin', async () => {
+    vi.useFakeTimers();
+    try {
+      seedRemote();
+      setRemoteReceiptDisplayReady('rs1', true);
+      deviceLinkInvokeMock.mockRejectedValue(new Error('[DEVICE_OFFLINE] target offline'));
+      clearSystemSessionAttention('rs1');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith('dev1', 'notification:clear-session-attention', ['rs1', 'passive']);
+      remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
+      clearSystemSessionAttention('rs1');
+      setRemoteReceiptDisplayReady('rs1', false);
+      deviceLinkInvokeMock.mockClear();
+      deviceLinkInvokeMock.mockResolvedValue(undefined);
+      seedRemote();
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention', ['rs1', 'passive']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps optimistic suppression and queues replay on DEVICE_UNRESPONSIVE without hammering or replaying while unresponsive', async () => {
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed' as const,
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-unresp',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      deviceLinkInvokeMock.mockRejectedValue(
+        new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device dev1 is unresponsive (circuit open)'),
+      );
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+
+      deviceLinkInvokeMock.mockClear();
+      unresponsiveDevicesStore.apply('dev1', true);
+      flushPendingRemoteReceiptsForDevice('dev1');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+
+      unresponsiveDevicesStore.apply('dev1', false);
+      deviceLinkInvokeMock.mockResolvedValue(undefined as never);
+      flushPendingRemoteReceiptsForDevice('dev1');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith(
+        'dev1',
+        'notification:clear-session-attention',
+        ['rs1', 'explicit'],
+      );
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
+
+  it('drains a late-rejected DEVICE_UNRESPONSIVE receipt if a recovery flush already ran while in flight', async () => {
+    try {
+      seedRemote();
+      const completed = {
+        sessionId: 'rs1',
+        phase: 'completed' as const,
+        attention: true,
+        compactDetail: 'Turn 1 done',
+        completionToken: 'tok-late',
+      };
+      applyRemoteSessionActivity('dev1', completed);
+      let rejectFirst!: (err: Error) => void;
+      deviceLinkInvokeMock
+        .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectFirst = reject; }))
+        .mockResolvedValue(undefined as never);
+
+      clearSystemSessionAttention('rs1', 'explicit');
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+
+      flushPendingRemoteReceiptsForDevice('dev1');
+      rejectFirst(new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(2);
+      expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+      removeRemoteSessionActivityEntry('rs1', 'dev1');
+    }
+  });
+});
+
+describe('sessionAttentionStore restart persistence (done only)', () => {
+  beforeEach(() => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+    window.localStorage.clear();
+  });
+  afterEach(() => {
+    clearSessionAttentionMany(['p-done', 'p-wait', 'p-err', 'p-seen'], { intent: 'explicit' });
+    setDataOwnerGeneration(null);
+    window.localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  it('restores unread completions for the same account without replaying reminders', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+    addSessionAttention('p-wait', 'awaiting');
+    addSessionAttention('p-err', 'done');
+    addSessionAttention('p-err', 'error');
+    addSessionAttention('p-seen', 'done');
+    clearSessionAttention('p-seen');
+
+    // reset-modules: sessionAttentionStore 的内存角标表与已读回账号集合（模拟应用重启）
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    ipcMarkMock.mockClear();
+    fresh.hydrateSessionAttentionForOwner('att-bob');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBe('done');
+    expect(fresh.getSessionAttentionKind('p-wait')).toBeUndefined();
+    expect(fresh.getSessionAttentionKind('p-err')).toBeUndefined();
+    expect(fresh.getSessionAttentionKind('p-seen')).toBeUndefined();
+    expect(ipcMarkMock).not.toHaveBeenCalled();
+  });
+
+  it('explicit mark-as-read drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.clearSessionAttention('p-done', { intent: 'explicit' });
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
+
+  it('a read broadcast from main drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.applyMainSessionAttentionCleared('p-done', 'passive');
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
+});
+
+describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+  });
+
+  afterEach(() => {
+    clearSessionAttentionMany(['exp-1', 'exp-2', 'exp-done'], { intent: 'explicit' });
+    removeRemoteSessionActivityForDevice('dev-exp');
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('auto-clears local error attention after 4 hours without extending on idempotent re-marks', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-1', 'error');
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    addSessionAttention('exp-1', 'error');
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2 - 1);
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+
+    ipcClearMock.mockClear();
+    vi.advanceTimersByTime(1);
+    expect(getSessionAttentionKind('exp-1')).toBeUndefined();
+    expect(ipcClearMock).toHaveBeenCalledWith('exp-1', 'explicit');
+  });
+
+  it('refreshes the 4-hour error deadline when a newer occurredAtMs is supplied and cancels timer on non-error transition', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-2', 'error');
+    addSessionAttention('exp-done', 'error');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    addSessionAttention('exp-2', 'error', undefined, { occurredAtMs: Date.now() });
+    addSessionAttention('exp-done', 'done');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    expect(getSessionAttentionKind('exp-2')).toBe('error');
+    expect(getSessionAttentionKind('exp-done')).toBe('done');
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS / 2);
+    expect(getSessionAttentionKind('exp-2')).toBeUndefined();
+    expect(getSessionAttentionKind('exp-done')).toBe('done');
+  });
+
+  it('keeps interruption attention after a terminal error deadline would have elapsed', async () => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    addSessionAttention('exp-1', 'error');
+    addSessionAttention('exp-1', 'error', undefined, { expires: false });
+    addSessionAttention('exp-1', 'error');
+    ipcClearMock.mockClear();
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS);
+    expect(getSessionAttentionKind('exp-1')).toBe('error');
+    expect(ipcClearMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'timestamp', 'future'])('expires remote errors at the original deadline without a remote clear frame (%s)', async (source) => {
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    const remainingMs = source === 'timestamp' ? 60_000 : SESSION_ERROR_ATTENTION_TTL_MS;
+    const firstTurnStartedAt = Date.now() - 1000;
+    const activity = {
+      sessionId: 'rs-exp',
+      phase: 'error',
+      attention: true,
+      compactDetail: 'boom',
+      ...(source === 'timestamp' ? { lastActivityAtMs: Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs } : {}),
+      ...(source === 'future' ? { lastActivityAtMs: Date.now() + 5 * 60 * 60 * 1000 } : {}),
+    };
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+
+    vi.advanceTimersByTime(remainingMs - 1);
+    applyRemoteSessionActivity('dev-exp', { ...activity, compactDetail: 'replayed error' }, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+
+    vi.advanceTimersByTime(1);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+
+    if (source === 'legacy') {
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: firstTurnStartedAt, lastTurnEndedAt: firstTurnStartedAt + 1,
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: Date.now() - 1000, lastTurnEndedAt: Date.now(),
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+    }
+
+    applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
+    applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
   });
 });

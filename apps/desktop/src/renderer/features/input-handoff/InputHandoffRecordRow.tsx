@@ -6,10 +6,6 @@ import {
   type InputHandoffEndRecord,
 } from '@cindy/maker-shared/synthetic-trigger';
 
-/**
- * The one visible trace a 代输入 leaves in the task: who finished how many
- * steps, where, and when. Never values, labels or screen text.
- */
 export function InputHandoffRecordRow({ record, at }: { record: InputHandoffEndRecord; at?: string }) {
   const { t, i18n } = useTranslation();
   const message = inputHandoffRecordMessage(record);
@@ -35,7 +31,6 @@ function formatTime(iso: string, locale: string): string | undefined {
   return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
-/** systemCardData was produced by parseInputHandoffEndRecord; re-check its shape before rendering. */
 export function readInputHandoffRecordData(data?: Record<string, unknown>): InputHandoffEndRecord | null {
   if (!data) return null;
   const { status, steps } = data;

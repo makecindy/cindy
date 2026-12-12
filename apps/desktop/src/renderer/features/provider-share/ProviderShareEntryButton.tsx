@@ -1,11 +1,3 @@
-/**
- * 「允许被远程调用」一行开关左侧的「远程与分享」入口(供应商分享 §7.1、供应商组 §10)。
- *
- * 2026-10-11 用户反馈供应商详情因「供应商组」多出一行而太长：原来的分享图标与「供应商组」一行合成这一个
- * 胶囊按钮，有组时直接写「供应商组 · N 台电脑」，没有组时写「远程与分享」，点击都进同一页。
- * 供应商组不依赖「允许被远程调用」(只给本机用也能建组)，所以入口始终可点；分享未开启时由那一页说明先开哪一级。
- * 有待审批的申请时右上角带提示点，Tip 与无障碍名称说明有几个。
- */
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -17,7 +9,6 @@ export function ProviderShareEntryButton({
   pendingCount,
   onOpen,
 }: {
-  /** 这个供应商的组里有几台电脑；null = 没有组。 */
   groupSize: number | null;
   pendingCount: number;
   onOpen: () => void;

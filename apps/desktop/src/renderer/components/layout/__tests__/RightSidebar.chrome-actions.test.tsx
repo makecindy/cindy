@@ -16,7 +16,6 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({
 import { CHROME_ACTIONS_GEOMETRY } from '../chromeActionsGeometry';
 import { RightSidebar } from '../RightSidebar';
 
-/** 渲染只覆盖 titlebar app-region 结构与面板位置分流所需的最小 props。 */
 function renderSidebar(isMac: boolean, panelSide: 'left' | 'right'): void {
   render(
     <RightSidebar

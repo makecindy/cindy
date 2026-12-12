@@ -7,24 +7,15 @@ export type OnnxTensor = {
   dims: number[];
 };
 
-/**
- * Runs one of the two speaker models with float32 tensors. Mobile implements
- * it with onnxruntime in a native module; tests use onnxruntime-node.
- */
 export interface SpeakerOnnxRunner {
   run(model: 'vad' | 'embedding', inputs: Record<string, OnnxTensor>): Promise<Record<string, OnnxTensor>>;
 }
 
-/**
- * VAD settings, identical to the desktop worker's sherpa-onnx config so both
- * platforms gate the same audio the same way.
- */
 const VAD = {
   threshold: 0.5,
   minSpeechSamples: 0.25 * SPEAKER_GATE_SAMPLE_RATE,
   minSilenceSamples: 0.25 * SPEAKER_GATE_SAMPLE_RATE,
   maxSpeechSamples: 20 * SPEAKER_GATE_SAMPLE_RATE,
-  // Applied once one utterance exceeds maxSpeechSamples, as sherpa-onnx does.
   longThreshold: 0.9,
   longMinSilenceSamples: 0.1 * SPEAKER_GATE_SAMPLE_RATE,
 } as const;
@@ -32,23 +23,15 @@ const VAD = {
 const LSTM_STATE_DIMS = [2, 1, 64];
 const LSTM_STATE_SIZE = 2 * 64;
 
-/**
- * Port of sherpa-onnx's SileroVadModel (k2-fsa export: inputs x/h/c) and
- * VoiceActivityDetector, frame for frame. `push` takes exactly one 512-sample
- * frame and reports whether speech is currently detected, the same flag the
- * desktop worker reads with `isDetected()` after each frame.
- */
 export class SileroVadDetector {
   private h = new Float32Array(LSTM_STATE_SIZE);
   private c = new Float32Array(LSTM_STATE_SIZE);
-  // SileroVadModel state.
   private triggered = false;
   private currentSample = 0;
   private tempStart = 0;
   private tempEnd = 0;
   private threshold: number = VAD.threshold;
   private minSilenceSamples: number = VAD.minSilenceSamples;
-  // VoiceActivityDetector state: absolute sample indices of its ring buffer.
   private head = 0;
   private tail = 0;
   private start = -1;
@@ -73,7 +56,6 @@ export class SileroVadDetector {
     return this.start !== -1;
   }
 
-  /** Finished speech segments as [start, end) absolute sample indices. */
   takeSegments(): Array<[number, number]> {
     return this.segments.splice(0);
   }
@@ -110,7 +92,6 @@ export class SileroVadDetector {
     return this.detected;
   }
 
-  /** Closes an open segment at the end of input. */
   flush(): void {
     if (this.start === -1 || this.tail === this.head) return;
     if (this.tail <= this.start) return;
@@ -135,7 +116,6 @@ export class SileroVadDetector {
     this.currentSample += SPEAKER_GATE_VAD_FRAME;
     if (prob > threshold && this.tempEnd !== 0) this.tempEnd = 0;
     if (prob > threshold && this.tempStart === 0) {
-      // Speech must last minSpeechSamples before it counts.
       this.tempStart = this.currentSample;
       return false;
     }
@@ -167,7 +147,6 @@ export class SileroVadDetector {
   }
 }
 
-/** Speaker embedding of 16 kHz samples, null when the clip is too short. */
 export async function computeSpeakerEmbedding(
   runner: SpeakerOnnxRunner,
   samples: Float32Array,
@@ -181,7 +160,6 @@ export async function computeSpeakerEmbedding(
   return Float32Array.from(out.embedding.data);
 }
 
-/** Gate engine for one dictation run; each run owns its VAD state. */
 export function createOnnxSpeakerGateEngine(runner: SpeakerOnnxRunner): SpeakerGateEngine {
   const vad = new SileroVadDetector(runner);
   return {
@@ -191,7 +169,6 @@ export function createOnnxSpeakerGateEngine(runner: SpeakerOnnxRunner): SpeakerG
       const flags: boolean[] = [];
       for (let i = 0; i < frames; i += 1) {
         flags.push(await vad.push(samples.subarray(i * SPEAKER_GATE_VAD_FRAME, (i + 1) * SPEAKER_GATE_VAD_FRAME)));
-        // Only the per-frame flag is used; finished segments would pile up.
         vad.takeSegments();
       }
       return flags;
@@ -207,7 +184,6 @@ export function createOnnxSpeakerEnrollmentEngine(runner: SpeakerOnnxRunner): Sp
   };
 }
 
-/** Speech-only samples of a clip: VAD segments joined, silence dropped. */
 export async function extractSpeech(runner: SpeakerOnnxRunner, samples: Float32Array): Promise<Float32Array> {
   const vad = new SileroVadDetector(runner);
   const segments: Array<[number, number]> = [];

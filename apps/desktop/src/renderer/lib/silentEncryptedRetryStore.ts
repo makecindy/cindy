@@ -15,7 +15,6 @@ export function setSilentEncryptedRetryEnabled(next: boolean): void {
   try {
     localStorage.setItem(STORAGE_KEY, next ? 'true' : 'false');
   } catch {
-    // Keep in-memory subscribers updated even when localStorage is unavailable.
   }
   subscribers.forEach((cb) => cb(next));
 }
@@ -40,6 +39,5 @@ export async function bootstrapSilentEncryptedRetryFromMain(): Promise<void> {
     if (getSilentEncryptedRetryEnabled() === settings.enabled) return;
     setSilentEncryptedRetryEnabled(settings.enabled);
   } catch {
-    // Leave the existing renderer mirror in place.
   }
 }

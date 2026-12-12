@@ -150,7 +150,6 @@ describe('shareSelectionStore', () => {
 
   it('getSelectedIdsInOrder 按消息流顺序返回,而不是点击顺序', () => {
     shareSelectionStore.enter('s1');
-    // 倒序勾选
     shareSelectionStore.toggle('m3');
     shareSelectionStore.toggle('m1');
     shareSelectionStore.toggle('m2');

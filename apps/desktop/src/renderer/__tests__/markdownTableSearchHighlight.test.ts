@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { EditorState, type Text as CodeMirrorText } from '@codemirror/state';
+import { EditorView, type DecorationSet, type WidgetType } from '@codemirror/view';
+import { SearchCursor } from '@codemirror/search';
+
+import {
+  collectMarkdownTableBlocks,
+  collectMarkdownTableHiddenRanges,
+  markdownTableDecorationField,
+} from '@/components/markdown/markdownTableLivePreview';
+import {
+  collectDocSearchHiddenRanges,
+  searchHighlightField,
+} from '@/components/markdown/PlaintextEditor';
+import {
+  docSearchIndexOfLine,
+  docSearchRangesField,
+  filterVisibleDocSearchRanges,
+  setDocSearchRangesEffect,
+  type DocSearchRange,
+} from '@/components/markdown/docSearchRanges';
+
+const DOC = [
+  'alpha outside table',
+  '',
+  '| Name | Status |',
+  '| --- | --- |',
+  '| alpha | ready |',
+  '| beta | blocked |',
+].join('\n');
+
+const DOC_WITH_MERMAID = [
+  'intro alpha',
+  '',
+  '```mermaid',
+  'graph TD',
+  '  A[alpha] --> B[结束]',
+  '```',
+  '',
+  'tail alpha',
+].join('\n');
+
+const DOC_WITH_MARKUP = [
+  '# alpha heading',
+  '',
+  '- alpha bullet',
+  '',
+  'plain **alpha** text with `alpha` code',
+  '',
+  '> alpha quote',
+].join('\n');
+
+interface TableWidgetLike extends WidgetType {
+  highlights: DocSearchRange[];
+  updateDOM: (dom: HTMLElement, view: EditorView, from: WidgetType) => boolean;
+}
+
+function docOf(doc = DOC): CodeMirrorText {
+  return EditorState.create({ doc }).doc;
+}
+
+function findMatches(query: string, doc: CodeMirrorText): DocSearchRange[] {
+  const cursor = new SearchCursor(doc, query, 0, doc.length, (s) => s.toLowerCase());
+  const out: DocSearchRange[] = [];
+  while (!cursor.next().done) {
+    out.push({ from: cursor.value.from, to: cursor.value.to, active: false });
+  }
+  return out;
+}
+
+function visibleMatches(query: string, doc: CodeMirrorText = docOf()): DocSearchRange[] {
+  return filterVisibleDocSearchRanges(
+    findMatches(query, doc),
+    collectDocSearchHiddenRanges(doc, true),
+  );
+}
+
+function mountView(doc = DOC): EditorView {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: [docSearchRangesField, markdownTableDecorationField, searchHighlightField],
+    }),
+    parent: host,
+  });
+  view.requestMeasure();
+  return view;
+}
+
+function readTableWidget(view: EditorView): { dom: HTMLElement; widget: TableWidgetLike } {
+  const decorations = view.state.field(markdownTableDecorationField) as DecorationSet;
+  let widget: TableWidgetLike | undefined;
+  decorations.between(0, view.state.doc.length, (_from, _to, decoration) => {
+    if (!widget) widget = decoration.spec.widget as TableWidgetLike;
+  });
+  if (!widget) throw new Error('expected exactly one markdown table widget');
+  const dom = view.dom.querySelector('.cm-md-table-widget') as HTMLElement | null;
+  if (!dom) throw new Error('expected .cm-md-table-widget in editor DOM');
+  return { dom, widget };
+}
+
+function dispatchRanges(view: EditorView, ranges: DocSearchRange[]): void {
+  view.dispatch({ effects: setDocSearchRangesEffect.of(ranges) });
+  view.requestMeasure();
+}
+
+describe('markdown table hidden ranges (search visibility)', () => {
+  it('excludes structural characters but keeps every cell text', () => {
+    const doc = docOf();
+    const hidden = collectMarkdownTableHiddenRanges(doc);
+    const tableFrom = doc.line(3).from;
+    const tableTo = doc.line(6).to;
+    const isHidden = (from: number, to: number) =>
+      hidden.some((span) => from < span.to && to > span.from);
+
+    expect(isHidden(tableFrom, tableFrom + 1)).toBe(true);
+    const tableStart = DOC.indexOf('| Name');
+    for (const needle of ['Name', 'Status', 'alpha', 'ready', 'beta', 'blocked']) {
+      const at = DOC.indexOf(needle, tableStart);
+      expect(isHidden(at, at + needle.length)).toBe(false);
+    }
+    const separator = doc.line(4);
+    expect(isHidden(separator.from, separator.to)).toBe(true);
+    for (const span of hidden) {
+      expect(span.from).toBeGreaterThanOrEqual(tableFrom);
+      expect(span.to).toBeLessThanOrEqual(tableTo);
+    }
+  });
+
+  it('drops separator matches from the hit count but keeps cell matches', () => {
+    expect(visibleMatches('---')).toEqual([]);
+    expect(visibleMatches('alpha')).toHaveLength(2);
+  });
+
+  it('keeps every match when the document has no markdown table', () => {
+    const doc = docOf('plain text without tables');
+    expect(collectMarkdownTableHiddenRanges(doc)).toEqual([]);
+    expect(visibleMatches('plain', doc)).toHaveLength(1);
+  });
+});
+
+describe('search only matches text the user can see', () => {
+  it('drops mermaid block matches because the figure cannot be highlighted', () => {
+    const doc = docOf(DOC_WITH_MERMAID);
+    expect(findMatches('alpha', doc)).toHaveLength(3);
+    const visible = visibleMatches('alpha', doc);
+    expect(visible).toHaveLength(2);
+    for (const range of visible) {
+      expect(doc.lineAt(range.from).text).toContain('alpha');
+    }
+    expect(visibleMatches('开始', doc)).toEqual([]);
+  });
+
+  it('drops concealed markdown markers but keeps the text around them', () => {
+    const doc = docOf(DOC_WITH_MARKUP);
+    expect(visibleMatches('#', doc)).toEqual([]);
+    expect(visibleMatches('> ', doc)).toEqual([]);
+    expect(visibleMatches('**', doc)).toEqual([]);
+    expect(visibleMatches('`', doc)).toEqual([]);
+    expect(visibleMatches('alpha', doc)).toHaveLength(5);
+  });
+
+  it('drops table structure and cell-level inline markers, keeps cell words', () => {
+    const doc = docOf(
+      [
+        '| h1 | h2 |',
+        '| :--- | ---: |',
+        '| **x** | y |',
+        '| a \\| b | `c` |',
+        '| <br> d | e |',
+      ].join('\n'),
+    );
+    expect(visibleMatches('-', doc)).toEqual([]);
+    expect(visibleMatches(':', doc)).toEqual([]);
+    expect(visibleMatches('**', doc)).toEqual([]);
+    expect(visibleMatches('`', doc)).toEqual([]);
+    expect(visibleMatches('<br>', doc)).toEqual([]);
+    expect(visibleMatches('x', doc)).toHaveLength(1);
+    expect(visibleMatches('y', doc)).toHaveLength(1);
+    expect(visibleMatches('c', doc)).toHaveLength(1);
+    expect(visibleMatches('e', doc)).toHaveLength(1);
+    expect(visibleMatches('\\|', doc)).toHaveLength(1);
+  });
+
+  it('leaves non-mermaid fenced code alone', () => {
+    const doc = docOf(['```js', 'const alpha = 1;', '```', '', 'alpha tail'].join('\n'));
+    expect(visibleMatches('alpha', doc)).toHaveLength(2);
+  });
+
+  it('drops cells beyond the rendered column count', () => {
+    const doc = docOf(['| h1 | h2 |', '| --- | --- |', '| a | b | c |', '| d | e | f |'].join('\n'));
+    expect(visibleMatches('c', doc)).toEqual([]);
+    expect(visibleMatches('f', doc)).toEqual([]);
+    expect(visibleMatches('a', doc)).toHaveLength(1);
+    expect(visibleMatches('b', doc)).toHaveLength(1);
+  });
+
+  it('stays linear on documents full of pipes that are not tables', () => {
+    const lines: string[] = [];
+    for (let index = 0; index < 200; index++) lines.push(`| pipe line ${index} | tail`);
+    const doc = docOf(lines.join('\n'));
+    expect(collectMarkdownTableBlocks(doc)).toEqual([]);
+    expect(visibleMatches('pipe', doc)).toHaveLength(200);
+  });
+
+  it('never filters anything for non-markdown documents', () => {
+    const doc = docOf(['# alpha', '- alpha', '```mermaid', 'graph TD', '```'].join('\n'));
+    expect(collectDocSearchHiddenRanges(doc, false)).toEqual([]);
+    expect(visibleMatches('alpha', doc)).toHaveLength(2);
+  });
+});
+
+describe('markdown table widget search highlight', () => {
+  it('highlights matches inside table cells, not just in the body text', () => {
+    const view = mountView();
+    const ranges = visibleMatches('alpha');
+    expect(ranges).toHaveLength(2);
+    dispatchRanges(view, ranges);
+
+    const bodyMarks = view.dom.querySelectorAll('.cm-content > .cm-line .cm-doc-search-match');
+    const widgetMarks = view.dom.querySelectorAll('.cm-md-table-widget .cm-doc-search-match');
+    expect(bodyMarks).toHaveLength(1);
+    expect(widgetMarks).toHaveLength(1);
+    expect(widgetMarks[0].textContent).toBe('alpha');
+    expect(widgetMarks[0].closest('td, th')?.getAttribute('data-source-text')).toBe('alpha');
+    view.destroy();
+  });
+
+  it('keeps the active match distinguishable inside cells', () => {
+    const view = mountView();
+    const ranges = visibleMatches('alpha');
+    dispatchRanges(
+      view,
+      ranges.map((range, index) => ({ ...range, active: index === 1 })),
+    );
+
+    const active = view.dom.querySelectorAll('.cm-md-table-widget .cm-doc-search-active');
+    expect(active).toHaveLength(1);
+    expect(active[0].textContent).toBe('alpha');
+    view.destroy();
+  });
+
+  it('paints highlighted cell text that still serializes back to the source', () => {
+    const view = mountView();
+    dispatchRanges(view, visibleMatches('alpha'));
+
+    const cell = view.dom.querySelector('.cm-md-table-widget td') as HTMLTableCellElement;
+    expect(cell.textContent).toBe(cell.dataset.sourceText);
+    view.destroy();
+  });
+
+  it('hands the widget the matches inside its own source range', () => {
+    const view = mountView();
+    const ranges = visibleMatches('alpha');
+    dispatchRanges(view, ranges);
+
+    const { widget } = readTableWidget(view);
+    const doc = docOf();
+    expect(widget.highlights).toHaveLength(1);
+    expect(doc.sliceString(widget.highlights[0].from, widget.highlights[0].to)).toBe('alpha');
+    expect(doc.lineAt(widget.highlights[0].from).number).toBe(5);
+    view.destroy();
+  });
+
+  it('repaints in place when the query changes, without dropping cell DOM', () => {
+    const view = mountView();
+    dispatchRanges(view, visibleMatches('alpha'));
+    const cell = view.dom.querySelector('.cm-md-table-widget td') as HTMLTableCellElement;
+
+    dispatchRanges(view, visibleMatches('ready'));
+
+    expect(view.dom.querySelector('.cm-md-table-widget td')).toBe(cell);
+    expect(view.dom.querySelector('.cm-md-table-widget .cm-doc-search-match')?.textContent).toBe(
+      'ready',
+    );
+    expect(cell.textContent).toBe('alpha');
+    view.destroy();
+  });
+
+  it('leaves the cell being edited untouched so typing is not interrupted', () => {
+    const view = mountView();
+    dispatchRanges(view, visibleMatches('alpha'));
+    const cell = view.dom.querySelector('.cm-md-table-widget td') as HTMLTableCellElement;
+
+    cell.tabIndex = -1;
+    cell.focus();
+    cell.textContent = 'alpha edited';
+    dispatchRanges(view, visibleMatches('lpha'));
+    view.requestMeasure();
+
+    expect(cell.textContent).toBe('alpha edited');
+    expect(cell.dataset.searchHighlights).toBe('1:5');
+    cell.blur();
+    view.destroy();
+  });
+});
+
+describe('docSearchIndexOfLine (project-search jump target)', () => {
+  const DOC_WITH_HIDDEN_HIT = [
+    '```mermaid',
+    'graph TD',
+    '  A[alpha] --> B[x]',
+    '```',
+    '',
+    'alpha one',
+    'alpha two',
+    'alpha three',
+    'alpha target',
+  ].join('\n');
+
+  it('counts only visible hits, so a hidden earlier hit does not offset the target', () => {
+    const doc = docOf(DOC_WITH_HIDDEN_HIT);
+    const visible = visibleMatches('alpha', doc);
+    const lineOf = (from: number) => doc.lineAt(from).number;
+
+    expect(visible).toHaveLength(4);
+    expect(doc.lineAt(visible[0].from).number).toBe(6);
+    expect(doc.lineAt(visible[3].from).number).toBe(9);
+
+    expect(docSearchIndexOfLine(visible, lineOf, 9)).toBe(3);
+    const linesBeforeTarget = DOC_WITH_HIDDEN_HIT.split(/\r?\n/).slice(0, 8);
+    const sourceCount = linesBeforeTarget
+      .join('\n')
+      .toLowerCase()
+      .split('alpha').length - 1;
+    expect(sourceCount).toBe(4);
+    expect(sourceCount).toBeGreaterThanOrEqual(visible.length);
+  });
+
+  it('returns 0 when no visible match is on or after the line', () => {
+    const doc = docOf(DOC_WITH_MERMAID);
+    const visible = visibleMatches('alpha', doc);
+    const lineOf = (from: number) => doc.lineAt(from).number;
+    expect(docSearchIndexOfLine(visible, lineOf, 99)).toBe(0);
+    expect(docSearchIndexOfLine([], lineOf, 1)).toBe(0);
+  });
+});

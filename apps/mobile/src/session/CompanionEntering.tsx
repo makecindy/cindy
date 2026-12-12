@@ -3,17 +3,10 @@ import { Animated, Easing } from 'react-native';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { motionDuration, motionEasing } from '@/theme';
 
-/** Only messages this recent animate: history loads, remounts and recycled cells stay still. */
 const FRESH_MS = 15_000;
-/** Fresh ids already played, so a remount inside FRESH_MS stays still. Old rows never need an entry. */
 const MAX_REMEMBERED = 200;
 const animated = new Set<string>();
 
-/**
- * One-shot entrance: fades in while rising `distance` pt (and growing from `scaleFrom`), ease-out.
- * Transform and opacity only, native driver; renders children as-is when `play` is false or the
- * system asks for reduced motion.
- */
 export function CompanionFadeIn({ play, distance, scaleFrom, duration = motionDuration.base, delay = 0, children }: {
   play: boolean; distance: number; scaleFrom?: number; duration?: number; delay?: number; children: ReactNode;
 }) {
@@ -37,11 +30,6 @@ export function CompanionFadeIn({ play, distance, scaleFrom, duration = motionDu
   return <Animated.View style={{ opacity: progress, transform }}>{children}</Animated.View>;
 }
 
-/**
- * Entering motion for a companion conversation row (M4 / M5). Keyed by message: a row animates at
- * most once and only while it is new (created within FRESH_MS). Your message rises 8pt from 0.96;
- * a teammate's finished reply rises 6pt (replies never stream).
- */
 export function CompanionEntering({ id, createdAt, kind, children }: {
   id: string; createdAt: string | number | undefined; kind: 'send' | 'reply'; children: ReactNode;
 }) {
@@ -51,7 +39,6 @@ export function CompanionEntering({ id, createdAt, kind, children }: {
     fresh.current = !animated.has(id) && Number.isFinite(at) && Date.now() - at < FRESH_MS;
     if (fresh.current) {
       animated.add(id);
-      // Insertion order: the oldest id is almost always past FRESH_MS; at worst a remount replays it once.
       if (animated.size > MAX_REMEMBERED) animated.delete(animated.values().next().value!);
     }
   }

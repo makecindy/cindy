@@ -1,19 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { createXdtHelperMcpServer } from '../lizi_xdtHelperMcpServer.js';
 import { CAPABILITIES, findCapability, listCapabilityIndex } from '../xdt-helper/capabilities.js';
 import type { LiziMcpLogger } from '../types.js';
-
-/**
- * get_capabilities 的行为契约测试。
- *
- * 此前只有 toolErrorTelemetry.test.ts 覆盖了它的 schema / 遥测,没有任何测试校验
- * 「能力索引与按 key 查询」这条真正被模型走的路径 —— 新增或改名 capability 时,
- * 索引缺项、detail 为空、UNKNOWN_KEY 的 available 列表过期都不会被发现。
- */
 
 const sessionCtx = {
   agentKind: 'claude-code' as const,
@@ -38,7 +31,6 @@ async function connect(server: McpServer) {
   };
 }
 
-/** call_tool 的返回体是 JSON 文本块,取出来解析。 */
 function parsePayload(result: unknown): Record<string, unknown> {
   const content = (result as { content?: Array<{ type: string; text?: string }> }).content;
   const first = content?.[0];
@@ -74,11 +66,46 @@ describe('capabilities data source', () => {
     const entry = findCapability('about-cindy');
     expect(entry).toBeDefined();
     expect(entry!.detail).toContain('https://github.com/makecindy/cindy');
-    // 执行位置不能被写死成客户端:SSH 远程工作区下 agent 进程在远端主机。
     expect(entry!.detail).toContain('SSH 远程工作区');
-    // 官网是区域敏感的:两个都要给,只给国际版会把大陆用户导错。
     expect(entry!.detail).toContain('https://cindy.cn');
     expect(entry!.detail).toContain('https://cindy.app');
+  });
+
+  it('guides a task without desktop tools to Computer automation on its own device', async () => {
+    const call = vi.fn();
+    const server = createXdtHelperMcpServer({
+      appSettings: { call, navigationDeviceId: () => 'computer-a' },
+    }, sessionCtx);
+    try {
+      const payload = parsePayload(await server.hostTools.call('get_capabilities', { key: 'computer-use' }));
+      const { detail, oneLiner } = payload.capability as { detail: string; oneLiner: string };
+      expect(oneLiner).toContain('当前任务');
+      expect(detail).toContain('check_permissions');
+      expect(detail).toContain('osascript');
+      const page = detail.match(/get_settings_link\(page="([^"]+)"\)/)?.[1];
+      const link = parsePayload(await server.hostTools.call('get_settings_link', { page }));
+      expect(link.markdown).toContain('cindy://settings-link/computer-use?device=computer-a');
+      expect(call).not.toHaveBeenCalled();
+    } finally { await server.close(); }
+  });
+
+  it('points Feishu data requests at the public plugin first and the internal plugin as its fallback', async () => {
+    const server = createXdtHelperMcpServer({}, sessionCtx);
+    try {
+      const read = async (key: string) =>
+        parsePayload(await server.hostTools.call('get_capabilities', { key })).capability as { detail: string; oneLiner: string };
+      const feishu = await read('feishu-integration');
+      expect(feishu.oneLiner).toContain('由 feishu 插件(未安装时为企业档 xd-feishu)经 ghost 网关提供');
+      expect(feishu.detail).toContain('有 feishu 就用 feishu,否则用 xd-feishu');
+      expect(feishu.detail).toContain('以 ghost_list 里已安装并启用的为准');
+      expect(feishu.detail).not.toContain('ghost_info({ghost_id:"xd-feishu"})');
+      expect((await read('plugins')).detail).toContain('feishu(飞书数据;未安装时为企业档 xd-feishu)');
+      const slack = await read('slack-integration');
+      expect(slack.oneLiner).toContain('slack 插件');
+      expect(slack.detail).toContain('connect_account({kind:"plugin", id:"slack"})');
+      expect(slack.detail).toContain('cindy_slack');
+      expect((await read('plugins')).detail).toContain('slack(Slack 工作区读写)');
+    } finally { await server.close(); }
   });
 
   it('issue-tracker 不套固定问卷,并说明自动附加环境含 Harness / 模型 ID', () => {
@@ -99,9 +126,10 @@ describe('capabilities data source', () => {
     expect(entry!.detail).toContain('target_session_id 必传');
     expect(entry!.detail).toContain('list_sessions');
     expect(entry!.detail).toContain('wake_kind=created');
-    // jump 撞忙已改为入队,旧的「本工具不排队」说法会误导 skill 自己 retry/backoff。
     expect(entry!.detail).not.toContain('本工具不排队');
     expect(entry!.detail).toContain('wake_kind=queued');
+    expect(entry!.detail).toContain('[任务标题](sessionUrl)');
+    expect(findCapability('self-management')!.detail).toContain('send_to_session');
   });
 
   it('collab-mode 明确 Pi 可作本地 Lead 和 Worker，且不扩大到 SSH 远程 Pi', () => {
@@ -115,6 +143,42 @@ describe('capabilities data source', () => {
 });
 
 describe('get_capabilities tool', () => {
+  it('serves the complete rich answer protocol through call_tool for Pi', async () => {
+    const h = await connect(createXdtHelperMcpServer({ logger: makeLogger() }, { ...sessionCtx, agentKind: 'pi' }));
+    try {
+      const payload = parsePayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'get_capabilities', args: { key: 'rich-answers' },
+      } }));
+      expect(payload).toMatchObject({ ok: true, capability: { key: 'rich-answers', detail: RICH_ANSWER_GUIDE } });
+    } finally { await h.cleanup(); }
+  });
+  it('forwards runtime tool search and pagination through the actual MCP entry', async () => {
+    const read = vi.fn(async (_ctx: unknown, query: unknown) => ({ ok: true, query, tools: [{ name: 'matching_tool' }] }));
+    const h = await connect(createXdtHelperMcpServer({ logger: makeLogger(), runtimeCapabilities: read }, sessionCtx));
+    try {
+      const result = parsePayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'get_capabilities', args: { scope: 'runtime', server: 'codex_apps', toolQuery: 'github', offset: 50 },
+      } }));
+      expect(result).toMatchObject({ ok: true, query: { server: 'codex_apps', toolQuery: 'github', offset: 50 }, tools: [{ name: 'matching_tool' }] });
+    } finally { await h.cleanup(); }
+  });
+
+  it('scope=help 先返回目录再按 key 返回整篇;宿主未注入时明确不可用', async () => {
+    const productHelpDocs = [{ id: 'sidebar', title: 'Sidebar', summary: 'Find sessions.', content: 'Status — active / archived / all.' }];
+    const call = async (server: McpServer, args: Record<string, unknown>) => {
+      const h = await connect(server);
+      try {
+        return parsePayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'get_capabilities', args } }));
+      } finally { await h.cleanup(); }
+    };
+    const make = () => createXdtHelperMcpServer({ logger: makeLogger(), productHelpDocs }, sessionCtx);
+
+    expect(await call(make(), { scope: 'help' })).toMatchObject({ ok: true, docs: [{ key: 'sidebar', title: 'Sidebar', summary: 'Find sessions.' }] });
+    expect(await call(make(), { scope: 'help', key: 'sidebar' })).toMatchObject({ ok: true, doc: { key: 'sidebar', content: 'Status — active / archived / all.' } });
+    expect(await call(make(), { scope: 'help', key: 'nope' })).toMatchObject({ ok: false, errorCode: 'UNKNOWN_KEY', data: { available: ['sidebar'] } });
+    expect(await call(createXdtHelperMcpServer({ logger: makeLogger() }, sessionCtx), { scope: 'help' })).toMatchObject({ ok: false, errorCode: 'HELP_UNAVAILABLE' });
+  });
+
   it('不传 key 时返回包含 about-cindy 的索引', async () => {
     const h = await connect(createXdtHelperMcpServer({ logger: makeLogger() }, sessionCtx));
     try {
@@ -128,7 +192,6 @@ describe('get_capabilities tool', () => {
       expect(payload.ok).toBe(true);
       const caps = payload.capabilities as Array<{ key: string; detail?: unknown }>;
       expect(caps.map((c) => c.key)).toContain('about-cindy');
-      // 索引不应该带 detail —— 否则渐进式发现省 token 的意义就没了。
       expect(caps.every((c) => c.detail === undefined)).toBe(true);
     } finally {
       await h.cleanup();
