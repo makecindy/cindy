@@ -669,8 +669,7 @@ function reconcileTopicReceipt(
       const validation = assertCurrent?.();
       if (validation) await validation;
       ensureClient();
-      receipts.remove(previous.key);
-      if (previous.key !== receiptKey) receipts.remove(receiptKey);
+      receipts.remove(previous.key, receiptKey);
       if (previous.digest === keys.digest || previous.digest === keys.contentDigest || previous.digest === keys.legacyDigest)
         return { messageId: previous.messageId };
     } catch {
