@@ -75,6 +75,7 @@ export interface ScanAtResourcesOptions {
   workingDir: string;
   cap?: number;
   query?: string;
+  signal?: AbortSignal;
 }
 
 export interface ScanAtResourcesResult {

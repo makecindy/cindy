@@ -1,4 +1,5 @@
 import { request as requestHttp } from 'undici';
+import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
@@ -768,6 +769,13 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'maker:scan-at-resources' && args.length === 3 && typeof args[2] === 'string') {
+        return withAtResourceRequest(current, args[2], signal => {
+          const caller = signal ? { ...document, signal: AbortSignal.any([signal, document.signal]) } : document;
+          const params = args.slice(0, 2);
+          return input.invoke ? input.invoke(event, entry, params, caller) : input.proxy.invoke(entry, params, caller);
+        });
+      }
       return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
     registered.push(entry.channel);

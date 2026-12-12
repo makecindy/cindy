@@ -7795,6 +7795,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     scanAtResources: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { workingDir: string; cap?: number; query?: string },
+      requestSource?: string,
     ): Promise<{
       success: boolean;
       error?: string;
@@ -7804,7 +7805,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'agent'; name: string; relPath: string; description?: string }
       >;
       truncated?: boolean;
-    }> => ipcRenderer.invoke('maker:scan-at-resources', agentKind, params),
+    }> => ipcRenderer.invoke('maker:scan-at-resources', agentKind, params, ...(requestSource ? [requestSource] : [])),
 
     listAtContext: (params: {
       sessionId?: string;

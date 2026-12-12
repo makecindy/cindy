@@ -1087,7 +1087,7 @@ export class ClaudeCodeAgent extends BaseAgent {
   }
 
   async scanAtResources(opts: ScanAtResourcesOptions): Promise<ScanAtResourcesResult> {
-    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query);
+    return scanClaudeAtResources(opts.workingDir, opts.cap, opts.query, opts.signal);
   }
 
   async listCustomizations(opts: ListCustomizationsOptions): Promise<ListCustomizationsResult> {

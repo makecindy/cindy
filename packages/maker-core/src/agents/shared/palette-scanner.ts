@@ -9,6 +9,7 @@ import type {
 } from '../../types/palette.js';
 import { parseFrontmatter } from './customization-scanner.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
+import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
 export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
@@ -194,11 +195,24 @@ async function readMarkdownDescription(
   }
 }
 
+const projectDirectories = new WorkspaceDirectoryCache();
+
+interface WorkspaceFileOptions {
+  skipRelDirs?: Iterable<string>;
+  query?: string;
+  assertDirectory?: (dir: string) => Promise<void>;
+  signal?: AbortSignal;
+  current?: () => void;
+  cached?: { key: string; directories: WorkspaceDirectoryCache };
+}
+
 export async function scanWorkspaceFileResources(
   workingDir: string,
   cap?: number,
-  opts?: { skipRelDirs?: Iterable<string>; query?: string; assertDirectory?: (dir: string) => Promise<void> },
+  opts?: WorkspaceFileOptions,
 ): Promise<ScanAtResourcesResult> {
+  const signal = opts?.signal;
+  signal?.throwIfAborted();
   const max = clampCap(cap);
   const query = normalizeQuery(opts?.query);
   if (!workingDir || !path.isAbsolute(workingDir) || !(await isDirectory(workingDir))) {
@@ -209,19 +223,34 @@ export async function scanWorkspaceFileResources(
   const skipRelDirs = new Set(opts?.skipRelDirs ?? []);
   const items: AtResourceItem[] = [];
   const queue: string[] = [workingDir];
+  const reusedPaths: string[] = [];
   let truncated = false;
 
   while (queue.length > 0 && items.length < max) {
+    signal?.throwIfAborted();
+    opts?.current?.();
     const cur = queue.shift()!;
+    const prefix = cur === workingDir ? '' : toPosixRel(workingDir, cur) + '/';
+    let reused = false;
     let entries: import('node:fs').Dirent[];
     try {
-      await opts?.assertDirectory?.(cur);
-      entries = await fs.readdir(cur, { withFileTypes: true });
-      await opts?.assertDirectory?.(cur);
+      const read = async () => {
+        await opts?.assertDirectory?.(cur);
+        if (!opts?.cached) signal?.throwIfAborted();
+        const found = await fs.readdir(cur, { withFileTypes: true });
+        await opts?.assertDirectory?.(cur);
+        if (!opts?.cached) signal?.throwIfAborted();
+        return found.sort((first, second) => first.name.localeCompare(second.name));
+      };
+      const page = opts?.cached?.directories.read(opts.cached.key, cur, read);
+      reused = page?.reused ?? false;
+      entries = await (page?.entries ?? read());
     } catch {
+      signal?.throwIfAborted();
       continue;
     }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
+    signal?.throwIfAborted();
+    opts?.current?.();
 
     for (const ent of entries) {
       if (items.length >= max) {
@@ -230,23 +259,33 @@ export async function scanWorkspaceFileResources(
       }
       if (ent.name.startsWith('.') && ent.name !== '.claude') continue;
 
-      const abs = path.join(cur, ent.name);
-      const rel = toPosixRel(workingDir, abs);
+      const rel = prefix + ent.name;
       if (ent.isDirectory()) {
         if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
+        const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });
+          if (reused) reusedPaths.push(abs);
         }
         queue.push(abs);
       } else if (ent.isFile()) {
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'file', name: ent.name, relPath: rel });
+          if (reused) reusedPaths.push(path.join(cur, ent.name));
         }
       }
     }
   }
 
   if (items.length >= max && queue.length > 0) truncated = true;
+  for (let start = 0; start < reusedPaths.length; start += 32) {
+    signal?.throwIfAborted();
+    opts?.current?.();
+    const valid = await Promise.all(reusedPaths.slice(start, start + 32).map(async file =>
+      (await fs.realpath(file).catch(() => undefined)) === file));
+    if (valid.includes(false)) return scanWorkspaceFileResources(workingDir, cap, { ...opts, cached: undefined });
+  }
+  signal?.throwIfAborted();
   return { items, truncated };
 }
 
@@ -254,7 +293,9 @@ export async function scanClaudeAgentResources(
   workingDir: string,
   cap?: number,
   query?: string,
+  signal?: AbortSignal,
 ): Promise<ScanAtResourcesResult> {
+  signal?.throwIfAborted();
   const max = clampCap(cap);
   const normalizedQuery = normalizeQuery(query);
   if (!workingDir || !path.isAbsolute(workingDir) || !(await isDirectory(workingDir))) {
@@ -268,7 +309,9 @@ export async function scanClaudeAgentResources(
   const items: AtResourceItem[] = [];
   let truncated = false;
   try {
-    const entries = (await fs.readdir(agentsDir, { withFileTypes: true }))
+    const found = await fs.readdir(agentsDir, { withFileTypes: true });
+    signal?.throwIfAborted();
+    const entries = found
       .filter((ent) => ent.isFile() && ent.name.endsWith('.md'))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
@@ -277,6 +320,7 @@ export async function scanClaudeAgentResources(
         break;
       }
       const name = ent.name.replace(/\.md$/, '');
+      signal?.throwIfAborted();
       const relPath = path.posix.join('.claude', 'agents', ent.name);
       if (!matchesResourceQuery(name, relPath, normalizedQuery)) continue;
       items.push({
@@ -287,8 +331,10 @@ export async function scanClaudeAgentResources(
       });
     }
   } catch {
+    signal?.throwIfAborted();
     return { items: [], truncated: false };
   }
+  signal?.throwIfAborted();
   return { items, truncated };
 }
 
@@ -296,15 +342,17 @@ export async function scanClaudeAtResources(
   workingDir: string,
   cap?: number,
   query?: string,
+  signal?: AbortSignal,
 ): Promise<ScanAtResourcesResult> {
   const max = clampCap(cap);
-  const agents = await scanClaudeAgentResources(workingDir, max, query);
+  const agents = await scanClaudeAgentResources(workingDir, max, query, signal);
   if (agents.items.length >= max) {
     return { items: agents.items, truncated: true };
   }
   const common = await scanWorkspaceFileResources(workingDir, max - agents.items.length, {
     skipRelDirs: ['.claude/agents'],
     query,
+    signal,
   });
   return {
     items: [...agents.items, ...common.items],
@@ -339,11 +387,14 @@ async function readProjectAgentDescription(file: string, checkDirectory: () => P
 
 export async function scanProjectAtResources(
   root: ProjectRootIdentity, includeAgents: boolean, cap: number, query: string | undefined, assertCurrent: () => void,
+  signal?: AbortSignal,
 ): Promise<ScanAtResourcesResult> {
   const physicalRoot = root.canonical;
   const checkRoot = async () => {
+    signal?.throwIfAborted();
     assertCurrent();
     await assertProjectRoot(root);
+    signal?.throwIfAborted();
     assertCurrent();
   };
   const checkDirectory = async (dir: string) => {
@@ -365,6 +416,7 @@ export async function scanProjectAtResources(
       await checkRoot();
     }
     for (const entry of entries) {
+      signal?.throwIfAborted();
       const file = path.join(dir, entry.name);
       const name = entry.name.slice(0, -3);
       const relPath = path.posix.join('.claude/agents', entry.name);
@@ -375,7 +427,12 @@ export async function scanProjectAtResources(
     }
   }
   const common = await scanWorkspaceFileResources(physicalRoot, cap - agents.length, {
-    skipRelDirs: ['.claude/agents'], query, assertDirectory: checkDirectory,
+    skipRelDirs: ['.claude/agents'], query, signal, current: assertCurrent,
+    cached: { key: JSON.stringify([root.path, root.canonical, root.ancestors]), directories: projectDirectories },
+    assertDirectory: async directory => {
+      await assertProjectRoot(root);
+      if (await fs.realpath(directory) !== directory) throw new Error('Project directory changed');
+    },
   });
   await checkRoot();
   return { items: [...agents, ...common.items], truncated: common.truncated };
