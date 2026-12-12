@@ -44,6 +44,10 @@ import { withCrossProcessLock } from '../../../desktop/src/main/device-link/cros
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import { createPluginUiPromptPreferences, deferPluginUiPrompt } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.ts';
 import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.ts';
+import { readRemoteSessionSwitchSnapshot } from '../../../desktop/src/main/cindy-brain/remoteSessionSwitchCore.ts';
+import { createMirrorCache } from '../../../desktop/src/main/device-link/mirrorCacheStore.ts';
+import { isGhostSessionSwitchEligibleRow } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { ghostsIpcBindings } from './ghosts.ts';
 import { createOverrideSettingsFile } from '../../../desktop/src/main/maker-host/override-settings-file.ts';
 
@@ -258,10 +262,10 @@ function createFixture(t, options = {}) {
       };
     },
     taskPlugins: {
-      isGhostEligibleSession: async (sessionId) => ({
+      isGhostEligibleSession: options.isGhostEligibleSession ?? (async (sessionId) => ({
         outcome: 'eligible',
         workdir: `/work/${sessionId}`,
-      }),
+      })),
       getGhostSubscriptionGateway: () => ({
         preparePublish: async (group) => {
           await options.prepareSessionPublish?.();
@@ -818,6 +822,233 @@ test('session focus queued before a profile hold cannot publish after resume', a
   assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'session-a', workdir: '/work/session-a' } },
+  ]);
+});
+
+test('ghosts:session-focused dispatches did-session-switched for same-account remote sessions and normalizes remote workers', async (t) => {
+  const fx = createFixture(t, {
+    isGhostEligibleSession: async (sessionId) => {
+      const remote = await readRemoteSessionSwitchSnapshot(sessionId);
+      if (!remote) return { outcome: 'retry' };
+      return isGhostSessionSwitchEligibleRow(remote)
+        ? { outcome: 'eligible', agentKind: remote.agentKind, deviceId: remote.deviceId }
+        : { outcome: 'ineligible' };
+    },
+  });
+  const emptyLocalClient = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [] }) }) }),
+    },
+  };
+  setCurrentDbClient(emptyLocalClient, 'owner-a');
+  t.after(() => clearCurrentDbClient(emptyLocalClient));
+
+  const cacheDir = ownerScopedUserDataPath('device-link-mirror-cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cacheDir, 'session-list.json'),
+    JSON.stringify({
+      version: 1,
+      updatedAt: Date.now(),
+      devices: [
+        {
+          deviceId: 'peer-mac',
+          deviceName: 'Peer Mac',
+          sessions: [
+            { id: 'remote-ordinary', status: 'active', source: 'desktop', orcaRole: null, workingDir: '/peer/repo' },
+            { id: 'remote-lead', status: 'active', source: 'desktop', orcaRole: 'lead', workingDir: '/peer/lead' },
+            {
+              id: 'remote-worker',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: 'worker',
+              orcaLeadSessionId: 'remote-lead',
+            },
+            { id: 'remote-bot', status: 'active', source: 'bot', orcaRole: null },
+          ],
+        },
+        {
+          deviceId: sharedTaskHostPeer('task-9', 'peer-host-9'),
+          deviceName: 'Shared Peer',
+          sessions: [{ id: 'shared-remote', status: 'active', source: 'desktop', orcaRole: null }],
+        },
+      ],
+    }),
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['remote-ordinary'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['remote-worker'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['remote-bot'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['shared-remote'])).status, 200);
+  await flushFocus();
+
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-ordinary', deviceId: 'peer-mac' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-lead', deviceId: 'peer-mac' } },
+  ]);
+});
+
+test('ghosts:session-focused dispatches did-session-switched for older remote sessions present only in switch-index', async (t) => {
+  const fx = createFixture(t, {
+    isGhostEligibleSession: async (sessionId) => {
+      const remote = await readRemoteSessionSwitchSnapshot(sessionId);
+      if (!remote) return { outcome: 'retry' };
+      return isGhostSessionSwitchEligibleRow(remote)
+        ? { outcome: 'eligible', agentKind: remote.agentKind, deviceId: remote.deviceId }
+        : { outcome: 'ineligible' };
+    },
+  });
+  const emptyLocalClient = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [] }) }) }),
+    },
+  };
+  setCurrentDbClient(emptyLocalClient, 'owner-a');
+  t.after(() => clearCurrentDbClient(emptyLocalClient));
+
+  const cacheDir = ownerScopedUserDataPath('device-link-mirror-cache');
+  const mirrorCache = createMirrorCache(() => cacheDir);
+  const ctx = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-archive');
+  assert.ok(ctx);
+  assert.equal(
+    (
+      await mirrorCache.upsertRemoteSessionSwitchEntries(
+        'peer-archive',
+        [
+          { id: 'archived-500', status: 'archived', source: 'desktop', orcaRole: 'lead', agentKind: 'codex' },
+          {
+            id: 'archived-worker-501',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'archived-500',
+            agentKind: 'cc',
+          },
+          { id: 'archived-bot-502', status: 'archived', source: 'bot', orcaRole: null },
+        ],
+        ctx,
+        'focus',
+      )
+    ).written,
+    true,
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['archived-worker-501'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['archived-bot-502'])).status, 200);
+  await flushFocus();
+
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'archived-500', deviceId: 'peer-archive' } },
+  ]);
+
+  const ctxB = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-b');
+  const ctxC = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-c');
+  assert.ok(ctxB && ctxC);
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-b',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'worker-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'worker',
+        orcaLeadSessionId: 'lead-b',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'lead-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'lead',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    ctxB,
+    'list',
+  );
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-c',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    ctxC,
+    'list',
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  assert.equal(fx.publishedEvents.length, 1);
+
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-b',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2025-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'worker-b',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: 'worker',
+        orcaRemoteLead: null,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ],
+    ctxB,
+    'focus',
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  const ctxC2 = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-c');
+  assert.ok(ctxC2);
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-c',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    ctxC2,
+    'focus',
+  );
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['worker-b'])).status, 200);
+  await flushFocus();
+
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'archived-500', deviceId: 'peer-archive' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'dup-remote', deviceId: 'peer-b' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'dup-remote', deviceId: 'peer-c' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'lead-b', deviceId: 'peer-b' } },
   ]);
 });
 

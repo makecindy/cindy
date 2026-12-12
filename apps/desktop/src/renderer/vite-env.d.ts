@@ -5035,6 +5035,7 @@ interface ElectronAPI {
         }>;
         ownerToken?: string;
         accountCounter?: number;
+        switchIndexWorkerLeads?: Record<string, Record<string, string>>;
       }>;
       putSessionList: (
         devices: ReadonlyArray<{
@@ -5045,9 +5046,16 @@ interface ElectronAPI {
         }>,
         expectedOwnerToken?: string,
         expectedAccountCounter?: number,
-      ) => Promise<{ ok: true }>;
+      ) => Promise<{
+        ok: true;
+        written?: boolean;
+        persistedSessionIdsByDevice?: Record<string, string[]>;
+      }>;
       /** 清掉一台设备的缓存;deviceId 必填(登出的整体清理由 main 在账号边界自己做) */
       clear: (deviceId: string) => Promise<{ ok: true }>;
+      onSwitchIndexChanged?: (
+        cb: (payload: import('../shared/deviceLinkIpc').MirrorCacheSwitchIndexChangedPayload) => void,
+      ) => () => void;
       getPluginIcons?: (deviceId: string) => Promise<{ refs: string[]; icons: Record<string, string> }>;
       putPluginIcons?: (
         deviceId: string,

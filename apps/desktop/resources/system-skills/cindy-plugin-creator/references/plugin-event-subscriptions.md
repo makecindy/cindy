@@ -158,8 +158,10 @@ cindy.onHostMessage(function (msg) {
   // did-thinking-end。审批 / 等待输入则由主机在真实决策落地(批准、拒绝、回答、
   // 超时、取消)时收口,会话被关闭 / 重建时也会给所有在场 requestId 各补一条 end。
   if (msg.name === 'did-session-switched') {
-    // 用户把某个会话切到台前(切换会话 / 从非会话页切回都算)。
-    // msg.data = { sessionId, workdir? }。连续停留同一会话不重发。
+    // 用户把某个会话切到台前(切换会话 / 从非会话页切回都算，含同账号远端电脑的主会话)。
+    // 本机会话: msg.data = { sessionId, workdir? }；
+    // 同账号远端会话: msg.data = { sessionId, deviceId }（不附带远端路径 workdir）。
+    // 连续停留同一会话不重发；跨账号共享任务及非主会话（如 bot/scheduler）不派发。
     // 典型用法:面板按"用户正在看的会话"聚焦展示该会话的数据。
     return;
   }

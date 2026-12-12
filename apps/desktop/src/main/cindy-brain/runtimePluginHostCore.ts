@@ -23,6 +23,7 @@ import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwit
 import { createPluginToolLifecycle } from './toolLifecycleControl.js';
 import { getToolResultRetention, withRetainedToolResults } from './toolResultRetention.js';
 import { findStartupGhostToolTarget, startupGhostToolName } from './startupGhostTool.js';
+import type { RemoteSessionSwitchRow } from './remoteSessionSwitchCore.js';
 
 export const GHOST_HOOK_FUSED_CHANNEL = 'ghosts:hook-fused';
 
@@ -95,6 +96,7 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
   onRuntimeControlApplied?(pluginId: string, sessionId: string): void;
+  readRemoteSessionForSwitch: (sessionId: string) => Promise<RemoteSessionSwitchRow | null>;
 }
 
 export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]): void {
@@ -114,7 +116,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     sessionId: string,
     scope: 'default' | 'session-switch' = 'default',
   ): Promise<
-    | { outcome: 'eligible'; agentKind?: string; workdir?: string }
+    | { outcome: 'eligible'; agentKind?: string; workdir?: string; deviceId?: string }
     | { outcome: 'ineligible'; prPublishFallbackEligible?: boolean; agentKind?: string }
     | { outcome: 'retry' }
   > {
@@ -130,7 +132,28 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         .where(eq(localDbSchema.sessions.id, sessionId))
         .limit(1);
       const row = rows[0];
-      if (!row) return { outcome: 'retry' };
+      if (!row) {
+        if (scope === 'session-switch') {
+          const remoteRow = await ports.readRemoteSessionForSwitch(sessionId);
+          if (remoteRow) {
+            if (isGhostSessionSwitchEligibleRow(remoteRow)) {
+              return {
+                outcome: 'eligible',
+                agentKind: remoteRow.agentKind,
+                deviceId: remoteRow.deviceId,
+              };
+            }
+            log.debug('ghost eligibility: rejected remote session', {
+              sessionId,
+              deviceId: remoteRow.deviceId,
+              source: String(remoteRow.source),
+              orcaRole: String(remoteRow.orcaRole),
+            });
+            return { outcome: 'ineligible' };
+          }
+        }
+        return { outcome: 'retry' };
+      }
       const isEligible =
         scope === 'session-switch'
           ? isGhostSessionSwitchEligibleRow(row)

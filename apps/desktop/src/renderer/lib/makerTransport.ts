@@ -3,7 +3,10 @@ import {
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
-import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  isDataOwnerPushCurrent,
+  isDataOwnerPushStampCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
   accountCounterAtRequestStart,

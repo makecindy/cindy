@@ -72,6 +72,7 @@ import {
   type DeviceLinkWolPowerResult,
   type DeviceLinkWolStatusSnapshot,
   type DeviceLinkWolWakeResult,
+  type MirrorCacheSwitchIndexChangedPayload,
 } from '../../shared/deviceLinkIpc';
 import {
   buildWolRelayDirectoryScope,
@@ -190,6 +191,7 @@ import {
   sessionListActivityTime,
   type CoerceSessionWorkBudget,
 } from '../../shared/mirrorCacheSessionList.js';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import {
   getMirrorCache,
   MirrorCachePurgeError,
@@ -290,6 +292,7 @@ export interface DeviceLinkIpcDeps {
     options?: OutboundSessionReferenceRewriteOptions,
   ): Promise<unknown[]>;
   getSelfDeviceId?(): string | null;
+  getMirrorCache?(): MirrorCache;
 }
 
 export function defaultDeps(): DeviceLinkIpcDeps {
@@ -373,6 +376,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     rewriteOutboundMedia,
     rewriteOutboundSessionReferences,
     getSelfDeviceId: () => getSelfDeviceId(),
+    getMirrorCache,
   };
 }
 
@@ -1128,6 +1132,155 @@ export async function handleRestore(
 
 export { createOptionalReadProbeFence, type OptionalReadProbeFence } from './optionalReadProbeFence';
 
+const REMOTE_SESSION_SWITCH_RECORD_CHANNELS = new Set([
+  'local-db:sessions:get',
+  'local-db:sessions:get-many',
+  'local-db:sessions:list',
+  'local-db:orca-workflows:get-by-worker-session',
+]);
+
+async function recordVerifiedRemoteSessionSwitchMetadata(
+  cache: MirrorCache,
+  deviceId: string,
+  channel: string,
+  callArgs: readonly unknown[],
+  scheduling: unknown,
+  result: InvokeResultPayload,
+  context: Awaited<ReturnType<MirrorCache['captureRemoteSessionSwitchWriteContext']>>,
+  ownerScopeAtStart: string,
+  broadcast?: (channel: string, payload: unknown) => void,
+): Promise<void> {
+  if (!context || activeOwnerScopeKey() !== ownerScopeAtStart || isAppSessionBoundaryPending()) return;
+  if (await mirrorCacheReadsBlocked()) return;
+  const emitSwitchIndexChanged = (payload: MirrorCacheSwitchIndexChangedPayload): void => {
+    if (!broadcast || activeOwnerScopeKey() !== ownerScopeAtStart || isAppSessionBoundaryPending()) return;
+    broadcast(DEVICE_LINK_PUSH.MIRROR_CACHE_SWITCH_INDEX_CHANGED, payload);
+  };
+  if (!result.ok) {
+    if (
+      channel === 'local-db:sessions:get' &&
+      (result.error.code === 'NOT_FOUND' ||
+        (result.error.code === 'IPC_ERROR' && result.error.message.includes('[NOT_FOUND]')))
+    ) {
+      const requestedId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+      if (requestedId) {
+        const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+        if (removed?.written && removed.removedIds.length > 0) {
+          emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+        }
+      }
+    }
+    return;
+  }
+  if (channel === 'local-db:orca-workflows:get-by-worker-session') {
+    const workerSessionId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+    const value = result.result;
+    if (!workerSessionId || !value || typeof value !== 'object' || Array.isArray(value)) return;
+    const team = value as { leadSessionId?: unknown; status?: unknown };
+    if (
+      typeof team.leadSessionId === 'string' &&
+      team.leadSessionId.length > 0 &&
+      (team.status === undefined || team.status === 'active')
+    ) {
+      const hydrated = await cache.hydrateRemoteWorkerLeadSessionId?.(
+        deviceId,
+        workerSessionId,
+        team.leadSessionId,
+        context,
+      );
+      if (hydrated === true) {
+        emitSwitchIndexChanged({
+          deviceId,
+          upsertedIds: [workerSessionId],
+          changedIds: [workerSessionId],
+          workerLeads: { [workerSessionId]: team.leadSessionId },
+        });
+      }
+    }
+    return;
+  }
+  if (channel === 'local-db:sessions:get') {
+    const value = result.result;
+    if (value === null) {
+      const requestedId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+      if (requestedId) {
+        const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+        if (removed?.written && removed.removedIds.length > 0) {
+          emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+        }
+      }
+      return;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const row = value as { id?: unknown; status?: unknown };
+    if (typeof row.id !== 'string' || !row.id) return;
+    if (row.status === 'deleted') {
+      const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, [row.id], context);
+      if (removed?.written && removed.removedIds.length > 0) {
+        emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+      }
+      return;
+    }
+    if (row.status === 'active' || row.status === 'archived') {
+      const isBackground =
+        scheduling && typeof scheduling === 'object' && 'background' in scheduling && scheduling.background === true;
+      const priority =
+        callArgs[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER && !isBackground
+          ? 'focus'
+          : 'detail';
+      const upserted = await cache.upsertRemoteSessionSwitchEntries(deviceId, [row], context, priority);
+      if (upserted?.written && upserted.persistedIds.length > 0) {
+        emitSwitchIndexChanged({
+          deviceId,
+          upsertedIds: upserted.persistedIds,
+          changedIds: upserted.changedIds,
+          ...(upserted.workerLeads ? { workerLeads: upserted.workerLeads } : {}),
+        });
+      }
+    }
+    return;
+  }
+  const rows =
+    channel === 'local-db:sessions:list'
+      ? (Array.isArray(result.result) ? result.result : [])
+      : Array.isArray(result.result)
+        ? result.result
+        : result.result && typeof result.result === 'object' && Array.isArray((result.result as { sessions?: unknown }).sessions)
+          ? (result.result as { sessions: unknown[] }).sessions
+          : [];
+  const upserts: unknown[] = [];
+  const removals: string[] = [];
+  for (const item of rows) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as { id?: unknown; status?: unknown };
+    if (typeof row.id !== 'string' || !row.id) continue;
+    if (row.status === 'deleted') removals.push(row.id);
+    else if (row.status === 'active' || row.status === 'archived') upserts.push(row);
+  }
+  if (removals.length > 0) {
+    const removed = await cache.removeRemoteSessionSwitchEntries(deviceId, removals, context);
+    if (removed?.written && removed.removedIds.length > 0) {
+      emitSwitchIndexChanged({ deviceId, removedIds: removed.removedIds });
+    }
+  }
+  if (upserts.length > 0) {
+    const upserted = await cache.upsertRemoteSessionSwitchEntries(
+      deviceId,
+      upserts,
+      context,
+      channel === 'local-db:sessions:get-many' ? 'detail' : 'list',
+    );
+    if (upserted?.written && upserted.persistedIds.length > 0) {
+      emitSwitchIndexChanged({
+        deviceId,
+        upsertedIds: upserted.persistedIds,
+        changedIds: upserted.changedIds,
+        ...(upserted.workerLeads ? { workerLeads: upserted.workerLeads } : {}),
+      });
+    }
+  }
+}
+
 export async function handleInvoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
@@ -1293,6 +1446,15 @@ export async function handleInvoke(
     assertControlTargetEnabled(deps, normalizedDeviceId);
   }
 
+  const switchCache =
+    !isScopedPeer(normalizedDeviceId) && REMOTE_SESSION_SWITCH_RECORD_CHANNELS.has(channel)
+      ? deps.getMirrorCache?.()
+      : undefined;
+  const switchOwnerScopeAtStart = switchCache ? activeOwnerScopeKey() : '';
+  const switchWriteContext = switchCache
+    ? await switchCache.captureRemoteSessionSwitchWriteContext?.(normalizedDeviceId).catch(() => null)
+    : null;
+
   let result: InvokeResultPayload;
   try {
     const background = scheduling && typeof scheduling === 'object'
@@ -1317,6 +1479,20 @@ export async function handleInvoke(
       : await deps.invoke(normalizedDeviceId, channel, callArgs);
   } catch (err) {
     rethrowDeviceLinkError(err);
+  }
+
+  if (switchCache && switchWriteContext) {
+    await recordVerifiedRemoteSessionSwitchMetadata(
+      switchCache,
+      normalizedDeviceId,
+      channel,
+      callArgs,
+      scheduling,
+      result,
+      switchWriteContext,
+      switchOwnerScopeAtStart,
+      deps.broadcast,
+    ).catch(() => undefined);
   }
 
   if (result.ok) return decodeModelSpeedPayload(channel, result.result);
@@ -1815,14 +1991,22 @@ export async function handleMirrorCachePutMessages(
 
 export async function handleMirrorCacheGetSessionList(
   cache: MirrorCache,
-): Promise<{ devices: CachedDeviceSessions[]; ownerToken?: string; accountCounter?: number }> {
+): Promise<{
+  devices: CachedDeviceSessions[];
+  ownerToken?: string;
+  accountCounter?: number;
+  switchIndexWorkerLeads?: Record<string, Record<string, string>>;
+}> {
   const owner = cacheOwnerToken();
   await awaitMirrorCacheReadGate();
   if (await mirrorCacheReadsBlocked()) {
     log.warn('mirror cache read suppressed: purge queue still has pending entries');
     return { devices: [] };
   }
-  const read = await cache.readSessionListWithInvalidation();
+  const [read, switchIndex] = await Promise.all([
+    cache.readSessionListWithInvalidation(),
+    cache.readRemoteSessionSwitchIndex?.().catch(() => []) ?? Promise.resolve([]),
+  ]);
   if (await mirrorCacheReadsBlocked()) {
     log.warn('mirror cache read discarded: purge enqueued while reading');
     return { devices: [] };
@@ -1832,10 +2016,24 @@ export async function handleMirrorCacheGetSessionList(
     log.warn('mirror cache read discarded: account boundary moved while reading');
     return { devices: [] };
   }
+  const switchIndexWorkerLeads: Record<string, Record<string, string>> = {};
+  for (const device of switchIndex) {
+    if (!device?.deviceId || isScopedPeer(device.deviceId) || !Array.isArray(device.entries)) continue;
+    const leads: Record<string, string> = {};
+    for (const entry of device.entries) {
+      if (entry.orcaRole === 'worker' && entry.orcaLeadSessionId) {
+        leads[entry.id] = entry.orcaLeadSessionId;
+      }
+    }
+    if (Object.keys(leads).length > 0) {
+      switchIndexWorkerLeads[device.deviceId] = leads;
+    }
+  }
   return {
     devices: read.devices,
     ownerToken,
     accountCounter: read.accountCounter,
+    ...(Object.keys(switchIndexWorkerLeads).length > 0 ? { switchIndexWorkerLeads } : {}),
   };
 }
 
@@ -2010,7 +2208,11 @@ export async function handleMirrorCachePutSessionList(
   ) => Promise<void> = enqueuePurge,
   expectedOwnerToken?: unknown,
   expectedAccountCounter?: unknown,
-): Promise<{ ok: true }> {
+): Promise<{
+  ok: true;
+  written?: boolean;
+  persistedSessionIdsByDevice?: Record<string, string[]>;
+}> {
   if (!Array.isArray(devices)) throwIpcError('INVALID_PARAMS', 'devices must be an array');
   const boundedDevices: Array<{
     deviceId: string | undefined;
@@ -2114,7 +2316,16 @@ export async function handleMirrorCachePutSessionList(
       ? expectedAccountCounter
       : undefined;
   try {
-    await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
+    const result = await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
+    if (result) {
+      return {
+        ok: true,
+        written: result.status !== 'skipped',
+        ...(result.persistedSessionIdsByDevice !== undefined
+          ? { persistedSessionIdsByDevice: result.persistedSessionIdsByDevice }
+          : {}),
+      };
+    }
   } catch (err) {
     await queuePurgeRetry(err, enqueueRetry, 'writeSessionList');
   }
@@ -2703,6 +2914,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const result = await handleMirrorCacheClear(getMirrorCache(), p.deviceId);
     if (typeof p.deviceId === 'string' && p.deviceId.trim()) {
       const device = p.deviceId.trim();
+      deps.broadcast(DEVICE_LINK_PUSH.MIRROR_CACHE_SWITCH_INDEX_CHANGED, {
+        deviceId: device,
+        cleared: true,
+      } satisfies MirrorCacheSwitchIndexChangedPayload);
       await Promise.all([
         remotePluginIconCache.clearDevice(device).catch(() => undefined),
         ...[...mirrorCacheDeviceClearListeners].map((listener) =>

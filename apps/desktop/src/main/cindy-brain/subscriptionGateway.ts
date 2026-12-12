@@ -1000,79 +1000,81 @@ export function createGhostSessionFocusTracker(
   };
 }
 
+export type GhostPrimarySessionFocusTarget =
+  | string
+  | { sessionId: string; deviceId?: string };
+
+function normalizeGhostPrimaryFocusTarget(
+  target: GhostPrimarySessionFocusTarget | null,
+): { sessionId: string; deviceId?: string; key: string } | null {
+  if (target === null) return null;
+  if (typeof target === 'string') return { sessionId: target, key: `\0${target}` };
+  const deviceId =
+    typeof target.deviceId === 'string' && target.deviceId.length > 0 ? target.deviceId : undefined;
+  return {
+    sessionId: target.sessionId,
+    ...(deviceId !== undefined ? { deviceId } : {}),
+    key: `${deviceId ?? ''}\0${target.sessionId}`,
+  };
+}
+
 export function createGhostPrimarySessionFocusTracker(
-  resolve: (sessionId: string, isCurrent: () => boolean) => Promise<string | null>,
+  resolve: (sessionId: string, isCurrent: () => boolean) => Promise<GhostPrimarySessionFocusTarget | null>,
   notify: (
     sessionId: string,
     claim: (deliver?: () => boolean) => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
     isCurrent: () => boolean,
+    deviceId?: string,
   ) => void | Promise<void>,
 ): { note(sessionId: string | null, signal?: AbortSignal,
   deferDelivery?: (commit: (signal: AbortSignal) => Promise<boolean>) => void): Promise<void> } {
-  let lastRawSessionId: string | null | undefined = null;
-  let lastPrimarySessionId: string | null = null;
+  let lastPrimaryKey: string | null = null;
   let generation = 0;
-  let lastSignal: AbortSignal | undefined;
 
   return {
     async note(sessionId, signal, deferDelivery) {
-      if (signal?.aborted || (!deferDelivery && sessionId === lastRawSessionId && !lastSignal?.aborted)) return;
-      lastRawSessionId = sessionId;
-      lastSignal = signal;
+      if (signal?.aborted) return;
       const currentGeneration = ++generation;
 
       if (sessionId === null) {
-        lastPrimarySessionId = null;
+        lastPrimaryKey = null;
         return;
       }
 
       const isCurrent = () => currentGeneration === generation && !signal?.aborted;
-      await resolve(sessionId, isCurrent)
-        .then((primarySessionId) => {
+      try {
+        const resolved = normalizeGhostPrimaryFocusTarget(await resolve(sessionId, isCurrent));
+        if (!isCurrent() || resolved === null || resolved.key === lastPrimaryKey) {
+          return;
+        }
+        await notify(resolved.sessionId, async (deliver) => {
+          const commit = async (commitSignal?: AbortSignal) => {
+            const mayCommit = () => isCurrent() && !commitSignal?.aborted;
+            if (!mayCommit()) return false;
+            let rechecked: ReturnType<typeof normalizeGhostPrimaryFocusTarget>;
+            try {
+              rechecked = normalizeGhostPrimaryFocusTarget(await resolve(sessionId, mayCommit));
+            } catch {
+              return false;
+            }
+            if (!rechecked || rechecked.key !== resolved.key) return false;
+            if (!mayCommit()) return false;
+            if (resolved.key === lastPrimaryKey) return false;
+            if (deliver && !deliver()) return false;
+            lastPrimaryKey = resolved.key;
+            return true;
+          };
+          if (!deferDelivery || !deliver || resolved.key === lastPrimaryKey) return commit();
+          if (!isCurrent()) return false;
+          deferDelivery(commit);
+          return false;
+        }, (resetPrimary = false) => {
           if (!isCurrent()) return;
-          if (primarySessionId === null) {
-            lastRawSessionId = undefined;
-            return;
-          }
-          return notify(primarySessionId, async (deliver) => {
-            const commit = async (commitSignal?: AbortSignal) => {
-              const mayCommit = () => isCurrent() && !commitSignal?.aborted;
-              if (!mayCommit()) return false;
-              let recheckedPrimarySessionId: string | null;
-              try {
-                recheckedPrimarySessionId = await resolve(sessionId, mayCommit);
-              } catch {
-                if (currentGeneration === generation) lastRawSessionId = undefined;
-                return false;
-              }
-              if (recheckedPrimarySessionId !== primarySessionId) {
-                if (currentGeneration === generation) lastRawSessionId = undefined;
-                return false;
-              }
-              if (!mayCommit()) return false;
-              if (primarySessionId === lastPrimarySessionId) return false;
-              if (deliver && !deliver()) return false;
-              lastRawSessionId = sessionId;
-              lastPrimarySessionId = primarySessionId;
-              return true;
-            };
-            if (!deferDelivery || !deliver || primarySessionId === lastPrimarySessionId) return commit();
-            if (!isCurrent()) return false;
-            lastRawSessionId = undefined;
-            deferDelivery(commit);
-            return false;
-          }, (resetPrimary = false) => {
-            if (!isCurrent()) return;
-            lastRawSessionId = undefined;
-            if (resetPrimary) lastPrimarySessionId = null;
-          }, isCurrent);
-        })
-        .catch(() => {
-          if (currentGeneration === generation) {
-            lastRawSessionId = undefined;
-          }
-        });
+          if (resetPrimary) lastPrimaryKey = null;
+        }, isCurrent, resolved.deviceId);
+      } catch {
+      }
     },
   };
 }

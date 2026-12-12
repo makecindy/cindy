@@ -31,7 +31,15 @@ import { createModelRequestPayloadRunner } from '../../maker-ipc/runtimeModelReq
 import { createToolResultRetention } from '../toolResultRetention.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
-import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
+import { createSubscriptionGatewayReader, createRuntimePluginHost } from '../runtimePluginHostCore.js';
+import {
+  findBestRemoteSessionSwitchRow,
+  findRemoteSessionSwitchRow,
+  readRemoteSessionSwitchSnapshot,
+  resolveGhostFocusPrimarySessionId,
+  resolveGhostFocusPrimaryTarget,
+} from '../remoteSessionSwitchCore.js';
+import { sharedTaskHostPeer, providerShareHostPeer } from '@cindy/device-link';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
@@ -51,7 +59,7 @@ const createSessionNotification = createGhostProductionCallbacks<{
     data: { sessionId: string },
     claim: () => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
-  ): void;
+  ): Promise<void>;
 }>({ functions: ['notifyGhostSessionEvent'] });
 
 
@@ -109,6 +117,654 @@ describe('did-session-switched primary session resolution', () => {
         noTeam,
       ),
     ).resolves.toBeNull();
+  });
+
+  it('resolves same-account remote sessions and remote workers while rejecting scoped peers and unknown leads', async () => {
+    const devices = [
+      {
+        deviceId: 'dev-old',
+        deviceName: 'Old Mac',
+        sessions: [
+          {
+            id: 'remote-dup',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+      {
+        deviceId: 'dev-new',
+        deviceName: 'New Mac',
+        sessions: [
+          {
+            id: 'remote-dup',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'codex',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+          {
+            id: 'remote-lead',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'lead',
+          },
+          {
+            id: 'remote-worker-same',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'remote-lead',
+          },
+          {
+            id: 'remote-worker-cross',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaRemoteLead: {
+              leadDeviceId: 'dev-local',
+              leadDeviceName: 'Local Mac',
+              leadSessionId: 'local-lead',
+              leadTitle: 'Lead Task',
+              workerLabel: 'worker-1',
+            },
+          },
+          {
+            id: 'remote-worker-orphan',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+          },
+          {
+            id: 'remote-bot',
+            status: 'active',
+            source: 'bot',
+            orcaRole: null,
+          },
+        ],
+      },
+      {
+        deviceId: sharedTaskHostPeer('task-1', 'peer-host-1'),
+        deviceName: 'Shared Peer',
+        sessions: [
+          {
+            id: 'shared-guest-session',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+          },
+        ],
+      },
+      {
+        deviceId: providerShareHostPeer('share-1', 'peer-host-2'),
+        deviceName: 'Provider Share Peer',
+        sessions: [
+          {
+            id: 'provider-share-session',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+          },
+        ],
+      },
+    ];
+
+    expect(findRemoteSessionSwitchRow(devices, 'remote-dup')).toBeNull();
+    expect(findRemoteSessionSwitchRow(devices, 'shared-guest-session')).toBeNull();
+    expect(findRemoteSessionSwitchRow(devices, 'provider-share-session')).toBeNull();
+
+    const readRemoteSession = async (id: string) => findRemoteSessionSwitchRow(devices, id);
+    const localRows = new Map<string, { orcaRole: string | null }>([
+      ['local-only', { orcaRole: null }],
+      ['local-worker', { orcaRole: 'worker' }],
+    ]);
+    const readLocalSession = async (id: string) => localRows.get(id) ?? null;
+    const resolveLocalWorkerLead = vi.fn(async (id: string) => (id === 'local-worker' ? 'local-lead' : null));
+
+    await expect(
+      resolveGhostFocusPrimarySessionId('local-only', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('local-only');
+    await expect(
+      resolveGhostFocusPrimarySessionId('local-worker', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('local-lead');
+    await expect(
+      resolveGhostFocusPrimarySessionId('remote-dup', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveGhostFocusPrimarySessionId('remote-lead', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('remote-lead');
+    await expect(
+      resolveGhostFocusPrimarySessionId('remote-worker-same', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('remote-lead');
+    await expect(
+      resolveGhostFocusPrimarySessionId('remote-worker-cross', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('local-lead');
+    await expect(
+      resolveGhostFocusPrimarySessionId('remote-worker-orphan', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveGhostFocusPrimarySessionId('shared-guest-session', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
+    expect(resolveLocalWorkerLead).toHaveBeenCalledTimes(1);
+    expect(resolveLocalWorkerLead).toHaveBeenCalledWith('local-worker');
+
+    const targetLocalRows = new Map<string, { orcaRole: string | null }>([
+      ['local-only', { orcaRole: null }],
+      ['local-lead', { orcaRole: 'lead' }],
+      ['local-worker', { orcaRole: 'worker' }],
+    ]);
+    const readTargetLocalSession = async (id: string) => targetLocalRows.get(id) ?? null;
+    await expect(
+      resolveGhostFocusPrimaryTarget('local-only', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'local-only' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('local-worker', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'local-lead' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-lead', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'remote-lead', deviceId: 'dev-new' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-worker-same', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'remote-lead', deviceId: 'dev-new' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-worker-cross', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'local-lead' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-worker-cross', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-dup', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it('resolves older remote sessions and workers from peer-verified switch-index outside truncated session-list', async () => {
+    const switchIndex = [
+      {
+        deviceId: 'dev-archive',
+        entries: [
+          {
+            id: 'archived-500',
+            source: 'desktop',
+            orcaRole: 'lead',
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            activityAt: Date.parse('2025-06-01T00:00:00.000Z'),
+          },
+          {
+            id: 'archived-worker-501',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'archived-500',
+            agentKind: 'cc',
+            activityAt: Date.parse('2025-06-01T00:01:00.000Z'),
+          },
+          {
+            id: 'tie-session',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            activityAt: Date.parse('2026-01-01T00:00:00.000Z'),
+          },
+        ],
+      },
+      {
+        deviceId: sharedTaskHostPeer('task-9', 'host-9'),
+        entries: [
+          {
+            id: 'scoped-in-index',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'cc',
+            activityAt: Date.parse('2026-02-01T00:00:00.000Z'),
+          },
+        ],
+      },
+    ];
+    const truncatedSessionList = [
+      {
+        deviceId: 'dev-archive',
+        deviceName: 'Archive Mac',
+        sessions: [
+          {
+            id: 'tie-session',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'cc',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'list-only-recent',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'pi',
+            updatedAt: '2026-03-01T00:00:00.000Z',
+          },
+        ],
+      },
+    ];
+
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'archived-500')).toEqual({
+      deviceId: 'dev-archive',
+      source: 'desktop',
+      orcaRole: 'lead',
+      orcaLeadSessionId: null,
+      agentKind: 'codex',
+    });
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'tie-session')).toEqual({
+      deviceId: 'dev-archive',
+      source: 'desktop',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+      agentKind: 'codex',
+    });
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'list-only-recent')).toEqual({
+      deviceId: 'dev-archive',
+      source: 'desktop',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+      agentKind: 'pi',
+    });
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'scoped-in-index')).toBeNull();
+
+    const readRemoteSession = (id: string) =>
+      readRemoteSessionSwitchSnapshot(
+        id,
+        async () => truncatedSessionList,
+        async () => switchIndex,
+      );
+    await expect(
+      resolveGhostFocusPrimarySessionId('archived-worker-501', {
+        readLocalSession: async () => null,
+        resolveLocalWorkerLead: async () => null,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('archived-500');
+  });
+
+  it('resolves duplicate remote IDs strictly by confirmed focused device and hydrates missing worker lead from same-device list', () => {
+    const duplicateList = [
+      {
+        deviceId: 'dev-b',
+        deviceName: 'Device B',
+        sessions: [
+          {
+            id: 'dup-id',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'cc',
+            updatedAt: '2025-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            status: 'active',
+            source: 'bot',
+            orcaRole: null,
+            updatedAt: '2025-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'worker-from-list',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-on-b',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+      {
+        deviceId: 'dev-c',
+        deviceName: 'Device C',
+        sessions: [
+          {
+            id: 'dup-id',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'codex',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    ];
+
+    expect(findBestRemoteSessionSwitchRow([], duplicateList, 'dup-id')).toBeNull();
+
+    const switchIndexWithFocusedB = [
+      {
+        deviceId: 'dev-b',
+        entries: [
+          {
+            id: 'dup-id',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'cc',
+            activityAt: Date.parse('2025-01-01T00:00:00.000Z'),
+            focusedAt: 1000,
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            source: 'bot',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            activityAt: Date.parse('2025-01-01T00:00:00.000Z'),
+            focusedAt: 1000,
+          },
+          {
+            id: 'worker-from-list',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: null,
+            activityAt: Date.parse('2026-01-01T00:00:00.000Z'),
+            focusedAt: 1000,
+          },
+        ],
+      },
+      {
+        deviceId: 'dev-c',
+        entries: [
+          {
+            id: 'dup-id',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            activityAt: Date.parse('2026-12-01T00:00:00.000Z'),
+          },
+          {
+            id: 'dup-ineligible-on-b',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            activityAt: Date.parse('2026-12-01T00:00:00.000Z'),
+          },
+        ],
+      },
+    ];
+
+    expect(findBestRemoteSessionSwitchRow(switchIndexWithFocusedB, duplicateList, 'dup-id')).toEqual({
+      deviceId: 'dev-b',
+      source: 'desktop',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+      agentKind: 'cc',
+    });
+    expect(
+      findBestRemoteSessionSwitchRow(switchIndexWithFocusedB, duplicateList, 'dup-ineligible-on-b'),
+    ).toEqual({
+      deviceId: 'dev-b',
+      source: 'bot',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+    });
+    expect(
+      findBestRemoteSessionSwitchRow(switchIndexWithFocusedB, duplicateList, 'worker-from-list'),
+    ).toEqual({
+      deviceId: 'dev-b',
+      source: 'desktop',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-on-b',
+    });
+  });
+
+  it('evaluates remote session-switch eligibility with deviceId and no local workdir while keeping default scope local-only', async () => {
+    const localRows = new Map<
+      string,
+      { source: string; orcaRole: string | null; agentKind: string | null; workingDir: string | null }
+    >([
+      ['local-ordinary', { source: 'desktop', orcaRole: null, agentKind: 'cc', workingDir: '/local/repo' }],
+      ['local-bot', { source: 'bot', orcaRole: null, agentKind: 'cc', workingDir: '/local/bot' }],
+    ]);
+    let requestedSessionId = '';
+    const dbClient = {
+      drizzle: {
+        select: () => ({
+          from: () => ({
+            where: (clause: { queryChunks?: Array<{ value?: unknown }> }) => {
+              const param = clause?.queryChunks?.find(
+                (chunk): chunk is { value: string } => typeof chunk === 'object' && chunk !== null && 'value' in chunk && typeof chunk.value === 'string',
+              );
+              requestedSessionId = param?.value ?? '';
+              return {
+                limit: async () => {
+                  const row = localRows.get(requestedSessionId);
+                  return row ? [row] : [];
+                },
+              };
+            },
+          }),
+        }),
+      },
+    } as unknown as DbClient;
+    setCurrentDbClient(dbClient, 'owner-remote-test');
+    const remoteRows = new Map([
+      ['remote-ok', { deviceId: 'dev-b', source: 'desktop', orcaRole: null, orcaLeadSessionId: null, agentKind: 'codex' }],
+      ['remote-lead', { deviceId: 'dev-b', source: 'shared', orcaRole: 'lead', orcaLeadSessionId: null }],
+      ['remote-bot', { deviceId: 'dev-b', source: 'bot', orcaRole: null, orcaLeadSessionId: null }],
+      ['local-bot', { deviceId: 'dev-b', source: 'desktop', orcaRole: null, orcaLeadSessionId: null }],
+    ]);
+    const readRemoteSessionForSwitch = vi.fn(async (id: string) => remoteRows.get(id) ?? null);
+    try {
+      const host = createRuntimePluginHost({
+        availableGhosts: () => [],
+        getGhostRuntime: () => ({ stateOf: () => 'stopped', spawn: async () => ({ ok: true }) }),
+        listGhostNotificationCandidates: async () => [],
+        findGhostNotificationTarget: () => null,
+        sendToGhostLogic: () => false,
+        broadcastGhostWindowPush: () => {},
+        ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+        getGhostOwnerPushStamp: () => undefined,
+        isGhostOwnerStampCurrent: () => true,
+        findGhostForInstanceId: () => null,
+        modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+        readRemoteSessionForSwitch,
+        log: { debug: () => {}, warn: () => {}, info: () => {} },
+      });
+
+      await expect(host.isGhostEligibleSession('local-ordinary', 'session-switch')).resolves.toEqual({
+        outcome: 'eligible',
+        agentKind: 'cc',
+        workdir: '/local/repo',
+      });
+      await expect(host.isGhostEligibleSession('local-bot', 'session-switch')).resolves.toEqual({
+        outcome: 'ineligible',
+      });
+      expect(readRemoteSessionForSwitch).not.toHaveBeenCalled();
+
+      await expect(host.isGhostEligibleSession('remote-ok', 'session-switch')).resolves.toEqual({
+        outcome: 'eligible',
+        agentKind: 'codex',
+        deviceId: 'dev-b',
+      });
+      await expect(host.isGhostEligibleSession('remote-lead', 'session-switch')).resolves.toEqual({
+        outcome: 'eligible',
+        agentKind: undefined,
+        deviceId: 'dev-b',
+      });
+      await expect(host.isGhostEligibleSession('remote-bot', 'session-switch')).resolves.toEqual({
+        outcome: 'ineligible',
+      });
+      await expect(host.isGhostEligibleSession('missing-remote', 'session-switch')).resolves.toEqual({
+        outcome: 'retry',
+      });
+      await expect(host.isGhostEligibleSession('remote-ok', 'default')).resolves.toEqual({
+        outcome: 'retry',
+      });
+    } finally {
+      clearCurrentDbClient(dbClient);
+    }
+  });
+
+  it('publishes deviceId without workdir for remote session switches and emits local-remote-local transitions', async () => {
+    const subscriber = ghost('a', { topics: ['session'] });
+    const { gw, sent, running } = makeGateway({ listGhostsAsync: async () => [subscriber] });
+    running.add('a');
+    const eligibility = new Map<string, { outcome: 'eligible'; workdir?: string; deviceId?: string }>([
+      ['local-a', { outcome: 'eligible', workdir: '/local/a' }],
+      ['remote-b', { outcome: 'eligible', deviceId: 'dev-b' }],
+    ]);
+    const { notifyGhostSessionEvent } = createSessionNotification({
+      ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+      getGhostSubscriptionGateway: () => gw,
+      isGhostEligibleSession: async (sessionId: string) => eligibility.get(sessionId) ?? { outcome: 'retry' },
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(
+      async (id) => (eligibility.has(id) ? id : null),
+      (sessionId, claim, releaseRaw) => notifyGhostSessionEvent('switched', { sessionId }, claim, releaseRaw),
+    );
+
+    tracker.note('local-a');
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    tracker.note('remote-b');
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    tracker.note('local-a');
+    await vi.waitFor(() => expect(sent).toHaveLength(3));
+
+    expect(sent.map(({ payload }) => ('data' in payload ? payload.data : undefined))).toEqual([
+      { sessionId: 'local-a', workdir: '/local/a' },
+      { sessionId: 'remote-b', deviceId: 'dev-b' },
+      { sessionId: 'local-a', workdir: '/local/a' },
+    ]);
+  });
+
+  it('queues embedded desktop readiness retries during both lookup and eligibility checks', async () => {
+    const subscriber = ghost('a', { topics: ['session'] });
+    const { gw, sent, running } = makeGateway({ listGhostsAsync: async () => [subscriber] });
+    running.add('a');
+    let remoteOldReady = false;
+    let finishFirstLookup!: (value: string | null) => void;
+    let remoteOldLookupCount = 0;
+    let remoteRetryEligible = false;
+    let finishFirstEligibility!: (value: { outcome: 'eligible' | 'retry'; deviceId?: string }) => void;
+    let remoteRetryEligibilityCalls = 0;
+    const { notifyGhostSessionEvent } = createSessionNotification({
+      ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+      getGhostSubscriptionGateway: () => gw,
+      isGhostEligibleSession: async (sessionId: string) => {
+        if (sessionId === 'remote-old') {
+          return remoteOldReady ? { outcome: 'eligible', deviceId: 'dev-b' } : { outcome: 'retry' };
+        }
+        if (sessionId === 'remote-retry') {
+          remoteRetryEligibilityCalls += 1;
+          if (remoteRetryEligibilityCalls === 1) {
+            return new Promise((resolve) => {
+              finishFirstEligibility = resolve;
+            });
+          }
+          return remoteRetryEligible ? { outcome: 'eligible', deviceId: 'dev-b' } : { outcome: 'retry' };
+        }
+        return { outcome: 'retry' };
+      },
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(
+      async (id) => {
+        if (id === 'remote-old') {
+          remoteOldLookupCount += 1;
+          if (remoteOldLookupCount === 1) {
+            return new Promise<string | null>((resolve) => {
+              finishFirstLookup = resolve;
+            });
+          }
+          return remoteOldReady ? 'remote-old' : null;
+        }
+        return id === 'remote-retry' ? 'remote-retry' : null;
+      },
+      (sessionId, claim, releaseRaw) => notifyGhostSessionEvent('switched', { sessionId }, claim, releaseRaw),
+    );
+
+    const firstLookup = tracker.note('remote-old');
+    await vi.waitFor(() => expect(remoteOldLookupCount).toBe(1));
+    remoteOldReady = true;
+    const lookupRetry = tracker.note('remote-old');
+    finishFirstLookup(null);
+    await Promise.all([firstLookup, lookupRetry]);
+
+    const firstEligibility = tracker.note('remote-retry');
+    await vi.waitFor(() => expect(remoteRetryEligibilityCalls).toBe(1));
+    remoteRetryEligible = true;
+    const eligibilityRetry = tracker.note('remote-retry');
+    finishFirstEligibility({ outcome: 'retry' });
+    await Promise.all([firstEligibility, eligibilityRetry]);
+
+    expect(sent.map(({ payload }) => ('data' in payload ? payload.data : undefined))).toEqual([
+      { sessionId: 'remote-old', deviceId: 'dev-b' },
+      { sessionId: 'remote-retry', deviceId: 'dev-b' },
+    ]);
   });
 });
 
@@ -225,9 +881,10 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     tracker.note('worker-b');
     await vi.waitFor(() => expect(workerBAttempts).toBe(1));
     tracker.note('worker-b');
-    await vi.waitFor(() => expect(workerBAttempts).toBe(3));
+    await vi.waitFor(() => expect(workerBAttempts).toBe(2));
 
     expect(published).toEqual(['lead-a']);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   it('allows the same focus to retry when the publication recheck fails', async () => {
@@ -271,6 +928,203 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     await vi.waitFor(() => expect(published).toHaveLength(3));
 
     expect(published).toEqual(['lead', 'lead', 'lead']);
+  });
+
+  it('supersedes an in-flight lookup on same-id retry and deduplicates by resolved primary', async () => {
+    let finishFirst!: (sessionId: string | null) => void;
+    let ready = false;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (resolve.mock.calls.length === 1) {
+        return new Promise<string | null>((done) => {
+          finishFirst = done;
+        });
+      }
+      return ready ? sessionId : null;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    const first = tracker.note('remote-old');
+    expect(resolve).toHaveBeenCalledTimes(1);
+    ready = true;
+    const second = tracker.note('remote-old');
+    finishFirst(null);
+    await Promise.all([first, second]);
+
+    expect(published).toEqual(['remote-old']);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    await tracker.note('remote-old');
+    expect(published).toEqual(['remote-old']);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-resolves same-id focus when verified remote metadata changes a worker primary to itself', async () => {
+    let resolvedPrimary = 'former-lead';
+    let finishInFlight!: (sessionId: string | null) => void;
+    let holdInFlight = false;
+    const resolve = vi.fn(async () => {
+      if (holdInFlight) {
+        holdInFlight = false;
+        return new Promise<string | null>((done) => {
+          finishInFlight = done;
+        });
+      }
+      return resolvedPrimary;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    await tracker.note('archived-worker');
+    expect(published).toEqual(['former-lead']);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    await tracker.note('archived-worker');
+    expect(published).toEqual(['former-lead']);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    resolvedPrimary = 'archived-worker';
+    await tracker.note('archived-worker');
+    expect(published).toEqual(['former-lead', 'archived-worker']);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    await tracker.note(null);
+    resolvedPrimary = 'former-lead';
+    holdInFlight = true;
+    const stale = tracker.note('archived-worker');
+    resolvedPrimary = 'archived-worker';
+    const fresh = tracker.note('archived-worker');
+    finishInFlight('former-lead');
+    await Promise.all([stale, fresh]);
+
+    expect(published).toEqual(['former-lead', 'archived-worker', 'archived-worker']);
+    expect(notify).toHaveBeenCalledTimes(3);
+  });
+
+  it('supersedes an in-flight async releaseRaw and ignores a stale session after focus moves', async () => {
+    let releaseFirstNotify!: () => void;
+    let notifyAttempt = 0;
+    let finishStaleLookup!: (sessionId: string | null) => void;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'remote-stale') {
+        return new Promise<string | null>((done) => {
+          finishStaleLookup = done;
+        });
+      }
+      return sessionId;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (
+      sessionId: string,
+      claim: () => Promise<boolean>,
+      releaseRaw: (resetPrimary?: boolean) => void,
+    ) => {
+      if (sessionId === 'remote-retry') {
+        notifyAttempt += 1;
+        if (notifyAttempt === 1) {
+          await new Promise<void>((done) => {
+            releaseFirstNotify = () => {
+              releaseRaw();
+              done();
+            };
+          });
+          return;
+        }
+      }
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    const first = tracker.note('remote-retry');
+    await vi.waitFor(() => expect(notifyAttempt).toBe(1));
+    const retry = tracker.note('remote-retry');
+    releaseFirstNotify();
+    await Promise.all([first, retry]);
+    expect(published).toEqual(['remote-retry']);
+
+    const stale = tracker.note('remote-stale');
+    const other = tracker.note('other-session');
+    finishStaleLookup('remote-stale');
+    await Promise.all([stale, other]);
+    expect(published).toEqual(['remote-retry', 'other-session']);
+  });
+
+  it('supersedes an aborted in-flight signal with a fresh same-id focus report', async () => {
+    let finishFirst!: (sessionId: string | null) => void;
+    const resolve = vi.fn(async (sessionId: string) => {
+      if (resolve.mock.calls.length === 1) {
+        return new Promise<string | null>((done) => {
+          finishFirst = done;
+        });
+      }
+      return sessionId;
+    });
+    const published: string[] = [];
+    const notify = vi.fn(async (sessionId: string, claim: () => Promise<boolean>) => {
+      if (await claim()) published.push(sessionId);
+    });
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+    const firstController = new AbortController();
+    const secondController = new AbortController();
+
+    const first = tracker.note('remote-abort', firstController.signal);
+    const second = tracker.note('remote-abort', secondController.signal);
+    firstController.abort();
+    finishFirst('remote-abort');
+    await Promise.all([first, second]);
+
+    expect(published).toEqual(['remote-abort']);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates primary focus by (deviceId, sessionId) so duplicate-ID device switches still dispatch', async () => {
+    let resolvedTarget: { sessionId: string; deviceId?: string } | null = {
+      sessionId: 'dup-id',
+      deviceId: 'dev-c',
+    };
+    const resolve = vi.fn(async () => resolvedTarget);
+    const published: Array<{ sessionId: string; deviceId?: string }> = [];
+    const notify = vi.fn(
+      async (
+        sessionId: string,
+        claim: () => Promise<boolean>,
+        _releaseRaw: (resetPrimary?: boolean) => void,
+        _isCurrent: () => boolean,
+        deviceId?: string,
+      ) => {
+        if (await claim()) published.push({ sessionId, ...(deviceId ? { deviceId } : {}) });
+      },
+    );
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    await tracker.note('dup-id');
+    await tracker.note('dup-id');
+    expect(published).toEqual([{ sessionId: 'dup-id', deviceId: 'dev-c' }]);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    resolvedTarget = { sessionId: 'dup-id', deviceId: 'dev-b' };
+    await tracker.note('dup-id');
+    await tracker.note('dup-id');
+    expect(published).toEqual([
+      { sessionId: 'dup-id', deviceId: 'dev-c' },
+      { sessionId: 'dup-id', deviceId: 'dev-b' },
+    ]);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    resolvedTarget = { sessionId: 'dup-id' };
+    await tracker.note('dup-id');
+    expect(published).toEqual([
+      { sessionId: 'dup-id', deviceId: 'dev-c' },
+      { sessionId: 'dup-id', deviceId: 'dev-b' },
+      { sessionId: 'dup-id' },
+    ]);
+    expect(notify).toHaveBeenCalledTimes(3);
   });
 });
 

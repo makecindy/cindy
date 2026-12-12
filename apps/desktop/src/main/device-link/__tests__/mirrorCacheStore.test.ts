@@ -20,6 +20,8 @@ import {
   MAX_MESSAGE_FILES,
   __testing,
 } from '../mirrorCacheStore';
+import { sharedTaskHostPeer, providerShareHostPeer } from '@cindy/device-link';
+import { clearPendingMark, markClearPending } from '../mirrorCacheBarrier';
 
 let root: string;
 
@@ -276,12 +278,16 @@ describe('coerceCachedSession', () => {
       agentKind: 'acp',
       providerId: 'acp-plugin:dsh-plugin:dsh',
       agentDeviceId: 'device-b',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
     });
     expect(coerced).toMatchObject({
       id: 's-acp',
       agentKind: 'acp',
       providerId: 'acp-plugin:dsh-plugin:dsh',
       agentDeviceId: 'device-b',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
     });
   });
 
@@ -2020,5 +2026,481 @@ describe('跨账号 owner 切换(#1783)', () => {
     );
     expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
     expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m2']);
+  });
+});
+
+describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引', () => {
+  it('writeSessionList 在缩容/清空/跳过时返回精确的落盘状态与会话 ID', async () => {
+    const c = rawCache(() => root);
+    const { ownerRoot, accountCounter } = await c.readSessionListWithInvalidation();
+
+    const bulky = (deviceId: string) => ({
+      deviceId,
+      deviceName: deviceId,
+      sessions: Array.from({ length: 100 }, (_, i) => ({
+        id: `${deviceId}-s${i}`,
+        status: 'active' as const,
+        title: 'x'.repeat(MAX_CACHED_TEXT_CHARS),
+        preview: 'y'.repeat(MAX_CACHED_TEXT_CHARS),
+        workingDir: 'z'.repeat(MAX_CACHED_TEXT_CHARS),
+        updatedAt: new Date(2026, 0, 1, 0, 0, i).toISOString(),
+      })),
+    });
+    const shrunk = await c.writeSessionList(
+      Array.from({ length: 8 }, (_, i) => bulky(`dev-${i}`)),
+      ownerRoot,
+      accountCounter,
+    );
+    expect(shrunk.status).toBe('written');
+    const disk = await c.readSessionList();
+    expect(shrunk.persistedSessionIdsByDevice).toEqual(
+      Object.fromEntries(disk.map((d) => [d.deviceId, d.sessions.map((s) => String(s.id))])),
+    );
+    expect(shrunk.persistedSessionIdsByDevice?.['dev-0']?.length).toBeLessThan(100);
+
+    const skippedOwner = await c.writeSessionList(
+      [{ deviceId: 'dev-0', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+      '/wrong/owner/root',
+      accountCounter,
+    );
+    expect(skippedOwner).toEqual({ status: 'skipped' });
+
+    const skippedCounter = await c.writeSessionList(
+      [{ deviceId: 'dev-0', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+      ownerRoot,
+      accountCounter + 10,
+    );
+    expect(skippedCounter).toEqual({ status: 'skipped' });
+
+    await markClearPending(root, 'pending-test');
+    try {
+      const skippedPending = await c.writeSessionList(
+        [{ deviceId: 'dev-0', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+        ownerRoot,
+        accountCounter,
+      );
+      expect(skippedPending).toEqual({ status: 'skipped' });
+    } finally {
+      await clearPendingMark(root, 'pending-test');
+    }
+
+    const cleared = await c.writeSessionList([]);
+    expect(cleared).toEqual({ status: 'cleared', persistedSessionIdsByDevice: {} });
+  });
+
+  it('switch-index 持久化超 100 条远端会话、支持删除与设备/账号隔离清理，且拒绝跨账号 peer', async () => {
+    const c = rawCache(() => root);
+    expect(await c.captureRemoteSessionSwitchWriteContext(sharedTaskHostPeer('t1', 'p1'))).toBeNull();
+    expect(await c.captureRemoteSessionSwitchWriteContext(providerShareHostPeer('s1', 'p2'))).toBeNull();
+
+    const ctxA = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctxA).not.toBeNull();
+    const listRows = Array.from({ length: 260 }, (_, i) => ({
+      id: `archived-${i}`,
+      status: i < 60 ? 'active' : 'archived',
+      source: 'desktop',
+      orcaRole: i === 250 ? 'lead' : null,
+      agentKind: 'cc',
+      updatedAt: new Date(2026, 0, 1, 0, 0, i).toISOString(),
+    }));
+    const listWrite = await c.upsertRemoteSessionSwitchEntries('dev-a', listRows, ctxA!, 'list');
+    expect(listWrite.written).toBe(true);
+    expect(listWrite.persistedIds).toHaveLength(260);
+    expect(listWrite.changedIds).toHaveLength(260);
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'deep-old',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'archived-250',
+            agentKind: 'codex',
+            updatedAt: '2024-01-01T00:00:00.000Z',
+          },
+          { id: 'deleted-row', status: 'deleted', source: 'desktop' },
+        ],
+        ctxA!,
+        'focus',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['deep-old'],
+      changedIds: ['deep-old'],
+      workerLeads: { 'deep-old': 'archived-250' },
+    });
+
+    const ctxB = await c.captureRemoteSessionSwitchWriteContext('dev-b');
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-b',
+        [{ id: 'b-1', status: 'active', source: 'desktop', agentKind: 'pi' }],
+        ctxB!,
+        'focus',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['b-1'],
+      changedIds: ['b-1'],
+    });
+
+    const index = await c.readRemoteSessionSwitchIndex();
+    const devA = index.find((d) => d.deviceId === 'dev-a');
+    expect(devA?.entries.length).toBe(261);
+    expect(devA?.entries[0]).toMatchObject({
+      id: 'deep-old',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'archived-250',
+      agentKind: 'codex',
+    });
+    expect(devA?.entries.some((e) => e.id === 'deleted-row')).toBe(false);
+    expect(devA?.entries.some((e) => e.id === 'archived-250')).toBe(true);
+
+    expect(await c.removeRemoteSessionSwitchEntries('dev-a', ['deep-old'], ctxA!)).toEqual({
+      written: true,
+      removedIds: ['deep-old'],
+    });
+    const afterRemove = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-a');
+    expect(afterRemove?.entries.some((e) => e.id === 'deep-old')).toBe(false);
+
+    await c.clearDevice('dev-a');
+    expect((await c.readRemoteSessionSwitchIndex()).map((d) => d.deviceId)).toEqual(['dev-b']);
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [{ id: 'stale-after-clear', status: 'active', source: 'desktop' }],
+        ctxA!,
+        'focus',
+      ),
+    ).toEqual({ written: false, persistedIds: [], changedIds: [] });
+
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-b',
+        [{ id: 'b-2', status: 'active', source: 'desktop', agentKind: 'cc' }],
+        ctxB!,
+        'list',
+      ),
+    ).toEqual({ written: true, persistedIds: ['b-2'], changedIds: ['b-2'] });
+
+    await c.clearAll();
+    expect(await c.readRemoteSessionSwitchIndex()).toEqual([]);
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-b',
+        [{ id: 'stale-after-logout', status: 'active', source: 'desktop' }],
+        ctxB!,
+        'focus',
+      ),
+    ).toEqual({ written: false, persistedIds: [], changedIds: [] });
+  });
+
+  it('detail/focus 写入保留列表派生的 worker orcaLeadSessionId、仅 focus 刷新 focusedAt，并支持按 worker 查询补齐 lead', async () => {
+    const c = rawCache(() => root);
+    const ctx = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctx).not.toBeNull();
+
+    expect(
+      (
+        await c.upsertRemoteSessionSwitchEntries(
+          'dev-a',
+          [
+            {
+              id: 'worker-same',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: 'worker',
+              orcaLeadSessionId: 'lead-a',
+              agentKind: 'cc',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            },
+            {
+              id: 'worker-late-lead',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: 'worker',
+              agentKind: 'cc',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            },
+          ],
+          ctx!,
+          'list',
+        )
+      ).written,
+    ).toBe(true);
+
+    expect(
+      (
+        await c.upsertRemoteSessionSwitchEntries(
+          'dev-a',
+          [
+            {
+              id: 'worker-same',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: 'worker',
+              orcaRemoteLead: null,
+              agentKind: 'cc',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            },
+          ],
+          ctx!,
+          'focus',
+        )
+      ).written,
+    ).toBe(true);
+
+    const afterFocus = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-a');
+    const workerEntry = afterFocus?.entries.find((e) => e.id === 'worker-same');
+    expect(workerEntry?.orcaLeadSessionId).toBe('lead-a');
+    expect(typeof workerEntry?.focusedAt).toBe('number');
+    const firstFocusedAt = workerEntry!.focusedAt!;
+
+    expect(
+      (
+        await c.upsertRemoteSessionSwitchEntries(
+          'dev-a',
+          [
+            {
+              id: 'worker-same',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: 'worker',
+              orcaRemoteLead: null,
+              agentKind: 'cc',
+              updatedAt: '2026-06-01T00:01:00.000Z',
+            },
+          ],
+          ctx!,
+          'detail',
+        )
+      ).written,
+    ).toBe(true);
+    const afterDetail = (await c.readRemoteSessionSwitchIndex())
+      .find((d) => d.deviceId === 'dev-a')
+      ?.entries.find((e) => e.id === 'worker-same');
+    expect(afterDetail?.orcaLeadSessionId).toBe('lead-a');
+    expect(afterDetail?.focusedAt).toBe(firstFocusedAt);
+
+    expect(await c.hydrateRemoteWorkerLeadSessionId('dev-a', 'worker-late-lead', 'lead-hydrated', ctx!)).toBe(true);
+    const hydrated = (await c.readRemoteSessionSwitchIndex())
+      .find((d) => d.deviceId === 'dev-a')
+      ?.entries.find((e) => e.id === 'worker-late-lead');
+    expect(hydrated?.orcaLeadSessionId).toBe('lead-hydrated');
+
+    expect(
+      (
+        await c.upsertRemoteSessionSwitchEntries(
+          'dev-a',
+          [
+            {
+              id: 'worker-same',
+              status: 'active',
+              source: 'desktop',
+              orcaRole: 'worker',
+              orcaLeadSessionId: null,
+              agentKind: 'cc',
+              updatedAt: '2026-06-01T00:02:00.000Z',
+            },
+          ],
+          ctx!,
+          'list',
+        )
+      ).written,
+    ).toBe(true);
+    const afterTeamEnded = (await c.readRemoteSessionSwitchIndex())
+      .find((d) => d.deviceId === 'dev-a')
+      ?.entries.find((e) => e.id === 'worker-same');
+    expect(afterTeamEnded?.orcaLeadSessionId).toBeNull();
+    expect(afterTeamEnded?.focusedAt).toBe(firstFocusedAt);
+  });
+
+  it('乱序远端响应不会覆盖更新的 switch-index 元数据、不会复活已删会话，也不会倒退 focusedAt', async () => {
+    const c = rawCache(() => root);
+    const olderCtx = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    const newerCtx = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(olderCtx).not.toBeNull();
+    expect(newerCtx).not.toBeNull();
+
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'sess-reordered',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'lead',
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            updatedAt: '2026-06-02T00:00:00.000Z',
+          },
+          {
+            id: 'sess-same-ts',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-new',
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+          {
+            id: 'sess-worker-missing-lead',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: null,
+            agentKind: 'cc',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+        newerCtx!,
+        'focus',
+      ),
+    ).toMatchObject({ written: true });
+
+    const delayed = await c.upsertRemoteSessionSwitchEntries(
+      'dev-a',
+      [
+        {
+          id: 'sess-reordered',
+          status: 'active',
+          source: 'desktop',
+          orcaRole: 'worker',
+          orcaLeadSessionId: 'lead-obsolete',
+          agentKind: 'cc',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        },
+        {
+          id: 'sess-same-ts',
+          status: 'active',
+          source: 'desktop',
+          orcaRole: 'worker',
+          orcaLeadSessionId: 'lead-old',
+          agentKind: 'cc',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        },
+        {
+          id: 'sess-worker-missing-lead',
+          status: 'active',
+          source: 'desktop',
+          orcaRole: 'worker',
+          orcaLeadSessionId: 'lead-from-list',
+          agentKind: 'cc',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        },
+      ],
+      olderCtx!,
+      'list',
+    );
+    expect(delayed.written).toBe(true);
+    expect(delayed.changedIds).toEqual(['sess-worker-missing-lead']);
+
+    const entries = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-a')!.entries;
+    expect(entries.find((e) => e.id === 'sess-reordered')).toMatchObject({
+      orcaRole: 'lead',
+      orcaLeadSessionId: null,
+      agentKind: 'codex',
+      activityAt: Date.parse('2026-06-02T00:00:00.000Z'),
+      focusedAt: newerCtx!.focusAt,
+    });
+    expect(entries.find((e) => e.id === 'sess-same-ts')).toMatchObject({
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-new',
+      focusedAt: newerCtx!.focusAt,
+    });
+    expect(entries.find((e) => e.id === 'sess-worker-missing-lead')).toMatchObject({
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-from-list',
+      focusedAt: newerCtx!.focusAt,
+    });
+
+    expect(
+      await c.hydrateRemoteWorkerLeadSessionId('dev-a', 'sess-same-ts', 'lead-stale-hydration', olderCtx!),
+    ).toBe(false);
+    expect(
+      (await c.readRemoteSessionSwitchIndex())
+        .find((d) => d.deviceId === 'dev-a')!
+        .entries.find((e) => e.id === 'sess-same-ts')?.orcaLeadSessionId,
+    ).toBe('lead-new');
+
+    expect(await c.removeRemoteSessionSwitchEntries('dev-a', ['sess-reordered'], olderCtx!)).toEqual({
+      written: false,
+      removedIds: [],
+    });
+    expect(
+      (await c.readRemoteSessionSwitchIndex())
+        .find((d) => d.deviceId === 'dev-a')!
+        .entries.some((e) => e.id === 'sess-reordered'),
+    ).toBe(true);
+
+    const removeCtx = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(await c.removeRemoteSessionSwitchEntries('dev-a', ['sess-reordered'], removeCtx!)).toEqual({
+      written: true,
+      removedIds: ['sess-reordered'],
+    });
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [{ id: 'sess-reordered', status: 'active', source: 'desktop', updatedAt: '2026-06-03T00:00:00.000Z' }],
+        olderCtx!,
+        'list',
+      ),
+    ).toEqual({ written: false, persistedIds: [], changedIds: [] });
+  });
+
+  it('upsertRemoteSessionSwitchEntries 返回 workerLeads 并在 worker 解绑时显式上报 null', async () => {
+    const c = rawCache(() => root);
+    const ctx1 = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctx1).not.toBeNull();
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-w1',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-l1',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+        ctx1!,
+        'list',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['worker-w1'],
+      changedIds: ['worker-w1'],
+      workerLeads: { 'worker-w1': 'lead-l1' },
+    });
+
+    const ctx2 = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctx2).not.toBeNull();
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-w1',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: null,
+            updatedAt: '2026-06-02T00:00:00.000Z',
+          },
+        ],
+        ctx2!,
+        'list',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['worker-w1'],
+      changedIds: ['worker-w1'],
+      workerLeads: { 'worker-w1': null },
+    });
   });
 });

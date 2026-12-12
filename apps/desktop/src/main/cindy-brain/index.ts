@@ -961,10 +961,13 @@ import {
   createGhostSessionFocusTracker,
   GhostTapPendingQueue,
   GhostTurnOriginTracker,
-  resolveGhostPrimarySessionId,
   type GhostInteractionActivityKind,
   type MinimalAgentEvent,
 } from './subscriptionGateway.js';
+import {
+  readRemoteSessionSwitchSnapshot,
+  resolveGhostFocusPrimaryTarget,
+} from './remoteSessionSwitchCore.js';
 import { GhostTaskEventIndex } from './taskEventIndex.js';
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
@@ -3718,6 +3721,7 @@ const runtimePluginHost = createDesktopRuntimePluginHost({
   isGhostOwnerStampCurrent, findGhostForInstanceId,
   onRuntimeControlApplied: (id, sessionId) => recordAcceptedPluginUsage(id, 'control-point', 'automatic', sessionId),
   warmNodeWorker: (ghost) => getGhostNodeRuntimeBroker().warmOnDemand(ghost),
+  readRemoteSessionForSwitch: (sessionId) => readRemoteSessionSwitchSnapshot(sessionId),
   remoteSources: () => ({
     locations: listGhostAgentLocations,
     remoteViews: readGhostAgentRemoteViews,
@@ -4289,11 +4293,11 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
 
 export function notifyGhostSessionEvent(
   kind: 'created' | 'archived' | 'switched',
-  data: { sessionId: string; workdir?: string },
+  data: { sessionId: string; workdir?: string; deviceId?: string },
   shouldPublish: () => boolean | Promise<boolean> = () => true,
   onRetry: (resetPrimary?: boolean) => void = () => {},
-): void {
-  void (async () => {
+): Promise<void> {
+  return (async () => {
     try {
       const owner = ghostOwnerScope.capture();
       let publishSessionEvent: Awaited<ReturnType<GhostSubscriptionGateway['preparePublish']>>;
@@ -4317,10 +4321,11 @@ export function notifyGhostSessionEvent(
         if (info.outcome === 'retry') onRetry();
         return;
       }
-      const payload =
-        data.workdir === undefined && info.workdir !== undefined
-          ? { ...data, workdir: info.workdir }
-          : data;
+      const payload = {
+        ...data,
+        ...(data.workdir === undefined && info.workdir !== undefined ? { workdir: info.workdir } : {}),
+        ...(data.deviceId === undefined && info.deviceId !== undefined ? { deviceId: info.deviceId } : {}),
+      };
       if (!(await shouldPublish())) return;
       if (!ghostOwnerScope.isCurrent(owner) || !ghostOwnerScope.isStable(owner)) return;
       publishSessionEvent(
@@ -4338,12 +4343,12 @@ export function notifyGhostSessionEvent(
 
 const ghostPrimarySessionFocusTracker = createGhostPrimarySessionFocusTracker(
   (sessionId) =>
-    resolveGhostPrimarySessionId(
-      sessionId,
-      getSessionRowSnapshot,
-      async (workerSessionId) =>
+    resolveGhostFocusPrimaryTarget(sessionId, {
+      readLocalSession: getSessionRowSnapshot,
+      resolveLocalWorkerLead: async (workerSessionId) =>
         (await getTeamByWorkerSession(workerSessionId))?.leadSessionId ?? null,
-    ),
+      readRemoteSession: readRemoteSessionSwitchSnapshot,
+    }),
   (sessionId, claim, releaseRaw) =>
     notifyGhostSessionEvent('switched', { sessionId }, claim, releaseRaw),
 );

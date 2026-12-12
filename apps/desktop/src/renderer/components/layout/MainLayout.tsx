@@ -204,6 +204,10 @@ import { RelayShareGlobalHost } from '@/features/relay-share/RelayShareGlobalHos
 import { applyScreenshotComposeRequest } from '@/features/region-screenshot/screenshotTaskHandoff';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
+  useIsRemoteSessionPersistedInMirrorCache,
+  useRemoteSessionVerifiedVersion,
+} from '@/features/device-link/mirrorCacheClient';
+import {
   isAgentIslandVisibleSessionOwnedByWorkdirBrowseRoute,
   isAgentIslandVisibleSessionOwnedByBotRoute,
   resolveAgentIslandVisibleSessionsFromPath,
@@ -701,13 +705,50 @@ export function MainLayout() {
     syncAgentIslandVisibleSession();
   }, [location.pathname, visibleSessions, syncAgentIslandVisibleSession]);
 
+  const focusedRouteSessionId =
+    !isWaitingForSpareAssignment && !isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)
+      ? resolveAgentIslandVisibleSessionIdFromPath(location.pathname)
+      : null;
+  const focusedRemoteSessionPersisted = useIsRemoteSessionPersistedInMirrorCache(focusedRouteSessionId);
+  const focusedRemoteSessionVerifiedVersion = useRemoteSessionVerifiedVersion(focusedRouteSessionId);
+  const lastFocusReportRef = useRef<{
+    pathname: string;
+    persisted: boolean;
+    verifiedVersion: number;
+  } | null>(null);
+
   useEffect(() => {
-    if (isWaitingForSpareAssignment) return;
-    if (isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) return;
+    if (isWaitingForSpareAssignment || isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) {
+      lastFocusReportRef.current = null;
+      return;
+    }
+    const prev = lastFocusReportRef.current;
+    const persistedBecameReady = focusedRemoteSessionPersisted && !prev?.persisted;
+    const verifiedBecameReady =
+      focusedRemoteSessionVerifiedVersion > 0 &&
+      focusedRemoteSessionVerifiedVersion !== prev?.verifiedVersion;
+    if (prev && prev.pathname === location.pathname && !persistedBecameReady && !verifiedBecameReady) {
+      lastFocusReportRef.current = {
+        pathname: location.pathname,
+        persisted: focusedRemoteSessionPersisted,
+        verifiedVersion: focusedRemoteSessionVerifiedVersion,
+      };
+      return;
+    }
+    lastFocusReportRef.current = {
+      pathname: location.pathname,
+      persisted: focusedRemoteSessionPersisted,
+      verifiedVersion: focusedRemoteSessionVerifiedVersion,
+    };
     window.electronAPI?.ghosts?.noteSessionFocused?.(
       resolveAgentIslandVisibleSessionIdFromPath(location.pathname),
     );
-  }, [isWaitingForSpareAssignment, location.pathname]);
+  }, [
+    isWaitingForSpareAssignment,
+    location.pathname,
+    focusedRemoteSessionPersisted,
+    focusedRemoteSessionVerifiedVersion,
+  ]);
 
   useEffect(() => {
     cleanupLegacyGlobalKeys();
