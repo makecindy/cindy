@@ -1237,7 +1237,7 @@
       "scrollHint": "Scorri verso l'alto o verso il basso nella selezione oppure scegli Scorrimento automatico.",
       "recordHint": "Disegna sull'anteprima per annotare la registrazione.",
       "format": "Formato",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Si avvia dopo un conto alla rovescia di 3 secondi.",
       "countdown": "La registrazione inizia tra {{count}}",
       "systemAudio": "Altoparlante",
