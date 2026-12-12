@@ -1440,14 +1440,16 @@ function ExpandedView({
   }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
-  const markAutomationSessionRunsRead = useStableCallback((sessionId: string) => {
-      const info =
-        remoteProjectsStore.getSessionScheduleInfo(sessionId) ??
-        scheduleSessionIndex.get(sessionId);
+  const markAutomationSessionRunsRead = useStableCallback(
+    (sessionId: string, deviceId?: string | null) => {
+      const info = deviceId
+        ? remoteProjectsStore.getSessionScheduleInfo(sessionId, deviceId)
+        : scheduleSessionIndex.get(sessionId);
       const successUnreadRunIds = info ? unreadSuccessScheduleRunIds(info) : [];
       if (successUnreadRunIds.length === 0) return;
-      void markScheduleRunsReadAndSync(successUnreadRunIds, getSessionDeviceId(sessionId));
-    });
+      void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
+    },
+  );
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
     sessions,
     runningSessionIds,
@@ -2628,10 +2630,15 @@ function ExpandedView({
   const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
   useEffect(() => {
     if (!viewedSessionId || !viewingOrdinarySession) return;
-    markAutomationSessionRunsRead(viewedSessionId);
-    clearSystemSessionAttention(viewedSessionId);
+    markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
+    if (viewedSessionDeviceId) {
+      clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
+    } else {
+      clearSystemSessionAttention(viewedSessionId);
+    }
   }, [
     viewedSessionId,
+    viewedSessionDeviceId,
     activeSessionRemoteReceiptKey,
     activeRemoteAttentionRev,
     markAutomationSessionRunsRead,
@@ -2708,7 +2715,7 @@ function ExpandedView({
       if (target && target.source !== 'plugin-page') {
         releaseManualUnreadHold(id, targetDeviceId);
         clearNotification(id, targetDeviceId);
-        markAutomationSessionRunsRead(id);
+        markAutomationSessionRunsRead(id, targetDeviceId);
         if (targetDeviceId) {
           clearSystemSessionAttention(id, 'passive', targetDeviceId);
         } else {

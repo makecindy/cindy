@@ -106,6 +106,7 @@ function attentionSidebar() {
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
     releaseManualUnreadHold: vi.fn(),
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
+    viewedSessionDeviceId: undefined,
     viewedSessionDeviceIdRef: { current: undefined },
     remoteProjectsStore: { pinSessionOrigin: vi.fn() },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',

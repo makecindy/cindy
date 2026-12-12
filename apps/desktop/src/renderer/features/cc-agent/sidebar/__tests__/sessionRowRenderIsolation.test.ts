@@ -29,6 +29,7 @@ import {
   releaseManualUnreadHold,
 } from '@/lib/sessionAttentionStore';
 import { SessionAttentionUrgencyProvider } from '../../contexts/SessionAttentionUrgencyContext';
+import { unreadSuccessScheduleRunIds } from '../../lib/automationSidebarGrouping';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
 import { resolveSidebarSessionClickAction } from '@/lib/sidebarNewWindowActivation';
 
@@ -625,7 +626,7 @@ describe('父层 — 行级 handler 的引用稳定性', () => {
 });
 
 describe('SessionItem — 双设备同 ID 行点击隔离', () => {
-  it('点击设备 B 的同 ID 行仅清除并导航到 B，且不误清设备 A 的手动未读', async () => {
+  it('点击设备 B 或本机同 ID 行仅清除对应设备的未读与自动化运行，且不误清设备 A', async () => {
     const sidebarPath = resolve(__dirname, '..', '..', 'CCAgentSidebarUpper.tsx');
     const sidebarFile = ts.createSourceFile(
       'CCAgentSidebarUpper.tsx',
@@ -638,15 +639,18 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
       (statement): statement is ts.FunctionDeclaration =>
         ts.isFunctionDeclaration(statement) && statement.name?.text === 'ExpandedView',
     )!;
-    const clickStatement = expanded.body!.statements.find(
-      (statement) =>
-        ts.isVariableStatement(statement) &&
-        statement.declarationList.declarations.some(
-          (decl) => ts.isIdentifier(decl.name) && decl.name.text === 'handleSessionClick',
-        ),
-    )!;
+    const findDecl = (name: string) =>
+      expanded.body!.statements.find(
+        (statement) =>
+          ts.isVariableStatement(statement) &&
+          statement.declarationList.declarations.some(
+            (decl) => ts.isIdentifier(decl.name) && decl.name.text === name,
+          ),
+      )!;
+    const markRunsStatement = findDecl('markAutomationSessionRunsRead');
+    const clickStatement = findDecl('handleSessionClick');
     const clickCode = ts.transpileModule(
-      `${clickStatement.getText(sidebarFile).replaceAll('import.meta', 'importMeta')}\nreturn handleSessionClick;`,
+      `${markRunsStatement.getText(sidebarFile)}\n${clickStatement.getText(sidebarFile).replaceAll('import.meta', 'importMeta')}\nreturn handleSessionClick;`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
 
@@ -662,7 +666,23 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
       deviceLinkDeviceId: 'dev-b',
       deviceLinkConnectionStatus: 'connected' as const,
     } as Session;
+    const localSession = {
+      ...makeSession('shared'),
+      title: 'Local shared task',
+    } as Session;
 
+    const remoteSchedulesByDevice = new Map([
+      ['dev-a', new Map([['shared', { unreadRunIds: ['dev-a-run'], unreadFailedRunIds: [] }]])],
+      ['dev-b', new Map([['shared', { unreadRunIds: ['dev-b-run'], unreadFailedRunIds: [] }]])],
+    ]);
+    const scheduleSessionIndex = new Map([
+      ['shared', { unreadRunIds: ['local-run'], unreadFailedRunIds: [] }],
+    ]);
+    const markScheduleRunsReadAndSync = vi.fn(async () => ({
+      processed: [],
+      failed: [],
+      refreshResult: 'ok',
+    }));
     const pinSessionOrigin = vi.fn();
     const navigate = vi.fn();
     const clearSystemAttention = vi.fn();
@@ -694,11 +714,21 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
         if (deviceId) clearSessionAttention(sessionId, { deviceId });
         else clearSessionAttention(sessionId);
       },
-      markAutomationSessionRunsRead: vi.fn(),
+      scheduleSessionIndex,
+      unreadSuccessScheduleRunIds,
+      markScheduleRunsReadAndSync,
+      getSessionDeviceId: () => 'dev-a',
       clearSystemSessionAttention: clearSystemAttention,
       activeSessionIdRef: { current: 'shared' as string | undefined },
       viewedSessionDeviceIdRef: { current: 'dev-a' as string | undefined },
-      remoteProjectsStore: { pinSessionOrigin },
+      remoteProjectsStore: {
+        pinSessionOrigin,
+        getSessionScheduleInfo: (sessionId: string, origin?: string | null) => {
+          const resolvedDevice = origin === undefined ? 'dev-a' : origin;
+          if (!resolvedDevice) return undefined;
+          return remoteSchedulesByDevice.get(resolvedDevice)?.get(sessionId);
+        },
+      },
       resolveSessionRoute,
       navigate,
       importMeta: { env: { DEV: false } },
@@ -715,6 +745,7 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
     try {
       expect(markSessionUnread('shared', { deviceId: 'dev-a' })).toBe(true);
       expect(markSessionUnread('shared', { deviceId: 'dev-b' })).toBe(true);
+      expect(markSessionUnread('shared')).toBe(true);
       expect(isManualUnreadHeld('shared', 'dev-a')).toBe(true);
 
       const { container } = render(
@@ -749,12 +780,25 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
               onRename: noop,
               onTogglePin: noop,
             }),
+            createElement(SessionItem, {
+              key: 'local:shared',
+              session: localSession,
+              isActive: false,
+              isRunning: false,
+              hasAttentionNotification: true,
+              onClick: (id, modifiers) => {
+                void handleSessionClick(id, modifiers);
+              },
+              onAction: noop,
+              onRename: noop,
+              onTogglePin: noop,
+            }),
           ),
         }),
       );
 
       const rows = container.querySelectorAll('[data-sidebar-session-row="true"]');
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
       expect(rows[0]?.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
       expect(rows[1]?.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
 
@@ -771,13 +815,27 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
       expect(getSessionAttentionKind('shared', 'dev-b')).toBeUndefined();
       expect(getManualUnreadRemoteRowKeys().has('dev-b:shared')).toBe(false);
       expect(rows[1]?.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
+      expect(markScheduleRunsReadAndSync).toHaveBeenCalledTimes(1);
+      expect(markScheduleRunsReadAndSync).toHaveBeenLastCalledWith(['dev-b-run'], 'dev-b');
       expect(clearSystemAttention).toHaveBeenCalledWith('shared', 'passive', 'dev-b');
       expect(pinSessionOrigin).toHaveBeenCalledWith('dev-b', 'shared');
       expect(resolveSessionRoute).toHaveBeenCalledWith('shared', deviceBSession, { remote: true });
       expect(navigate).toHaveBeenCalledWith('/cc-agent/shared?device=dev-b');
+
+      await act(async () => {
+        fireEvent.click(rows[2]!);
+        await Promise.resolve();
+      });
+
+      expect(getSessionAttentionKind('shared', 'dev-a')).toBe('done');
+      expect(getSessionAttentionKind('shared')).toBeUndefined();
+      expect(markScheduleRunsReadAndSync).toHaveBeenCalledTimes(2);
+      expect(markScheduleRunsReadAndSync).toHaveBeenLastCalledWith(['local-run'], undefined);
+      expect(navigate).toHaveBeenLastCalledWith('/cc-agent/shared');
     } finally {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
       leaveDevA();
+      clearSessionAttention('shared', { intent: 'explicit' });
       clearSessionAttention('shared', { intent: 'explicit', deviceId: 'dev-a' });
       clearSessionAttention('shared', { intent: 'explicit', deviceId: 'dev-b' });
     }
