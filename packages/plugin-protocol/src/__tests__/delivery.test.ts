@@ -406,7 +406,7 @@ describe('plugin delivery contract', () => {
     expect(response.plugin.currentRelease.manifest.slots).toEqual(['tool', 'vendor-runtime']);
   });
 
-  it('allows oidc-token only in organization Plugin details', () => {
+  it('allows oidc-token in organization and public Plugin details, never personal', () => {
     const plugin = {
       id: pluginId,
       ghostId: oidcManifest.id,
@@ -430,14 +430,32 @@ describe('plugin delivery contract', () => {
         plugin: { ...plugin, scope: 'organization', organizationId: 'org-1' },
       }).plugin.scope,
     ).toBe('organization');
-    for (const scope of ['public', 'personal'] as const) {
-      expect(() =>
+    const publicDetail = parseGetPluginResponse({
+      schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+      plugin: { ...plugin, scope: 'public', organizationId: null },
+    }).plugin;
+    expect(publicDetail.scope).toBe('public');
+    expect(publicDetail).not.toHaveProperty('organizationAdopted');
+    expect(
+      parseGetPluginResponse({
+        schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+        plugin: { ...plugin, scope: 'public', organizationId: null, organizationAdopted: true },
+      }).plugin,
+    ).toMatchObject({ scope: 'public', organizationAdopted: true });
+    for (const organizationAdopted of [false, 1, 'true', null]) {
+      expect(
         parseGetPluginResponse({
           schemaVersion: PLUGIN_API_SCHEMA_VERSION,
-          plugin: { ...plugin, scope, organizationId: null },
-        }),
-      ).toThrow(/currentRelease\.manifest.*oidc-token.*organization scope/);
+          plugin: { ...plugin, scope: 'public', organizationId: null, organizationAdopted },
+        }).plugin,
+      ).not.toHaveProperty('organizationAdopted');
     }
+    expect(() =>
+      parseGetPluginResponse({
+        schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+        plugin: { ...plugin, scope: 'personal', organizationId: null },
+      }),
+    ).toThrow(/currentRelease\.manifest.*oidc-token.*personal scope/);
   });
 
   it('keeps availability separate from default installation', () => {

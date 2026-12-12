@@ -66,6 +66,6 @@ describe('local update production source gate wiring', () => {
     const body = bodyBetween('export async function installOrUpdateLocalGhostPackageFromForge(', 'export async function installOrUpdateMarketGhostPackage(');
     expect(body).toContain('readLocalGhostUpdateSource(manager, existingForForge, inspected, installOrigin)');
     expect(body).toContain('? updateSource.authorizationOverrides');
-    expect(body).toContain('ghost: await updateLocalGhostPackageLocked(');
+    expect(body).toContain('const ghost = await updateLocalGhostPackageLocked(');
   });
 });

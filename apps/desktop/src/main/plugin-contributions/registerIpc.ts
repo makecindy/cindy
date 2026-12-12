@@ -1,9 +1,27 @@
-import { ipcMain } from 'electron';
+import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { createContributionDocuments, type ContributionRequestScope } from './contributionPrepareCore.js';
 import { z } from 'zod';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import * as host from './host.js';
 import { reviewUpdates, markReviewRead } from './reviewUpdates.js';
+
+const documentFor = createContributionDocuments<WebContents>((sender, invalidate) => {
+  sender.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+    if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) invalidate();
+  });
+  sender.on('render-process-gone', invalidate);
+  sender.on('did-navigate', invalidate);
+});
+
+function captureContributionRequest(event: IpcMainInvokeEvent) {
+  const { sender, senderFrame } = event;
+  return documentFor(sender, activeOwnerScopeKey, () => {
+    assertTrustedAppRendererEvent(event);
+    return !!senderFrame && !sender.isDestroyed() && senderFrame === sender.mainFrame;
+  }, isAppSessionBoundaryPending);
+}
 
 let registered = false;
 const id = z.string().min(1).max(256);
@@ -13,14 +31,18 @@ export function registerPluginContributionsIpc(): void {
   const handle = <S extends z.ZodTypeAny>(
     name: string,
     schema: S,
-    action: (input: z.infer<S>) => unknown,
+    action: (input: z.infer<S>, scope?: ContributionRequestScope) => unknown,
   ) => {
     ipcMain.handle(`plugin-contributions:${name}`, async (event, raw: unknown) => {
       assertTrustedAppRendererEvent(event);
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid contribution request');
       try {
-        return await action(parsed.data);
+        if (name !== 'prepare' && name !== 'submit') return await action(parsed.data);
+        const scope = captureContributionRequest(event);
+        const result = await action(parsed.data, scope);
+        scope.assertCurrent();
+        return result;
       } catch (error) {
         host.mapContributionError(error);
       }
@@ -37,9 +59,9 @@ export function registerPluginContributionsIpc(): void {
           .optional(),
       })
       .strict(),
-    ({ instanceId, expected }) => host.prepareContribution(instanceId, 'manual', expected),
+    ({ instanceId, expected }, scope) => host.prepareContribution(instanceId, 'manual', expected, scope),
   );
-  handle('submit', id, host.submitContribution);
+  handle('submit', id, (preparedId, scope) => host.submitContribution(preparedId, undefined, scope));
   handle('status', id, host.contributionTransferStatus);
   handle('cancel', id, host.cancelContribution);
   handle(
