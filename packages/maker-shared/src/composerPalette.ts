@@ -66,14 +66,14 @@ export function composerSlashInvocationName(command: ComposerSlashCommand): stri
 export function filterSlashCommands(
   commands: readonly ComposerSlashCommand[],
   query: string,
-  limit = 8,
+  limit: number | 'all' = 8,
 ): ComposerSlashCommand[] {
   const q = query.trim().toLowerCase();
   const filtered = q
     ? commands.filter((command) => command.name.toLowerCase().startsWith(q)
       || composerSlashInvocationName(command).toLowerCase().startsWith(q))
     : [...commands];
-  return filtered.slice(0, Math.max(0, limit));
+  return limit === 'all' ? filtered : filtered.slice(0, Math.max(0, limit));
 }
 
 export function filterAtResources(

@@ -1,4 +1,5 @@
 import { holdError, releaseFailure } from './agent/profile-hold.ts';
+import { createHostSessionUpdate } from './agent/session-update.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -40,6 +41,7 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
+import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
@@ -660,7 +662,34 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
+  const sessionPreferenceStages = [];
+  let beforeInboxPatch = () => {};
+  let afterInboxAdmission = () => {};
+  let afterInboxPatch = () => {};
+  const updateInboxSession = createHostSessionUpdate({
+    isBusyForArchive: () => false,
+    restoreTaskToActive: cannotRun,
+    persistSessionFields: cannotRun,
+    publish(event) { hub.publish(event); afterInboxPatch(); },
+    onPinned: cannotRun,
+    setModel: cannotRun,
+    move: {
+      lookupSessionWorktreeBinding: cannotRun,
+      closeIdleSessionForMove: cannotRun,
+      broadcastRecentWorkdirsChanged: cannotRun,
+    },
+  });
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    inboxCompletion: {
+      waitForError: async () => {},
+      patch(id, patch, assertCommit, onWriteDispatched) {
+        beforeInboxPatch();
+        return updateInboxSession(id, patch, undefined, () => {
+          assertCommit();
+          afterInboxAdmission();
+        }, onWriteDispatched);
+      },
+    },
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
     sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
     hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
@@ -729,6 +758,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
+    applySessionModelPreference: createSessionPreferenceWriter(() => () => {}, async op => {
+      sessionPreferenceStages.push(op.method);
+      return op.ticket ?? 'window-ticket';
+    }, (pref, ownerStamp) => hub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }), () => {}),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
     publish: event => hub.publish(event),
     isBusyForProjectArchive: () => {
@@ -1797,6 +1830,66 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
   const badField = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { workingDir: '/tmp' }] });
   assert.equal(badField.ok, false);
+  await t.test('routes inbox completion to the owning Node Host and dismisses persisted alerts', async t => {
+    const sessionId = 'inbox-completion-fixture';
+    sqlite.prepare("INSERT INTO sessions (id, title, status, source, pinned_at, last_activity_at, inbox_handled_at, created_at, updated_at) VALUES (?, ?, 'active', 'desktop', 1, 20, 10, 1, 1)")
+      .run(sessionId, 'Inbox task');
+    sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'error', ?, ?)")
+      .run('inbox-error', 'inbox-error-client', sessionId, JSON.stringify({ message: 'Fixture failure' }), Date.now());
+    t.after(() => {
+      sqlite.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+      sqlite.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    });
+    const invoke = patch => clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: [sessionId, patch] });
+    const handledAt = () => sqlite.prepare('SELECT inbox_handled_at FROM sessions WHERE id = ?').get(sessionId).inbox_handled_at;
+    const dismissed = () => sqlite.prepare("SELECT json_extract(content, '$.dismissed') AS dismissed FROM messages WHERE id = 'inbox-error'").get().dismissed;
+    const complete = () => invoke({ completeInbox: true });
+    assert.equal((await invoke({ completeInbox: true, status: 'archived' })).ok, false);
+    held = projectHold;
+    try {
+      const reply = await complete();
+      assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+      assert.equal(handledAt(), 10);
+    } finally {
+      held = null;
+    }
+    await t.test('keeps new activity and the alert pending when the snapshot is stale', async () => {
+      beforeInboxPatch = () => sqlite.prepare('UPDATE sessions SET last_activity_at = 30 WHERE id = ?').run(sessionId);
+      try {
+        const reply = await complete();
+        assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+        assert.match(reply.result.message, /Inbox activity changed/);
+        assert.equal(handledAt(), 10);
+        assert.equal(dismissed(), null);
+      } finally { beforeInboxPatch = () => {}; }
+    });
+    await t.test('refuses an account database swap after admission but before the write', async () => {
+      afterInboxAdmission = () => { setCurrentDbClient(db, 'test-headless-owner'); };
+      try {
+        const reply = await complete();
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } });
+        assert.equal(handledAt(), 10);
+        assert.equal(dismissed(), null);
+      } finally { afterInboxAdmission = () => {}; }
+    });
+
+    await t.test('returns no task data when the account boundary opens after the write', async () => {
+      let endBoundary;
+      afterInboxPatch = () => { endBoundary = beginAppSessionBoundary(); };
+      try {
+        const reply = await complete();
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_RESULT_UNKNOWN] Inbox completion result cannot be confirmed' } });
+        assert.ok(handledAt() > 30);
+        assert.equal(dismissed(), null);
+      } finally { endBoundary?.(); afterInboxPatch = () => {}; }
+    });
+    const reply = await complete();
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.result.ok, true, JSON.stringify(reply));
+    assert.equal(reply.result.changed[0].mode, 'handled');
+    assert.equal(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId).status, 'active');
+    assert.equal(dismissed(), 1);
+  });
   const badDiscard = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', discardWorktreeChanges: true }] });
   assert.equal(badDiscard.ok, false);
   const genTitle = await clients[0].invoke('host', { channel: 'maker:generate-title', args: [{ message: 'hello', agentKind: 'claude-code', sessionId: 'task' }] });
@@ -1804,6 +1897,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const regenTitle = await clients[0].invoke('host', { channel: 'maker:regenerate-title', args: [{ sessionId: 'task' }] });
   assert.deepEqual(regenTitle, { ok: true, result: { title: 'Regen title' } });
   assert.deepEqual(titleCalls, [['generate', { message: 'hello', agentKind: 'claude-code', sessionId: 'task' }], ['regenerate', { sessionId: 'task' }]]);
+  const preference = { sessionId: 'task', agent: 'pi', providerId: 'local', model: 'other', fast: 'ultrafast' };
+  const savedPreference = await clients[0].invoke('host', { channel: 'maker:set-session-model-pref', args: [preference] });
+  assert.equal(savedPreference.ok, true, JSON.stringify(savedPreference));
+  assert.deepEqual(sessionPreferenceStages, ['preference.prepareSessionModel', 'preference.applySessionModel']);
   const chosen = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-draft-pref', args: [{
     agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
     markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,

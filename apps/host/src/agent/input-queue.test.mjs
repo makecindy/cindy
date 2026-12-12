@@ -10,6 +10,7 @@ import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
@@ -833,6 +834,9 @@ test('a startup scheduled continuation keeps its run origin, accepts once and re
     async item => { if (!(await h.queue.enqueueStartupContinuation('scheduled-task', item, () => true))) throw new Error('refused'); });
   await sent.completion;
   await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sent, [
+    `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+  ]);
   assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[0].origin, requests[0].request.origin);
   await waitFor(() => requests[0].accepted.length === 1);
   assert.deepEqual(requests[0].accepted, [{ permissionMode: 'ask', planMode: false }]);
@@ -4340,6 +4344,29 @@ test('context usage: a Done status arriving after the turn ended still writes th
   session.emit({ type: 'status', data: { isRunning: false, status: 'Done', contextTokens: 42_000, contextWindow: 128_000 }, ...stamp });
   await waitFor(() => row().context_tokens !== 0);
   assert.deepEqual(row(), { context_tokens: 42_000, context_window: 128_000 });
+});
+
+test('context usage: the ACP terminal persists a known zero and ignores a late prompt end', async t => {
+  const db = await recoveryDatabase(t);
+  const { h } = assembledRuntime(t, db);
+  const id = 'acp-usage';
+  await db.createTask(id);
+  db.db.prepare('UPDATE sessions SET context_tokens = 150, context_window = 200 WHERE id = ?').run(id);
+  const session = await h.maker.createSession({ id, agentKind: 'acp', workingDir: db.root });
+  session.generation = 1;
+  h.queue.wireHostSession(session);
+  await h.queue.beginHostTurn(id);
+  const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+  const data = { type: 'acp/prompt_end', stopReason: 'end_turn', status: 'completed',
+    contextSnapshot: { contextTokens: 0, contextWindow: 500 } };
+  const row = () => db.db.prepare('SELECT context_tokens, context_window, context_window_runtime FROM sessions WHERE id = ?').get(id);
+  session.emit({ type: 'status', data: { isRunning: true, ...data.contextSnapshot }, ...stamp });
+  assert.equal(row().context_tokens, 150);
+  session.emit({ type: 'done', data, ...stamp });
+  await waitFor(() => row().context_window_runtime === 500);
+  session.emit({ type: 'done', data: { ...data, contextSnapshot: { contextTokens: 4, contextWindow: 100 } }, ...stamp });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(row(), { context_tokens: 0, context_window: 500, context_window_runtime: 500 });
 });
 
 const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000, 'xai/big': 200_000 };

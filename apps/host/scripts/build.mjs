@@ -211,6 +211,8 @@ try {
       path.join(resources, 'windows-process-job', 'cindy-windows-process-job.node'),
     ], { stdio: 'inherit', windowsHide: true });
     const rustc = path.join(os.homedir(), '.cargo', 'bin', 'rustc.exe');
+    const { buildWindowsDirectoryPin } = createRequire(import.meta.url)(path.join(desktop, 'native/windows-directory-pin/build.cjs'));
+    buildWindowsDirectoryPin(path.join(resources, 'tools/windows-directory-pin/directory_pin.node'));
     const helperRoot = path.join(resources, 'tools', 'windows-atomic-rename');
     await fs.mkdir(helperRoot, { recursive: true });
     execFileSync(syncFs.existsSync(rustc) ? rustc : 'rustc', [

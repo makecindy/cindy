@@ -19,7 +19,10 @@ import type {
   BackendResult,
   BrowserBackend,
 } from './types.js';
-import { RsbWebviewAutomation } from './rsb-webview-automation.js';
+import {
+  assertNonZeroGuestViewport,
+  RsbWebviewAutomation,
+} from './rsb-webview-automation.js';
 import { artifactSessionRoot, RsbWebviewArtifacts } from './rsb-webview-artifacts.js';
 import { RsbWebviewDialogs } from './rsb-webview-dialogs.js';
 import { RsbWebviewNetwork } from './rsb-webview-network.js';
@@ -307,6 +310,14 @@ export class RsbWebviewBackend implements BrowserBackend {
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
               this.assertActive();
+              if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
+                await assertNonZeroGuestViewport((commandMethod, commandParams) =>
+                  commandParams === undefined
+                    ? debuggerTransport.sendCommand(commandMethod)
+                    : debuggerTransport.sendCommand(commandMethod, commandParams),
+                );
+                this.assertActive();
+              }
               const result = await debuggerTransport.sendCommand(method, params);
               this.assertActive();
               return result;

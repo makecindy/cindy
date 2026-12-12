@@ -56,6 +56,7 @@ export interface ModelGroupSessionBindingView {
   isSourceRoute?: boolean;
   autoSwitch: boolean;
   pendingSwitch?: boolean;
+  currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
   deferredEffort?: string;

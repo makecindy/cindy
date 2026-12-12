@@ -1,3 +1,4 @@
+import { stageLocalFiles } from '../cindy-files/localFileActionsCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
@@ -223,9 +224,10 @@ export async function installThemePackage(
   assertCurrent();
   await fs.promises.mkdir(themesDir, { recursive: true });
   const root = await fs.promises.realpath(themesDir);
+  assertCurrent();
   await fs.promises.mkdir(path.join(root, PACKAGES_DIR), { recursive: true, mode: 0o700 });
   const packages = packageDirectory(root, PACKAGES_DIR);
-  return withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install' }, async (status) => {
+  return withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install', beforeAttempt: assertCurrent }, async (status) => {
     if (!status.held) throw new Error('Theme installation is busy in another process');
     assertCurrent();
     const current = readInstalledReferences(packages);
@@ -254,23 +256,23 @@ export async function installThemePackage(
       await verifyExisting();
       return commit();
     }
-    const staging = await fs.promises.mkdtemp(path.join(packages, '.staging-'));
+    assertCurrent();
+    const stage = stageLocalFiles(packages, '.staging-');
     try {
       for (const [relative, bytes] of files) {
-        const destination = path.join(staging, relative);
-        await fs.promises.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-        await fs.promises.writeFile(destination, bytes, { flag: 'wx', mode: 0o600 });
+        assertCurrent();
+        stage.write(relative, bytes, 0o600);
       }
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      try { fs.renameSync(staging, target); }
+      try { stage.verifyContents(); fs.renameSync(stage.root, target); }
       catch (error) {
         if (!fs.existsSync(target)) throw error;
         await verifyExisting();
       }
       return commit();
     } finally {
-      await fs.promises.rm(staging, { recursive: true, force: true });
+      stage.cleanup();
     }
   });
 }
