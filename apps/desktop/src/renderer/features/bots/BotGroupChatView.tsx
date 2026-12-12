@@ -486,11 +486,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const resumeMentionReading = useCallback(() => { setMentionListOpen(false); setMentionReading(true); }, []);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const mentionJump = useRef<{ messageId: string; readingIntent: number } | null>(null);
+  const mentionJump = useRef<{ messageId: string; readingIntent: number; generation: number } | null>(null);
   const [highlightIsMention, setHighlightIsMention] = useState(false);
   const [unverifiedOriginals, setUnverifiedOriginals] = useState<ReadonlySet<string>>(NO_IDS);
-  const loadingOlderRef = useRef(false);
-  const locatingRef = useRef(false);
+  const loadingOlderRef = useRef<Promise<void> | null>(null);
+  const locatingRef = useRef<symbol | null>(null);
   const quoteLocateGeneration = useRef(0);
   const readingRef = useRef<BotGroupUnreadWindow | null>(null);
   const readingHistoryRevisionRef = useRef<string | undefined>(undefined);
@@ -1431,10 +1431,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
+    const generation = ++quoteLocateGeneration.current;
+    if (mentionJump.current) setJumpTarget(null);
     if (entry.threadRootId) onOpenThread(entry.threadRootId, entry.messageId, true);
     else {
+      setThreadFocus(previous => previous?.personalMention ? null : previous);
       const sequence = Number(entry.sequence);
-      void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: Number.isSafeInteger(sequence) && sequence > 0 ? sequence : null }, true);
+      void actionsRef.current.locateQuoted(
+        { messageId: entry.messageId, sequence: Number.isSafeInteger(sequence) && sequence > 0 ? sequence : null },
+        { generation, readingIntent: captureGroupMentionReadingIntent() },
+      );
     }
   }, [onOpenThread, pauseMentionReading]);
   const threadsLabel = t('bots.groupChat.server.thread.openIndex');
@@ -1591,7 +1597,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return { messages: patched, plans, executionFailures, next: hasMoreBefore && oldest ? String(oldest) : null };
   }).catch(() => toast.error(t('bots.groupChat.timeline.loadEarlierFailed')));
 
-  const loadOlder = async (beforeSequence?: number, rereadOnly = false): Promise<{ messages: BotGroupMessageView[]; nextBefore: number | null } | null> => {
+  const loadOlder = async (beforeSequence?: number, rereadOnly = false, isCurrent = () => true): Promise<{ messages: BotGroupMessageView[]; nextBefore: number | null } | null> => {
     const base = stateRef.current;
     if (base.kind !== 'ready' || loadingOlderRef.current) return null;
     const loaded = mergeBotGroupMessages(base.older, base.group.messages);
@@ -1602,7 +1608,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const api = botGroupApi();
     if (!before || !api) return null;
     const owner = getDataOwnerGeneration();
-    loadingOlderRef.current = true;
+    const settled = Promise.withResolvers<void>();
+    loadingOlderRef.current = settled.promise;
     setLoadingOlder(true);
     try {
       const settlePage = reactionReads.beginRead();
@@ -1611,7 +1618,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const result = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before, sourceMessageIds });
       if (!isDataOwnerGenerationCurrent(owner)) return null;
       if (!result.ok) {
-        toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
+        if (isCurrent()) toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
         return null;
       }
       const nextGroup = applyBufferedAttachmentsToGroup(result.group, readAttachmentSeq);
@@ -1655,30 +1662,35 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (newerRefresh) loadRef.current(nextGroup.messages.map(message => message.id));
       return { messages: nextGroup.messages, nextBefore };
     } catch {
-      toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
+      if (isCurrent()) toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
       return null;
     } finally {
-      loadingOlderRef.current = false;
+      loadingOlderRef.current = null;
       setLoadingOlder(false);
+      settled.resolve();
     }
   };
 
-  const locateQuoted = async (quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>, personalMention = false): Promise<boolean> => {
+  const locateQuoted = async (
+    quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>,
+    personalMention?: { generation: number; readingIntent: number },
+  ): Promise<boolean> => {
     entryScroll.current.settled = true;
-    if (locatingRef.current) return false;
-    const generation = quoteLocateGeneration.current;
-    const readingIntent = personalMention ? captureGroupMentionReadingIntent() : undefined;
+    if (!personalMention && locatingRef.current) return false;
+    const generation = personalMention?.generation ?? quoteLocateGeneration.current;
+    const isCurrent = () => generation === quoteLocateGeneration.current;
     const find = (list: readonly BotGroupMessageView[]) => list.find(message => message.id === quote.messageId && !message.threadRootId);
     const settle = (original: BotGroupMessageView | undefined): boolean => {
+      if (!isCurrent()) return false;
       if (original && !original.deleted) {
-        mentionJump.current = readingIntent === undefined ? null : { messageId: original.id, readingIntent };
+        mentionJump.current = personalMention ? { messageId: original.id, ...personalMention } : null;
         setJumpTarget(original.id);
         return true;
       }
       toast.info(t(original ? 'bots.groupChat.quote.deleted' : 'bots.groupChat.quote.unavailable'));
       return false;
     };
-    const base = stateRef.current;
+    let base = stateRef.current;
     if (base.kind !== 'ready') return false;
     if (separate) {
       const original = find(page.messages);
@@ -1687,12 +1699,19 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
     const latest = find(base.group.messages);
     if (latest) return settle(latest);
-    locatingRef.current = true;
-    const paged = find(base.older);
-    if (paged) {
-      try {
-        const read = await loadOlder(paged.sequence + 1, true);
-        if (!read || generation !== quoteLocateGeneration.current) return false;
+    const request = Symbol();
+    locatingRef.current = request;
+    try {
+      while (personalMention && isCurrent() && loadingOlderRef.current) await loadingOlderRef.current;
+      if (!isCurrent()) return false;
+      base = stateRef.current;
+      if (base.kind !== 'ready') return false;
+      const nowLoaded = find(base.group.messages);
+      if (nowLoaded) return settle(nowLoaded);
+      const paged = find(base.older);
+      if (paged) {
+        const read = await loadOlder(paged.sequence + 1, true, isCurrent);
+        if (!read || !isCurrent()) return false;
         const original = find(read.messages);
         if (original) setUnverifiedOriginals((previous) => {
           if (!previous.has(original.id)) return previous;
@@ -1701,16 +1720,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           return next;
         });
         return settle(original);
-      } finally {
-        locatingRef.current = false;
       }
-    }
-    try {
       let hasMore = timelineHasMoreBefore(base);
       let before: number | undefined;
       for (let page = 0; hasMore && (personalMention || page < QUOTE_LOCATE_MAX_PAGES); page += 1) {
-        const read = await loadOlder(before);
-        if (!read || generation !== quoteLocateGeneration.current) return false;
+        const read = await loadOlder(before, false, isCurrent);
+        if (!read || !isCurrent()) return false;
         const original = find(read.messages);
         if (original) return settle(original);
         hasMore = read.nextBefore !== null && (before === undefined || read.nextBefore < before)
@@ -1719,7 +1734,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
       return settle(undefined);
     } finally {
-      locatingRef.current = false;
+      if (locatingRef.current === request) locatingRef.current = null;
     }
   };
 
@@ -1735,6 +1750,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const request = mentionJump.current;
     const personalMention = request?.messageId === jumpTarget;
     mentionJump.current = null;
+    if (personalMention && request.generation !== quoteLocateGeneration.current) return;
     mentionPositionLocked.current = personalMention;
     if (personalMention) {
       if (!locateGroupMessage(scroller, target)) { mentionPositionLocked.current = false; return; }

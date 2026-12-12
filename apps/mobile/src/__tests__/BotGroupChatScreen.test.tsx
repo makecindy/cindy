@@ -2813,12 +2813,18 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
 
-  it.each(['ios', 'android'])('keeps an unread mention when long-press inserts into an already focused %s composer', async platform => {
+  it.each([
+    ['ios', 'avatar'],
+    ['android', 'avatar'],
+    ['ios', 'suggestion'],
+    ['android', 'suggestion'],
+  ] as const)('keeps an unread mention when a %s composer inserts a mention from the %s', async (platform, source) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
-    const room = 'personal-mention-avatar-draft-' + platform;
+    const room = `personal-mention-draft-${source}-${platform}`;
     const item = message('avatar-draft-mention', 1, { authorName: '咪咪', authorBotId: 'mimi', content: '@我 请确认' });
+    h.nativeMentionLayout = { id: item.id, contentY: 260, height: 60, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 900 };
     const readIds: string[] = [];
     h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
       if (input?.readIds) readIds.push(...input.readIds);
@@ -2826,27 +2832,39 @@ describe('group settings', () => {
     });
     const data = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [item], hasMoreBefore: false, openPlan: null, plans: [] });
     await render(data, 'ready', undefined, 'mac', room);
+    const draft = source === 'suggestion' ? '原草稿 @咪' : '原草稿';
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     await act(async () => {
       h.inputFocused = true; h.keyboardVisible = true;
-      h.row.onFocus(); h.row.onChangeText('原草稿');
+      h.row.onFocus(); h.row.onChangeText(draft);
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: draft.length, end: draft.length } } });
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
-      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 100 } } });
-      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 260, height: 80 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
       h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
-      h.scroll.onTouchStart();
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(500); holdAvatar('mimi'); });
+    const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
+    await click('botGroup.mentions');
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
+    const dwellStarted = scheduleTimer.mock.calls.some(([, delay]) => delay === 800);
+    scheduleTimer.mockRestore();
+    expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
+    expect(dwellStarted).toBe(true);
+    await advance(799);
+    expect(readIds).toEqual([]);
+    if (source === 'suggestion') await click('botGroup.mention.mimi');
+    else await act(async () => holdAvatar('mimi'));
     expect(h.row.value).toBe('原草稿 @咪咪 ');
     expect(h.inputFocus).toHaveBeenCalledTimes(1);
     expect(h.inputBlur).not.toHaveBeenCalled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    await advance(900);
     expect(readIds).toEqual([]);
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
 
     await act(async () => { h.scroll.onTouchStart(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
+    await advance(799);
     expect(readIds).toEqual([]);
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await advance(1);
     expect(readIds).toEqual([item.id]);
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });

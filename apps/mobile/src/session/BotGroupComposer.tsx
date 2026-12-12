@@ -97,8 +97,7 @@ export interface BotGroupComposerHandle {
   replyToAuthor(authorId: string | null): void;
 }
 
-function focusFromTimeline(input: TextInputInstance | null, onDraftEditing?: () => void) {
-  onDraftEditing?.();
+function focusFromTimeline(input: TextInputInstance | null) {
   if (!input) return;
   if (Platform.OS === 'android' && input.isFocused() && !Keyboard.isVisible()) input.blur();
   input.focus();
@@ -269,6 +268,7 @@ export function BotGroupComposer({
     setCaret(next.caret);
     setForcedSelection({ start: next.caret, end: next.caret });
   };
+  const editTextAndCaret = draftEditAction(applyTextAndCaret);
 
   useIncomingShareComposer({
     destination: incomingShareDestination ?? '',
@@ -290,7 +290,7 @@ export function BotGroupComposer({
 
   const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
     const next = insertBotGroupMention(draft, range, option.label);
-    applyTextAndCaret(next);
+    editTextAndCaret(next);
     setTracked(current => {
       const remaining = retainBotGroupTrackedMentions(draft, next.text, {
         members: mentionMembers,
@@ -313,7 +313,7 @@ export function BotGroupComposer({
         const author = mentionCandidates.find(member => member.botId === authorId);
         const next = botGroupReplyMention(textRef.current, tracked, author);
         if (next) {
-          applyTextAndCaret(next);
+          editTextAndCaret(next);
           setTracked(next.tracked);
         }
       }
@@ -328,7 +328,7 @@ export function BotGroupComposer({
       const current = textRef.current;
       const draft = current && !/\s$/.test(current) ? `${current} ` : current;
       insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
-      focusFromTimeline(inputRef.current, onDraftEditing);
+      focusFromTimeline(inputRef.current);
     },
   }));
 
@@ -585,8 +585,7 @@ export function BotGroupComposer({
       cursorColor={colors.inputCaret}
       selectionColor={colors.inputCaret}
       selection={forcedSelection}
-      onChangeText={(value) => {
-        onDraftEditing?.();
+      onChangeText={draftEditAction((value: string) => {
         onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
         const previous = textRef.current;
@@ -598,7 +597,7 @@ export function BotGroupComposer({
           editStart,
           editEnd,
         }));
-      }}
+      })}
       onSelectionChange={(event) => {
         selectionRef.current = event.nativeEvent.selection;
         setForcedSelection(undefined);
@@ -620,7 +619,7 @@ export function BotGroupComposer({
         {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
           <TextInput
             value={title}
-            onChangeText={value => { onDraftEditing?.(); updateTitle(value); }} onFocus={onDraftEditing}
+            onChangeText={draftEditAction(updateTitle)} onFocus={onDraftEditing}
             maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
             editable={online && hasMembers && !sending}
             placeholder={t('groupChat.composer.titlePlaceholder')}
