@@ -71,7 +71,7 @@ export interface GoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
-  waitingSince: number | null;
+  waitingSince?: number | null;
 }
 
 export interface GoalStatusUpdate {

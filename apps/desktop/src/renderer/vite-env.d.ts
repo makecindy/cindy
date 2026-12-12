@@ -1263,7 +1263,7 @@ interface GoalStatusPayload {
   startedAt: number;
   lastReason: string | null;
   /** waiting(active 子态,等会话外事件)进入等待的时刻(unix ms);非等待 null。 */
-  waitingSince: number | null;
+  waitingSince?: number | null;
 }
 
 type ElectronLocalDbSessionListOptions = {
