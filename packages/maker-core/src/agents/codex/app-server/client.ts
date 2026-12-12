@@ -194,7 +194,7 @@ const NORMALIZE_ORPHAN_OUTPUT_RE =
 
 const DELETE_FAILURE_RE = /^fail to delete session(?::\s*|$)/i;
 const ALREADY_CLOSED_SESSION_RE =
-  /^(?:(?:unexpected server response:\s*)?(?:DELETE returned\s+)?(?:HTTP\s+)?404(?::?\s+(?:Not Found|Unknown session|Session not found))?|Unknown session|Session not found)$/i;
+  /^(?:(?:unexpected server response:\s*)?(?:DELETE returned\s+)?(?:HTTP\s+)?(?:404(?::?\s+(?:Not Found|Unknown session|Session not found))?|410(?::?\s+(?:Gone|Unknown session|Session (?:not found|expired|retired|closed|gone)))?)|Unknown session|Session not found)$/i;
 const CLOSED_CONNECTION_RE = /^(?:connection refused|channel closed|broken pipe|connection reset(?: by peer)?)(?: \(os error \d+\))?$/i;
 const SERVICE_CLOSE_RE = /^(?:fail to close sink|failed to close session)(?::\s*|$)/i;
 const CLOSED_SERVICE_RE = /^(?:channel closed|broken pipe)(?: \(os error \d+\))?$/i;

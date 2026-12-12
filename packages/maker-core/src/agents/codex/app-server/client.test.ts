@@ -941,4 +941,38 @@ describe('AppServerClient stderr classification', () => {
     expect.soft(stderrLines(warn)).toEqual([activeClose]);
     expect(stderrLines(error)).toEqual([tool404, joinError, textJoinError, ioError, deleteForbidden, mismatchedStatus, unknownClose]);
   });
+
+  it('classifies HTTP 410 delete-session responses as debug while keeping 502/500/401 and non-delete 410 loud', () => {
+    const stream = 'rmcp::transport::streamable_http_client';
+    const json = (target: string, message: string, reason: object = {}, level = 'ERROR') =>
+      JSON.stringify({ level, fields: { message, ...reason }, target });
+
+    const benign410Lines = [
+      `ERROR ${stream}: fail to delete session: unexpected server response: DELETE returned HTTP 410 session_id="11111111-2222-3333-4444-555555555555"`,
+      `WARN ${stream}: fail to delete session: HTTP 410 Gone`,
+      `ERROR ${stream}: fail to delete session: HTTP 410: Session retired session_id="fixture"`,
+      json(stream, 'fail to delete session: unexpected server response: DELETE returned HTTP 410', { session_id: 'fixture' }),
+      json(stream, 'fail to delete session', { error: 'DELETE returned HTTP 410 Gone' }),
+    ];
+    for (const line of benign410Lines) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe('debug');
+      expect(classifyStderrLine(line, { closing: true }), line).toBe('debug');
+    }
+
+    const loudCases: ReadonlyArray<readonly [string, 'warn' | 'error']> = [
+      [`ERROR ${stream}: fail to delete session: unexpected server response: DELETE returned HTTP 502 session_id="11111111-2222-3333-4444-555555555555"`, 'error'],
+      [`WARN ${stream}: fail to delete session: HTTP 502 Bad Gateway`, 'warn'],
+      [`WARN ${stream}: fail to delete session: HTTP 500 Internal Server Error`, 'warn'],
+      [`WARN ${stream}: fail to delete session: HTTP 401 Unauthorized`, 'warn'],
+      [`ERROR ${stream}: tools/call failed: HTTP 410 Gone`, 'error'],
+      ['ERROR codex_rmcp_client: fail to delete session: HTTP 410 Gone', 'error'],
+      [json(stream, 'fail to delete session: HTTP 410', { error: 'DELETE returned HTTP 502' }), 'error'],
+      [`ERROR ${stream}: fail to delete session: HTTP 4100`, 'error'],
+      [`ERROR ${stream}: fail to delete session: HTTP 410 unexpected payload`, 'error'],
+    ];
+    for (const [line, expected] of loudCases) {
+      expect(classifyStderrLine(line, { closing: false }), line).toBe(expected);
+      expect(classifyStderrLine(line, { closing: true }), line).toBe(expected);
+    }
+  });
 });
