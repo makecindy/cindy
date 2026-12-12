@@ -19,6 +19,7 @@ import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type { AgentIslandSessionPhase } from '../../../shared/agentIsland';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { getSingleIndexReplacementRoot } from '@/lib/streamingArrayLineage';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
@@ -579,8 +580,33 @@ export function BotStartedTasksFooter({ tasks, replyAccess, hostSessionId, messa
   );
 }
 
+const renderItemsWithoutBotStartedTasks = new WeakSet<readonly RenderItem[]>();
+
 export function attachBotStartedTasks(items: RenderItem[]): RenderItem[] {
-  if (!items.some((item) => item.type === 'bot_started_tasks')) return items;
+  if (items.length === 0 || renderItemsWithoutBotStartedTasks.has(items)) return items;
+  const lineage = getSingleIndexReplacementRoot(items);
+  if (
+    lineage &&
+    renderItemsWithoutBotStartedTasks.has(lineage.root) &&
+    items[lineage.index].type !== 'bot_started_tasks'
+  ) {
+    renderItemsWithoutBotStartedTasks.add(items);
+    return items;
+  }
+  let hasBotStartedTasks = false;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type === 'bot_started_tasks') {
+      hasBotStartedTasks = true;
+      break;
+    }
+  }
+  if (!hasBotStartedTasks) {
+    renderItemsWithoutBotStartedTasks.add(items);
+    if (lineage && lineage.root[lineage.index]?.type !== 'bot_started_tasks') {
+      renderItemsWithoutBotStartedTasks.add(lineage.root);
+    }
+    return items;
+  }
   const result: RenderItem[] = [];
   for (const item of items) {
     if (item.type !== 'bot_started_tasks') { result.push(item); continue; }

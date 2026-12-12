@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { estimatedSessionValueFor } from '@/lib/makerTransport';
@@ -154,9 +155,26 @@ export function useSessionEstimatedAmounts(
         : makerChatStore.subscribe(sessionId, cb),
     [displaySnapshot, enabled, sessionId],
   );
+  const stableStoreSnapshotRef = useRef<{
+    sessionId: string;
+    snapshot: EstimatedValueStoreSnapshot;
+  } | null>(null);
   const getSnapshot = useCallback<() => EstimatedValueStoreSnapshot | null>(() => {
     if (!enabled || !sessionId) return null;
-    return displaySnapshot ?? makerChatStore.getSnapshot(sessionId);
+    if (displaySnapshot) return displaySnapshot;
+    const live = makerChatStore.getSnapshot(sessionId);
+    const cached = stableStoreSnapshotRef.current;
+    if (
+      cached &&
+      cached.sessionId === sessionId &&
+      cached.snapshot.historyLoaded === live.historyLoaded &&
+      cached.snapshot.hasMoreMessages === live.hasMoreMessages &&
+      isStreamingContentOnlyUpdate(cached.snapshot.messages, live.messages)
+    ) {
+      return cached.snapshot;
+    }
+    stableStoreSnapshotRef.current = { sessionId, snapshot: live };
+    return live;
   }, [displaySnapshot, enabled, sessionId]);
   const storeSnapshot = useSyncExternalStore(subscribeSnapshot, getSnapshot, getSnapshot);
 
