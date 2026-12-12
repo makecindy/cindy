@@ -614,7 +614,7 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     });
   });
 
-  it('keeps the nested list of a yanked list item', () => {
+  it('keeps the nested list of the cursor item when pasting a sibling after it', () => {
     const nestedItem = {
       type: 'listItem',
       content: [
