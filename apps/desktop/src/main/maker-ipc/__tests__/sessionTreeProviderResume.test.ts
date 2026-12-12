@@ -80,4 +80,22 @@ describe('Pi session-tree lazy resume provider route', () => {
     expect(registerSource).not.toContain('providerId: row?.providerId ?? undefined,');
     expect(registerSource).not.toContain('providerId: inherited.providerId ?? undefined,');
   });
+
+  // Cross-file routing guard (docs/dev-rules/acp-plugin-harness.md §2, §6):
+  // restorePluginPageSession seeds options from buildCreateOptsForQueuedSession, which collapses
+  // plugin engines ('acp') to 'claude-code' and omits providerId. Passing those options straight
+  // to bootstrapSession cold-starts an ACP companion as Claude Code and breaks subsequent turns.
+  it('reconciles cold plugin-page restore options against DB before bootstrapping', () => {
+    const pageRestore = sourceBetween(
+      'const pageSessionId = grant.sessionId;',
+      "if (session.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');",
+    );
+    const reconcileIdx = pageRestore.indexOf('await reconcileCreateOptsAgainstDb(id, co);');
+    const stderrIdx = pageRestore.indexOf('buildCreateOptsWithStderr(');
+    const bootstrapIdx = pageRestore.indexOf('bootstrapSession(');
+    expect(pageRestore).toContain('reconcileCreateOpts:');
+    expect(reconcileIdx).toBeGreaterThanOrEqual(0);
+    expect(stderrIdx).toBeGreaterThan(reconcileIdx);
+    expect(bootstrapIdx).toBeGreaterThan(reconcileIdx);
+  });
 });
