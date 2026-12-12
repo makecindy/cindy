@@ -16,12 +16,16 @@ import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
+import { CODE_HIGHLIGHT_LIMITS, codeLanguageForFile, syntaxColorKey, tokenizeCode, type CodeToken } from "./codeHighlight";
+
 export function TextDocumentPreview({
   text,
+  fileName,
   initialLine,
   testID,
 }: {
   text: string;
+  fileName: string;
   testID?: string;
   initialLine?: number | null;
 }) {
@@ -36,10 +40,26 @@ export function TextDocumentPreview({
   const scrollToLine = (index: number) => {
     void list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: false });
   };
-  const initialPosition = useRef<{ text: string; line?: number | null } | null>(
-    null,
-  );
   const { lines, truncated } = useMemo(() => splitTextPreviewLines(text), [text]);
+  const highlighted = useMemo(() => {
+    if (truncated || text.length > CODE_HIGHLIGHT_LIMITS.maxSource) return undefined;
+    const language = codeLanguageForFile(fileName);
+    if (!language) return undefined;
+
+    const rows: CodeToken[][] = [[]];
+    let row = rows[0]!;
+    for (const token of tokenizeCode(lines.join("\n"), language)) {
+      const parts = token.text.split("\n");
+      for (const [index, part] of parts.entries()) {
+        if (index > 0) {
+          row = [];
+          rows.push(row);
+        }
+        if (part) row.push({ kind: token.kind, text: part });
+      }
+    }
+    return rows;
+  }, [fileName, lines, text.length, truncated]);
   const hits = useMemo(
     () =>
       query
@@ -63,20 +83,32 @@ export function TextDocumentPreview({
       ref={list}
       testID={testID}
       data={lines}
+      extraData={{ wrap, numbers, highlighted, currentHit: hits[match], colors }}
       keyExtractor={(_, index) => String(index)}
-      onLoad={() => {
-        if (
-          initialPosition.current?.text === text &&
-          initialPosition.current.line === initialLine
-        )
-          return;
-        initialPosition.current = { text, line: initialLine };
-        if (initialLine && initialLine > 0 && initialLine <= lines.length)
-          scrollToLine(initialLine - 1);
-      }}
+      initialScrollIndex={initialLine && initialLine > 0 && initialLine <= lines.length ? initialLine - 1 : undefined}
       contentContainerStyle={{ padding: spacing.md }}
       style={{ flex: 1 }}
-      renderItem={({ item, index }) => (
+      renderItem={({ item, index }) => {
+        const content = (
+          <Text
+            selectable
+            style={{
+              color: colors.textPrimary,
+              fontFamily: monoFont,
+              ...textStyles.bodySmall,
+              ...(wrap ? { flex: 1 } : {}),
+            }}
+          >
+            {item && highlighted ? highlighted[index]?.map((token, position) =>
+              token.kind === 'plain' ? token.text : (
+                <Text key={position} style={{ color: colors[syntaxColorKey[token.kind]] }}>
+                  {token.text}
+                </Text>
+              ),
+            ) : item || " "}
+          </Text>
+        );
+        return (
         <View
           style={{
             flexDirection: "row",
@@ -99,19 +131,10 @@ export function TextDocumentPreview({
               {index + 1}
             </Text>
           ) : null}
-          <Text
-            selectable
-            style={{
-              color: colors.textPrimary,
-              fontFamily: monoFont,
-              ...textStyles.bodySmall,
-              ...(wrap ? { flex: 1 } : {}),
-            }}
-          >
-            {item || " "}
-          </Text>
+          {wrap ? content : <ScrollView horizontal directionalLockEnabled style={{ flex: 1 }}>{content}</ScrollView>}
         </View>
-      )}
+        );
+      }}
     />
   );
   return (
@@ -204,13 +227,7 @@ export function TextDocumentPreview({
           {t("groupChat.server.attachmentPreviewTruncated")}
         </Text>
       ) : null}
-      {wrap ? (
-        reader
-      ) : (
-        <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
-          {reader}
-        </ScrollView>
-      )}
+      {reader}
     </View>
   );
 }
