@@ -345,9 +345,68 @@ export interface MobileSessionAgentSwitchResult {
   deferred?: boolean;
 }
 
+export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';
+
+export interface CreateSessionAndEnqueueModelRoute {
+  routeId: string;
+  isSourceRoute?: boolean;
+  taskEffort?: string;
+  hasImages?: boolean;
+  keptModelName?: string;
+}
+
+export interface CreateSessionAndEnqueueWorktree {
+  workingDir: string;
+  baseRepo?: string;
+  sourceBranch?: string;
+  recoveryKey?: string;
+}
+
+export interface CreateSessionAndEnqueueRequest {
+  id: string;
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  workingDir?: string;
+  projectDir?: string;
+  workspaceKind?: 'project' | 'dialogue';
+  title?: string;
+  effort?: string;
+  displayReasoning?: string;
+  permissionMode?: string;
+  providerId?: string;
+  planMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
+  deferRuntimeStart?: boolean;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  agentDeviceId?: string;
+  remoteHostId?: string;
+  modelRoute?: CreateSessionAndEnqueueModelRoute;
+  worktree?: CreateSessionAndEnqueueWorktree;
+  orcaEnable?: Record<string, unknown>;
+  firstMessage: Record<string, unknown>;
+  enqueueOpts?: { sendAtMs?: number };
+}
+
+export interface CreateSessionAndEnqueueResult {
+  status: 'accepted' | 'archived' | 'deleted';
+  sessionId: string;
+  agentKind?: string;
+  workDir?: string;
+  session?: Record<string, unknown>;
+  projection?: Record<string, unknown>;
+  worktreeProvisioning?: boolean;
+  worktreeFallbackToBaseDir?: boolean;
+  modelRouteApplied?: boolean;
+  resolvedModelRoute?: Record<string, unknown>;
+  orcaApplied?: boolean;
+  orcaError?: string;
+}
+
 export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'ghosts:composer-list',
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:get-capabilities',
   'maker:provider:list',
   'local-db:sessions:get',

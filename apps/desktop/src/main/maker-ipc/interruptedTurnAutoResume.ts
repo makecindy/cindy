@@ -10,7 +10,11 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
+import {
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  UPSTREAM_SERVER_ERROR_REASON,
+} from '@cindy/maker-shared/error-redaction';
 
 export interface InterruptedTurnErrorSignals {
   errorInstanceId?: string;
@@ -242,6 +246,16 @@ export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals)
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
   if (isAcpTransientModelCatalogError(signals)) return ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
+  if (
+    signals.codexErrorInfo === 'cyberPolicy' ||
+    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
+    signals.sdkError === 'content_filter' ||
+    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', signals.reason)
+  ) {
+    return typeof signals.reason === 'string' && isProviderSafetyRefusalError('', signals.reason)
+      ? signals.reason
+      : PROVIDER_SAFETY_REFUSAL_REASON;
+  }
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
 }
 
