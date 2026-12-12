@@ -2,7 +2,7 @@ import { app, type WebContents } from 'electron';
 
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { pluginAuthorOwnerKey } from '../plugin-author/host.js';
+import { pluginAuthorOrganizationScope } from '../plugin-author/host.js';
 import { startInstalledPublish, installedPublishNetwork, captureInstalledPublisher } from './startInstalledPublishCore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, onAuthStateChange, refresh } from '../authManager.js';
@@ -293,7 +293,8 @@ export async function startInstalledPluginPublish(
     },
     start: (file, binding) => startPluginPublish(file, requester, { ...binding, network: installedPublishNetwork(assertCurrent, publisher, {
       fetch: serverApiFetch, pluginBaseUrl: () => getClientEndpoint('pluginApiBaseUrl'), authBaseUrl: () => getClientEndpoint('authApiBaseUrl'),
-      clientVersion: () => app.getVersion(), ownerKey: pluginAuthorOwnerKey, audience: publisherAudience(orgSlug), publisher: deps => new PluginPublisherApi(deps),
+      clientVersion: () => app.getVersion(), ownerKey: () => pluginAuthorOrganizationScope()?.lease ?? null,
+      audience: publisherAudience(orgSlug), publisher: deps => new PluginPublisherApi(deps),
     }) }),
     release: releasePreparedContribution,
   });
