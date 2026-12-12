@@ -55,7 +55,7 @@ async function fixture(context, gitSnapshot, options) {
   }
 }
 
-async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
+async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover, admission } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   configureUserDataDir(root);
@@ -157,7 +157,7 @@ async function startFixture(t, gitSnapshot, { silentStopEnabled = true, rollover
     codexProxyAuthInjectionState: () => null, log: { ...logger, debug() {} },
   });
   const goal = createHostGoalRuntime({
-    input: queue, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot,
+    admission, input: queue, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot,
     ownerStamp: () => stamp, isReady: () => true, logger, insertMessage,
     pendingHandoff,
     getDefaults: () => ({ maxTurns: 3, budgetTokens: null, noProgressLimit: 3 }),
@@ -926,3 +926,28 @@ for (const boundary of ['while the ended writer waits', 'inside the ended UPDATE
     assert.equal(f.pushes.length, pushes);
   });
 }
+
+test('goal controls bind the original writer through pause, edit, recovery and clear', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  const f = await fixture(t, undefined, { admission: { profile: 'test', current: () => lease } });
+  const stamp = { dataOwnerId: 'a', ownerGeneration: 1 };
+  assert.equal((await f.set()).status, 200);
+  const original = f.goal.controls(stamp);
+  await original.pause(TASK);
+  assert.equal((await f.read()).body.result.status, 'paused');
+  await original.update({ sessionId: TASK, patch: { objective: 'Updated under original lease' } });
+  lease = makeLease();
+  await assert.rejects(original.clear(TASK), /admission changed/);
+  assert.equal((await f.read()).body.result.objective, 'Updated under original lease');
+  const next = f.goal.controls(stamp);
+  await next.resume(TASK);
+  await next.clear(TASK);
+  assert.equal((await f.read()).body.result, null);
+  lease = null;
+  for (const action of [
+    () => next.clear(TASK), () => next.pause(TASK), () => next.resume(TASK),
+    () => next.update({ sessionId: TASK, patch: { objective: 'retired' } }),
+  ]) await assert.rejects(action, /admission changed/);
+  assert.throws(() => f.goal.controls(stamp), /admission changed/);
+});
