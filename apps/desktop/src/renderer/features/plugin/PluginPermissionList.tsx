@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { GhostManifest, GhostPermissionItem } from '../../../shared/ghost';
 import type { GhostInstallUiPresentation } from '../../../shared/ghostInstallConsent';
-import { pageBrowserFeatureLines, pageBrowserFeatureSummary, permissionItemDetail } from '../../../shared/ghostPermissionDetail';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary, permissionItemDetail, permissionItemTitle, type PluginIdentitySource } from '../../../shared/ghostPermissionDetail';
 import { permissionItemIcon } from './lib/permissionItemIcon';
 import { usePluginDetailChoice } from './PluginDetailRecord';
 
@@ -40,13 +40,13 @@ function pluginDetailPermissionItems(items: readonly GhostPermissionItem[], tool
   });
 }
 
-export function usePluginDetailPermissionFacts(items: readonly GhostPermissionItem[], manifest?: GhostManifest): PluginPermissionFact[] {
+export function usePluginDetailPermissionFacts(items: readonly GhostPermissionItem[], manifest?: GhostManifest, identitySource?: PluginIdentitySource): PluginPermissionFact[] {
   const { t } = useTranslation();
   const tools = manifest && getPluginToolUi(manifest)?.tools;
   const hasConversationPage = tools ? Object.values(tools).some(tool =>
     Boolean(tool.resourceUri) && tool.visibility?.includes('model') !== false,
   ) : false;
-  const facts = usePluginPermissionFacts(pluginDetailPermissionItems(items, tools, hasConversationPage));
+  const facts = usePluginPermissionFacts(pluginDetailPermissionItems(items, tools, hasConversationPage), identitySource);
   const page = facts.find(item => item.key === 'ui:pages');
   if (!manifest || !page) return facts;
 
@@ -79,11 +79,12 @@ export function usePluginDetailPermissionFacts(items: readonly GhostPermissionIt
 
 export function usePluginConsentPermissionFacts(
   items: readonly GhostPermissionItem[], ui?: GhostInstallUiPresentation, view: 'details' | 'overview' | 'capability' = 'details',
+  identitySource?: PluginIdentitySource,
 ): PluginPermissionFact[] {
   const { t, i18n } = useTranslation();
   const overviewOnly = view === 'overview';
   const fullSubjectDetails = view === 'capability';
-  const facts = permissionFacts(items, t, i18n?.language, overviewOnly);
+  const facts = permissionFacts(items, t, i18n?.language, overviewOnly, identitySource);
   const byKey = new Map(items.map(item => [item.key, item]));
   const displayFacts = facts.map(fact => {
     const item = byKey.get(fact.key);
@@ -177,13 +178,13 @@ export function usePluginConsentPermissionFacts(
   return displayFacts.flatMap(fact => fact === related[0] ? [group] : groupedKeys.has(fact.key) ? [] : [fact]);
 }
 
-export function usePluginPermissionFacts(items: readonly GhostPermissionItem[]): PluginPermissionFact[] {
+export function usePluginPermissionFacts(items: readonly GhostPermissionItem[], identitySource?: PluginIdentitySource): PluginPermissionFact[] {
   const { t, i18n } = useTranslation();
-  return permissionFacts(items, t, i18n?.language);
+  return permissionFacts(items, t, i18n?.language, false, identitySource);
 }
 
 function permissionFacts(
-  items: readonly GhostPermissionItem[], t: Translate, language?: string, overviewOnly = false,
+  items: readonly GhostPermissionItem[], t: Translate, language?: string, overviewOnly = false, identitySource?: PluginIdentitySource,
 ): PluginPermissionFact[] {
   const hosts = overviewOnly ? [] : items.filter(item => item.labelKey === 'networkHost' && item.labelArgs?.host);
   const hostText = hosts.map(item => item.labelArgs?.host).join(language?.startsWith('zh') ? '、' : ', ');
@@ -193,7 +194,7 @@ function permissionFacts(
     const detail = overviewOnly ? undefined : permissionItemDetail(item, t);
     return [{
       key: item.key,
-      title: hosts.length > 1 && host ? t('settings.ghosts.perm.networkHosts') : t('settings.ghosts.perm.' + item.labelKey, item.labelArgs),
+      title: hosts.length > 1 && host ? t('settings.ghosts.perm.networkHosts') : permissionItemTitle(item, t, identitySource),
       descriptions: overviewOnly ? [] :
         [hosts.length > 1 && host ? hostText : '', detail, item.detail, ...pageBrowserFeatureLines(item.pageBrowserFeatures, t)].filter((value): value is string => Boolean(value)),
       icon: permissionItemIcon(item),
