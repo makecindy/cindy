@@ -99,6 +99,7 @@ import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
+import { useEffortQuickMenuState, type EffortScrubOutcome } from './useEffortScrubGesture';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
@@ -620,7 +621,6 @@ function UnifiedModelPanelContent({
   }, [sessionAgent]);
   const [flyAnchor, setFlyAnchor] = useState<UnifiedAnchor | null>(null);
   const [flyAnchorEl, setFlyAnchorEl] = useState<HTMLElement | null>(null);
-  const [quickMenu, setQuickMenu] = useState<{ anchor: UnifiedAnchor; element: HTMLElement } | null>(null);
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1525,27 +1525,37 @@ function UnifiedModelPanelContent({
     if (flyAnchor && !flyTarget) closeFlyout();
   }, [closeFlyout, flyAnchor, flyTarget]);
 
+  const quickMenu = useEffortQuickMenuState<UnifiedAnchor>(sameAnchor, {
+    onBeforeOpen: closeFlyout,
+  });
+
   const quickMenuTarget = useMemo(() => {
-    if (!quickMenu) return null;
+    if (!quickMenu.active) return null;
     for (const section of sections) {
       for (const row of section.rows) {
-        if (sameAnchor(row.anchor, quickMenu.anchor)) return row;
+        if (sameAnchor(row.anchor, quickMenu.active.key)) return row;
       }
     }
     return null;
-  }, [quickMenu, sections]);
+  }, [quickMenu.active, sections]);
   useEffect(() => {
-    if (quickMenu && !quickMenuTarget) setQuickMenu(null);
-  }, [quickMenu, quickMenuTarget]);
+    if (quickMenu.active && !quickMenuTarget) quickMenu.close();
+  }, [quickMenu.active, quickMenu.close, quickMenuTarget]);
   const toggleQuickMenu = (anchor: UnifiedAnchor, element: HTMLElement) => {
     if (configurationEnabled !== true || interactionDisabled) return;
-    closeFlyout();
-    setQuickMenu((current) => (current && sameAnchor(current.anchor, anchor) ? null : { anchor, element }));
+    quickMenu.toggle(anchor, element);
+  };
+  const openQuickMenuForScrub = (anchor: UnifiedAnchor, element: HTMLElement, initialPos: number) => {
+    if (configurationEnabled !== true || interactionDisabled) return;
+    quickMenu.openForScrub(anchor, element, initialPos);
+  };
+  const endQuickMenuScrub = (anchor: UnifiedAnchor, outcome: EffortScrubOutcome) => {
+    quickMenu.endScrub(anchor, outcome);
   };
 
   const revealFlyout = (anchor: UnifiedAnchor, element: HTMLElement, toggle = false, force = false) => {
     if ((!configurationEnabled && !force) || interactionDisabled) return;
-    setQuickMenu(null);
+    quickMenu.close();
     if (toggle && sameAnchor(flyAnchor, anchor)) {
       closeFlyout();
       return;
@@ -1664,7 +1674,7 @@ function UnifiedModelPanelContent({
     scrollRef,
     listRef,
     searchRowRef,
-    flyAnchor: flyAnchor ?? quickMenu?.anchor ?? null,
+    flyAnchor: flyAnchor ?? quickMenu.active?.key ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
   });
@@ -2114,7 +2124,13 @@ function UnifiedModelPanelContent({
           onRevealForKeyboard={revealFlyoutForKeyboard}
           {...(pluginEngineFavoritesController ? {
             onQuickConfig: toggleQuickMenu,
-            quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+            quickConfigOpen: quickMenu.isOpen(row.anchor),
+            quickEffortScrub: {
+              onEffortChange: (effort) => pluginEngineFavoritesController.updateFavoriteEffort(row.pluginEngine!, effort),
+              onScrubStart: openQuickMenuForScrub,
+              onScrubMove: quickMenu.updateScrubPos,
+              onScrubEnd: endQuickMenuScrub,
+            },
           } : {})}
         />
       );
@@ -2176,7 +2192,13 @@ function UnifiedModelPanelContent({
         onSelect={() => selectRow(row.anchor, config, starredFavorite, row.entry)}
         {...(configurationEnabled === true && !recentRow ? {
           onQuickConfig: toggleQuickMenu,
-          quickConfigOpen: !!quickMenu && sameAnchor(quickMenu.anchor, row.anchor),
+          quickConfigOpen: quickMenu.isOpen(row.anchor),
+          quickEffortScrub: {
+            onEffortChange: (effort) => applyEffort(row.anchor, row.entry, config, effort),
+            onScrubStart: openQuickMenuForScrub,
+            onScrubMove: quickMenu.updateScrubPos,
+            onScrubEnd: endQuickMenuScrub,
+          },
         } : {})}
         onStar={
           selectionPolicy === 'personalized'
@@ -2817,17 +2839,20 @@ function UnifiedModelPanelContent({
     </div>
   );
   const quickFooter = quickConfig ? <UnifiedQuickConfigFooter leading={quickConfig.leading} /> : null;
-  const quickMenuPopover = quickMenu && quickMenuTarget && !quickMenuTarget.boundPluginOnly && !quickMenuTarget.agentDeviceId
+  const quickMenuPopover = quickMenu.active && quickMenuTarget && !quickMenuTarget.boundPluginOnly && !quickMenuTarget.agentDeviceId
     ? (() => {
+        const activeQuickMenu = quickMenu.active;
         const target = quickMenuTarget;
-        const close = () => setQuickMenu(null);
+        const close = () => quickMenu.closeIf(activeQuickMenu.key);
         if (target.pluginEngine) {
           const pluginTarget = target.pluginEngine;
           return (
             <EffortQuickMenuPopover
-              anchor={quickMenu.element}
+              anchor={activeQuickMenu.element}
               label={`${pluginEngineModelLabel(pluginTarget.row)} ${t('newChat.modelSelector.options')}`}
               className={overlayClassName}
+              scrubbing={activeQuickMenu.scrubbing}
+              scrubbingRef={quickMenu.scrubbingRef}
               onClose={close}
             >
               <EffortQuickMenu
@@ -2840,6 +2865,7 @@ function UnifiedModelPanelContent({
                   : false}
                 speed={null}
                 disabled={interactionDisabled || actionPending}
+                externalDragChannel={quickMenu.dragChannel}
               />
             </EffortQuickMenuPopover>
           );
@@ -2852,9 +2878,11 @@ function UnifiedModelPanelContent({
         const thinkingToggle = config.agent === 'pi' && config.capability?.thinkingToggle === true;
         return (
           <EffortQuickMenuPopover
-            anchor={quickMenu.element}
+            anchor={activeQuickMenu.element}
             label={`${localizedModelName(target.entry.displayName, t)} ${t('newChat.modelSelector.options')}`}
             className={overlayClassName}
+            scrubbing={activeQuickMenu.scrubbing}
+            scrubbingRef={quickMenu.scrubbingRef}
             onClose={close}
           >
             <EffortQuickMenu
@@ -2874,6 +2902,7 @@ function UnifiedModelPanelContent({
                 interactionDisabled ||
                 !!isRouteDisabled?.(target.entry.providerId, config.wireModelId ?? target.entry.modelId, config.agent)
               }
+              externalDragChannel={quickMenu.dragChannel}
             />
           </EffortQuickMenuPopover>
         );

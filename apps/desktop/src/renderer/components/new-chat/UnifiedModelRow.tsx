@@ -21,6 +21,7 @@ import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { ModelSourceDetails } from './ModelSourceDetails';
 import { RowQuickConfigButton } from './EffortQuickMenu';
+import type { EffortScrubOutcome, EffortWriteResult } from './useEffortScrubGesture';
 
 import { agentOptionOf } from './agentOptions';
 import { ModelIconMark } from './ModelSelector';
@@ -65,6 +66,7 @@ export function UnifiedModelRow({
   onSelect,
   onQuickConfig,
   quickConfigOpen = false,
+  quickEffortScrub,
   onStar,
   onRevealForKeyboard,
   priceDisplay,
@@ -103,6 +105,12 @@ export function UnifiedModelRow({
   onSelect: (element: HTMLElement) => void;
   onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   quickConfigOpen?: boolean;
+  quickEffortScrub?: {
+    onEffortChange: (effort: Effort) => EffortWriteResult;
+    onScrubStart: (anchor: UnifiedAnchor, element: HTMLElement, initialPos: number) => void;
+    onScrubMove: (pos: number) => void;
+    onScrubEnd: (anchor: UnifiedAnchor, outcome: EffortScrubOutcome) => void;
+  };
   onStar?: () => void;
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   priceDisplay?: UnifiedRowPriceDisplay;
@@ -139,12 +147,23 @@ export function UnifiedModelRow({
   const tripleTitle = config && engineOption ? `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
   }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined;
-  const quickConfigurable = !measurementOnly && !!onQuickConfig && customizable && !paymentRequired &&
-    configurationEnabled === true && config && (
-      config.fastCapable ||
-      (config.efforts.length > 1 && !!config.effort &&
-        !(config.agent === 'pi' && config.capability?.thinkingToggle === true))
-    );
+  const effortScrubCapable =
+    !measurementOnly &&
+    customizable &&
+    !paymentRequired &&
+    configurationEnabled === true &&
+    !!config &&
+    config.efforts.length > 1 &&
+    !!config.effort &&
+    !(config.agent === 'pi' && config.capability?.thinkingToggle === true);
+  const quickConfigurable =
+    !measurementOnly &&
+    !!onQuickConfig &&
+    customizable &&
+    !paymentRequired &&
+    configurationEnabled === true &&
+    !!config &&
+    (config.fastCapable || effortScrubCapable);
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -311,21 +330,24 @@ export function UnifiedModelRow({
     </>
   );
   const showCustomize = !!configurationEnabled && customizable;
-  const tripleContent = config && engineOption ? (
-    <>
-      {measurementOnly
-        ? <span className="h-3 w-3 shrink-0" />
-        : <engineOption.Mark size={12} className="shrink-0" />}
-      {configurationEnabled === true && config.effort && (
-        <span className="truncate">
-          {(narrowLayout ? compactEffortLabelOf ?? effortLabelOf : effortLabelOf)(config.agent, config.effort)}
-        </span>
-      )}
-      {configurationEnabled === true && config.fast && (measurementOnly
-        ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
-        : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
-    </>
-  ) : pluginMark;
+  const renderTripleContent = (displayEffort: Effort | null) => {
+    const shownEffort = displayEffort ?? config?.effort ?? null;
+    return config && engineOption ? (
+      <>
+        {measurementOnly
+          ? <span className="h-3 w-3 shrink-0" />
+          : <engineOption.Mark size={12} className="shrink-0" />}
+        {configurationEnabled === true && shownEffort && (
+          <span className="truncate">
+            {(narrowLayout ? compactEffortLabelOf ?? effortLabelOf : effortLabelOf)(config.agent, shownEffort)}
+          </span>
+        )}
+        {configurationEnabled === true && config.fast && (measurementOnly
+          ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
+          : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
+      </>
+    ) : pluginMark;
+  };
   const routeDetails = (
     <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
       {quickConfigurable ? (
@@ -336,12 +358,21 @@ export function UnifiedModelRow({
           aria-label={`${t('newChat.modelSelector.options')} · ${tripleTitle}`}
           data-unified-triple
           disabled={interactionDisabled}
+          effortScrub={effortScrubCapable && quickEffortScrub && config ? {
+            efforts: config.efforts,
+            effort: config.effort,
+            recommended: config.capability?.defaultEffort ?? null,
+            onEffortChange: quickEffortScrub.onEffortChange,
+            onScrubStart: (element, initialPos) => quickEffortScrub.onScrubStart(anchor, element, initialPos),
+            onScrubMove: quickEffortScrub.onScrubMove,
+            onScrubEnd: (outcome) => quickEffortScrub.onScrubEnd(anchor, outcome),
+          } : null}
           onClick={(event) => {
             event.stopPropagation();
             onQuickConfig?.(anchor, event.currentTarget);
           }}
         >
-          {tripleContent}
+          {({ displayEffort }) => renderTripleContent(displayEffort)}
         </RowQuickConfigButton>
       ) : (
         <span
@@ -349,7 +380,7 @@ export function UnifiedModelRow({
           data-unified-triple
           className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
         >
-          {tripleContent}
+          {renderTripleContent(null)}
         </span>
       )}
       {paymentRequiredUnlock}
