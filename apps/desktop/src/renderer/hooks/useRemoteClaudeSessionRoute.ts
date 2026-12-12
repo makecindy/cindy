@@ -33,6 +33,7 @@ const listenersByKey = new Map<string, Set<(r: RemoteClaudeSessionRoute | null) 
 const activeTargetByKey = new Map<string, ActiveRouteTarget>();
 const linkListeners = new WeakMap<object, { refs: number; detach: () => void }>();
 let cacheOwner = getDataOwnerGeneration();
+let disconnectEpoch = 0;
 
 function cacheKey(owner: DataOwnerGeneration, deviceId: string, sessionId: string): string {
   return `${owner.dataOwnerId ?? ''}\u0000${owner.generation}\u0000${deviceId}\u0000${sessionId}`;
@@ -55,6 +56,7 @@ function ensureCacheOwnerCurrent(): void {
   deviceResetEpoch.clear();
   inFlightByKey.clear();
   unsupportedUntilByDevice.clear();
+  disconnectEpoch = 0;
 }
 
 function applyRoute(key: string, next: RemoteClaudeSessionRoute | null): void {
@@ -104,6 +106,7 @@ export function resetRemoteClaudeSessionRouteCacheForTest(): void {
   listenersByKey.clear();
   activeTargetByKey.clear();
   cacheOwner = getDataOwnerGeneration();
+  disconnectEpoch = 0;
 }
 
 function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGeneration): void {
@@ -115,6 +118,7 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
   if ((routeByKey.has(key) && !staleKeys.has(key)) || inFlightByKey.has(key)) return;
   const requestRevision = revisionByKey.get(key) ?? 0;
   const requestDeviceEpoch = deviceResetEpoch.get(deviceId) ?? 0;
+  const requestDisconnectEpoch = disconnectEpoch;
   const promise = window.electronAPI.deviceLink
     .invoke(deviceId, ROUTE_GET_CHANNEL, [sessionId])
     .then((persisted) => {
@@ -122,13 +126,18 @@ function fetchRoute(deviceId: string, sessionId: string, owner: DataOwnerGenerat
       ensureCacheOwnerCurrent();
       if ((deviceResetEpoch.get(deviceId) ?? 0) !== requestDeviceEpoch) return;
       if ((revisionByKey.get(key) ?? 0) !== requestRevision) return;
+      const disconnected = disconnectEpoch !== requestDisconnectEpoch;
+      const hasListeners = (listenersByKey.get(key)?.size ?? 0) > 0;
+      if (disconnected && !hasListeners) return;
       applyRoute(key, isRoute(persisted) ? persisted : null);
+      if (disconnected || !hasListeners) staleKeys.add(key);
     })
     .catch((err: unknown) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       ensureCacheOwnerCurrent();
       if ((deviceResetEpoch.get(deviceId) ?? 0) !== requestDeviceEpoch) return;
       if ((revisionByKey.get(key) ?? 0) !== requestRevision) return;
+      if (disconnectEpoch !== requestDisconnectEpoch) return;
       const unsupported =
         extractIpcError(err)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
         || (err instanceof Error && /\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]/.test(err.message));
@@ -181,6 +190,7 @@ function retainLinkListeners(api: DeviceLinkApi): () => void {
         refetchActiveRoutesForDevice(null);
       } else {
         ensureCacheOwnerCurrent();
+        disconnectEpoch += 1;
         for (const cachedKey of routeByKey.keys()) staleKeys.add(cachedKey);
       }
     });

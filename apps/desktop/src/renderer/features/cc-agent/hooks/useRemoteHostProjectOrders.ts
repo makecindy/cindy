@@ -388,12 +388,10 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged?.(({ status }) => {
       if (cancelled) return;
+      invalidateCachedRemoteOrders(null);
       if (status === 'online') {
         for (const deviceId of ids) fence.noteLiveUpdate(deviceId);
-        invalidateCachedRemoteOrders(null);
         void load(1);
-      } else {
-        getRemoteOrderCache()?.clear();
       }
     });
     return () => {

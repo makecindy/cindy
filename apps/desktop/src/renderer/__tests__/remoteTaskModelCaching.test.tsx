@@ -1000,6 +1000,11 @@ describe('remote task model caching and loading avoidance', () => {
     });
     await waitFor(() => expect(first.result.current).toBe('gateway'));
     invoke.mockResolvedValueOnce('subscription');
+    const probeAfterOffline = renderHook(() => useRemoteClaudeSessionRoute('dev-studio', 'sess-a'));
+    await waitFor(() => expect(probeAfterOffline.result.current).toBe('subscription'));
+    probeAfterOffline.unmount();
+
+    invoke.mockResolvedValueOnce('subscription');
     act(() => {
       onStatusChanged?.({ status: 'online' });
     });
@@ -1017,7 +1022,7 @@ describe('remote task model caching and loading avoidance', () => {
     view.rerender(<RouteProbe sessionId="sess-a" />);
     expect(frames[0]).toEqual({ sessionId: 'sess-a', route: 'subscription' });
     const readsAfterWarm = invoke.mock.calls.filter(([, ch]) => ch === 'maker:claude-session-route:get').length;
-    expect(readsAfterWarm).toBe(7);
+    expect(readsAfterWarm).toBe(8);
 
     const previousOwner = getDataOwnerGeneration();
     invoke.mockImplementation(() => new Promise(() => {}));
@@ -1042,6 +1047,7 @@ describe('remote task model caching and loading avoidance', () => {
       .mockImplementationOnce(() => new Promise((res) => { resolveStale = res; }))
       .mockImplementationOnce(() => new Promise((res) => { resolveFresh = res; }));
     let onPeerReset: ((event: { deviceId: string }) => void) | null = null;
+    let onStatusChanged: ((event: { status: string }) => void) | null = null;
     installElectronApi({
       invoke,
       onRemotePush: () => () => {},
@@ -1052,7 +1058,12 @@ describe('remote task model caching and loading avoidance', () => {
         };
       },
       onPeerLinkReopened: () => () => {},
-      onStatusChanged: () => () => {},
+      onStatusChanged: (cb: (event: { status: string }) => void) => {
+        onStatusChanged = cb;
+        return () => {
+          onStatusChanged = null;
+        };
+      },
     });
 
     const first = renderHook(() => useRemoteHostProjectOrders(['dev-studio']));
@@ -1101,7 +1112,45 @@ describe('remote task model caching and loading avoidance', () => {
       invoke.mock.calls.filter(([, ch]) => ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
     ).toHaveLength(2);
 
+    let resolvePreDisconnect!: (value: unknown) => void;
+    invoke
+      .mockImplementationOnce(() => new Promise((res) => { resolvePreDisconnect = res; }))
+      .mockResolvedValueOnce({
+        authoritative: true,
+        available: true,
+        manualProjectOrder: ['local:/proj-post-disconnect'],
+        projectOrder: 'custom',
+      });
+    act(() => {
+      onPeerReset?.({ deviceId: 'dev-studio' });
+    });
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([, ch]) => ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
+      ).toHaveLength(3),
+    );
+    act(() => {
+      onStatusChanged?.({ status: 'offline' });
+    });
     first.unmount();
     second.unmount();
+    await act(async () => {
+      resolvePreDisconnect({
+        authoritative: true,
+        available: true,
+        manualProjectOrder: ['local:/proj-pre-disconnect'],
+        projectOrder: 'custom',
+      });
+      await Promise.resolve();
+    });
+
+    const third = renderHook(() => useRemoteHostProjectOrders(['dev-studio']));
+    await waitFor(() =>
+      expect(third.result.current.orders.get('dev-studio')?.manualProjectOrder).toEqual(['local:/proj-post-disconnect']),
+    );
+    expect(
+      invoke.mock.calls.filter(([, ch]) => ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
+    ).toHaveLength(4);
+    third.unmount();
   });
 });
