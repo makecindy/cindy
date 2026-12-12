@@ -8676,7 +8676,7 @@ describe('codex proxy host', () => {
   it.each([
     'https://api.minimaxi.com/v1',
     'https://api.minimax.io/v1/',
-  ])('clamps MiniMax Responses xhigh effort to high for %s', async (baseUrl) => {
+  ])('normalizes MiniMax Responses effort and replayed Codex tools for %s', async (baseUrl) => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');
     const { setCustomProviders } = await import('../active-catalog.js');
@@ -8702,10 +8702,14 @@ describe('codex proxy host', () => {
     setSessionProvider('session-minimax', 'renamed-minimax');
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
+    const collaboration = { type: 'namespace', name: 'collaboration', tools: [{ type: 'function', name: 'followup_task' }] };
+    const historical = { type: 'additional_tools', role: 'developer', id: 'old-tools', tools: [collaboration] };
+    const user = { role: 'user', content: 'hello' };
     let current: unknown = {
       model: 'MiniMax-M3',
       reasoning: { effort: 'xhigh', summary: 'auto' },
-      input: [{ role: 'user', content: 'hello' }],
+      tools: [collaboration],
+      input: [historical, user],
     };
     const ctx = {
       method: 'POST',
@@ -8720,7 +8724,8 @@ describe('codex proxy host', () => {
     expect(current).toEqual({
       model: 'MiniMax-M3',
       reasoning: { effort: 'high' },
-      input: [{ role: 'user', content: 'hello' }],
+      tools: [collaboration],
+      input: [{ ...historical, tools: [] }, user],
     });
 
     let supportedEffort: unknown = {
