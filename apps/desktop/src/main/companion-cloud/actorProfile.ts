@@ -17,11 +17,16 @@ export async function publishCompanionActorProfile(input: {
   profile: { displayName: string; avatar: string | null };
   keepCloudAvatar: boolean;
   assertCurrent(): void;
+  settle?: () => Promise<void>;
   api: CompanionApi;
   readAvatar(url: string): Promise<{ buffer: Buffer; mimeType: string }>;
   uploadAvatar(image: { buffer: Buffer; mimeType: string }): Promise<string>;
 }) {
   const { actor, profile } = input;
+  const guard = async () => {
+    await input.settle?.();
+    input.assertCurrent();
+  };
   let source = actor.avatarSource ?? null;
   let avatar = actor.avatar ?? null;
   if (!input.keepCloudAvatar) {
@@ -29,14 +34,15 @@ export async function publishCompanionActorProfile(input: {
     source = saved?.startsWith('cindy-media://') ? createHash('sha256').update(saved).digest('hex') : null;
     avatar = source && actor.avatarSource === source ? avatar : saved || null;
     if (source && actor.avatarSource !== source) {
+      await guard();
       const media = await input.readAvatar(saved!);
       if (media.buffer.length > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(media.mimeType))
         throw new Error('INVALID_AVATAR');
-      input.assertCurrent();
+      await guard();
       avatar = await input.uploadAvatar(media);
     }
   }
-  input.assertCurrent();
+  await guard();
   if (actor.name === profile.displayName && (actor.avatar ?? null) === avatar && (actor.avatarSource ?? null) === source) return;
   await input.api(`/actors/${actor.id}/profile`, 'POST', { name: profile.displayName, avatar, avatarSource: source });
   Object.assign(actor, { name: profile.displayName, avatar, avatarSource: source });
