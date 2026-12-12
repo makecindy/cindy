@@ -537,6 +537,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   rsbBrowserBridge: {
+    retention: (input: import('../shared/rsbBrowserBridge').BrowserRetentionRequest): Promise<import('../shared/rsbBrowserBridge').BrowserRetentionResult> =>
+      ipcRenderer.invoke('rsb-browser-bridge:retention', input),
     reportPreviewOpener: (input: import('../shared/rsbBrowserBridge').RsbFilePreviewReportPayload): Promise<unknown> =>
       ipcRenderer.invoke('rsb-browser-bridge:report-file-preview-opener', input),
     report: (input: {

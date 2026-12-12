@@ -25,6 +25,7 @@ import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
+import { BrowserRetentionControl } from './BrowserRetentionControl';
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
 import { useBrowserComment } from './useBrowserComment';
@@ -385,6 +386,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         onOverlayOpenChange={setChromeOverlayOpen}
         onRestorePageFocus={isNativePopup ? restoreNativePageFocus : undefined}
       />
+      {!isNativePopup && <BrowserRetentionControl sessionId={sessionId} tabId={tabId} />}
       <div
         ref={slotRef}
         className="relative min-h-0 flex-1 overflow-hidden"
@@ -496,12 +498,14 @@ function BrowserCrashBanner({
   onForceKill,
 }: {
   reason: string;
-  cause?: 'resource-memory';
+  cause?: 'resource-memory' | 'resource-cpu';
   onRecover: () => void;
   onForceKill?: () => void;
 }) {
   const { t } = useTranslation();
   const titleKey =
+    reason === 'capacity-protected' ? 'rightSidebar.browser.retention.capacityTitle' :
+    cause === 'resource-cpu' ? 'rightSidebar.browser.retention.cpuStopped' :
     cause === 'resource-memory'
       ? 'rightSidebar.browser.crash.resourceKilledTitle'
       : reason === 'navigation-loop'
@@ -510,6 +514,8 @@ function BrowserCrashBanner({
           ? 'rightSidebar.browser.crash.unresponsiveTitle'
           : 'rightSidebar.browser.crash.crashedTitle';
   const descKey =
+    reason === 'capacity-protected' ? 'rightSidebar.browser.retention.capacityHint' :
+    cause === 'resource-cpu' ? 'rightSidebar.browser.retention.cpuStoppedHint' :
     cause === 'resource-memory'
       ? 'rightSidebar.browser.crash.resourceKilledDesc'
       : reason === 'navigation-loop'
@@ -520,7 +526,7 @@ function BrowserCrashBanner({
   return (
     <div className="modal-scrim absolute inset-0 z-raised flex items-center justify-center">
       <ErrorNotice className="modal-panel max-w-xs" message={t(titleKey)} description={t(descKey)} actions={<>
-          <Button size="sm" compact type="button" onClick={onRecover}>
+          <Button size="sm" compact type="button" onClick={onRecover} disabled={reason === 'capacity-protected'}>
             <RotateCw size={12} strokeWidth={2.5} />
             {t('rightSidebar.browser.crash.reload')}
           </Button>

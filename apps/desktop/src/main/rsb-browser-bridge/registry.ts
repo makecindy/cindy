@@ -16,6 +16,7 @@ export interface TabRecord {
 export interface TabRegistryOptions {
   lookupWebContents: WebContentsLookup;
   logger: RegistryLogger;
+  retentionAllowed?: () => boolean;
 }
 
 export type PinChangeListener = (tabId: string, pinned: boolean) => void;
@@ -25,6 +26,45 @@ export class TabRegistry {
   private readonly previewTargets = new Map<string, { webContentsId: number; visible: boolean }>();
   private readonly records = new Map<string, TabRecord>();
   private readonly pinned = new Set<string>();
+  private readonly retained = new Map<string, number>();
+  private readonly revokedGuests = new Set<number>();
+  private readonly retentionInvalidatedListeners = new Set<(record: TabRecord) => void>();
+
+  onRetentionInvalidated(listener: (record: TabRecord) => void): () => void {
+    this.retentionInvalidatedListeners.add(listener);
+    return () => { this.retentionInvalidatedListeners.delete(listener); };
+  }
+
+  revokeRetentions(): void {
+    for (const record of this.records.values()) {
+      this.revokedGuests.add(record.webContentsId);
+      for (const listener of this.retentionInvalidatedListeners) listener(record);
+    }
+    this.retained.clear();
+  }
+
+  private readonly lifecycle: Array<{ tabId: string; webContentsId: number; reason: string }> = [];
+
+  lifecycleSnapshot() { return this.lifecycle.map((entry) => ({ ...entry })); }
+
+  isRetained(tabId: string): boolean {
+    const record = this.records.get(tabId);
+    return !!record && this.retained.get(tabId) === record.webContentsId;
+  }
+
+  setRetained(sessionId: string, tabId: string, webContentsId: number, retained: boolean): boolean {
+    const record = this.records.get(tabId);
+    if (this.opts.retentionAllowed?.() === false || this.revokedGuests.has(webContentsId)) throw new Error('RETENTION_REVOKED');
+    if (!record || record.sessionId !== sessionId || record.webContentsId !== webContentsId || !this.getWebContentsByTabId(tabId)) {
+      throw new Error('RETENTION_TARGET_CHANGED');
+    }
+    if (retained) {
+      if (!this.retained.has(tabId) && this.retained.size >= 5) throw new Error('RETENTION_CAPACITY');
+      this.retained.set(tabId, webContentsId);
+    } else this.retained.delete(tabId);
+    return this.isRetained(tabId);
+  }
+
   private readonly manualPins = new Set<string>();
   private readonly pinLeases = new Map<string, Set<symbol>>();
   private readonly destroyedCleanup = new Map<string, () => void>();
@@ -34,9 +74,15 @@ export class TabRegistry {
   constructor(private readonly opts: TabRegistryOptions) {}
 
   report(record: TabRecord): void {
+    const previous = this.records.get(record.tabId);
+    if (previous && previous.sessionId !== record.sessionId) throw new Error('TAB_SOURCE_MISMATCH');
+    if (previous && previous.webContentsId !== record.webContentsId) this.release(record.tabId, previous.webContentsId, 'guest-replaced');
     this.detachDestroyedListener(record.tabId);
     this.records.set(record.tabId, record);
     this.attachDestroyedListener(record);
+    if (previous && previous.webContentsId !== record.webContentsId) {
+      this.firePinChange(record.tabId, this.isPinned(record.tabId));
+    }
     this.notifyReport(record);
   }
 
@@ -71,7 +117,7 @@ export class TabRegistry {
     return () => this.reportListeners.delete(listener);
   }
 
-  release(tabId: string, expectedWebContentsId?: number): void {
+  release(tabId: string, expectedWebContentsId?: number, reason = 'explicit-release'): void {
     const record = this.records.get(tabId);
     if (!record) return;
     if (
@@ -85,6 +131,10 @@ export class TabRegistry {
       });
       return;
     }
+    this.lifecycle.push({ tabId, webContentsId: record.webContentsId, reason });
+    if (this.lifecycle.length > 100) this.lifecycle.shift();
+    this.retained.delete(tabId);
+    this.revokedGuests.delete(record.webContentsId);
     this.detachDestroyedListener(tabId);
     this.records.delete(tabId);
     this.manualPins.delete(tabId);
@@ -105,7 +155,7 @@ export class TabRegistry {
       }
     }
     for (const tabId of dropped) {
-      this.release(tabId);
+      this.release(tabId, undefined, 'reconcile');
     }
     return {
       dropped,
@@ -148,7 +198,7 @@ export class TabRegistry {
     if (!record) return null;
     const wc = this.opts.lookupWebContents(record.webContentsId);
     if (!wc || wc.isDestroyed()) {
-      this.release(tabId);
+      this.release(tabId, record.webContentsId, 'guest-destroyed');
       return null;
     }
     return wc;
@@ -223,13 +273,23 @@ export class TabRegistry {
     const onDestroyed = () => {
       const current = this.records.get(record.tabId);
       if (current && current.webContentsId === record.webContentsId) {
-        this.release(record.tabId);
+        this.release(record.tabId, record.webContentsId, 'guest-destroyed');
       }
     };
+    const onProcessGone = () => {
+      const current = this.records.get(record.tabId);
+      if (current?.webContentsId !== record.webContentsId) return;
+      this.retained.delete(record.tabId);
+      this.lifecycle.push({ tabId: record.tabId, webContentsId: record.webContentsId, reason: 'guest-crashed' });
+      if (this.lifecycle.length > 100) this.lifecycle.shift();
+      for (const listener of this.retentionInvalidatedListeners) listener(current);
+    };
     wc.once('destroyed', onDestroyed);
+    wc.on('render-process-gone', onProcessGone);
     this.destroyedCleanup.set(record.tabId, () => {
       try {
         wc.removeListener('destroyed', onDestroyed);
+        wc.removeListener('render-process-gone', onProcessGone);
       } catch {
       }
     });

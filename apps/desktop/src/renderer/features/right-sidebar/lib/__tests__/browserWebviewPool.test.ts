@@ -18,6 +18,33 @@ describe('browserWebviewPool', () => {
     expect(BROWSER_WEBVIEW_POOL_CAPACITY).toBe(5);
   });
 
+  it('keeps visible claims independent and scoped to the exact entry', () => {
+    const entry = browserWebviewPool.acquire('preview');
+    entry.webview.getWebContentsId = () => 101;
+    const releaseFirst = browserWebviewPool.protectVisible('preview');
+    const releaseSecond = browserWebviewPool.protectVisible('preview');
+    for (let i = 0; i < 4; i++) {
+      const other = browserWebviewPool.acquire(`other-${i}`);
+      browserWebviewPool.setRetained(other.tabId, true);
+    }
+    expect(browserWebviewPool.canAcquire()).toBe(false);
+    expect(browserWebviewPool.evictForResources('preview', 101)).toBe(false);
+    releaseFirst();
+    releaseFirst();
+    expect(browserWebviewPool.canAcquire()).toBe(false);
+    expect(() => browserWebviewPool.acquire('waiting')).toThrow('BROWSER_CAPACITY_PROTECTED');
+    browserWebviewPool.release('preview');
+    const replacement = browserWebviewPool.acquire('preview');
+    replacement.webview.getWebContentsId = () => 102;
+    const releaseReplacement = browserWebviewPool.protectVisible('preview');
+    releaseSecond();
+    expect(browserWebviewPool.canAcquire()).toBe(false);
+    expect(browserWebviewPool.evictForResources('preview', 102)).toBe(false);
+    releaseReplacement();
+    expect(browserWebviewPool.canAcquire()).toBe(true);
+    expect(browserWebviewPool.evictForResources('preview', 102)).toBe(true);
+  });
+
   it('acquire returns same entry on repeated tabId', () => {
     const a1 = browserWebviewPool.acquire('tab-a');
     const a2 = browserWebviewPool.acquire('tab-a');
@@ -170,7 +197,7 @@ describe('browserWebviewPool', () => {
 
     browserWebviewPool.release('tab-a');
 
-    expect(onRelease).toHaveBeenCalledWith('tab-a');
+    expect(onRelease).toHaveBeenCalledWith('tab-a', 'explicit-close');
     expect(onPin).toHaveBeenCalledWith('tab-a', false);
     expect(browserWebviewPool.isPinnedForAutomation('tab-a')).toBe(false);
 
@@ -189,11 +216,11 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.acquire('tab-5');
     browserWebviewPool.acquire('tab-6');
 
-    expect(onRelease).toHaveBeenCalledWith('tab-1');
+    expect(onRelease).toHaveBeenCalledWith('tab-1', 'lru');
     unsub();
   });
 
-  it('LRU fallback evicts oldest pinned tab when every entry is pinned', () => {
+  it('refuses new pages when every live guest is protected', () => {
     browserWebviewPool.acquire('tab-1');
     browserWebviewPool.acquire('tab-2');
     browserWebviewPool.acquire('tab-3');
@@ -205,10 +232,10 @@ describe('browserWebviewPool', () => {
     browserWebviewPool.pinForAutomation('tab-4');
     browserWebviewPool.pinForAutomation('tab-5');
 
-    browserWebviewPool.acquire('tab-6');
+    expect(() => browserWebviewPool.acquire('tab-6')).toThrow('BROWSER_CAPACITY_PROTECTED');
 
-    expect(browserWebviewPool.peek('tab-1')).toBeNull();
-    expect(browserWebviewPool.peek('tab-6')).not.toBeNull();
+    expect(browserWebviewPool.peek('tab-1')).not.toBeNull();
+    expect(browserWebviewPool.peek('tab-6')).toBeNull();
   });
 
   it('listener throw does not break pool mutation', () => {
@@ -397,5 +424,38 @@ describe('browserWebviewPool', () => {
     entry.webview.dispatchEvent(new Event('did-start-loading'));
     expect(entry.guestFailure).toBe(sentinelFailure);
     unsub();
+  });
+});
+
+describe('retained pool generations', () => {
+  afterEach(() => browserWebviewPool.releaseAll());
+  it('ignores a crash delivered by an already-released DOM entry', () => {
+    const old = browserWebviewPool.acquire('editor');
+    browserWebviewPool.release('editor');
+    const current = browserWebviewPool.acquire('editor');
+    browserWebviewPool.setRetained('editor', true);
+    old.webview.dispatchEvent(Object.assign(new Event('render-process-gone'), { details: { reason: 'crashed' } }));
+    expect(browserWebviewPool.peek('editor')).toBe(current);
+    expect(browserWebviewPool.isRetained('editor')).toBe(true);
+  });
+  it('preserves unsaved buffer under capacity and stale watchdog requests', () => {
+    const editor = browserWebviewPool.acquire('editor');
+    const input = document.createElement('textarea');
+    input.value = 'unsaved synthetic draft';
+    editor.wrapper.appendChild(input);
+    Object.assign(editor.webview, { getWebContentsId: () => 7 });
+    browserWebviewPool.setRetained('editor', true);
+    for (let id = 0; id < 4; id++) {
+      browserWebviewPool.acquire('other-' + id);
+      browserWebviewPool.setRetained('other-' + id, true);
+    }
+    expect(() => browserWebviewPool.acquire('sixth')).toThrow('BROWSER_CAPACITY_PROTECTED');
+    expect(browserWebviewPool.evictForResources('editor', 7)).toBe(false);
+    expect(browserWebviewPool.peek('editor')).toBe(editor);
+    expect(input.value).toBe('unsaved synthetic draft');
+    browserWebviewPool.setRetained('editor', false);
+    expect(browserWebviewPool.evictForResources('editor', 6)).toBe(false);
+    expect(browserWebviewPool.evictForResources('editor', 7)).toBe(true);
+    expect(editor.wrapper.isConnected).toBe(false);
   });
 });

@@ -90,7 +90,9 @@ export interface RsbFilePreviewReportPayload extends RsbBrowserBridgeReportPaylo
   visible: boolean;
 }
 
+export type BrowserReleaseReason = 'explicit-close' | 'lru' | 'watchdog' | 'host-transition' | 'guest-destroyed' | 'guest-replaced' | 'reconcile';
 export interface RsbBrowserBridgeReleasePayload {
+  reason?: BrowserReleaseReason;
   tabId: string;
   webContentsId?: number;
 }
@@ -122,6 +124,19 @@ export interface RsbBrowserBridgeForceKillPayload {
 }
 
 export type RsbBrowserBridgeResourceEvent =
-  | { tabId: string; kind: 'evict-request' }
-  | { tabId: string; kind: 'kill-notice'; cause: 'memory' }
-  | { tabId: string; kind: 'cpu-alert'; cpuPercent: number };
+  | { tabId: string; kind: 'evict-request'; webContentsId?: number }
+  | { tabId: string; kind: 'kill-notice'; cause: 'memory' | 'cpu'; webContentsId?: number }
+  | { tabId: string; kind: 'cpu-alert'; cpuPercent: number; webContentsId?: number }
+  | { tabId: string; kind: 'retention-pressure' | 'retention-revoked'; webContentsId: number };
+
+export const RSB_BROWSER_BRIDGE_RETENTION_CHANNEL = 'rsb-browser-bridge:retention';
+export interface BrowserRetentionRequest {
+  sessionId: string;
+  tabId: string;
+  webContentsId: number;
+  retained?: boolean;
+}
+export interface BrowserRetentionResult {
+  webContentsId: number;
+  retained: boolean;
+}

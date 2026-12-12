@@ -18,6 +18,7 @@ import {
   ensureHydrated,
   readSessionTabs,
   findSessionIdByTabId,
+  subscribe,
 } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { isPopupSpawnedTab } from './popupTabs';
@@ -28,8 +29,9 @@ const log = createLogger('rightSidebar.rsbBrowserBridge');
 const GUEST_CLOSE_RETRY_DELAYS_MS = [50, 150, 400] as const;
 
 interface RsbBrowserBridgeIpcSubset {
+  retention(input: import('../../../../shared/rsbBrowserBridge').BrowserRetentionRequest): Promise<import('../../../../shared/rsbBrowserBridge').BrowserRetentionResult>;
   report(input: { sessionId: string; tabId: string; webContentsId: number }): Promise<unknown>;
-  release(input: { tabId: string; webContentsId?: number }): Promise<unknown>;
+  release(input: { tabId: string; webContentsId?: number; reason?: import('../../../../shared/rsbBrowserBridge').BrowserReleaseReason }): Promise<unknown>;
   snapshot(input: { liveTabIds: string[] }): Promise<{
     ok: true;
     dropped: string[];
@@ -56,7 +58,7 @@ let teardown: (() => void) | null = null;
 
 const lastReportedWebContentsId = new Map<string, number>();
 
-const pendingKillCauses = new Map<string, { cause: 'memory'; at: number }>();
+const pendingKillCauses = new Map<string, { cause: 'memory' | 'cpu'; at: number }>();
 
 export const PENDING_KILL_CAUSE_TTL_MS = 10_000;
 
@@ -83,7 +85,7 @@ export function subscribeTabResourceEvent(
   };
 }
 
-export function consumePendingKillCause(tabId: string): 'memory' | null {
+export function consumePendingKillCause(tabId: string): 'memory' | 'cpu' | null {
   const entry = pendingKillCauses.get(tabId) ?? null;
   pendingKillCauses.delete(tabId);
   if (!entry) return null;
@@ -96,11 +98,39 @@ export function setForegroundBrowserTab(tabId: string, active: boolean): void {
   const api = ipc();
   if (active) {
     currentForegroundTabId = tabId;
+    browserWebviewPool.setForeground(tabId);
     if (api) void api.setForeground({ tabId }).catch(() => undefined);
   } else if (currentForegroundTabId === tabId) {
     currentForegroundTabId = null;
+    browserWebviewPool.setForeground(null);
     if (api) void api.setForeground({ tabId: null }).catch(() => undefined);
   }
+}
+
+export async function retainBrowserTab(sessionId: string, tabId: string, retained?: boolean): Promise<boolean> {
+  const api = ipc();
+  const entry = browserWebviewPool.peek(tabId);
+  if (!api?.retention || !entry) throw new Error('RETENTION_UNAVAILABLE');
+  const webContentsId = entry.webview.getWebContentsId();
+  browserWebviewPool.setRetained(tabId, retained === true || browserWebviewPool.isRetained(tabId), false);
+  const revision = entry.retentionRevision;
+  const isCurrent = () => {
+    try {
+      return browserWebviewPool.peek(tabId) === entry &&
+        entry.retentionRevision === revision && entry.webview.getWebContentsId() === webContentsId;
+    } catch { return false; }
+  };
+  let result: import('../../../../shared/rsbBrowserBridge').BrowserRetentionResult;
+  try { result = await api.retention({ sessionId, tabId, webContentsId, retained }); }
+  catch (error) {
+    if (isCurrent()) browserWebviewPool.setRetained(tabId, true, false);
+    throw error;
+  }
+  if (!isCurrent() || result.webContentsId !== webContentsId) {
+    throw new Error('RETENTION_TARGET_CHANGED');
+  }
+  browserWebviewPool.setRetained(tabId, result.retained);
+  return result.retained;
 }
 
 export function forceKillBrowserTab(tabId: string): Promise<void> {
@@ -143,11 +173,12 @@ export function initRsbBrowserBridge(): () => void {
   }
   initialized = true;
 
-  const unsubRelease = browserWebviewPool.onRelease((tabId) => {
+  const unsubRelease = browserWebviewPool.onRelease((tabId, reason) => {
     const reported = lastReportedWebContentsId.get(tabId);
     lastReportedWebContentsId.delete(tabId);
+    pendingKillCauses.delete(tabId);
     void api
-      .release(reported === undefined ? { tabId } : { tabId, webContentsId: reported })
+      .release(reported === undefined ? { tabId, reason } : { tabId, webContentsId: reported, reason })
       .catch(() => undefined);
   });
 
@@ -199,9 +230,19 @@ export function initRsbBrowserBridge(): () => void {
   });
 
   const unsubResource = api.onResourceEvent((event) => {
+    if (event.webContentsId !== undefined) {
+      try {
+        if (browserWebviewPool.peek(event.tabId)?.webview.getWebContentsId() !== event.webContentsId) return;
+      } catch { return; }
+    }
     if (event.kind === 'evict-request') {
-      browserWebviewPool.release(event.tabId);
+      if (event.webContentsId !== undefined) browserWebviewPool.evictForResources(event.tabId, event.webContentsId);
       return;
+    }
+    if (event.kind === 'retention-revoked') {
+      try {
+        if (browserWebviewPool.peek(event.tabId)?.webview.getWebContentsId() === event.webContentsId) browserWebviewPool.setRetained(event.tabId, false);
+      } catch { }
     }
     if (event.kind === 'kill-notice') {
       pendingKillCauses.set(event.tabId, { cause: event.cause, at: Date.now() });
@@ -242,7 +283,12 @@ export function reportRsbBrowserTab(input: {
 }): Promise<void> {
   const api = ipc();
   if (!api) return Promise.resolve();
+  const previousGuest = lastReportedWebContentsId.get(input.tabId);
   lastReportedWebContentsId.set(input.tabId, input.webContentsId);
+  if (previousGuest !== undefined && previousGuest !== input.webContentsId) {
+    browserWebviewPool.setRetained(input.tabId, false);
+    pendingKillCauses.delete(input.tabId);
+  }
   return api.report(input).then(
     () => undefined,
     () => undefined,
@@ -305,17 +351,48 @@ async function handleTabOpRequest(
     }
     await ensureHydrated(req.sessionId);
     if (req.op === 'open') {
+      if (!browserWebviewPool.canAcquire()) throw new Error('BROWSER_CAPACITY_PROTECTED: release or close a protected page before opening another');
       const initialState = {
         url: req.url ?? 'about:blank',
         title: '',
         favicon: null,
         isAudible: false,
       };
-      const newTab = await addTab(req.sessionId, 'web-browser', initialState);
+      const initialActiveTabId = getBucket(req.sessionId).activeTabId;
+      let selectionChanged = false;
+      const stopWatchingSelection = subscribe((sessionId) => {
+        if (sessionId === req.sessionId && getBucket(sessionId).activeTabId !== initialActiveTabId) {
+          selectionChanged = true;
+        }
+      });
+      try {
+        const newTab = await addTab(req.sessionId, 'web-browser', initialState, { activate: false });
+        const assertPendingTabPresent = () => {
+          if (!getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
+            throw new Error('BROWSER_TAB_OPEN_CANCELLED: new tab closed or moved before opening completed');
+          }
+        };
 
-      await eagerSpawnAndReport(req.sessionId, newTab.id, initialState.url);
-      requestRightSidebarVisibility('open', { sessionId: req.sessionId, userInitiated: false });
-      result = { reqId, ok: true, tabId: newTab.id };
+        try {
+          assertPendingTabPresent();
+          await eagerSpawnAndReport(req.sessionId, newTab.id, initialState.url);
+          assertPendingTabPresent();
+          if (!selectionChanged) await setActiveTab(req.sessionId, newTab.id);
+          assertPendingTabPresent();
+        } catch (error) {
+          let cleanupError: unknown;
+          try { await storeCloseTab(req.sessionId, newTab.id); }
+          catch (err) { cleanupError = err; }
+          if (getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
+            const cause = error instanceof Error ? error.message : String(error);
+            const detail = cleanupError instanceof Error ? cleanupError.message : 'close was not completed';
+            throw new Error(`${cause}; rollback failed for new tab ${newTab.id}: ${detail}`);
+          }
+          throw error;
+        }
+        requestRightSidebarVisibility('open', { sessionId: req.sessionId, userInitiated: false });
+        result = { reqId, ok: true, tabId: newTab.id };
+      } finally { stopWatchingSelection(); }
     } else if (req.op === 'focus') {
       const bucket = getBucket(req.sessionId);
       if (!bucket.tabs.some((t) => t.id === req.tabId)) {

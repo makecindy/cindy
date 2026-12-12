@@ -3311,6 +3311,7 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(.l
   }
 }
 .layout-divider-v:has(+ [data-pane-collapsed]),
+.layout-divider-v:has(+ [data-layout-root-child-id] > [data-pane-collapsed]),
 .hidden + .layout-divider-v {
   display: none;
 }

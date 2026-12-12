@@ -1,4 +1,5 @@
 import type { WebviewTag } from 'electron';
+import type { BrowserReleaseReason } from '../../../../shared/rsbBrowserBridge';
 
 import { BROWSER_PARTITION } from './browserPartition';
 
@@ -27,6 +28,8 @@ interface PoolEntry {
   webview: WebviewTag;
   lastAccess: number;
   guestFailure: BrowserWebviewGuestFailure | null;
+  retentionRevision: number;
+  visibleConsumers: number;
   lastVisibleSize: { width: number; height: number } | null;
   activeOwner: HTMLElement | null;
   presentationKey: string;
@@ -52,12 +55,94 @@ function formatClipPath(clipInset: BrowserWebviewSlotClipInset | null | undefine
   return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
 }
 
+export class BrowserCapacityProtectedError extends Error {
+  constructor() {
+    super('BROWSER_CAPACITY_PROTECTED: release or close a protected page before opening another');
+    this.name = 'BrowserCapacityProtectedError';
+  }
+}
+
 class BrowserWebviewPoolImpl {
   private entries = new Map<string, PoolEntry>();
   private lifecycleCleanups = new Map<string, () => void>();
   private accessCounter = 0;
   private container: HTMLDivElement | null = null;
   private pinned = new Set<string>();
+  private retained = new Set<string>();
+  private retentionUnknown = new Set<string>();
+  private foreground: string | null = null;
+  private retentionListeners = new Set<() => void>();
+  private admissionListeners = new Set<() => void>();
+
+  onAdmissionChange(listener: () => void): () => void {
+    this.admissionListeners.add(listener);
+    return () => { this.admissionListeners.delete(listener); };
+  }
+
+  private fireAdmissionChange(): void {
+    for (const listener of this.admissionListeners) {
+      try { listener(); }
+      catch { }
+    }
+  }
+
+  onRetentionChange = (listener: () => void): (() => void) => {
+    this.retentionListeners.add(listener);
+    return () => { this.retentionListeners.delete(listener); };
+  };
+
+  isRetained(tabId: string): boolean { return this.retained.has(tabId); }
+  isRetentionUnknown(tabId: string): boolean { return this.retentionUnknown.has(tabId); }
+
+  setRetained(tabId: string, retained: boolean, confirmed = true): void {
+    const entry = this.entries.get(tabId);
+    if (!entry) return;
+    entry.retentionRevision += 1;
+    if (retained) this.retained.add(tabId);
+    else this.retained.delete(tabId);
+    if (!confirmed) this.retentionUnknown.add(tabId);
+    else this.retentionUnknown.delete(tabId);
+    this.fireAdmissionChange();
+    for (const listener of this.retentionListeners) listener();
+  }
+
+  setForeground(tabId: string | null): void {
+    if (this.foreground === tabId) return;
+    this.foreground = tabId;
+    this.fireAdmissionChange();
+  }
+
+  canAcquire(): boolean {
+    return this.entries.size < POOL_CAPACITY || [...this.entries.values()].some((entry) => !this.isProtected(entry));
+  }
+
+  protectVisible(tabId: string): () => void {
+    const entry = this.entries.get(tabId);
+    if (!entry) return () => undefined;
+    entry.visibleConsumers += 1;
+    if (entry.visibleConsumers === 1) this.fireAdmissionChange();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.visibleConsumers -= 1;
+      if (entry.visibleConsumers === 0 && this.entries.get(tabId) === entry) this.fireAdmissionChange();
+    };
+  }
+
+  private isProtected(entry: PoolEntry): boolean {
+    return entry.visibleConsumers > 0 || this.pinned.has(entry.tabId) || this.retained.has(entry.tabId) || entry.tabId === this.foreground;
+  }
+
+  evictForResources(tabId: string, expectedWebContentsId: number): boolean {
+    const entry = this.entries.get(tabId);
+    if (!entry || this.isProtected(entry)) return false;
+    try { if (entry.webview.getWebContentsId() !== expectedWebContentsId) return false; }
+    catch { return false; }
+    this.release(tabId, 'watchdog');
+    return true;
+  }
+
 
   private ensureContainer(): HTMLDivElement {
     if (this.container && this.container.isConnected) return this.container;
@@ -128,6 +213,8 @@ class BrowserWebviewPoolImpl {
       webview,
       lastAccess: ++this.accessCounter,
       guestFailure: null,
+      retentionRevision: 0,
+      visibleConsumers: 0,
       lastVisibleSize: null,
       activeOwner: null,
       presentationKey: '',
@@ -193,7 +280,7 @@ class BrowserWebviewPoolImpl {
     if (e) e.lastAccess = ++this.accessCounter;
   }
 
-  release(tabId: string): void {
+  release(tabId: string, reason: BrowserReleaseReason = 'explicit-close'): void {
     const e = this.entries.get(tabId);
     if (!e) return;
     const cleanup = this.lifecycleCleanups.get(tabId);
@@ -202,24 +289,29 @@ class BrowserWebviewPoolImpl {
       this.lifecycleCleanups.delete(tabId);
     }
     e.activeOwner = null;
+    this.setRetained(tabId, false);
+    if (this.foreground === tabId) this.foreground = null;
     e.wrapper.remove();
     this.entries.delete(tabId);
     if (this.pinned.delete(tabId)) {
       this.firePinChange(tabId, false);
     }
-    this.fireRelease(tabId);
+    this.fireRelease(tabId, reason);
+    this.fireAdmissionChange();
   }
 
   pinForAutomation(tabId: string): boolean {
     if (this.pinned.has(tabId)) return false;
     this.pinned.add(tabId);
     this.firePinChange(tabId, true);
+    this.fireAdmissionChange();
     return true;
   }
 
   unpinForAutomation(tabId: string): boolean {
     if (!this.pinned.delete(tabId)) return false;
     this.firePinChange(tabId, false);
+    this.fireAdmissionChange();
     return true;
   }
 
@@ -234,7 +326,7 @@ class BrowserWebviewPoolImpl {
     };
   }
 
-  onRelease(listener: (tabId: string) => void): () => void {
+  onRelease(listener: (tabId: string, reason?: BrowserReleaseReason) => void): () => void {
     this.releaseListeners.add(listener);
     return () => {
       this.releaseListeners.delete(listener);
@@ -257,6 +349,8 @@ class BrowserWebviewPoolImpl {
 
   private observeGuestLifecycle(entry: PoolEntry): () => void {
     const onRenderProcessGone = (event: Electron.RenderProcessGoneEvent) => {
+      if (this.entries.get(entry.tabId) !== entry) return;
+      this.setRetained(entry.tabId, false);
       entry.guestFailure = {
         kind: 'render-process-gone',
         reason: event.details.reason,
@@ -290,19 +384,17 @@ class BrowserWebviewPoolImpl {
   }
 
   private evictLRU(): void {
-    let oldestUnpinned: PoolEntry | null = null;
-    let oldestAny: PoolEntry | null = null;
-    for (const e of this.entries.values()) {
-      if (!oldestAny || e.lastAccess < oldestAny.lastAccess) oldestAny = e;
-      if (this.pinned.has(e.tabId)) continue;
-      if (!oldestUnpinned || e.lastAccess < oldestUnpinned.lastAccess) oldestUnpinned = e;
+    let victim: PoolEntry | null = null;
+    for (const entry of this.entries.values()) {
+      if (this.isProtected(entry)) continue;
+      if (!victim || entry.lastAccess < victim.lastAccess) victim = entry;
     }
-    const victim = oldestUnpinned ?? oldestAny;
-    if (victim) this.release(victim.tabId);
+    if (!victim) throw new BrowserCapacityProtectedError();
+    this.release(victim.tabId, 'lru');
   }
 
   private pinListeners = new Set<(tabId: string, pinned: boolean) => void>();
-  private releaseListeners = new Set<(tabId: string) => void>();
+  private releaseListeners = new Set<(tabId: string, reason?: BrowserReleaseReason) => void>();
   private guestCloseListeners = new Set<(tabId: string) => void>();
   private entryCreatedListeners = new Set<(tabId: string) => void>();
 
@@ -315,10 +407,10 @@ class BrowserWebviewPoolImpl {
     }
   }
 
-  private fireRelease(tabId: string): void {
+  private fireRelease(tabId: string, reason: BrowserReleaseReason): void {
     for (const l of this.releaseListeners) {
       try {
-        l(tabId);
+        l(tabId, reason);
       } catch {
       }
     }
@@ -344,7 +436,7 @@ class BrowserWebviewPoolImpl {
 
   releaseAll(): void {
     for (const tabId of [...this.entries.keys()]) {
-      this.release(tabId);
+      this.release(tabId, 'host-transition');
     }
   }
 

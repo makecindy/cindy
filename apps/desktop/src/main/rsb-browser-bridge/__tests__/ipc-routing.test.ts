@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { browserWebviewPool, BROWSER_WEBVIEW_POOL_CAPACITY } from '../../../renderer/features/right-sidebar/lib/browserWebviewPool';
 
 vi.mock('electron', () => {
   const handlers = new Map<string, (event: unknown, payload: unknown) => unknown>();
@@ -15,8 +18,13 @@ vi.mock('electron', () => {
   };
 });
 
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: (event: { trusted?: boolean }) => { if (!event.trusted) throw new Error('PERMISSION_DENIED'); },
+}));
+
 import { app, ipcMain, webContents, type WebContents } from 'electron';
 import {
+  RSB_BROWSER_BRIDGE_RETENTION_CHANNEL,
   RSB_BROWSER_BRIDGE_PIN_CHANNEL,
   RSB_BROWSER_BRIDGE_UNPIN_CHANNEL,
   RSB_BROWSER_BRIDGE_RELEASE_CHANNEL,
@@ -77,6 +85,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetRsbBrowserBridgeIpcForTests();
+  browserWebviewPool.releaseAll();
 });
 
 describe('RSB browser bridge ownership routing', () => {
@@ -126,11 +135,11 @@ describe('RSB browser bridge ownership routing', () => {
       expect(owner.send).not.toHaveBeenCalled();
       report({ sender: owner }, { ...record, visible: false });
       vi.advanceTimersByTime(RESOURCE_WATCHDOG_INTERVAL_MS);
-      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'evict-request' });
+      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'evict-request', webContentsId: 101 });
       report({ sender: owner }, { ...record, visible: true });
       vi.mocked(app.getAppMetrics).mockReturnValue(metrics(FG_MEMORY_KILL_KB));
       vi.advanceTimersByTime(RESOURCE_WATCHDOG_INTERVAL_MS);
-      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'kill-notice', cause: 'memory' });
+      expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, { tabId: 'file', kind: 'kill-notice', cause: 'memory', webContentsId: 101 });
       expect(guest.forcefullyCrashRenderer).toHaveBeenCalledOnce();
       expect(registry.listAll()).toEqual([]);
       expect(registry.getWebContentsByTabId('file')).toBeNull();
@@ -178,4 +187,62 @@ describe('RSB browser bridge ownership routing', () => {
       ),
     ).toEqual({ ok: true });
   });
+});
+
+it('retention requires a trusted host, the registered source and the exact guest', () => {
+  const guest = { ...fakeGuest(7), on: vi.fn(), once: vi.fn(), removeListener: vi.fn() } as unknown as WebContents;
+  vi.mocked(webContents.fromId).mockReturnValue(guest);
+  const registry = new TabRegistry({ lookupWebContents: webContents.fromId, logger: { info: vi.fn(), warn: vi.fn() } });
+  registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 101 });
+  register(registry);
+  const retain = handler(RSB_BROWSER_BRIDGE_RETENTION_CHANNEL);
+  const request = { sessionId: 'source', tabId: 'editor', webContentsId: 101, retained: true };
+  expect(() => retain({ sender: { id: 7 } }, request)).toThrow('PERMISSION_DENIED');
+  expect(() => retain({ trusted: true, sender: { id: 8 } }, request)).toThrow('PERMISSION_DENIED');
+  expect(() => retain({ trusted: true, sender: { id: 7 } }, { ...request, sessionId: 'other' })).toThrow('NOT_FOUND');
+  expect(() => retain({ trusted: true, sender: { id: 7 } }, { ...request, webContentsId: 102 })).toThrow('NOT_FOUND');
+  const event = { trusted: true, sender: { id: 7 } };
+  expect(retain(event, request)).toEqual({ retained: true, webContentsId: 101 });
+  expect(retain(event, { ...request, retained: undefined })).toEqual({ retained: true, webContentsId: 101 });
+  expect(retain(event, { ...request, retained: false })).toEqual({ retained: false, webContentsId: 101 });
+});
+
+it.each(['crash', 'replace-live', 'replace-dead'])('restores pool capacity and lease independence after %s', (transition) => {
+  const owner = { id: 7, isDestroyed: () => false, send: vi.fn((channel: string, payload: { tabId: string }) => {
+    if (channel === RSB_BROWSER_BRIDGE_PIN_CHANNEL) browserWebviewPool.pinForAutomation(payload.tabId);
+    if (channel === RSB_BROWSER_BRIDGE_UNPIN_CHANNEL) browserWebviewPool.unpinForAutomation(payload.tabId);
+  }) };
+  const guest = Object.assign(new EventEmitter(), fakeGuest(owner.id), { hostWebContents: owner });
+  vi.mocked(webContents.fromId).mockReturnValue(guest as unknown as WebContents);
+  const registry = new TabRegistry({ lookupWebContents: webContents.fromId, logger: { info: vi.fn(), warn: vi.fn() } });
+  register(registry);
+  const record = { sessionId: 'synthetic-task', tabId: 'editor', webContentsId: guest.id };
+  const editor = browserWebviewPool.acquire(record.tabId);
+  registry.report(record);
+  const finishTool = registry.acquirePinLease(record.tabId);
+  for (let i = 1; i < BROWSER_WEBVIEW_POOL_CAPACITY; i++) {
+    browserWebviewPool.acquire('other-' + i);
+    browserWebviewPool.pinForAutomation('other-' + i);
+  }
+  expect(() => browserWebviewPool.acquire('next')).toThrow('BROWSER_CAPACITY_PROTECTED');
+  if (transition === 'crash') {
+    guest.emit('render-process-gone', {}, { reason: 'crashed' });
+    registry.report(record);
+    finishTool();
+  } else {
+    const replacement = Object.assign(new EventEmitter(), fakeGuest(owner.id), { id: 202, hostWebContents: owner });
+    vi.mocked(webContents.fromId).mockImplementation((id) =>
+      (id === 202 ? replacement : transition === 'replace-live' ? guest : undefined) as WebContents | undefined);
+    registry.report({ ...record, webContentsId: 202 });
+    expect(browserWebviewPool.isPinnedForAutomation(record.tabId)).toBe(false);
+    const finishReplacement = registry.acquirePinLease(record.tabId);
+    finishTool();
+    expect(browserWebviewPool.isPinnedForAutomation(record.tabId)).toBe(true);
+    finishReplacement();
+  }
+  expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_UNPIN_CHANNEL, { tabId: record.tabId });
+  expect(browserWebviewPool.peek(record.tabId)).toBe(editor);
+  expect(() => browserWebviewPool.acquire('next')).not.toThrow();
+  expect(browserWebviewPool.peek(record.tabId)).toBeNull();
+  expect(browserWebviewPool.peek('other-1')).not.toBeNull();
 });

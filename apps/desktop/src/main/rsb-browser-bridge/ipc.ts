@@ -7,6 +7,7 @@ import {
 } from 'electron';
 
 import {
+  RSB_BROWSER_BRIDGE_RETENTION_CHANNEL,
   RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_CHANNEL,
   RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_DATA_CHANNEL,
   RSB_BROWSER_BRIDGE_FORCE_KILL_CHANNEL,
@@ -27,6 +28,7 @@ import {
   requireString,
   throwIpcError,
 } from '../utils/ipcValidate.js';
+import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import type { TabRegistry } from './registry.js';
 import {
   BrowserGuestResourceWatchdog,
@@ -103,11 +105,33 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
 
     const record: RsbBrowserBridgeReportPayload = { sessionId, tabId, webContentsId };
     if (previewOnly) registry.reportPreviewOpener(record, target, obj.visible === true);
-    else registry.report(record);
+    else {
+      try { registry.report(record); }
+      catch { throwIpcError('INVALID_PARAMS', 'Tab source changed'); }
+    }
     return { ok: true };
   };
   ipcMain.handle(RSB_BROWSER_BRIDGE_REPORT_CHANNEL, (event, payload) => reportGuest(event.sender, payload, false));
   ipcMain.handle(RSB_FILE_PREVIEW_OPENER_CHANNEL, (event, payload) => reportGuest(event.sender, payload, true));
+
+  ipcMain.handle(RSB_BROWSER_BRIDGE_RETENTION_CHANNEL, (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const obj = requireObject(payload, 'retention payload');
+    const tabId = requireString(obj.tabId, 'tabId');
+    const sessionId = requireString(obj.sessionId, 'sessionId');
+    const webContentsId = requireNonNegativeInt(obj.webContentsId, 'webContentsId');
+    if (obj.retained !== undefined && typeof obj.retained !== 'boolean') throwIpcError('INVALID_PARAMS', 'retained must be boolean');
+    const target = registry.getWebContentsByTabId(tabId);
+    const record = registry.listBySession(sessionId).find((record) => record.tabId === tabId);
+    if (!target || !record || record.webContentsId !== webContentsId) throwIpcError('NOT_FOUND', 'Retention target changed; read the current page again');
+    if (resolveOwner(target)?.id !== event.sender.id) throwIpcError('PERMISSION_DENIED', 'Page is not hosted by this renderer');
+    try {
+      if (obj.retained !== undefined) registry.setRetained(sessionId, tabId, webContentsId, obj.retained as boolean);
+    } catch {
+      throwIpcError('INVALID_PARAMS', 'Retention unavailable: target changed or five pages already retained');
+    }
+    return { retained: registry.isRetained(tabId), webContentsId };
+  });
 
   ipcMain.handle(RSB_BROWSER_BRIDGE_RELEASE_CHANNEL, (event, payload: unknown) => {
     const obj = requireObject(payload, 'release payload');
@@ -127,7 +151,9 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
         throwIpcError('INVALID_PARAMS', `tab ${tabId} is not hosted by the sender`);
       }
     }
-    registry.release(tabId, expected);
+    const reasons = ['explicit-close', 'lru', 'watchdog', 'host-transition'] as const;
+    const reason = typeof obj.reason === 'string' && reasons.some((item) => item === obj.reason) ? obj.reason : 'explicit-close';
+    registry.release(tabId, expected, reason);
     return { ok: true };
   });
 
@@ -271,9 +297,17 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     wc.send(RSB_BROWSER_BRIDGE_RESOURCE_EVENT_CHANNEL, event);
   };
 
+  const unsubscribeRetention = registry.onRetentionInvalidated?.((record) => {
+    sendResourceEvent({ tabId: record.tabId, webContentsId: record.webContentsId, kind: 'retention-revoked' });
+  });
   const watchdog = new BrowserGuestResourceWatchdog({
     listTabs: () => registry.listResourceTargets(),
     isPinned: (tabId) => registry.isPinned(tabId),
+    isRetained: (tabId) => registry.isRetained(tabId),
+    notifyRetentionPressure: (tabId) => {
+      const record = registry.listAll().find((item) => item.tabId === tabId);
+      if (record) sendResourceEvent({ tabId, kind: 'retention-pressure', webContentsId: record.webContentsId });
+    },
     isForeground: (tabId) => {
       const previewVisible = registry.previewVisibility(tabId);
       if (previewVisible !== undefined) return previewVisible;
@@ -286,10 +320,18 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     lookupWebContents: (id) =>
       (electronWebContents.fromId(id) as GuestWebContentsLike | undefined) ?? null,
     getMetrics: () => app.getAppMetrics(),
-    notifyEvict: (tabId) => sendResourceEvent({ tabId, kind: 'evict-request' }),
-    notifyKillNotice: (tabId) => sendResourceEvent({ tabId, kind: 'kill-notice', cause: 'memory' }),
-    notifyCpuAlert: (tabId, cpuPercent) =>
-      sendResourceEvent({ tabId, kind: 'cpu-alert', cpuPercent }),
+    notifyEvict: (tabId) => {
+      const record = registry.listResourceTargets().find((item) => item.tabId === tabId);
+      if (record) sendResourceEvent({ tabId, kind: 'evict-request', webContentsId: record.webContentsId });
+    },
+    notifyKillNotice: (tabId, cause = 'memory') => {
+      const record = registry.listResourceTargets().find((item) => item.tabId === tabId);
+      if (record) sendResourceEvent({ tabId, kind: 'kill-notice', cause, webContentsId: record.webContentsId });
+    },
+    notifyCpuAlert: (tabId, cpuPercent) => {
+      const record = registry.listResourceTargets().find((item) => item.tabId === tabId);
+      if (record) sendResourceEvent({ tabId, kind: 'cpu-alert', cpuPercent, webContentsId: record.webContentsId });
+    },
     logger,
   });
   watchdog.start();
@@ -308,6 +350,7 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
 
   return () => {
     unsubscribe();
+    unsubscribeRetention?.();
     watchdog.stop();
   };
 }

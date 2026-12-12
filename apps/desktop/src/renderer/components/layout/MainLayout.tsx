@@ -2216,7 +2216,6 @@ export function MainLayout() {
                 className={cn(
                   'relative flex flex-1 flex-col overflow-hidden bg-content-area',
                   isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
-                  isRightSidebarMaximized && 'hidden',
                 )}
                 style={{
                   ['--content-top-left-actions-inset' as string]:
@@ -2368,6 +2367,7 @@ export function MainLayout() {
             <LayoutRoot
               onInstalledGhostsChange={handleInstalledGhostsChange}
               suppressNonChatPanels={isSettingsRoute}
+              rightTabsMaximized={isRightSidebarMaximized}
               sidebarExpansionReady={rightSidebarPaneAvailable && rsbWindow.loaded && !rsbDetached}
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed

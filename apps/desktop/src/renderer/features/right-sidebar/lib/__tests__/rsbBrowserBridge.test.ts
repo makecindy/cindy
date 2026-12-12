@@ -7,6 +7,7 @@ import {
   _resetRsbBrowserBridgeForTests,
   consumePendingKillCause,
   forceKillBrowserTab,
+  retainBrowserTab,
   initRsbBrowserBridge,
   PENDING_KILL_CAUSE_TTL_MS,
   releaseRsbBrowserTab,
@@ -22,11 +23,13 @@ import {
   closeTab,
   ensureHydrated,
   getBucket,
+  setActiveTab,
   setTabCloseInterceptor,
 } from '../../store';
 import { onRequestRightSidebarVisibility } from '../sidebarCommands';
 
 interface FakeIpcApi {
+  retention: ReturnType<typeof vi.fn>;
   report: ReturnType<typeof vi.fn>;
   release: ReturnType<typeof vi.fn>;
   snapshot: ReturnType<typeof vi.fn>;
@@ -45,6 +48,7 @@ interface FakeIpcApi {
 
 function installFakeIpc(): FakeIpcApi {
   const api: FakeIpcApi = {
+    retention: vi.fn(async (input) => ({ retained: input.retained ?? false, webContentsId: input.webContentsId })),
     report: vi.fn(async () => ({ ok: true })),
     release: vi.fn(async () => ({ ok: true })),
     snapshot: vi.fn(async () => ({ ok: true, dropped: [], kept: 0, pinnedTabIds: [] })),
@@ -93,6 +97,128 @@ function installFakeIpc(): FakeIpcApi {
 function clearIpc(): void {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 }
+
+function promiseGate<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+it.each(['unchanged', 'switched', 'cleanup-failure', 'veto', 'admitted', 'cancelled'] as const)('settles admission during persisted open: %s', async (scenario) => {
+  const api = installFakeIpc();
+  const rows = new Set<string>();
+  let active: string | null = null;
+  const tabsIpc = {
+    list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+    upsert: vi.fn(async ({ id }: { id: string }) => { rows.add(id); return { ok: true }; }),
+    close: vi.fn(async ({ id }: { id: string }) => { rows.delete(id); return { ok: true }; }),
+    setActive: vi.fn(async ({ id }: { id: string | null }) => { active = id; return { ok: true }; }),
+  };
+  (window as unknown as { electronAPI: { localDb?: unknown } }).electronAPI.localDb = { rightSidebarTabs: tabsIpc };
+  await ensureHydrated('source');
+  const first = await addTab('source', 'web-browser', { url: 'https://first.example' });
+  const previous = await addTab('source', 'web-browser', { url: 'https://previous.example' });
+  const entries = Array.from({ length: 5 }, (_, i) => browserWebviewPool.acquire(`occupied-${i}`));
+  for (const entry of entries.slice(0, 4)) browserWebviewPool.setRetained(entry.tabId, true);
+  const persistStarted = promiseGate<string>();
+  const persist = promiseGate();
+  tabsIpc.upsert.mockImplementationOnce(async ({ id }) => {
+    persistStarted.resolve(id);
+    await persist.promise;
+    rows.add(id);
+    return { ok: true };
+  });
+  const ack = promiseGate<unknown>();
+  api.tabOpResult.mockImplementationOnce(async (result) => { ack.resolve(result); });
+  const visibility = vi.fn();
+  const offVisibility = onRequestRightSidebarVisibility(visibility);
+  const offCreated = browserWebviewPool.onEntryCreated((tabId) => {
+    browserWebviewPool.peek(tabId)!.webview.getWebContentsId = () => 42;
+  });
+  initRsbBrowserBridge();
+  api.tabOpCb?.({ reqId: 'open-race', op: 'open', sessionId: 'source', url: 'https://new.example' });
+  const createdId = await persistStarted.promise;
+  if (scenario !== 'admitted' && scenario !== 'cancelled') browserWebviewPool.setRetained(entries[4].tabId, true);
+  const closing = scenario === 'cancelled' ? closeTab('source', createdId) : Promise.resolve();
+  if (scenario === 'switched') await setActiveTab('source', first.id);
+  if (scenario === 'cleanup-failure') tabsIpc.close.mockRejectedValueOnce(new Error('storage unavailable'));
+  const offVeto = scenario === 'veto' ? setTabCloseInterceptor(createdId, async () => false) : () => undefined;
+  try {
+    persist.resolve();
+    const result = await ack.promise;
+    await closing;
+    if (scenario === 'admitted') {
+      expect(result).toEqual({ reqId: 'open-race', ok: true, tabId: createdId });
+      expect(visibility).toHaveBeenCalledOnce();
+      expect(getBucket('source').activeTabId).toBe(createdId);
+      expect(active).toBe(createdId);
+      expect(rows.has(createdId)).toBe(true);
+      expect(browserWebviewPool.peek(createdId)).not.toBeNull();
+      expect(tabsIpc.close).not.toHaveBeenCalled();
+      for (const entry of entries.slice(0, 4)) expect(browserWebviewPool.peek(entry.tabId)).toBe(entry);
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(scenario === 'cancelled' ? 'BROWSER_TAB_OPEN_CANCELLED' : 'BROWSER_CAPACITY_PROTECTED') });
+    expect(visibility).not.toHaveBeenCalled();
+    expect(browserWebviewPool.peek(createdId)).toBeNull();
+    for (const entry of entries) expect(browserWebviewPool.peek(entry.tabId)).toBe(entry);
+    expect(getBucket('source').activeTabId).toBe(scenario === 'switched' ? first.id : previous.id);
+    expect(active).toBe(scenario === 'switched' ? first.id : previous.id);
+    if (scenario === 'cleanup-failure' || scenario === 'veto') {
+      expect(result).toMatchObject({ error: expect.stringContaining(createdId) });
+      expect(getBucket('source').tabs.map((tab) => tab.id)).toContain(createdId);
+      expect(rows.has(createdId)).toBe(true);
+    } else {
+      expect(getBucket('source').tabs.map((tab) => tab.id)).toEqual([first.id, previous.id]);
+      expect([...rows]).toEqual([first.id, previous.id]);
+      expect(tabsIpc.close).toHaveBeenCalledWith({ id: createdId });
+    }
+  } finally { offVisibility(); offVeto(); offCreated(); }
+});
+
+it.each([
+  ['persist', false], ['persist', true], ['guest', false], ['guest', true],
+] as const)('preserves newer selections during %s (switch back: %s)', async (phase, switchBack) => {
+  const api = installFakeIpc();
+  const paused = promiseGate();
+  const started = promiseGate<string>();
+  const tabsIpc = {
+    list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+    upsert: vi.fn(async (_input: { id: string }) => ({ ok: true })),
+    setActive: vi.fn(async (_input: { id: string | null }) => ({ ok: true })),
+  };
+  (window as unknown as { electronAPI: { localDb?: unknown } }).electronAPI.localDb = { rightSidebarTabs: tabsIpc };
+  await ensureHydrated('selection');
+  const first = await addTab('selection', 'web-browser');
+  const second = await addTab('selection', 'web-browser');
+  if (phase === 'persist') {
+    tabsIpc.upsert.mockImplementationOnce(async ({ id }) => {
+      started.resolve(id);
+      await paused.promise;
+      return { ok: true };
+    });
+  }
+  const offCreated = browserWebviewPool.onEntryCreated((id) => {
+    if (phase === 'persist') browserWebviewPool.peek(id)!.webview.getWebContentsId = () => 42;
+    else started.resolve(id);
+  });
+  const ack = promiseGate<unknown>();
+  api.tabOpResult.mockImplementationOnce(async (result) => { ack.resolve(result); });
+  initRsbBrowserBridge();
+  api.tabOpCb?.({ reqId: 'selection-race', op: 'open', sessionId: 'selection' });
+  const id = await started.promise;
+  await setActiveTab('selection', first.id);
+  if (switchBack) await setActiveTab('selection', second.id);
+  tabsIpc.setActive.mockClear();
+  paused.resolve();
+  if (phase === 'guest') browserWebviewPool.peek(id)!.webview.dispatchEvent(new Event('dom-ready'));
+  try {
+    expect(await ack.promise).toEqual({ reqId: 'selection-race', ok: true, tabId: id });
+    expect(getBucket('selection').activeTabId).toBe(switchBack ? second.id : first.id);
+    expect(tabsIpc.setActive).not.toHaveBeenCalled();
+    expect(browserWebviewPool.peek(id)).not.toBeNull();
+  } finally { offCreated(); }
+});
 
 beforeEach(() => {
   _resetRsbBrowserBridgeForTests();
@@ -203,7 +329,7 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     browserWebviewPool.acquire('tab-a');
     browserWebviewPool.release('tab-a');
 
-    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-a' });
+    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-a', reason: 'explicit-close' });
   });
 
   it('guest window.close() auto-closes a popup-spawned tab (残留空 tab 修复)', async () => {
@@ -499,11 +625,12 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();
 
-    browserWebviewPool.acquire('tab-r');
-    api.resourceCb?.({ tabId: 'tab-r', kind: 'evict-request' });
+    const entry = browserWebviewPool.acquire('tab-r');
+    Object.assign(entry.webview, { getWebContentsId: () => 7 });
+    api.resourceCb?.({ tabId: 'tab-r', kind: 'evict-request', webContentsId: 7 });
 
     expect(browserWebviewPool.inspectTabIds()).not.toContain('tab-r');
-    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-r' });
+    expect(api.release).toHaveBeenCalledWith({ tabId: 'tab-r', reason: 'watchdog' });
   });
 
   it('kill-notice records a pending cause consumable exactly once', () => {
@@ -574,6 +701,108 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
   });
 });
 
+describe('retention bridge', () => {
+  it.each(['crash', 'revoke', 'release'] as const)('rejects late outcomes after %s for all retention operations', async (event) => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    for (const requested of [true, false, undefined]) {
+      for (const outcome of ['resolve', 'reject']) {
+        const entry = browserWebviewPool.acquire('editor');
+        Object.assign(entry.webview, { getWebContentsId: () => 7 });
+        browserWebviewPool.setRetained('editor', true);
+        let resolve!: (result: { retained: boolean; webContentsId: number }) => void;
+        let reject!: (error: Error) => void;
+        api.retention.mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+        const pending = retainBrowserTab('source', 'editor', requested);
+        const rejected = expect(pending).rejects.toThrow();
+        if (event === 'crash') {
+          entry.webview.dispatchEvent(Object.assign(new Event('render-process-gone'), { details: { reason: 'crashed' } }));
+        } else if (event === 'revoke') {
+          api.resourceCb?.({ tabId: 'editor', kind: 'retention-revoked', webContentsId: 7 });
+        } else {
+          browserWebviewPool.release('editor');
+          Object.assign(browserWebviewPool.acquire('editor').webview, { getWebContentsId: () => 7 });
+        }
+        if (outcome === 'resolve') resolve({ retained: true, webContentsId: 7 });
+        else reject(new Error('delivery failed'));
+        await rejected;
+        expect(browserWebviewPool.isRetained('editor')).toBe(false);
+        expect(browserWebviewPool.isRetentionUnknown('editor')).toBe(false);
+      }
+    }
+  });
+
+  it.each([false, undefined])('does not let an older retain outcome overwrite a newer %s request', async (requested) => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    Object.assign(entry.webview, { getWebContentsId: () => 7 });
+    for (const outcome of ['resolve', 'reject']) {
+      let resolve!: (result: { retained: boolean; webContentsId: number }) => void;
+      let reject!: (error: Error) => void;
+      api.retention.mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+      const pending = retainBrowserTab('source', 'editor', true);
+      const rejected = expect(pending).rejects.toThrow();
+      api.retention.mockResolvedValueOnce({ retained: false, webContentsId: 7 });
+      expect(await retainBrowserTab('source', 'editor', requested)).toBe(false);
+      if (outcome === 'resolve') resolve({ retained: true, webContentsId: 7 });
+      else reject(new Error('older delivery failed'));
+      await rejected;
+      expect(browserWebviewPool.isRetained('editor')).toBe(false);
+      expect(browserWebviewPool.isRetentionUnknown('editor')).toBe(false);
+    }
+  });
+
+  it('ignores delayed resource and revocation notices belonging to the previous guest', () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    Object.assign(entry.webview, { getWebContentsId: () => 8 });
+    browserWebviewPool.setRetained('editor', true);
+    const listener = vi.fn();
+    const unsubscribe = subscribeTabResourceEvent('editor', listener);
+    for (const kind of ['retention-revoked', 'retention-pressure', 'kill-notice', 'cpu-alert']) {
+      api.resourceCb?.({ tabId: 'editor', kind, webContentsId: 7, cause: 'memory', cpuPercent: 90 });
+    }
+    expect(browserWebviewPool.isRetained('editor')).toBe(true);
+    expect(consumePendingKillCause('editor')).toBeNull();
+    expect(listener).not.toHaveBeenCalled();
+    api.resourceCb?.({ tabId: 'editor', kind: 'retention-revoked', webContentsId: 8 });
+    expect(browserWebviewPool.isRetained('editor')).toBe(false);
+    expect(listener).toHaveBeenCalledOnce();
+    unsubscribe();
+  });
+  it('keeps a local guard after unknown delivery and reconciles through readback', async () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    Object.assign(entry.webview, { getWebContentsId: () => 7 });
+    api.retention.mockRejectedValueOnce(new Error('unknown delivery'));
+    await expect(retainBrowserTab('source', 'editor', true)).rejects.toThrow('unknown delivery');
+    expect(browserWebviewPool.isRetained('editor')).toBe(true);
+    api.resourceCb?.({ tabId: 'editor', kind: 'evict-request', webContentsId: 7 });
+    expect(browserWebviewPool.peek('editor')).toBe(entry);
+    expect(await retainBrowserTab('source', 'editor')).toBe(false);
+    expect(api.retention).toHaveBeenLastCalledWith({ sessionId: 'source', tabId: 'editor', webContentsId: 7, retained: undefined });
+    expect(browserWebviewPool.isRetained('editor')).toBe(false);
+  });
+  it('rejects late acknowledgements after guest replacement and ignores unversioned eviction', async () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const entry = browserWebviewPool.acquire('editor');
+    let guestId = 7;
+    Object.assign(entry.webview, { getWebContentsId: () => guestId });
+    let finish!: (result: { retained: boolean; webContentsId: number }) => void;
+    api.retention.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const pending = retainBrowserTab('source', 'editor', true);
+    guestId = 8;
+    finish({ retained: true, webContentsId: 7 });
+    await expect(pending).rejects.toThrow('RETENTION_TARGET_CHANGED');
+    api.resourceCb?.({ tabId: 'editor', kind: 'evict-request' });
+    expect(browserWebviewPool.peek('editor')).toBe(entry);
+  });
+});
+
 describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () => {
   it('lists evicted logical web-browser tabs after pool LRU overflow and watchdog evict-request without creating guests', async () => {
     const api = installFakeIpc();
@@ -614,17 +843,18 @@ describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () =>
       });
 
       browserWebviewPool.acquire(orig.id);
-      browserWebviewPool.acquire(pageA.id);
+      const entryA = browserWebviewPool.acquire(pageA.id);
+      Object.assign(entryA.webview, { getWebContentsId: () => 202 });
       browserWebviewPool.acquire(pageB.id);
       for (let i = 0; i < BROWSER_WEBVIEW_POOL_CAPACITY - 2; i += 1) {
         browserWebviewPool.acquire(`other-filler-${i}`);
       }
       expect(browserWebviewPool.peek(orig.id)).toBeNull();
-      expect(api.release).toHaveBeenCalledWith({ tabId: orig.id });
+      expect(api.release).toHaveBeenCalledWith({ tabId: orig.id, reason: 'lru' });
 
-      api.resourceCb?.({ tabId: pageA.id, kind: 'evict-request' });
+      api.resourceCb?.({ tabId: pageA.id, kind: 'evict-request', webContentsId: 202 });
       expect(browserWebviewPool.peek(pageA.id)).toBeNull();
-      expect(api.release).toHaveBeenCalledWith({ tabId: pageA.id });
+      expect(api.release).toHaveBeenCalledWith({ tabId: pageA.id, reason: 'watchdog' });
 
       const poolBeforeList = browserWebviewPool.inspectTabIds();
       visibilityEvents.length = 0;
