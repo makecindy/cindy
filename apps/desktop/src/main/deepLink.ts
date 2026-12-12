@@ -42,7 +42,7 @@ export type DeepLinkPayload =
   | { type: 'provider-share-join'; link: string }
   | { type: 'plugin'; pluginId: string }
   | { type: 'local-plugin-share'; snapshotId: string }
-  | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+  | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; openDeliveryReceipt?: true }
   | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
   | { type: 'project'; workingDir: string }
   | { type: 'new-session'; workingDir: string }
@@ -147,10 +147,12 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (type === 'session') {
     const messageClientId = parseSessionQueryParam(rawValue, 'message');
     const deviceId = parseSessionQueryParam(rawValue, 'device');
+    const openDeliveryReceipt = parseSessionQueryParam(rawValue, 'receipt') === '1';
     return {
       type: 'session', id: decoded,
       ...(messageClientId ? { messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
+      ...(openDeliveryReceipt ? { openDeliveryReceipt: true as const } : {}),
     };
   }
   if (type === 'project') {
@@ -237,7 +239,7 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
   return null;
 }
 
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
+function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group' | 'receipt'): string | null {
   const hashIdx = rawValue.indexOf('#');
   const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
   const queryIdx = noHash.indexOf('?');

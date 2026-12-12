@@ -10,6 +10,7 @@ import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { judgeCommandOutcome } from '@cindy/maker-shared/delivery-receipt';
 import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
   describeMessageSourceSender,
@@ -543,30 +544,24 @@ function extractFailedPathHints(text: string): string[] {
   return hints;
 }
 
-function extractCommandOutcome(content: Record<string, unknown>): string | undefined {
+export function extractCommandOutcome(content: Record<string, unknown>): string | undefined {
   if (content.type === 'tool_result_compacted') {
     const diag = asRecord(content.diagnostics);
     if (typeof diag?.exitCode === 'number' && Number.isFinite(diag.exitCode)) {
       return `exit ${diag.exitCode}`;
     }
-    if (content.isError === true || diag?.isError === true || diag?.ok === false) return 'failed';
-    if (content.isError === false || diag?.isError === false || diag?.ok === true) return 'ok';
+    if (diag?.isError === true || content.isError === true || diag?.ok === false) return 'failed';
+    const outcome = judgeCommandOutcome({ isError: diag?.isError ?? content.isError });
+    if (outcome) return outcome;
+    if (diag?.ok === true) return 'ok';
     return 'compacted';
   }
-  if (content.isError === true) return 'failed';
-  if (typeof content.exitCode === 'number' && Number.isFinite(content.exitCode)) {
-    return `exit ${content.exitCode}`;
-  }
   const meta = asRecord(content.metadata);
-  if (typeof meta?.exitCode === 'number' && Number.isFinite(meta.exitCode)) {
-    return `exit ${meta.exitCode}`;
-  }
-  const text = extractPlainText(content.fullText ?? content.output ?? content.content ?? content);
-  const exitMatch = text.match(/exit(?:ed)?(?:\s+code)?[:\s]+(-?\d+)/i);
-  if (exitMatch) return `exit ${exitMatch[1]}`;
-  if (/\b(tests? failed|failing tests|assertionerror)\b/i.test(text)) return 'tests failed';
-  if (content.isError === false) return 'ok';
-  return undefined;
+  return judgeCommandOutcome({
+    isError: content.isError,
+    exitCode: content.exitCode ?? meta?.exitCode,
+    text: extractPlainText(content.fullText ?? content.output ?? content.content ?? content),
+  });
 }
 
 function isFailedOutcome(outcome: string | undefined): boolean {

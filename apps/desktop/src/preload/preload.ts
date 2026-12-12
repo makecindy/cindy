@@ -4487,7 +4487,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onDeepLinkNavigate: (
     callback: (
       payload:
-        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; openDeliveryReceipt?: true }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -4538,6 +4538,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         messageClientId?: unknown;
         deviceId?: unknown;
         islandEntryId?: unknown;
+        openDeliveryReceipt?: unknown;
         groupId?: unknown;
         messageId?: unknown;
         threadRootId?: unknown;
@@ -4555,6 +4556,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ...(typeof p.islandEntryId === 'string' && /^[0-9]{1,32}$/.test(p.islandEntryId)
             ? { islandEntryId: p.islandEntryId }
             : {}),
+          ...(p.openDeliveryReceipt === true ? { openDeliveryReceipt: true as const } : {}),
         });
       } else if (p.type === 'plugin' && isValidPluginResourceId(p.pluginId)) {
         callback({ type: 'plugin', pluginId: p.pluginId });
@@ -4652,7 +4654,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }),
 
   takePendingDeepLink: (): Promise<
-    | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+    | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; openDeliveryReceipt?: true }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string }
     | { type: 'project'; workingDir: string }
     | { type: 'new-session'; workingDir: string }
@@ -6105,10 +6107,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
         repo: string;
         prNumber: number;
       }>,
-      options?: { refresh?: boolean },
+      options?: { refresh?: boolean; waitForFresh?: boolean },
     ): Promise<unknown> =>
-      options?.refresh
-        ? ipcRenderer.invoke('git-context:pr-status', queries, { refresh: true })
+      options?.refresh || options?.waitForFresh
+        ? ipcRenderer.invoke('git-context:pr-status', queries, {
+            ...(options.refresh ? { refresh: true } : {}),
+            ...(options.waitForFresh ? { waitForFresh: true } : {}),
+          })
         : ipcRenderer.invoke('git-context:pr-status', queries),
     onChanged: fanOutGitContextChanged,
     onPrRefsChanged: fanOutGitContextPrRefsChanged,

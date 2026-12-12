@@ -314,7 +314,7 @@ export class PrStatusService {
       }
       const backoffReason = !refresh ? this.activeForbiddenBackoffReason(key, now) : null;
       if (backoffReason) {
-        if (cached && cached.staleUntil > now) {
+        if (!waitForFresh && cached && cached.staleUntil > now) {
           this.touchCache(key, cached);
           planned.push({ kind: 'hit', result: cached.result });
         } else {

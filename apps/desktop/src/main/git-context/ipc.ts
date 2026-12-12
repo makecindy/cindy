@@ -669,14 +669,12 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       remoteSessionId = requireString(obj?.sessionId, 'sessionId');
       rawQueries = obj?.queries;
     }
-    const forceRefresh =
-      !remoteSessionId &&
-      Boolean(
-        options &&
-        typeof options === 'object' &&
-        !Array.isArray(options) &&
-        (options as { refresh?: unknown }).refresh === true,
-      );
+    const optionRecord =
+      !remoteSessionId && options && typeof options === 'object' && !Array.isArray(options)
+        ? (options as { refresh?: unknown; waitForFresh?: unknown })
+        : null;
+    const forceRefresh = optionRecord?.refresh === true;
+    const waitForFresh = forceRefresh || optionRecord?.waitForFresh === true;
     if (forceRefresh) {
       assertTrustedAppRendererEvent(event);
     }
@@ -731,7 +729,8 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     }
     const statuses = await prStatusService!.getStatuses(parsed, {
       remote: remoteSessionId !== null,
-      ...(forceRefresh ? { waitForFresh: true, refresh: true } : {}),
+      ...(waitForFresh ? { waitForFresh: true } : {}),
+      ...(forceRefresh ? { refresh: true } : {}),
     });
     return statuses.map(withoutPrMetadata);
   };
