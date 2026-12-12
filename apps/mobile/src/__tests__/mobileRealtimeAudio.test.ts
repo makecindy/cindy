@@ -672,4 +672,66 @@ describe('mobileRealtimeAudio', () => {
       vi.useRealTimers();
     }
   });
+
+  it('stops the restarted capture when an in-flight native error from the pre-restart captureId arrives during start', async () => {
+    vi.useFakeTimers();
+    try {
+      type ErrorEvent = { captureId?: string; message: string };
+      const activeListeners = new Map<string, (event: ErrorEvent) => void>();
+      const startedIds: string[] = [];
+      let finishRestartStart!: () => void;
+      const native = {
+        addListener: vi.fn((name: string, callback: (event: ErrorEvent) => void) => {
+          activeListeners.set(name, callback);
+          return { remove: vi.fn(() => { activeListeners.delete(name); }) };
+        }),
+        start: vi.fn()
+          .mockImplementationOnce(async (options: { captureId: string }) => {
+            startedIds.push(options.captureId);
+            return { backend: 'ios-native' as const, inputPortTypes: ['BluetoothHFP'], inputSampleRate: 24000, inputChannels: 1 };
+          })
+          .mockImplementationOnce((options: { captureId: string }) => {
+            startedIds.push(options.captureId);
+            return new Promise((resolve) => {
+              finishRestartStart = () => resolve({
+                backend: 'ios-native' as const,
+                inputPortTypes: ['BluetoothHFP'],
+                inputSampleRate: 24000,
+                inputChannels: 1,
+              });
+            });
+          }),
+        stop: vi.fn(async () => undefined),
+      };
+      vi.mocked(requireNativeModule).mockReturnValue(native);
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const onError = vi.fn();
+
+      const stop = await startMobileRealtimeAudio({ onChunk: vi.fn(), onError });
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(startedIds).toHaveLength(2);
+      expect(native.stop).toHaveBeenCalledTimes(1);
+
+      activeListeners.get('onAudioError')?.({
+        captureId: 'foreign-session',
+        message: 'stale error from previous session',
+      });
+      expect(onError).not.toHaveBeenCalled();
+
+      activeListeners.get('onAudioError')?.({
+        captureId: startedIds[0]!,
+        message: 'Microphone capture produced no audio frames.',
+      });
+      expect(onError).toHaveBeenCalledTimes(1);
+
+      finishRestartStart();
+      await Promise.resolve();
+      await Promise.resolve();
+      await stop();
+      expect(native.stop).toHaveBeenCalledTimes(2);
+      expect(activeListeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

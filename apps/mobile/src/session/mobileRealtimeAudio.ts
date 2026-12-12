@@ -204,6 +204,7 @@ async function startCustomNativeRealtimeAudio(
   await previousCapture;
   const subscriptions: EventSubscription[] = [];
   let activeCaptureId = String(++nextCaptureId);
+  const sessionCaptureIds = new Set([activeCaptureId]);
   let lastChunkIndex = -1;
   let currentCaptureDeliveredChunk = false;
   let firstChunkRecovered = false;
@@ -307,6 +308,7 @@ async function startCustomNativeRealtimeAudio(
           }
           if (stoppingRequested) return;
           activeCaptureId = String(++nextCaptureId);
+          sessionCaptureIds.add(activeCaptureId);
           lastChunkIndex = -1;
           currentCaptureDeliveredChunk = false;
           const restarted = await binding.module.start({
@@ -334,7 +336,7 @@ async function startCustomNativeRealtimeAudio(
     }));
     subscriptions.push(binding.module.addListener('onAudioError', (event) => {
       if (stoppingRequested) return;
-      if (event.captureId !== undefined && event.captureId !== activeCaptureId) return;
+      if (event.captureId !== undefined && !sessionCaptureIds.has(event.captureId)) return;
       reportFailure(new Error(event.message));
     }));
     const input = await binding.module.start({
