@@ -101,6 +101,7 @@
     "check:host-channels": "node scripts/host-channel-coverage.mjs --check",
     "check:host-migration-direction": "node scripts/check-host-migration-direction.mjs",
     "check:settings-search": "node scripts/check-settings-search.mjs",
+    "check:same-source": "node scripts/check-same-source.mjs",
     "check:built-in-skills": "node scripts/check-built-in-skills.mjs",
     "check:test-hygiene": "node scripts/check-test-hygiene.mjs",
     "check:dco": "node scripts/check-dco.mjs",

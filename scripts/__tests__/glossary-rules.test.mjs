@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +33,94 @@ import { validateAgainstSchema } from '../shared/json-schema-lite.mjs';
 import { normalizeDocEol, renderGlossaryDoc } from '../shared/glossary-doc.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+
+function setupSameSourceReport(context) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-same-source-'));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scriptDir = path.join(root, 'scripts');
+  const script = path.join(scriptDir, 'check-same-source.mjs');
+  fs.mkdirSync(scriptDir);
+  fs.copyFileSync(new URL('../check-same-source.mjs', import.meta.url), script);
+  return { root, script };
+}
+
+function writeSameSourceCatalog(root, locale, filename, catalog) {
+  const dir = path.join(root, 'apps/desktop/src/renderer/i18n/locales', locale);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), JSON.stringify(catalog));
+}
+
+test('check:same-source: the report detects nested cloud copy without replacing common copy', (context) => {
+  const { root, script } = setupSameSourceReport(context);
+
+  for (const [locale, common, cloud] of [
+    ['zh-CN', '设置', '设置'],
+    ['en', 'Settings', 'Settings'],
+    ['id', 'Setelan', 'Pengaturan'],
+  ]) {
+    writeSameSourceCatalog(root, locale, 'common.json', {
+      settings: { title: common, section: { title: common } },
+    });
+    writeSameSourceCatalog(root, locale, 'cloud.json', {
+      settings: { section: { title: 'shadowed', cloudTitle: cloud } },
+    });
+  }
+
+  const report = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+  assert.equal(report.status, 0, report.stderr);
+  assert.match(report.stdout, /组数：1/);
+  assert.match(report.stdout, /"Setelan"\s+@ desktop:settings\.title \(\+1\)/);
+  assert.match(report.stdout, /"Pengaturan"\s+@ desktop:settings\.section\.cloudTitle/);
+
+  const strict = spawnSync(process.execPath, [script, '--strict'], { encoding: 'utf8' });
+  assert.equal(strict.status, 1, strict.stderr);
+  assert.match(strict.stderr, /--strict：存在同源多译/);
+});
+
+for (const { form, first, second } of [
+  { form: 'one', first: '{{count}} computadora', second: '{{count}} ordenador' },
+  { form: 'many', first: '{{count}} de computadoras', second: '{{count}} de ordenadores' },
+]) {
+  test('check:same-source: the report includes target plural form ' + form + ' missing from a reference', (context) => {
+    const { root, script } = setupSameSourceReport(context);
+    for (const [locale, singular, other] of [
+      ['zh-CN', undefined, '{{count}} 台电脑'],
+      ['en', '{{count}} computer', '{{count}} computers'],
+      ['es', '{{count}} equipo', '{{count}} equipos'],
+    ]) {
+      const common = { count_other: other };
+      if (singular !== undefined) common.count_one = singular;
+      const catalog = {
+        settings: { ...common, ...(locale === 'es' && { ['count_' + form]: first }) },
+        models: { ...common, ...(locale === 'es' && { ['count_' + form]: second }) },
+      };
+      writeSameSourceCatalog(root, locale, 'common.json', catalog);
+    }
+
+    const report = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+    assert.equal(report.status, 0, report.stderr);
+    assert.match(report.stdout, /组数：1/);
+    assert.ok(report.stdout.includes(JSON.stringify(first) + '  @ desktop:settings.count_' + form));
+    assert.ok(report.stdout.includes(JSON.stringify(second) + '  @ desktop:models.count_' + form));
+
+    const strict = spawnSync(process.execPath, [script, '--strict'], { encoding: 'utf8' });
+    assert.equal(strict.status, 1, strict.stderr);
+  });
+}
+
+test('check:same-source: distinct plural forms with identical source text do not conflict', (context) => {
+  const { root, script } = setupSameSourceReport(context);
+  writeSameSourceCatalog(root, 'zh-CN', 'common.json', { count_other: '{{count}} 条消息' });
+  writeSameSourceCatalog(root, 'en', 'common.json', { count_one: '{{count}}', count_other: '{{count}}' });
+  writeSameSourceCatalog(root, 'es', 'common.json', {
+    count_one: '{{count}} mensaje',
+    count_other: '{{count}} mensajes',
+  });
+
+  const strict = spawnSync(process.execPath, [script, '--strict'], { encoding: 'utf8' });
+  assert.equal(strict.status, 0, strict.stderr);
+  assert.match(strict.stdout, /组数：0/);
+});
 
 test('occursIn: 连字符复合词不算命中(ssh-agent ≠ 产品 Agent)', () => {
   assert.equal(occursIn('密钥已加载到 ssh-agent', 'agent'), false);
