@@ -277,7 +277,7 @@ setTimeout(() => process.exit(0), 60000).unref();
   }
   await writeFile(bridgeFile, options.legacyBridge
     ? 'export default function () {}\n'
-    : 'export default function () {}\n// CINDY_CONTROL_REQUEST_ID\n');
+    : 'export default function () {}\nconst controlRequestMarker = { token: "CINDY_CONTROL_REQUEST_ID" };\n');
   await writeFile(permissionFile, '{"mode":"ask"}\n');
   const fixtureOutput = JSON.stringify(options.outputText ?? 'fixture result');
   const approvalMethod = options.approvalMethod ?? 'confirm';
@@ -387,18 +387,15 @@ process.stdin.on('data', (chunk) => {
     const command = JSON.parse(line);
     fs.appendFileSync(process.env.CINDY_TEST_PI_COMMANDS, JSON.stringify(command) + '\\n');
     ${options.echoSteer ? `if (command.type === 'steer' || command.type === 'follow_up') {
-      // The bridge of a real child takes the marker off the finalized user
-      // message and reports the request id on it.
-      const marker = /\\n<<CINDY_CONTROL_REQUEST_ID:([0-9a-f-]{36})>>$/;
-      const raw = { role: 'user', content: [{ type: 'text', text: command.message }], timestamp: 123 };
-      process.stdout.write(JSON.stringify({ type: 'message_start', message: raw }) + '\\n');
-      const found = marker.exec(command.message);
-      const message = { role: 'user', content: [{ type: 'text', text: found ? command.message.slice(0, found.index) : command.message }], timestamp: 123 };
-      if (found) message.cindyControlRequestId = found[1];
-      process.stdout.write(JSON.stringify({ type: 'message_end', message }) + '\\n');
-      // A signal behind the echo, so a test can tell that the echo was
-      // already handled by the runner.
-      process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: 'read', toolCallId: 'echo-signal' }) + '\\n');
+      const markerPattern = /\\n<<CINDY_CONTROL_REQUEST_ID:([0-9a-f-]{36})>>$/;
+      const messageWithMarker = { role: 'user', content: [{ type: 'text', text: command.message }], timestamp: 123 };
+      process.stdout.write(JSON.stringify({ type: 'message_start', message: messageWithMarker }) + '\\n');
+      const marker = markerPattern.exec(command.message);
+      const finalizedEchoMessage = { role: 'user', content: [{ type: 'text', text: marker ? command.message.slice(0, marker.index) : command.message }], timestamp: 123 };
+      if (marker) finalizedEchoMessage.cindyControlRequestId = marker[1];
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: finalizedEchoMessage }) + '\\n');
+      const eventAfterEcho = { type: 'tool_execution_start', toolName: 'read', toolCallId: 'echo-signal' };
+      process.stdout.write(JSON.stringify(eventAfterEcho) + '\\n');
     }` : ''}
     if (command.type === 'get_state') {
       process.stdout.write(JSON.stringify({
