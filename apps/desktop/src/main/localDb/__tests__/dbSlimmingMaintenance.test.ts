@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1239,29 +1240,35 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readMarker(dbFilePath)).toBe('committed-replacement');
   });
 
-  it('does not report restoration when the original fails verification after it was moved back', async () => {
+  it('does not report restoration when the original fails verification before or after move back', async () => {
     createMarkerDatabase(dbFilePath, 'replacement');
     const pending = request({
       phase: 'replacement-installed', backupEnabled: true,
       backupDirectory: path.join(tmpDir, 'offline'), backupDirectoryIdentity: '1:1',
     });
     const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
     fs.writeFileSync(rollback, 'damaged original');
     writeDbSlimmingRequest(tmpDir, pending);
 
     await expectDiskFailure(pending, 'recovery-failed', false, false);
-    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('damaged original');
-    expect(readMarker(dbFilePath + '.slimming-' + pending.id + '.work')).toBe('replacement');
+    expect(readMarker(dbFilePath)).toBe('replacement');
+    expect(fs.readFileSync(rollback, 'utf8')).toBe('damaged original');
+    expect(fs.existsSync(work)).toBe(false);
 
+    fs.renameSync(dbFilePath, work);
+    fs.renameSync(rollback, dbFilePath);
     writeDbSlimmingResult(tmpDir, {
       id: pending.id, ownerId: pending.ownerId, archiveAgeMonths: pending.archiveAgeMonths,
       finishedAt: 3_000, status: 'failed', reason: 'replacement-failed', originalDatabaseRestored: true,
     });
     await expectDiskFailure(readDbSlimmingRequest(tmpDir)!, 'recovery-failed', false, false);
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ phase: 'rollback-completed' });
+    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('damaged original');
+    expect(readMarker(work)).toBe('replacement');
   });
 
-  it.each([['swap-prepared', false], ['scheduled', false], ['scheduled', true]] as const)('preserves the sole rollback database when a %s worker exits (live=%s)', async (phase, live) => {
+  it.each([['swap-prepared', false], ['swap-prepared', true], ['scheduled', false], ['scheduled', true]] as const)('preserves the sole rollback database when a %s worker exits and restores it on retry (live=%s)', async (phase, live) => {
     const pending = request({ phase });
     writeDbSlimmingRequest(tmpDir, pending);
     const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
@@ -1278,6 +1285,536 @@ describe('runDbSlimmingMaintenance', () => {
     expect(outcome).toMatchObject({ originalDatabaseReady: false, result: { reason: 'recovery-failed', originalDatabaseRestored: false } });
     expect(fs.existsSync(dbFilePath)).toBe(live);
     expect([readMarker(rollback), readMarker(work)]).toEqual(['only original', 'replacement']);
+
+    const retry = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: readDbSlimmingRequest(tmpDir)!,
+      now: () => 4_000,
+      log,
+    });
+    expect(retry).toMatchObject({
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed', originalDatabaseRestored: true },
+    });
+    expect(readMarker(dbFilePath)).toBe('only original');
+    expect([rollback, work].map(file => fs.existsSync(file))).toEqual([false, false]);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it('recovers a scheduled request from rollback and completes slimming on a real database', async () => {
+    createCleanupFixture();
+    const pending = request({ phase: 'scheduled', beforeBytes: estimateDbFilesBytes(dbFilePath) });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    fs.renameSync(dbFilePath, rollback);
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 4_000,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: true,
+      result: { status: 'completed' },
+    });
+    expect([rollback, work].map(file => fs.existsSync(file))).toEqual([false, false]);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.existsSync(dbFilePath)).toBe(true);
+  });
+
+  it('keeps swap-prepared instead of downgrading to scheduled when rollback remains unresolved', async () => {
+    createCleanupFixture();
+    const pending = request({ phase: 'swap-prepared', beforeBytes: estimateDbFilesBytes(dbFilePath) });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    fs.mkdirSync(rollback);
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const blocked = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+
+    expect(blocked).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'swap-prepared' });
+    expect(fs.existsSync(rollback)).toBe(true);
+
+    fs.rmdirSync(rollback);
+    const recovered = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: readDbSlimmingRequest(tmpDir)!,
+      now: () => 4_000,
+      log,
+    });
+
+    expect(recovered).toMatchObject({
+      originalDatabaseReady: true,
+      result: { status: 'completed' },
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.existsSync(work)).toBe(false);
+  });
+
+  it('fails closed and preserves work when scheduled live database and rollback are both missing', async () => {
+    const pending = request({ phase: 'scheduled' });
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+    expect(readMarker(work)).toBe('replacement');
+  });
+
+  it.each(['scheduled', 'swap-prepared'] as const)('rejects a symlink rollback without modifying external target, live, or work (%s)', async (phase) => {
+    const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-slimming-external-'));
+    try {
+      const externalDb = path.join(externalDir, 'external.db');
+      createMarkerDatabase(externalDb, 'external');
+      fs.chmodSync(externalDb, 0o644);
+      createMarkerDatabase(dbFilePath, 'live');
+      const pending = request({ phase, beforeBytes: fs.statSync(dbFilePath).size });
+      const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+      const work = dbFilePath + '.slimming-' + pending.id + '.work';
+      createMarkerDatabase(work, 'replacement');
+      fs.symlinkSync(externalDb, rollback);
+      writeDbSlimmingRequest(tmpDir, pending);
+
+      const outcome = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: pending,
+        now: () => 3_000,
+        log,
+      });
+
+      expect(outcome).toMatchObject({
+        originalDatabaseReady: false,
+        result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+      });
+      expect(fs.lstatSync(dbFilePath, { bigint: true }).isSymbolicLink()).toBe(false);
+      expect(fs.lstatSync(rollback, { bigint: true }).isSymbolicLink()).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(fs.lstatSync(externalDb, { bigint: true }).mode & 0o777n).toBe(0o644n);
+      }
+      expect(readMarker(dbFilePath)).toBe('live');
+      expect(readMarker(work)).toBe('replacement');
+      expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase });
+    } finally {
+      fs.rmSync(externalDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['scheduled', 'swap-prepared'] as const)('rejects a zero-byte rollback and preserves live, work, and request (%s)', async (phase) => {
+    createMarkerDatabase(dbFilePath, 'live');
+    const pending = request({ phase, beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    fs.writeFileSync(rollback, '');
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readMarker(dbFilePath)).toBe('live');
+    expect(readMarker(work)).toBe('replacement');
+    expect(fs.lstatSync(rollback, { bigint: true }).size).toBe(0n);
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase });
+  });
+
+  it('preserves work and rollback when the initial rename fails with EPERM during recovery', async () => {
+    createMarkerDatabase(dbFilePath, 'live');
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    createMarkerDatabase(rollback, 'only original');
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const originalRenameSync = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === dbFilePath) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalRenameSync(from, to);
+    });
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readMarker(dbFilePath)).toBe('live');
+    expect(readMarker(rollback)).toBe('only original');
+    expect(readMarker(work)).toBe('replacement');
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it('rejects a rollback database with foreign-key violations in place across restarts', async () => {
+    createMarkerDatabase(dbFilePath, 'live');
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    createMarkerDatabase(work, 'replacement');
+    const badRollback = createBetterSqliteDatabase(rollback);
+    try {
+      badRollback.pragma('foreign_keys = OFF');
+      badRollback.exec(`
+        CREATE TABLE parents (id INTEGER PRIMARY KEY);
+        CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parents(id));
+        INSERT INTO children (id, parent_id) VALUES (1, 999);
+      `);
+    } finally {
+      badRollback.close();
+    }
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    for (const nowMs of [3_000, 4_000]) {
+      const outcome = await runDbSlimmingMaintenance({
+        userDataDir: tmpDir,
+        dbFilePath,
+        request: readDbSlimmingRequest(tmpDir)!,
+        now: () => nowMs,
+        log,
+      });
+
+      expect(outcome).toMatchObject({
+        originalDatabaseReady: false,
+        result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+      });
+      expect(readMarker(dbFilePath)).toBe('live');
+      expect(readMarker(work)).toBe('replacement');
+      expect(fs.existsSync(rollback)).toBe(true);
+      expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+    }
+  });
+
+  function createUncheckpointedWalMarkerDatabase(targetPath: string, preCommit: string, committedWal: string): void {
+    const staging = `${targetPath}.wal-stage`;
+    const db = createBetterSqliteDatabase(staging);
+    try {
+      db.pragma('journal_mode = WAL');
+      db.pragma('wal_autocheckpoint = 0');
+      db.exec('CREATE TABLE marker (value TEXT NOT NULL)');
+      db.prepare('INSERT INTO marker (value) VALUES (?)').run(preCommit);
+      db.pragma('wal_checkpoint(TRUNCATE)');
+      db.prepare('UPDATE marker SET value = ?').run(committedWal);
+      fs.copyFileSync(staging, targetPath);
+      fs.copyFileSync(`${staging}-wal`, `${targetPath}-wal`);
+    } finally {
+      db.close();
+      for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${staging}${suffix}`, { force: true });
+    }
+  }
+
+  it('fails closed without running slimming when lstatSync on rollback throws EIO', async () => {
+    createCleanupFixture();
+    const pending = request({ phase: 'scheduled', beforeBytes: estimateDbFilesBytes(dbFilePath) });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    createMarkerDatabase(rollback, 'only original');
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const originalLstatSync = fs.lstatSync.bind(fs);
+    let injected = 0;
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((candidate: fs.PathLike, options?: fs.StatOptions) => {
+      if (String(candidate) === rollback && injected < 2) {
+        injected += 1;
+        throw Object.assign(new Error('input/output error'), { code: 'EIO' });
+      }
+      return originalLstatSync(candidate, options as never);
+    }) as typeof fs.lstatSync);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+    lstatSpy.mockRestore();
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readMarker(rollback)).toBe('only original');
+    expect(readMarker(work)).toBe('replacement');
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it('fails closed when rollback has an uncheckpointed WAL with committed rows', async () => {
+    createMarkerDatabase(dbFilePath, 'live');
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    createMarkerDatabase(work, 'replacement');
+    createUncheckpointedWalMarkerDatabase(rollback, 'pre-commit', 'committed-in-wal');
+    expect(fs.lstatSync(`${rollback}-wal`, { bigint: true }).size).toBeGreaterThanOrEqual(4096n);
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(readMarker(dbFilePath)).toBe('live');
+    expect(readMarker(work)).toBe('replacement');
+    expect(fs.lstatSync(`${rollback}-wal`, { bigint: true }).size).toBeGreaterThanOrEqual(4096n);
+    expect(readMarker(rollback)).toBe('committed-in-wal');
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it('preserves live and its committed WAL when rollback rename fails with EPERM', async () => {
+    createUncheckpointedWalMarkerDatabase(dbFilePath, 'pre-commit', 'committed');
+    expect(fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size).toBeGreaterThanOrEqual(4096n);
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    createMarkerDatabase(rollback, 'only original');
+    createMarkerDatabase(work, 'replacement');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const originalRenameSync = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === rollback) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalRenameSync(from, to);
+    });
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+    renameSpy.mockRestore();
+
+    expect(outcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size).toBeGreaterThanOrEqual(4096n);
+    expect(readMarker(dbFilePath)).toBe('committed');
+    expect(readMarker(rollback)).toBe('only original');
+    expect(readMarker(work)).toBe('replacement');
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it.each([true, false] as const)('restores live WAL cleanly after post-swap WAL-mode foreign_key_check SQLITE_IOERR (hasWork=%s)', async (hasWork) => {
+    createUncheckpointedWalMarkerDatabase(dbFilePath, 'pre-commit', 'committed');
+    const originalWalSize = fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size;
+    expect(originalWalSize).toBeGreaterThanOrEqual(4096n);
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    if (hasWork) createMarkerDatabase(work, 'replacement');
+    const walRollback = createBetterSqliteDatabase(rollback);
+    try {
+      walRollback.pragma('journal_mode = WAL');
+      walRollback.exec('CREATE TABLE marker (value TEXT NOT NULL)');
+      walRollback.prepare('INSERT INTO marker (value) VALUES (?)').run('wal-original');
+      walRollback.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      walRollback.close();
+    }
+    for (const suffix of ['-wal', '-shm']) fs.rmSync(`${rollback}${suffix}`, { force: true });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const originalPrepare = Database.prototype.prepare;
+    let injectedIoErr = false;
+    const prepareSpy = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, sql: string) {
+      if (!injectedIoErr && this.name === dbFilePath && sql === 'PRAGMA foreign_key_check') {
+        injectedIoErr = true;
+        throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
+      }
+      return originalPrepare.call(this, sql);
+    });
+
+    const firstOutcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+    prepareSpy.mockRestore();
+
+    expect(injectedIoErr).toBe(true);
+    expect(firstOutcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size).toBe(originalWalSize);
+    expect(fs.existsSync(`${work}.displaced`)).toBe(false);
+    expect(fs.existsSync(`${work}.displaced-wal`)).toBe(false);
+    if (!hasWork) {
+      expect(fs.existsSync(work)).toBe(false);
+      expect(fs.existsSync(`${work}-wal`)).toBe(false);
+    } else {
+      expect(readMarker(work)).toBe('replacement');
+    }
+    expect(readMarker(dbFilePath)).toBe('committed');
+    expect(readMarker(rollback)).toBe('wal-original');
+
+    const originalRenameSync = fs.renameSync.bind(fs);
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === rollback) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalRenameSync(from, to);
+    });
+
+    const retryOutcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: readDbSlimmingRequest(tmpDir)!,
+      now: () => 4_000,
+      log,
+    });
+    renameSpy.mockRestore();
+
+    expect(retryOutcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size).toBe(originalWalSize);
+    expect(readMarker(dbFilePath)).toBe('committed');
+    expect(readMarker(rollback)).toBe('wal-original');
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  it.each([true, false] as const)('keeps displaced WAL unmixed and fails closed on retry when rollback move-back throws EPERM (hasWork=%s)', async (hasWork) => {
+    createUncheckpointedWalMarkerDatabase(dbFilePath, 'pre-commit', 'committed');
+    const originalWalSize = fs.lstatSync(`${dbFilePath}-wal`, { bigint: true }).size;
+    expect(originalWalSize).toBeGreaterThanOrEqual(4096n);
+    const pending = request({ phase: 'scheduled', beforeBytes: fs.statSync(dbFilePath).size });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    const displaced = `${work}.displaced`;
+    if (hasWork) createMarkerDatabase(work, 'replacement');
+    const walRollback = createBetterSqliteDatabase(rollback);
+    try {
+      walRollback.pragma('journal_mode = WAL');
+      walRollback.exec('CREATE TABLE marker (value TEXT NOT NULL)');
+      walRollback.prepare('INSERT INTO marker (value) VALUES (?)').run('only-original');
+      walRollback.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      walRollback.close();
+    }
+    for (const suffix of ['-wal', '-shm']) fs.rmSync(`${rollback}${suffix}`, { force: true });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const originalPrepare = Database.prototype.prepare;
+    let injectedIoErr = false;
+    const prepareSpy = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, sql: string) {
+      if (!injectedIoErr && this.name === dbFilePath && sql === 'PRAGMA foreign_key_check') {
+        injectedIoErr = true;
+        throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
+      }
+      return originalPrepare.call(this, sql);
+    });
+    const originalRenameSync = fs.renameSync.bind(fs);
+    let injectedMoveBackEperm = false;
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === dbFilePath && String(to) === rollback) {
+        injectedMoveBackEperm = true;
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalRenameSync(from, to);
+    });
+
+    const firstOutcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: pending,
+      now: () => 3_000,
+      log,
+    });
+    prepareSpy.mockRestore();
+    renameSpy.mockRestore();
+
+    expect(injectedIoErr).toBe(true);
+    expect(injectedMoveBackEperm).toBe(true);
+    expect(firstOutcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.lstatSync(`${displaced}-wal`, { bigint: true }).size).toBe(originalWalSize);
+    expect(readMarker(displaced)).toBe('committed');
+    expect(readMarker(dbFilePath)).toBe('only-original');
+    expect(fs.existsSync(rollback)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+
+    const cleanRetryOutcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: readDbSlimmingRequest(tmpDir)!,
+      now: () => 4_000,
+      log,
+    });
+
+    expect(cleanRetryOutcome).toMatchObject({
+      originalDatabaseReady: false,
+      result: { status: 'failed', reason: 'recovery-failed', originalDatabaseRestored: false },
+    });
+    expect(fs.lstatSync(`${displaced}-wal`, { bigint: true }).size).toBe(originalWalSize);
+    expect(readMarker(displaced)).toBe('committed');
+    expect(readMarker(dbFilePath)).toBe('only-original');
+    if (hasWork) expect(readMarker(work)).toBe('replacement');
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
   });
 
   it.each([
