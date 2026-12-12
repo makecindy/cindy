@@ -2824,14 +2824,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const observedProviderIds = observedProviderIdsRef.current.ids;
     const visibleIds = listProviders.map((provider) => provider.id);
     const persistedIds = new Set(providerOrder);
-    const unrecordedIds = visibleIds.filter(
-      (id) => !observedProviderIds.has(id) && !persistedIds.has(id),
-    );
-    visibleIds.forEach((id) => observedProviderIds.add(id));
+    const unrecordedIds = listProviders
+      .filter((provider) => !isOrganizationManagedProvider(provider))
+      .map((provider) => provider.id)
+      .filter((providerId) => !observedProviderIds.has(providerId) && !persistedIds.has(providerId));
+    visibleIds.forEach((providerId) => observedProviderIds.add(providerId));
     if (unrecordedIds.length === 0 || ownerGeneration === null || !can('order') || target.kind !== 'local') return;
     void Promise.all(
-      unrecordedIds.map((id) =>
-        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
+      unrecordedIds.map((providerId) =>
+        pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [providerId]),
       ),
     ).catch(() => toast.error(t('settings.providers.order.saveFailed')));
   }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, t]);
