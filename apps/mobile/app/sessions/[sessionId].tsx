@@ -14919,7 +14919,6 @@ function SessionComposerInput({
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
-  const voiceDraftTap = useVoiceDraftTapToStop(handleComposerInputPressIn);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const windowDimensions = useAdaptiveWindow();
@@ -14939,6 +14938,7 @@ function SessionComposerInput({
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
   const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;
   const voiceIsListening = voiceState === 'listening';
+  const voiceDraftTap = useVoiceDraftTapToStop(handleComposerInputPressIn, voiceIsListening, sessionId);
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
   const canOpenVoiceSettings = isMobileVoiceMicPermissionError(voiceError);
@@ -15149,16 +15149,12 @@ function SessionComposerInput({
 
   const voiceDraftInsertionEnd = composerInputRef.current?.getSelection(draft).end ?? draft.length;
   const renderComposerInputOverlay = () => voiceIsListening && nativeComposerAvailable ? (
-    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={voiceDraftTap.onPress} onTouchStart={voiceDraftTap.onTouchStart} onTouchMove={voiceDraftTap.onTouchMove} onTouchEnd={voiceDraftTap.onTouchEnd} onTouchCancel={voiceDraftTap.onTouchCancel} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
+    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" {...voiceDraftTap} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
   ) : voiceIsListening ? (
     <Pressable
       accessibilityLabel={t('session.common.voiceStopRecording')}
       accessibilityRole="button"
-      onPress={voiceDraftTap.onPress}
-      onTouchStart={voiceDraftTap.onTouchStart}
-      onTouchMove={voiceDraftTap.onTouchMove}
-      onTouchEnd={voiceDraftTap.onTouchEnd}
-      onTouchCancel={voiceDraftTap.onTouchCancel}
+      {...voiceDraftTap}
       style={styles.voiceDraftOverlay}
       testID="session.voiceDraftOverlay"
     >
