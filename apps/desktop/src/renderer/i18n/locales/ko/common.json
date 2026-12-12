@@ -5534,8 +5534,15 @@
         "begin": "인증 시작",
         "retry": "다시 인증",
         "connecting": "봇에 연결 중…",
-        "cardActionHint": "QR 코드로 만든 봇은 메시지 이벤트만 구독합니다. 카드 버튼을 쓰려면 오픈 플랫폼에서 카드 액션 이벤트를 추가하세요.",
-        "cardActionHintAction": "오픈 플랫폼 열기 ↗"
+        "cardActionHint": "카드를 보내려면 카드 권한이 필요합니다. 버튼을 사용하려면 카드 콜백도 설정하세요.",
+        "cardActionHintAction": "{{service}} 개발자 콘솔 열기"
+      },
+      "cardSetup": {
+        "permission": "카드 권한 활성화",
+        "callback": "카드 콜백 설정",
+        "version": "버전 관리",
+        "releaseHint": "콘솔 안내에 따라 새 버전을 게시하고, 심사가 필요한 경우 승인을 기다리세요.",
+        "permissionStep": "카드를 보내려면 카드 만들기 및 업데이트 권한(cardkit:card:write)도 활성화하세요."
       }
     },
     "wechatBot": {

@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
@@ -27,6 +28,10 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Enable cards for a custom Feishu or Lark bot
+
+Open **Enable card permissions** from the connection card in Settings or the companion’s Channels page. In the developer console, enable **Create and Update Cards**. To use card buttons, open **Configure card callbacks**, select a persistent connection, and add the card interaction callback. Follow the console instructions under **Manage versions** to publish a new version and wait for approval if required.
 
 ## Where can I find a Feishu topic startup error?
 

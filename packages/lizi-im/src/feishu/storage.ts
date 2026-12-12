@@ -19,6 +19,13 @@ function maskTail(s: string | null | undefined, tail = 4): string {
   return `***${s.slice(-tail)}(len=${s.length})`;
 }
 
+export function readAppIdentity() {
+  const secrets = getHost().secrets;
+  const appId = secrets.read(K(KEY_APP_ID));
+  const service = secrets.read(K(KEY_SERVICE));
+  return appId && (service === 'feishu' || service === 'lark') ? { appId, service } : undefined;
+}
+
 export function readCredentials(): BotCredentials | null {
   const secrets = getHost().secrets;
   const appId = secrets.read(K(KEY_APP_ID));

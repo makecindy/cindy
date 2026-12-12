@@ -5581,8 +5581,15 @@
         "begin": "Otorisasi Bot",
         "retry": "Otorisasi lagi",
         "connecting": "Menghubungkan Bot-mu…",
-        "cardActionHint": "Bot yang dibuat lewat pemindaian hanya berlangganan event pesan. Tambahkan event tindakan kartu di platform terbuka untuk memakai tombol kartu.",
-        "cardActionHintAction": "Buka platform terbuka ↗"
+        "cardActionHint": "Pengiriman kartu memerlukan izin kartu. Tombol kartu juga memerlukan pengaturan callback.",
+        "cardActionHintAction": "Buka Konsol Pengembang {{service}}"
+      },
+      "cardSetup": {
+        "permission": "Aktifkan izin kartu",
+        "callback": "Atur callback kartu",
+        "version": "Kelola versi",
+        "releaseHint": "Ikuti petunjuk konsol untuk menerbitkan versi baru dan tunggu persetujuan jika diperlukan.",
+        "permissionStep": "Untuk mengirim kartu, aktifkan izin membuat dan memperbarui kartu (cardkit:card:write)."
       }
     },
     "wechatBot": {

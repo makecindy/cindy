@@ -5673,8 +5673,15 @@
         "begin": "Autorizar bot",
         "retry": "Autorizar novamente",
         "connecting": "Conectando o bot…",
-        "cardActionHint": "Um bot criado por QR code assina apenas eventos de mensagem. Adicione o evento de ação de card na plataforma aberta para usar os botões.",
-        "cardActionHintAction": "Abrir a plataforma aberta ↗"
+        "cardActionHint": "O envio de cartões exige permissão. Para usar os botões, configure também o callback dos cartões.",
+        "cardActionHintAction": "Abrir o console de desenvolvedor do {{service}}"
+      },
+      "cardSetup": {
+        "permission": "Ativar permissão de cartões",
+        "callback": "Configurar callbacks de cartões",
+        "version": "Gerenciar versões",
+        "releaseHint": "Siga as instruções do console para publicar uma nova versão e aguarde a aprovação, se necessário.",
+        "permissionStep": "Para enviar cartões, ative a permissão para criar e atualizar cartões (cardkit:card:write)."
       }
     },
     "wechatBot": {

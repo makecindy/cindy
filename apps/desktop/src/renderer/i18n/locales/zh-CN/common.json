@@ -5534,8 +5534,15 @@
         "begin": "开始授权",
         "retry": "重新授权",
         "connecting": "正在连接机器人…",
-        "cardActionHint": "扫码创建的机器人默认只订阅消息事件，卡片按钮需要另外在开放平台添加事件订阅",
-        "cardActionHintAction": "打开开放平台 ↗"
+        "cardActionHint": "发卡片需要卡片权限，用按钮还需配置卡片回调。",
+        "cardActionHintAction": "打开{{service}}开发者后台"
+      },
+      "cardSetup": {
+        "permission": "开通卡片权限",
+        "callback": "配置卡片回调",
+        "version": "管理版本",
+        "releaseHint": "按后台提示发布新版本，如需审核请等待通过。",
+        "permissionStep": "发送卡片还需开通「创建与更新卡片」（cardkit:card:write）权限。"
       }
     },
     "wechatBot": {

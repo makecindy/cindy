@@ -17,6 +17,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
+import { FeishuCardSetupLinks } from '@/components/settings/FeishuCardSetupLinks';
 import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
 import { WechatBotSection } from '@/components/settings/WechatBotSection';
 import { cn } from '@/lib/utils';
@@ -238,6 +239,11 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                   {t('bots.channels.remove')}
                 </Button>
                 </div>
+                {view.channel === 'feishu' && view.service && (
+                  <div className="mt-2">
+                    <FeishuCardSetupLinks service={view.service} appId={view.status.kind === 'connected' ? view.status.appId : view.botContextId} />
+                  </div>
+                )}
                 {view.health?.automationDenied && (
                   <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t('bots.channels.add.imessage.automationDenied')}</p>
                 )}
@@ -302,16 +308,28 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
 function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
   const { t } = useBotTranslation();
   const navigate = useNavigate();
-  const [apps, setApps] = useState<string[]>([]);
+  const [handover, setHandover] = useState<{
+    botId: string;
+    apps: string[];
+    feishuApp?: { appId: string | null; service: BotImFeishuService };
+  }>();
   useEffect(() => {
-    let cancelled = false;
+    let generation = 0;
     const api = window.electronAPI.botImConnection;
     const refresh = async () => {
+      const request = ++generation;
       const found = new Set<string>();
+      let feishuApp: { appId: string | null; service: BotImFeishuService } | undefined;
       if (typeof api?.getPersonalChannel === 'function') {
         const states = await Promise.all((['telegram', 'feishu', 'wecom', 'dingtalk', 'discord'] as const)
           .map((channel) => api.getPersonalChannel!({ channel }).catch(() => null)));
         for (const state of states) if (state?.companionBotId === bot.id) found.add(state.channel);
+        if (found.has('feishu')) {
+          const state = await window.electronAPI.feishuBot?.getState?.().catch(() => null);
+          if (state?.hasSecret && (state.service === 'feishu' || state.service === 'lark')) {
+            feishuApp = { appId: state.appId, service: state.service };
+          }
+        }
       }
       try {
         const { hook } = await window.electronAPI.hookControl!.get();
@@ -320,21 +338,22 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
           if (hook[provider]?.companionBotId === bot.id) found.add(provider);
         }
       } catch { }
-      if (!cancelled) setApps([...found]);
+      if (request === generation) setHandover({ botId: bot.id, apps: [...found], feishuApp });
     };
     void refresh();
     const offPersonal = api?.onPersonalChannelChanged?.(() => void refresh());
     const offOfficial = window.electronAPI.hookControl?.onStatusChanged?.(() => void refresh());
-    return () => { cancelled = true; offPersonal?.(); offOfficial?.(); };
+    const offFeishu = window.electronAPI.feishuBot?.onStatusChange?.(() => void refresh());
+    return () => { generation++; offPersonal?.(); offOfficial?.(); offFeishu?.(); };
   }, [bot.id]);
-  if (apps.length === 0) return null;
+  if (handover?.botId !== bot.id || handover.apps.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3">
       <div className="min-w-0 flex-[1_1_240px]">
         <p className="text-13 leading-[1.5] text-[var(--text-primary)]">
           {t('bots.channels.handedOver', {
             name: bot.name,
-            apps: apps.map((app) => t(`settings.imBot.apps.${app}`)).join(t('bots.channels.handedOverSeparator')),
+            apps: handover.apps.map((app) => t(`settings.imBot.apps.${app}`)).join(t('bots.channels.handedOverSeparator')),
           })}
         </p>
         <p className="mt-0.5 text-12 leading-[1.5] text-[var(--text-secondary)]">
@@ -344,6 +363,11 @@ function HandedOverFromSettings({ bot }: { bot: BotProfile }) {
       <Button type="button" variant="secondary" size="sm" onClick={() => navigate('/settings?tab=im-bot')}>
         {t('bots.channels.manageInSettings')}
       </Button>
+      {handover.feishuApp && (
+        <div className="w-full">
+          <FeishuCardSetupLinks {...handover.feishuApp} />
+        </div>
+      )}
     </div>
   );
 }
