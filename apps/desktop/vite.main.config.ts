@@ -53,8 +53,7 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
     load(id) {
       if (id !== VIRTUAL_ID) return null;
       return [
-        "import fs from 'node:fs';
-import { gzipSync } from 'node:zlib';",
+        "import fs from 'node:fs';",
         "import path from 'node:path';",
         'let cached;',
         'function load() {',

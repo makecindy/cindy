@@ -3643,7 +3643,25 @@ describe('CodexAgent capability routing', () => {
       'Codex Skill discovery expired because its control-plane app-server was replaced',
     );
 
+    const { hostSessionBindingLeases } = agent as unknown as { hostSessionBindingLeases: Map<string, unknown> };
+    expect(hostSessionBindingLeases.has('local-control:provider-oauth:external-auth')).toBe(false);
     if (displacedHost) hosts.set('local-control:provider-oauth:external-auth', displacedHost);
+    await agent.dispose();
+  });
+
+  it('keeps a replacement host leased when a retired host finishes a pending operation', async () => {
+    const agent = new CodexAgent(createDeps());
+    const state = agent as unknown as {
+      acquireHostSessionBindingLease(key: string): () => void;
+      hostSessionBindingLeases: Map<string, { count: number }>;
+    };
+    const releaseOld = state.acquireHostSessionBindingLease('local');
+    state.hostSessionBindingLeases.delete('local');
+    const releaseNew = state.acquireHostSessionBindingLease('local');
+    releaseOld();
+    expect(state.hostSessionBindingLeases.get('local')?.count).toBe(1);
+    releaseNew();
+    expect(state.hostSessionBindingLeases.has('local')).toBe(false);
     await agent.dispose();
   });
 
@@ -5054,9 +5072,9 @@ describe('CodexAgent reference directories', () => {
       )).toHaveLength(2);
     });
     const bindingLeases = (
-      agent as unknown as { hostSessionBindingLeases: Map<string, number> }
+      agent as unknown as { hostSessionBindingLeases: Map<string, { count: number }> }
     ).hostSessionBindingLeases;
-    expect(bindingLeases.get('local')).toBe(1);
+    expect(bindingLeases.get('local')?.count).toBe(1);
 
     await handle.setFastMode?.(true);
     replacementGate.resolve({
@@ -12669,7 +12687,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         }, { localCompactionProviderId: 'cindy_summary' });
         await expect(agent.startSession({ sessionId: 'failed-account-switch', providerId: 'openai', model: 'gpt-5.6-luna', workingDir: dir, resumeSessionId: threadId })).rejects.toThrow();
         expect(host.request.mock.calls.some(([m]) => m === Method.ThreadStart || m === Method.ThreadFork)).toBe(false);
-        expect((agent as unknown as { hostSessionBindingLeases: Map<string, number> }).hostSessionBindingLeases.size).toBe(0);
+        expect((agent as unknown as { hostSessionBindingLeases: Map<string, { count: number }> }).hostSessionBindingLeases.size).toBe(0);
         if (failure !== 'missing-file') expect(await fs.readFile(source, 'utf8')).toBe(history);
       } finally { await fs.rm(dir, { recursive: true, force: true }); }
     });
@@ -26312,7 +26330,7 @@ describe('CodexAgent resume preparation', () => {
     expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadStart)).toHaveLength(0);
     expect(prepareCodexResumeSession).toHaveBeenCalledOnce();
     expect((
-      agent as unknown as { hostSessionBindingLeases: Map<string, number> }
+      agent as unknown as { hostSessionBindingLeases: Map<string, { count: number }> }
     ).hostSessionBindingLeases.size).toBe(0);
   });
 

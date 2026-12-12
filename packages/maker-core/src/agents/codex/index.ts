@@ -1811,7 +1811,7 @@ export class CodexAgent extends BaseAgent {
   private createHostSeqByKey = new Map<string, number>();
 
   private readonly idleOperationTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private hostSessionBindingLeases = new Map<string, number>();
+  private hostSessionBindingLeases = new Map<string, { count: number }>();
 
   private hostCredentialModeSwitches = new Map<string, Promise<void>>();
 
@@ -2136,14 +2136,14 @@ export class CodexAgent extends BaseAgent {
 
   private acquireHostSessionBindingLease(key: string): () => void {
     this.cancelIdleOperationRetirement(key);
-    this.hostSessionBindingLeases.set(key, (this.hostSessionBindingLeases.get(key) ?? 0) + 1);
+    const leases = this.hostSessionBindingLeases.get(key) ?? { count: 0 };
+    leases.count++;
+    this.hostSessionBindingLeases.set(key, leases);
     let released = false;
     return () => {
-      if (released) return;
+      if (released || this.hostSessionBindingLeases.get(key) !== leases) return;
       released = true;
-      const next = (this.hostSessionBindingLeases.get(key) ?? 1) - 1;
-      if (next <= 0) this.hostSessionBindingLeases.delete(key);
-      else this.hostSessionBindingLeases.set(key, next);
+      if (--leases.count === 0) this.hostSessionBindingLeases.delete(key);
     };
   }
 
@@ -2154,7 +2154,7 @@ export class CodexAgent extends BaseAgent {
   ): number {
     const bindingLeases = Math.max(
       0,
-      (this.hostSessionBindingLeases.get(key) ?? 0) - (opts.ignoreBindingLeases ?? 0),
+      (this.hostSessionBindingLeases.get(key)?.count ?? 0) - (opts.ignoreBindingLeases ?? 0),
     );
     return host.activeSubscriptions + bindingLeases;
   }
@@ -2257,7 +2257,7 @@ export class CodexAgent extends BaseAgent {
       const host = this.hosts.get(candidate);
       return count + (host
         ? this.hostActiveUseCount(candidate, host)
-        : (this.hostSessionBindingLeases.get(candidate) ?? 0))
+        : (this.hostSessionBindingLeases.get(candidate)?.count ?? 0))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
     const retire = async (assertWritable?: () => void): Promise<void> => {
@@ -2667,8 +2667,8 @@ assertRouteCurrent();
       const generation = this.hostGenerations.get(key);
       const release = this.acquireHostSessionBindingLease(key);
       return { key, host, release: () => {
-        if (this.hostGenerations.get(key) !== generation) return;
         release();
+        if (this.hostGenerations.get(key) !== generation) return;
         this.scheduleIdleOperationRetirement(key, host);
       } };
     }
@@ -5228,10 +5228,8 @@ assertRouteCurrent();
         assertCurrentSkillDiscoveryHost();
         return catalog;
       } finally {
-        if (this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost) {
-          releaseDiscovery();
-          this.scheduleIdleOperationRetirement(skillDiscoveryHostKey, skillDiscoveryHost);
-        }
+        releaseDiscovery();
+        this.scheduleIdleOperationRetirement(skillDiscoveryHostKey, skillDiscoveryHost);
       }
     };
     if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
@@ -14938,7 +14936,7 @@ assertRouteCurrent();
       const host = this.hosts.get(key);
       const activeUseCount = (host
         ? this.hostActiveUseCount(key, host)
-        : (this.hostSessionBindingLeases.get(key) ?? 0))
+        : (this.hostSessionBindingLeases.get(key)?.count ?? 0))
         + (this.hostPromises.has(key) ? 1 : 0);
       if (activeUseCount > 0) {
         throw new Error(
@@ -14975,7 +14973,7 @@ assertRouteCurrent();
     const host = this.hosts.get(key);
     const activeUseCount = host
       ? this.hostActiveUseCount(key, host)
-      : (this.hostSessionBindingLeases.get(key) ?? 0);
+      : (this.hostSessionBindingLeases.get(key)?.count ?? 0);
     if (opts.failIfActive && activeUseCount > 0) {
       throw new Error(
         `Cannot restart local Codex host while ${activeUseCount} active Codex session(s) are attached`,
@@ -15099,8 +15097,8 @@ assertRouteCurrent();
           }
           return key;
         } finally {
+          release();
           if (this.hostGenerations.get(key) === generation) {
-            release();
             this.scheduleIdleOperationRetirement(key, host);
           }
         }

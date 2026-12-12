@@ -1,4 +1,4 @@
-import { useWindowShown } from './useWindowVisible';
+import { useLiveQuotaForeground } from './useLiveQuotaForeground';
 import { useCallback, useEffect, useState } from 'react';
 
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess';
@@ -43,8 +43,8 @@ function isCreditUsage(v: unknown): v is ModelAccessCreditUsage {
 
 export function useModelAccessCreditUsageResult(enabled: boolean) {
   const { dataOwnerId, mode, user } = useAuth();
-  const shown = useWindowShown();
   const creditEnabled = enabled && mode === 'cloud' && user?.membershipKind === 'personal';
+  const shown = useLiveQuotaForeground(creditEnabled && !!dataOwnerId);
   const [snapshot, setSnapshot] = useState<CreditUsageSnapshot | null>(() =>
     readCache(dataOwnerId),
   );

@@ -1,4 +1,4 @@
-import { useWindowShown } from './useWindowVisible';
+import { useLiveQuotaForeground } from './useLiveQuotaForeground';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCopilotUsageProvider } from '../../shared/copilotUsage';
@@ -107,7 +107,6 @@ export function useProviderAccountUsage(
   }) => Promise<ProviderAccountUsageResult>,
 ): ProviderAccountUsageState {
   const live = options.live === true;
-  const shown = useWindowShown();
   const active = options.active !== false;
   const refreshEpoch = live ? options.refreshEpoch : undefined;
   const fallbackAgents = options.credentialFallbackAgents ?? NO_FALLBACK_AGENTS;
@@ -129,6 +128,7 @@ export function useProviderAccountUsage(
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
       || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+  const shown = useLiveQuotaForeground(supported && active);
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
