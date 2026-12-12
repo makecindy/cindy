@@ -2036,7 +2036,26 @@ export function useControlledRemotePluginEngines(input: {
   const visible = active && input.pushRefreshActive !== false && appForeground;
   const discoverAll = input.discoverAll === true;
   const keepKey = (input.keepDeviceIds ?? []).filter(Boolean).join('\n');
-  const [locationsSettled, setLocationsSettled] = useState(false);
+  const expectedSettledKey = `${controlledBackoffResetEpoch}\u0000${controlledDeviceId}\u0000${currentInvalidationVersion}\u0000${keepKey}\u0000${discoverAll ? '1' : '0'}`;
+  const expectedSettledKeyRef = useRef(expectedSettledKey);
+  expectedSettledKeyRef.current = expectedSettledKey;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const allTargetsCached = useMemo(() => {
+    if (!active) return true;
+    if (discoverAll && !controlledLocationsCache.has(controlledDeviceId)) return false;
+    const locations = discoverAll ? (controlledLocationsCache.get(controlledDeviceId) ?? []) : [];
+    const keepIds = keepKey ? keepKey.split('\n') : [];
+    const targetIds = new Set<string>();
+    for (const loc of locations) targetIds.add(loc.agentDeviceId);
+    for (const id of keepIds) {
+      if (id && id !== controlledDeviceId) targetIds.add(id);
+    }
+    for (const id of targetIds) {
+      if (!controlledCache.has(controlledPluginEngineCacheKey(controlledDeviceId, id))) return false;
+    }
+    return true;
+  }, [active, controlledDeviceId, discoverAll, keepKey, snapshotVersion]);
+  const locationsSettled = allTargetsCached || settledKey === expectedSettledKey;
   const remoteCatalogsRef = useRef(input.remoteCatalogs);
   remoteCatalogsRef.current = input.remoteCatalogs;
 
@@ -2054,6 +2073,7 @@ export function useControlledRemotePluginEngines(input: {
     const invoke = input.invoke;
     const keepIds = keepKey ? keepKey.split('\n') : [];
     const loadSources = async () => {
+      const settledAtStart = expectedSettledKeyRef.current;
       const shouldReadLocations = discoverAll
         && (!onlyStale || !controlledLocationsCache.has(controlledDeviceId) || isControlledLocationsCacheStale(controlledDeviceId));
       const locations = shouldReadLocations
@@ -2090,7 +2110,9 @@ export function useControlledRemotePluginEngines(input: {
           }),
         ),
       );
-      if (!isActive || isActive()) setLocationsSettled(true);
+      if ((!isActive || isActive()) && expectedSettledKeyRef.current === settledAtStart) {
+        setSettledKey(settledAtStart);
+      }
     };
     void loadSources();
   }, [active, controlledDeviceId, discoverAll, input.invoke, keepKey]);

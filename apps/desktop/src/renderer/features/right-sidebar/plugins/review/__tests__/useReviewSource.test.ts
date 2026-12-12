@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FileDiff } from '@/lib/gitReview.types';
@@ -161,5 +161,43 @@ describe('useReviewSource', () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toBe(REVIEW_TURN_LOCAL_ONLY_ERROR);
     expect(mocks.getTurnChangeSets).not.toHaveBeenCalled();
+  });
+
+  it('skips remote turn-set RPC while disabled and preserves diffs across background refresh', async () => {
+    const initialDiff = diff('remote.txt');
+    const updatedDiff = diff('remote-updated.txt');
+    let resolveRefresh!: (value: unknown) => void;
+    mocks.invoke
+      .mockResolvedValueOnce({ ok: true, result: [{ id: 'set-1', state: 'complete', diffs: [initialDiff] }] })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRefresh = resolve; }));
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useReviewSource(
+        { kind: 'turn-set', targetSessionId: 'remote-task', changeSetIds: ['set-1'] },
+        'host-session',
+        { hideWhitespace: false, deviceLinkDeviceId: 'device', remoteHostId: null, enabled },
+      ),
+      { initialProps: { enabled: false } },
+    );
+
+    expect(result.current.loading).toBe(false);
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    rerender({ enabled: true });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.diffs).toEqual([initialDiff]);
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.refresh();
+    });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.diffs).toEqual([initialDiff]);
+
+    act(() => {
+      resolveRefresh({ ok: true, result: [{ id: 'set-1', state: 'complete', diffs: [updatedDiff] }] });
+    });
+    await waitFor(() => expect(result.current.diffs).toEqual([updatedDiff]));
   });
 });

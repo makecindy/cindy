@@ -55,7 +55,7 @@ import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
-import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import {
   findPluginEngine,
@@ -200,6 +200,7 @@ import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerPro
 import type { CreateWorkerForm } from './CreateWorkerPopover';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
+import { getRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
 import { TakeoverMask } from '@/components/new-chat/TakeoverMask';
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
@@ -1289,9 +1290,9 @@ function CCAgentSessionContent({
   const sideChatBlockedKey = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId)
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
   const subagentRunStatuses = useSubagentRunStatusIndex({
-    sessionId,
+    sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
-    enabled: rightSidebarDeviceLinkDeviceId !== undefined,
+    enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
   });
 
   const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
@@ -1367,14 +1368,21 @@ function CCAgentSessionContent({
       if (!cancelled) replaceScope(scopeKey, snapshot);
     };
 
-    window.electronAPI.deviceLink
-      .invoke(deviceId, 'maker:get-new-maker-defaults', [agent])
-      .then((value) => {
-        const defaults = value as { providerModelMemory?: RemoteModelMemorySnapshot } | null;
-        applySnapshot(defaults?.providerModelMemory);
-      })
-      .catch(() => {
-      });
+    const cachedDefaults = getRemoteDraftDefaults(deviceId, agent);
+    if (cachedDefaults?.providerModelMemory !== undefined) {
+      applySnapshot(cachedDefaults.providerModelMemory);
+    }
+
+    if (!awaitingCreation) {
+      window.electronAPI.deviceLink
+        .invoke(deviceId, 'maker:get-new-maker-defaults', [agent])
+        .then((value) => {
+          const defaults = value as { providerModelMemory?: RemoteModelMemorySnapshot } | null;
+          applySnapshot(defaults?.providerModelMemory);
+        })
+        .catch(() => {
+        });
+    }
 
     const off = window.electronAPI.deviceLink.onRemotePush((push, localOwnerStamp) => {
       if (push.deviceId !== deviceId || push.channel !== 'maker:new-maker-draft:changed') return;
@@ -1391,7 +1399,7 @@ function CCAgentSessionContent({
       off();
       clearScope(scopeKey);
     };
-  }, [remoteDeviceId, remoteModelMemoryScopeKey, session?.agentKind]);
+  }, [remoteDeviceId, remoteModelMemoryScopeKey, session?.agentKind, awaitingCreation]);
 
   const remoteModelMemoryOverride = useMemo<ModelMemoryAccessors | undefined>(() => {
     if (!remoteDeviceId || !remoteModelMemoryScopeKey) return undefined;
@@ -2221,9 +2229,9 @@ function CCAgentSessionContent({
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
-      && !remoteSessionUnavailable && !awaitingCreation ? pluginEngineDeviceId : undefined,
-    viewVisible ? (pluginEngineTask ? true : 'once') : false,
-    viewVisible,
+      && !remoteSessionUnavailable ? pluginEngineDeviceId : undefined,
+    !awaitingCreation && viewVisible ? 'once' : false,
+    !awaitingCreation && viewVisible,
   );
   const refreshPluginEngineCatalogue = pluginEngineDeviceId ? remotePluginCatalogue.refresh : undefined;
   const pluginEngines = remotePluginCatalogue.engines ?? localPluginEngines;
@@ -2298,10 +2306,10 @@ function CCAgentSessionContent({
   const thisComputerPluginEngines = usePluginEngines(pluginEngineAgentIsThisComputer ||
     (!!selfDeviceId && pendingAgentDeviceId === selfDeviceId && !!remoteDeviceId));
   const agentPluginCatalogue = useRemotePluginEngines(
-    pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable && !awaitingCreation
+    pluginEngineAgentDeviceId && !pluginEngineAgentIsThisComputer && !readOnly && !remoteSessionUnavailable
       ? activePluginEngineCatalogueKey : undefined,
-    pluginEngineTask && viewVisible,
-    viewVisible,
+    !awaitingCreation && pluginEngineTask && viewVisible ? 'once' : false,
+    !awaitingCreation && viewVisible,
   );
   const refreshAgentPluginCatalogue = activePluginEngineCatalogueHost ? agentPluginCatalogue.read : agentPluginCatalogue.refresh;
   const agentDevicePluginEngines = pluginEngineAgentDeviceId
@@ -2550,7 +2558,12 @@ function CCAgentSessionContent({
       getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
       chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
   const allowGatewaySilentSwitch = !!silentSwitchTarget;
-  const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
+  const needTaskAccountProviderCatalog =
+    !!taskAccountDeviceId &&
+    !(pluginEngineTask && !agentSwitchIntent && !pluginEngineHostProviderIdFromProviderId(usageChipProviderId));
+  const taskAccountCatalog = useDeviceProviders(
+    needTaskAccountProviderCatalog ? taskAccountDeviceId : undefined,
+  );
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
         session?.remoteHostId, providers.find(provider => provider.id === usageChipProviderId),
@@ -2989,7 +3002,7 @@ function CCAgentSessionContent({
   const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
   const localTaskModelGroups = useModelGroups(modelGroupsInTask && viewVisible && !modelGroupsTaskDeviceId);
   const deviceTaskModelGroups = useDeviceModelGroups(
-    modelGroupsInTask ? modelGroupsTaskDeviceId : null, modelGroupsInTask && viewVisible,
+    modelGroupsInTask ? modelGroupsTaskDeviceId : null, modelGroupsInTask && viewVisible && !awaitingCreation,
   );
   const modelGroupsConfig = modelGroupsTaskDeviceId ? deviceTaskModelGroups.config : localTaskModelGroups.config;
   const sessionManagedBinding = session?.modelGroupBinding ?? null;
@@ -7373,6 +7386,7 @@ function CCAgentSessionContent({
                   }
                   voiceConversationActive={voiceModeOpen}
                   sessionId={sessionId}
+                  awaitingCreation={awaitingCreation}
                   pluginComposerSnapshot={composerSnapshotSubscribers && localTaskComposer && viewVisible && paneFocused && !readOnly
                     && session.source !== 'review'
                     ? { subscribers: composerSnapshotSubscribers, contextTokens: agentStatus.contextTokens } : undefined}
@@ -7666,7 +7680,7 @@ function CCAgentSessionContent({
                       </Tip>
                     )}
                     <TaskMixedBalanceScope source={taskMixedBalance}>{(mixedBalance) => (<>
-                    {pluginUsageKey && viewVisible && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
+                    {pluginUsageKey && viewVisible && !awaitingCreation && !session?.remoteHostId && !isSharedTaskPeer(pluginEngineDeviceId)
                       && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
@@ -7676,7 +7690,7 @@ function CCAgentSessionContent({
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
                         hostedForDeviceId={hostedForDeviceId}
-                        taskSessionId={sessionId}
+                        taskSessionId={confirmedSessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
                         sessionInitialCostUsd={session?.totalCostUsd ?? null}
                         sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
@@ -7690,7 +7704,7 @@ function CCAgentSessionContent({
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
                         modelName={taskMixedModelName}
                         providerId={usageChipProviderId}
-                        sessionId={sessionId}
+                        sessionId={confirmedSessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
                         sessionInitialCostUsd={session?.totalCostUsd ?? null}
                         sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
@@ -7707,7 +7721,7 @@ function CCAgentSessionContent({
                       visible={viewVisible}
                       reportedOnly={pluginEngineTask}
                       isRunning={agentStatus.isRunning}
-                      sessionId={sessionId}
+                      sessionId={confirmedSessionId}
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={providersContextValue}
                       disabled={readOnly || !session}
@@ -7774,7 +7788,7 @@ function CCAgentSessionContent({
             providerId={taskAccountProviderId}
             routeProviderId={usageChipProviderId}
             deviceId={taskAccountDeviceId}
-            sessionId={sessionId}
+            sessionId={confirmedSessionId}
             nativeSessionId={session?.sdkSessionId}
             refreshKey={agentStatus.isRunning}
           >

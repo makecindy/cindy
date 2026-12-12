@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  SLASH_COMMAND_CACHE_TTL_MS,
   buildComposerPaletteCacheKey,
   evictComposerPaletteCacheForDevice,
   readAtResourceScanCache,
   readSlashCommandCache,
+  readSlashCommandCacheEntry,
   resetComposerPaletteCache,
   writeAtResourceScanCache,
   writeSlashCommandCache,
@@ -57,5 +59,28 @@ describe('composerPaletteCache eviction', () => {
     expect(readSlashCommandCache(preview)?.[0]?.name).toBe('/preview');
     expect(readSlashCommandCache(sessionOne)?.[0]?.name).toBe('/one');
     expect(readSlashCommandCache(sessionTwo)?.[0]?.name).toBe('/two');
+  });
+
+  it('tracks slash command cache freshness across SLASH_COMMAND_CACHE_TTL_MS while retaining stale fallback', () => {
+    vi.useFakeTimers();
+    try {
+      const key = buildComposerPaletteCacheKey('dev-a', 'cc', '/repo', 'session-ttl');
+      writeSlashCommandCache(key, [command('/cached')]);
+      expect(readSlashCommandCacheEntry(key)).toEqual({
+        commands: [command('/cached')],
+        fresh: true,
+      });
+
+      vi.advanceTimersByTime(SLASH_COMMAND_CACHE_TTL_MS - 1);
+      expect(readSlashCommandCacheEntry(key)?.fresh).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      expect(readSlashCommandCacheEntry(key)).toEqual({
+        commands: [command('/cached')],
+        fresh: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

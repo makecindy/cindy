@@ -6852,9 +6852,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   effectiveAgentDeviceId ?? null,
                 )
               : undefined;
+            const remoteSeedMatchesDraftCatalog =
+              (routeAgentDeviceId ?? null) === (effectiveAgentDeviceId ?? null);
+            const remoteSeedCatalogDeviceId = !isRoutedPluginEngine && createArgs.model
+              ? modelCatalogKey(routeAgentDeviceId ?? deviceId, controlledModelRoute.catalogHostDeviceId)
+              : undefined;
+            const remoteSeedProvider =
+              !isRoutedPluginEngine && remoteSeedMatchesDraftCatalog && createArgs.providerId
+                ? agentCatalogProviders.find((provider) => provider.id === createArgs.providerId)
+                : undefined;
+            const remoteSeedModelName = !isRoutedPluginEngine && createArgs.model
+              ? (modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.modelName : undefined) ??
+                (remoteSeedProvider ? getModel(remoteSeedProvider, createArgs.model, capabilityAgentKind)?.name : undefined) ??
+                (remoteSeedMatchesDraftCatalog && !createArgs.providerId
+                  ? agentCatalogProviders
+                      .map((provider) => getModel(provider, createArgs.model, capabilityAgentKind)?.name)
+                      .find((name): name is string => typeof name === 'string' && name.length > 0)
+                  : undefined)
+              : undefined;
             previewRemoteCreation({
               deviceId, deviceName, remoteSessionId: presetSessionId, createArgs, workDir: selectedWorkingDir,
               nowIso, logTag: 'draft send',
+              ...(remoteSeedModelName ? { modelDisplayName: remoteSeedModelName } : {}),
+              ...(remoteSeedCatalogDeviceId ? { catalogDeviceId: remoteSeedCatalogDeviceId } : {}),
+              ...(modelGroupAtSend && modelGroupOwner && modelGroupRoute?.outcome === 'routed' && pluginRoute?.outcome !== 'routed'
+                ? {
+                    modelGroupPreview: {
+                      selection: modelGroupAtSend,
+                      config: modelGroupsConfig,
+                      routeResult: modelGroupRoute,
+                      taskEffortLevel: routeTaskEffortAtSend,
+                    },
+                  }
+                : {}),
               ...(mentions?.length ? { mentions } : {}),
               ...(remoteCollabOptions ? { collabOptions: remoteCollabOptions } : {}),
               ...(usesWorktree

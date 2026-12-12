@@ -195,7 +195,7 @@ export function useNewSessionWorkspacePreferences(
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
-    setNewSessionPreferencesLoaded(false);
+    if (!newSessionPreferences) setNewSessionPreferencesLoaded(false);
     void readNewSessionPreferences()
       .then((preferences) => {
         if (cancelled) return;

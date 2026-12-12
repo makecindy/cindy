@@ -439,6 +439,11 @@ it.each([
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText('Target model picker')).toBeTruthy();
     expect(pickers.model!.deviceId).toBe('cloud-target');
+    view.rerender(
+      <CloudImSettings {...props} loading={true} disabled={false} states={{ [domain]: ready }} />,
+    );
+    expect(screen.getByText('Target model picker')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
     expect(save).not.toHaveBeenCalled();
   },
 );

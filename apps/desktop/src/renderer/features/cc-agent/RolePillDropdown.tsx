@@ -93,7 +93,37 @@ export function workerDeviceName(
 }
 
 type WorkerProjectLabel = { name: string; path: string };
+const WORKER_PROJECT_LABEL_MAX = 200;
 const pendingProjectLabels = new Map<string, Promise<WorkerProjectLabel | null>>();
+const cachedProjectLabelsByApi = new WeakMap<object, Map<string, WorkerProjectLabel | null>>();
+
+function getCachedProjectLabels(): Map<string, WorkerProjectLabel | null> | null {
+  const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!api) return null;
+  let cache = cachedProjectLabelsByApi.get(api);
+  if (!cache) {
+    cache = new Map();
+    cachedProjectLabelsByApi.set(api, cache);
+  }
+  return cache;
+}
+
+function readCachedWorkerProjectLabel(key: string): { hit: boolean; value: WorkerProjectLabel | null } {
+  const cache = getCachedProjectLabels();
+  if (!cache || !cache.has(key)) return { hit: false, value: null };
+  return { hit: true, value: cache.get(key) ?? null };
+}
+
+function writeCachedWorkerProjectLabel(key: string, value: WorkerProjectLabel | null): void {
+  const cache = getCachedProjectLabels();
+  if (!cache) return;
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > WORKER_PROJECT_LABEL_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
 
 function workerProjectFromDirectory(directory: string | null): WorkerProjectLabel | null {
   return directory ? { name: projectDirectoryName(directory), path: directory } : null;
@@ -104,16 +134,17 @@ function useWorkerProjectLabel(worker: WorkerInfo): WorkerProjectLabel | null {
   const sessionId = executionDevice?.remoteSessionId ?? worker.sessionId;
   const deviceId = executionDevice?.deviceId ?? getStickySessionDeviceId(sessionId);
   const readProject = executionDevice?.reachable !== false;
+  const owner = getDataOwnerGeneration();
+  const cacheKey = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, sessionId]);
+  const initialCached = readProject ? readCachedWorkerProjectLabel(cacheKey) : { hit: false, value: null };
   const [resolved, setResolved] = useState<{
-    deviceId: string | undefined;
-    sessionId: string;
+    key: string;
     project: WorkerProjectLabel | null;
-  } | null>(null);
+  } | null>(() => (initialCached.hit ? { key: cacheKey, project: initialCached.value } : null));
   useEffect(() => {
     if (!readProject) return;
-    const owner = getDataOwnerGeneration();
-    const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, sessionId]);
-    let pending = pendingProjectLabels.get(key);
+    const requestOwner = getDataOwnerGeneration();
+    let pending = pendingProjectLabels.get(cacheKey);
     if (!pending) {
       const request = deviceId
         ? window.electronAPI?.deviceLink && getSessionOnDevice(sessionId, deviceId).then((session) => {
@@ -122,19 +153,28 @@ function useWorkerProjectLabel(worker: WorkerInfo): WorkerProjectLabel | null {
         })
         : window.electronAPI?.localDb?.orcaWorkflows?.projectLabel?.(sessionId);
       if (!request) return;
-      pending = request.finally(() => pendingProjectLabels.delete(key));
-      pendingProjectLabels.set(key, pending);
+      pending = request
+        .then((value) => {
+          if (isDataOwnerGenerationCurrent(requestOwner) && (deviceId || !getStickySessionDeviceId(sessionId))) {
+            writeCachedWorkerProjectLabel(cacheKey, value);
+          }
+          return value;
+        })
+        .finally(() => pendingProjectLabels.delete(cacheKey));
+      pendingProjectLabels.set(cacheKey, pending);
     }
     let cancelled = false;
     void pending.then((value) => {
-      if (!cancelled && isDataOwnerGenerationCurrent(owner)
+      if (!cancelled && isDataOwnerGenerationCurrent(requestOwner)
         && (deviceId || !getStickySessionDeviceId(sessionId))) {
-        setResolved({ deviceId, sessionId, project: value });
+        setResolved({ key: cacheKey, project: value });
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [deviceId, readProject, sessionId]);
-  return resolved?.deviceId === deviceId && resolved?.sessionId === sessionId ? resolved.project : null;
+  }, [cacheKey, deviceId, readProject, sessionId]);
+  if (!readProject) return null;
+  if (resolved?.key === cacheKey) return resolved.project;
+  return initialCached.hit ? initialCached.value : null;
 }
 
 function useWorkerMetadata(worker: WorkerInfo) {
@@ -1481,12 +1521,10 @@ export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerList
     return { ...worker, status: 'running' as const };
   }), [props.workers, phases]);
   const displayedWorker = displayedWorkers.find(worker => worker.workerId === props.worker?.workerId) ?? props.worker;
-  const { engines: remoteEngines, read: readRemoteEngines } = useRemotePluginEngines(
+  useRemotePluginEngines(
     pluginEngineDeviceId && props.workers.some((item) => item.agent === 'acp') ? pluginEngineDeviceId : undefined,
+    'once',
   );
-  useEffect(() => {
-    if (remoteEngines === null) readRemoteEngines();
-  }, [remoteEngines, readRemoteEngines]);
   return (
     <WorkerEngineDeviceContext.Provider value={pluginEngineDeviceId}>
       <WorkerListToolbarContent {...props} workers={displayedWorkers} worker={displayedWorker} />
