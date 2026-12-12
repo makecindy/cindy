@@ -36,7 +36,7 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
     setBrowserRuntimeConfig({});
   });
 
-  it('handles close exact-priority, cross-profile isolation, case-insensitive unique prefix, ambiguous prefix, and act:close', async () => {
+  it('reconciles explicit close, cross-profile isolation, case-insensitive prefix, label/alias close, and act:close against live /tabs', async () => {
     const defTab1 = makeSocket();
     const defTab10 = makeSocket();
     const defHex = makeSocket();
@@ -55,29 +55,50 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       .mockResolvedValueOnce(ambigA.socket)
       .mockResolvedValueOnce(ambigB.socket);
 
+    let defaultTabs = [
+      { targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' },
+      { targetId: 'tab-10', wsUrl: 'ws://127.0.0.1/10' },
+      { targetId: 'ABCDEF0123', wsUrl: 'ws://127.0.0.1/hex' },
+      { targetId: 'LABELED999', label: 'abc', wsUrl: 'ws://127.0.0.1/labeled' },
+      { targetId: 'AA111', wsUrl: 'ws://127.0.0.1/a1' },
+      { targetId: 'AA222', wsUrl: 'ws://127.0.0.1/a2' },
+    ];
+    let workTabs = [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/work-1' }];
+
+    const removeMatchingTab = (
+      tabs: Array<{ targetId: string; label?: string; wsUrl: string }>,
+      needle: string,
+    ) => {
+      const byLabel = tabs.find((t) => t.label === needle);
+      if (byLabel) return tabs.filter((t) => t.targetId !== byLabel.targetId);
+      const exact = tabs.find((t) => t.targetId === needle);
+      if (exact) return tabs.filter((t) => t.targetId !== exact.targetId);
+      const lower = needle.toLowerCase();
+      const prefix = tabs.filter((t) => t.targetId.toLowerCase().startsWith(lower));
+      if (prefix.length === 1) return tabs.filter((t) => t.targetId !== prefix[0].targetId);
+      return tabs;
+    };
+
     dispatchMock.mockImplementation(async (req: { method: string; path: string; query?: Record<string, unknown>; body?: Record<string, unknown> }) => {
       if (req.method === 'GET' && req.path === '/tabs') {
-        if (req.query?.profile === 'work') {
-          return {
-            status: 200,
-            body: { tabs: [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/work-1' }] },
-          };
-        }
         return {
           status: 200,
-          body: {
-            tabs: [
-              { targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' },
-              { targetId: 'tab-10', wsUrl: 'ws://127.0.0.1/10' },
-              { targetId: 'ABCDEF0123', wsUrl: 'ws://127.0.0.1/hex' },
-              { targetId: 'AA111', wsUrl: 'ws://127.0.0.1/a1' },
-              { targetId: 'AA222', wsUrl: 'ws://127.0.0.1/a2' },
-            ],
-          },
+          body: { tabs: req.query?.profile === 'work' ? workTabs : defaultTabs },
         };
       }
+      if (req.method === 'DELETE' && req.path.startsWith('/tabs/')) {
+        const id = decodeURIComponent(req.path.slice('/tabs/'.length));
+        if (req.query?.profile === 'work') {
+          workTabs = removeMatchingTab(workTabs, id);
+        } else {
+          defaultTabs = removeMatchingTab(defaultTabs, id);
+        }
+        return { status: 200, body: { ok: true } };
+      }
       if (req.method === 'POST' && req.path === '/act') {
-        const returnedTargetId = req.body?.targetId === 'tab-10' ? 'tab-1' : req.body?.targetId;
+        const id = typeof req.body?.targetId === 'string' ? req.body.targetId : '';
+        defaultTabs = removeMatchingTab(defaultTabs, id);
+        const returnedTargetId = id === 'tab-10' ? 'tab-1' : id;
         return { status: 200, body: { ok: true, targetId: returnedTargetId } };
       }
       return { status: 200, body: { ok: true } };
@@ -90,6 +111,10 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       const sHex = ((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
       const sWork1 = ((await rt.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
 
+      expect((await rt.call({ action: 'close', targetId: 'abc' })).ok).toBe(true);
+      expect(defHex.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'DOM.getDocument', sessionId: sHex } })).ok).toBe(true);
+
       expect((await rt.call({ action: 'close', targetId: 'tab-1' })).ok).toBe(true);
       expect(defTab1.dispose).toHaveBeenCalledOnce();
       expect(defTab10.dispose).not.toHaveBeenCalled();
@@ -98,6 +123,7 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef1 } })).ok).toBe(false);
       expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-10', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef10 } })).ok).toBe(true);
 
+      defaultTabs.push({ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' });
       const sDef1Again = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
       expect((await rt.call({ action: 'close', profile: 'work', targetId: 'tab-1' })).ok).toBe(true);
       expect(workTab1.dispose).toHaveBeenCalledOnce();
@@ -115,6 +141,7 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
       expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-10', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef10 } })).ok).toBe(false);
       expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef1Again } })).ok).toBe(true);
 
+      defaultTabs.push({ targetId: 'ABCDEF0123', wsUrl: 'ws://127.0.0.1/hex' });
       const sHexAgain = ((await rt.call({ action: 'recipeCommand', targetId: 'ABCDEF0123', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
       expect((await rt.call({ action: 'act', targetId: 'abcdef', request: { kind: 'close' } })).ok).toBe(true);
       expect(defHexAgain.dispose).toHaveBeenCalledOnce();

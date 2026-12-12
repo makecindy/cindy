@@ -264,10 +264,6 @@ function isBlockedByDialog(body: unknown): boolean {
   );
 }
 
-function isBatchActRequest(act: unknown): boolean {
-  return Boolean(act && typeof act === 'object' && (act as { kind?: unknown }).kind === 'batch');
-}
-
 function isCloseActRequest(act: unknown): boolean {
   if (!act || typeof act !== 'object') return false;
   const record = act as { kind?: unknown; actions?: unknown };
@@ -295,19 +291,6 @@ function recipeProfileMatches(
   if (defProfile !== undefined && sessionProfile === defProfile) return true;
   if (resProfile !== undefined && sessionProfile === resProfile) return true;
   return false;
-}
-
-function resolveClosedSessionTargetIds(
-  targetIds: readonly string[],
-  needle: string,
-): Set<string> {
-  const exact = targetIds.filter((id) => id === needle);
-  if (exact.length > 0) return new Set(exact);
-  const lower = needle.toLowerCase();
-  const exactInsensitive = targetIds.filter((id) => id.toLowerCase() === lower);
-  if (exactInsensitive.length > 0) return new Set(exactInsensitive);
-  const prefixMatches = targetIds.filter((id) => id.toLowerCase().startsWith(lower));
-  return prefixMatches.length === 1 ? new Set(prefixMatches) : new Set();
 }
 
 export function createBrowserControlRuntime(
@@ -406,48 +389,37 @@ export function createBrowserControlRuntime(
             matchingTargetIds.add(sessionTargetId);
           }
           if (matchingTargetIds.size > 0) {
-            const isBatchAct = request.action === 'act' && isBatchActRequest(request.request);
-            const requestedTargetId =
-              isBatchAct
-                ? undefined
-                : request.action === 'close'
-                  ? normalizeNonEmptyString(request.targetId)
-                  : normalizeNonEmptyString(request.request?.targetId ?? request.targetId);
-            let targetsToEnd = new Set<string>();
-            if (requestedTargetId !== undefined) {
-              targetsToEnd = resolveClosedSessionTargetIds([...matchingTargetIds], requestedTargetId);
-            } else if (request.action === 'act') {
-              try {
-                const listed = await dispatchBrowserControlRequest({
-                  method: 'GET',
-                  path: '/tabs',
-                  query: request.profile ? { profile: request.profile } : undefined,
-                });
-                const listedBody = listed.body as { tabs?: unknown } | undefined;
-                if (listed.status < 400 && listedBody && Array.isArray(listedBody.tabs)) {
-                  const liveTargetIds = new Set<string>();
-                  let validList = true;
-                  for (const item of listedBody.tabs) {
-                    const id =
-                      item && typeof item === 'object'
-                        ? normalizeNonEmptyString((item as { targetId?: unknown }).targetId)
-                        : undefined;
-                    if (!id) {
-                      validList = false;
-                      break;
-                    }
-                    liveTargetIds.add(id);
+            const targetsToEnd = new Set<string>();
+            try {
+              const listed = await dispatchBrowserControlRequest({
+                method: 'GET',
+                path: '/tabs',
+                query: request.profile ? { profile: request.profile } : undefined,
+              });
+              const listedBody = listed.body as { tabs?: unknown } | undefined;
+              if (listed.status < 400 && listedBody && Array.isArray(listedBody.tabs)) {
+                const liveTargetIds = new Set<string>();
+                let validList = true;
+                for (const item of listedBody.tabs) {
+                  const id =
+                    item && typeof item === 'object'
+                      ? normalizeNonEmptyString((item as { targetId?: unknown }).targetId)
+                      : undefined;
+                  if (!id) {
+                    validList = false;
+                    break;
                   }
-                  if (validList) {
-                    for (const sessionTargetId of matchingTargetIds) {
-                      if (!liveTargetIds.has(sessionTargetId)) {
-                        targetsToEnd.add(sessionTargetId);
-                      }
+                  liveTargetIds.add(id);
+                }
+                if (validList) {
+                  for (const sessionTargetId of matchingTargetIds) {
+                    if (!liveTargetIds.has(sessionTargetId)) {
+                      targetsToEnd.add(sessionTargetId);
                     }
                   }
                 }
-              } catch {
               }
+            } catch {
             }
             if (targetsToEnd.size > 0) {
               recipeSessions.endMatching((scope) => {
