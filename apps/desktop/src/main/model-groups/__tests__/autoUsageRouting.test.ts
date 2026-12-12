@@ -94,14 +94,17 @@ describe('autoUsageProfile', () => {
   });
 
   it('shortens effective remaining time when user is active on weekdays but not weekends', () => {
-    const samples: AutoUsageSample[] = [2, 3, 4, 5, 6, 9, 10, 11].map((daysAgo) => ({
+    const saturday = new Date(2026, 10, 28, 3, 40).getTime();
+    const samples: AutoUsageSample[] = [18, 19, 20, 23, 24, 25, 26, 27].map((day) => ({
       providerId: 'openai',
       model: 'gpt-6.2-astra',
-      atMs: Date.UTC(2026, 10, 28, 6) - daysAgo * DAY,
+      atMs: new Date(2026, 10, day, 6).getTime(),
       tokens: 50_000,
     }));
-    const profile = buildAutoUsageProfile(samples, NOW);
-    const factor = effectiveRemainingTimeFactor(profile, NOW, NOW + 40 * HOUR);
+    const profile = buildAutoUsageProfile(samples, saturday);
+    expect(profile.weekdayActiveDays).toBe(samples.length);
+    expect(profile.weekendActiveDays).toBe(0);
+    const factor = effectiveRemainingTimeFactor(profile, saturday, saturday + 40 * HOUR);
     expect(factor).toBeLessThan(0.9);
   });
 
