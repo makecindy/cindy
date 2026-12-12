@@ -445,16 +445,16 @@ describe('buildSessionActionMenu', () => {
       await i18n.changeLanguage(original);
     }
   });
-  it('菜单顺序固定:重命名 → 置顶切换 → 归档 → 删除,删除标 destructive', () => {
+  it('菜单顺序固定:重命名 → 复制链接 → 置顶切换 → 归档 → 删除,删除标 destructive', () => {
     const menu = buildSessionActionMenu(null);
-    expect(menu.map((item) => item.action)).toEqual(['rename', 'pin', 'archive', 'delete']);
-    expect(menu[3]).toMatchObject({ label: '删除任务', destructive: true });
+    expect(menu.map((item) => item.action)).toEqual(['rename', 'copyLink', 'pin', 'archive', 'delete']);
+    expect(menu[4]).toMatchObject({ label: '删除任务', destructive: true });
     expect(menu.filter((item) => item.destructive)).toHaveLength(1);
   });
 
-  it('已置顶会话的第二项是取消置顶', () => {
+  it('已置顶会话的第三项是取消置顶', () => {
     const menu = buildSessionActionMenu('2026-07-07T00:00:00.000Z');
-    expect(menu[1]).toEqual({ action: 'unpin', label: '取消置顶' });
+    expect(menu[2]).toEqual({ action: 'unpin', label: '取消置顶' });
   });
 });
 

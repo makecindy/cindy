@@ -3,10 +3,11 @@ import { i18n } from '@/i18n';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
   mobileSessionBulkPatch,
+  type MobileSessionBulkAction,
   type MobileSessionBulkPatch,
 } from '@/session/sessionSelection';
 
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'copyLink' | 'fork' | 'snooze' | 'wake';
 
 export interface SessionOptionsContext {
   pinnedSection?: true;
@@ -244,6 +245,7 @@ export function buildSessionActionMenu(
   return [
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
     ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
+    { action: 'copyLink', label: i18n.t('session.menu.copyLinkAction') },
     { action: pinToggle.action, label: pinToggle.label },
     ...(allowFork && status === 'active' ? [{ action: 'fork' as const, label: i18n.t('session.menu.fork') }] : []),
     ...(status !== 'archived' && snooze ? [
@@ -256,7 +258,7 @@ export function buildSessionActionMenu(
 }
 
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
+  action: MobileSessionBulkAction,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

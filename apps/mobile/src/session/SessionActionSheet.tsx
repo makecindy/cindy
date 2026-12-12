@@ -48,6 +48,7 @@ const ACTION_ICONS: Record<SessionSwipeAction, LucideIcon> = {
   pin: Pin,
   rename: Pencil,
   aiRename: Sparkles,
+  copyLink: Link2,
   fork: GitFork,
   restore: ArchiveRestore,
   unpin: PinOff,

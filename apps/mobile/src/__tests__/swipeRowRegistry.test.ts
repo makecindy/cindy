@@ -23,15 +23,15 @@ describe('statusToggleAction', () => {
 describe('buildSessionActionMenu', () => {
   it('switches the status item with the session status', () => {
     expect(buildSessionActionMenu(null, 'active').map((item) => item.action))
-      .toEqual(['rename', 'pin', 'archive', 'delete']);
+      .toEqual(['rename', 'copyLink', 'pin', 'archive', 'delete']);
     expect(buildSessionActionMenu('2026-01-01T00:00:00.000Z', 'archived').map((item) => item.action))
-      .toEqual(['rename', 'unpin', 'restore', 'delete']);
+      .toEqual(['rename', 'copyLink', 'unpin', 'restore', 'delete']);
   });
 
   it('offers snooze on pinned inbox tasks without changing the pin item', () => {
     const snooze = { snoozedUntil: null, snoozedAt: null, userSendAt: null };
     expect(buildSessionActionMenu('2026-01-01T00:00:00.000Z', 'active', snooze).map((item) => item.action))
-      .toEqual(['rename', 'unpin', 'snooze', 'archive', 'delete']);
+      .toEqual(['rename', 'copyLink', 'unpin', 'snooze', 'archive', 'delete']);
   });
 });
 
