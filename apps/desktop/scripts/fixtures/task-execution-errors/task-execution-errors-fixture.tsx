@@ -9,7 +9,7 @@ const error = 'queued heartbeat Codex thread provider identity does not match th
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
 const reviewError = '[AUTO_REVIEW_NO_AVAILABLE_MODEL] No automatic review model is available.';
 const catalogError = '[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.';
-const preRunError = 'pre-run hook failed with exit code 1: synthetic check failure';
+const preRunError = 'pre-run hook failed with exit code 1: release not found (HTTP 404)';
 const timeoutError = '[REMOTE_AGENT_TIMEOUT] [INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write\nrequestedTarget=mock-peer; channel=maker:remote-agent';
 const safetyRefusalError = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.";
 
@@ -87,7 +87,8 @@ function Fixture({ kind }: { kind: string }) {
         <UnreadFailedScheduleBanner dataOwnerId="fixture-owner" sessionId="fixture-task"
           latestFailedRun={{ runId: 'fixture-run', firedAt: 1, errorMsg: kind === 'pr-dns' ? 'lookup api.github.com: no such host'
             : kind === 'catalog-unconfirmed' ? catalogError : kind === 'pre-run-blocked' ? preRunError : error,
-            ...(kind === 'pre-run-blocked' && { failureKind: 'precheck', preRunBlocked: true }),
+            ...(kind === 'pre-run-blocked' && { failureKind: 'precheck', preRunBlocked: true,
+              scheduleName: 'Release monitor', precheckContext: { script: 'release-check.mjs', failures: 4, code: 'HTTP 404' } }),
             ...(kind === 'pr-dns' && { failureKind: 'precheck', prCheckDiagnosis: {
               kind: 'dns', host: 'api.github.com', device: 'Build Mac', failures: 3, retryAt: Date.UTC(2026, 10, 19, 14, 4),
             } }),
