@@ -2,12 +2,16 @@ import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
 import type { FilePeerPreview, FilePeerRange } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
+export interface PeerUploadOptions {
+  requireDirectStream?: boolean;
+}
 type PeerUpload = (
   device: string,
   uri: string,
   metadata: Omit<PeerAttachment, 'ticket'>,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
+  options?: PeerUploadOptions,
 ) => Promise<string | null>;
 let upload: PeerUpload | null = null;
 type PeerUploadAvailability = (device: string, size: number) => boolean;
