@@ -285,7 +285,7 @@ export interface HostDeviceLinkPorts {
   };
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
-  invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invoke(path: string, body?: any, context?: { caller?: string; assertCurrent?: () => void }): Promise<ServiceResult>;
   invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   inboxCompletion?: HostInboxCompletionPorts;
@@ -432,11 +432,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const assertCurrent = () => { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); };
   const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
     && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
-  const call = async (path: string, body?: any) => {
+  const call = async (path: string, body?: any, extraContext?: { assertCurrent?: () => void }) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
-    const context = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
-    if (context) appCallers.add(source!.controllerDeviceId);
+    const baseContext = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
+    if (baseContext) appCallers.add(source!.controllerDeviceId);
+    const context = extraContext ? { ...baseContext, ...extraContext } : baseContext;
     const result = await deps.invoke(path, body, context);
     assertCurrent();
     if (result.status >= 400) throw new Error(result.body?.message ?? result.body?.error ?? 'Host operation failed');
@@ -2011,7 +2012,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       read: async () => (await call('/api/model-groups/settings-read')) ?? null,
       async save(update, options) {
         options.assertCurrent();
-        const saved = await call('/api/model-groups/settings-save', { update, revision: options.expectedRevision });
+        const saved = await call(
+          '/api/model-groups/settings-save',
+          { update, revision: options.expectedRevision },
+          { assertCurrent: options.assertCurrent },
+        );
         options.assertCurrent();
         return saved;
       },
