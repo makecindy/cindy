@@ -842,6 +842,97 @@ describe("Android remote desktop hardware input", () => {
     expect(v.elements.cursor.style.display).toBe("block");
   });
 
+  it.each([["pointer", "touch"], ["touch", "touch"], ["touch", ""]])(
+    "shows hidden controls without a remote click in %s mode with pointer type '%s'",
+    (mode, pointerType) => {
+      const v = androidViewer(mode);
+      v.mousePointer("pointermove", 100, 300, -1, 0);
+      const before = v.flushInput().length;
+      v.send({ type: "mouseButtons", enabled: false, revealOnTouch: true });
+      v.pointer("pointerdown", 1, 200, 300, { pointerType });
+      v.send({ type: "mouseButtons", enabled: true, revealOnTouch: false });
+      v.pointer("pointermove", 1, 201, 301, { pointerType });
+      v.pointer("pointerup", 1, 201, 301, { pointerType });
+      expect(v.flushInput().slice(before)).toEqual([]);
+      expect(v.messages.filter((m) => m.type === "hardwareActivity").at(-1)?.value).toBe("touch");
+      expect(v.messages.some((m) => m.fieldTap)).toBe(false);
+      v.pointer("pointerdown", 2, 200, 300);
+      v.pointer("pointerup", 2, 200, 300);
+      expect(v.flushInput().slice(before).map((e) => [e.kind, e.down])).toEqual([
+        ["button", true], ["button", false],
+      ]);
+    },
+  );
+
+  it("keeps a touchpad swipe responsive when revealing controls and ignores incidental mouse hover", () => {
+    const v = androidViewer();
+    v.send({ type: "mouseButtons", enabled: false, revealOnTouch: true });
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointermove", 1, 102, 300);
+    v.mousePointer("pointermove", 360, 300, -1, 0);
+    v.pointer("pointermove", 1, 140, 300);
+    v.pointer("pointerup", 1, 140, 300);
+    expect(v.flushInput()).toEqual([{ kind: "move", x: 0.6, y: 0.5 }]);
+    expect(v.messages.some((m) => m.value === "mouse")).toBe(false);
+  });
+
+  it("keeps the toolbar reachable as the pointer moves back from the edge", () => {
+    const v = androidViewer();
+    for (const x of [200, 390, 370, 340, 260])
+      v.mousePointer("pointermove", x, 300, -1, 0);
+    expect(v.messages.filter((m) => m.type === "hardwareActivity").map((m) => m.value))
+      .toEqual(["mouse", "edge", "mouse"]);
+  });
+
+  it("does not let a second input source take over an active mouse drag", () => {
+    const v = androidViewer();
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointermove", 1, 240, 320);
+    v.pointer("pointerup", 1, 240, 320);
+    v.mousePointer("pointerup", 100, 300, 0, 0);
+    expect(v.flushInput()).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.25, y: 0.5 },
+    ]);
+  });
+
+  it("maps a delayed drag release against the destination display after switching aspect ratios", () => {
+    const v = androidViewer();
+    v.send({ type: "peripherals", epoch: "android", multiple: true, dragDisplay: true, forward: "next" });
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.send({ type: "sideButton", button: 4, epoch: "android" });
+    v.mousePointer("pointermove", 240, 345, -1, 1);
+    v.mousePointer("pointerup", 360, 390, 0, 0);
+    v.ack();
+    const request = v.messages.find((m) => m.type === "hardwareAction")!;
+    expect(v.input()).toHaveLength(1);
+    v.send({ type: "hardwareDone", epoch: "android", id: request.id, ok: true, width: 800, height: 1600 });
+    expect(v.flushInput().slice(1)).toEqual([
+      { kind: "move", x: expect.closeTo(190 / 300), y: expect.closeTo(345 / 600) },
+      { kind: "button", button: 0, down: false, x: 1, y: expect.closeTo(390 / 600) },
+    ]);
+  });
+
+  it("lets the remote application use a saved display shortcut with one display", () => {
+    const v = androidViewer();
+    v.send({ type: "peripherals", epoch: "android", multiple: false, hotkey: "KeyK", action: "next" });
+    v.key("keydown", "KeyK", "k", { ctrlKey: true, altKey: true });
+    v.key("keyup", "KeyK", "k");
+    expect(v.flushInput()).toEqual([
+      { kind: "key", code: "KeyK", down: true }, { kind: "key", code: "KeyK", down: false },
+    ]);
+    expect(v.messages.some((m) => m.type === "hardwareAction")).toBe(false);
+  });
+
+  it("ignores touches after Android window focus is lost", () => {
+    const v = androidViewer("touch");
+    v.send({ type: "focusHardware", enabled: false });
+    v.pointer("pointerdown", 1, 200, 300);
+    v.pointer("pointerup", 1, 200, 300);
+    expect(v.flushInput()).toEqual([]);
+  });
+
   it.each([
     ["pointer", 0.85],
     ["touch", 0.35],

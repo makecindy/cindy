@@ -5,6 +5,7 @@ export interface ReservedRegion extends LayoutRect { kind: 'division' | 'occlusi
 export interface WindowGeometry {
   width: number;
   height: number;
+  windowLandscape?: boolean;
   insets: { top: number; right: number; bottom: number; left: number };
   regularWidth: boolean;
   regularHeight: boolean;

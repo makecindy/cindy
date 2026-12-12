@@ -205,6 +205,7 @@ const fixture = vi.hoisted(() => ({
   status: "online",
   appState: null as null | ((state: string) => void),
   windowFocus: new Map<string, () => void>(),
+  backPress: null as null | (() => boolean),
   crashed: null as null | (() => void),
   webViewProps: null as null | Record<string, unknown>,
   retryPermissions: null as null | (() => void),
@@ -255,6 +256,12 @@ vi.mock("react-native", async () => {
         }
         fixture.windowFocus.set(event, () => listener(""));
         return { remove: () => fixture.windowFocus.delete(event) };
+      },
+    },
+    BackHandler: {
+      addEventListener: (_event: string, listener: () => boolean) => {
+        fixture.backPress = listener;
+        return { remove: () => { if (fixture.backPress === listener) fixture.backPress = null; } };
       },
     },
     Keyboard: {
@@ -588,6 +595,7 @@ beforeEach(async () => {
   fixture.views = {};
   fixture.keyboardListeners = {};
   fixture.windowFocus.clear();
+  fixture.backPress = null;
   fixture.webViewProps = null;
   vi.useFakeTimers();
   fixture.focused = true;
@@ -5145,6 +5153,15 @@ describe("remote desktop controls", () => {
       rightInset: 0,
     });
 
+    fixture.size = { width: 740, height: 245 };
+    fixture.safe = { top: 20, bottom: 18, left: 0, right: 48 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    const rail = fixture.views["remoteDesktop.toolbar"];
+    expect(rail.contentContainerStyle).toContainEqual(expect.objectContaining({ flexGrow: 1 }));
+    const insets = Object.assign({}, ...fixture.views["remoteDesktop.toolbarPosition"].style.flat(Infinity).filter(Boolean));
+    expect(insets).toMatchObject({ paddingRight: 52, paddingTop: 20 });
+    expect(mouseButtons()).toMatchObject({ wheelRightInset: 116 });
+
     fixture.size = { width: 800, height: 1000 };
     act(() => root.render(<RemoteDesktopScreen />));
     expect(mouseButtons()).toMatchObject({
@@ -5153,6 +5170,37 @@ describe("remote desktop controls", () => {
       rightInset: 0,
     });
   });
+  it("positions the Android toolbar in the app window across split screen and IME resizes", async () => {
+    fixture.platform = "android";
+    fixture.displaySize = { width: 1200, height: 800 };
+    const resize = (width: number, height: number, windowLandscape?: boolean) => {
+      fixture.size = { width, height };
+      const geometry: WindowGeometry = {
+        width, height, windowLandscape, insets: fixture.safe, regularWidth: width >= 600,
+        regularHeight: height >= 600, barEdge: "none", regions: [], reservedRegionsSupported: false,
+      };
+      act(() => root.render(
+        <GeometryContext.Provider value={geometry}><RemoteDesktopScreen /></GeometryContext.Provider>,
+      ));
+    };
+    resize(390, 800);
+    await connect();
+    const viewer = host.querySelector('[data-testid="remoteDesktop.viewer"]');
+    const right = () => sent().findLast((message) => message.type === "mouseButtons")?.wheelRightInset;
+    expect(sent().find((message) => message.type === "init")?.fillHeight).toBe(false);
+    expect(right()).toBe(0);
+    resize(390, 280, false);
+    expect(right()).toBe(0);
+    fixture.displaySize = { width: 800, height: 1200 };
+    resize(800, 450, true);
+    expect(right()).toBe(68);
+    expect(sent().findLast((message) => message.type === "viewport")?.fillHeight).toBe(true);
+    resize(800, 900, false);
+    expect(right()).toBe(0);
+    expect(host.querySelector('[data-testid="remoteDesktop.viewer"]')).toBe(viewer);
+    expect(requests().filter((request) => request.op === "start")).toHaveLength(1);
+  });
+
   it("keeps Android portrait fit when the IME shrinks the window, but follows real rotation", async () => {
     fixture.platform = "android";
     fixture.displaySize = { width: 390, height: 640 };
@@ -5221,8 +5269,10 @@ describe("remote desktop controls", () => {
     expect(config()).toMatchObject({ mac: true, macShortcuts: false, autoHide: true, speed: 1, linked: false });
     await viewerMessage({ type: "hardwareActivity", value: "mouse" });
     expect(button("operations")).toBeNull();
+    expect(sent().findLast((m) => m.type === "mouseButtons")).toMatchObject({ revealOnTouch: true });
     await viewerMessage({ type: "hardwareActivity", value: "edge" });
     expect(button("operations")).not.toBeNull();
+    expect(sent().findLast((m) => m.type === "mouseButtons")).toMatchObject({ revealOnTouch: false });
     await viewerMessage({ type: "hardwareActivity", value: "mouse" });
     await viewerMessage({ type: "hardwareActivity", value: "touch" });
     act(() => button("operations").click());
@@ -5266,6 +5316,31 @@ describe("remote desktop controls", () => {
     ]);
     expect(sent()).toContainEqual({ type: "hardwareDone", epoch: "lease", id: 4, ok: true });
   });
+  it("cancels linked paste before reading text when Android loses focus during clipboard detection", async () => {
+    const clipboard = await import("expo-clipboard");
+    let resume!: (hasImage: boolean) => void;
+    vi.mocked(clipboard.hasImageAsync).mockImplementationOnce(() => new Promise((resolve) => { resume = resolve; }));
+    fixture.platform = "android";
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      return args[2][0].op === "capabilities" ? { ...result, clipboardText: true } : result;
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    act(() => button("peripherals").click());
+    act(() => button("peripheral_linked").click());
+    act(() => button("close").click());
+    await viewerMessage({ type: "hardwareAction", id: 20, action: "paste", dragging: false });
+    expect(clipboard.hasImageAsync).toHaveBeenCalledOnce();
+    act(() => fixture.windowFocus.get("blur")!());
+    act(() => fixture.windowFocus.get("focus")!());
+    await act(async () => resume(false));
+    expect(clipboard.getStringAsync).not.toHaveBeenCalled();
+    expect(requests().some((request) => request.op === "clipboard")).toBe(false);
+  });
+
   it("retains the lease for drag switches and routes the return trip from the new display", async () => {
     fixture.platform = "android";
     const original = fixture.invoke.getMockImplementation()!;
@@ -5347,6 +5422,39 @@ describe("remote desktop controls", () => {
       expect(peripherals()).toMatchObject({ epoch: "second-lease", dragDisplay: true });
     },
   );
+  it("steps back through Android controls, keyboard and windows before leaving the session", async () => {
+    fixture.platform = "android";
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      if (args[2][0].op === "capabilities") return { ...result, windowActions: true };
+      if (args[2][0].op === "windowAction") return [];
+      return result;
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const systemBack = () => act(() => { expect(fixture.backPress?.()).toBe(true); });
+    expect(fixture.backPress).toBeNull();
+    act(() => button("operations").click());
+    act(() => button("peripherals").click());
+    systemBack();
+    expect(button("peripherals")).not.toBeNull();
+    systemBack();
+    expect(fixture.backPress).toBeNull();
+    expect(sent().findLast((m) => m.type === "focusHardware")?.enabled).toBe(true);
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    systemBack();
+    expect(host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]')).toBeNull();
+    await act(async () => button("allWindows").click());
+    expect(fixture.backPress).not.toBeNull();
+    act(() => fixture.views["remoteDesktop.back"].onPress());
+    expect(fixture.backPress).toBeNull();
+    expect(goBackGuarded).not.toHaveBeenCalled();
+    expect(requests().filter((r) => r.op === "stop")).toEqual([]);
+    await act(async () => button("back").click());
+    expect(goBackGuarded).toHaveBeenCalledOnce();
+  });
   it("restores Android hardware input only when the desktop owns focus", async () => {
     fixture.platform = "android";
     act(() => root.render(<RemoteDesktopScreen />));
@@ -5371,6 +5479,37 @@ describe("remote desktop controls", () => {
     expect(hardwareEnabled()).toBe(true);
     expect(fixture.requestFocus).toHaveBeenCalled();
   });
+  it("discards a delayed editable result across Android blur and accepts the next tap", async () => {
+    fixture.platform = "android";
+    let respond!: (value: { editable: boolean }) => void;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "editableClick") {
+        if (request.sequence === 1) return new Promise((resolve) => { respond = resolve; });
+        return { editable: true };
+      }
+      const result = await original(...args);
+      return request.op === "capabilities" ? { ...result, editableClick: true } : result;
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const tap = async (sequence: number) => {
+      await viewerMessage({ type: "fieldTap", sequence });
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+    };
+    const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+    await tap(1);
+    act(() => fixture.windowFocus.get("blur")!());
+    await tap(2);
+    expect(requests().filter((request) => request.op === "editableClick")).toHaveLength(1);
+    act(() => fixture.windowFocus.get("focus")!());
+    await act(async () => respond({ editable: true }));
+    expect(panel()).toBeNull();
+    await tap(3);
+    expect(panel()).not.toBeNull();
+  });
+
   it("opens the phone keyboard only for an editable tap and keeps a dismissed keyboard down", async () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {

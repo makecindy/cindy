@@ -563,30 +563,37 @@ function RemotePeripheralSettings({ options, change, mac, allowLink, multiple, d
         onValueChange={(value) => change({ [key]: value })} />
     </View>
   );
-  const assign = (key: "back" | "forward" | "action") => (
-    <View>
-      <Pressable style={styles.row} accessibilityRole="button" accessibilityState={{ expanded: expanded === key }}
-        testID={`remoteDesktop.assign.${key}`} onPress={() => setExpanded(expanded === key ? null : key)}>
-        <View style={styles.displayText}>
-          <Text style={styles.rowTitle}>{key === "action" ? "Ctrl + Alt + " + options.hotkey.slice(-1)
-            : t(`remoteDesktop.peripheral_button_${key}`)}</Text>
-          <Text style={styles.hint}>{t(`remoteDesktop.peripheral_${options[key]}`)}</Text>
-        </View>
-        <ChevronDown size={iconSize.lg} color={colors.textTertiary} />
-      </Pressable>
-      {expanded === key && peripheralActions.map((item) => {
-        if (!multiple && (item === "previous" || item === "next")) return null;
-        return (
-          <Pressable key={item} style={styles.row} accessibilityRole="radio"
-            accessibilityState={{ checked: options[key] === item }} testID={`remoteDesktop.assign.${key}.${item}`}
-            onPress={() => { change({ [key]: item }); setExpanded(null); }}>
-            <Text style={[styles.rowTitle, styles.expand]}>{t(`remoteDesktop.peripheral_${item}`)}</Text>
-            {options[key] === item && <Check size={iconSize.lg} color={colors.inputCaret} />}
-          </Pressable>
-        );
-      })}
-    </View>
-  );
+  const assign = (key: "back" | "forward" | "action") => {
+    const label = key === "action" ? "Ctrl + Alt + " + options.hotkey.slice(-1)
+      : t(`remoteDesktop.peripheral_button_${key}`);
+    const selection = !multiple && (options[key] === "next" || options[key] === "previous")
+      ? "off" : options[key];
+    const value = t(`remoteDesktop.peripheral_${selection}`);
+    return (
+      <View>
+        <Pressable style={styles.row} accessibilityRole="button" accessibilityState={{ expanded: expanded === key }}
+          accessibilityLabel={label} accessibilityValue={{ text: value }}
+          testID={`remoteDesktop.assign.${key}`} onPress={() => setExpanded(expanded === key ? null : key)}>
+          <View style={styles.displayText}>
+            <Text style={styles.rowTitle}>{label}</Text>
+            <Text style={styles.hint}>{value}</Text>
+          </View>
+          <ChevronDown size={iconSize.lg} color={colors.textTertiary} />
+        </Pressable>
+        {expanded === key && peripheralActions.map((item) => {
+          if (!multiple && (item === "previous" || item === "next")) return null;
+          return (
+            <Pressable key={item} style={styles.displayOption} accessibilityRole="radio"
+              accessibilityState={{ checked: selection === item }} testID={`remoteDesktop.assign.${key}.${item}`}
+              onPress={() => { change({ [key]: item }); setExpanded(null); }}>
+              <Text style={[styles.rowTitle, styles.expand]}>{t(`remoteDesktop.peripheral_${item}`)}</Text>
+              {selection === item && <Check size={iconSize.lg} color={colors.inputCaret} />}
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+  };
   return (
     <>
       <View style={styles.group}>
@@ -604,7 +611,11 @@ function RemotePeripheralSettings({ options, change, mac, allowLink, multiple, d
           ))}
         </View>
       </View>
-      <View style={styles.group}>{assign("back")}{assign("forward")}</View>
+      <View style={styles.group}>
+        {assign("back")}
+        <View style={styles.divider} />
+        {assign("forward")}
+      </View>
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>{t("remoteDesktop.peripheral_hotkey")}</Text>
         <View style={styles.segments}>

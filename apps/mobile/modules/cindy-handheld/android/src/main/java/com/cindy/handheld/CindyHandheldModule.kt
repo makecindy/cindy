@@ -103,7 +103,12 @@ class CindyHandheldModule : Module() {
       return
     }
     val devices = InputDevice.getDeviceIds().map { InputDevice.getDevice(it) }.filterNotNull().filterNot { it.isVirtual }
-    val keyboards = devices.filter { it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC }.map { it.id }.toSet()
+    val keyboards = devices.filter { device ->
+      device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC ||
+        (device.keyboardType == InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC &&
+          device.supportsSource(InputDevice.SOURCE_KEYBOARD) &&
+          device.hasKeys(KeyEvent.KEYCODE_NUMPAD_0, KeyEvent.KEYCODE_NUMPAD_1).all { it })
+    }.map { it.id }.toSet()
     val pointers = devices.filter {
       it.supportsSource(InputDevice.SOURCE_MOUSE) || it.supportsSource(InputDevice.SOURCE_TOUCHPAD)
     }.map { it.id }.toSet()

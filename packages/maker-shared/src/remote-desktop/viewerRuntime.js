@@ -207,7 +207,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const mouseButtons = find("mouse-buttons"),
     wheel = find("mouse-wheel"),
     wheelGrip = find("mouse-wheel-grip");
-  let nativeMouseControls = false;
+  let nativeMouseControls = false, revealOnTouch = false, toolbarWidth = 0;
   const mouseControlHandlers = new Map();
   function listenMouse(el, type, handler) {
     listen(el, type, handler);
@@ -216,6 +216,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const keyboardInput = find("keyboard-input");
   const androidHardwareInput = config.androidHardwareInput === true;
   let peripherals = {}, actionInFlight = null, actionTimeout = null;
+  let transferPointer = null;
   let inputFrame = null, lastBatchAt = 0, relayDelay = 0, activity = "";
   function reportHardware(value) {
     if (!androidHardwareInput || activity === value) return;
@@ -232,6 +233,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function cancelAction() {
     clearTimeout(actionTimeout);
     actionInFlight = null;
+    transferPointer = null;
   }
   cleanups.push(() => {
     if (inputFrame !== null) cancelAnimationFrame(inputFrame);
@@ -1051,8 +1053,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
       return;
     }
-    if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const direct = pc?.connectionState === "connected" && dc?.readyState === "open";
+    const direct = !pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open";
+    if (direct && dc.bufferedAmount >= 16384) return;
     if (androidHardwareInput && !direct && relayDelay > 45 &&
         performance.now() - lastBatchAt < Math.min(80, relayDelay * 0.75) &&
         pending.every((item) => item.kind === "move" || item.kind === "scroll")) {
@@ -1064,13 +1066,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       sequence = ++seq;
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
-    if (
-      !pasteOnHost &&
-      pc?.connectionState === "connected" &&
-      dc &&
-      dc.readyState === "open" &&
-      dc.bufferedAmount < 16384
-    ) {
+    if (direct) {
       try {
         dc.send(JSON.stringify({ sequence, events }));
         if (fieldTap) post({ type: "fieldTap", sequence });
@@ -1095,6 +1091,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }, 33);
   cleanups.push(() => clearInterval(inputTimer));
   function release() {
+    transferPointer = null;
     if (actionInFlight || pending.some((item) => item.kind === "hardwareAction")) {
       if (actionInFlight) post({ type: "hardwareCancel", id: actionInFlight.id });
       cancelAction();
@@ -1304,8 +1301,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return { x: e.clientX - bounds.left, y: e.clientY - bounds.top };
   };
   function hardwareMousePoint(e, constrain) {
-    const p = desktopPoint(e),
-      picture = shown ?? layout();
+    return localMousePoint(desktopPoint(e), constrain);
+  }
+  function localMousePoint(p, constrain) {
+    const picture = shown ?? layout();
     const viewportY = usesViewportInsets() ? viewportTop() : 0;
     const left = Math.max(viewportLeft(), picture.x),
       top = Math.max(viewportY, picture.y),
@@ -1331,11 +1330,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     render();
   }
   function useTouchCursor() {
+    revealOnTouch = false;
     reportHardware("touch");
     if (!hardwareCursor || hardwareMouse) return;
     hardwareCursor = false;
     wheelRestX = wheelRestY = 0;
     render();
+  }
+  function queueHardwarePointer(event, local = hardwareMouse?.local) {
+    if (transferPointer && local) transferPointer.set(event, local);
+    queue(event);
   }
   function updateHardwareButtons(buttons, p) {
     const changed = hardwareMouse.buttons ^ buttons;
@@ -1343,7 +1347,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     let sent = false;
     for (const [button, bit] of hardwareMouseBits.entries()) {
       if (!(changed & bit) || heldMouse.has(button) || (button === 0 && drag)) continue;
-      queue({ kind: "button", button, down: Boolean(buttons & bit), x: p.x, y: p.y });
+      queueHardwarePointer({ kind: "button", button, down: Boolean(buttons & bit), x: p.x, y: p.y });
       sent = true;
     }
     return sent;
@@ -1354,8 +1358,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!control || !hardwareInputEnabled || (hardwareMouse && hardwareMouse.id !== e.pointerId))
       return;
     if (e.type === "pointermove" && !e.buttons && !hardwareMouse) {
+      if (pointers.size || heldMouse.size || wheelY) return;
       const local = desktopPoint(e);
-      reportHardware(local.x >= stage.clientWidth - 24 || local.y >= stage.clientHeight - 24
+      const nearRight = activity === "edge" ? Math.max(84, toolbarWidth + 8) : 24;
+      const nearBottom = activity === "edge" ? Math.max(84, viewportBottom() + 8) : 24;
+      reportHardware(local.x >= stage.clientWidth - nearRight || local.y >= stage.clientHeight - nearBottom
         ? "edge" : "mouse");
     }
     if (e.button === 3 || e.button === 4) {
@@ -1365,7 +1372,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       if (!hardwareMouse || e.buttons & 7) return;
     }
     if (!hardwareMouse && !first && (e.type !== "pointermove" || e.buttons)) return;
-    const p = hardwareMousePoint(e, Boolean(hardwareMouse));
+    const local = desktopPoint(e);
+    const p = localMousePoint(local, Boolean(hardwareMouse));
     if (!p) {
       wheelRestX = wheelRestY = 0;
       if (e.type === "pointerup") cancelHardwareMouse(e);
@@ -1380,22 +1388,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     useHardwareCursor(p);
     if (!hardwareMouse) {
-      queue({ kind: "move", x: p.x, y: p.y });
+      queueHardwarePointer({ kind: "move", x: p.x, y: p.y }, local);
       return;
     }
     const ended = e.type === "pointerup" || e.buttons === 0;
     const buttons = first ? hardwareMouseBits[e.button] : e.buttons & 7;
     hardwareMouse.point = p;
+    hardwareMouse.local = local;
     const sent = updateHardwareButtons(ended ? 0 : buttons, p);
-    if (!ended && (buttons & 1) && !actionInFlight) {
-      const local = desktopPoint(e);
+    if (!ended && (buttons & 1) && !transferPointer) {
       const top = usesViewportInsets() ? viewportTop() : 0;
       trackEdgePointer({
         x: bounded(local.x, viewportLeft(), viewportLeft() + viewportWidth()),
         y: bounded(local.y, top, top + viewportHeight()),
       }, shown ?? layout());
     } else stopEdgePan();
-    if (!sent) queue({ kind: "move", x: p.x, y: p.y });
+    if (!sent) queueHardwarePointer({ kind: "move", x: p.x, y: p.y });
     if (ended) hardwareMouse = null;
     if (first || ended || sent) flush();
   }
@@ -1691,6 +1699,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     e.preventDefault();
+    if (androidHardwareInput && control && (!hardwareInputEnabled || hardwareMouse)) return;
+    const revealing = revealOnTouch && e.pointerType !== "pen" && !pointers.size &&
+      !heldMouse.size && !wheelY;
     useTouchCursor();
     if (!pointers.size) focusHardwareSurface();
     stopPanAnimation();
@@ -1698,7 +1709,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       cursorNeedsEntry = true;
-      start = { x: e.clientX, y: e.clientY };
+      start = { x: e.clientX, y: e.clientY, revealing };
       last = start;
       moved = false;
       hold = setTimeout(() => {
@@ -1771,6 +1782,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (!start || !last) return;
+    if (start.revealing && !drag && !moved &&
+        Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 6) return;
     const now = { x: e.clientX, y: e.clientY },
       dx = now.x - last.x,
       dy = now.y - last.y;
@@ -1827,6 +1840,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (drag) endTouchDrag();
     else if (
       start &&
+      !start.revealing &&
       !moved &&
       control &&
       mode !== "pan" &&
@@ -1979,8 +1993,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (navigating && (!peripherals.multiple || (dragging && !peripherals.dragDisplay))) return;
     if (hardwareMouse && (!navigating || hardwareMouse.buttons !== 1)) return;
     if (navigating || (peripherals.linked && (action === "copy" || action === "paste"))) {
-      if (heldMouse.size || drag || (navigating && actionInFlight)) return;
+      if (heldMouse.size || drag || transferPointer) return;
+      if (navigating && (actionInFlight || pending.some((item) => item.kind === "hardwareAction"))) return;
       stopEdgePan();
+      if (dragging) transferPointer = new WeakMap();
       withModifiers([], () => queue({
         kind: "hardwareAction", id: ++hostPasteSerial, action, dragging, x: cx, y: cy,
       }));
@@ -2017,7 +2033,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey && !e.getModifierState?.("AltGraph")) {
       if (peripherals.multiple && ["ArrowLeft", "ArrowRight"].includes(e.code))
         return consume(() => hardwareAction(e.code === "ArrowLeft" ? "previous" : "next"));
-      if (e.code === peripherals.hotkey && peripherals.action && peripherals.action !== "off")
+      if (e.code === peripherals.hotkey && peripherals.action && peripherals.action !== "off" &&
+          (peripherals.multiple || !["previous", "next"].includes(peripherals.action)))
         return consume(() => hardwareAction(peripherals.action));
     }
     if (numpadOperator) {
@@ -2084,8 +2101,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (hardwareKeys.size || hardwareMouse || actionInFlight || physicalKeys.size) release();
   }
   function suspendHardwareInput() {
+    if (composing) {
+      composing = false;
+      resetKeyboard();
+    }
     if (
-      !pending.length && !hardwareKeys.size && !hardwareMouse && !heldMouse.size && !actionInFlight &&
+      !pending.length && !hardwareKeys.size && !physicalKeys.size && !hardwareMouse && !heldMouse.size && !actionInFlight &&
       !drag && !pointers.size && !deviceContacts.size && !wheelY && !nativeTouchpad?.down
     ) return;
     if (control) pending = [];
@@ -2893,6 +2914,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "hardwareDone": {
         if (!actionInFlight || message.epoch !== epoch || message.id !== actionInFlight.id) break;
         const dragging = actionInFlight.dragging;
+        const pointerLocations = transferPointer;
         cancelAction();
         if (dragging) {
           if (!message.ok || !(message.width > 0 && message.height > 0)) {
@@ -2909,6 +2931,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           remoteCursor = null;
           resetStats();
           render();
+          for (const event of pending) {
+            const local = pointerLocations?.get(event);
+            if (!local) continue;
+            const target = localMousePoint(local, true);
+            if (!target) continue;
+            event.x = target.x;
+            event.y = target.y;
+            if (hardwareCursor) useHardwareCursor(target);
+          }
+          if (hardwareMouse?.local) {
+            const target = localMousePoint(hardwareMouse.local, true);
+            if (target) {
+              hardwareMouse.point = target;
+              useHardwareCursor(target);
+            }
+          }
         }
         pendingSince = performance.now();
         flush();
@@ -3050,6 +3088,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       case "mouseButtons": {
         nativeMouseControls = message.native === true;
+        revealOnTouch = androidHardwareInput && message.revealOnTouch === true && activity !== "touch";
         const before = layout(),
           previousTopInset = viewportTopInset,
           previousBottomInset = viewportBottomInset,
@@ -3149,6 +3188,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           wheelRightInset >= 0 &&
           wheelRightInset <= 4096
         ) {
+          toolbarWidth = wheelRightInset;
           wheel.style.marginRight = wheelRightInset + "px";
         }
         showMouseButtons = message.enabled === true;
@@ -3189,6 +3229,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         epoch = message.epoch;
         peripherals = {};
         activity = "";
+        revealOnTouch = false;
         relayDelay = 0;
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
