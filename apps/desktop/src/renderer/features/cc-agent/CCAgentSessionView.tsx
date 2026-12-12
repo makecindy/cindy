@@ -1194,7 +1194,7 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
-  const readOnly = readOnlyProp || !!session?.taskMove || !!session && isArchivedOrcaWorkerSession(session);
+  const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || !!session && isArchivedOrcaWorkerSession(session);
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -5156,20 +5156,10 @@ function CCAgentSessionContent({
         return submission;
       }
 
-      if (sessionId && session?.status === 'archived') {
-        if (deferredSkill) {
-          await sessionService.setStatus(sessionId, 'active', remoteDeviceId
-            ? { kind: 'device-link', deviceId: remoteDeviceId } : { kind: 'local' });
-          emitRefresh();
-        }
-        setServerSession((prev) => (prev ? { ...prev, status: 'active' } : prev));
-        patchLocalSession(sessionId, { status: 'active' });
-        if (!deferredSkill) sessionService
-          .setStatus(sessionId, 'active')
-          .then(() => emitRefresh())
-          .catch((err) => {
-            log.error('[auto-unarchive on send]', err);
-          });
+      if (deferredSkill && sessionId && session?.status === 'archived') {
+        await sessionService.setStatus(sessionId, 'active', remoteDeviceId
+          ? { kind: 'device-link', deviceId: remoteDeviceId } : { kind: 'local' });
+        emitRefresh();
       }
 
       if (deferredSkill) {
@@ -5238,25 +5228,10 @@ function CCAgentSessionContent({
           ? { firstMessageIdentity: opts.firstMessageIdentity }
           : {}),
       };
-      if (deliveryMode === 'steer') {
-        const followStartGeneration = readSendFollowCancelGeneration(sessionId);
-        if (sessionId) requestFollowLatest(sessionId, followStartGeneration);
-        const accepted = await steerMessage(
-          message,
-          model,
-          effort,
-          permissionMode,
-          session.workingDir,
-          files,
-          mentions,
-          sendOptions,
-        );
-        if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
-        return accepted;
-      }
       const followStartGeneration = readSendFollowCancelGeneration(sessionId);
       if (sessionId) requestFollowLatest(sessionId, followStartGeneration);
-      const accepted = await sendMessage(
+      const dispatch = deliveryMode === 'steer' ? steerMessage : sendMessage;
+      const accepted = await dispatch(
         message,
         model,
         effort,
@@ -5266,6 +5241,10 @@ function CCAgentSessionContent({
         mentions,
         sendOptions,
       );
+      if (accepted && sessionId && session.status === 'archived') {
+        emitRefresh();
+        void refreshServerSession();
+      }
       if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
       return accepted;
     },
@@ -5281,7 +5260,7 @@ function CCAgentSessionContent({
       canNavigateSession,
       navigationMode,
       onSessionNavigate,
-      patchLocalSession,
+      refreshServerSession,
       sendMessage,
       steerMessage,
       requestFollowLatest,

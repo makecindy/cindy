@@ -50,6 +50,7 @@ const worktreeMeta = object({
   quarantinePath: optional(text),
   backgroundCheckoutPending: optional(boolean),
   ephemeral: optional(boolean),
+  pendingCommit: optional(text), creationMs: optional(number),
   sparseProfile: optional(text),
   multibox: optional(boolean),
   multiboxEnv: optional(environment),
@@ -158,7 +159,7 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     currentBranch: optional(text),
     repoRoot: optional(text),
     supportsRecoveryKeyDiscard: optional(boolean),
-    supportsCheckout: optional(boolean),
+    supportsCheckout: optional(boolean), supportsOnDemand: optional(boolean), recommendOnDemand: optional(boolean),
   }) },
   { ...read, channel: 'worktree:get-for-session', params: [sessionId], result: nullable(worktreeMeta) },
   { ...read, channel: 'worktree:list-all', params: [], result: array(worktreeMeta) },
@@ -226,7 +227,7 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     sessionId: bounded(256), baseRepo: absolutePath,
     name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
     recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
-    sparseProfile: optional(bounded(64)),
+    sparseProfile: optional(bounded(64)), onDemand: optional(boolean), agentKind: optional(bounded(64)),
   })], result: { type: 'oneOf', variants: [
     object({ ok: yes, meta: createdWorktreeMeta, temporaryLocation: optional(yes) }),
     object({ ok: no, error: object({

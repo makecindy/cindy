@@ -1,3 +1,4 @@
+import { prepareProjectCheckout } from '../../../desktop/src/main/worktree/projectCheckoutCore.js';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
 
@@ -33,6 +34,8 @@ export interface HostStartOptionsPorts {
   ensureProviderCatalog?: () => Promise<unknown>;
   refreshModels?: () => void;
   reloadCodexSkills?: (workingDir: string) => Promise<unknown>;
+  assertWritable?: () => void;
+  profileHoldGeneration?: () => number;
   beforeLocalCodexSessionStart?: () => Promise<unknown>;
 }
 
@@ -109,7 +112,12 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
       if (lease) worktreeRuntimeLeases.set(opts, lease);
       hostPrecreatedCancellation.assertPrecreatedSessionNotCancelled(sessionId);
     }
-    if (!opts.remoteHostId && opts.workingDir) {
+    const hold = ports.profileHoldGeneration?.();
+    await prepareProjectCheckout(sessionId, opts, () => {
+      ports.assertWritable?.();
+      if (hold !== ports.profileHoldGeneration?.()) throw new Error('Host profile changed');
+    });
+    if (!opts.imProjectQuery?.snapshot && !opts.remoteHostId && opts.workingDir) {
       const result = await prepareSharedProjectSkillLinks({ workingDir: opts.workingDir });
       for (const warning of result.warningsToReport) {
         ports.logger.warn('shared project skill link warning', { workingDir: opts.workingDir, warning });

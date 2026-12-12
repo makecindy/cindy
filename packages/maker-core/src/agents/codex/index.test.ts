@@ -2738,7 +2738,7 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
-  it('requests an isolated worktree only from an active IM project query without widening Codex permissions', async () => {
+  it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query without widening Codex permissions', async mode => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);
     const agent = new CodexAgent(createDeps({}, {
@@ -2753,7 +2753,9 @@ describe('CodexAgent permissions', () => {
       if (method === Method.TurnStart) return { turn: { id: 'im-turn' } };
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
-    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history') };
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
+      ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
       sessionId: 'im-query', model: 'gpt-5.5', workingDir: workspace, readOnlyTools: true, imProjectQuery,
     });
@@ -2774,6 +2776,10 @@ describe('CodexAgent permissions', () => {
       const query = { tool: 'cindy_project_query', arguments: { operation: 'group_history', arguments_json: '{"query":"status"}' } };
       await expect(call({ ...query, namespace: 'external' })).resolves.toMatchObject({ success: false });
       await expect(call(query)).resolves.toMatchObject({ success: true, contentItems: [{ text: 'scoped history' }] });
+      const committed = await call({ tool: 'cindy_project_query',
+        arguments: { operation: 'snapshot_list', arguments_json: '{}' } });
+      expect(committed).toMatchObject({ success: mode === 'ordinary' });
+      expect(snapshot.read).toHaveBeenCalledTimes(mode === 'ordinary' ? 1 : 0);
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });

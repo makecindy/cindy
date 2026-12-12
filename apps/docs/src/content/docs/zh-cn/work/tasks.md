@@ -4,6 +4,10 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
+  - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
+  - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
@@ -28,13 +32,23 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 1251d698c6ab86669e1e4a8364a798a33937d88f
+verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
-2. Git 项目可以打开分支控件里的 **在隔离副本中执行**。同时做两项改动时，每个任务可以在自己的副本中工作。在手机上，点 **改用 worktree**，打开源分支列表，就可以选择本地分支或电脑上已 fetch 的远端分支，例如 `origin/feature/example`。
-   在桌面任务的输入框里输入 `@`，可以查找副本中的文件和文件夹。Claude Code 任务也会列出副本中定义的项目代理。
+2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，先选 **改用 worktree**。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
+
+### 选择什么时候创建独立副本
+
+- **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
+- **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
+
+桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。没有设置过的远程项目沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
+
+打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
+
+普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 

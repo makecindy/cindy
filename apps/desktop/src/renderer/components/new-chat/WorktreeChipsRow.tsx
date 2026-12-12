@@ -145,6 +145,8 @@ export interface WorktreeChipsRowProps {
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
   onReturnToMain?: () => void;
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   sourceBranch: string;
   onSourceBranchChange: (v: string) => void;
   preferenceSaving?: boolean;
@@ -154,6 +156,7 @@ export interface WorktreeChipsRowProps {
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
   onBaseRepoChange?: (baseRepo: string | null) => void;
+  onDemandSupportChange?: (supported: boolean) => void;
   onRecoveryKeyDiscardSupportChange?: (supported: boolean | null) => void;
   onConfirmedIneligibleChange?: (confirmed: boolean | null) => void;
   onSuggestedNameChange?: (name: string) => void;
@@ -192,6 +195,8 @@ export function WorktreeChipsRow({
   onSelectExistingWorktree,
   onReturnToMain,
   perProjectScope = false,
+  onDemand = false,
+  onIsolationChange,
   sourceBranch,
   onSourceBranchChange,
   preferenceSaving = false,
@@ -201,6 +206,7 @@ export function WorktreeChipsRow({
   onCheckoutBusyChange,
   onCheckoutBranchViewChange,
   onBaseRepoChange,
+  onDemandSupportChange,
   onRecoveryKeyDiscardSupportChange,
   onConfirmedIneligibleChange,
   onSuggestedNameChange,
@@ -275,6 +281,7 @@ export function WorktreeChipsRow({
 
   useLayoutEffect(() => {
     onBaseRepoChange?.(baseRepo);
+    onDemandSupportChange?.(Boolean(baseRepo && detect.data?.supportsOnDemand));
     onRecoveryKeyDiscardSupportChange?.(
       detect.data ? detect.data.supportsRecoveryKeyDiscard === true : null,
     );
@@ -284,6 +291,7 @@ export function WorktreeChipsRow({
     detect.data,
     confirmedIneligible,
     onBaseRepoChange,
+    onDemandSupportChange,
     onRecoveryKeyDiscardSupportChange,
     onConfirmedIneligibleChange,
   ]);
@@ -695,7 +703,10 @@ export function WorktreeChipsRow({
           isOneOff={effectiveOneOff}
           existingWorktree={effectiveExistingWorktree}
           linkedWorktrees={checkout.status?.linkedWorktrees}
-          perProjectScope={perProjectScope && !deviceLinkDeviceId}
+          onDemand={onDemand}
+          onIsolationChange={onIsolationChange}
+          recommendOnDemand={detect.data?.recommendOnDemand}
+          perProjectScope={perProjectScope}
           branchSourceSelected={effectiveWorktreeEnabled && !!(effectiveOneOffBranch || sourceBranch)}
           branchInteractive={branchInteractive}
           checkoutBusy={checkout.busy}
@@ -954,6 +965,9 @@ export function BranchWorktreeChip({
   existingWorktree = null,
   linkedWorktrees,
   perProjectScope = false,
+  recommendOnDemand,
+  onDemand = false,
+  onIsolationChange,
   branchSourceSelected,
   branchInteractive,
   checkoutBusy = false,
@@ -1005,6 +1019,9 @@ export function BranchWorktreeChip({
   existingWorktree?: SelectedExistingWorktree | null;
   linkedWorktrees?: LinkedWorktreeInfo[];
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  recommendOnDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   branchSourceSelected: boolean;
   branchInteractive: boolean;
   checkoutBusy?: boolean;
@@ -1662,6 +1679,9 @@ export function BranchWorktreeChip({
                       ? formatShortWorktreePath(baseRepo, existingWorktree.path)
                       : undefined
                   }
+                  onDemand={onDemand}
+                  onIsolationChange={onIsolationChange}
+                  recommendOnDemand={recommendOnDemand}
                   perProjectScope={perProjectScope}
                   disabled={checkboxDisabled}
                   returnToMainDisabled={exitDisabled || checkoutBusy}

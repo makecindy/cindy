@@ -1,3 +1,4 @@
+import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
 import Database from 'better-sqlite3';
 import { createDbClient } from '../../localDb/client/DbClient.js';
@@ -4412,6 +4413,40 @@ describe('maker SEND transaction', () => {
     release();
     await expect(sending).resolves.toMatchObject({ accepted: true });
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['ready', 'gone'] as const)('checks a removed worktree after unarchiving and before dispatch: %s', async readiness => {
+    const h = createPreflightHarness();
+    const dir = '/repo/.cindy-worktrees/original';
+    const id = 'archived-local-task';
+    let status = 'archived';
+    h.deps.getManagedWorktreeBasePath = () => '/repo';
+    h.deps.getManagedWorktreeReadinessForSession = vi.fn(async () => {
+      expect(status).toBe('active');
+      return readiness;
+    });
+    h.io.stat.mockRejectedValue(filesystemError('ENOENT'));
+    const restored = createSession({ id, workDir: dir });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => undefined),
+      restoreArchivedSessionForSend: vi.fn(async () => { status = 'active'; }),
+      checkWorkDirExists: createWorkingDirectoryPreflight(h.deps),
+      readSessionWorkingDirFromDb: vi.fn(async () => dir),
+      bootstrapSession: vi.fn(async () => ({ session: restored, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'continue', {
+      id, agentKind: 'codex', model: 'gpt-5.4', workingDir: dir,
+    });
+    expect(h.deps.getManagedWorktreeReadinessForSession).toHaveBeenCalledWith(id, dir);
+    expect(h.recover).not.toHaveBeenCalled();
+    if (readiness === 'ready') {
+      expect(result.accepted).toBe(true);
+      expect(restored.send).toHaveBeenCalledOnce();
+    } else {
+      expect(result.accepted).toBe(false);
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(restored.send).not.toHaveBeenCalled();
+    }
   });
 
   it('does not resume or dispatch if restoring task status fails', async () => {

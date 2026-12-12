@@ -1,3 +1,4 @@
+import { withProjectCheckout } from './agents/shared/project-checkout.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -691,7 +692,7 @@ export class Maker {
         throw error;
       }
     }
-    if (this.lifecycleHooks.onBeforeStart) {
+    if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
@@ -793,15 +794,33 @@ export class Maker {
             onInvalidResumeSession,
           },
         });
-      } else handle = await (agent ?? this.requireAgent(opts.agentKind)).startSession({
-        ...startOpts,
-        sessionId: id,
-        sessionInstanceId,
-        isNewMakerTask: opts.agentKind === 'pi'
-          ? async () => !opts.id || (await this.storage.get(id)) === null
-          : undefined,
-        onInvalidResumeSession,
-      });
+      } else {
+        const engine = agent ?? this.requireAgent(opts.agentKind);
+        const launch: StartSessionOptions = {
+          ...startOpts,
+          sessionId: id,
+          sessionInstanceId,
+          isNewMakerTask: opts.agentKind === 'pi'
+            ? async () => !opts.id || (await this.storage.get(id)) === null
+            : undefined,
+          onInvalidResumeSession,
+        };
+        const query = startOpts.imProjectQuery;
+        if (query?.snapshot) {
+          const initial = await engine.startSession({ ...launch, extraDirs: [], writableDirs: [] });
+          handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
+            await this.lifecycleHooks.onBeforeStart?.({ agentKind: opts.agentKind, workingDir: launch.workingDir });
+            activationSignal.throwIfAborted();
+            return engine.startSession({
+              ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,
+              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
+              isNewMakerTask: undefined,
+            });
+          });
+        } else {
+          handle = await engine.startSession(launch);
+        }
+      }
       handle = withFastModePolicy(handle, startOpts.fastModePolicy);
     } catch (error) {
       codexThreadClaim?.release();

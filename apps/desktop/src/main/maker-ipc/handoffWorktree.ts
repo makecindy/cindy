@@ -198,6 +198,9 @@ export async function prepareHandoffWorktree(
   workingDir: string,
   options?: {
     sourceRef?: string;
+    onDemand?: true;
+    agentKind?: string;
+    sparseProfile?: string;
     signal?: AbortSignal;
     onStageChange?: (stage: 'queued' | 'creating') => void;
     onProgress?: (progress: WorktreeProvisioningProgress) => void;
@@ -285,9 +288,14 @@ export async function prepareHandoffWorktree(
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
         }
       : undefined;
+  const request = {
+    sessionId, baseRepo, name, sourceBranch,
+    ...(options?.onDemand ? { onDemand: true as const, agentKind: options.agentKind } : {}),
+    ...(options?.sparseProfile ? { sparseProfile: options.sparseProfile } : {}),
+  };
   const resp = createOpts
-    ? await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch }, createOpts)
-    : await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch });
+    ? await deps.createWorktree(request, createOpts)
+    : await deps.createWorktree(request);
   if (!resp.ok) {
     let hint = '';
     if (options?.sourceRef && (await deps.resolveCommit?.(baseRepo, sourceBranch)) === null) {

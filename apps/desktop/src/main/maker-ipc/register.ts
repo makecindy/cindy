@@ -8540,7 +8540,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         locked ? { preserveOnStop: true } : undefined,
       );
     },
-    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onProgress, onNameSelected }) =>
+    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, onDemand, agentKind, sparseProfile, signal, onStageChange, onProgress, onNameSelected }) =>
       prepareHandoffWorktree(
         {
           getForSession: worktreeManager.getForSession,
@@ -8557,6 +8557,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workingDir,
         {
           ...(sourceRef ? { sourceRef } : {}),
+          ...(onDemand ? { onDemand: true, agentKind } : {}),
+          ...(sparseProfile ? { sparseProfile } : {}),
           signal,
           onStageChange,
           onProgress,

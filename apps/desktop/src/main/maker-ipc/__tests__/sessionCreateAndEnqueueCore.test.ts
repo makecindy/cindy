@@ -78,6 +78,21 @@ describe('runSessionCreateAndEnqueue', () => {
     );
   });
 
+  it('forwards on-demand source and profile with the actual session engine', async () => {
+    const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+    const ports = makePorts({
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, baseRepo: '/repo' })),
+      beginWorktreeProvisioning,
+    });
+    await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      worktree: { workingDir: '/repo', onDemand: true, agentKind: 'pi', sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    expect(beginWorktreeProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'claude-code', sourceRef: 'topic', sparseProfile: 'client',
+    }));
+  });
+
   it('starts async worktree provisioning without blocking acceptance', async () => {
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = makePorts({
@@ -103,6 +118,18 @@ describe('runSessionCreateAndEnqueue', () => {
       fastWaitMs: 0,
     });
     expect(ports.enqueueInput).toHaveBeenCalledOnce();
+  });
+
+  it('does not fall back to the main directory if the selected project becomes unavailable', async () => {
+    const ports = makePorts({
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: false })),
+      beginWorktreeProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      worktree: { workingDir: '/repo', baseRepo: '/repo', onDemand: true },
+    }), ports)).rejects.toThrow('WORKTREE_UNAVAILABLE');
+    expect(ports.createSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
   it('falls back to base dir when worktree directory is not a git repo', async () => {

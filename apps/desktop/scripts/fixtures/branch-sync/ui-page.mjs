@@ -12,6 +12,9 @@ export default {
       about: 'Single capsule beside project pill, behind remote sync card, remote group and successful fetch',
     },
     worker: { about: 'Compact Worker branch-only capsule', viewport: { width: 420, height: 480 } },
+    'on-demand': {
+      about: 'Switch between on-demand, immediate and main workspace for a slow project',
+    },
     unchecked: {
       about: 'Unchecked worktree switch inside popover with remote selection and sync',
     },
@@ -46,6 +49,25 @@ export default {
     });
     await trigger.waitFor();
     await ui.capture('capsule');
+
+    if (ui.case === 'on-demand') {
+      await trigger.click();
+      const lazy = page.getByTestId('worktree-on-demand');
+      const eager = page.getByTestId('worktree-immediate');
+      await lazy.waitFor();
+      assert.equal(await lazy.getAttribute('aria-pressed'), 'true');
+      await ui.capture('on-demand');
+      await eager.click();
+      assert.equal(await eager.getAttribute('aria-pressed'), 'true');
+      await ui.capture('immediate');
+      await page.getByTestId('create-agent-worktree-chip').click();
+      await lazy.waitFor({ state: 'hidden' });
+      await ui.capture('main');
+      await page.getByTestId('create-agent-worktree-chip').click();
+      await lazy.click();
+      assert.equal(await lazy.getAttribute('aria-pressed'), 'true');
+      return;
+    }
 
     if (ui.case === 'cleanup-branches') {
       await page.getByTestId('workspace-clutter-red-dot').waitFor();

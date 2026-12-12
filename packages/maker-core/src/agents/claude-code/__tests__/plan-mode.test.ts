@@ -446,6 +446,30 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
+  it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const file = path.join(await makeTempDir(), 'test.ts');
+    await fs.writeFile(file, 'uncommitted');
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'session-ordinary-project', workingDir, model: 'claude-opus-4-6', readOnlyTools: true,
+      imProjectQuery: { requested: false, invoke: vi.fn(), snapshot },
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      await expect(check({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: file } }))
+        .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      const tool = options.mcpServers.cindy_project.tools[0];
+      expect(tool.name).toBe('cindy_project_query');
+      await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
+        .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it('gives read-only group sessions the same credential deny rules as Review', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();

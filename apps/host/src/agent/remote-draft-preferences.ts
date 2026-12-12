@@ -27,6 +27,8 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 
 const emptySnapshot = (): NewMakerDraftSnapshot => ({
+  worktreeEnabled: true,
+  worktreeMode: 'on-demand',
   lastByVendor: {},
   fastModeByModel: {},
   effortByModel: {},
@@ -137,7 +139,9 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
     effortByModel: isStringRecord(raw.effortByModel) ? raw.effortByModel : {},
     providerModelMemory,
-    worktreeEnabled: raw.worktreeEnabled === true,
+    worktreeEnabled: raw.worktreeEnabled === undefined || raw.worktreeEnabled === true,
+    ...(raw.worktreeEnabled === undefined || (raw.worktreeEnabled === true && raw.worktreeMode === 'on-demand')
+      ? { worktreeMode: 'on-demand' as const } : {}),
   };
 }
 
@@ -408,6 +412,10 @@ export async function applyHostNewMakerWorktreePref(raw: unknown) {
     throwIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
   }
   const worktreeEnabled = pref.worktreeEnabled;
-  await mutate(next => { next.worktreeEnabled = worktreeEnabled; });
+  await mutate(next => {
+    next.worktreeEnabled = worktreeEnabled;
+    if (worktreeEnabled && pref.worktreeMode === 'on-demand') next.worktreeMode = 'on-demand';
+    else delete next.worktreeMode;
+  });
   return getHostNewMakerDefaultsByVendor();
 }

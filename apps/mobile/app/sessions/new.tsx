@@ -529,6 +529,7 @@ import {
   shouldShowWorktreeToggle,
   worktreeEligibilityForTarget,
   worktreeEligibilityFromError,
+  canSelectOnDemandWorktree,
   worktreeSourceBranchFromPreference,
   type NewSessionWorktreeEligibility,
   type NewSessionWorktreeProbeSnapshot,
@@ -1911,6 +1912,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && worktreeProbe.target.workingDir.trim() === worktreeTarget.workingDir.trim()
     && worktreeProbe.supportsCheckout === true,
   );
+  const worktreeCanDefer = canSelectOnDemandWorktree(
+    worktreeEligibility,
+    worktreeProbe?.supportsOnDemand,
+    Boolean(pluginEnginePick || remoteAgentPick),
+  );
   const worktreeBranchBaseRepo = worktreeEligibility.status === 'eligible'
     ? worktreeEligibility.baseRepo
     : '';
@@ -1990,9 +1996,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     resolveWorktreeCreateErrorKey,
     isWorktreeCreateIntentCurrent,
     toggleWorktree,
+    selectWorktreeMode,
+    worktreeOnDemand,
     prepareWorktreeCreateIntent,
   } = useNewSessionWorktreeSync({
     selectedDeviceId,
+    worktreeModeByProject: newSessionPreferences?.worktreeModeByProject,
+    saveProjectWorktreeMode: (key, mode) => {
+      setNewSessionPreferences((previous) => previous ? {
+        ...previous,
+        worktreeModeByProject: { ...previous.worktreeModeByProject, [key]: mode },
+      } : previous);
+      void saveNewSessionPreferences({ worktreeForProject: { key, mode } });
+    },
     connectionEpoch: worktreeConnectionEpoch,
     presenceVersion: worktreePresenceEpoch,
     deviceLinkStatus,
@@ -3622,6 +3638,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           eligibility,
           supportsRecoveryKeyDiscard: result.supportsRecoveryKeyDiscard === true,
           supportsCheckout: result.supportsCheckout === true,
+          supportsOnDemand: result.supportsOnDemand === true,
+          recommendOnDemand: result.recommendOnDemand === true,
         });
       })
       .catch((err: unknown) => {
@@ -5377,6 +5395,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const worktreeCreationIntent: DurableCreationWorktreeIntent | undefined = wantsDeferredWorktree
           ? {
               workingDir: effectiveDraft.workingDir,
+              ...(worktreeCanDefer && worktreeIntent.onDemand ? { onDemand: true } : {}),
               ...(worktreeIntent.eligibility.status === 'eligible'
                 ? { baseRepo: worktreeIntent.eligibility.baseRepo }
                 : {}),
@@ -5641,7 +5660,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         authOwnerAtCreate,
         worktreeAccountId,
         creatingWorktree,
-        worktreeIntent,
+        worktreeIntent: worktreeCanDefer ? worktreeIntent : { ...worktreeIntent, onDemand: undefined },
         isCurrentOwner,
         ensureDeviceAlive,
         isWorktreeCreateIntentCurrent,
@@ -6189,6 +6208,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
     worktreeCaptionKey,
     worktreeEnabled,
+    worktreeCanDefer,
     prepareWorktreeCreateIntent,
     isWorktreeCreateIntentCurrent,
     resolveWorktreeCreateErrorKey,
@@ -7199,6 +7219,41 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       </Pressable>
                     </View>
                   </View>
+                  {worktreeCanDefer && worktreeChecked ? (
+                    <>
+                      <View style={styles.worktreeModeRow}>
+                        {[true, false].map((defer) => {
+                          const active = defer === worktreeOnDemand;
+                          return (
+                            <Pressable
+                              key={String(defer)}
+                              testID={defer ? 'newSession.worktreeOnDemand' : 'newSession.worktreeImmediate'}
+                              accessibilityRole="radio"
+                              accessibilityState={{ checked: active, disabled: worktreeToggleEffectiveDisabled }}
+                              disabled={worktreeToggleEffectiveDisabled}
+                              onPress={() => selectWorktreeMode(defer)}
+                              style={({ pressed }) => [
+                                styles.worktreeModeButton,
+                                active && styles.worktreeModeActive,
+                                pressed && styles.pressed,
+                                worktreeToggleEffectiveDisabled && styles.disabled,
+                              ]}
+                            >
+                              <Text style={[styles.worktreeToggleLabel, active && styles.worktreeModeActiveLabel]}>
+                                {defer ? t('session.new.isolateOnDemand') : t('session.new.isolateNow')}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <Text style={[styles.worktreeCaption, readingSurface]}>
+                        {worktreeOnDemand ? t('session.new.onDemandHint') : t('session.new.immediateHint')}
+                      </Text>
+                      {worktreeProbe?.recommendOnDemand ? (
+                        <Text style={[styles.worktreeCaption, readingSurface]}>{t('session.new.slowProjectHint')}</Text>
+                      ) : null}
+                    </>
+                  ) : null}
                   {worktreeControlCaptionKey ? (
                     <Text style={[styles.worktreeCaption, readingSurface]} testID="newSession.worktreeCaption">
                       {t(worktreeControlCaptionKey)}
@@ -8480,6 +8535,28 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.border,
     height: 16,
     width: StyleSheet.hairlineWidth,
+  },
+  worktreeModeRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeModeButton: {
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flex: 1,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: spacing.sm,
+  },
+  worktreeModeActive: {
+    backgroundColor: colors.cta,
+    borderColor: colors.cta,
+  },
+  worktreeModeActiveLabel: {
+    color: colors.ctaText,
   },
   worktreeToggleRow: {
     alignItems: 'center',

@@ -121,6 +121,7 @@ interface DeviceShard {
 }
 
 export interface RemoteNewMakerWorktreePreference {
+  onDemand?: true;
   enabled: boolean;
   revision: number;
 }
@@ -5127,8 +5128,8 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'maker:new-maker-draft:changed') {
-      const enabled = readPushedNewMakerWorktreeEnabled(payload);
-      if (enabled !== null) this.setNewMakerWorktreePreference(deviceId, enabled);
+      const pref = readPushedNewMakerWorktreePreference(payload);
+      if (pref) this.setNewMakerWorktreePreference(deviceId, pref.enabled, pref.onDemand);
       applyNewSessionHostModelGroupPush(deviceId, payload);
       return;
     }
@@ -6112,10 +6113,11 @@ export const remoteSessionStore = {
     return homeStatusVersion;
   },
 
-  setNewMakerWorktreePreference(deviceId: string, enabled: boolean): void {
+  setNewMakerWorktreePreference(deviceId: string, enabled: boolean, onDemand = false): void {
     if (!deviceId) return;
     const current = newMakerWorktreePreferences.get(deviceId);
     newMakerWorktreePreferences.set(deviceId, {
+      ...(enabled && onDemand ? { onDemand: true } : {}),
       enabled,
       revision: (current?.revision ?? 0) + 1,
     });
@@ -6641,13 +6643,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function readPushedNewMakerWorktreeEnabled(payload: unknown): boolean | null {
+function readPushedNewMakerWorktreePreference(payload: unknown): { enabled: boolean; onDemand: boolean } | null {
   if (!isRecord(payload)) return null;
   for (const slot of ['claudeCode', 'codex'] as const) {
     const defaults = payload[slot];
     if (!isRecord(defaults)) continue;
     const enabled = defaults.worktreeEnabled;
-    if (typeof enabled === 'boolean') return enabled;
+    if (typeof enabled === 'boolean') return { enabled, onDemand: enabled && defaults.worktreeMode === 'on-demand' };
   }
   return null;
 }

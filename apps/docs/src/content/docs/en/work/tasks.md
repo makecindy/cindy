@@ -4,6 +4,10 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
+  - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
+  - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
@@ -28,13 +32,23 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 1251d698c6ab86669e1e4a8364a798a33937d88f
+verifiedRevision: c684f0f0a51e2e62d151418fcfc978d23862a7f5
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
-2. In a Git project, open the branch control and turn on **Run in isolated copy** to give the task its own worktree. This is useful when two tasks change the same project at once. On a phone, tap **Use worktree**, open the source branch picker, and choose a local branch or a remote branch the computer has already fetched, such as `origin/feature/example`.
-   In the desktop task, type `@` to find files and folders in the copy. Claude Code tasks also list project agents defined in the copy.
+2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, select **Use worktree** first.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
+
+### Choose when to create a separate copy
+
+- **On demand** lets you ask about code first. Cindy reads the commit selected when you start the session. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
+- **Immediately** prepares the copy before you start. Choose this if you want to pick files with `@` from the start. Both options respect the selected sparse checkout profile when creating the copy.
+
+The desktop and mobile apps each remember your choice for the project. For remote work, each app keeps separate preferences per computer and uses the remote computer’s default until you choose a mode for the project. If past checkouts were slow, the menu recommends creating the copy on demand. Read-only queries work with Claude Code, Codex and Pi on the computer running the session. Other engines and older hosts prepare the isolated copy up front. If preparation fails, check the project folder and available disk space, then resend.
+
+With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
+
+**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
 
 On desktop, the red dot on the branch control can also appear when a project has many local branches. **Direct clean** lists worktrees and can be empty in that case. Snoozing the red dot for seven days applies to the selected repository.
 

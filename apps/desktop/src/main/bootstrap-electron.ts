@@ -98,8 +98,9 @@ import {
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
 } from './localDb/ipc/sessions';
+import { isProjectProtectedFromHibernation } from './task-management/service.js';
 import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
-import { startIdleImWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
+import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
@@ -11570,7 +11571,7 @@ function startReadyWorktreeMaintenance(): void {
     && worktreeMaintenanceReadyWindows.has(mainWindowRef)
     && worktreeRuntimeCloseReady && getMakerIfReady() !== null && tryGetDbClient() !== null;
   if (!isReady()) return;
-  stopIdleImMaintenance ??= startIdleImWorktreeMaintenance(() => {
+  stopIdleImMaintenance ??= startIdleWorktreeMaintenance(() => {
     const client = tryGetDbClient();
     if (!client || !isReady()) return null;
     return {
@@ -11579,6 +11580,7 @@ function startReadyWorktreeMaintenance(): void {
         if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
       },
       hasBinding: (id, location) => hasActiveHookBinding(id, location),
+      projectProtected: isProjectProtectedFromHibernation,
       hibernation: desktopHibernationPorts(),
       policy: () => getWorktreeAutoCleanupPolicy(),
     };

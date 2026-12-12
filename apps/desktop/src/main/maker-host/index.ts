@@ -1,3 +1,4 @@
+import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
@@ -2425,8 +2426,11 @@ export function getMaker(): Maker {
             if (lease) worktreeRuntimeLeases.set(opts, lease);
             assertPrecreatedSessionNotCancelled(sessionId);
           }
+          await prepareProjectCheckout(sessionId, createOpts, () => {
+            if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
+          });
           let preparedSkillLinksDir: string | null = null;
-          if (!createOpts.remoteHostId && createOpts.workingDir) {
+          if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });

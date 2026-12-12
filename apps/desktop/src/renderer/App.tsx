@@ -450,8 +450,8 @@ export function App() {
       },
     );
     const offSession = listenForSessionModelPreferences(window.electronAPI);
-    const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled }) => {
-      setWorktreePreference(worktreeEnabled === true);
+    const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled, worktreeMode }) => {
+      setWorktreePreference(worktreeEnabled === true, worktreeMode);
     });
     return () => {
       offDraft();

@@ -4989,7 +4989,7 @@ export class PiAgent extends BaseAgent {
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
         CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
-        CINDY_PI_IM_QUERY_TOOLS: imQuery?.invoke ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '',
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),

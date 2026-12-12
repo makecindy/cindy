@@ -64,7 +64,7 @@ import {
 } from '../../worktree/restore';
 import type { WorktreeMeta } from '../../worktree/types';
 import * as store from '../../worktree/worktreeStore';
-import { hibernateIdleImWorktrees } from '../idleImWorktrees';
+import { hibernateIdleImWorktrees, hibernateIdleProjectWorktrees } from '../idleImWorktrees';
 import { registerImActivityProbe } from '../../worktree/imActivity';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts, type HibernateSchedulerPort } from '../hibernateTaskWorktreeCore';
 
@@ -214,6 +214,10 @@ function makeService(overrides?: Parameters<typeof makePorts>[0]) {
 
 const TEST_SCHEMA_DDL = [
   `
+    CREATE TABLE im_bindings (target_session_id TEXT);
+    CREATE TABLE session_goals (session_id TEXT, status TEXT);
+    CREATE TABLE shared_task_events (session_id TEXT, kind TEXT, terminal INTEGER, shared_task_id TEXT, revision INTEGER);
+    CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT 'New Maker',
@@ -834,3 +838,42 @@ describe('idle IM worktrees', () => {
     } finally { release(); }
   }, 20_000);
 });
+
+it('suspends an old exclusive ordinary project and restores before direct input, protecting activity and pending work', async () => {
+  const id = 'ordinary-project';
+  const { worktreePath, branch } = await createRepoWorktree(id);
+  const head = git(worktreePath, 'rev-parse', 'HEAD');
+  const content = await fs.readFile(path.join(worktreePath, 'app.txt'));
+  const ports = {
+    client, hibernation: makePorts(), assertCurrent() {}, policy: () => ({ enabled: true, idleDays: 14 }),
+    hasBinding: () => false, projectProtected: () => false, hasDraft: async () => false,
+  };
+  expect(await hibernateIdleProjectWorktrees(ports)).toBe(0);
+  const later = Date.now() + 16 * 86_400_000;
+  const scan = () => hibernateIdleProjectWorktrees(ports, later);
+  expect(await hibernateIdleProjectWorktrees({ ...ports, hasBinding: () => true }, later)).toBe(0);
+  const mockHibernation = {
+    ...ports.hibernation,
+    getWorktreeForSession: async () => ({ ...store.get(id)!, pendingCommit: head }),
+  };
+  expect(await hibernateIdleProjectWorktrees({ ...ports, hibernation: mockHibernation }, later)).toBe(0);
+  expect(await hibernateIdleProjectWorktrees({ ...ports, projectProtected: () => true }, later)).toBe(0);
+  expect(await hibernateIdleProjectWorktrees({ ...ports, hasDraft: async () => true }, later)).toBe(0);
+  expect(await hibernateIdleProjectWorktrees({ ...ports, hibernation: makePorts({ liveRuntimeIds: new Set([id]) }) }, later)).toBe(0);
+  sqlite.prepare("UPDATE sessions SET pinned_at=1 WHERE id=?").run(id);
+  expect(await scan()).toBe(0);
+  sqlite.prepare("UPDATE sessions SET pinned_at=NULL WHERE id=?").run(id);
+  sqlite.prepare("INSERT INTO agent_input_queue_snapshots VALUES (?, 'pending')").run(id);
+  expect(await scan()).toBe(0);
+  sqlite.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id=?').run(id);
+  sqlite.prepare("INSERT INTO session_goals VALUES (?, 'running')").run(id);
+  expect(await scan()).toBe(0);
+  sqlite.prepare('DELETE FROM session_goals WHERE session_id=?').run(id);
+  expect(await scan()).toBe(1);
+  await expect(fs.stat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').get(id)).toEqual({ status: 'active' });
+  expect(await getManagedWorktreeReadinessForSession(id, worktreePath)).toBe('ready');
+  expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+  expect(git(worktreePath, 'branch', '--show-current')).toBe(branch);
+  expect(await fs.readFile(path.join(worktreePath, 'app.txt'))).toEqual(content);
+}, 30_000);

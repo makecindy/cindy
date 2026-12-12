@@ -127,7 +127,7 @@ import fsPromises, { readFile } from 'node:fs/promises';
 import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
 import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
 import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
-import { startIdleImWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { startIdleWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
 import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
 import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
@@ -171,7 +171,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -2144,7 +2144,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     void ownerOrca.restoreReportQueues();
     stopIdleImMaintenance?.();
     const cleanupPolicy = worktreeMaintenancePolicyStore(dataDir);
-    stopIdleImMaintenance = startIdleImWorktreeMaintenance(() => {
+    stopIdleImMaintenance = startIdleWorktreeMaintenance(() => {
       const snapshot = getCurrentDbClientSnapshot();
       if (!snapshot || !toolOwnerCurrent()) return null;
       return {
@@ -2155,6 +2155,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           assertHostIpcWritable();
         },
         hasBinding: (id, location) => hasActiveHookBinding(id, location),
+        projectProtected: id => inputQueue.hasPendingQueuedWork(id) || interactionBroker.hasPending(id)
+          || fileConfirmation.pendingSnapshots(id).length > 0 || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+        hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         policy: () => getWorktreeAutoCleanupPolicy(cleanupPolicy),
       };
     });
@@ -5179,7 +5182,7 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, onDemand, agentKind, sparseProfile, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
@@ -5215,6 +5218,8 @@ function startDeviceLink(): void {
           workingDir,
           {
             ...(sourceRef ? { sourceRef } : {}),
+            ...(onDemand ? { onDemand: true, agentKind } : {}),
+            ...(sparseProfile ? { sparseProfile } : {}),
             signal,
             onStageChange,
             onProgress,

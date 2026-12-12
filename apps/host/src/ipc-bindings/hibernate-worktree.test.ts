@@ -16,7 +16,7 @@ import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
-import { hibernateIdleImWorktrees } from '../../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { hibernateIdleImWorktrees, hibernateIdleProjectWorktrees } from '../../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
 import { registerImActivityProbe } from '../../../desktop/src/main/worktree/imActivity.js';
 import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -440,6 +440,16 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
 
   const hibernateService = createHibernateTaskWorktreeService(hibernation);
   const preservedHead = f.git(f.worktreePath, 'rev-parse', 'HEAD');
+  const ordinary = () => hibernateIdleProjectWorktrees({
+    client: f.client, hibernation, assertCurrent() {},
+    policy: () => ({ enabled: true, idleDays: 14 }), hasBinding: () => false,
+    projectProtected: () => false, hasDraft: async () => false,
+  }, Date.now() + 16 * 86_400_000);
+  assert.equal(await ordinary(), 1);
+  assert.equal(fs.existsSync(f.worktreePath), false);
+  assert.deepEqual(await ensureAttachedReady('target-host', f.repo), { status: 'ready' });
+  assert.equal(f.git(f.worktreePath, 'rev-parse', 'HEAD'), preservedHead);
+  assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);
   const release = registerImActivityProbe(() => false);
   t.after(release);
   const auto = () => hibernateIdleImWorktrees({

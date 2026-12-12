@@ -1,4 +1,4 @@
-import { PROJECT_QUERY_TOOL } from '../shared/project-query.js';
+import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -5193,7 +5193,8 @@ export default async function cindyBridge(piApi: any) {
   });
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
-  const imQueryEnabled = imWorktreeToken && process.env.CINDY_PI_IM_QUERY_TOOLS === '1';
+  const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
   if (imWorktreeToken) {
     pi.on('session_start', () => {
       const active = pi.getActiveTools();
@@ -5202,7 +5203,7 @@ export default async function cindyBridge(piApi: any) {
       if (missing.length) pi.setActiveTools([...active, ...missing]);
     });
     if (imQueryEnabled) {
-      const query = ${JSON.stringify(PROJECT_QUERY_TOOL)};
+      const query = snapshotQuery ? ${JSON.stringify(SNAPSHOT_QUERY_TOOL)} : ${JSON.stringify(PROJECT_QUERY_TOOL)};
       pi.registerTool({
         name: query.name, label: 'Project query', description: query.description, parameters: query.inputSchema,
         execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {

@@ -1,3 +1,4 @@
+import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -127,7 +128,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     result: {
       isGitRepo: 'required', isInsideWorktree: 'required', gitInstalled: 'required',
       currentBranch: 'optional', repoRoot: 'optional', supportsRecoveryKeyDiscard: 'optional',
-      supportsCheckout: 'optional',
+      supportsCheckout: 'optional', supportsOnDemand: 'optional', recommendOnDemand: 'optional',
     } satisfies ResultFields<DetectCwdResp>,
   },
   'worktree:list-branches': {
@@ -187,7 +188,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -198,7 +199,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result[].pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -537,7 +538,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       }
       ctx.signal.throwIfAborted();
       const detected = await detectHostWorktreeForRead(physical, input.budget);
-      return { ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
+      return checkoutAdvice({ ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
       deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),

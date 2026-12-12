@@ -588,6 +588,12 @@ async function readWorktreeStatMtimeMs(wtPath: string): Promise<number> {
   return latestMs;
 }
 
+export async function hasIdleWorktreeHistory(worktreePath: string, days: number, now: number): Promise<boolean> {
+  const lastTouched = await readWorktreeStatMtimeMs(worktreePath);
+  if (!lastTouched || now - lastTouched < days * MS_PER_DAY) return false;
+  return await computeIdleDays(worktreePath, gitExec, now, lastTouched) >= days;
+}
+
 async function computeIdleDays(
   wtPath: string,
   exec: typeof gitExec,
@@ -1288,7 +1294,8 @@ async function cleanupWorktrees(
         const metaKey = normalizePathKey(await safeRealpath(meta.path, realpathFn));
         if (metaKey === targetKey) matching.push(meta);
       }
-    } catch {
+    } catch (error) {
+      if (automatic) throw error;
     }
     return matching;
   };
@@ -1444,6 +1451,9 @@ async function cleanupWorktrees(
           }
 
           const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
+          if (automatic && matchingStoreRecords.some(meta => meta.pendingCommit !== undefined)) {
+            return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'active-session' };
+          }
 
           if (!force && !freshMissingGitLink && await readCleanupDirtyFiles(fresh.path, exec, checkActiveGitOp, true)) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };

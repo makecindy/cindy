@@ -3054,6 +3054,7 @@ interface ElectronAPI {
     >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
+    worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   }) => void;
 
   /** Read or restore the active owner's default Worker permission. */
@@ -3108,7 +3109,7 @@ interface ElectronAPI {
   ) => () => void;
 
   /** 被控端本地 main → 自身 renderer:控制端写穿的「新建会话默认启用 worktree」(patchDraft 写真实草稿)。 */
-  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean }) => void) => () => void;
+  onMakerWorktreePrefApply: (cb: (payload: { worktreeEnabled: boolean; worktreeMode?: 'on-demand' }) => void) => () => void;
 
   /** 工作端 canonical baseRepo scoped 的新建 worktree 源分支；未选过返回 null。 */
   getNewMakerWorktreeBranchPreference: (

@@ -23,6 +23,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
   const [branch, setBranch] = useState(
     ctx.case === 'existing-worktree' || ctx.case === 'oneoff-worktree' ? 'feat/pay' : 'main',
   );
+  const [onDemand, setOnDemand] = useState(true);
   const [checked, setChecked] = useState(
     ctx.case !== 'unchecked' &&
       ctx.case !== 'existing-worktree' &&
@@ -75,6 +76,9 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
           branchesFailed={false}
           onRetryBranches={() => {}}
           checked={checked}
+          onDemand={onDemand}
+          onIsolationChange={ctx.case === 'on-demand' ? setOnDemand : undefined}
+          recommendOnDemand={ctx.case === 'on-demand'}
           isOneOff={isOneOff}
           existingWorktree={existingWorktree}
           linkedWorktrees={

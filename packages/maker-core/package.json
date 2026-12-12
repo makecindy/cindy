@@ -56,7 +56,8 @@
     "@cindy/maker-shared": "workspace:*",
     "@cindy/model-providers": "workspace:*",
     "diff": "^8.0.4",
-    "gray-matter": "^4.0.3"
+    "gray-matter": "^4.0.3",
+    "zod": "4.6.7"
   },
   "peerDependencies": {
     "better-sqlite3": "*",

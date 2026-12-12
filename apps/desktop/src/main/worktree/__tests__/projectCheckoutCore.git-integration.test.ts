@@ -1,0 +1,150 @@
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import type { CreateSessionOptions } from '@cindy/maker-core';
+import { commitVolatileAppSession } from '../../appSessionState';
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
+import { checkReservation } from '../checkoutReservationCore';
+import { createPrecreatedCancellation } from '../precreatedCancellationCore';
+import { prepareProjectCheckout } from '../projectCheckoutCore';
+import { createWorktree, removeWorktreeForSession } from '../WorktreeManager';
+import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
+import { getForRead } from '../worktreeStore';
+
+vi.mock('../liveSessionRefs', async (load) => ({
+  ...await load<typeof import('../liveSessionRefs')>(),
+  loadLiveSessionPathKeys: async () => new Set<string>(),
+}));
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+const failure = vi.hoisted(() => ({ onAdd: null as (() => void) | null }));
+vi.mock('../gitExec', async (load) => {
+  const actual = await load<typeof import('../gitExec')>();
+  return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
+    if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.();
+    return actual.gitExec(...args);
+  } };
+});
+
+let root: string;
+const owner = 'project-checkout-test';
+const guard = () => {};
+const git = (dir: string, ...args: string[]) =>
+  execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+
+beforeAll(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-project-checkout-')));
+  vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(root, 'gitconfig'));
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  configureUserDataDir(root);
+  configureAppDataDir(root);
+  commitVolatileAppSession('cloud', owner);
+  configureWorktreeManagerPorts({
+    ...createPrecreatedCancellation({ app: { getPath: () => root }, readOwnerId: () => owner }),
+    recycleManagedWorktree: async () => { throw new Error('Unexpected recycle'); },
+  });
+});
+
+afterAll(async () => {
+  commitVolatileAppSession('signed-out');
+  vi.unstubAllEnvs();
+  if (root) await fs.rm(root, { recursive: true, force: true });
+});
+
+async function reserve() {
+  const id = randomUUID();
+  const repo = path.join(root, 'repo-' + id);
+  await fs.mkdir(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'original');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'original');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const request = {
+    sessionId: id, baseRepo: repo, name: 'eager-archimedes', sourceBranch: 'main',
+    onDemand: true, agentKind: 'codex' as const, recoveryKey: randomUUID(),
+  };
+  const options = { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard };
+  const response = await createWorktree(request, options);
+  if (!response.ok) throw new Error(response.error.message);
+  const { meta } = response;
+  expect(meta.pendingCommit).toBe(head);
+  expect(getForRead(id)).toEqual(meta);
+  expect(await fs.readdir(meta.path)).toEqual(['.git']);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+  const opts = { workingDir: meta.path, agentKind: request.agentKind } as CreateSessionOptions;
+  await prepareProjectCheckout(id, opts, guard);
+  expect(opts.readOnlyTools).toBe(true);
+  const snapshot = opts.imProjectQuery?.snapshot;
+  if (!snapshot) throw new Error('Missing project snapshot');
+  return { id, repo, meta, head, snapshot, request, options };
+}
+
+it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {
+  const { id, repo, meta, head, snapshot, request, options } = await reserve();
+  expect(await createWorktree(request, options)).toMatchObject({ ok: true, meta: { generation: meta.generation } });
+  await fs.writeFile(path.join(repo, 'project.txt'), 'new contents');
+  git(repo, 'commit', '-qam', 'moved');
+  const result = JSON.parse(await snapshot.read('snapshot_read', { path: 'project.txt' }));
+  expect(result.items[0].text).toBe('original');
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+  expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+  await snapshot.activate(new AbortController().signal);
+  expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+  expect(git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
+  expect(await fs.readFile(path.join(meta.path, 'project.txt'), 'utf8')).toBe('original');
+  expect(await fs.readFile(path.join(repo, 'project.txt'), 'utf8')).toBe('new contents');
+  expect(getForRead(id)).toMatchObject({ path: meta.path, sourceBranch: 'main', branch: meta.branch });
+  expect(getForRead(id)?.pendingCommit).toBeUndefined();
+  expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+}, 30_000);
+
+it.each(['abort', 'failure'])('allows retry after %s while provisioning the checkout', async mode => {
+  const { id, repo, meta, head, snapshot } = await reserve();
+  const controller = new AbortController();
+  failure.onAdd = () => {
+    if (mode === 'abort') controller.abort();
+    else throw new Error('checkout failed');
+  };
+  try {
+    await expect(snapshot.activate(controller.signal)).rejects.toThrow();
+  } finally {
+    failure.onAdd = null;
+  }
+  expect(getForRead(id)?.generation).toBe(meta.generation);
+  await checkReservation(meta);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+  await snapshot.activate(new AbortController().signal);
+  expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+  expect(getForRead(id)?.pendingCommit).toBeUndefined();
+}, 30_000);
+
+it('discards a reserved project without creating or deleting a real branch', async () => {
+  const { id, repo, meta, head } = await reserve();
+  git(repo, 'branch', meta.branch, head);
+  await removeWorktreeForSession(id, { canRemove: async () => true });
+  expect(getForRead(id)).toBeNull();
+  await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+}, 30_000);
+
+it('refuses to resume or activate a modified reservation and leaves the replacement in place', async () => {
+  const { id, repo, meta, snapshot, request, options } = await reserve();
+  const marker = path.join(meta.path, '.git');
+  await fs.writeFile(marker, 'replacement');
+  await expect(snapshot.read('snapshot_read', { path: 'project.txt' })).rejects.toThrow();
+  await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+  expect((await createWorktree(request, options)).ok).toBe(false);
+  expect(getForRead(id)?.generation).toBe(meta.generation);
+  expect(await fs.readFile(marker, 'utf8')).toBe('replacement');
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+}, 30_000);

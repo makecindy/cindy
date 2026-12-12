@@ -45,6 +45,9 @@ export interface WorktreeModeCardProps {
   existingWorktreeBranch?: string | null;
   existingWorktreePath?: string;
   perProjectScope?: boolean;
+  onDemand?: boolean;
+  recommendOnDemand?: boolean;
+  onIsolationChange?: (onDemand: boolean) => void;
   disabled?: boolean;
   returnToMainDisabled?: boolean;
   cantUseReason?: string;
@@ -68,6 +71,9 @@ export function WorktreeModeCard({
   existingWorktreeBranch,
   existingWorktreePath,
   perProjectScope = false,
+  onDemand = false,
+  recommendOnDemand,
+  onIsolationChange,
   disabled,
   returnToMainDisabled,
   cantUseReason,
@@ -148,6 +154,39 @@ export function WorktreeModeCard({
           <div className="shrink-0 pt-0.5">{switchEl}</div>
         )}
       </div>
+
+      {effectiveChecked && !isOneOff && onIsolationChange && (
+        <div className="mt-2">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--surface-chip)] p-0.5">
+            {[true, false].map((defer) => (
+              <button
+                key={String(defer)}
+                type="button"
+                data-testid={defer ? 'worktree-on-demand' : 'worktree-immediate'}
+                aria-pressed={onDemand === defer}
+                disabled={disabled}
+                onClick={() => onIsolationChange(defer)}
+                className={cn(
+                  'rounded-md px-2 py-1 text-12 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50',
+                  onDemand === defer
+                    ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                {defer
+                  ? t('newChat.workspaceCapsule.isolateOnDemand')
+                  : t('newChat.workspaceCapsule.isolateNow')}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-11 leading-[1.4] text-[var(--text-secondary)]">
+            {onDemand
+              ? t('newChat.workspaceCapsule.onDemandHint')
+              : t('newChat.workspaceCapsule.immediateHint')}
+            {recommendOnDemand && <span className="block">{t('newChat.workspaceCapsule.slowProjectHint')}</span>}
+          </p>
+        </div>
+      )}
 
       {effectiveChecked && sparseProfiles && sparseProfiles.length > 0 && onSparseProfileChange && (
         <div

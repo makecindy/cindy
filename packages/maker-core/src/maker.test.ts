@@ -5069,3 +5069,147 @@ describe('Maker synchronous app quit reservation', () => {
     expect(maker.listActiveSessions()).toEqual([]);
   });
 });
+
+describe('ordinary task on-demand checkout', () => {
+  function fixture(activate = vi.fn(async (_signal: AbortSignal) => {})) {
+    const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
+    const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
+    initial.events = () => read;
+    next.events = () => write;
+    initial.send = vi.fn(async () => {});
+    next.send = vi.fn(async () => {});
+    initial.close = vi.fn(async () => read.end());
+    next.close = vi.fn(async () => write.end());
+    initial.setPermissionMode = vi.fn(async () => {});
+    initial.setPlanMode = vi.fn(async () => {});
+    initial.setEffort = vi.fn(async () => {});
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(), activate };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const start = vi.fn(async (opts: CreateSessionOptions) => opts.readOnlyTools ? initial : next);
+    const storage = createStorage();
+    const agent = createAgent(start);
+    agent.capabilities.setPermissionModeMidSession = { supported: true };
+    agent.capabilities.permissionModes.push({ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Bypass' });
+    const maker = new Maker({ agents: { codex: agent }, storage, logger: createLogger(),
+      lifecycleHooks: { prepareStartOptions: (_, options) => {
+        options.imProjectQuery = query;
+        options.readOnlyTools = true;
+      } },
+    });
+    const open = () => maker.createSession({
+      id: 'snapshot', agentKind: 'codex', workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
+    });
+    return { storage, open, initial, next, query, read, write, start, maker };
+  }
+
+  it('reads without checkout then upgrades once under the original task, with a single terminal event', async () => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal: AgentEvent[] = [];
+    session.onEvent(event => { if (event.type === 'done') terminal.push(event); });
+    try {
+      await session.send('What changed?');
+      expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(terminal).toHaveLength(1));
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      await session.send('Fix it');
+      f.query.requested = true;
+      f.read.push({ type: 'status', data: { isRunning: false } });
+      f.read.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      expect(f.start.mock.calls[1][0]).toMatchObject({
+        workingDir: '/isolated', resumeSessionId: '1111', readOnlyTools: undefined, imProjectQuery: undefined,
+      });
+      expect(f.next.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Fix it') }), expect.anything());
+      expect(terminal).toHaveLength(1);
+      f.write.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(terminal).toHaveLength(2));
+      await session.send('Thanks');
+      expect(f.next.send).toHaveBeenLastCalledWith({ type: 'user', content: 'Thanks' }, expect.anything());
+      expect(f.query.snapshot.activate).toHaveBeenCalledOnce();
+      expect(await f.storage.list()).toHaveLength(1);
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('carries the latest permission mode into a promoted checkout', async () => {
+    const f = fixture();
+    const session = await f.open();
+    try {
+      await session.send('Build');
+      await session.setPermissionMode('ask');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { status: 'completed' } });
+      await vi.waitFor(() => expect(f.start).toHaveBeenCalledTimes(2));
+      expect(f.start.mock.calls[1][0].permissionMode).toBe('ask');
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it('propagates a stop during the first writable dispatch to the in-flight send', async () => {
+    const f = fixture();
+    const ready = createDeferred<AbortSignal>();
+    const finish = createDeferred();
+    const session = await f.open();
+    f.next.send = async (_, options) => {
+      ready.resolve(options!.signal!);
+      await finish.promise;
+      options!.signal!.throwIfAborted();
+    };
+    try {
+      await session.send('Build');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {} });
+      const signal = await ready.promise;
+      const stopping = session.abort();
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      finish.resolve();
+      await stopping;
+    } finally { finish.resolve(); await f.maker.shutdown(); }
+  });
+
+  it.each([{ status: 'cancelled' }, { status: 'failed' }, { raw: { status: 'interrupted' } }, { silentStop: true },
+    { subtype: 'error_during_execution' }])('does not promote an unsuccessful engine result %o', async data => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal = createDeferred();
+    session.onEvent(event => { if (event.type === 'done') terminal.resolve(); });
+    try {
+      await session.send('Build');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data });
+      await terminal.promise;
+      expect(f.query.snapshot.activate).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+    } finally { await f.maker.shutdown(); }
+  });
+
+  it.each(['cancelled', 'failed', 'closed'])('never falls back to a writable directory when %s', async reason => {
+    const gate = createDeferred();
+    const activate = vi.fn(async (_signal: AbortSignal) => {
+      if (reason === 'failed') throw new Error('checkout failed');
+      await gate.promise;
+    });
+    const f = fixture(activate);
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      await session.send('Run tests');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { cancelled: reason === 'cancelled' } });
+      if (reason === 'closed') {
+        await vi.waitFor(() => expect(activate).toHaveBeenCalledOnce());
+        const closing = session.close();
+        gate.resolve();
+        await closing;
+        expect(activate.mock.calls[0][0].aborted).toBe(true);
+      } else {
+        await vi.waitFor(() => expect(events.some(event => event.type === (reason === 'failed' ? 'error' : 'done'))).toBe(true));
+        expect(activate).toHaveBeenCalledTimes(reason === 'failed' ? 1 : 0);
+      }
+      expect(f.next.send).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+    } finally { gate.resolve(); await f.maker.shutdown(); }
+  });
+});

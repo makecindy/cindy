@@ -32,6 +32,9 @@ export interface PersistedProvisioningEntry {
   workingDir: string;
   dispatcherSessionId?: string;
   sourceRef?: string;
+  onDemand?: true;
+  agentKind?: string;
+  sparseProfile?: string;
   name?: string;
   status: 'provisioning' | 'failed';
   stage?: WorktreeProvisioningStage;
@@ -62,6 +65,9 @@ export interface HandoffProvisioningPorts {
     workingDir: string;
     dispatcherSessionId?: string;
     sourceRef?: string;
+    onDemand?: true;
+    agentKind?: string;
+    sparseProfile?: string;
     signal: AbortSignal;
     assertWriteAllowed?: () => void;
     onStageChange: (stage: WorktreeProvisioningStage) => void;
@@ -205,6 +211,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             ? { dispatcherSessionId: item.dispatcherSessionId }
             : {}),
           ...(typeof item.sourceRef === 'string' ? { sourceRef: item.sourceRef } : {}),
+          ...(item.onDemand === true && typeof item.agentKind === 'string' ? { onDemand: true as const, agentKind: item.agentKind } : {}),
+          ...(typeof item.sparseProfile === 'string' ? { sparseProfile: item.sparseProfile } : {}),
           ...(typeof item.name === 'string' ? { name: item.name } : {}),
           status: item.status,
           ...(item.stage === 'queued' || item.stage === 'creating' ? { stage: item.stage } : {}),
@@ -414,6 +422,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           workingDir: entry.workingDir,
           dispatcherSessionId: entry.dispatcherSessionId,
           sourceRef: entry.sourceRef,
+          ...(entry.onDemand ? { onDemand: true, agentKind: entry.agentKind } : {}),
+          ...(entry.sparseProfile ? { sparseProfile: entry.sparseProfile } : {}),
           signal: controller.signal,
           ...(assertCurrent ? { assertWriteAllowed: assertCurrent } : {}),
           onStageChange: (stage) => {
@@ -494,6 +504,9 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       workingDir: string;
       dispatcherSessionId?: string;
       sourceRef?: string;
+      onDemand?: true;
+      agentKind?: string;
+      sparseProfile?: string;
       fastWaitMs?: number;
     }): Promise<BeginProvisioningOutcome> {
       ensureLoadedFromDisk();
@@ -509,6 +522,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         workingDir: input.workingDir,
         ...(input.dispatcherSessionId ? { dispatcherSessionId: input.dispatcherSessionId } : {}),
         ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
+        ...(input.onDemand ? { onDemand: true, agentKind: input.agentKind } : {}),
+        ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
         status: 'provisioning',
         stage: queueBusy ? 'queued' : 'creating',
         startedAt: now(),

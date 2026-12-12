@@ -356,6 +356,9 @@ export interface CreateSessionAndEnqueueModelRoute {
 }
 
 export interface CreateSessionAndEnqueueWorktree {
+  onDemand?: boolean;
+  agentKind?: string;
+  sparseProfile?: string;
   workingDir: string;
   baseRepo?: string;
   sourceBranch?: string;

@@ -138,6 +138,43 @@ for (const entry of ['create', 'createGoalSession'] as const) {
       },
     );
 
+    it('keeps choices separate between projects without rewriting the host default', () => {
+      const h = mount(false);
+      const modes: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode> = {};
+      const input: NewSessionWorktreeSyncInput = h.bindings;
+      input.worktreeModeByProject = modes;
+      input.saveProjectWorktreeMode = (key, mode) => { modes[key] = mode; };
+      const change = (path: string) => {
+        input.worktreeEligibility = { status: 'eligible', baseRepo: path, sourceBranch: 'main' };
+        h.render();
+      };
+      change('/project-a');
+      act(() => h.state.selectWorktreeMode(true));
+      change('/project-b');
+      expect(h.state.worktreeEnabled).toBe(false);
+      act(() => h.state.selectWorktreeMode(false));
+      change('/project-a/');
+      expect(h.state.worktreeOnDemand).toBe(true);
+      act(() => h.state.toggleWorktree());
+      change('/project-b');
+      expect(h.state.worktreeEnabled).toBe(true);
+      expect(h.state.worktreeOnDemand).toBe(false);
+      change('/project-a');
+      expect(h.state.worktreeEnabled).toBe(false);
+      expect(h.bindings.maker.applyNewMakerWorktreePref).not.toHaveBeenCalled();
+    });
+
+    it('keeps a selected on-demand mode in the current submission across a late default', async () => {
+      const h = mount(true);
+      act(() => h.state.selectWorktreeMode(true));
+      expect(h.bindings.maker.applyNewMakerWorktreePref).toHaveBeenCalledWith(true, 'on-demand');
+      await act(async () => {
+        h.read.resolve({ worktreeEnabled: true });
+        remoteSessionStore.setNewMakerWorktreePreference(h.deviceId, true);
+      });
+      expect(h.state[entry]()).toMatchObject({ enabled: true, onDemand: true });
+    });
+
     it('uses a same-tick explicit toggle while saving, and ignores a late opposite default', async () => {
       const h = mount(false);
       let intent!: Intent;
