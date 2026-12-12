@@ -95,7 +95,7 @@ vi.mock('../session/remoteSessionStore', () => ({
       return () => { state.listeners.delete(listener); };
     },
   },
-  useRemoteSessionLinkTarget: () => null,
+  useRemoteSessionLinkTarget: (id: string) => state.sessions.find(item => item.id === id) ?? null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
 vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
@@ -892,14 +892,15 @@ describe('side chat task lifecycle', () => {
     });
   });
 
-  function companionComposer(ready: () => boolean = () => true) {
+  function sessionComposer(source: 'bot' | 'desktop' = 'bot', ready: () => boolean = () => true) {
     const draftSource = createComposerDraftSource(textComposerDocument(''));
     const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
     const disposed = vi.fn();
     const work = { pending: 0, attached: 0, sending: false, recording: false, picking: false };
     const enqueueUploads = vi.fn(() => { work.pending = 1; });
-    state.source = 'bot';
-    state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+    state.source = source;
+    state.route = { sessionId: 'old', deviceId: 'a' };
+    if (source === 'bot') Object.assign(state.route, { resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' });
     let refresh!: () => void;
     let settled!: () => void;
     const unmounted = vi.fn();
@@ -915,7 +916,7 @@ describe('side chat task lifecycle', () => {
       React.useEffect(() => () => { unmounted(); }, []);
       React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
       settled = useIncomingShareComposer({
-        destination: incomingShareDestination(deviceId, sessionId, resource),
+        destination: incomingShareDestination(deviceId, sessionId, source === 'bot' ? resource : undefined),
         shareRouteHandoff: chrome.shareRouteHandoff,
         sessionTarget: {
           deviceId, sessionId, draftSource, resumeHomeMove: chrome.resumeHomeMove,
@@ -929,7 +930,8 @@ describe('side chat task lifecycle', () => {
       return null;
     }
     const open = (deviceId: string, sessionId?: string) => {
-      state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+      if (source === 'bot') state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+      else state.sessions = [{ id: 'old', source, deviceLinkDeviceId: deviceId, canonicalDeviceId: deviceId }];
       act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
     };
     return {
@@ -938,8 +940,28 @@ describe('side chat task lifecycle', () => {
     };
   }
 
+  it.each(['draft', 'upload'])('follows the listed desktop transport with a pending %s without holding a companion home', kind => {
+    const { draftSource, work, open, unmounted, transport, preserving } = sessionComposer('desktop');
+    open('a');
+    if (kind === 'draft') draftSource.setDocument(textComposerDocument('unsent'));
+    else work.pending = 1;
+    state.canonicalDeviceMap = { a: 'relinked' };
+    open('relinked');
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'relinked', sessionId: 'old' });
+    expect(transport()).toBe('relinked');
+    expect(unmounted).not.toHaveBeenCalled();
+    expect(preserving()).toBe(true);
+    state.canonicalDeviceMap = {};
+    open('different');
+    expect(transport()).toBe('different');
+    expect(unmounted).toHaveBeenCalledOnce();
+    expect(preserving()).toBe(false);
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(state.resolverCalls).toEqual([]);
+  });
+
   it.each(['draft', 'upload', 'idle'])('rebinds a live %s composer in place across consecutive aliases and route updates', kind => {
-    const { draftSource, work, open, unmounted, transport, preserving, settle } = companionComposer();
+    const { draftSource, work, open, unmounted, transport, preserving, settle } = sessionComposer();
     open('a', 'old');
     if (kind === 'draft') draftSource.setDocument(textComposerDocument('not sent'));
     if (kind === 'upload') work.pending = 1;
@@ -971,7 +993,7 @@ describe('side chat task lifecycle', () => {
   });
 
   it('uses the live alias of the held computer while a different home waits for the composer', () => {
-    const { work, open, unmounted, transport, settle } = companionComposer();
+    const { work, open, unmounted, transport, settle } = sessionComposer();
     open('a', 'old');
     work.picking = true;
     state.canonicalDeviceMap = { a: 'current-a' };
@@ -986,7 +1008,7 @@ describe('side chat task lifecycle', () => {
   });
 
   it.each(['cancel', 'upload'])('keeps the picker owner until %s settles', outcome => {
-    const { work, open, disposed, settle, updateComposer } = companionComposer();
+    const { work, open, disposed, settle, updateComposer } = sessionComposer();
     open('a', 'old');
     work.picking = true;
     open('b');
@@ -1008,7 +1030,7 @@ describe('side chat task lifecycle', () => {
   it.each(['cancel', 'transcript'])('defers a move before the first voice draft and rechecks after %s', result => {
     vi.useFakeTimers();
     try {
-      const { open, disposed, work, draftSource, settle } = companionComposer();
+      const { open, disposed, work, draftSource, settle } = sessionComposer();
       open('a', 'old');
       work.recording = true;
       open('b');
@@ -1037,7 +1059,7 @@ describe('side chat task lifecycle', () => {
     vi.useFakeTimers();
     setMobileAuthOwner('share-owner');
     try {
-      const { draftSource, resource, disposed, work, open, updateComposer } = companionComposer();
+      const { draftSource, resource, disposed, work, open, updateComposer } = sessionComposer();
       const ack = vi.fn();
       const shared = kind === 'text' || kind === 'url';
       if (shared) {
@@ -1093,7 +1115,7 @@ describe('side chat task lifecycle', () => {
   it.each(['known', 'lookup', 'switch'])('keeps a consumed upload on its composer until safe to move: %s', outcome => {
     setMobileAuthOwner('share-owner');
     try {
-      const { resource, disposed, work, enqueueUploads, open, updateComposer } = companionComposer();
+      const { resource, disposed, work, enqueueUploads, open, updateComposer } = sessionComposer();
       const ack = vi.fn();
       const batch = stageIncomingShareBatch([
         { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
@@ -1219,7 +1241,7 @@ describe('side chat task lifecycle', () => {
     setMobileAuthOwner('share-owner');
     try {
       let ready = false;
-      const { open, resource, draftSource } = companionComposer(() => ready);
+      const { open, resource, draftSource } = sessionComposer('bot', () => ready);
       const ack = vi.fn();
       const discard = vi.fn();
       const batch = stageIncomingShareBatch([

@@ -150,7 +150,8 @@ export function SessionTaskLayout({ children }: {
   const routeDeviceIdSource = readRouteParam(params.deviceIdSource);
   const routeFocusClientId = readRouteParam(params.focusClientId);
   const authOwner = getMobileAuthOwner();
-  const companionRedirectAllowed = Boolean(sessionId)
+  const canResolveHome = Boolean(sessionId)
+    && !authOwner.switching
     && !pageLink
     && !pinnedLegacyHistory
     && !isCompanionThread
@@ -158,11 +159,11 @@ export function SessionTaskLayout({ children }: {
     && routeDeviceIdSource !== 'mcp-app'
     && !isSharedTaskPeer(linkedDeviceId);
   useEffect(() => {
-    if (!companionRedirectAllowed || !authOwner.accountId || authOwner.switching) return;
+    if (!canResolveHome || !authOwner.accountId) return;
     if (peekRemoteResourceSnapshot(authOwner.accountId)) return;
     void readRemoteResourceSnapshot(authOwner.accountId).catch(() => undefined);
-  }, [authOwner.accountId, authOwner.switching, companionRedirectAllowed]);
-  const companionHomeTarget = companionRedirectAllowed
+  }, [authOwner.accountId, canResolveHome]);
+  const companionHomeTarget = canResolveHome
     ? (remoteSessionStore.getCompanionHomeTarget?.(
         sessionId,
         routeResourceKind === 'bot' ? routeResourceId : undefined,
@@ -208,15 +209,16 @@ export function SessionTaskLayout({ children }: {
   const composer = shareRouteHandoff.composer;
   const entryDeviceId = pinnedLegacyHistory ? pinnedLegacyHistoryDeviceId : (companionHomeTarget?.deviceId || deviceId);
   const sameOwner = previous !== null && previous.generation === authOwner.generation;
-  const companion = !authOwner.switching && companionRedirectAllowed
+  const companion = canResolveHome
     && (!!companionHomeTarget || routeResourceKind === 'bot' || listedSession?.source === 'bot');
-  const previousTransport = sameOwner && companion && previous.deviceId !== entryDeviceId
+  const canRebind = companion || (canResolveHome && listedSession?.source === 'desktop');
+  const previousTransport = sameOwner && canRebind && previous.deviceId !== entryDeviceId
     ? remoteSessionStore.resolveCanonicalDeviceId?.(
         previous.deviceId,
-        linkedDeviceId === previous.deviceId ? readRouteParam(params.deviceName) : undefined,
+        companion && linkedDeviceId === previous.deviceId ? readRouteParam(params.deviceName) : undefined,
       ) || previous.deviceId
     : previous?.deviceId;
-  const heldTarget = sameOwner && companionRedirectAllowed && composer
+  const heldTarget = sameOwner && companion && composer
     && (entryDeviceId !== previousTransport || entrySessionId !== composer.sessionId)
     && composer.hasUnsentWork() ? composer : null;
   const needsCompanionCanonicalLookup = !heldTarget && entrySessionId === null;
@@ -226,7 +228,7 @@ export function SessionTaskLayout({ children }: {
   const boundaryKey = sameEntry ? previous.key : (previous?.key ?? 0) + 1;
   const preserveMountedCompanion = Boolean(sameEntry && companion && previous.handoff.composer
     && (previous.rebound || previous.deviceId !== activeDeviceId));
-  const preserveLocalDraftOnRebind = Boolean(preserveMountedCompanion && previous
+  const preserveLocalDraftOnRebind = Boolean(sameEntry && canRebind
     && (previous.preserveDraft || previous.deviceId !== activeDeviceId)
     && previous.handoff.composer?.hasUnsentWork());
   useLayoutEffect(() => {
