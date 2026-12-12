@@ -197,7 +197,7 @@ export class ScheduleWebhookCore {
         }
         if (this.stopped) return { deferred: true };
         platform.assertCurrent?.();
-        return scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated });
+        return scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated });
       }),
       onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
         if (this.stopped) return;
