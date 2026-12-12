@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 export interface ProcessIdentitySnapshot {
   startedAtMs: number;
@@ -6,6 +8,174 @@ export interface ProcessIdentitySnapshot {
 }
 
 const PROCESS_IDENTITY_QUERY_TIMEOUT_MS = 1_500;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const ERROR_ACCESS_DENIED = 5;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const INITIAL_IMAGE_NAME_CHARS = 1024;
+const MAX_IMAGE_NAME_CHARS = 32 * 1024;
+const WINDOWS_EPOCH_OFFSET_100NS = 116_444_736_000_000_000n;
+
+export type ProcessIdentityWin32Handle = number | bigint;
+export type ProcessIdentityWin32Call = (...args: unknown[]) => ProcessIdentityWin32Handle;
+
+export interface ProcessIdentityWin32Library {
+  func(signature: string): ProcessIdentityWin32Call;
+}
+
+export interface ProcessIdentityKoffiBinding {
+  load(name: string): ProcessIdentityWin32Library;
+}
+
+export interface WindowsNativeIdentityProbeResult {
+  identities: Map<number, ProcessIdentitySnapshot>;
+  fallbackPids: number[];
+}
+
+export interface WindowsNativeStartTimeProbeResult {
+  startTimes: Map<number, number>;
+  fallbackPids: number[];
+}
+
+export interface WindowsNativeProcessIdentityProbe {
+  readIdentities(pids: readonly number[]): WindowsNativeIdentityProbeResult;
+  readStartTimes(pids: readonly number[]): WindowsNativeStartTimeProbeResult;
+}
+
+let cachedWindowsNativeProbe: WindowsNativeProcessIdentityProbe | null | undefined;
+let windowsNativeProbeOverride: WindowsNativeProcessIdentityProbe | null | undefined;
+
+function isInvalidWin32Handle(handle: ProcessIdentityWin32Handle): boolean {
+  const value = typeof handle === 'bigint' ? handle : BigInt(handle);
+  return value === 0n || value === -1n || value === 0xffffffffn || value === 0xffffffffffffffffn;
+}
+
+function fileTimeToUnixMs(buffer: Buffer): number {
+  const ticks = buffer.readBigUInt64LE(0);
+  if (ticks <= WINDOWS_EPOCH_OFFSET_100NS) return 0;
+  return Number((ticks - WINDOWS_EPOCH_OFFSET_100NS) / 10_000n);
+}
+
+export function createWindowsNativeProcessIdentityProbe(
+  binding: ProcessIdentityKoffiBinding,
+): WindowsNativeProcessIdentityProbe {
+  const kernel32 = binding.load('kernel32.dll');
+  const openProcess = kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)');
+  const getProcessTimes = kernel32.func(
+    'int GetProcessTimes(intptr_t, void *, void *, void *, void *)',
+  );
+  const queryFullProcessImageNameW = kernel32.func(
+    'int QueryFullProcessImageNameW(intptr_t, uint32_t, void *, void *)',
+  );
+  const getLastError = kernel32.func('uint32_t GetLastError()');
+  const closeHandle = kernel32.func('int CloseHandle(intptr_t)');
+
+  function readCreationTimeMs(handle: ProcessIdentityWin32Handle): { startedAtMs: number; accessDenied: boolean } {
+    const creationTime = Buffer.alloc(8);
+    const exitTime = Buffer.alloc(8);
+    const kernelTime = Buffer.alloc(8);
+    const userTime = Buffer.alloc(8);
+    if (Number(getProcessTimes(handle, creationTime, exitTime, kernelTime, userTime)) === 0) {
+      return { startedAtMs: 0, accessDenied: Number(getLastError()) === ERROR_ACCESS_DENIED };
+    }
+    return { startedAtMs: fileTimeToUnixMs(creationTime), accessDenied: false };
+  }
+
+  function readImagePath(handle: ProcessIdentityWin32Handle): { command: string; accessDenied: boolean } {
+    let chars = INITIAL_IMAGE_NAME_CHARS;
+    const lenBuf = Buffer.alloc(4);
+    while (chars <= MAX_IMAGE_NAME_CHARS) {
+      const imageBuf = Buffer.alloc(chars * 2);
+      lenBuf.writeUInt32LE(chars, 0);
+      if (Number(queryFullProcessImageNameW(handle, 0, imageBuf, lenBuf)) !== 0) {
+        const written = Math.min(lenBuf.readUInt32LE(0), chars);
+        const command = imageBuf.toString('utf16le', 0, written * 2).replace(/\0+$/, '').trim();
+        return { command, accessDenied: false };
+      }
+      const err = Number(getLastError());
+      if (err === ERROR_ACCESS_DENIED) return { command: '', accessDenied: true };
+      if (err !== ERROR_INSUFFICIENT_BUFFER || chars >= MAX_IMAGE_NAME_CHARS) {
+        return { command: '', accessDenied: false };
+      }
+      chars = Math.min(MAX_IMAGE_NAME_CHARS, chars * 2);
+    }
+    return { command: '', accessDenied: false };
+  }
+
+  return {
+    readIdentities(pids: readonly number[]): WindowsNativeIdentityProbeResult {
+      const identities = new Map<number, ProcessIdentitySnapshot>();
+      const fallbackPids: number[] = [];
+      for (const pid of pids) {
+        const handle = openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if (isInvalidWin32Handle(handle)) {
+          if (Number(getLastError()) === ERROR_ACCESS_DENIED) fallbackPids.push(pid);
+          continue;
+        }
+        try {
+          const time = readCreationTimeMs(handle);
+          const image = readImagePath(handle);
+          if (
+            Number.isFinite(time.startedAtMs) &&
+            time.startedAtMs > 0 &&
+            image.command.length > 0
+          ) {
+            identities.set(pid, { startedAtMs: time.startedAtMs, command: image.command });
+          } else if (time.accessDenied || image.accessDenied) {
+            fallbackPids.push(pid);
+          }
+        } finally {
+          closeHandle(handle);
+        }
+      }
+      return { identities, fallbackPids };
+    },
+    readStartTimes(pids: readonly number[]): WindowsNativeStartTimeProbeResult {
+      const startTimes = new Map<number, number>();
+      const fallbackPids: number[] = [];
+      for (const pid of pids) {
+        const handle = openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if (isInvalidWin32Handle(handle)) {
+          if (Number(getLastError()) === ERROR_ACCESS_DENIED) fallbackPids.push(pid);
+          continue;
+        }
+        try {
+          const time = readCreationTimeMs(handle);
+          if (Number.isFinite(time.startedAtMs) && time.startedAtMs > 0) {
+            startTimes.set(pid, time.startedAtMs);
+          } else if (time.accessDenied) {
+            fallbackPids.push(pid);
+          }
+        } finally {
+          closeHandle(handle);
+        }
+      }
+      return { startTimes, fallbackPids };
+    },
+  };
+}
+
+function getDefaultWindowsNativeProbe(): WindowsNativeProcessIdentityProbe | null {
+  if (cachedWindowsNativeProbe !== undefined) return cachedWindowsNativeProbe;
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const binding = createRequire(filename)('koffi') as ProcessIdentityKoffiBinding;
+    cachedWindowsNativeProbe = createWindowsNativeProcessIdentityProbe(binding);
+  } catch {
+    cachedWindowsNativeProbe = null;
+  }
+  return cachedWindowsNativeProbe;
+}
+
+export function setWindowsNativeProcessIdentityProbeForTest(
+  probe: WindowsNativeProcessIdentityProbe | null | undefined,
+): void {
+  windowsNativeProbeOverride = probe;
+}
+
+function resolveWindowsNativeProbe(): WindowsNativeProcessIdentityProbe | null {
+  if (windowsNativeProbeOverride !== undefined) return windowsNativeProbeOverride;
+  return getDefaultWindowsNativeProbe();
+}
 
 function parseProcessIdentityOutput(raw: string): ProcessIdentitySnapshot | null {
   const newline = raw.indexOf('\n');
@@ -52,6 +222,20 @@ export async function readProcessIdentities(
   if (uniquePids.length === 0) return result;
   try {
     if (process.platform === 'win32') {
+      let pidsForPowershell: readonly number[] = uniquePids;
+      const nativeProbe = resolveWindowsNativeProbe();
+      if (nativeProbe) {
+        try {
+          const nativeResult = nativeProbe.readIdentities(uniquePids);
+          for (const [pid, identity] of nativeResult.identities) {
+            result.set(pid, identity);
+          }
+          if (nativeResult.fallbackPids.length === 0) return result;
+          pidsForPowershell = nativeResult.fallbackPids;
+        } catch {
+          pidsForPowershell = uniquePids;
+        }
+      }
       const powershell = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
       const output = await execFileUtf8(
         powershell,
@@ -59,7 +243,7 @@ export async function readProcessIdentities(
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$ids = @(${uniquePids.join(',')}); ` +
+          `$ids = @(${pidsForPowershell.join(',')}); ` +
             '$rows = Get-Process -Id $ids -ErrorAction Stop | ForEach-Object { ' +
             '$command = if ($_.Path) { $_.Path } else { $_.ProcessName }; ' +
             "[PSCustomObject]@{ pid = $_.Id; startedAt = $_.StartTime.ToUniversalTime().ToString('O'); command = $command } }; " +
@@ -122,8 +306,22 @@ export async function readProcessStartTimes(
   if (uniquePids.length === 0) return result;
   try {
     if (process.platform === 'win32') {
+      let pidsForPowershell: readonly number[] = uniquePids;
+      const nativeProbe = resolveWindowsNativeProbe();
+      if (nativeProbe) {
+        try {
+          const nativeResult = nativeProbe.readStartTimes(uniquePids);
+          for (const [pid, startedAtMs] of nativeResult.startTimes) {
+            result.set(pid, startedAtMs);
+          }
+          if (nativeResult.fallbackPids.length === 0) return result;
+          pidsForPowershell = nativeResult.fallbackPids;
+        } catch {
+          pidsForPowershell = uniquePids;
+        }
+      }
       const powershell = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
-      const filter = uniquePids.map((pid) => `ProcessId=${pid}`).join(' OR ');
+      const filter = pidsForPowershell.map((pid) => `ProcessId=${pid}`).join(' OR ');
       const output = await execFileUtf8(
         powershell,
         [
