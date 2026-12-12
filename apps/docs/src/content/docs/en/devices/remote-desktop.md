@@ -10,10 +10,11 @@ sources:
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/useRemotePeripherals.ts"
   - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 1e6583c0e9cf34446babc18d4cb3338bc3174ad7
+verifiedRevision: 300628357d17c162752089fe7881d4721900620c
 ---
 
 1. [Connect your phone](/docs/en/devices/mobile/) and check that you can open a task on the computer.
@@ -28,6 +29,8 @@ If tasks open but the screen does not appear, check the remote desktop switch an
 After connecting, open **Controls → Keyboard and mouse**. For each computer, you can set the scroll direction and sensitivity, and assign actions to mouse side buttons or a keyboard shortcut.
 
 By default, the toolbar hides when you use a mouse. To bring it back, move the pointer to the right or bottom edge, or tap the screen. When the toolbar is hidden, the first tap reveals the controls. Tap again to click on the computer.
+
+Spread two fingers to zoom in, then lift one finger and slide the other to pan. The pointer on the computer stays in place. To drag a window or file, lift both fingers first, then touch and hold before dragging.
 
 In split screen or a small window, scroll the side toolbar to reach any buttons that are out of view. Press Android’s Back button to go up one level in settings or close the keyboard or window list.
 

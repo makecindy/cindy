@@ -10,10 +10,11 @@ sources:
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/useRemotePeripherals.ts"
   - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 1e6583c0e9cf34446babc18d4cb3338bc3174ad7
+verifiedRevision: 300628357d17c162752089fe7881d4721900620c
 ---
 
 1. 先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)，确认手机能打开这台电脑上的任务。
@@ -28,6 +29,8 @@ verifiedRevision: 1e6583c0e9cf34446babc18d4cb3338bc3174ad7
 连接电脑后，打开 **操作 → 键盘与鼠标**。你可以为这台电脑设置滚动方向、触控板和滚轮灵敏度，也可以给鼠标侧键或键盘快捷键分配操作。
 
 使用鼠标时，工具栏默认自动隐藏。把指针移到屏幕右侧或下方边缘，或用手指轻点屏幕，即可找回工具栏。工具栏隐藏时，第一次轻点只显示控件，再点一次才会点击电脑上的内容。
+
+想看清画面细节时，用两指撑开放大，抬起一根手指，再用另一根手指平移画面。这样不会移动电脑上的鼠标指针。要拖动窗口或文件，先松开所有手指，再长按并拖动。
 
 在分屏或小窗口里，如果侧边工具栏显示不全，可以上下滑动查看其余按钮。按 Android 返回键可逐级退出设置或收起键盘、窗口列表。
 
