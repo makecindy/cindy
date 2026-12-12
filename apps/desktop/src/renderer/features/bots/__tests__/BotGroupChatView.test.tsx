@@ -50,6 +50,7 @@ vi.mock('@/components/chat/FileLightbox', () => ({
 
 const mocks = vi.hoisted(() => ({
   voiceBusy: false,
+  startVoice: vi.fn(() => false),
   stopVoice: vi.fn(async () => {}),
   t: (key: string, options?: Record<string, unknown>) =>
     key === 'bots.groupChat.assistant.actingFor' ? `${options?.name} · for ${options?.person}`
@@ -167,11 +168,15 @@ vi.mock('../BotGenerationLabel', () => ({
 vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivity: () => mocks.activity }));
 vi.mock('../useBotGroupVoiceInput', () => {
   const ownsDraft = () => false;
-  return { useBotGroupVoiceInput: ({ text }: { text: string }) => ({
+  return { useBotGroupVoiceInput: ({ text, onStart }: { text: string; onStart?: () => void }) => ({
   ownsDraft,
   displayText: text, state: mocks.voiceBusy ? 'listening' : 'idle',
   isBusy: mocks.voiceBusy, isListening: mocks.voiceBusy, isCaptureReady: false,
-  lastError: null, shortcutLabel: '', start: () => false, stop: mocks.stopVoice, cancel: async () => {},
+  lastError: null, shortcutLabel: '', start: () => {
+    const started = mocks.startVoice();
+    if (started) onStart?.();
+    return started;
+  }, stop: mocks.stopVoice, cancel: async () => {},
 }) }; });
 
 beforeAll(() => {
@@ -403,6 +408,7 @@ beforeEach(() => {
   for (const id of ['g1', 'g2']) clearDraft(botGroupAttachmentScope(id));
   for (const root of ['u1', 'b1', 'q1', 'm']) clearDraft(botGroupThreadDraftKey('g1', root));
   mocks.toastWarning.mockReset();
+  mocks.startVoice.mockReset().mockReturnValue(false);
   mocks.filePaths = new Map();
   mocks.cacheImageFromBuffer.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/pasted.png', filename: 'pasted.png' });
   mocks.cacheImageFromPath.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/photo.png', filename: 'photo.png' });
@@ -777,8 +783,10 @@ describe('BotGroupChatView', () => {
     ['thread', 'repeated author shortcut'],
     ['main', 'image-only paste'],
     ['thread', 'image-only paste'],
+    ['main', 'dictation start'],
+    ['thread', 'dictation start'],
   ] as const)('keeps personal mentions unread while editing the %s draft via %s', async (pane, action) => {
-    const threadId = pane === 'thread' ? (action === 'image-only paste' ? 'mention-paste-topic' : 'mention-author-topic') : undefined;
+    const threadId = pane === 'thread' ? 'mention-' + action.replaceAll(' ', '-') : undefined;
     const groupId = 'g1';
     const nana = { botId: 'nana', actorId: 'nana', name: 'Nana', actorKind: 'human' as const, status: 'active' as const, avatar: '', avatarColor: '' };
     const original = msg({ id: 'unread-author-original', sequence: 2, threadRootId: threadId, isSelf: false, authorName: nana.name, authorBotId: nana.botId, content: '@Me still unread' });
@@ -819,8 +827,28 @@ describe('BotGroupChatView', () => {
     expect(document.activeElement).toBe(draft);
     const row = view.container.querySelector<HTMLElement>('[data-bot-group-message-id="unread-author-original"]')!;
     const observer = () => [...observers].find(([element]) => row.contains(element) || element.contains(row));
+    const intersect = () => {
+      const [element, callback] = observer()!;
+      act(() => callback([{
+        target: element, time: 0, isIntersecting: true, intersectionRect: { height: 40, width: 100 },
+        boundingClientRect: { height: 60 }, rootBounds: { height: 200 },
+      } as IntersectionObserverEntry], {} as IntersectionObserver));
+    };
     expect(observer()).toBeUndefined();
     if (action === 'repeated author shortcut') clickAuthor(name);
+    else if (action === 'dictation start') {
+      vi.useFakeTimers();
+      fireEvent.pointerDown(screen.getByText('@Me still unread'));
+      intersect();
+      act(() => vi.advanceTimersByTime(799));
+      const microphone = screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.start' });
+      mocks.startVoice.mockReturnValueOnce(true);
+      fireEvent.pointerDown(microphone, { button: 0, pointerId: 1 });
+      expect(mocks.startVoice).toHaveBeenCalledOnce();
+      act(() => vi.advanceTimersByTime(800));
+      expect(markMentionsRead).not.toHaveBeenCalled();
+      vi.useRealTimers();
+    }
     else {
       fireEvent.pointerDown(screen.getByText('@Me still unread'));
       expect(observer()).toBeDefined();
@@ -837,12 +865,8 @@ describe('BotGroupChatView', () => {
     if (action === 'image-only paste') await screen.findByAltText(/^clipboard-\d+\.png$/);
 
     fireEvent.pointerDown(screen.getByText('@Me still unread'));
-    const [element, callback] = observer()!;
     vi.useFakeTimers();
-    act(() => callback([{
-      target: element, time: 0, isIntersecting: true, intersectionRect: { height: 40, width: 100 },
-      boundingClientRect: { height: 60 }, rootBounds: { height: 200 },
-    } as IntersectionObserverEntry], {} as IntersectionObserver));
+    intersect();
     act(() => vi.advanceTimersByTime(799));
     expect(markMentionsRead).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(1));

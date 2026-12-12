@@ -180,10 +180,14 @@ export function BotGroupComposer({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const focusInput = () => requestAnimationFrame(() => inputRef.current?.focus());
+  const attachmentDraftAction = <Args extends unknown[]>(action: (...args: Args) => void) => (...args: Args) => {
+    onDraftEditing?.();
+    action(...args);
+  };
   const tray = useBotGroupComposerAttachments({
     deviceId,
     upload: uploadAttachment,
-    onPicked: () => { setSheetOpen(false); focusInput(); },
+    onPicked: attachmentDraftAction(() => { setSheetOpen(false); focusInput(); }),
   });
   const mediaSelection = useContextSheetMediaSelection({
     open: sheetOpen,
@@ -604,13 +608,11 @@ export function BotGroupComposer({
       onBlur={() => setFocused(false)}
       onPasteImages={(uris) => {
         if (!pasteAllowedRef.current) { tray.dropPastedImages(uris); return; }
-        if (uris.length > 0) onDraftEditing?.();
-        void tray.addPastedImages(uris);
+        if (uris.length > 0) attachmentDraftAction(tray.addPastedImages)(uris);
       }}
       onPasteImagesLoading={(count) => {
         if (!pasteAllowedRef.current) return;
-        if (count > 0) onDraftEditing?.();
-        tray.beginPastePlaceholders(count);
+        if (count > 0) attachmentDraftAction(tray.beginPastePlaceholders)(count);
       }}
       onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
@@ -649,8 +651,8 @@ export function BotGroupComposer({
         {hasAttachments ? <ComposerAttachmentTray attachments={tray.attachments} previews={tray.previews}
           onPreviewPending={pendingImagePreview.open}
           pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
-          onPreview={setPreviewId} onRemove={tray.removeAttachment} onRemovePending={tray.removePendingUpload}
-          onRetryPending={tray.retryPendingUpload} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
+          onPreview={setPreviewId} onRemove={attachmentDraftAction(tray.removeAttachment)} onRemovePending={attachmentDraftAction(tray.removePendingUpload)}
+          onRetryPending={attachmentDraftAction(tray.retryPendingUpload)} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
       </View> : null}
       toolbar={cardActive ? <>
         <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"

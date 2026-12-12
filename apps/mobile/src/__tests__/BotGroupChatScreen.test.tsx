@@ -2396,14 +2396,21 @@ describe('group attachments', () => {
   async function focusComposer() { await act(async () => { h.row.onFocus(); }); }
 
   it.each([
-    ['ios', 'images'],
-    ['android', 'loading'],
-  ] as const)('keeps a visible personal mention unread during an image-only composer paste (%s, %s)', async (platform, paste) => {
+    ['ios', 'paste images'],
+    ['android', 'paste starts loading'],
+    ['ios', 'remove uploaded attachment'],
+    ['android', 'remove uploaded attachment'],
+    ['ios', 'cancel pending upload'],
+    ['android', 'cancel pending upload'],
+    ['android', 'accept document picker'],
+    ['android', 'upload completes in background'],
+  ] as const)('coordinates personal mention dwell with draft attachment intent (%s, %s)', async (platform, action) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
-    const room = 'personal-mention-paste-' + platform;
+    const room = `personal-mention-draft-attachment-${platform}-${action}`;
     const item = message('paste-original', 1, { authorKind: 'user', isSelf: false, content: '@我 核对' });
+    h.nativeMentionLayout = { id: item.id, contentY: 150, height: 60, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 900 };
     const unread = [{ messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content }];
     const receipts: string[] = [];
     h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
@@ -2412,6 +2419,12 @@ describe('group attachments', () => {
     });
     await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, supportsAttachments: true,
       messages: [item], openPlan: null, plans: [] }), 'ready', undefined, 'mac', room);
+    const photo = uploaded('draft-photo', 'draft-photo.jpg');
+    if (action === 'remove uploaded attachment') await finishUpload(photo);
+    if (action === 'cancel pending upload' || action === 'upload completes in background') {
+      await act(async () => h.local.setPending([{ localId: 'l1', kind: 'image', previewUri: 'file:///tmp/draft-photo.jpg', name: photo.name, size: photo.size }]));
+      h.local.removePendingUpload.mockImplementation(() => h.local.setPending([]));
+    }
     await act(async () => {
       h.inputFocused = true; h.keyboardVisible = true;
       h.row.onFocus(); h.row.onChangeText('保留草稿');
@@ -2419,23 +2432,46 @@ describe('group attachments', () => {
       (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 80 } } });
       (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
       h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
-      h.scroll.onTouchStart();
     });
+    await click('botGroup.mentions');
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    const uri = 'file:///cache/cindy-composer-paste-personal.png';
-    await act(async () => {
-      if (paste === 'loading') h.row.onPasteImagesLoading(1);
-      else h.row.onPasteImages([uri]);
-    });
-    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
     expect(receipts).toEqual([]);
-    expect(h.row.value).toBe('保留草稿');
-    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
-    if (paste === 'loading') {
-      expect(h.local.addPastedImages).not.toHaveBeenCalled();
-      await act(async () => h.row.onPasteImages([uri]));
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    const imageUri = 'file:///cache/cindy-composer-paste-personal.png';
+    if (action === 'remove uploaded attachment') {
+      await click('tray.attachment.' + photo.id);
+      expect(h.discarded).toContainEqual(photo);
+    } else if (action === 'cancel pending upload') {
+      await click('tray.pending.l1');
+      expect(h.local.removePendingUpload).toHaveBeenCalledWith('l1');
+    } else if (action === 'accept document picker') {
+      h.local.addDocument.mockImplementation(async () => h.local.options.onPicked());
+      await click('botGroup.composer.more');
+      await click('botGroup.contextSheetFileRow');
+      expect(h.local.addDocument).toHaveBeenCalledOnce();
+    } else if (action === 'upload completes in background') {
+      await finishUpload(photo);
+      expect(byId('tray.attachment.' + photo.id)).not.toBeNull();
+    } else if (action === 'paste starts loading') {
+      await act(async () => h.row.onPasteImagesLoading(1));
+    } else {
+      await act(async () => h.row.onPasteImages([imageUri]));
     }
-    expect(h.local.addPastedImages).toHaveBeenCalledWith([uri]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(h.row.value).toBe('保留草稿');
+    if (action === 'upload completes in background') {
+      expect(receipts).toEqual([item.id]);
+      expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+      return;
+    }
+    expect(receipts).toEqual([]);
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+    if (action === 'paste starts loading') {
+      expect(h.local.addPastedImages).not.toHaveBeenCalled();
+      await act(async () => h.row.onPasteImages([imageUri]));
+    }
+    if (action.startsWith('paste')) expect(h.local.addPastedImages).toHaveBeenCalledWith([imageUri]);
     await act(async () => h.scroll.onTouchStart());
     await act(async () => { await vi.advanceTimersByTimeAsync(799); });
     expect(receipts).toEqual([]);
