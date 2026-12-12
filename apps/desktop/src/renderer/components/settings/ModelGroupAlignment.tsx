@@ -136,9 +136,9 @@ function AlignmentEntry({ routeId, revision, sourceLabels, taskRouteIndex }: {
         : t(`${key}.description`, { count: plan.total, moves: plan.moves.length })}
       footer={<div className="flex flex-wrap justify-end gap-2 px-5 py-3">
         {error && <p role="alert" className="basis-full text-12 text-[var(--text-danger)]">{t(`${key}.error`)}</p>}
-        {isPending && <Button size="sm" variant="secondary" disabled={busy || loading} onClick={() => void mutate()}>{t(`${key}.undo`)}</Button>}
-        <Button size="sm" variant={isPending ? 'cta' : 'secondary'} disabled={busy} onClick={close}>{t(`${key}.${isPending ? 'close' : 'cancel'}`)}</Button>
-        {!isPending && <Button size="sm" variant="cta" disabled={busy || loading || !items.length} onClick={() => void mutate()}>{t(`${key}.apply`)}</Button>}
+        {isPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || loading} onClick={() => void mutate()}>{t(`${key}.undo`)}</Button>}
+        <Button data-settings-search-action="Closes the alignment dialog without applying or undoing moves; changes no settings" size="sm" variant={isPending ? 'cta' : 'secondary'} disabled={busy} onClick={close}>{t(`${key}.${isPending ? 'close' : 'cancel'}`)}</Button>
+        {!isPending && <Button data-settings-search-action="Schedules the proposed task moves for their next messages without changing route settings" size="sm" variant="cta" disabled={busy || loading || !items.length} onClick={() => void mutate()}>{t(`${key}.apply`)}</Button>}
       </div>}>
       <div className="flex flex-col gap-4 py-4 pl-3 pr-4">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,136px),1fr))] gap-2">
@@ -159,7 +159,7 @@ function AlignmentEntry({ routeId, revision, sourceLabels, taskRouteIndex }: {
           {items.map(renderTask)}
         </section>}
         {details.unchanged.length > 0 && <section>
-          <Button type="button" size="sm" tone="quiet" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+          <Button type="button" data-settings-search-action="Expands or collapses the list of tasks that will not move; changes no settings" size="sm" tone="quiet" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
             className="h-auto w-full justify-between whitespace-normal py-2 text-left text-12">
             <span>{t(`${key}.unchanged`, { count: details.unchanged.length, reasons: details.unchangedCounts
               .map(item => t(`${key}.unchangedCount.${item.reason}`, { count: item.count })).join(t('commonUi.listSeparator')) })}</span>
