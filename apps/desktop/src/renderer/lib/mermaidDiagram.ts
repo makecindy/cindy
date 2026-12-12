@@ -1,5 +1,10 @@
 import type { MermaidConfig, ParseResult } from 'mermaid';
 
+import { UI_TEXT_TOKEN_SIZES } from '../styles/generated/token-mappings';
+
+const nodeFontSize = `${UI_TEXT_TOKEN_SIZES[15]}px`;
+const branchFontSize = `${UI_TEXT_TOKEN_SIZES[13]}px`;
+
 const flowchartCss = `
   .node .label-container {
     fill: color-mix(in srgb, var(--text-primary) 4%, var(--surface-elevated));
@@ -9,7 +14,7 @@ const flowchartCss = `
     rx: 14px;
     ry: 14px;
   }
-  .node polygon.label-container, .node .label-container.decision {
+  .node .label-container.decision {
     fill: color-mix(in srgb, var(--info-700) 8%, var(--surface-elevated));
     stroke: color-mix(in srgb, var(--info-700) 50%, var(--surface-elevated));
     stroke-linejoin: round;
@@ -42,7 +47,7 @@ const flowchartCss = `
     padding: 3px 8px;
     border-radius: 12px;
     background-color: var(--surface-elevated);
-    font-size: 13px;
+    font-size: ${branchFontSize};
     font-weight: 500;
   }
   .edgeLabel rect {
@@ -122,9 +127,16 @@ function roundDecisionCorners(svg: string): string {
 
 let renderQueue = Promise.resolve();
 
-export function renderMermaidDiagram(id: string, source: string, dark: boolean): Promise<string> {
+export function renderMermaidDiagram(
+  id: string,
+  source: string,
+  dark: boolean,
+  isCancelled: () => boolean,
+): Promise<string | null> {
   const task = renderQueue.then(async () => {
+    if (isCancelled()) return null;
     const { default: mermaid } = await import('mermaid');
+    if (isCancelled()) return null;
     const base: MermaidConfig = {
       startOnLoad: false,
       securityLevel: 'strict',
@@ -141,12 +153,13 @@ export function renderMermaidDiagram(id: string, source: string, dark: boolean):
     };
     mermaid.initialize(base);
     const parsed = await mermaid.parse(source);
+    if (isCancelled()) return null;
     const styled = shouldStyleFlowchart(parsed);
     if (styled) {
       mermaid.initialize({
         ...base,
         themeCSS: flowchartCss,
-        themeVariables: { fontSize: '15px' },
+        themeVariables: { fontSize: nodeFontSize },
         flowchart: {
           useMaxWidth: false,
           curve: /^\s*(?:graph|flowchart(?:-elk)?)\s+(?:LR|RL)\b/im.test(source)
@@ -160,6 +173,7 @@ export function renderMermaidDiagram(id: string, source: string, dark: boolean):
     }
     const stagingId = `staging-${id}`;
     const { svg } = await mermaid.render(stagingId, source);
+    if (isCancelled()) return null;
     return (styled ? roundDecisionCorners(svg) : svg).replaceAll(stagingId, id);
   });
   renderQueue = task.then(

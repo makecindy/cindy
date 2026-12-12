@@ -227,18 +227,18 @@ class MermaidWidget extends WidgetType {
       );
       return;
     }
-    let svg: string;
+    let svg: string | null;
     try {
       const id = `cm-mmd-${Math.random().toString(36).slice(2, 10)}`;
-      svg = await renderMermaidDiagram(id, trimmed, isDarkMode());
+      svg = await renderMermaidDiagram(id, trimmed, isDarkMode(), () => !root.isConnected);
     } catch (err) {
-      log.error('render failed', err);
       if (!root.isConnected) return;
+      log.error('render failed', err);
       const msg = err instanceof Error ? err.message : String(err);
       this.surfaceError(root, placeholder, msg);
       return;
     }
-    if (!root.isConnected) return;
+    if (!root.isConnected || svg === null) return;
     setCacheEntry(cacheKey, svg);
     const svgEl = parseSvg(svg);
     if (!svgEl) {

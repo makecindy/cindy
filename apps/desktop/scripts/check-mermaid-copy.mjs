@@ -289,7 +289,10 @@ try {
   await page.evaluate(() => window.fixture.render('not-a-diagram'));
   await page.getByText(await label('chat.mermaid.renderFailed'), { exact: true }).waitFor();
   await page.evaluate(() =>
-    window.fixture.render('flowchart LR\n A[Start] --> B{Ready?} --> C{Done?}\n style C fill:gold'),
+    window.fixture.render(`flowchart LR
+      A[Start] --> B{Ready?} --> C{Done?}
+      B --> D{{Hexagon}} --> E[/Input/] --> F[/Output\\]
+      style C fill:gold`),
   );
   const flowchart = page.locator('#root [data-chat-mermaid] svg.flowchart');
   await flowchart.locator('rect.decision').waitFor();
@@ -297,10 +300,18 @@ try {
     await flowchart.locator('.node rect.basic').evaluate((el) => window.getComputedStyle(el).rx),
     '14px',
   );
-  assert.equal(
-    await flowchart.locator('.node polygon').evaluate((el) => window.getComputedStyle(el).fill),
-    'rgb(255, 215, 0)',
-  );
+  const fill = (text) =>
+    flowchart
+      .locator('.node')
+      .filter({ hasText: text })
+      .locator('.label-container')
+      .evaluate((el) => window.getComputedStyle(el).fill);
+  const step = await fill('Start');
+  assert.notEqual(await fill('Ready?'), step);
+  assert.equal(await fill('Done?'), 'rgb(255, 215, 0)');
+  for (const text of ['Hexagon', 'Input', 'Output']) {
+    assert.equal(await fill(text), step);
+  }
   assert.deepEqual(pageErrors, []);
   console.log(
     JSON.stringify(

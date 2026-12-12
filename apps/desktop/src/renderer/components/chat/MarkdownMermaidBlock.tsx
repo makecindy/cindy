@@ -150,18 +150,19 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
       return;
     }
 
+    const render = (source: string) => renderMermaidDiagram(renderId, source, dark, () => cancelled);
     const runRender = async () => {
       try {
-        let rendered: string;
+        let rendered: string | null;
         try {
-          rendered = await renderMermaidDiagram(renderId, trimmed, dark);
+          rendered = await render(trimmed);
         } catch (err) {
           if (cancelled) return;
           const repaired = repairMermaidSource(trimmed);
           if (repaired === trimmed) throw err;
-          rendered = await renderMermaidDiagram(renderId, repaired, dark);
+          rendered = await render(repaired);
         }
-        if (cancelled) return;
+        if (cancelled || rendered === null) return;
         rememberMermaidSvg(trimmed, dark, renderId, rendered);
         setSvg(rendered);
         setError(null);
