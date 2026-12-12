@@ -232,6 +232,7 @@ export interface PreRunHookRunResult {
   nextCheckAt?: number;
   persistentBackoffUntil?: number;
   transientQuiet?: true;
+  precheckContext?: { script?: string; code?: string; failures?: number };
   prCheckDiagnosis?: unknown;
   status: PreRunHookRunStatus;
   decision: PreRunHookDecision;

@@ -1135,6 +1135,7 @@ it('preserves running, unread, and failure-notice semantics from compact sidebar
         finishedAt: 25,
         failureKind: 'precheck',
         preRunBlocked: true,
+        precheckContext: { script: 'check.mjs', failures: 2 },
         errorMsg: 'pre-run hook failed',
         prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },
         missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
@@ -1167,6 +1168,9 @@ it('preserves running, unread, and failure-notice semantics from compact sidebar
     hasUnreadFailedRun: true,
     latestFailedRun: {
       runId: 'r-failed',
+      preRunBlocked: true,
+      scheduleName: 'PR Check',
+      precheckContext: { script: 'check.mjs', failures: 2 },
       failureKind: 'precheck',
       errorMsg: 'pre-run hook failed',
       prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },

@@ -342,6 +342,25 @@ describe('collectStreamWithLimit', () => {
     expect([...buf]).toEqual([1, 2, 3]);
   });
 
+  it('preserves exact byte ranges for Uint8Array views with non-zero byteOffset and empty chunks', async () => {
+    const backing = new Uint8Array([99, 10, 11, 12, 88, 77, 20, 21, 66]);
+    const sliceA = backing.subarray(1, 4);
+    const sliceB = backing.subarray(6, 8);
+    const empty = backing.subarray(4, 4);
+    const buf = await collectStreamWithLimit(readerOf([sliceA, empty, sliceB]), 5);
+    backing.fill(0);
+    expect([...buf]).toEqual([10, 11, 12, 20, 21]);
+  });
+
+  it('detaches single non-zero byteOffset chunk from its backing buffer', async () => {
+    const backing = new Uint8Array([55, 1, 2, 3, 4, 66]);
+    const sub = backing.subarray(1, 5);
+    const buf = await collectStreamWithLimit(readerOf([sub]), 4);
+    backing.fill(9);
+    expect([...buf]).toEqual([1, 2, 3, 4]);
+    expect(buf.buffer).not.toBe(backing.buffer);
+  });
+
   it('throws as soon as accumulated bytes exceed the limit without draining the stream', async () => {
     let reads = 0;
     const endless = {
