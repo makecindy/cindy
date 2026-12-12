@@ -916,7 +916,7 @@ describe('GitSnapshotCoordinator', () => {
       createShadowSavepoint: vi.fn().mockImplementation(
         async (_repo: string, input: CreateShadowSavepointInput) => {
           if (typeof input.label === 'function') {
-            label = await input.label({ diffStat: ' a.ts | 1 +', diffText: '+x' });
+            label = await input.label(['a.ts']);
           }
           return savepointResult('hash');
         },
@@ -1066,10 +1066,7 @@ describe('GitSnapshotCoordinator', () => {
           if (typeof input.label !== 'function') {
             return savepointResult('hash-t1');
           }
-          label = input.label({
-            diffStat: ' src/a.ts | 1 +\n src/b.ts | 2 +-\n 2 files changed',
-            diffText: '+x',
-          });
+          label = input.label(['src/a.ts', 'src/b.ts']);
           return savepointResult('hash-after');
         }),
     });

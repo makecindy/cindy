@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { OperationBudget } from '../utils/operationBudget';
 import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
 import { buildCodexFileRewindPlan } from '../git-snapshot/codexFileRewindPlanner';
+import { deterministicLabel } from '../git-snapshot/gitSnapshotLabeler';
 
 import { TestDirectoryTemplate } from '../../test/vitest/testDirectoryTemplate';
 import {
@@ -217,6 +218,71 @@ afterAll(async () => {
 });
 
 describe('createShadowSavepoint', () => {
+  it('reads raw turn paths for persisted labels, including deletes and rename destinations', async () => {
+    await writeRepoFile('old name.txt', 'rename fixture\n');
+    await writeRepoFile('delete me.txt', 'delete fixture\n');
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '-m', 'seed labels'], repoPath);
+    await gitExec(['config', 'core.quotePath', 'true'], repoPath);
+    const start = () => createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: 'baseline', meta: { kind: 'turn-start' },
+    });
+    const finish = (baseline: string) => createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: deterministicLabel,
+      meta: { kind: 'after-edit', baselineCommit: baseline },
+      skipIfTreeEquals: baseline, recordUnchanged: true,
+    });
+
+    const initial = await start();
+    await writeRepoFile('目录/中文 文档.txt', 'unicode\n');
+    const chinese = await finish(initial.commit!);
+    const duplicateStart = await start();
+    await writeRepoFile('a/readme.txt', 'first\n');
+    await writeRepoFile('b/readme.txt', 'second\n');
+    const duplicate = await finish(duplicateStart.commit!);
+    const next = await start();
+    await fs.rename(path.join(repoPath, 'old name.txt'), path.join(repoPath, 'new name.txt'));
+    await fs.rm(path.join(repoPath, 'delete me.txt'));
+    const renamed = await finish(next.commit!);
+    const unchanged = await finish(renamed.commit!);
+
+    const { entries } = await listShadowSavepoints(repoPath, SESSION);
+    expect(entries.find((entry) => entry.commit === chinese.commit)?.label).toBe('改动 中文 文档.txt');
+    expect(entries.find((entry) => entry.commit === duplicate.commit)?.label)
+      .toBe('改动 2 个文件: a/readme.txt, b/readme.txt');
+    expect(entries.find((entry) => entry.commit === renamed.commit)?.label)
+      .toBe('改动 2 个文件: delete me.txt, new name.txt');
+    expect(entries.find((entry) => entry.commit === unchanged.commit)?.label).toBe('保存改动');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each([false, true])('counts a rename across 80-path batches (other baseline paths: %s)', async (withOtherPaths) => {
+    const files = Array.from({ length: 79 }, (_, i) => `b${String(i).padStart(2, '0')}.txt`);
+    await writeRepoFile('a/move.txt', 'rename fixture\n');
+    await writeRepoFile('unchanged.txt', 'unchanged fixture\n');
+    await Promise.all(files.map((file) => writeRepoFile(file, `before ${file}\n`)));
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '-m', 'seed rename batches'], repoPath);
+    if (withOtherPaths) await writeRepoFile('m/move.txt', 'rename fixture\n');
+    const baseline = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: 'baseline', meta: { kind: 'turn-start' },
+    });
+    if (withOtherPaths) await fs.rm(path.join(repoPath, 'm/move.txt'));
+    await writeRepoFile('z/move.txt', 'rename fixture\n');
+    await fs.rm(path.join(repoPath, 'a/move.txt'));
+    await Promise.all(files.map((file) => writeRepoFile(file, `after ${file}\n`)));
+    const before = await captureUserVisibleState();
+    const changed = await createShadowSavepoint(repoPath, {
+      sessionId: SESSION, label: deterministicLabel,
+      meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
+      skipIfTreeEquals: baseline.commit!, recordUnchanged: true,
+    });
+    expect((await listShadowSavepoints(repoPath, SESSION)).entries.find((entry) => entry.commit === changed.commit)?.label)
+      .toBe('改动 80 个文件: b00.txt, b01.txt');
+    expect(await gitStdout(['show', `${changed.commit}:unchanged.txt`])).toBe('unchanged fixture\n');
+    expect(await gitStdout(['show', `${changed.commit}:z/move.txt`])).toBe('rename fixture\n');
+    expect(await captureUserVisibleState()).toEqual(before);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('batches marker paths in a linked worktree with special characters and preserves its state', async () => {
     await commitSeed();
     const linked = path.join(repoPath, "linked 空格 & apostrophe's");
@@ -289,7 +355,7 @@ describe('createShadowSavepoint', () => {
     expect(await readSavepointTip(repoPath, SESSION)).toBeNull();
     expect(await captureUserVisibleState()).toEqual(before);
   }, REAL_GIT_TEST_TIMEOUT_MS);
-  it('shares the capture deadline with label diffs and waits for both readers before cleanup', async () => {
+  it('stops reading label paths when the shared capture deadline expires', async () => {
     await commitSeed();
     await Promise.all(Array.from({ length: 81 }, (_, i) => writeRepoFile(
       'changed-' + i + '.txt', 'changed\n',
@@ -320,8 +386,7 @@ describe('createShadowSavepoint', () => {
         captureBudget: { maxFiles: 100, maxTotalBytes: 1024, timeoutMs: 5_000 },
       })).rejects.toMatchObject({ name: 'SnapshotCaptureBudgetExceededError', reason: 'deadline' });
       expect(activeDiffReaders).toBe(0);
-      expect(diffCalls).toBeGreaterThan(0);
-      expect(diffCalls).toBeLessThanOrEqual(2);
+      expect(diffCalls).toBe(1);
       expect(deadlines.every((deadline) => typeof deadline === 'number')).toBe(true);
       expect(new Set(deadlines).size).toBe(1);
       expect(label).not.toHaveBeenCalled();
@@ -607,7 +672,7 @@ describe('createShadowSavepoint', () => {
       try {
         afterEdit = await createShadowSavepoint(repoPath, {
           sessionId: SESSION,
-          label: (diff) => `edited:${diff.diffStat.trim().length}`,
+          label: (paths) => `edited:${paths.length}`,
           meta: { kind: 'after-edit', baselineCommit: baseline.commit! },
           skipIfTreeEquals: baseline.commit!,
           recordUnchanged: true,
