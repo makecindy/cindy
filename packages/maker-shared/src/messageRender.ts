@@ -60,6 +60,7 @@ export interface MessageRenderNormalizedMessage<
   secondaryBody?: string;
   createdAt: string;
   isStreaming?: boolean;
+  toolSettled?: boolean;
   settledAt?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
@@ -155,6 +156,7 @@ export interface MessageRenderWorkGroupItem<
   deferred?: import('./historyView.js').DeferredHistoryWork;
   durationMs?: number;
   isStreaming?: boolean;
+  hasRunningTools?: boolean;
   startedAtMs?: number;
   openTail?: number;
 }
@@ -1588,6 +1590,21 @@ function boundaryTimestamp<TMessage extends MessageRenderNormalizedMessage>(
   return itemTimestamp(item);
 }
 
+function workChildrenHaveRunningTool<TMessage extends MessageRenderNormalizedMessage>(
+  children: readonly MessageRenderWorkChildItem<TMessage>[],
+): boolean {
+  for (const child of children) {
+    if (child.type === 'tool_group') {
+      if (child.tools.some((tool) => tool.toolSettled === false)) return true;
+      continue;
+    }
+    if (child.type === 'work_group') {
+      if (child.hasRunningTools === true || workChildrenHaveRunningTool(child.children)) return true;
+    }
+  }
+  return false;
+}
+
 function createWorkGroup<
   TMessage extends MessageRenderNormalizedMessage,
 >(
@@ -1595,6 +1612,7 @@ function createWorkGroup<
   nextItem?: MessageRenderItem<TMessage>,
   isStreaming = false,
   previousBoundaryMs: number | null = null,
+  activeTurn = false,
 ): MessageRenderWorkGroupItem<TMessage> {
   const firstActivity = children.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
   const anchor = itemTimestamp(firstActivity ?? children[0]);
@@ -1611,12 +1629,14 @@ function createWorkGroup<
       ? itemTimestamp(nextItem)
       : workRunFallbackEnd(children);
   const durationMs = start !== null && end !== null && end >= start ? end - start : undefined;
+  const hasRunningTools = activeTurn && !isStreaming && workChildrenHaveRunningTool(children);
   return {
     type: 'work_group',
     key: `work-${workChildKey(firstActivity ?? children[0])}`,
     children,
     durationMs,
     isStreaming,
+    ...(hasRunningTools ? { hasRunningTools: true } : {}),
     ...(start !== null ? { startedAtMs: start } : {}),
   };
 }
@@ -1671,11 +1691,15 @@ function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
   const flat = groupChildren.flatMap((child) => child.type === 'work_group' ? child.children : [child]);
   const outer = createWorkGroup(flat, nextItem, state.running, previousBoundaryMs);
   const firstActivity = flat.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
+  const foldedCount = Math.max(0, groupChildren.length - Math.max(0, state.openTail));
+  const hasRunningTools = state.activeTurn === true
+    && workChildrenHaveRunningTool(groupChildren.slice(0, foldedCount));
   return {
     ...outer,
     key: `work-summary-${workChildKey(firstActivity ?? flat[0])}`,
     children: groupChildren,
     isStreaming: state.running,
+    ...(hasRunningTools ? { hasRunningTools: true } : {}),
     openTail: state.openTail,
   };
 }

@@ -2139,7 +2139,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       throwIpcError('INVALID_PARAMS', 'Invalid expanded work groups');
     }
     const keys = refs.map((ref) =>
-      requireString((ref as { key?: unknown } | null)?.key, 'key').replace(/^preview-work-/, 'work-'),
+      requireString((ref as { key?: unknown } | null)?.key, 'key').replace(/^(?:running-)?preview-work-/, 'work-'),
     );
     getDeviceLinkInvokeContext()?.historyView?.setExpanded(keys);
   });

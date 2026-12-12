@@ -158,7 +158,7 @@ export async function readHostHistoryView(
   });
   if (resolvedBefore == null) {
     const liveKeys = historyViewLeaves(page.items)
-      .filter((item) => item.type === 'work' && item.summary.isStreaming)
+      .filter((item) => item.type === 'work' && (item.summary.isStreaming || item.summary.hasRunningTools === true))
       .map((item) => item.key);
     context?.historyView?.update(liveKeys, { workLines, shape });
   }

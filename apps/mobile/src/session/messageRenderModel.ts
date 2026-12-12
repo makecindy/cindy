@@ -94,7 +94,7 @@ export function buildMobileMessageRenderItems(
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>,
 ): MobileMessageRenderItem[] {
   const normalized = normalizeRemoteMessages(messages, options);
-  scopeUnsettledToolsToActiveTail(normalized);
+  scopeUnsettledToolsToActiveTail(normalized, options.isSessionStreaming === true);
   markTurnFinalAssistants(normalized, options.isSessionStreaming === true);
   if (options.autoResumePending) {
     const pendingCreatedAtMs = messageCreatedMs(normalized.at(-1));
@@ -228,6 +228,7 @@ function isSubagentChildMessage(message: NormalizedRemoteMessage): boolean {
 
 export function scopeUnsettledToolsToActiveTail(
   normalized: readonly NormalizedRemoteMessage[],
+  isSessionStreaming = false,
 ): void {
   let lastUserIndex = -1;
   for (let index = normalized.length - 1; index >= 0; index--) {
@@ -245,6 +246,7 @@ export function scopeUnsettledToolsToActiveTail(
       && message.body.trim().length > 0
       && message.isStreaming !== true
       && !isSubagentChildMessage(message)
+      && (!isSessionStreaming || message.turnCompleted === true)
     ) {
       settleBeforeIndex = index;
       break;

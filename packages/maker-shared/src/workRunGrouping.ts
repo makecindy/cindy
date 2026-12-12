@@ -35,6 +35,7 @@ export function collapseLegacyIdleGapCards<T extends object>(
 export interface WorkProcessFoldState {
   openTail: number;
   running: boolean;
+  activeTurn?: boolean;
 }
 
 export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
@@ -55,6 +56,7 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
     next: TItem | undefined,
     streaming: boolean,
     boundary: number | null,
+    activeTurn?: boolean,
   ): TItem;
   createCompletedGroup(
     run: TChild[],
@@ -172,6 +174,7 @@ function groupActivityRuns<TItem, TChild extends TItem>(
       next,
       active && runLastIndex > lastCompletedBoundary,
       previousBoundary,
+      active,
     );
     groups.add(group);
     out.push(group);
@@ -238,6 +241,7 @@ function foldProcessPhases<TItem, TChild extends TItem>(
     out.push(createFold(children, items[stop], boundary, {
       openTail,
       running: active && stop - 1 === lastWork,
+      activeTurn: active,
     }));
   };
   for (let index = 0; index < items.length; index++) {

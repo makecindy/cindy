@@ -2,7 +2,7 @@ export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
 export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
 
 const CINDY_SCHEDULER_TURN_GUIDANCE =
-  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Before finishing a turn, stop any leftover non-daemon background commands you no longer need so they do not keep the turn open. Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
 export interface PluginEngineBriefingSkill {
   name: string;

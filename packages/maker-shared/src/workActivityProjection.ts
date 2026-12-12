@@ -111,6 +111,7 @@ export interface ProjectableWorkChild<
   resultMap?: Map<string, string>;
   settledIds?: Set<string>;
   message?: TMessage;
+  childItems?: readonly ProjectableWorkChild<TMessage>[];
 }
 
 interface StructuredCommandActions {
@@ -404,6 +405,35 @@ export function projectLiveWorkPreview<TMessage extends WorkActivityMessageLike>
     }
   }
   return { activities: tail, hasHidden };
+}
+
+export function projectRunningToolActivities<TMessage extends WorkActivityMessageLike>(
+  childItems: readonly ProjectableWorkChild<TMessage>[],
+  limit = MAX_LIVE_WORK_ACTIVITIES,
+): ProjectedToolActivity<TMessage>[] {
+  if (limit <= 0) return [];
+  const running: ProjectedToolActivity<TMessage>[] = [];
+  const seen = new Set<string>();
+  const visit = (children: readonly ProjectableWorkChild<TMessage>[]) => {
+    for (const child of children) {
+      if (child.kind === 'tools' && Array.isArray(child.toolCalls)) {
+        for (const message of child.toolCalls) {
+          if (child.resultMap?.has(message.clientId) || child.settledIds?.has(message.clientId)) continue;
+          for (const activity of projectToolMessage(child, message, true)) {
+            if (seen.has(activity.key)) continue;
+            seen.add(activity.key);
+            running.push(activity);
+          }
+        }
+        continue;
+      }
+      if (child.kind === 'group' && Array.isArray(child.childItems)) {
+        visit(child.childItems);
+      }
+    }
+  };
+  visit(childItems);
+  return running.length > limit ? running.slice(-limit) : running;
 }
 
 export function projectWorkActivities<TMessage extends WorkActivityMessageLike>(
