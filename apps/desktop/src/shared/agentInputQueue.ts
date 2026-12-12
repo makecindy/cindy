@@ -256,6 +256,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
   held?: true;
