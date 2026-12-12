@@ -775,9 +775,16 @@ export class GoalController {
         }
       }
       const beforeTerminal = operationBoundary.terminalRevision;
+      const markEditCommitted = () => {
+        noteCommitted();
+        if (rejectionFence && objectiveChanged) {
+          this.dispatchRejectionRetries.delete(sessionId);
+          this.scheduleContinuation(sessionId);
+        }
+      };
       let committed;
       try {
-        committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
+        committed = await this.commitEdit(operationBoundary, state, normalized, markEditCommitted, deadline);
       } catch (error) {
         const retryTargetIsCurrent = (): boolean =>
           rejectionFence &&
@@ -789,7 +796,13 @@ export class GoalController {
           this.dispatchRejectionRetries.has(sessionId) &&
           !this.timers.has(sessionId);
         if (retryTargetIsCurrent()) {
-          const current = await this.deps.storage.get(sessionId).catch(() => null);
+          let current: GoalState | null;
+          try {
+            current = await this.deps.storage.get(sessionId);
+          } catch {
+            if (retryTargetIsCurrent()) this.scheduleContinuation(sessionId, 1_500);
+            throw error;
+          }
           if (current?.status === 'active' && retryTargetIsCurrent()) {
             this.scheduleContinuation(sessionId);
           }
