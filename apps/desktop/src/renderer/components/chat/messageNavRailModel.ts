@@ -145,6 +145,7 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
 const HTML_COMMENT_STRIP_MAX_PASSES = 8;
 
 function stripHtmlComments(raw: string): string {
+  if (!raw.includes('<!--')) return raw;
   let stripped = raw;
   let previous: string;
   let passes = 0;
@@ -156,16 +157,30 @@ function stripHtmlComments(raw: string): string {
   return stripped;
 }
 
-export function normalizeExcerpt(raw: string): string {
-  return stripHtmlComments(raw)
+function normalizeExcerptText(text: string): string {
+  return text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')
     .replace(/^[-+]\s+/gm, '')
     .replace(/[*`]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+    .trim();
+}
+
+const EXCERPT_PREFIX_FAST_THRESHOLD = 1024;
+
+export function normalizeExcerpt(raw: string): string {
+  if (raw.length > EXCERPT_PREFIX_FAST_THRESHOLD && !raw.includes('<!--')) {
+    const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
+    if (cut >= NAV_RAIL_EXCERPT_MAX_CHARS && raw.lastIndexOf('[', cut) <= raw.lastIndexOf(')', cut)) {
+      const normalizedPrefix = normalizeExcerptText(raw.slice(0, cut));
+      if (normalizedPrefix.length >= NAV_RAIL_EXCERPT_MAX_CHARS) {
+        return normalizedPrefix.slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+      }
+    }
+  }
+  return normalizeExcerptText(stripHtmlComments(raw)).slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
 }
 
 export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {

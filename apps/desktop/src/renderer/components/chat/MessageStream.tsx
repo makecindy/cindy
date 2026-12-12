@@ -112,6 +112,11 @@ import { resolveToolFilePath, type KnownLocalFileRef } from '@/lib/localPathReso
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import { collectCachedGeneratedFiles } from './generatedFilesProjection';
 import {
+  getSharedSingleIndexReplacement,
+  getSingleIndexReplacementRoot,
+  recordSingleIndexReplacement,
+} from '@/lib/streamingArrayLineage';
+import {
   createMessageMetadataProjection,
   createRenderItemMetadataProjection,
   createStreamingMessageProjection,
@@ -408,6 +413,10 @@ import {
 import { collectUnreadKeys } from './unreadCount';
 
 const NO_UNREAD_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_STRING_SET = new Set<string>();
+const EMPTY_NUMBER_MAP = new Map<string, number>();
+const EMPTY_CHAT_MESSAGES: ChatMessage[] = [];
+const EMPTY_ASK_USER_SOURCE_TARGETS: ReadonlyMap<string, AskQuestionContextTarget | null> = new Map();
 import {
   collectBotMessageTimeGroups,
   findFirstUnreadBotReplyClientId,
@@ -1352,10 +1361,72 @@ export function isSubagentInternalMessage(message: ChatMessage): boolean {
   return typeof parent === 'string' && parent.length > 0 && isSubagentParentToolUseId(parent);
 }
 
+const arraysWithoutSubagentInternal = new WeakSet<readonly ChatMessage[]>();
+
 export function selectVisibleMessages(messages: ChatMessage[]): ChatMessage[] {
-  return messages.some(isSubagentInternalMessage)
-    ? messages.filter((m) => !isSubagentInternalMessage(m))
-    : messages;
+  if (messages.length === 0 || arraysWithoutSubagentInternal.has(messages)) return messages;
+  const lineage = getSingleIndexReplacementRoot(messages);
+  if (
+    lineage &&
+    arraysWithoutSubagentInternal.has(lineage.root) &&
+    !isSubagentInternalMessage(messages[lineage.index])
+  ) {
+    arraysWithoutSubagentInternal.add(messages);
+    return messages;
+  }
+  let filtered: ChatMessage[] | null = null;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (isSubagentInternalMessage(message)) {
+      if (!filtered) filtered = messages.slice(0, i);
+      continue;
+    }
+    if (filtered) filtered.push(message);
+  }
+  if (!filtered) {
+    arraysWithoutSubagentInternal.add(messages);
+    if (lineage && !isSubagentInternalMessage(lineage.root[lineage.index])) {
+      arraysWithoutSubagentInternal.add(lineage.root);
+    }
+    return messages;
+  }
+  return filtered;
+}
+
+function createVisibleMessagesProjection() {
+  let previous: { input: ChatMessage[]; output: ChatMessage[] } | undefined;
+  return (messages: ChatMessage[]): ChatMessage[] => {
+    if (previous?.input === messages) return previous.output;
+    if (previous) {
+      const idx = getSharedSingleIndexReplacement(previous.input, messages);
+      if (idx >= 0) {
+        const beforeRow = previous.input[idx];
+        const afterRow = messages[idx];
+        const beforeHidden = isSubagentInternalMessage(beforeRow);
+        const afterHidden = isSubagentInternalMessage(afterRow);
+        if (beforeHidden && afterHidden) {
+          previous = { input: messages, output: previous.output };
+          return previous.output;
+        }
+        if (
+          !beforeHidden &&
+          !afterHidden &&
+          idx === messages.length - 1 &&
+          previous.output.length > 0 &&
+          previous.output[previous.output.length - 1] === beforeRow
+        ) {
+          const nextOutput = previous.output.slice();
+          nextOutput[nextOutput.length - 1] = afterRow;
+          recordSingleIndexReplacement(previous.output, nextOutput, nextOutput.length - 1);
+          previous = { input: messages, output: nextOutput };
+          return nextOutput;
+        }
+      }
+    }
+    const output = selectVisibleMessages(messages);
+    previous = { input: messages, output };
+    return output;
+  };
 }
 
 function isRenderTurnBoundary(message: ChatMessage): boolean {
@@ -3075,32 +3146,6 @@ export function MessageStream({
   useEffect(() => {
     if (sessionId && !ownerDeviceId) return retainLocalCardSession(sessionId);
   }, [sessionId, ownerDeviceId]);
-  useEffect(() => {
-    for (const m of messages) {
-      if (m.role === 'tool_result') {
-        const cardId = extractGhostCardId(m.content);
-        if (!cardId) continue;
-        if (remoteCardDeviceId && sessionId) ensureRemoteCard(remoteCardDeviceId, sessionId, cardId);
-        else ensureCard(cardId, sessionId ?? undefined);
-      }
-    }
-  }, [messages, remoteCardDeviceId, sessionId]);
-
-  const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
-
-  const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
-  const askUserFollowUpIndex = useMemo(
-    () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
-    [displayMessages, pendingQueueClientIds],
-  );
-  const hasAskUserContext = useMemo(
-    () => displayMessages.some((message) => message.role === 'ask_user'),
-    [displayMessages],
-  );
-  const askUserContextMessages = useMemo(
-    () => hasAskUserContext ? toAskQuestionContextMessages(displayMessages) : [],
-    [displayMessages, hasAskUserContext],
-  );
   const metadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
   const metadataMessages = metadataProjection(displayMessages);
   const rawMetadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
@@ -3109,6 +3154,50 @@ export function MessageStream({
     () => selectVisibleMessages(metadataMessages),
     [metadataMessages],
   );
+  const visibleMessagesProjection = useMemo(createVisibleMessagesProjection, [sessionId]);
+  useEffect(() => {
+    for (const m of rawMetadataMessages) {
+      if (m.role === 'tool_result') {
+        const cardId = extractGhostCardId(m.content);
+        if (!cardId) continue;
+        if (remoteCardDeviceId && sessionId) ensureRemoteCard(remoteCardDeviceId, sessionId, cardId);
+        else ensureCard(cardId, sessionId ?? undefined);
+      }
+    }
+  }, [rawMetadataMessages, remoteCardDeviceId, sessionId]);
+
+  const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
+
+  const askUserFollowUpIndex = useMemo(
+    () => buildAskUserFollowUpIndex(metadataMessages, pendingQueueClientIds),
+    [metadataMessages, pendingQueueClientIds],
+  );
+  const hasAskUserContext = useMemo(
+    () => metadataMessages.some((message) => message.role === 'ask_user'),
+    [metadataMessages],
+  );
+  const askUserContextMessages = useMemo(
+    () => (hasAskUserContext ? toAskQuestionContextMessages(metadataMessages) : []),
+    [metadataMessages, hasAskUserContext],
+  );
+  const askUserSourceTargetByClientId = useMemo(() => {
+    if (!hasAskUserContext) return EMPTY_ASK_USER_SOURCE_TARGETS;
+    const targets = new Map<string, AskQuestionContextTarget | null>();
+    for (const msg of metadataMessages) {
+      if (msg.role !== 'ask_user') continue;
+      targets.set(
+        msg.clientId,
+        findAskQuestionContextTarget(askUserContextMessages, {
+          messageClientId: msg.clientId,
+          persistId: msg.id,
+          requestId: msg.askUserRequestId,
+          questions: msg.askUserQuestions,
+          isPending: false,
+        }),
+      );
+    }
+    return targets;
+  }, [hasAskUserContext, metadataMessages, askUserContextMessages]);
   const streamProjection = useMemo(createStreamingMessageProjection, [sessionId]);
   const historyProjection = useMemo(createStreamingMessageProjection, [sessionId]);
   const workGroupProjection = useMemo(createStreamingWorkGroupProjection, [sessionId]);
@@ -3229,8 +3318,6 @@ export function MessageStream({
     return models;
   }, [rawMetadataMessages, historySnapshot?.items]);
 
-  const { visibleGeneratedFileKeys, onGeneratedFilesVisibilityChange } =
-    useBotGeneratedFileDeliveries(ungroupedRenderItems, sessionFileValue);
   const botTailReplyIds = useMemo(
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
@@ -3259,19 +3346,22 @@ export function MessageStream({
     forkOrigin,
     simplifiedBotConversation,
     historySnapshot?.ready,
-    visibleGeneratedFileKeys,
     workGroupProjection,
     pendingMessages,
     messages,
     botTailReplyIds,
   ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
+  const { onGeneratedFilesVisibilityChange } = useBotGeneratedFileDeliveries(
+    renderMetadataItems,
+    sessionFileValue,
+  );
   const botContinuationKeys = useMemo(
-    () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
+    () => (simplifiedBotConversation ? botTurnContinuations(allRenderItems) : EMPTY_STRING_SET),
     [allRenderItems, simplifiedBotConversation],
   );
   const botMessageTimeGroups = useMemo(() => {
-    if (!simplifiedBotConversation) return new Map<string, number>();
+    if (!simplifiedBotConversation) return EMPTY_NUMBER_MAP;
     return collectBotMessageTimeGroups(
       allRenderItems.flatMap((item) => {
         if (
@@ -3304,19 +3394,19 @@ export function MessageStream({
     );
   }, [allRenderItems, botUnreadBoundaryAt, simplifiedBotConversation]);
   const latestInlinePlan = useMemo(() => {
-    for (let index = allRenderItems.length - 1; index >= 0; index -= 1) {
-      const item = allRenderItems[index];
+    for (let index = renderMetadataItems.length - 1; index >= 0; index -= 1) {
+      const item = renderMetadataItems[index];
       if (item.type === 'agent_plan') return item;
     }
     return null;
-  }, [allRenderItems]);
+  }, [renderMetadataItems]);
   const latestInlinePlanKey = latestInlinePlan?.key ?? null;
   const latestInlinePlanBelongsToActiveTurn = useMemo(
     () =>
       latestInlinePlan
-        ? planSessionBelongsToLatestUserTurn(displayMessages, latestInlinePlan.sourceClientIds)
+        ? planSessionBelongsToLatestUserTurn(metadataMessages, latestInlinePlan.sourceClientIds)
         : false,
-    [latestInlinePlan, displayMessages],
+    [latestInlinePlan, metadataMessages],
   );
 
   const { items: visibleRenderItems, startIdx: visibleStartIdx } = useMemo(() => {
@@ -3352,12 +3442,18 @@ export function MessageStream({
   ]);
 
   const botTimeGroupsByRow = useMemo(
-    () => botTimeGroupRows(visibleRenderItems, botMessageTimeGroups, botContinuationKeys),
-    [visibleRenderItems, botMessageTimeGroups, botContinuationKeys],
+    () =>
+      simplifiedBotConversation
+        ? botTimeGroupRows(visibleRenderItems, botMessageTimeGroups, botContinuationKeys)
+        : EMPTY_NUMBER_MAP,
+    [simplifiedBotConversation, visibleRenderItems, botMessageTimeGroups, botContinuationKeys],
   );
   const botUnreadBoundaryKey = useMemo(
-    () => botUnreadBoundaryItemKey(visibleRenderItems, botUnreadBoundaryClientId, botContinuationKeys),
-    [visibleRenderItems, botUnreadBoundaryClientId, botContinuationKeys],
+    () =>
+      simplifiedBotConversation
+        ? botUnreadBoundaryItemKey(visibleRenderItems, botUnreadBoundaryClientId, botContinuationKeys)
+        : null,
+    [simplifiedBotConversation, visibleRenderItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
 
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
@@ -3515,20 +3611,22 @@ export function MessageStream({
   allRenderItemsRef.current = allRenderItems;
   const hasTerminalError = useMemo(() => {
     let lastUserIdx = -1;
-    for (let i = allRenderItems.length - 1; i >= 0; i--) {
-      const it = allRenderItems[i];
+    for (let i = renderMetadataItems.length - 1; i >= 0; i--) {
+      const it = renderMetadataItems[i];
       if (it.type === 'message' && it.message.role === 'user') {
         lastUserIdx = i;
         break;
       }
     }
-    return allRenderItems.slice(Math.max(0, lastUserIdx)).some(
-      (it) => it.type === 'message' && it.message.role === 'error',
-    );
-  }, [allRenderItems]);
+    for (let i = Math.max(0, lastUserIdx); i < renderMetadataItems.length; i++) {
+      const it = renderMetadataItems[i];
+      if (it.type === 'message' && it.message.role === 'error') return true;
+    }
+    return false;
+  }, [renderMetadataItems]);
   const latestTurnReplySpan = useMemo(
-    () => selectLatestTurnReplySpanFromRenderItems(allRenderItems),
-    [allRenderItems],
+    () => selectLatestTurnReplySpanFromRenderItems(renderMetadataItems),
+    [renderMetadataItems],
   );
   const latestTurnReplyKey = latestTurnReplySpan?.startKey ?? null;
   const latestTurnReplySpanRef = useRef(latestTurnReplySpan);
@@ -5210,7 +5308,7 @@ export function MessageStream({
   useEffect(() => {
     const prev = prevMessageIdsRef.current;
     const currentIds = new Set<string>();
-    for (const m of messages) currentIds.add(m.clientId);
+    for (const m of rawMetadataMessages) currentIds.add(m.clientId);
 
     if (!initialUnreadSeededRef.current) {
       initialUnreadSeededRef.current = true;
@@ -5220,7 +5318,7 @@ export function MessageStream({
 
     const { keys: addedKeys, supersedes } = collectUnreadKeys({
       prevIds: prev,
-      messages,
+      messages: rawMetadataMessages,
       nearBottom: isNearBottomRef.current,
       isLocalUserSend,
     });
@@ -5233,8 +5331,9 @@ export function MessageStream({
       });
     }
     prevMessageIdsRef.current = currentIds;
-  }, [messages, isLocalUserSend]);
+  }, [rawMetadataMessages, isLocalUserSend]);
 
+  const lastKnownUserRenderMetaRef = useRef<RenderItem[] | null>(null);
   useLayoutEffect(() => {
     const tailUserMessageId = selectTailUserMessageId({
       windowCoversEnd,
@@ -5263,10 +5362,13 @@ export function MessageStream({
       previousTailUserMessageId: lastUserMsgIdRef.current,
       knownUserMessageIds: knownUserMessageIdsRef.current,
     });
-    for (const id of collectKnownUserMessageIds(allRenderItems, (item) =>
-      item.type === 'message' && item.message.role === 'user' ? item.message.clientId : null,
-    )) {
-      knownUserMessageIdsRef.current.add(id);
+    if (lastKnownUserRenderMetaRef.current !== renderMetadataItems) {
+      lastKnownUserRenderMetaRef.current = renderMetadataItems;
+      for (const id of collectKnownUserMessageIds(renderMetadataItems, (item) =>
+        item.type === 'message' && item.message.role === 'user' ? item.message.clientId : null,
+      )) {
+        knownUserMessageIdsRef.current.add(id);
+      }
     }
     lastUserMsgIdRef.current = userMessageObservation.baselineUserMessageId;
     const decision = resolveRenderPinDecision({
@@ -5306,6 +5408,7 @@ export function MessageStream({
     firstVisibleItemKey,
     windowCoversEnd,
     allRenderItems,
+    renderMetadataItems,
   ]);
 
   useLayoutEffect(() => {
@@ -5903,8 +6006,12 @@ export function MessageStream({
 
   const { enabled: navRailEnabled } = useMessageNavRailPreference();
   const navRailEntries = useMemo(
-    () => navigationProjection(visibleMessages, navRailEnabled),
-    [navigationProjection, visibleMessages, navRailEnabled],
+    () =>
+      navigationProjection(
+        navRailEnabled ? visibleMessagesProjection(displayMessages) : EMPTY_CHAT_MESSAGES,
+        navRailEnabled,
+      ),
+    [navigationProjection, visibleMessagesProjection, displayMessages, navRailEnabled],
   );
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
@@ -6497,13 +6604,7 @@ export function MessageStream({
                         }
                         askUserSourceTarget={
                           msg.role === 'ask_user'
-                            ? findAskQuestionContextTarget(askUserContextMessages, {
-                                messageClientId: msg.clientId,
-                                persistId: msg.id,
-                                requestId: msg.askUserRequestId,
-                                questions: msg.askUserQuestions,
-                                isPending: false,
-                              })
+                            ? askUserSourceTargetByClientId.get(msg.clientId) ?? null
                             : null
                         }
                         reopenAskFollowUp={msg.role === 'ask_user' && msg.clientId === reopenAskClientId}

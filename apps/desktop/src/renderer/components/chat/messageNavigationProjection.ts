@@ -10,21 +10,27 @@ function sameSender(before: NavRailEntry, after: NavRailEntry): boolean {
     && SENDER_FIELDS.every((field) => before.sender[field] === after.sender[field]);
 }
 
-function sameEntries(before: readonly NavRailEntry[], after: readonly NavRailEntry[]): boolean {
-  return (
-    before.length === after.length &&
-    before.every((entry, index) => {
-      const next = after[index];
-      return (
-        entry.id === next.id &&
-        sameSender(entry, next) &&
-        entry.preview === next.preview &&
-        entry.isAutomation === next.isAutomation &&
-        entry.attachmentsOnly === next.attachmentsOnly &&
-        entry.answerExcerpt === next.answerExcerpt
-      );
-    })
-  );
+function sameTailEntries(
+  before: readonly NavRailEntry[],
+  prefixCount: number,
+  after: readonly NavRailEntry[],
+): boolean {
+  if (before.length - prefixCount !== after.length) return false;
+  for (let index = 0; index < after.length; index++) {
+    const entry = before[prefixCount + index];
+    const next = after[index];
+    if (
+      entry.id !== next.id ||
+      !sameSender(entry, next) ||
+      entry.preview !== next.preview ||
+      entry.isAutomation !== next.isAutomation ||
+      entry.attachmentsOnly !== next.attachmentsOnly ||
+      entry.answerExcerpt !== next.answerExcerpt
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function createMessageNavigationProjection(derive = deriveNavRailEntries) {
@@ -44,8 +50,12 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
     }
     if (previous?.messages === messages) return previous.entries;
     if (previous && isStreamingTextOnlyUpdate(previous.messages, messages)) {
+      if (derive === deriveNavRailEntries && messages[messages.length - 1].role === 'thinking') {
+        previous = { ...previous, messages };
+        return previous.entries;
+      }
       const tail = derive(messages.slice(previous.tailStart));
-      const entries = sameEntries(previous.entries.slice(previous.prefixCount), tail)
+      const entries = sameTailEntries(previous.entries, previous.prefixCount, tail)
         ? previous.entries
         : [...previous.entries.slice(0, previous.prefixCount), ...tail];
       previous = { ...previous, messages, entries };

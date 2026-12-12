@@ -1,4 +1,5 @@
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
+import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -2041,6 +2042,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   remoteHistoryPrefetchedAt.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
+  pendingDeferredLightSessions.clear();
   remotePresenceOnlineByDevice.clear();
   resetRemoteDataOwnerPushFence();
 }
@@ -2717,9 +2719,12 @@ function getPendingIssueConfirmSessionIds(): ReadonlySet<string> {
 let nextSessionIncarnation = 1;
 const sessionIncarnations = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
+type LightListenerEntry = { cb: () => void; last: SessionChatLightState };
+const lightListeners = new Map<string, Set<LightListenerEntry>>();
 type MessageRemovalListener = (clientIds: Iterable<string>) => void;
 const messageRemovalListeners = new Map<string, Set<MessageRemovalListener>>();
 const lightSnapshotCache = new Map<string, SessionChatLightState>();
+const lightSnapshotSourceCache = new Map<string, SessionChatState>();
 
 const localSentUserMessageIds = new Map<string, Set<string>>();
 const LOCAL_SENT_IDS_CAP = 200;
@@ -2775,8 +2780,73 @@ const HIGH_FREQUENCY_NOTIFY_INTERVAL_MS = 32;
 const TYPING_PRIORITY_NOTIFY_INTERVAL_MS = 250;
 const HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK = 8;
 const pendingDeferredStateNotifications = new Set<string>();
+const pendingDeferredLightSessions = new Set<string>();
 const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
+  return (
+    prev.agentSwitchIntent !== next.agentSwitchIntent ||
+    prev.agentStatus !== next.agentStatus ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.error !== next.error ||
+    prev.usageLimitRecovery !== next.usageLimitRecovery ||
+    prev.errorReason !== next.errorReason ||
+    prev.reconnectHandoff !== next.reconnectHandoff ||
+    prev.toolLoop !== next.toolLoop ||
+    prev.outputLimit !== next.outputLimit ||
+    prev.recoverableError !== next.recoverableError ||
+    prev.errorRetryText !== next.errorRetryText ||
+    prev.inputRecovery !== next.inputRecovery ||
+    prev.errorCanContinue !== next.errorCanContinue ||
+    prev.errorInstanceId !== next.errorInstanceId ||
+    prev.errorPersistId !== next.errorPersistId ||
+    prev.disposedErrorPersistId !== next.disposedErrorPersistId ||
+    prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev.usageLimitWait !== next.usageLimitWait ||
+    prev.networkRecoveryWait !== next.networkRecoveryWait ||
+    prev.continuationInFlightClientId !== next.continuationInFlightClientId ||
+    prev.continuationTurnClientId !== next.continuationTurnClientId ||
+    prev.continuationInFlightProjectionCapability !== next.continuationInFlightProjectionCapability ||
+    prev.isLoadingMore !== next.isLoadingMore ||
+    prev.hasMoreMessages !== next.hasMoreMessages ||
+    prev.historyWindowIslands !== next.historyWindowIslands ||
+    prev.isFirstMessage !== next.isFirstMessage ||
+    prev.historyLoaded !== next.historyLoaded ||
+    prev.pendingPermission !== next.pendingPermission ||
+    prev.pendingAskUser !== next.pendingAskUser ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.pendingAskUserQueue !== next.pendingAskUserQueue ||
+    prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pluginSetupViewerState !== next.pluginSetupViewerState ||
+    prev.pluginSetupCommandInFlight !== next.pluginSetupCommandInFlight ||
+    prev.pluginSetupCommandError !== next.pluginSetupCommandError ||
+    prev.askUserViewerState !== next.askUserViewerState ||
+    prev.askUserDraft !== next.askUserDraft ||
+    prev.pendingPlanReview !== next.pendingPlanReview ||
+    prev.pendingIssueConfirm !== next.pendingIssueConfirm ||
+    prev.pendingInputHandoff !== next.pendingInputHandoff ||
+    prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
+    prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.planViewerState !== next.planViewerState ||
+    prev.lastExpandedPlanViewerState !== next.lastExpandedPlanViewerState ||
+    prev.pendingQueue !== next.pendingQueue ||
+    prev.unsentInputs !== next.unsentInputs ||
+    prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
+    prev.steerUnsupported !== next.steerUnsupported ||
+    prev.queuePaused !== next.queuePaused ||
+    prev.queueEditLocks !== next.queueEditLocks ||
+    prev.queueInteractionLocks !== next.queueInteractionLocks ||
+    prev.queueAbortPending !== next.queueAbortPending ||
+    prev.queueExpanded !== next.queueExpanded ||
+    prev.fastMode !== next.fastMode ||
+    prev.planModeEnabled !== next.planModeEnabled ||
+    prev.pendingTaskWake !== next.pendingTaskWake ||
+    prev.pendingTaskWakeStarted !== next.pendingTaskWakeStarted ||
+    prev.turnStoppedByUser !== next.turnStoppedByUser
+  );
+}
 
 function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
   return (
@@ -2842,6 +2912,17 @@ function emitStateNotifications(sessionId: string): void {
   });
 }
 
+function emitLightStateNotifications(sessionId: string): void {
+  const subs = lightListeners.get(sessionId);
+  if (!subs || subs.size === 0) return;
+  const next = getLightSnapshot(sessionId);
+  subs.forEach((entry) => {
+    if (entry.last === next) return;
+    entry.last = next;
+    entry.cb();
+  });
+}
+
 function flushDeferredStateNotifications(): void {
   deferredStateNotificationTimer = null;
   const sessionIds = [...pendingDeferredStateNotifications].slice(
@@ -2851,15 +2932,22 @@ function flushDeferredStateNotifications(): void {
   let shouldNotifyGlobal = false;
   for (const sessionId of sessionIds) {
     if (pendingDeferredStateNotifications.delete(sessionId)) {
+      let shouldNotifyLight = pendingDeferredLightSessions.delete(sessionId);
       if (pendingDeferredGlobalSessions.delete(sessionId)) {
         shouldNotifyGlobal = true;
       }
       flushPendingTextDelta(sessionId, true);
       pendingDeferredStateNotifications.delete(sessionId);
+      if (pendingDeferredLightSessions.delete(sessionId)) {
+        shouldNotifyLight = true;
+      }
       if (pendingDeferredGlobalSessions.delete(sessionId)) {
         shouldNotifyGlobal = true;
       }
       emitStateNotifications(sessionId);
+      if (shouldNotifyLight) {
+        emitLightStateNotifications(sessionId);
+      }
     }
   }
   if (shouldNotifyGlobal) {
@@ -2870,14 +2958,20 @@ function flushDeferredStateNotifications(): void {
   if (hasDeferredStateWork()) scheduleDeferredStateNotifications();
 }
 
-function queueDeferredStateNotification(sessionId: string, globalStatusChanged = true): void {
+function queueDeferredStateNotification(
+  sessionId: string,
+  globalStatusChanged = true,
+  lightStateChanged = true,
+): void {
   pendingDeferredStateNotifications.add(sessionId);
+  if (lightStateChanged) pendingDeferredLightSessions.add(sessionId);
   if (globalStatusChanged) pendingDeferredGlobalSessions.add(sessionId);
   scheduleDeferredStateNotifications();
 }
 
 function discardDeferredStateWork(sessionId: string): void {
   pendingDeferredStateNotifications.delete(sessionId);
+  pendingDeferredLightSessions.delete(sessionId);
   pendingDeferredGlobalSessions.delete(sessionId);
   if (!hasDeferredStateWork()) {
     clearDeferredStateNotificationTimer();
@@ -2896,6 +2990,7 @@ const MAX_CACHED_SESSIONS = 20;
 const _accessOrder: string[] = [];
 
 function _touchSession(sessionId: string): void {
+  if (_accessOrder.length > 0 && _accessOrder[_accessOrder.length - 1] === sessionId) return;
   const idx = _accessOrder.indexOf(sessionId);
   if (idx !== -1) _accessOrder.splice(idx, 1);
   _accessOrder.push(sessionId);
@@ -3152,7 +3247,9 @@ function _purgeSession(
   _stopTransitions.delete(sessionId);
   markStatusSnapshotDirty();
   listeners.delete(sessionId);
+  lightListeners.delete(sessionId);
   lightSnapshotCache.delete(sessionId);
+  lightSnapshotSourceCache.delete(sessionId);
   titleUpdateCallbacks.delete(sessionId);
   _historyFetchInFlight.delete(sessionId);
   _historyFetchToken.delete(sessionId);
@@ -4366,20 +4463,28 @@ function setState(
   ) {
     syncAskUserDraftAttachmentUrls();
   }
+  const lightStateChanged = !existing || didLightStateFieldsChange(prev, next);
+  if (!lightStateChanged && lightSnapshotSourceCache.get(sessionId) === prev) {
+    lightSnapshotSourceCache.set(sessionId, next);
+  }
   const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
   if (globalStatusChanged) {
     markStatusSnapshotDirty();
   }
   if (opts.deferNotification) {
-    queueDeferredStateNotification(sessionId, globalStatusChanged);
+    queueDeferredStateNotification(sessionId, globalStatusChanged, lightStateChanged);
     return;
   }
   pendingDeferredStateNotifications.delete(sessionId);
+  const hadDeferredLightForSession = pendingDeferredLightSessions.delete(sessionId);
   const hadDeferredGlobalForSession = pendingDeferredGlobalSessions.delete(sessionId);
   if (!hasDeferredStateWork()) {
     clearDeferredStateNotificationTimer();
   }
   emitStateNotifications(sessionId);
+  if (lightStateChanged || hadDeferredLightForSession) {
+    emitLightStateNotifications(sessionId);
+  }
   if (globalStatusChanged || hadDeferredGlobalForSession) {
     globalListeners.forEach((cb) => {
       cb();
@@ -4434,11 +4539,97 @@ function shallowEqualRecord(
 const AUTO_RESUME_PENDING_CLIENT_ID = '__auto_resume_pending__';
 const CODEX_RECONNECT_PENDING_CLIENT_ID = '__codex_reconnect_pending__';
 
+interface MessageArrayMeta {
+  hasCodexReconnectCard: boolean;
+  hasAutoResumeCard: boolean;
+  sortedUnique: boolean;
+  lastStreamingIndex: number;
+  lastStreamingClientId: string | undefined;
+}
+
+const messageArrayMetaCache = new WeakMap<readonly ChatMessage[], MessageArrayMeta>();
+
+function isAutoResumeSystemCard(message: ChatMessage): boolean {
+  return (
+    message.systemCardType === 'auto-resume' ||
+    message.systemCardType === 'auto-resume-pending'
+  );
+}
+
+function getMessageArrayMeta(messages: readonly ChatMessage[]): MessageArrayMeta {
+  const cached = messageArrayMetaCache.get(messages);
+  if (cached) return cached;
+  let hasCodexReconnectCard = false;
+  let hasAutoResumeCard = false;
+  let lastStreamingIndex = -1;
+  let lastStreamingClientId: string | undefined;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID) hasCodexReconnectCard = true;
+    if (isAutoResumeSystemCard(m)) hasAutoResumeCard = true;
+    if (m.isStreaming === true) {
+      lastStreamingIndex = i;
+      lastStreamingClientId = m.clientId;
+    }
+  }
+  const meta: MessageArrayMeta = {
+    hasCodexReconnectCard,
+    hasAutoResumeCard,
+    sortedUnique: messages.length <= 1,
+    lastStreamingIndex,
+    lastStreamingClientId,
+  };
+  messageArrayMetaCache.set(messages, meta);
+  return meta;
+}
+
+function setMessageArrayMeta(
+  messages: readonly ChatMessage[],
+  meta: MessageArrayMeta,
+): void {
+  messageArrayMetaCache.set(messages, meta);
+}
+
+function hasCodexReconnectPendingCard(messages: readonly ChatMessage[]): boolean {
+  if (messages.length === 0) return false;
+  return getMessageArrayMeta(messages).hasCodexReconnectCard;
+}
+
+function appendMessage(messages: ChatMessage[], row: ChatMessage): ChatMessage[] {
+  const prevMeta = messageArrayMetaCache.get(messages);
+  const next = [...messages, row];
+  if (prevMeta) {
+    setMessageArrayMeta(next, {
+      hasCodexReconnectCard:
+        prevMeta.hasCodexReconnectCard || row.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
+      hasAutoResumeCard: prevMeta.hasAutoResumeCard || isAutoResumeSystemCard(row),
+      sortedUnique: false,
+      lastStreamingIndex: row.isStreaming === true ? next.length - 1 : prevMeta.lastStreamingIndex,
+      lastStreamingClientId:
+        row.isStreaming === true ? row.clientId : prevMeta.lastStreamingClientId,
+    });
+  }
+  return next;
+}
+
 function removeCodexReconnectPendingCard(messages: ChatMessage[]): ChatMessage[] {
-  if (!messages.some((message) => message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID)) {
+  if (!hasCodexReconnectPendingCard(messages)) {
     return messages;
   }
-  return messages.filter((message) => message.clientId !== CODEX_RECONNECT_PENDING_CLIENT_ID);
+  const prevMeta = messageArrayMetaCache.get(messages);
+  const next = messages.filter((message) => message.clientId !== CODEX_RECONNECT_PENDING_CLIENT_ID);
+  if (next.length === messages.length) {
+    if (prevMeta) prevMeta.hasCodexReconnectCard = false;
+    return messages;
+  }
+  setMessageArrayMeta(next, {
+    hasCodexReconnectCard: false,
+    hasAutoResumeCard: prevMeta ? prevMeta.hasAutoResumeCard : false,
+    sortedUnique: false,
+    lastStreamingIndex: -1,
+    lastStreamingClientId: undefined,
+  });
+  return next;
 }
 
 function removeResumePendingCards(messages: ChatMessage[]): ChatMessage[] {
@@ -4477,13 +4668,26 @@ function upsertCodexReconnectPendingCard(
   if (existingIndex >= 0) {
     const existing = messages[existingIndex];
     if (existing && shallowEqualRecord(existing.systemCardData, data)) return messages;
-    return messages.map((message, index) =>
-      index === existingIndex
-        ? { ...existing, ...card, createdAt: existing.createdAt ?? card.createdAt }
-        : message,
-    );
+    const next = messages.slice();
+    next[existingIndex] = { ...existing, ...card, createdAt: existing.createdAt ?? card.createdAt };
+    setMessageArrayMeta(next, {
+      hasCodexReconnectCard: true,
+      hasAutoResumeCard: true,
+      sortedUnique: false,
+      lastStreamingIndex: -1,
+      lastStreamingClientId: undefined,
+    });
+    return next;
   }
-  return collapseConsecutiveAutoResumeRows([...messages, card]);
+  const next = collapseConsecutiveAutoResumeRows([...messages, card]);
+  setMessageArrayMeta(next, {
+    hasCodexReconnectCard: true,
+    hasAutoResumeCard: true,
+    sortedUnique: false,
+    lastStreamingIndex: -1,
+    lastStreamingClientId: undefined,
+  });
+  return next;
 }
 
 function isCodexUserActionableRetryError(data: unknown): boolean {
@@ -4536,7 +4740,7 @@ function isCodexReconnectVisibleThinkingProgress(
     typeof data.blockId !== 'string' ||
     typeof data.text !== 'string' ||
     !hasUserVisibleText(data.text) ||
-    !messages.some((message) => message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID)
+    !hasCodexReconnectPendingCard(messages)
   )
     return false;
 
@@ -5050,12 +5254,113 @@ function replaceMessage(
 ): ChatMessage[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (predicate(messages[i])) {
+      const prev = messages[i];
+      const updated = updater(prev);
       const next = messages.slice();
-      next[i] = updater(messages[i]);
+      next[i] = updated;
+      const prevMeta = messageArrayMetaCache.get(messages);
+      if (prevMeta) {
+        const preservesTimeline =
+          updated.clientId === prev.clientId &&
+          updated.createdAt === prev.createdAt &&
+          updated.rowid === prev.rowid;
+        setMessageArrayMeta(next, {
+          hasCodexReconnectCard:
+            prevMeta.hasCodexReconnectCard ||
+            updated.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
+          hasAutoResumeCard: prevMeta.hasAutoResumeCard || isAutoResumeSystemCard(updated),
+          sortedUnique: prevMeta.sortedUnique && preservesTimeline,
+          lastStreamingIndex:
+            updated.isStreaming === true
+              ? i
+              : prevMeta.lastStreamingIndex === i
+                ? -1
+                : prevMeta.lastStreamingIndex,
+          lastStreamingClientId:
+            updated.isStreaming === true
+              ? updated.clientId
+              : prevMeta.lastStreamingIndex === i
+                ? undefined
+                : prevMeta.lastStreamingClientId,
+        });
+      }
       return next;
     }
   }
   return messages;
+}
+
+function replaceMessageByClientId(
+  messages: ChatMessage[],
+  clientId: string,
+  updater: (m: ChatMessage) => ChatMessage,
+  opts?: {
+    matches?: (m: ChatMessage) => boolean;
+    recordStreamingDelta?: boolean;
+  },
+): ChatMessage[] {
+  const prevMeta = messageArrayMetaCache.get(messages);
+  let targetIdx = -1;
+  if (
+    prevMeta &&
+    prevMeta.lastStreamingClientId === clientId &&
+    prevMeta.lastStreamingIndex >= 0 &&
+    prevMeta.lastStreamingIndex < messages.length
+  ) {
+    const candidate = messages[prevMeta.lastStreamingIndex];
+    if (
+      candidate.clientId === clientId &&
+      (!opts?.matches || opts.matches(candidate))
+    ) {
+      targetIdx = prevMeta.lastStreamingIndex;
+    }
+  }
+  if (targetIdx < 0) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const candidate = messages[i];
+      if (
+        candidate.clientId === clientId &&
+        (!opts?.matches || opts.matches(candidate))
+      ) {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+  if (targetIdx < 0) return messages;
+  const prev = messages[targetIdx];
+  const updated = updater(prev);
+  if (updated === prev) return messages;
+  const next = messages.slice();
+  next[targetIdx] = updated;
+  if (opts?.recordStreamingDelta) {
+    recordSingleIndexReplacement(messages, next, targetIdx);
+  }
+  if (prevMeta) {
+    const preservesTimeline =
+      updated.clientId === prev.clientId &&
+      updated.createdAt === prev.createdAt &&
+      updated.rowid === prev.rowid;
+    setMessageArrayMeta(next, {
+      hasCodexReconnectCard:
+        prevMeta.hasCodexReconnectCard || updated.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
+      hasAutoResumeCard: prevMeta.hasAutoResumeCard || isAutoResumeSystemCard(updated),
+      sortedUnique: prevMeta.sortedUnique && preservesTimeline,
+      lastStreamingIndex:
+        updated.isStreaming === true
+          ? targetIdx
+          : prevMeta.lastStreamingIndex === targetIdx
+            ? -1
+            : prevMeta.lastStreamingIndex,
+      lastStreamingClientId:
+        updated.isStreaming === true
+          ? updated.clientId
+          : prevMeta.lastStreamingIndex === targetIdx
+            ? undefined
+            : prevMeta.lastStreamingClientId,
+    });
+  }
+  return next;
 }
 
 type HydratePersistedMessageOptions = {
@@ -5533,26 +5838,39 @@ export function handleStreamEvent(
 ): SessionChatState {
   if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
   const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
-  const eventVersion = errorData && hostErrorReceiptRequired(event.sessionId)
-    ? errorData?.hostProjectionVersion as AgentInputProjection['hostProjectionVersion'] : undefined;
+  let eventVersion: AgentInputProjection['hostProjectionVersion'] | undefined;
   const previousVersion = inputState.hostProjectionVersion;
-  if (eventVersion && previousVersion?.host === eventVersion.host && eventVersion.sequence < previousVersion.sequence
-      && errorData?.errorInstanceId !== inputState.errorInstanceId) return inputState;
-  const retryMessage = typeof errorData?.message === 'string' ? errorData.message : '';
-  const retryReason = typeof errorData?.reason === 'string' ? errorData.reason : undefined;
-  const nativeRetry = readModelRequestRetry(errorData);
-  const legacyReconnect = errorData && !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
-  const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
-  const reconnectAttempt = legacyReconnect
-    && (nativeRetry || event.source === 'codex' || event.source === 'pi')
-    && !actionableReconnect ? legacyReconnect : null;
-  const status = typeof errorData?.errorStatus === 'number' ? errorData.errorStatus : undefined;
-  const counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
-  const legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
-  const rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
-  const overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
-  const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
-  const nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
+  if (errorData) {
+    eventVersion = hostErrorReceiptRequired(event.sessionId)
+      ? errorData.hostProjectionVersion as AgentInputProjection['hostProjectionVersion'] : undefined;
+    if (eventVersion && previousVersion?.host === eventVersion.host && eventVersion.sequence < previousVersion.sequence
+        && errorData.errorInstanceId !== inputState.errorInstanceId) return inputState;
+  }
+  let counts: ReturnType<typeof modelRetryCounts> = null;
+  let legacyRateLimit: ReturnType<typeof parseTerminalRateLimitRetryProgress> = null;
+  let rateLimitRetry: unknown = false;
+  let overloadRetry: unknown = false;
+  let nativeRetryCard:
+    | ReturnType<typeof parseReconnectAttemptMessage>
+    | ({ recoveryAction: 'retry' } & NonNullable<ReturnType<typeof readModelRequestRetry>>)
+    | null = null;
+  if (errorData) {
+    const retryMessage = typeof errorData.message === 'string' ? errorData.message : '';
+    const retryReason = typeof errorData.reason === 'string' ? errorData.reason : undefined;
+    const nativeRetry = readModelRequestRetry(errorData);
+    const legacyReconnect = !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
+    const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
+    const reconnectAttempt = legacyReconnect
+      && (nativeRetry || event.source === 'codex' || event.source === 'pi')
+      && !actionableReconnect ? legacyReconnect : null;
+    const status = typeof errorData.errorStatus === 'number' ? errorData.errorStatus : undefined;
+    counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+    legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
+    rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+    overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
+    const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
+    nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
+  }
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
     hasCodexReconnectRecoveryOutput ||
@@ -5575,14 +5893,14 @@ export function handleStreamEvent(
   const assistantPhase = phaseData?.runtimeRecovery === true
     ? 'commentary'
     : typeof phaseData?.phase === 'string' ? phaseData.phase : incomingMeta?.assistantPhase;
-  const assistantMetaFields: {
+  const buildAssistantMetaFields = (): {
     botPrivateReply?: boolean;
     replyToClientId?: string;
     assistantPhase?: string;
     model?: string;
     parentToolUseId?: string;
     turnCompleted?: boolean;
-  } = {
+  } => ({
     ...(typeof assistantPhase === 'string' ? { assistantPhase } : {}),
     ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
       ? { model: incomingMeta.model }
@@ -5594,7 +5912,9 @@ export function handleStreamEvent(
     ...(typeof incomingMeta?.botPrivateReply === 'boolean' ? { botPrivateReply: incomingMeta.botPrivateReply } : {}),
     ...(typeof incomingMeta?.replyToClientId === 'string' && incomingMeta.replyToClientId
       ? { replyToClientId: incomingMeta.replyToClientId } : {}),
-  };
+  });
+  let cachedAssistantMetaFields: ReturnType<typeof buildAssistantMetaFields> | undefined;
+  const getAssistantMetaFields = () => (cachedAssistantMetaFields ??= buildAssistantMetaFields());
   switch (event.type) {
     case 'text': {
       const { text, isFinal, isFullText } = event.data as {
@@ -5615,15 +5935,23 @@ export function handleStreamEvent(
         typeof text === 'string'
       ) {
         const id = state.streamingClientId;
+        const assistantMetaFields = getAssistantMetaFields();
+        const hasExtraFields =
+          snapshot?.createdAt !== undefined || Object.keys(assistantMetaFields).length > 0;
         return {
           ...state,
           streamingText: text,
           lastAgentMeta: incomingMeta ?? state.lastAgentMeta,
-          messages: replaceMessage(
+          messages: replaceMessageByClientId(
             state.messages,
-            (message) => message.clientId === id,
-            (message) => ({ ...message, content: text, ...assistantMetaFields,
-              ...(snapshot?.createdAt ? { createdAt: snapshot.createdAt } : {}) }),
+            id,
+            (message) => ({
+              ...message,
+              content: text,
+              ...assistantMetaFields,
+              ...(snapshot?.createdAt ? { createdAt: snapshot.createdAt } : {}),
+            }),
+            { recordStreamingDelta: !hasExtraFields },
           ),
         };
       }
@@ -5633,6 +5961,7 @@ export function handleStreamEvent(
           (message) => message.clientId === event.persistId && message.role === 'assistant',
         );
         if (existing) {
+          const assistantMetaFields = getAssistantMetaFields();
           if (!isFinal) {
             if (isFullText !== true || typeof text !== 'string') return state;
             const updated = {
@@ -5683,6 +6012,7 @@ export function handleStreamEvent(
       const textState = itemBoundary ? finalizeStreamingInState(state) : state;
 
       if (isFinal) {
+        const assistantMetaFields = getAssistantMetaFields();
         if (!textState.streamingClientId && text) {
           const last = textState.messages[textState.messages.length - 1];
           if (
@@ -5700,17 +6030,14 @@ export function handleStreamEvent(
           return {
             ...textState,
             lastAgentMeta: incomingMeta ?? textState.lastAgentMeta,
-            messages: [
-              ...textState.messages,
-              {
-                clientId,
-                role: 'assistant',
-                content: text,
-                isStreaming: false,
-                createdAt: new Date().toISOString(),
-                ...assistantMetaFields,
-              },
-            ],
+            messages: appendMessage(textState.messages, {
+              clientId,
+              role: 'assistant',
+              content: text,
+              isStreaming: false,
+              createdAt: new Date().toISOString(),
+              ...assistantMetaFields,
+            }),
           };
         }
         const hasAssistantFields =
@@ -5733,9 +6060,9 @@ export function handleStreamEvent(
           ...(incomingMeta ? { lastAgentMeta: incomingMeta } : {}),
           ...((hasAssistantFields || shouldCalibrateText) && textState.streamingClientId
             ? {
-                messages: replaceMessage(
+                messages: replaceMessageByClientId(
                   textState.messages,
-                  (m) => m.clientId === textState.streamingClientId,
+                  textState.streamingClientId,
                   (m) => ({
                     ...m,
                     ...(shouldCalibrateText ? { content: text } : {}),
@@ -5753,17 +6080,14 @@ export function handleStreamEvent(
           ...textState,
           streamingClientId: clientId,
           streamingText: text,
-          messages: [
-            ...textState.messages,
-            {
-              clientId,
-              role: 'assistant',
-              content: text,
-              isStreaming: true,
-              createdAt: snapshot?.createdAt ?? new Date().toISOString(),
-              ...assistantMetaFields,
-            },
-          ],
+          messages: appendMessage(textState.messages, {
+            clientId,
+            role: 'assistant',
+            content: text,
+            isStreaming: true,
+            createdAt: snapshot?.createdAt ?? new Date().toISOString(),
+            ...getAssistantMetaFields(),
+          }),
         };
       }
 
@@ -5773,14 +6097,21 @@ export function handleStreamEvent(
           || (event.data as Record<string, unknown>).__deviceLinkTruncated === true,
       });
       const id = textState.streamingClientId;
+      const snapshotCreatedAt = snapshot?.createdAt;
+      const nextMessages = replaceMessageByClientId(
+        textState.messages,
+        id,
+        (m) => ({
+          ...m,
+          content: nextText,
+          ...(snapshotCreatedAt ? { createdAt: snapshotCreatedAt } : {}),
+        }),
+        { recordStreamingDelta: !snapshotCreatedAt },
+      );
       return {
         ...textState,
         streamingText: nextText,
-        messages: replaceMessage(
-          textState.messages,
-          (m) => m.clientId === id,
-          (m) => ({ ...m, content: nextText, ...(snapshot?.createdAt ? { createdAt: snapshot.createdAt } : {}) }),
-        ),
+        messages: nextMessages,
       };
     }
 
@@ -5795,67 +6126,69 @@ export function handleStreamEvent(
         if (state.messages.some((message) => message.clientId === data.blockId)) return state;
         return {
           ...state,
-          messages: [
-            ...state.messages,
-            {
-              clientId: data.blockId,
-              role: 'thinking',
-              content: '',
-              isStreaming: true,
-              thinkingStartedAt: data.startedAt,
-              createdAt: isoFromEpochMs(data.startedAt),
-              ...assistantMetaFields,
-            },
-          ],
+          messages: appendMessage(state.messages, {
+            clientId: data.blockId,
+            role: 'thinking',
+            content: '',
+            isStreaming: true,
+            thinkingStartedAt: data.startedAt,
+            createdAt: isoFromEpochMs(data.startedAt),
+            ...getAssistantMetaFields(),
+          }),
         };
       }
 
       if (data.stage === 'delta') {
+        const nextMessages = replaceMessageByClientId(
+          state.messages,
+          data.blockId,
+          (m) => ({ ...m, content: m.content + data.text }),
+          {
+            matches: (m) => m.role === 'thinking' && m.isStreaming === true,
+            recordStreamingDelta: true,
+          },
+        );
+        if (nextMessages === state.messages) return state;
         return {
           ...state,
-          messages: replaceMessage(
-            state.messages,
-            (m) => m.clientId === data.blockId && m.role === 'thinking' && m.isStreaming === true,
-            (m) => ({ ...m, content: m.content + data.text }),
-          ),
+          messages: nextMessages,
         };
       }
 
       if (data.stage === 'final') {
-        const exists = state.messages.some((m) => m.clientId === data.blockId);
-        if (!exists) {
+        const assistantMetaFields = getAssistantMetaFields();
+        const existingIdx = state.messages.findLastIndex((m) => m.clientId === data.blockId);
+        if (existingIdx < 0) {
           if (isOmittedThinkingPlaceholder(data.text, data.durationMs)) {
             return state;
           }
           return {
             ...state,
-            messages: [
-              ...state.messages,
-              {
-                clientId: data.blockId,
-                role: 'thinking',
-                content: data.text,
-                isStreaming: false,
-                thinkingDurationMs: data.durationMs,
-                thinkingStartedAt: Date.now() - data.durationMs,
-                createdAt: new Date().toISOString(),
-                ...assistantMetaFields,
-              },
-            ],
+            messages: appendMessage(state.messages, {
+              clientId: data.blockId,
+              role: 'thinking',
+              content: data.text,
+              isStreaming: false,
+              thinkingDurationMs: data.durationMs,
+              thinkingStartedAt: Date.now() - data.durationMs,
+              createdAt: new Date().toISOString(),
+              ...assistantMetaFields,
+            }),
           };
         }
         return {
           ...state,
-          messages: state.messages.map((m) =>
-            m.clientId === data.blockId && m.role === 'thinking'
-              ? {
-                  ...m,
-                  content: data.text,
-                  isStreaming: false,
-                  thinkingDurationMs: data.durationMs,
-                  ...assistantMetaFields,
-                }
-              : m,
+          messages: replaceMessageByClientId(
+            state.messages,
+            data.blockId,
+            (m) => ({
+              ...m,
+              content: data.text,
+              isStreaming: false,
+              thinkingDurationMs: data.durationMs,
+              ...assistantMetaFields,
+            }),
+            { matches: (m) => m.role === 'thinking' },
           ),
         };
       }
@@ -5951,6 +6284,7 @@ export function handleStreamEvent(
         if (toolName === 'update_plan' && !event.source &&
             (event.data as { runtimeActivity?: unknown })?.runtimeActivity === 'snapshot' &&
             (previous.terminalPlanSnapshot === true || previous.turnCompleted === false)) return finalized;
+        const assistantMetaFields = getAssistantMetaFields();
         const messages = finalized.messages.slice();
         messages[existingUpdatableToolIdx] = {
           ...messages[existingUpdatableToolIdx],
@@ -5967,31 +6301,29 @@ export function handleStreamEvent(
         };
       }
 
+      const assistantMetaFields = getAssistantMetaFields();
       return {
         ...finalized,
-        messages: [
-          ...finalized.messages,
-          {
-            clientId,
-            role: 'tool_use',
-            content: formatToolUseSummary(toolName, input),
-            toolUseId,
-            toolName,
-            ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
-            toolInput: input,
-            acp,
-            ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
-            ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
-            isStreaming: false,
-            createdAt: new Date().toISOString(),
-            ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
-              ? { model: incomingMeta.model }
-              : {}),
-            ...(typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid
-              ? { parentToolUseId: incomingMeta.parentUuid }
-              : {}),
-          },
-        ],
+        messages: appendMessage(finalized.messages, {
+          clientId,
+          role: 'tool_use',
+          content: formatToolUseSummary(toolName, input),
+          toolUseId,
+          toolName,
+          ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
+          toolInput: input,
+          acp,
+          ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
+          ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
+          isStreaming: false,
+          createdAt: new Date().toISOString(),
+          ...(typeof incomingMeta?.model === 'string' && incomingMeta.model
+            ? { model: incomingMeta.model }
+            : {}),
+          ...(typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid
+            ? { parentToolUseId: incomingMeta.parentUuid }
+            : {}),
+        }),
       };
     }
 
@@ -6675,7 +7007,9 @@ function finalizeStreamingInState(state: SessionChatState): SessionChatState {
   if (!id) return state;
   return {
     ...state,
-    messages: state.messages.map((m) => (m.clientId === id ? { ...m, isStreaming: false } : m)),
+    messages: replaceMessageByClientId(state.messages, id, (m) =>
+      m.isStreaming ? { ...m, isStreaming: false } : m,
+    ),
     streamingClientId: null,
   };
 }
@@ -8578,13 +8912,16 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
     if (ownedQueueInput) pumpRemoteOptimisticSendsAfterCurrent(sessionId);
     const current = getOrCreateState(sessionId);
-    const existing = current.messages.find((candidate) => candidate.clientId === mapped.clientId);
+    const existingPreIndex = current.messages.findLastIndex(
+      (candidate) => candidate.clientId === mapped.clientId,
+    );
+    const existing = existingPreIndex >= 0 ? current.messages[existingPreIndex] : undefined;
     if (existing?.cacheHydrated || existing?.cacheReceipt) {
       mapped.cacheHydrated = false;
       mapped.cacheReceipt = message.cacheReceipt;
     }
     if (mapped.systemCardType?.startsWith('cindy-make')) {
-      const existingIndex = existing ? current.messages.indexOf(existing) : -1;
+      const existingIndex = existingPreIndex;
       const newerMessage = current.messages.some(
         (candidate, index) =>
           candidate.clientId !== mapped.clientId &&
@@ -8611,7 +8948,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           preserveExistingToolResultContent: true,
           preserveExistingCodexPlanContent: true,
         } as const;
-        const existingIdx = s.messages.findIndex((m) => m.clientId === mapped.clientId);
+        const existingIdx = s.messages.findLastIndex((m) => m.clientId === mapped.clientId);
         const existing = existingIdx >= 0 ? s.messages[existingIdx] : undefined;
         const canHydrateInPlace =
           existing !== undefined &&
@@ -8623,6 +8960,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           if (hydrated === existing) return s;
           const nextMessages = s.messages.slice();
           nextMessages[existingIdx] = hydrated;
+          const prevMeta = messageArrayMetaCache.get(s.messages);
+          if (prevMeta) {
+            const preservesTimeline =
+              hydrated.clientId === existing.clientId &&
+              hydrated.createdAt === existing.createdAt &&
+              hydrated.rowid === existing.rowid;
+            setMessageArrayMeta(nextMessages, {
+              ...prevMeta,
+              sortedUnique: prevMeta.sortedUnique && preservesTimeline,
+            });
+          }
           return {
             ...s,
             messages: nextMessages,
@@ -9462,6 +9810,7 @@ function __teardownGlobalListeners(): void {
   _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
+  pendingDeferredLightSessions.clear();
   _pendingErrorClearOnLeave.clear();
   _deferredTurnErrorPersist.clear();
   _liveErrorEpoch.clear();
@@ -9766,21 +10115,33 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
 }
 
 function getLightSnapshot(sessionId: string): SessionChatLightState {
-  const next = selectLightState(getOrCreateState(sessionId));
+  const state = getOrCreateState(sessionId);
   const cached = lightSnapshotCache.get(sessionId);
-  if (cached && lightStateEquals(cached, next)) return cached;
+  if (cached && lightSnapshotSourceCache.get(sessionId) === state) return cached;
+  const next = selectLightState(state);
+  if (cached && lightStateEquals(cached, next)) {
+    lightSnapshotSourceCache.set(sessionId, state);
+    return cached;
+  }
   lightSnapshotCache.set(sessionId, next);
+  lightSnapshotSourceCache.set(sessionId, state);
   return next;
 }
 
 function subscribeLight(sessionId: string, cb: () => void): () => void {
-  let prev = getLightSnapshot(sessionId);
-  return subscribe(sessionId, () => {
-    const next = getLightSnapshot(sessionId);
-    if (next === prev) return;
-    prev = next;
-    cb();
-  });
+  const entry: LightListenerEntry = { cb, last: getLightSnapshot(sessionId) };
+  let set = lightListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    lightListeners.set(sessionId, set);
+  }
+  set.add(entry);
+  return () => {
+    const s = lightListeners.get(sessionId);
+    if (!s) return;
+    s.delete(entry);
+    if (s.size === 0) lightListeners.delete(sessionId);
+  };
 }
 
 function getSnapshot(sessionId: string): SessionChatState {
@@ -17891,6 +18252,30 @@ function collapseConsecutiveAutoResumeRows(messages: ChatMessage[]): ChatMessage
   return changed && out ? out : messages;
 }
 
+function markMergedArrayMeta(messages: ChatMessage[]): ChatMessage[] {
+  let hasCodexReconnectCard = false;
+  let hasAutoResumeCard = false;
+  let lastStreamingIndex = -1;
+  let lastStreamingClientId: string | undefined;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID) hasCodexReconnectCard = true;
+    if (isAutoResumeSystemCard(m)) hasAutoResumeCard = true;
+    if (m.isStreaming === true) {
+      lastStreamingIndex = i;
+      lastStreamingClientId = m.clientId;
+    }
+  }
+  setMessageArrayMeta(messages, {
+    hasCodexReconnectCard,
+    hasAutoResumeCard,
+    sortedUnique: true,
+    lastStreamingIndex,
+    lastStreamingClientId,
+  });
+  return messages;
+}
+
 function mergeMessages(
   serverMsgs: ChatMessage[],
   existing: ChatMessage[],
@@ -17900,11 +18285,85 @@ function mergeMessages(
   } = {},
   rowsOrder: RemoteRowsOrder = 'oldest-first',
 ): ChatMessage[] {
+  if (serverMsgs.length === 1 && existing.length > 0) {
+    const existingMeta = messageArrayMetaCache.get(existing);
+    const incoming = serverMsgs[0];
+    if (
+      existingMeta?.sortedUnique &&
+      !existingMeta.hasAutoResumeCard &&
+      !isAutoResumeSystemCard(incoming)
+    ) {
+      let existingIdx = -1;
+      for (let i = existing.length - 1; i >= 0; i--) {
+        if (existing[i].clientId === incoming.clientId) {
+          existingIdx = i;
+          break;
+        }
+      }
+      if (existingIdx < 0) {
+        if (compareMessageTimeline(existing[existing.length - 1], incoming) <= 0) {
+          const next = [...existing, incoming];
+          setMessageArrayMeta(next, {
+            hasCodexReconnectCard:
+              existingMeta.hasCodexReconnectCard ||
+              incoming.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
+            hasAutoResumeCard: false,
+            sortedUnique: true,
+            lastStreamingIndex:
+              incoming.isStreaming === true ? next.length - 1 : existingMeta.lastStreamingIndex,
+            lastStreamingClientId:
+              incoming.isStreaming === true
+                ? incoming.clientId
+                : existingMeta.lastStreamingClientId,
+          });
+          return next;
+        }
+      } else {
+        if (options.addOnly === true && options.addOnlyExcept?.has(incoming.clientId) !== true) {
+          return existing;
+        }
+        const prev = existing[existingIdx];
+        const hydrated = hydratePersistedMessage(prev, incoming, options);
+        if (hydrated === prev) return existing;
+        const orderPreserved =
+          !isAutoResumeSystemCard(hydrated) &&
+          (existingIdx === 0 || compareMessageTimeline(existing[existingIdx - 1], hydrated) <= 0) &&
+          (existingIdx === existing.length - 1 ||
+            compareMessageTimeline(hydrated, existing[existingIdx + 1]) <= 0);
+        if (orderPreserved) {
+          const next = existing.slice();
+          next[existingIdx] = hydrated;
+          setMessageArrayMeta(next, {
+            hasCodexReconnectCard:
+              existingMeta.hasCodexReconnectCard ||
+              hydrated.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
+            hasAutoResumeCard: false,
+            sortedUnique: true,
+            lastStreamingIndex:
+              hydrated.isStreaming === true
+                ? existingIdx
+                : existingMeta.lastStreamingIndex === existingIdx
+                  ? -1
+                  : existingMeta.lastStreamingIndex,
+            lastStreamingClientId:
+              hydrated.isStreaming === true
+                ? hydrated.clientId
+                : existingMeta.lastStreamingIndex === existingIdx
+                  ? undefined
+                  : existingMeta.lastStreamingClientId,
+          });
+          return next;
+        }
+      }
+    }
+  }
   const serverOrder = new Map(serverMsgs.map((message, index) => [message.clientId, index]));
   const serverByClientId = new Map(serverMsgs.map((message) => [message.clientId, message]));
   if (existing.length === 0) {
-    return collapseConsecutiveAutoResumeRows(
-      sortMessagesChronologically([...serverByClientId.values()], serverOrder, rowsOrder),
+    return markMergedArrayMeta(
+      collapseConsecutiveAutoResumeRows(
+        sortMessagesChronologically([...serverByClientId.values()], serverOrder, rowsOrder),
+      ),
     );
   }
   const existingByClientId = new Map<string, ChatMessage>();
@@ -17936,7 +18395,9 @@ function mergeMessages(
   const sameOrder =
     sorted.length === existing.length &&
     sorted.every((message, index) => message === existing[index]);
-  return !changed && sameOrder ? existing : collapseConsecutiveAutoResumeRows(sorted);
+  return markMergedArrayMeta(
+    !changed && sameOrder ? existing : collapseConsecutiveAutoResumeRows(sorted),
+  );
 }
 
 function mergeAuthoritativeRemoteWindow(
@@ -17953,27 +18414,24 @@ function sortMessagesChronologically(
   serverOrder: Map<string, number> = new Map(),
   rowsOrder: RemoteRowsOrder = 'oldest-first',
 ): ChatMessage[] {
-  return messages
-    .map((message, index) => ({ message, index }))
-    .sort((a, b) => {
-      const timeDiff = messageTime(a.message.createdAt) - messageTime(b.message.createdAt);
-      if (!Number.isNaN(timeDiff) && timeDiff !== 0) return timeDiff;
-      const rowidDiff = messageRowid(a.message) - messageRowid(b.message);
-      if (!Number.isNaN(rowidDiff) && rowidDiff !== 0) return rowidDiff;
-      const aServerOrder = serverOrder.get(a.message.clientId);
-      const bServerOrder = serverOrder.get(b.message.clientId);
-      if (
-        aServerOrder !== undefined &&
-        bServerOrder !== undefined &&
-        aServerOrder !== bServerOrder
-      ) {
-        return rowsOrder === 'oldest-first'
-          ? aServerOrder - bServerOrder
-          : bServerOrder - aServerOrder;
-      }
-      return a.index - b.index;
-    })
-    .map((item) => item.message);
+  const keyed = messages.map((message, index) => ({
+    message,
+    index,
+    time: messageTime(message.createdAt),
+    rowid: messageRowid(message),
+    order: serverOrder.get(message.clientId),
+  }));
+  keyed.sort((a, b) => {
+    const timeDiff = a.time - b.time;
+    if (!Number.isNaN(timeDiff) && timeDiff !== 0) return timeDiff;
+    const rowidDiff = a.rowid - b.rowid;
+    if (!Number.isNaN(rowidDiff) && rowidDiff !== 0) return rowidDiff;
+    if (a.order !== undefined && b.order !== undefined && a.order !== b.order) {
+      return rowsOrder === 'oldest-first' ? a.order - b.order : b.order - a.order;
+    }
+    return a.index - b.index;
+  });
+  return keyed.map((item) => item.message);
 }
 
 function oldestServerMessageIdForWindow(
@@ -18016,25 +18474,59 @@ function oldestMessageRow(
   rowsOrder: RemoteRowsOrder = 'oldest-first',
 ): Message | null {
   if (rows.length === 0) return null;
-  return (
-    rows
-      .map((message, index) => ({ message, index }))
-      .sort((a, b) => {
-        const timeDiff = messageTime(a.message.createdAt) - messageTime(b.message.createdAt);
-        if (!Number.isNaN(timeDiff) && timeDiff !== 0) return timeDiff;
-        const rowidDiff = messageRowid(a.message) - messageRowid(b.message);
-        if (!Number.isNaN(rowidDiff) && rowidDiff !== 0) return rowidDiff;
-        return rowsOrder === 'oldest-first' ? a.index - b.index : b.index - a.index;
-      })[0]?.message ?? null
-  );
+  let best = rows[0];
+  let bestTime = messageTime(best.createdAt);
+  let bestRowid = messageRowid(best);
+  let bestIndex = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const candidate = rows[i];
+    const time = messageTime(candidate.createdAt);
+    const rowid = messageRowid(candidate);
+    let cmp = 0;
+    const timeDiff = time - bestTime;
+    if (!Number.isNaN(timeDiff) && timeDiff !== 0) {
+      cmp = timeDiff;
+    } else {
+      const rowidDiff = rowid - bestRowid;
+      if (!Number.isNaN(rowidDiff) && rowidDiff !== 0) {
+        cmp = rowidDiff;
+      } else {
+        cmp = rowsOrder === 'oldest-first' ? i - bestIndex : bestIndex - i;
+      }
+    }
+    if (cmp < 0) {
+      best = candidate;
+      bestTime = time;
+      bestRowid = rowid;
+      bestIndex = i;
+    }
+  }
+  return best;
 }
 
 function oldestChatMessage(rows: ChatMessage[]): ChatMessage | null {
-  return (
-    rows
-      .filter((message) => Number.isFinite(messageTime(message.createdAt)))
-      .sort(compareMessageTimeline)[0] ?? null
-  );
+  let best: ChatMessage | null = null;
+  let bestTime = Number.POSITIVE_INFINITY;
+  let bestRowid = Number.NaN;
+  for (let i = 0; i < rows.length; i++) {
+    const candidate = rows[i];
+    const time = messageTime(candidate.createdAt);
+    if (!Number.isFinite(time)) continue;
+    const rowid = messageRowid(candidate);
+    if (best === null) {
+      best = candidate;
+      bestTime = time;
+      bestRowid = rowid;
+      continue;
+    }
+    const timeDiff = time - bestTime;
+    if (timeDiff < 0 || (timeDiff === 0 && !Number.isNaN(rowid - bestRowid) && rowid < bestRowid)) {
+      best = candidate;
+      bestTime = time;
+      bestRowid = rowid;
+    }
+  }
+  return best;
 }
 
 function serverMessagePageHasMore(rows: Message[], pageSize = 50): boolean {
@@ -18077,7 +18569,7 @@ function getRemoteReconciliationOverlapDecision(
 
 function messageTime(value: string | undefined): number {
   if (!value) return Number.POSITIVE_INFINITY;
-  const time = new Date(value).getTime();
+  const time = Date.parse(value);
   return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY;
 }
 
