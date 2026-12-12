@@ -11,16 +11,26 @@ import {
   selectIncomingShareUploadCandidates,
   useIncomingShareBatchForDestination,
   type IncomingShareBatch,
-  type useIncomingShareResolverHandoff,
+  type useIncomingShareRouteHandoff,
 } from './incomingShare';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
 import { useTranslation } from 'react-i18next';
 
+interface PendingShare {
+  batch: IncomingShareBatch;
+  handoff?: ReturnType<typeof useIncomingShareRouteHandoff>;
+}
+
+function releasePendingShare({ batch, handoff }: PendingShare) {
+  if (handoff?.mounted) handoff.pending = batch;
+  else abandonIncomingShareBatch(batch.id, batch.payloads, batch.destination);
+}
+
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
-  resolverHandoff?: ReturnType<typeof useIncomingShareResolverHandoff>;
+  shareRouteHandoff?: ReturnType<typeof useIncomingShareRouteHandoff>;
   canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
@@ -41,28 +51,25 @@ export function useIncomingShareComposer(options: {
   const pendingCount = options.getPendingUploadCount();
   const selectedDeviceId = options.deviceSelection?.selectedId;
   const selectDevice = options.deviceSelection?.select;
-  const pendingBatch = useRef<IncomingShareBatch | null>(null);
+  const pendingBatch = useRef<PendingShare | null>(null);
+  const handoff = options.shareRouteHandoff;
 
   useEffect(() => {
     const previous = pendingBatch.current;
-    const currentDestinations = typeof latest.current.destination === 'string'
-      ? [latest.current.destination]
-      : latest.current.destination;
-    if (previous?.destination && !currentDestinations.includes(previous.destination)) {
+    const current = latest.current.destination;
+    if (previous?.batch.destination && !(typeof current === 'string' ? [current] : current).includes(previous.batch.destination)) {
       pendingBatch.current = null;
-      abandonIncomingShareBatch(previous.id, previous.payloads, previous.destination);
+      releasePendingShare(previous);
     }
-    if (focused) pendingBatch.current = batch;
-  }, [batch, destinationKey, focused]);
+    if (!focused) return;
+    pendingBatch.current = batch ? { batch, handoff } : null;
+    if (handoff && batch && handoff.pending?.payloads === batch.payloads) handoff.pending = null;
+  }, [batch, destinationKey, focused, handoff]);
 
   useEffect(() => () => {
-    const abandoned = pendingBatch.current;
+    const previous = pendingBatch.current;
     pendingBatch.current = null;
-    if (abandoned && abandoned.destination !== latest.current.canonicalRedirect?.current) {
-      const handoff = latest.current.resolverHandoff;
-      if (handoff?.resolving) handoff.pending = abandoned;
-      else abandonIncomingShareBatch(abandoned.id, abandoned.payloads, abandoned.destination);
-    }
+    if (previous && previous.batch.destination !== latest.current.canonicalRedirect?.current) releasePendingShare(previous);
   }, []);
 
   useEffect(() => {
@@ -97,7 +104,7 @@ export function useIncomingShareComposer(options: {
       }
     }
     if (!consumed) return;
-    if (pendingBatch.current === batch) pendingBatch.current = null;
+    if (pendingBatch.current?.batch === batch) pendingBatch.current = null;
     const text = incomingShareText(batch.payloads);
     if (text) target.appendText(text);
     if (selection.candidates.length) target.enqueueUploads(selection.candidates.map((candidate, index) => ({

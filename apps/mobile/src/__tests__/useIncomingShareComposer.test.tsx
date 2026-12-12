@@ -250,6 +250,17 @@ it('keeps the native share recoverable when clearing fails and the composer beco
   expect(slot).toEqual([]);
 });
 
+it('retains the same pending destination when another route alias is added or removed', () => {
+  const ack = share();
+  act(() => root.render(<Composer ready={false} />));
+  act(() => root.render(<Composer destination={['chosen', 'alias']} ready={false} />));
+  act(() => root.render(<Composer ready={false} />));
+  expect(ack).not.toHaveBeenCalled();
+  act(() => root.render(<Composer />));
+  expect(ack).toHaveBeenCalledOnce();
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('abandons an unclaimed share when switching tasks in place or unmounting', () => {
   const discardSecond = vi.fn();
   const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'locked-switch', {

@@ -13,7 +13,7 @@ import {
   subscribeRemoteResourceCache,
 } from '@/device-link/remoteResourceCache';
 import { resolveCompanionEntrySessionId } from './companionHomeResolution';
-import { incomingShareDestination, retargetIncomingShareDestination, useIncomingShareResolverHandoff } from './incomingShare';
+import { incomingShareDestination, retargetIncomingShareDestination, useIncomingShareRouteHandoff } from './incomingShare';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
@@ -55,7 +55,7 @@ export interface SessionTaskChrome {
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
   resolvedSessionId?: string;
-  resolverHandoff: ReturnType<typeof useIncomingShareResolverHandoff>;
+  shareRouteHandoff: ReturnType<typeof useIncomingShareRouteHandoff>;
 }
 
 export function SessionTaskLayout({ children }: {
@@ -185,9 +185,8 @@ export function SessionTaskLayout({ children }: {
       })
     : sessionId;
   const needsCompanionCanonicalLookup = entrySessionId === null;
-  const resolverHandoff = useIncomingShareResolverHandoff(
+  const shareRouteHandoff = useIncomingShareRouteHandoff(
     JSON.stringify([authOwner.generation, linkedDeviceId, sessionId, routeResourceCollectionId, routeResourceKind, routeResourceId]),
-    needsCompanionCanonicalLookup,
   );
   const activeSessionId = entrySessionId ?? sessionId;
   const activeDeviceId = pinnedLegacyHistory ? pinnedLegacyHistoryDeviceId : (companionHomeTarget?.deviceId || deviceId);
@@ -485,7 +484,7 @@ export function SessionTaskLayout({ children }: {
               <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
                 prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
             {children({
-              resolverHandoff,
+              shareRouteHandoff,
               beforeSessionSwitchRef,
               deferSendNavigationRef,
               newSessionActionRef,

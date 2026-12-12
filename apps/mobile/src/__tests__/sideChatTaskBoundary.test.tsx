@@ -889,13 +889,17 @@ describe('side chat task lifecycle', () => {
   });
 
 
-  it.each(['resource', 'task', 'corrected', 'exit', 'switch'])('keeps an assigned share through a mounted composer to resolver transition: %s', outcome => {
+  it.each([
+    'resource', 'task', 'corrected', 'exit', 'switch',
+    'background-resource', 'background-task', 'background-exit', 'background-switch',
+    'background-corrected', 'background-multiple', 'background-resolver',
+  ])('keeps an assigned share through a mounted composer transition: %s', outcome => {
     setMobileAuthOwner('share-owner');
     try {
       const ack = vi.fn();
       const discard = vi.fn();
       const enqueueUploads = vi.fn();
-      const resource = outcome === 'task' ? undefined : { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+      const resource = outcome.endsWith('task') ? undefined : { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
       const dest = (device: string, session: string) => incomingShareDestination(device, session, resource);
       const batch = stageIncomingShareBatch([
         { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
@@ -908,7 +912,7 @@ describe('side chat task lifecycle', () => {
       function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
         useIncomingShareComposer({
           destination: dest(state.companionHomeTarget!.deviceId, chrome.resolvedSessionId ?? state.route.sessionId),
-          resolverHandoff: chrome.resolverHandoff,
+          shareRouteHandoff: chrome.shareRouteHandoff,
           ready, attachmentCount: 0, getPendingUploadCount: () => 0, onError: vi.fn(), appendText: vi.fn(), enqueueUploads,
         });
         return null;
@@ -919,13 +923,23 @@ describe('side chat task lifecycle', () => {
       };
       open('a', 'old');
       expect(state.gateCalls).toHaveLength(1);
-      open('b');
-      expect(state.resolverCalls).toHaveLength(1);
+      state.setParams.mockClear();
+      const background = outcome.startsWith('background-');
+      if (background) {
+        state.focused = false;
+        open('a', 'old');
+      }
+      const lookup = !background || outcome === 'background-resolver';
+      open('b', lookup ? undefined : 'new');
+      expect(state.resolverCalls).toHaveLength(lookup ? 1 : 0);
+      if (outcome === 'background-resolver') act(() => state.resolverCalls[0]!.onResolved('new'));
+      if (outcome === 'background-multiple') open('c', 'final');
+      expect(state.setParams).not.toHaveBeenCalled();
       expect(discard).not.toHaveBeenCalled();
       expect(ack).not.toHaveBeenCalled();
       expect(currentIncomingShareBatch()?.destination).toBe(dest('a', 'old'));
-      if (outcome === 'exit' || outcome === 'switch') {
-        if (outcome === 'exit') act(() => root.render(null));
+      if (outcome.endsWith('exit') || outcome.endsWith('switch')) {
+        if (outcome.endsWith('exit')) act(() => root.render(null));
         else {
           state.route = { deviceId: 'c', sessionId: 'unrelated' };
           open('c', 'unrelated');
@@ -936,7 +950,10 @@ describe('side chat task lifecycle', () => {
         return;
       }
       ready = true;
-      if (outcome === 'corrected') open('a', 'old');
+      state.focused = true;
+      if (outcome.endsWith('corrected')) open('a', 'old');
+      else if (outcome === 'background-multiple') open('c', 'final');
+      else if (background) open('b', 'new');
       else act(() => state.resolverCalls[0]!.onResolved('new'));
       expect(discard).not.toHaveBeenCalled();
       expect(ack).toHaveBeenCalledOnce();

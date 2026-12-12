@@ -385,16 +385,16 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   return true;
 }
 
-export function useIncomingShareResolverHandoff(routeKey: string, resolving: boolean) {
+export function useIncomingShareRouteHandoff(routeKey: string) {
   const handoff = useMemo(() => ({
     routeKey,
-    resolving: false,
+    mounted: false,
     pending: null as IncomingShareBatch | null,
   }), [routeKey]);
   useLayoutEffect(() => {
-    handoff.resolving = resolving;
-    if (!resolving) handoff.pending = null;
-  }, [handoff, resolving]);
+    handoff.mounted = true;
+    return () => { handoff.mounted = false; };
+  }, [handoff]);
   useEffect(() => () => {
     const batch = handoff.pending;
     handoff.pending = null;
