@@ -65,6 +65,7 @@ export class DesktopCaptureWindow {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   private captureSession: Session | null = null;
+  private readonly retiring = new Set<Electron.WebContents>();
   private get url(): string {
     const base = DESKTOP_CAPTURE_VITE_DEV_SERVER_URL
       ? new URL('index.html', DESKTOP_CAPTURE_VITE_DEV_SERVER_URL).href
@@ -89,17 +90,24 @@ export class DesktopCaptureWindow {
     }
   }
 
+  private sentByMainFrameOf(owner: Electron.WebContents | null, event: IpcMainInvokeEvent): boolean {
+    return (
+      owner !== null &&
+      !owner.isDestroyed() &&
+      event.sender === owner &&
+      event.senderFrame === owner.mainFrame &&
+      event.senderFrame?.parent === null &&
+      event.senderFrame.url === this.url
+    );
+  }
+
   assertSender(event: IpcMainInvokeEvent): void {
-    const owner = this.contents;
-    if (
-      !owner ||
-      owner.isDestroyed() ||
-      event.sender !== owner ||
-      event.senderFrame !== owner.mainFrame ||
-      event.senderFrame?.parent !== null ||
-      event.senderFrame.url !== this.url
-    )
+    if (!this.sentByMainFrameOf(this.contents, event))
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture process');
+  }
+
+  retiringSender(event: IpcMainInvokeEvent): boolean {
+    return this.retiring.has(event.sender) && this.sentByMainFrameOf(event.sender, event);
   }
 
   registered(event: IpcMainInvokeEvent): void {
@@ -300,7 +308,22 @@ export class DesktopCaptureWindow {
         contents = null;
       }
       if (contents && !contents.isDestroyed()) {
-        beforeDestroy(contents, destroy);
+        const retired = contents;
+        const forget = () => {
+          this.retiring.delete(retired);
+        };
+        this.retiring.add(retired);
+        retired.once('destroyed', forget);
+        try {
+          beforeDestroy(retired, () => {
+            forget();
+            destroy();
+          });
+        } catch (error) {
+          forget();
+          destroy();
+          throw error;
+        }
         return;
       }
     }
