@@ -31,6 +31,7 @@ export interface DesktopSshAccessControllerLinkPorts {
   peer(deviceId: string): SshAccessControllerPeer | null;
   backgroundInvoke(deviceId: string, channel: string, args: unknown[]): Promise<LinkInvokeResult>;
   streamInvoke(deviceId: string, channel: string, args: unknown[]): Promise<LinkInvokeResult>;
+  onLinkClosed(deviceId: string, listener: () => void): () => void;
   notifyChanged(): void;
 }
 
@@ -71,6 +72,7 @@ export function createDesktopSshAccessController(link: DesktopSshAccessControlle
     generateKeyPair: (comment) => generateOpenSshEd25519KeyPair(comment),
     tunnels: createSshTunnelForwarders({
       invoke: (deviceId, request) => link.streamInvoke(deviceId, SSH_TUNNEL_CHANNEL, [request]),
+      onLinkClosed: (deviceId, listener) => link.onLinkClosed(deviceId, listener),
       log: createLogger('ssh-tunnel'),
     }),
     onChanged: notify,

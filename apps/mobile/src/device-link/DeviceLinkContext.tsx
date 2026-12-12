@@ -68,13 +68,11 @@ import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
-  DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
-  DL_REMOTE_TERMINAL_CHANNEL,
   DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
-  FILE_PEER_CHANNEL,
+  isBestEffortTeardownInvoke,
   PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
@@ -2819,11 +2817,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
               return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, requestChannel));
             }
           }
-          const isBestEffortTeardown =
-            (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close')
-            || (requestChannel === DL_VOICE_CALL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'end')
-            || (requestChannel === DL_REMOTE_TERMINAL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'close');
-          if (isBestEffortTeardown) {
+          if (isBestEffortTeardownInvoke(requestChannel, requestArgs)) {
             if (client.needsLinkRecovery(deviceId)) {
               throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
             }

@@ -27,7 +27,10 @@ let forwarders: SshTunnelForwarders;
 let requests: SshTunnelRequest[];
 let closed: Deferred;
 let holdOpens: Deferred | null;
-let opensSeen: { count: number; reached: Deferred } | null;
+let holdOpenReply: { ready: Deferred; release: Deferred } | null;
+let opensSeen: { count: number; target: number; reached: Deferred } | null;
+let linkClosedListeners: Map<string, Set<() => void>>;
+let emitLinkClosed: (deviceId: string) => void;
 
 async function serve(onSocket: (socket: net.Socket) => void): Promise<number> {
   const server = net.createServer((socket) => {
@@ -69,7 +72,12 @@ beforeEach(() => {
   requests = [];
   closed = deferred();
   holdOpens = null;
+  holdOpenReply = null;
   opensSeen = null;
+  linkClosedListeners = new Map();
+  emitLinkClosed = (deviceId: string) => {
+    for (const listener of [...(linkClosedListeners.get(deviceId) ?? [])]) listener();
+  };
   target = createSshTunnelTarget({
     access: { tunnelPort: async () => sshdPort, tunnelAllowed: () => true, subscribe: () => () => undefined },
     connect: connectSshTunnelLoopback,
@@ -78,16 +86,33 @@ beforeEach(() => {
   forwarders = createSshTunnelForwarders({
     invoke: async (deviceId, request) => {
       requests.push(request);
-      if (request.action === 'open' && opensSeen && ++opensSeen.count === SSH_TUNNEL_MAX_PER_CONTROLLER) opensSeen.reached.resolve();
+      if (request.action === 'open' && opensSeen && ++opensSeen.count === opensSeen.target) opensSeen.reached.resolve();
       if (request.action === 'open' && holdOpens) await holdOpens.promise;
       try {
         if (deviceId !== DEVICE) throw new Error('[SSH_TUNNEL_UNAVAILABLE] unknown device');
-        return { ok: true as const, result: JSON.parse(JSON.stringify(await target.handle(CONTROLLER, request))) };
+        const result = JSON.parse(JSON.stringify(await target.handle(CONTROLLER, request)));
+        if (request.action === 'open' && holdOpenReply) {
+          holdOpenReply.ready.resolve();
+          await holdOpenReply.release.promise;
+        }
+        return { ok: true as const, result };
       } catch (error) {
         return { ok: false as const, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : String(error) } };
       } finally {
         if (request.action === 'close') closed.resolve();
       }
+    },
+    onLinkClosed: (deviceId, listener) => {
+      let bucket = linkClosedListeners.get(deviceId);
+      if (!bucket) {
+        bucket = new Set();
+        linkClosedListeners.set(deviceId, bucket);
+      }
+      bucket.add(listener);
+      return () => {
+        bucket.delete(listener);
+        if (bucket.size === 0) linkClosedListeners.delete(deviceId);
+      };
     },
     log,
   });
@@ -95,6 +120,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   holdOpens?.resolve();
+  holdOpenReply?.release.resolve();
   forwarders.retain(() => false);
   target.dispose();
   for (const socket of sockets) socket.destroy();
@@ -118,6 +144,7 @@ describe('SSH tunnel forwarder: a local port that reaches the device\'s sshd thr
     client.end();
     await closed.promise;
     expect(target.openCount()).toBe(0);
+    expect(linkClosedListeners.size).toBe(0);
   });
 
   it('passes the sshd greeting and its end of stream to the local ssh client', async () => {
@@ -158,7 +185,7 @@ describe('SSH tunnel forwarder: a local port that reaches the device\'s sshd thr
   it('accepts at most four connections per device and ends them all when the forwarder stops', async () => {
     sshdPort = await serve((socket) => socket.pipe(socket));
     holdOpens = deferred();
-    opensSeen = { count: 0, reached: deferred() };
+    opensSeen = { count: 0, target: SSH_TUNNEL_MAX_PER_CONTROLLER, reached: deferred() };
     const port = await forwarders.ensure(DEVICE, null);
     const held = await Promise.all(Array.from({ length: SSH_TUNNEL_MAX_PER_CONTROLLER }, () => connect(port)));
     await opensSeen.reached.promise;
@@ -169,5 +196,55 @@ describe('SSH tunnel forwarder: a local port that reaches the device\'s sshd thr
     forwarders.retain(() => false);
     await Promise.all(ends);
     holdOpens.resolve();
+  });
+
+  it('drops active tunnels on link close without invoking close, read or write, while keeping the listener bound for later ssh sessions', async () => {
+    sshdPort = await serve((socket) => socket.pipe(socket));
+    const port = await forwarders.ensure(DEVICE, null);
+    const client = await connect(port);
+    const probe = Buffer.from('hello');
+    const echoed = collect(client, probe.length);
+    client.write(probe);
+    expect((await echoed).equals(probe)).toBe(true);
+
+    emitLinkClosed(OTHER);
+    expect(linkClosedListeners.get(DEVICE)?.size).toBe(1);
+
+    const beforeCloseCount = requests.length;
+    const clientClosed = new Promise<void>((resolve) => client.once('close', () => resolve()));
+    emitLinkClosed(DEVICE);
+    target.controllerGone(CONTROLLER);
+    client.write('after-close');
+    await clientClosed;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(requests.slice(beforeCloseCount)).toEqual([]);
+    expect(linkClosedListeners.size).toBe(0);
+    expect(forwarders.port(DEVICE)).toBe(port);
+
+    const next = await connect(port);
+    const nextEcho = collect(next, probe.length);
+    next.write(probe);
+    expect((await nextEcho).equals(probe)).toBe(true);
+    next.end();
+    await closed.promise;
+    expect(target.openCount()).toBe(0);
+  });
+
+  it('aborts an in-flight tunnel open on link close without issuing remote close or data invokes', async () => {
+    sshdPort = await serve((socket) => socket.pipe(socket));
+    holdOpenReply = { ready: deferred(), release: deferred() };
+    const port = await forwarders.ensure(DEVICE, null);
+    const client = await connect(port);
+    await holdOpenReply.ready.promise;
+
+    const clientClosed = once(client, 'close');
+    emitLinkClosed(DEVICE);
+    await clientClosed;
+    holdOpenReply.release.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(requests.map((request) => request.action)).toEqual(['open']);
+    expect(linkClosedListeners.size).toBe(0);
   });
 });
