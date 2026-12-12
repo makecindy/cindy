@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   effectiveAgentDeviceId,
@@ -14,7 +14,15 @@ import {
   sessionAgentRunsOnOtherComputer,
   supportsMobileSessionAgentSwitch,
 } from '@/session/sessionAgentSwitch';
+import {
+  isAgentSwitchSuperseded,
+  isModelSetSuperseded,
+  reconcileFailedAgentSwitch,
+  reconcileImmediateAgentSwitch,
+  recoverOptimisticControlPatch,
+} from '@/session/sessionModelSwitchControl';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
+import type { RemoteSession } from '@/session/types';
 
 describe('mobile session Agent switch contract', () => {
   it('normalizes only the public pending intent fields', () => {
@@ -294,5 +302,211 @@ describe('composer model pill copy (aligned with desktop §1.1)', () => {
     },
   ])('$name', ({ input, expected }) => {
     expect(resolveComposerModelPillCopy({ ...input, labels })).toEqual(expected);
+  });
+});
+
+describe('session model switch reconciliation and superseded guards', () => {
+  const baseSession = (patch: Partial<RemoteSession> = {}): RemoteSession => ({
+    id: 's1',
+    userId: 'u1',
+    title: 'Task',
+    workingDir: '/repo',
+    workspaceKind: 'project',
+    model: 'claude-sonnet-4-6',
+    providerId: 'anthropic',
+    effort: 'medium',
+    permissionMode: 'auto',
+    fastMode: false,
+    status: 'active',
+    agentKind: 'cc',
+    userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...patch,
+  });
+
+  it('detects superseded responses from setModel and switchSessionAgent', () => {
+    expect(isModelSetSuperseded({ deferred: false, superseded: true })).toBe(true);
+    expect(isModelSetSuperseded({ deferred: false, superseded: false })).toBe(false);
+    expect(isModelSetSuperseded(undefined)).toBe(false);
+    expect(isAgentSwitchSuperseded({ switched: false, sameEngineSuperseded: true })).toBe(true);
+    expect(isAgentSwitchSuperseded({ switched: false, superseded: true })).toBe(true);
+    expect(isAgentSwitchSuperseded({ switched: true, deferred: false })).toBe(false);
+  });
+
+  it('commits authoritative new model fields when immediate switch settles without reverting to the old model', async () => {
+    const applied: Array<Partial<RemoteSession>> = [];
+    const requestReseed = vi.fn();
+    await reconcileImmediateAgentSwitch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      target: {
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+        agentDeviceId: 'studio-mac',
+      },
+      maker: {
+        getSession: async () => baseSession({
+          agentKind: 'codex',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+          agentDeviceId: 'studio-mac',
+          modelGroupBinding: null,
+        }),
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { applied.push(patch); },
+        requestReseed,
+      },
+      isCurrent: () => true,
+    });
+
+    expect(requestReseed).not.toHaveBeenCalled();
+    expect(applied).toEqual([
+      expect.objectContaining({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+        agentDeviceId: 'studio-mac',
+        modelGroupBinding: null,
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+      }),
+    ]);
+  });
+
+  it('falls back to target model fields and requests reseed when immediate switch getSession fails', async () => {
+    const applied: Array<Partial<RemoteSession>> = [];
+    const requestReseed = vi.fn();
+    await reconcileImmediateAgentSwitch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      target: {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        effort: 'max',
+        fastMode: false,
+      },
+      maker: {
+        getSession: async () => { throw new Error('timeout'); },
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { applied.push(patch); },
+        requestReseed,
+      },
+      isCurrent: () => true,
+    });
+
+    expect(requestReseed).toHaveBeenCalledWith('dev-1');
+    expect(applied).toEqual([
+      {
+        agentKind: 'cc',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        effort: 'max',
+        fastMode: false,
+        modelGroupBinding: null,
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+      },
+    ]);
+  });
+
+  it('drops immediate switch reconciliation when superseded by a newer local write', async () => {
+    const applySessionPatch = vi.fn();
+    const requestReseed = vi.fn();
+    await reconcileImmediateAgentSwitch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      target: { targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai' },
+      maker: {
+        getSession: async () => baseSession({ agentKind: 'codex', model: 'gpt-5.4' }),
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: { applySessionPatch, requestReseed },
+      isCurrent: () => false,
+    });
+
+    expect(applySessionPatch).not.toHaveBeenCalled();
+    expect(requestReseed).not.toHaveBeenCalled();
+  });
+
+  it('refetches authoritative session model and modelGroupBinding when setModel is superseded', async () => {
+    const applied: Array<Partial<RemoteSession>> = [];
+    const hostBinding: NonNullable<RemoteSession['modelGroupBinding']> = {
+      selection: { type: 'route', id: 'grp-1' },
+      routeName: 'Smart Route',
+      autoSwitch: true,
+    };
+    await recoverOptimisticControlPatch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      optimisticPatch: {
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+        modelGroupBinding: null,
+      },
+      rollbackPatch: {
+        model: 'old-model',
+        providerId: 'old-provider',
+        effort: 'low',
+        fastMode: false,
+        modelGroupBinding: hostBinding,
+      },
+      recover: 'refetch',
+      maker: {
+        getSession: async () => baseSession({
+          model: 'authoritative-host-model',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+          modelGroupBinding: hostBinding,
+        }),
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { applied.push(patch); },
+      },
+    });
+
+    expect(applied).toEqual([
+      {
+        model: 'authoritative-host-model',
+        providerId: 'anthropic',
+        effort: 'medium',
+        fastMode: false,
+        modelGroupBinding: hostBinding,
+      },
+    ]);
+  });
+
+  it('reconciles failed switch with authoritative session fields and falls back when RPC fails', async () => {
+    const applied: Array<Partial<RemoteSession>> = [];
+    await reconcileFailedAgentSwitch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      fallbackPatch: { agentSwitchIntent: null, pluginEngineSwitchIntent: null },
+      maker: {
+        getSession: async () => { throw new Error('offline'); },
+        getSessionAgentSwitchIntent: async () => { throw new Error('offline'); },
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { applied.push(patch); },
+      },
+      isCurrent: () => true,
+    });
+    expect(applied).toEqual([{ agentSwitchIntent: null, pluginEngineSwitchIntent: null }]);
   });
 });

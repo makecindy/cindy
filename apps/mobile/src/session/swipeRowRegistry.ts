@@ -54,6 +54,7 @@ export function createSwipeRowRegistry(): SwipeRowRegistry {
 
 export interface LatestWriteGuard {
   begin(key: string, fields: readonly string[], observeFields?: readonly string[]): { isLatest(): boolean };
+  captureSnapshot(key: string, fields: readonly string[]): { staleFields(): string[] };
 }
 
 export function createLatestWriteGuard(): LatestWriteGuard {
@@ -72,6 +73,17 @@ export function createLatestWriteGuard(): LatestWriteGuard {
       });
       return {
         isLatest: () => [...mine, ...observed].every(([slot, seq]) => seqs.get(slot) === seq),
+      };
+    },
+    captureSnapshot(key, fields) {
+      const captured = fields.map((field) => {
+        const slot = `${key} ${field}`;
+        return [field, slot, seqs.get(slot)] as const;
+      });
+      return {
+        staleFields: () => captured
+          .filter(([, slot, seq]) => seqs.get(slot) !== seq)
+          .map(([field]) => field),
       };
     },
   };

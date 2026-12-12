@@ -2714,3 +2714,50 @@ it('updates already-cached primary capabilities when refreshed capabilities arri
   await renderSheet({ hasFastMode: true });
   expect(test.view.options.fastCapable).toBe(true);
 });
+
+it('shows visible failure feedback and keeps the sheet open when selection callbacks resolve to false', async () => {
+  const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const onSelectGroup = vi.fn(async () => false);
+  const onSelectPlugin = vi.fn(async () => false);
+  const { onClose } = await mount(onSelect, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [{ id: 'smart-1', title: 'Smart', subtitle: '2 sources', selected: false }],
+        onSelect: onSelectGroup,
+      },
+      pluginEngines: {
+        engines: [{
+          key: 'demo-plugin:demo',
+          providerId: 'acp-plugin:demo-plugin:demo',
+          name: 'Demo Engine',
+          availability: { state: 'available' as const },
+          models: [{ id: 'demo-1', displayName: 'Demo 1', efforts: ['medium' as const], defaultEffort: 'medium' as const }],
+          permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+          defaultPermissionMode: 'ask',
+        }],
+        active: null,
+        onSelect: onSelectPlugin,
+      },
+    },
+  });
+
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.modelGroups.onSelect('smart-1'));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.pluginEngines.onSelect(test.view.pluginEngines.groups[0].rows[0]));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.view.error).toBeNull();
+});

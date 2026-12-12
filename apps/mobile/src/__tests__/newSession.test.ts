@@ -3268,4 +3268,63 @@ describe('xAI Grok fallback-only default selection on mobile', () => {
       effort: 'high',
     });
   });
+
+  it('preserves explicit and cross-harness new-session model selections across transient catalog refreshes', () => {
+    const auto = 'auto/group-1';
+    const provider = (id: string, source: 'organization' | 'builtin', models: string[]) => ({
+      id,
+      name: id,
+      source,
+      connected: true,
+      agents: ['pi', 'claude-code'],
+      auth: { method: 'apiKey' },
+      routing: { pi: {}, 'claude-code': {} },
+      models: {
+        pi: models.map((m) => ({ id: m, name: m, efforts: ['medium', 'high'], defaultEffort: 'medium', contextWindow: 100_000 })),
+        'claude-code': [],
+      },
+    }) as unknown as ProviderModelRow['provider'];
+    const poolNew = provider('pool-new', 'organization', [auto]);
+    const poolOld = provider('pool-old', 'organization', []);
+    const piRows: ProviderModelRow[] = [{
+      provider: poolNew,
+      model: { id: auto, displayName: auto, efforts: ['medium', 'high'], defaultEffort: 'medium', contextWindow: 100_000 },
+    }];
+    const fresh: DeviceProvidersPayload = { providers: [poolNew, poolOld] };
+    const explicitAutoDraft = newSessionDraft({
+      agentKind: 'pi',
+      model: auto,
+      providerId: 'pool-old',
+      effort: 'high',
+      fastMode: true,
+    });
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, [], fresh, {
+        rowsAgentKind: 'claude-code',
+        explicitModel: auto,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, piRows, fresh, {
+        rowsAgentKind: 'pi',
+        explicitModel: auto,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, [], fresh, {
+        rowsAgentKind: 'pi',
+        catalogLoading: true,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, piRows, fresh, {
+        rowsAgentKind: 'pi',
+        explicitModel: null,
+      }),
+    ).toMatchObject({ model: auto, providerId: 'pool-new' });
+  });
 });

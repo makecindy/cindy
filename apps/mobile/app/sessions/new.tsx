@@ -1713,8 +1713,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
 
   useEffect(() => {
     if (!deviceProviders.ready) return;
-    setDraft((current) => reconcileNewSessionCatalogDraft(current, modelRows, deviceProviders));
-  }, [deviceProviders.ready, deviceProviders.providers, deviceProviders.modelVisibilityOverrides, modelRows]);
+    setDraft((current) => reconcileNewSessionCatalogDraft(current, modelRows, deviceProviders, {
+      rowsAgentKind: draft.agentKind,
+      explicitModel: explicitProviderModelSelectionRef.current,
+      catalogLoading: deviceProviders.loading,
+    }));
+  }, [deviceProviders.ready, deviceProviders.loading, deviceProviders.providers, deviceProviders.modelVisibilityOverrides, draft.agentKind, modelRows]);
   const draftContent = useMemo(
     () => ({ attachmentCount: attachments.length + pendingUploads.length }),
     [attachments.length, pendingUploads.length],

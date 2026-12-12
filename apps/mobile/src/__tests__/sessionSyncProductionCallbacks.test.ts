@@ -9,6 +9,8 @@ import { runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
+import { createLatestWriteGuard } from '@/session/swipeRowRegistry';
+import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
 import {
   bridgeLatestMessagePage,
@@ -122,7 +124,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
     historyView: { snapshot: { ready: false }, view: { refresh: async (): Promise<void> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
-    remoteSessionStore: store, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
+    remoteSessionStore: store, sessionMetaWriteGuard: createLatestWriteGuard(), SESSION_MODEL_SELECTION_FIELDS, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
@@ -592,6 +594,23 @@ describe('production session recovery callbacks', () => {
     await newer;
     expect(f.state.historyLoading).toBe(false);
     expect(f.store.mergeEarlierMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences stale in-flight getSession metadata against model writes started while metadata was loading', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.begin('s1', ['model', 'providerId', 'modelGroupBinding']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith(
+      'd1',
+      'test',
+      session,
+      { preserveFields: ['model', 'providerId', 'modelGroupBinding'] },
+    );
   });
 });
 

@@ -2289,17 +2289,21 @@ function UnifiedModelPickerSheetBody(
           modelId: mergedHit.candidate.model,
         };
         if (modelGroupOptions?.onPickMerged) {
-          if ((await modelGroupOptions.onPickMerged(mergedHit.route.id, concreteConfig)) !== false && isCurrent()) {
-            p.onClose();
-          }
+          const applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, concreteConfig);
+          if (!isCurrent()) return;
+          if (applied !== false) p.onClose();
+          else setError(t("models.unified.saveFailed"));
           return;
         }
         const applied = await p.unified.onSelect(concreteConfig, {
           deviceId: mergedHit.candidate.agentDeviceId ?? null,
         });
-        if (applied && isCurrent()) {
+        if (!isCurrent()) return;
+        if (applied) {
           modelGroupOptions?.onAttach?.(mergedHit.route.id);
           p.onClose();
+        } else {
+          setError(t("models.unified.saveFailed"));
         }
         return;
       }
@@ -2307,9 +2311,13 @@ function UnifiedModelPickerSheetBody(
         row.config,
         { deviceId: row.remoteDevice?.deviceId ?? null },
       ];
-      if ((await p.unified.onSelect(config, source)) && isCurrent()) {
+      const applied = await p.unified.onSelect(config, source);
+      if (!isCurrent()) return;
+      if (applied) {
         modelGroupOptions?.onAttach?.(null);
         p.onClose();
+      } else {
+        setError(t("models.unified.saveFailed"));
       }
     });
   };
@@ -2327,7 +2335,9 @@ function UnifiedModelPickerSheetBody(
     if (!modelGroupOptions) return;
     void transact(async (isCurrent) => {
       const applied = await modelGroupOptions.onSelect(id);
-      if (applied !== false && isCurrent()) p.onClose();
+      if (!isCurrent()) return;
+      if (applied !== false) p.onClose();
+      else setError(t("models.unified.saveFailed"));
     });
   };
   const rowEffortOptions = modelGroupOptions?.rowEffort;
@@ -2427,6 +2437,8 @@ function UnifiedModelPickerSheetBody(
           return next;
         });
         if (effort === undefined) p.onClose();
+      } else if (applied === false && isCurrent()) {
+        setError(t("models.unified.saveFailed"));
       }
     });
   };
@@ -2515,6 +2527,8 @@ function UnifiedModelPickerSheetBody(
           });
           setPluginTarget((current) => (current ? { ...current, effort: nextEffort } : current));
           setNotice(savedNotice);
+        } else if (applied === false && isCurrent()) {
+          setError(t("models.unified.saveFailed"));
         }
       });
       return;
@@ -2559,8 +2573,10 @@ function UnifiedModelPickerSheetBody(
           !(await (p.unified.onConfigure ?? p.unified.onSelect)(
             ...(boundRoute(row, config) ?? [config, { deviceId: remoteDevice.deviceId }]),
           ))
-        )
+        ) {
+          if (isCurrent()) setError(t("models.unified.saveFailed"));
           return;
+        }
         if (!isCurrent()) return;
         if (rememberRemote) {
           rememberRemoteParameters(
@@ -2632,7 +2648,10 @@ function UnifiedModelPickerSheetBody(
           : row.selected
             ? selection
             : undefined;
-      if (previousConfig && !(await apply(config))) return;
+      if (previousConfig && !(await apply(config))) {
+        if (isCurrent()) setError(t("models.unified.saveFailed"));
+        return;
+      }
       if (!isCurrent()) return;
       try {
         const enginePrefStored = routedEnginePrefIdentity(row.entry);
@@ -3461,7 +3480,9 @@ function UnifiedModelPickerSheetBody(
         onSelect: () => {
           void transact(async (isCurrent) => {
             const applied = await fallbackOption.onSelect();
-            if (applied !== false && isCurrent()) p.onClose();
+            if (!isCurrent()) return;
+            if (applied !== false) p.onClose();
+            else setError(t("models.unified.saveFailed"));
           });
         },
       }
@@ -3496,9 +3517,12 @@ function UnifiedModelPickerSheetBody(
                   modelId: wireModelId,
                   ...(isPluginEngineEffort(row.config.effort) ? { effort: row.config.effort } : {}),
                 });
-                if (applied !== false && isCurrent()) {
+                if (!isCurrent()) return;
+                if (applied !== false) {
                   modelGroupOptions?.onAttach?.(null);
                   p.onClose();
+                } else {
+                  setError(t("models.unified.saveFailed"));
                 }
               });
             },

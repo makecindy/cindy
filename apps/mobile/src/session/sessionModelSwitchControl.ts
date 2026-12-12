@@ -1,0 +1,187 @@
+import { mobileAgentVendor, sessionAgentSwitchIntentPatch, type MobileSessionAgentKind } from './sessionAgentSwitch';
+import type { RemoteSession } from './types';
+
+export const SESSION_MODEL_SELECTION_FIELDS = [
+  'agentKind',
+  'model',
+  'providerId',
+  'effort',
+  'fastMode',
+  'agentDeviceId',
+  'agentSwitchIntent',
+  'pluginEngineSwitchIntent',
+  'modelGroupBinding',
+] as const;
+
+export interface SessionModelSwitchStorePort {
+  applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void;
+  requestReseed(deviceId: string): void;
+}
+
+export interface SessionModelSwitchMakerPort {
+  getSession(sessionId: string): Promise<RemoteSession>;
+  getSessionAgentSwitchIntent(sessionId: string): Promise<unknown>;
+}
+
+export function isModelSetSuperseded(
+  result: { deferred?: boolean; superseded?: boolean } | null | undefined,
+): boolean {
+  return result?.superseded === true;
+}
+
+export function isAgentSwitchSuperseded(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const candidate = result as { sameEngineSuperseded?: unknown; superseded?: unknown };
+  return candidate.sameEngineSuperseded === true || candidate.superseded === true;
+}
+
+const AUTHORITATIVE_MODEL_SNAPSHOT_KEYS = [
+  'agentKind',
+  'model',
+  'providerId',
+  'effort',
+  'fastMode',
+  'agentDeviceId',
+  'modelGroupBinding',
+  'runtimeGeneration',
+  'runtimeBaseline',
+  'runtimeEffective',
+  'runtimePending',
+] as const;
+
+function pickAuthoritativeModelSnapshotPatch(session: RemoteSession): Partial<RemoteSession> {
+  const out: Record<string, unknown> = {};
+  for (const key of AUTHORITATIVE_MODEL_SNAPSHOT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(session, key)) {
+      out[key] = session[key];
+    }
+  }
+  return out as Partial<RemoteSession>;
+}
+
+export async function recoverOptimisticControlPatch(args: {
+  deviceId: string;
+  sessionId: string;
+  optimisticPatch: Partial<RemoteSession>;
+  rollbackPatch: Partial<RemoteSession>;
+  recover?: 'rollback' | 'refetch';
+  maker: SessionModelSwitchMakerPort;
+  store: Pick<SessionModelSwitchStorePort, 'applySessionPatch'>;
+}): Promise<void> {
+  const { deviceId, sessionId, optimisticPatch, rollbackPatch, recover, maker, store } = args;
+  let recovered = false;
+  if (recover === 'refetch') {
+    try {
+      const readsAgentSwitchIntent = Object.prototype.hasOwnProperty.call(
+        optimisticPatch,
+        'agentSwitchIntent',
+      ) || Object.prototype.hasOwnProperty.call(optimisticPatch, 'pluginEngineSwitchIntent');
+      const [fresh, freshAgentSwitchIntent] = await Promise.all([
+        maker.getSession(sessionId),
+        readsAgentSwitchIntent
+          ? maker.getSessionAgentSwitchIntent(sessionId)
+          : Promise.resolve(undefined),
+      ]);
+      const reconcile: Record<string, unknown> = {};
+      for (const key of Object.keys(optimisticPatch)) {
+        if (key === 'agentSwitchIntent' || key === 'pluginEngineSwitchIntent') {
+          Object.assign(reconcile, sessionAgentSwitchIntentPatch(freshAgentSwitchIntent));
+          continue;
+        }
+        reconcile[key] = fresh[key as keyof RemoteSession];
+      }
+      store.applySessionPatch(deviceId, sessionId, reconcile as Partial<RemoteSession>);
+      recovered = true;
+    } catch {
+    }
+  }
+  if (!recovered) {
+    store.applySessionPatch(deviceId, sessionId, rollbackPatch);
+  }
+}
+
+export interface ImmediateAgentSwitchTarget {
+  targetAgentKind: MobileSessionAgentKind | 'acp';
+  model: string;
+  providerId: string | null;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  agentDeviceId?: string | null;
+}
+
+export async function reconcileImmediateAgentSwitch(args: {
+  deviceId: string;
+  sessionId: string;
+  target: ImmediateAgentSwitchTarget;
+  preserveModelGroupBinding?: boolean;
+  maker: SessionModelSwitchMakerPort;
+  store: SessionModelSwitchStorePort;
+  isCurrent: () => boolean;
+}): Promise<void> {
+  const { deviceId, sessionId, target, preserveModelGroupBinding, maker, store, isCurrent } = args;
+  const [freshSessionResult, freshIntentResult] = await Promise.allSettled([
+    maker.getSession(sessionId),
+    maker.getSessionAgentSwitchIntent(sessionId),
+  ]);
+  if (!isCurrent()) return;
+
+  let needsReseed = false;
+  let intentPatch: ReturnType<typeof sessionAgentSwitchIntentPatch> = {
+    agentSwitchIntent: null,
+    pluginEngineSwitchIntent: null,
+  };
+  if (freshIntentResult.status === 'fulfilled') {
+    intentPatch = sessionAgentSwitchIntentPatch(freshIntentResult.value);
+  } else {
+    needsReseed = true;
+  }
+
+  let runtimePatch: Partial<RemoteSession>;
+  if (freshSessionResult.status === 'fulfilled' && freshSessionResult.value) {
+    runtimePatch = pickAuthoritativeModelSnapshotPatch(freshSessionResult.value);
+  } else {
+    needsReseed = true;
+    runtimePatch = {
+      agentKind: target.targetAgentKind === 'acp' ? 'acp' : mobileAgentVendor(target.targetAgentKind),
+      model: target.model,
+      providerId: target.providerId,
+      ...(target.effort !== undefined ? { effort: target.effort } : {}),
+      ...(target.fastMode !== undefined ? { fastMode: target.fastMode } : {}),
+      ...(target.agentDeviceId !== undefined ? { agentDeviceId: target.agentDeviceId } : {}),
+      ...(preserveModelGroupBinding !== true ? { modelGroupBinding: null } : {}),
+    };
+  }
+
+  if (needsReseed) {
+    store.requestReseed(deviceId);
+  }
+  store.applySessionPatch(deviceId, sessionId, {
+    ...runtimePatch,
+    ...intentPatch,
+  });
+}
+
+export async function reconcileFailedAgentSwitch(args: {
+  deviceId: string;
+  sessionId: string;
+  fallbackPatch: Partial<RemoteSession>;
+  maker: SessionModelSwitchMakerPort;
+  store: Pick<SessionModelSwitchStorePort, 'applySessionPatch'>;
+  isCurrent: () => boolean;
+}): Promise<void> {
+  const { deviceId, sessionId, fallbackPatch, maker, store, isCurrent } = args;
+  const [freshSessionResult, freshIntentResult] = await Promise.allSettled([
+    maker.getSession(sessionId),
+    maker.getSessionAgentSwitchIntent(sessionId),
+  ]);
+  if (!isCurrent()) return;
+
+  const patch: Partial<RemoteSession> = { ...fallbackPatch };
+  if (freshSessionResult.status === 'fulfilled' && freshSessionResult.value) {
+    Object.assign(patch, pickAuthoritativeModelSnapshotPatch(freshSessionResult.value));
+  }
+  if (freshIntentResult.status === 'fulfilled') {
+    Object.assign(patch, sessionAgentSwitchIntentPatch(freshIntentResult.value));
+  }
+  store.applySessionPatch(deviceId, sessionId, patch);
+}

@@ -44,6 +44,7 @@ function harness(
     canUseRemoteSessionControls:true,
     currentSession:{effort:'low',fastMode:false,agentKind:'codex',model:'current-model',providerId:null,agentDeviceId:null,...session},controlBusy:false,
     composerDeviceProviders:{providers:[]}, resolveAgentCapability,
+    lastKnownCatalogProvidersRef: { current: { deviceId: 'device', byCatalogKey: new Map() } },
     normalizeMobileAgentCapabilities:(x:unknown)=>x, maker:{getCapabilities,setEffort:vi.fn(),setFastMode:vi.fn()},
     deviceId:'device',deviceIdRef:{current:'device'},sessionAgentKind:'codex',sessionAgentSwitchSupported:true,
     writeSessionAgentSwitchIntent,
@@ -158,4 +159,31 @@ it('forwards fresh targetCapabilities hostGuardSupported and clears pluginEngine
     hostGuardSupported: true,
   }));
   expect(patches).toEqual([expect.objectContaining({ pluginEngineSwitchIntent: null })]);
+});
+
+it('clears stale modelGroupBinding on concrete model selection and falls back to last-known catalog providers during refresh', async () => {
+  const patches: unknown[] = [];
+  const cachedProviders = [{ id: 'account' }];
+  const resolveAgentCapability = vi.fn((providers: unknown[]) =>
+    providers.length > 0 ? { supportsFastMode: true } : null);
+  const h = harness(true, {
+    modelGroupBinding: { selection: { type: 'route', id: 'grp-1' }, routeName: 'Smart' },
+  }, {
+    composerDeviceProviders: { providers: [] },
+    lastKnownCatalogProvidersRef: { current: { deviceId: 'device', byCatalogKey: new Map([['', cachedProviders]]) } },
+    resolveAgentCapability,
+    runControlAction: async (action: () => Promise<boolean>, patch: unknown) => {
+      const ok = await action();
+      if (ok) patches.push(patch);
+      return ok;
+    },
+  });
+
+  expect(await h.render()({ ...config, agent: 'codex' })).toBe(true);
+  expect(resolveAgentCapability).toHaveBeenLastCalledWith(cachedProviders, 'account', 'model', 'codex');
+  expect(patches).toEqual([expect.objectContaining({ modelGroupBinding: null })]);
+
+  patches.length = 0;
+  expect(await h.render()({ ...config, agent: 'codex' }, { deviceId: null, preserveModelGroupBinding: true })).toBe(true);
+  expect(patches[0]).not.toHaveProperty('modelGroupBinding');
 });
