@@ -53,10 +53,12 @@ export function ErrorMessageCard({
   kind = 'reply-error',
   onDiagnose,
   onRetry,
+  onReselectFailedModel,
 }: {
   message: string;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   onRetry?: () => Promise<void>;
+  onReselectFailedModel?: () => void;
   kind?: 'reply-error' | 'blocked-input';
   reason?: string;
   providerId?: string;
@@ -247,7 +249,11 @@ export function ErrorMessageCard({
         : kind === 'reply-error' && renderProviderErrorExplanation(message, text, t)}
       explain={resolvedExplain}
       details={showRawToggle ? message : undefined}
-      actions={showRetry && onRetry ? (
+      actions={kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
+        <Button size="sm" compact type="button" onClick={onReselectFailedModel}>
+          {t('chat.errorBanner.chooseAnotherModel')}
+        </Button>
+      ) : showRetry && onRetry ? (
         <Button
           size="sm"
           compact

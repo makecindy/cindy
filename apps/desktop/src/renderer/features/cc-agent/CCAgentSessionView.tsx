@@ -6758,6 +6758,7 @@ function CCAgentSessionContent({
       activeErrorClientId={bannerErrorClientId}
       retryErrorClientId={retryErrorClientId}
       onRetryError={handleDismissedErrorRetry}
+      onReselectFailedModel={!isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined}
       activeVoiceCallId={activeVoiceCallId}
       historyVisibleAfter={sideChatCreatedAt ? new Date(sideChatCreatedAt).getTime() : undefined}
       onAskInSideChat={!readOnly && sessionId && !sideChatBlockedKey

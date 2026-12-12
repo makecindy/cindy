@@ -382,7 +382,9 @@ export function ErrorBanner({
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
     && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
   const byokBindingRemoved = errorReason === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
-  const reselectModel = windowRefused || companionModelRequired || byokBindingRemoved ? onReselectFailedModel : undefined;
+  const turnPolicyUnsupported = errorReasonI18nKey === 'chat.errorBanner.turnPolicyUnsupported';
+  const reselectModel = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported
+    ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -443,7 +445,7 @@ export function ErrorBanner({
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
-  const hideRetryBase = byokBindingRemoved || !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
+  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
@@ -974,7 +976,7 @@ export function ErrorBanner({
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
-              {t(byokBindingRemoved ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
+              {t(byokBindingRemoved || turnPolicyUnsupported ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
             </Button>
           )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (

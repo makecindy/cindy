@@ -18661,6 +18661,7 @@
       "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this session after it restarts.",
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
+      "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",

@@ -79,6 +79,7 @@ export interface ModelGroupRecoveryRequest {
   manual?: true;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
@@ -224,6 +225,9 @@ export async function computeModelGroupSwitchOffer(
     candidates: route.candidates.map((candidate) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
+      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSameEngine(candidate, current)) {
+        return { ...candidate, off: true };
+      }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
       const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
       const sameGroup = groupExhausted
@@ -294,7 +298,8 @@ export async function computeModelGroupSwitchOffer(
   let picked: ReturnType<typeof pickFrom> | null = null;
   if (recovery && !recovery.manual) {
     const pickAutomatic = (source: ModelGroupRoute) =>
-      tryBucket(filterRoute(source, (c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
+      (recovery.turnPolicyUnsupported ? tryBucket(filterRoute(source, c => c.agentKind !== 'acp')) : null)
+      ?? tryBucket(filterRoute(source, (c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
       ?? tryBucket(filterRoute(source, (c) => isSameEngine(c, current)))
       ?? tryBucket(filterRoute(source, (c) => (c.agentDeviceId || undefined) === currentLocation))
       ?? tryBucket(source);

@@ -18561,6 +18561,7 @@
       "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
+      "turnPolicyUnsupported": "이 엔진은 이 채팅에서 필요한 메시지별 권한 확인을 지원하지 않습니다. Codex 등 다른 엔진으로 바꾼 뒤 원래 채팅에서 다시 보내세요.",
       "chooseAnotherModel": "다른 모델 선택",
       "replyFailed": "답변을 완료하지 못했습니다",
       "queuedSendRecovery": "이전 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 그대로 보낼 수 있습니다. 새 메시지를 보내면 이전 메시지를 대체합니다.",

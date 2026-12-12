@@ -18561,6 +18561,7 @@
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
+      "turnPolicyUnsupported": "当前引擎不支持这个聊天所需的逐条权限确认。换用其他引擎（如 Codex），再从原聊天发送消息。",
       "chooseAnotherModel": "换个模型",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",

@@ -77,6 +77,7 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 }
 
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (reason?.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')) return 'chat.errorBanner.turnPolicyUnsupported';
   if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
     || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
     return 'newChat.sourceDisconnected.description';

@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-09
-verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
+verified: 2026-12-12
+verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
 ---
 
 Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
@@ -27,6 +27,12 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## What if an engine cannot confirm permissions in a Telegram group?
+
+Group messages can include posts and attachments from other members. When per-message approval is required, Cindy checks the engine before sending. If automatic switching is enabled in Smart Routing, Cindy tries another available engine in the group with the same message and permission requirements.
+
+If the error persists, open the task in the Cindy desktop app, click **Choose another model** on the latest error card, and select a different engine such as Codex. Resend the message in the original group. Switching models within the same engine may not help.
 
 ## Where can I find a Feishu topic startup error?
 

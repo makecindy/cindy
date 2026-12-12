@@ -2098,6 +2098,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         { capabilities },
       );
       mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
+      const tryModelGroupOverloadFallback = vi.fn(async () => ({ outcome: 'exhausted' as const }));
       const localRunner = createTurnRunner(
         {
           ...fakeAdapter,
@@ -2113,6 +2114,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         },
         fakeRepo,
         fakeCards,
+        {
+          canUseModelGroupOverloadFallback: async () => mode === 'bypassPermissions',
+          tryModelGroupOverloadFallback,
+        },
       );
 
       try {
@@ -2129,11 +2134,17 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           },
         });
 
+        expect(tryModelGroupOverloadFallback).not.toHaveBeenCalled();
         expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
           'ou_user',
           expected,
           expect.anything(),
         );
+        if (mode === 'ask') {
+          expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', expect.objectContaining({
+            message: expected, reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask',
+          }));
+        }
       } finally {
         localRunner.disposeAllSessions();
       }
@@ -7916,7 +7927,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await localRunner.disposeAllSessions();
     });
 
-    it('releases send lock before Smart Routing fallback when session.send is rejected pre-dispatch', async () => {
+    it.each(['rate-limit', 'turn-policy'])('releases the send lock before Smart Routing fallback for %s', async failure => {
       const handle = {
         messageId: 'stream-startup-reject',
         append: vi.fn(),
@@ -7933,11 +7944,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           lockHeld = false;
         };
       });
-      const firstHarness = createSessionHarness(async () => ({
-        accepted: false,
-        reason: 'provider-rejected-before-dispatch',
-        upstreamStatus: 429,
-      }), SESSION_ID);
+      const firstHarness = createSessionHarness(async () => {
+        if (failure === 'turn-policy') throw new TurnPermissionPolicyUnsupportedError('acp', 'auto');
+        return { accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429 };
+      }, SESSION_ID);
+      const policy: TurnPermissionPolicy | undefined = failure === 'turn-policy' ? {
+        origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'channel',
+        forceConfirmToolCall: () => true,
+      } : undefined;
       const secondHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
       let activeSession = firstHarness.session;
       mocks.getMaker.mockReturnValue({
@@ -7972,6 +7986,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         text: '首派被拒测试',
         attachments: [],
         userMessageId: 'msg-im-startup-reject',
+        turnPermissionPolicy: policy,
         onTurnComplete,
       });
 
@@ -7979,6 +7994,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(lockHeldDuringFallback).toBe(false);
       expect(secondHarness.send).toHaveBeenCalledTimes(1);
 
+      if (policy) {
+        expect(tryModelGroupOverloadFallback).toHaveBeenCalledWith(SESSION_ID, expect.objectContaining({
+          turnPolicyUnsupported: true, accountUnavailable: false, allowBotFallback: false,
+        }));
+        expect(secondHarness.send.mock.calls[0]?.[1]?.turnPermissionPolicy).toBe(policy);
+        expect(mocks.persistDispatchError).not.toHaveBeenCalled();
+      }
       secondHarness.emit({ type: 'text', data: { text: '首派切源成功。', isFinal: true } });
       secondHarness.emit({ type: 'done', data: {} });
       await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
