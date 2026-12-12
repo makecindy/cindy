@@ -1,9 +1,11 @@
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createServer, request as httpRequest, type ServerResponse } from 'node:http';
 import { Transform } from 'node:stream';
 import { gzipSync, brotliCompressSync } from 'node:zlib';
+import { promisify } from 'node:util';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -11485,19 +11487,162 @@ it.each([
     const b = await start('thread-b', 'request-b', { type: 'rate_limit_exceeded', message: 'budget_exceeded' });
     b();
     a();
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBe('request-a');
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-b', 'turn')).toBeUndefined();
-    expect(host.getCodexBudgetRequestId('session-b', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toEqual({ requestId: 'request-a' });
+    expect(host.getCodexBudgetResponse('session-a', 'thread-b', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-b', 'thread-b', 'turn')).toBeUndefined();
     const stale = await start('thread-a', 'stale', budgetBody);
     const current = await start('thread-a', 'current', { error: { type: 'rate_limit_exceeded' } });
     current();
     stale();
-    expect(host.getCodexBudgetRequestId('session-a', 'thread-a', 'turn')).toBeUndefined();
+    expect(host.getCodexBudgetResponse('session-a', 'thread-a', 'turn')).toBeUndefined();
   } finally {
     host.unregister('session-a');
     host.unregister('session-b');
     await host.disposeCodexProxy();
   }
+});
+
+describe('Codex HTTP 429 budget responses', () => {
+  const nativeCodex = process.env.CINDY_TEST_CODEX_BINARY;
+  const cases = [
+    { name: 'budget', error: { type: 'budget_exceeded', code: '429' }, rewritten: true, requests: 1 },
+    {
+      name: 'budget with gateway metadata',
+      error: {
+        type: 'budget_exceeded', code: '429', param: null,
+        budget: { scope: 'tag', reset_at: '2026-12-31T16:00:00Z' },
+        future_field: { values: ['preserved', 42] },
+      },
+      rewritten: true, requests: 1,
+    },
+    { name: 'rate limit', error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' }, rewritten: false, requests: 2 },
+    { name: 'untyped', error: { code: '429' }, rewritten: false, requests: 2 },
+  ] as const;
+
+  async function withGateway(
+    error: { type?: string; code: string; [field: string]: unknown },
+    run: (url: string, host: Awaited<ReturnType<typeof freshCodexProxyHost>>) => Promise<void>,
+    { compressed = false, registerNativeThread = false }: { compressed?: boolean; registerNativeThread?: boolean } = {},
+  ): Promise<number> {
+    const host = await freshCodexProxyHost();
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    let requests = 0;
+    let nativeThread: string | undefined;
+    let nativeTurn: string | undefined;
+    const upstream = createServer(async (req, res) => {
+      for await (const chunk of req) void chunk;
+      requests++;
+      const raw = Buffer.from(JSON.stringify({ error: { message: 'Gateway rejected the request.', ...error } }));
+      const body = compressed ? gzipSync(raw) : raw;
+      res.writeHead(429, {
+        'content-type': 'application/json',
+        'content-length': body.length,
+        'retry-after': '1',
+        ...(compressed ? { 'content-encoding': 'gzip' } : {}),
+        ...(error.type === 'budget_exceeded' ? { 'x-should-retry': 'false' } : {}),
+      });
+      res.end(body);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementationOnce((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        ...opts,
+        upstream: upstreamUrl,
+        resolveOutboundProxy: () => null,
+        routingTransform: async (body, ctx) => {
+          if (registerNativeThread && !nativeThread) {
+            const metadata = JSON.parse(ctx.headers['x-codex-turn-metadata'] ?? '{}') as { thread_id?: string; turn_id?: string };
+            nativeThread = metadata.thread_id;
+            nativeTurn = metadata.turn_id;
+            if (nativeThread) host.registerComposed('native-budget-session', nativeThread, '');
+          }
+          return { ...(await opts.routingTransform?.(body, ctx)), upstreamOverride: upstreamUrl };
+        },
+      }));
+    try {
+      await host.ensureCodexProxyReady();
+      const proxy = await mockState.createAnthropicCompatProxy.mock.results[0].value as { url: string };
+      await run(proxy.url, host);
+      if (registerNativeThread) {
+        expect(nativeThread).toBeTruthy();
+        expect(nativeTurn).toBeTruthy();
+        expect(host.getCodexBudgetResponse('native-budget-session', nativeThread!, nativeTurn!))
+          .toEqual(error.type === 'budget_exceeded' ? { normalized: true } : undefined);
+      }
+      return requests;
+    } finally {
+      host.unregister('budget-session');
+      if (nativeThread) host.unregister('native-budget-session');
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  }
+
+  it.each([
+    ...cases.map(test => ({ ...test, path: '/v1/responses', compressed: test.rewritten })),
+    { ...cases[0], name: 'budget from another path', path: '/v1/responses/compact', rewritten: false, compressed: false },
+  ])('preserves the response except for the standard code on $name', async ({ error, rewritten, path: requestPath, compressed }) => {
+    const requests = await withGateway(error, async (url, host) => {
+      host.registerComposed('budget-session', 'budget-thread', '');
+      const response = await fetch(url + requestPath, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'thread-id': 'budget-thread',
+          'x-codex-turn-metadata': JSON.stringify({ thread_id: 'budget-thread', turn_id: 'budget-turn', request_kind: 'turn' }),
+        },
+        body: JSON.stringify({ model: 'gpt-5.4', input: 'hello' }),
+      });
+      expect(response.status).toBe(429);
+      expect(response.headers.get('retry-after')).toBe('1');
+      expect(response.headers.get('content-encoding')).toBeNull();
+      expect(await response.text()).toBe(JSON.stringify({ error: {
+        message: 'Gateway rejected the request.', ...error, code: rewritten ? 'insufficient_quota' : error.code,
+      } }));
+      expect(host.getCodexBudgetResponse('budget-session', 'budget-thread', 'budget-turn'))
+        .toEqual(rewritten ? { normalized: true } : undefined);
+    }, { compressed });
+    expect(requests).toBe(1);
+  });
+
+  it.skipIf(!nativeCodex).each(cases)('preserves native Codex retry behavior for $name', async ({ error, rewritten, requests }) => {
+    const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-budget-'));
+    try {
+      const actualRequests = await withGateway(error, async (url) => {
+        await fs.promises.writeFile(path.join(home, 'config.toml'), [
+          'model="gpt-5.4"', 'model_provider="fixture"',
+          'cli_auth_credentials_store="ephemeral"', 'check_for_update_on_startup=false',
+          '[analytics]', 'enabled=false', '[model_providers.fixture]', 'name="Local budget fixture"',
+          `base_url="${url}/v1"`, 'wire_api="responses"', 'requires_openai_auth=false',
+          'supports_websockets=false', 'request_max_retries=0', 'stream_max_retries=1',
+        ].join('\n'));
+        const invocation = promisify(execFile)(nativeCodex!, [
+          'exec', '--skip-git-repo-check', '--ephemeral', '--json', '--sandbox', 'read-only', 'hello',
+        ], {
+          cwd: home,
+          env: { ...process.env, CODEX_HOME: home, OPENAI_API_KEY: '', CODEX_API_KEY: '',
+            HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1',
+            NO_PROXY: '127.0.0.1,localhost' },
+          timeout: 15_000,
+        });
+        invocation.child.stdin?.end();
+        const result = await invocation.catch((error: unknown) => {
+          if (error && typeof error === 'object' && 'code' in error && error.code === 1
+            && 'stdout' in error && typeof error.stdout === 'string') return { stdout: error.stdout };
+          throw error;
+        });
+        const events = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+        expect(events.find(event => event.type === 'turn.failed')?.error.message).toContain(
+          rewritten ? 'Quota exceeded.' : '429 Too Many Requests',
+        );
+      }, { registerNativeThread: true });
+      expect(actualRequests).toBe(requests);
+    } finally {
+      await fs.promises.rm(home, { recursive: true, force: true });
+    }
+  }, 25_000);
 });
 
 it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 responses without leaking bodies', async () => {

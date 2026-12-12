@@ -162,6 +162,7 @@ export interface ProxyOptions {
   ) => RoutingDecision | null;
   responseObserver?: ResponseObserver;
   transformResponse?: ResponseTransform;
+  rewriteErrorResponse?: (ctx: ResponseObserverCtx) => ((body: Buffer) => Buffer | null) | null;
   logger?: ProxyLogger;
   recoveryRules?: RecoveryRule[];
   host?: string;
