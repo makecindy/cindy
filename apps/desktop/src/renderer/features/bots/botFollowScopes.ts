@@ -162,7 +162,7 @@ export function useTaskCreatorOptions(): TaskBotIdentity[] {
       const member = taskBotKey(bot);
       if (option && !option.filterMemberKeys?.includes(member)) option.filterMemberKeys = [...(option.filterMemberKeys ?? []), member];
     }
-    return [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...grouped.values()].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
   }, [profiles, remote, cloud, cindyIds]);
 }
 

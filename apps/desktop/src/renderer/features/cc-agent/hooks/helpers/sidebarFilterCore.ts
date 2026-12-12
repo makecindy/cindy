@@ -1,3 +1,4 @@
+import { parsePluginSessionFilter, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import type { ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
@@ -42,6 +43,7 @@ export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
 export const DIALOGUE_GROUP_ALL_KEY = 'all';
 export const LAST_ACTIVITY_KEY = 'cc-agent.sidebar.filter.lastActivity';
+export const PLUGIN_SOURCES_KEY = 'cc-agent.sidebar.filter.pluginSources';
 export const SORT_BY_KEY = 'cc-agent.sidebar.filter.sortBy';
 export const PROJECT_ORDER_KEY = 'cc-agent.sidebar.filter.projectOrder';
 export const TASK_INFO_KEY = 'cc-agent.sidebar.filter.taskInfo';
@@ -88,6 +90,7 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   CREATORS_KEY,
   VENDOR_KEY,
   LAST_ACTIVITY_KEY,
+  PLUGIN_SOURCES_KEY,
   'cc-agent.sidebar.filter.hideAutomations',
   'cc-agent.sidebar.filter.inbox.hideAutomations',
   'cc-agent.sidebar.filter.hideIm',
@@ -550,6 +553,32 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
     notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist task-created filter:', err);
+  }
+}
+
+export function pluginSourcesStorageKey(ownerId: string | null, mode: TaskListMode): string {
+  return JSON.stringify([PLUGIN_SOURCES_KEY, ownerId, mode]);
+}
+
+export function loadPluginSources(ownerId: string | null, mode: TaskListMode): PluginSessionFilter {
+  try {
+    const raw = safeStorage()?.getItem(pluginSourcesStorageKey(ownerId, mode));
+    return parsePluginSessionFilter(JSON.parse(raw ?? 'null'));
+  } catch {
+    return 'all';
+  }
+}
+
+export function persistPluginSources(
+  ownerId: string | null,
+  mode: TaskListMode,
+  value: PluginSessionFilter,
+): void {
+  try {
+    safeStorage()?.setItem(pluginSourcesStorageKey(ownerId, mode), JSON.stringify(value));
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist pluginSources:', err);
   }
 }
 
