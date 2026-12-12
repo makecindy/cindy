@@ -414,7 +414,13 @@ export function ModelAdvancedDrawer({
     : undefined;
 
   const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
-    if (agent && subscriptionPlanModelDetails(provider, agent, model)) {
+    const isPlanModel = Boolean(agent && subscriptionPlanModelDetails(provider, agent, model));
+    const price = pricePresentationOf(agent, model);
+    const isSubscription =
+      isPlanModel ||
+      provider.access?.kind === 'subscription' ||
+      (price?.kind === 'priced' && price.current.source === 'subscription-reference');
+    if (isPlanModel && price === null) {
       return (
         <Section title={t('settings.providers.models.advanced.pricing')}>
           <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
@@ -423,12 +429,16 @@ export function ModelAdvancedDrawer({
         </Section>
       );
     }
-    const price = pricePresentationOf(agent, model);
     const discount =
       (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
       model.costDiscount;
     return (
       <Section title={t('settings.providers.models.advanced.pricing')}>
+        {isSubscription && price?.kind === 'priced' && (
+          <p className="mb-2 text-12 text-[var(--text-secondary)]">
+            {t('settings.providers.models.priceOverride.subscriptionEstimateHint')}
+          </p>
+        )}
         {model.displayPricing && model.currency ? (
           <>
             {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
@@ -737,7 +747,6 @@ export function ModelAdvancedDrawer({
   };
 
   const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
-
 
   return (
     <>
@@ -1333,7 +1342,7 @@ export function ModelAdvancedDrawer({
 
                   {provider.id !== 'xd' && !isOrganizationManagedProvider(provider) && !paymentRequired && priceRow ? (
                     <ModelPriceOverrideDialog provider={provider} row={priceRow} open={open} onOpenChange={onOpenChange}
-                      presentation="inline" manualPriceOnly={(agent) => {
+                      presentation="inline" subscriptionPricing={(agent) => {
                         const model = priceRow.byAgent[agent];
                         return model ? !!subscriptionPlanModelDetails(provider, agent, model) : false;
                       }} referenceDetails={(agent) => {

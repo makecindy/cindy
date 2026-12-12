@@ -5,7 +5,12 @@ import path from 'node:path';
 import type { AgentKind, ModelRegistry, Provider } from '@cindy/model-providers';
 
 import { modelCostQuote, modelPricingKey } from '../../shared/modelPriceQuote.js';
-import { accountReferencePriceQuote as providerReferencePriceQuote, providerRegistryTariffEndedAt, providerSnapshotReferencePriceQuote } from './accountReferencePrice.js';
+import {
+  accountReferencePriceQuote as providerReferencePriceQuote,
+  blocksStaticModelCostFallback,
+  providerRegistryTariffEndedAt,
+  providerSnapshotReferencePriceQuote,
+} from './accountReferencePrice.js';
 import type {
   ModelPriceOverrideDesiredQuote,
   ModelPriceOverrideTarget,
@@ -447,7 +452,11 @@ export function modelPriceOverrideReference(
   if (remote) return remote;
   if (providerId === 'xd' || provider?.source !== 'user') return undefined;
   const model = provider.models[agent]?.find(candidate => candidate.id === modelId);
-  if (!model?.cost || providerRegistryTariffEndedAt(provider, providerId, modelId, registry, at, agent)) {
+  if (
+    !model?.cost ||
+    blocksStaticModelCostFallback(provider, model, registry, agent, at) ||
+    providerRegistryTariffEndedAt(provider, providerId, modelId, registry, at, agent)
+  ) {
     return undefined;
   }
   return modelCostQuote(providerId, model);

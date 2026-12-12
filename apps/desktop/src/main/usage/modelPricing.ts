@@ -8,6 +8,7 @@ import {
   rememberAccountCurrency,
 } from './accountCurrencyStore.js';
 import { createModelPricing } from './modelPricingCore.js';
+import { followReferenceModelPricingAfterProviderChange } from './referenceModelPricing.js';
 
 export { getModelPriceQuote, MODEL_PRICING_CHANGED_CHANNEL } from './modelPricingCore.js';
 export type { ModelPrice, ModelPricingMap } from './modelPricingCore.js';
@@ -20,6 +21,7 @@ const desktopModelPricing = createModelPricing({
   hydrateAccountCurrency: (...args) => hydrateAccountCurrency(...args),
   noteActiveAccount: (...args) => noteActiveAccount(...args),
   rememberAccountCurrency: (...args) => rememberAccountCurrency(...args),
+  onLedgerCurrencyChanged: () => followReferenceModelPricingAfterProviderChange(),
 });
 type Instance = typeof desktopModelPricing;
 

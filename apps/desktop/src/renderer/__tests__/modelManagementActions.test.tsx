@@ -214,6 +214,42 @@ it('keeps chat pricing marks and hides them for display-priced media rows', () =
   }
 });
 
+it('shows subscription-reference estimates with reminder tooltip on coding plan rows while hiding built-in subscription price columns', () => {
+  const codingPlanProvider: ProviderView = {
+    ...provider,
+    id: 'kimi-code-plan',
+    source: 'user',
+    access: { kind: 'api' },
+    agents: ['claude-code'],
+    models: { 'claude-code': [models[0]], codex: [], pi: [] },
+  };
+  const builtinSubProvider: ProviderView = {
+    ...codingPlanProvider,
+    id: 'anthropic',
+    access: { kind: 'subscription', product: 'Claude.ai' },
+  };
+  resolveModelPricePresentation.mockReturnValue({
+    kind: 'priced',
+    current: {
+      inputPerMtok: 3,
+      outputPerMtok: 15,
+      currency: 'USD',
+      source: 'subscription-reference',
+    },
+  });
+  const rendered = render(<UnifiedModelList provider={codingPlanProvider} />);
+  const inputCell = rendered.container.querySelector('[data-model-fact="input-price"]')!;
+  const outputCell = rendered.container.querySelector('[data-model-fact="output-price"]')!;
+  expect(inputCell.textContent).toBe('$3');
+  expect(outputCell.textContent).toBe('$15');
+  expect(inputCell.getAttribute('title')).toBe('newChat.modelSelector.pricing.subscriptionEstimate');
+  expect(outputCell.getAttribute('title')).toBe('newChat.modelSelector.pricing.subscriptionEstimate');
+
+  rendered.rerender(<UnifiedModelList provider={builtinSubProvider} />);
+  expect(rendered.container.querySelector('[data-model-fact="input-price"]')).toBeNull();
+  expect(rendered.container.querySelector('[data-model-fact="output-price"]')).toBeNull();
+});
+
 it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable switch that writes access', async mode => {
   const entry = { id: `example-${mode}`, name: 'Standalone model', mode,
     availability: 'available' as const, modalities: { input: [], output: [] } };
