@@ -449,6 +449,27 @@ describe('MCP App local protocol isolation', () => {
     });
     expect(() => contents.emit('before-input-event', input, escape)).toThrow('boom');
   });
+  it('cancels the bridge request of a disposed render frame instead of escaping the header callback', () => {
+    registerMcpAppProtocol();
+    const id = mountRemoteAppDocument(document, 'renderer:1', vi.fn(async () => {}));
+    const disposed = () => {
+      throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+    };
+    const bridgeRequest = (frame?: unknown) => ({
+      url: `cindy-mcp-app://${id}/bridge`, method: 'POST', webContentsId: 1, requestHeaders: {}, frame,
+    }) as unknown as Electron.OnBeforeSendHeadersListenerDetails;
+    const callback = vi.fn();
+    const frameGone = bridgeRequest();
+    Object.defineProperty(frameGone, 'frame', { get: disposed });
+    expect(() => state.beforeHeaders!(frameGone, callback)).not.toThrow();
+    expect(callback).toHaveBeenLastCalledWith({ cancel: true });
+    const urlGone = bridgeRequest({ get url() { return disposed(); } });
+    expect(() => state.beforeHeaders!(urlGone, callback)).not.toThrow();
+    expect(callback).toHaveBeenLastCalledWith({ cancel: true });
+    expect(() => state.beforeHeaders!(bridgeRequest({ get url() { throw new Error('boom'); } }), callback)).toThrow('boom');
+    state.beforeHeaders!(bridgeRequest({ url: `cindy-mcp-app://${id}/sandbox` }), callback);
+    expect(callback).toHaveBeenLastCalledWith({ requestHeaders: expect.any(Object) });
+  });
   it('rebuilds remote CSP and serves only the current owner through distinct origins', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => {

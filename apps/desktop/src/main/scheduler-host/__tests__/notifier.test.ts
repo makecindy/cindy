@@ -109,6 +109,22 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done', detail: body + '\n\nfixture output' }));
   });
 
+  it('脚本被信号终止的失败文案在群通知里保留前缀与 stderr 尾部', async () => {
+    const { notifier, publishMarkdown } = createNotifier();
+    const scriptSchedule = {
+      ...schedule,
+      executionMode: 'script',
+      notify: { desktop: false, feishu: false, wecomGroup: true },
+    } as Schedule;
+    await notifier.notify(scriptSchedule, {
+      ...run('failed'),
+      errorMsg: `script was killed by signal SIGKILL: ${'x'.repeat(300)}\nFatal: terminated\n`,
+    });
+    const markdown = publishMarkdown.mock.calls[0]![0] as string;
+    expect(markdown).toContain('script was killed by signal SIGKILL: …');
+    expect(markdown).toContain('xxx\nFatal: terminated');
+  });
+
   it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
     isSessionProjectMutedSync.mockImplementation(input => input === boundProject);
     const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();

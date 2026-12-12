@@ -319,6 +319,32 @@ async function downloadAsset(meta, version, platformKey, assetName, finalBinName
   }
 }
 
+export function replaceDirectory(srcDir, destDir) {
+  fs.mkdirSync(path.dirname(destDir), { recursive: true });
+  const stagingRoot = fs.mkdtempSync(`${destDir}.staging-`);
+  const staged = path.join(stagingRoot, 'next');
+  const previous = path.join(stagingRoot, 'previous');
+  let keepStaging = false;
+  try {
+    fs.cpSync(srcDir, staged, { recursive: true });
+    if (fs.existsSync(destDir)) fs.renameSync(destDir, previous);
+    try {
+      fs.renameSync(staged, destDir);
+    } catch (err) {
+      if (fs.existsSync(previous) && !fs.existsSync(destDir)) fs.renameSync(previous, destDir);
+      throw err;
+    }
+  } catch (err) {
+    if (fs.existsSync(previous)) {
+      keepStaging = true;
+      throw new Error(`Cannot restore previous Pi runtime at ${previous}: ${err.message}`);
+    }
+    throw err;
+  } finally {
+    if (!keepStaging) fs.rmSync(stagingRoot, { recursive: true, force: true });
+  }
+}
+
 function promoteOnePlatform(version, key, binFile) {
   const srcDir = path.join(UPDATES_DIR, version, key);
   const srcBin = path.join(srcDir, binFile);
@@ -331,9 +357,7 @@ function promoteOnePlatform(version, key, binFile) {
   }
 
   try {
-    fs.rmSync(destDir, { recursive: true, force: true });
-    fs.mkdirSync(destDir, { recursive: true });
-    fs.cpSync(srcDir, destDir, { recursive: true });
+    replaceDirectory(srcDir, destDir);
   } catch (err) {
     if (err.code === 'EBUSY' || err.code === 'ETXTBSY' || err.code === 'EPERM') {
       console.warn(`  [${key}] WARN: target locked (probably running). Close the app and re-run, or copy manually:`);

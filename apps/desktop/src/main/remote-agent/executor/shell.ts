@@ -159,8 +159,22 @@ class OutputBuffer {
   }
 
   toBuffer(): Buffer {
-    return Buffer.concat(this.chunks);
+    const joined = Buffer.concat(this.chunks);
+    let start = 0;
+    while (start < 3 && start < joined.length && (joined[start]! & 0xc0) === 0x80) start += 1;
+    return start === 0 ? joined : joined.subarray(start);
   }
+}
+
+function trailingPartialUtf8Bytes(buf: Buffer, length: number): number {
+  for (let back = 1; back <= 3 && back <= length; back += 1) {
+    const byte = buf[length - back]!;
+    if ((byte & 0xc0) === 0x80) continue;
+    if (byte < 0xc0) return 0;
+    const expected = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : 2;
+    return expected > back ? back : 0;
+  }
+  return 0;
 }
 
 export interface RunOptions {
@@ -585,8 +599,9 @@ export class ShellSession {
         if (length > 0) {
           const buffer = Buffer.alloc(Math.min(length, 4 * 1024 * 1024));
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, job.readOffset);
-          job.readOffset += bytesRead;
-          text = buffer.subarray(0, bytesRead).toString('utf8');
+          const partial = trailingPartialUtf8Bytes(buffer, bytesRead);
+          job.readOffset += bytesRead - partial;
+          text = buffer.subarray(0, bytesRead - partial).toString('utf8');
         }
       } finally {
         await handle.close();

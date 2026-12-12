@@ -277,7 +277,7 @@ export const toast = {
       { ...activeItems[idx], ...options, message },
       ...activeItems.slice(idx + 1),
     ];
-    if (options?.duration !== undefined) {
+    if (options?.duration !== undefined && !activeItems[idx].exiting) {
       clearItemTimer(id);
       startTimer(id, options.duration);
     }

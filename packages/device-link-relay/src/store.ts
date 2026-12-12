@@ -151,6 +151,9 @@ function parseStoredDevice(raw: unknown, relayId: string, ownerPublicKey: string
   };
 }
 
+const SAVE_RETRY_MS = 1_000;
+const SAVE_RETRIES = 5;
+
 export class RelayStore {
   readonly relayId: string;
   readonly ownerUserId: string;
@@ -160,8 +163,11 @@ export class RelayStore {
   private readonly devices = new Map<string, StoredDevice>();
   private readonly deviceIdByHash = new Map<string, string>();
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private saving: Promise<void> = Promise.resolve();
   private dirty = false;
+  private saveFailures = 0;
+  private explicitFlushes = 0;
 
   private constructor(
     private readonly dataDir: string,
@@ -309,15 +315,24 @@ export class RelayStore {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      void this.flush();
+      void this.save(true);
     }, 200);
     this.saveTimer.unref?.();
   }
 
   flush(): Promise<void> {
+    this.explicitFlushes++;
+    return this.save(false);
+  }
+
+  private save(automatic: boolean): Promise<void> {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
+    }
+    if (!automatic && this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
     if (!this.dirty) return this.saving;
     this.dirty = false;
@@ -330,12 +345,25 @@ export class RelayStore {
       mediaSigningKey: this.mediaSigningKey,
       devices: this.list().map((device) => ({ ...device })),
     };
+    const explicit = this.explicitFlushes;
     this.saving = this.saving
       .then(() => writeStateAtomically(this.dataDir, snapshot))
+      .then(() => { this.saveFailures = 0; })
       .catch((error) => {
         this.dirty = true;
         this.onSaveError(error);
+        if (automatic && explicit === this.explicitFlushes) this.scheduleRetry();
       });
     return this.saving;
+  }
+
+  private scheduleRetry(): void {
+    if (this.retryTimer || this.saveFailures >= SAVE_RETRIES) return;
+    const delay = SAVE_RETRY_MS * 2 ** this.saveFailures++;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.save(true);
+    }, delay);
+    this.retryTimer.unref?.();
   }
 }

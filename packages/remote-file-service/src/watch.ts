@@ -171,7 +171,7 @@ export class WorkdirWatchManager {
     const attempt = (this.retryAttempts.get(workdir) ?? 0) + 1;
     const capped = Math.min(attempt, RECONCILE_RETRY_BACKOFF_CAP);
     this.retryAttempts.set(workdir, capped);
-    if (attempt === RECONCILE_RETRY_BACKOFF_CAP + 1) {
+    if (attempt === RECONCILE_RETRY_BACKOFF_CAP) {
       log.warn('watch reconcile still failing, retrying at capped backoff', workdir);
     }
     const delay = Math.min(

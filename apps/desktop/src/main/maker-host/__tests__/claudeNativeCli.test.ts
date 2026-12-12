@@ -775,6 +775,66 @@ describe('readClaudeCliPlanUsage', () => {
     expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeClose);
   });
 
+  it('CLI 已退出但 stdout 管道仍被占住（不发 close）时，同目录后续读取照常拉起', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const reply = (id: string) => ({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+      });
+      const held = fakeSdkChild(reply, false);
+      held.kill = vi.fn(() => true);
+      h.spawn.mockReturnValueOnce(held);
+      await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+
+      const next = fakeSdkChild(reply, false);
+      h.spawn.mockReturnValueOnce(next);
+      const queued = readClaudeCliPlanUsage();
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(held.kill).toHaveBeenCalledWith('SIGTERM');
+      held.emit('exit', null, 'SIGTERM');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+      await expect(queued).resolves.toEqual({ rateLimits: RATE_LIMITS });
+      next.emit('close', 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('CLI 提前退出而管道未关闭：未出结论的读取仍按超时收尾，之后的读取不必等 close', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const silent = fakeSdkChild(() => null, false);
+      h.spawn.mockReturnValueOnce(silent);
+      let settled = false;
+      const outcome = readClaudeCliPlanUsage().then(
+        () => 'resolved',
+        (error: Error) => { settled = true; return error.message; },
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      silent.emit('exit', 1, null);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).toBe(true);
+      expect(await outcome).toBe('claude get_usage timed out');
+      expect(silent.kill).not.toHaveBeenCalled();
+
+      const next = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+      }), false);
+      h.spawn.mockReturnValueOnce(next);
+      const after = readClaudeCliPlanUsage();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.spawn).toHaveBeenCalledTimes(2);
+      await expect(after).resolves.toEqual({ rateLimits: RATE_LIMITS });
+      next.emit('close', 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('账号没有套餐余量 → null;控制请求报错 / CLI 提前退出 → 抛错', async () => {
     h.spawn.mockReturnValueOnce(fakeSdkChild((id) => ({
       type: 'control_response',

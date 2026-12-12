@@ -15,6 +15,7 @@ import {
   prepareExtractedPiDist,
   requiredDirDistFiles,
   readCachedAssetDigest,
+  replaceDirectory,
 } from '../../tools/pi/update.mjs';
 import { isValidDirDist } from '../ensure-agent-binaries.mjs';
 import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
@@ -191,4 +192,69 @@ test('Pi updater rejects mutable release metadata that differs from the reviewed
     () => assertPinnedRuntimeAsset(cache, changed, '1.2.3', 'darwin-arm64', 'pi-darwin-arm64.tar.gz'),
     /does not match pin/,
   );
+});
+
+function writePiInstall(dir, mark) {
+  fs.mkdirSync(path.join(dir, 'theme'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'x.md'), `${mark} docs`);
+  fs.writeFileSync(path.join(dir, 'pi.exe'), `${mark} pi`);
+  fs.writeFileSync(path.join(dir, 'theme', 'dark.json'), `${mark} theme`);
+  fs.writeFileSync(path.join(dir, '.version'), `${mark}\n`);
+}
+
+test('Pi updater promotes through staging and leaves the running install intact while the target is locked', (t) => {
+  const root = tempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const srcDir = path.join(root, 'updates', 'win32-x64');
+  const destDir = path.join(root, 'pi-bin', 'win32-x64');
+  writePiInstall(srcDir, 'new');
+  writePiInstall(destDir, 'old');
+  fs.writeFileSync(path.join(destDir, 'legacy.txt'), 'old only');
+
+  const renameSync = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from === destDir) throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    return renameSync(from, to);
+  });
+
+  assert.throws(() => replaceDirectory(srcDir, destDir), { code: 'EPERM' });
+  assert.equal(fs.readFileSync(path.join(destDir, 'pi.exe'), 'utf8'), 'old pi');
+  assert.equal(fs.readFileSync(path.join(destDir, 'theme', 'dark.json'), 'utf8'), 'old theme');
+  assert.equal(fs.readFileSync(path.join(destDir, 'docs', 'x.md'), 'utf8'), 'old docs');
+  assert.equal(fs.readFileSync(path.join(destDir, '.version'), 'utf8'), 'old\n');
+  assert.deepEqual(fs.readdirSync(path.dirname(destDir)), ['win32-x64']);
+
+  t.mock.restoreAll();
+  replaceDirectory(srcDir, destDir);
+  assert.equal(fs.readFileSync(path.join(destDir, 'pi.exe'), 'utf8'), 'new pi');
+  assert.equal(fs.readFileSync(path.join(destDir, 'docs', 'x.md'), 'utf8'), 'new docs');
+  assert.equal(fs.existsSync(path.join(destDir, 'legacy.txt')), false);
+  assert.equal(fs.readFileSync(path.join(destDir, '.version'), 'utf8'), 'new\n');
+  assert.deepEqual(fs.readdirSync(path.dirname(destDir)), ['win32-x64']);
+});
+
+test('Pi updater puts the previous install back when swapping the staged directory in fails', (t) => {
+  const root = tempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const srcDir = path.join(root, 'updates', 'darwin-arm64');
+  const destDir = path.join(root, 'pi-bin', 'darwin-arm64');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(path.join(srcDir, 'pi'), 'new pi');
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.writeFileSync(path.join(destDir, 'pi'), 'old pi');
+
+  const renameSync = fs.renameSync;
+  let failed = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === destDir && !failed) {
+      failed = true;
+      throw Object.assign(new Error('swap-in failed'), { code: 'EIO' });
+    }
+    return renameSync(from, to);
+  });
+
+  assert.throws(() => replaceDirectory(srcDir, destDir), /swap-in failed/);
+  assert.equal(fs.readFileSync(path.join(destDir, 'pi'), 'utf8'), 'old pi');
+  assert.deepEqual(fs.readdirSync(path.dirname(destDir)), ['darwin-arm64']);
 });

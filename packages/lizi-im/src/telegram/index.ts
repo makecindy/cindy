@@ -2770,7 +2770,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
     if (pending.length === 1) {
       assertLive?.();
-      await this.sendSinglePhoto(chatId, pending[0], anchorReply);
+      await this.sendSinglePhoto(chatId, pending[0], anchorReply, assertLive);
       delivered += 1;
       report();
       return;
@@ -2788,7 +2788,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (outcome === 'rejected') {
         for (const absPath of group) {
           assertLive?.();
-          await this.sendSinglePhoto(chatId, absPath, anchorReply);
+          await this.sendSinglePhoto(chatId, absPath, anchorReply, assertLive);
           delivered += 1;
           report();
         }
@@ -2860,6 +2860,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     chatId: string,
     absPath: string,
     anchorReply?: { reply_parameters: { message_id: number; allow_sending_without_reply: true } },
+    assertLive?: () => void,
   ): Promise<void> {
     const api = this.api;
     if (!api) return;
@@ -2868,7 +2869,15 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       form.set('chat_id', chatId);
       if (anchorReply) form.set('reply_parameters', JSON.stringify(anchorReply.reply_parameters));
       form.set('photo', new Blob([fs.readFileSync(absPath)]), path.basename(absPath));
-      await api.callForm('sendPhoto', form);
+      const generation = this.configVersion;
+      const abortSignal = this.outboundAbortSignal();
+      await callWithTelegramRateLimitRetry(() => api.callForm('sendPhoto', form), {
+        sleep: (ms) => sleep(ms, abortSignal),
+        isLive: () => {
+          assertLive?.();
+          return this.isLiveConnection(api, generation, abortSignal);
+        },
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`telegram image upload failed: ${msg}`);

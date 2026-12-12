@@ -13,7 +13,7 @@ vi.mock('../hostUi.js', () => ({ localDbHostUi: () => ({ isPackaged: () => fixtu
 vi.mock('../betterSqliteFactory', () => ({ createBetterSqliteDatabase: vi.fn((file: string) => new Database(file)) }));
 vi.mock('../registerCjkSeg', () => ({ ensureCjkFtsTempTriggersInstalled: () => undefined }));
 vi.mock('../migrate', () => ({ getDrizzleDir: () => fixture.root, prepareBackupDiskSpace: vi.fn(), pruneMigrationBackupsToBudget: vi.fn(), runMigrations: vi.fn() }));
-vi.mock('../backup', () => ({ tryRestoreWithFallback: vi.fn(), backupDb: vi.fn(), restrictLegacyBackupPermissions: vi.fn(), estimateDbSizeBytes: () => 0, getFreeDiskBytes: () => null, isoBackupTotalBudgetBytes: () => 0, pruneIsoBackupsToBudget: () => [] }));
+vi.mock('../backup', () => ({ recoverInterruptedRestore: vi.fn(), tryRestoreWithFallback: vi.fn(), backupDb: vi.fn(), restrictLegacyBackupPermissions: vi.fn(), estimateDbSizeBytes: () => 0, getFreeDiskBytes: () => null, isoBackupTotalBudgetBytes: () => 0, pruneIsoBackupsToBudget: () => [] }));
 vi.mock('../schemaDriftDetector', () => ({ detectSchemaDrift: vi.fn() }));
 vi.mock('../schemaDriftRepair', () => ({ repairSchemaDriftWithBackup: vi.fn() }));
 vi.mock('../schemaDriftCompatibility', () => ({ reconcileKnownEquivalentMigrationHashes: vi.fn() }));
@@ -32,7 +32,7 @@ vi.mock('../schemaStartupPolicy', () => ({ runSchemaStartupPolicy: vi.fn(async (
 vi.mock('../dbSlimmingWorkerClient', () => ({ deferReleaseUntilDbSlimmingWorkerTermination: () => false }));
 vi.mock('../modelDefaultsProfile', () => ({ ownerDatabasePath: (root: string, user: string) => path.join(root, `${user}.db`), prepareModelDefaultsProfile: vi.fn() }));
 vi.mock('../../devStartupStatus', () => ({ recordDesktopDevLocalDbStartupResult: vi.fn() }));
-import { backupDb } from '../backup';
+import { backupDb, recoverInterruptedRestore } from '../backup';
 import { detectSchemaDrift } from '../schemaDriftDetector';
 import { reconcileKnownEquivalentMigrationHashes } from '../schemaDriftCompatibility';
 import { repairSchemaDriftWithBackup } from '../schemaDriftRepair';
@@ -59,6 +59,20 @@ describe('main native connection quarantine', () => {
     vi.useRealTimers();
     fs.rmSync(fixture.root, { recursive: true, force: true });
   });
+  it('blocks database open and releases the startup lease when restore recovery fails', async () => {
+    const release = vi.fn();
+    vi.mocked(acquireSchemaStartupLease).mockResolvedValueOnce({
+      acquired: true, kind: 'writer', newlyAcquired: true, lease: { kind: 'writer', release },
+    });
+    vi.mocked(recoverInterruptedRestore).mockImplementationOnce(() => { throw new Error('restore interrupted'); });
+    vi.mocked(createBetterSqliteDatabase).mockClear();
+    await expect(runtime.ensureReady('synthetic-owner')).resolves.toMatchObject({
+      ready: false, error: { code: 'DB_INIT_FAILED' },
+    });
+    expect(release).toHaveBeenCalledOnce();
+    expect(createBetterSqliteDatabase).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('stops maintenance SQL after quarantine, preserving healthy optimize (corrupt=%s)', async corrupt => {
     await expect(runtime.ensureReady('synthetic-owner')).resolves.toEqual({ ready: true });
     const db = runtime.getRawDb();
@@ -178,6 +192,23 @@ describe('main native connection quarantine', () => {
     expect(db.open).toBe(false);
     await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
     runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
+  });
+  it('surfaces the corruption error, not a failed quarantined close', async () => {
+    const owner = 'synthetic-owner';
+    const failure = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
+    let db!: Database.Database;
+    vi.mocked(runSchemaStartupPolicy).mockImplementationOnce(async options => {
+      db = runtime.getRawDb();
+      runtime.markRuntimeDbCorrupt(owner, failure);
+      vi.spyOn(db, 'close').mockImplementationOnce(() => { throw new Error('synthetic native close failure'); });
+      options.cleanupSchemaDdl();
+      return { ready: true, compatibility: null };
+    });
+    await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
+    expect(db.open).toBe(true);
+    await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
+    runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
+    expect(db.open).toBe(false);
   });
 
   it.each([false, true])('guards actual drift apply after backup (corrupt=%s)', async corrupt => {

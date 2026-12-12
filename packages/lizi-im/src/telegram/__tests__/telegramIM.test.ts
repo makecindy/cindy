@@ -1631,6 +1631,35 @@ describe('TelegramIM', () => {
     expect(api.calls.filter((c) => c.method === 'sendPhoto').length).toBe(1);
   });
 
+  it('单图 sendPhoto 遇 429 按 retry_after 退避重试一次, 图片不静默丢失', async () => {
+    await connect();
+    const abs = path.join(tmpDir, 'single-429.png');
+    fs.writeFileSync(abs, 'fake-png');
+    const originalForm = api.callForm.bind(api);
+    let photoAttempts = 0;
+    api.callForm = (async (method: string, form: FormData, signal?: AbortSignal) => {
+      if (method === 'sendPhoto') {
+        photoAttempts += 1;
+        if (photoAttempts === 1) {
+          throw new TelegramApiError('sendPhoto', 429, 'Too Many Requests: retry after 2', 2);
+        }
+      }
+      return originalForm(method, form, signal);
+    }) as FakeApi['callForm'];
+
+    const handle = await im.startStreamingText(OWNER_ID);
+    handle.addExtraImageAbsPath?.(abs);
+    vi.useFakeTimers();
+    try {
+      const finalized = handle.finalize('一张图, 首发被限流');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await finalized;
+      expect(photoAttempts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe('相册发送失败的回落判据', () => {
 
     function threeImages(): string[] {

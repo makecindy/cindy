@@ -963,6 +963,7 @@ function forward(
           logger.info?.('upstream 413 attachment recovery retry', {
             reqId, originalBytes: currentBody.length, recoveredBytes: recovered.length,
           });
+          upstreamResponseTerminal = 'end';
           releasePendingBody();
           forward(
             target, method, path, headers, recovered, clientRes, logger,

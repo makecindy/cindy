@@ -124,63 +124,120 @@ async function readBoundedBytes(
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
 }
 
+const MEDIA_TRANSFER_TIMEOUT_MS = 60_000;
+
+function boundedTransfer(
+  signal: AbortSignal,
+  timeoutMs: number,
+): {
+  signal: AbortSignal;
+  timedOut(): boolean;
+  cleanup(): void;
+} {
+  const controller = new AbortController();
+  let timeoutReached = false;
+  const abort = () => controller.abort(signal.reason);
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => {
+    timeoutReached = true;
+    controller.abort();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    timedOut: () => timeoutReached,
+    cleanup: () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    },
+  };
+}
+
+function transferError(
+  error: unknown,
+  signal: AbortSignal,
+  timedOut: boolean,
+): unknown {
+  if (
+    error instanceof Error &&
+    error.name === "AbortError" &&
+    !signal.aborted &&
+    timedOut
+  ) {
+    return new WechatIlinkError(
+      "TIMEOUT",
+      "The iLink media transfer timed out.",
+      true,
+      { cause: error },
+    );
+  }
+  return error;
+}
+
 export async function downloadWechatMedia(
   ref: WechatMediaRef,
   fetchImpl: FetchLike,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
-  const response = await fetchImpl(downloadUrlFor(ref), {
-    method: "GET",
-    redirect: "manual",
-    signal,
-  });
-  if (!response.ok || response.status < 200 || response.status >= 300) {
-    throw new WechatIlinkError(
-      "HTTP_ERROR",
-      `iLink media download failed with HTTP ${response.status}.`,
-      response.status >= 500,
-    );
-  }
-  const encrypted = await readBoundedBytes(
-    response,
-    WECHAT_MEDIA_CIPHERTEXT_MAX_BYTES,
-  );
-  let plaintext: Uint8Array;
+  const bounded = boundedTransfer(signal, MEDIA_TRANSFER_TIMEOUT_MS);
   try {
-    plaintext = decryptAes128Ecb(encrypted, parseAesKey(ref));
+    const response = await fetchImpl(downloadUrlFor(ref), {
+      method: "GET",
+      redirect: "manual",
+      signal: bounded.signal,
+    });
+    if (!response.ok || response.status < 200 || response.status >= 300) {
+      throw new WechatIlinkError(
+        "HTTP_ERROR",
+        `iLink media download failed with HTTP ${response.status}.`,
+        response.status >= 500,
+      );
+    }
+    const encrypted = await readBoundedBytes(
+      response,
+      WECHAT_MEDIA_CIPHERTEXT_MAX_BYTES,
+    );
+    let plaintext: Uint8Array;
+    try {
+      plaintext = decryptAes128Ecb(encrypted, parseAesKey(ref));
+    } catch (error) {
+      throw new WechatIlinkError(
+        "PROTOCOL_ERROR",
+        "iLink media decryption failed.",
+        false,
+        { cause: error },
+      );
+    }
+    if (
+      plaintext.byteLength === 0 ||
+      plaintext.byteLength > WECHAT_MEDIA_MAX_BYTES ||
+      (ref.kind === "file" &&
+        ref.byteLength !== undefined &&
+        plaintext.byteLength !== ref.byteLength)
+    ) {
+      throw new WechatIlinkError(
+        "PROTOCOL_ERROR",
+        "iLink media plaintext size did not match its metadata.",
+        false,
+      );
+    }
+    if (
+      ref.md5Hex &&
+      createHash("md5").update(plaintext).digest("hex") !==
+        ref.md5Hex.toLowerCase()
+    ) {
+      throw new WechatIlinkError(
+        "PROTOCOL_ERROR",
+        "iLink media checksum did not match its metadata.",
+        false,
+      );
+    }
+    return plaintext;
   } catch (error) {
-    throw new WechatIlinkError(
-      "PROTOCOL_ERROR",
-      "iLink media decryption failed.",
-      false,
-      { cause: error },
-    );
+    throw transferError(error, signal, bounded.timedOut());
+  } finally {
+    bounded.cleanup();
   }
-  if (
-    plaintext.byteLength === 0 ||
-    plaintext.byteLength > WECHAT_MEDIA_MAX_BYTES ||
-    (ref.kind === "file" &&
-      ref.byteLength !== undefined &&
-      plaintext.byteLength !== ref.byteLength)
-  ) {
-    throw new WechatIlinkError(
-      "PROTOCOL_ERROR",
-      "iLink media plaintext size did not match its metadata.",
-      false,
-    );
-  }
-  if (
-    ref.md5Hex &&
-    createHash("md5").update(plaintext).digest("hex") !==
-      ref.md5Hex.toLowerCase()
-  ) {
-    throw new WechatIlinkError(
-      "PROTOCOL_ERROR",
-      "iLink media checksum did not match its metadata.",
-      false,
-    );
-  }
-  return plaintext;
 }
 
 export interface PreparedWechatUpload {
@@ -223,42 +280,49 @@ export async function uploadWechatCiphertext(
   fetchImpl: FetchLike,
   signal: AbortSignal,
 ): Promise<string> {
-  const rawUrl = args.uploadFullUrl?.trim();
-  let url: URL;
-  if (rawUrl) {
-    url = requireTencentMediaUrl(rawUrl, "iLink media upload URL");
-  } else if (args.uploadParam?.trim()) {
-    url = new URL("/c2c/upload", CDN_FALLBACK_ORIGIN);
-    url.searchParams.set("encrypted_query_param", args.uploadParam);
-    url.searchParams.set("filekey", args.fileKey);
-  } else {
-    throw new WechatIlinkError(
-      "BAD_RESPONSE",
-      "iLink omitted its media upload URL.",
-      true,
-    );
+  const bounded = boundedTransfer(signal, MEDIA_TRANSFER_TIMEOUT_MS);
+  try {
+    const rawUrl = args.uploadFullUrl?.trim();
+    let url: URL;
+    if (rawUrl) {
+      url = requireTencentMediaUrl(rawUrl, "iLink media upload URL");
+    } else if (args.uploadParam?.trim()) {
+      url = new URL("/c2c/upload", CDN_FALLBACK_ORIGIN);
+      url.searchParams.set("encrypted_query_param", args.uploadParam);
+      url.searchParams.set("filekey", args.fileKey);
+    } else {
+      throw new WechatIlinkError(
+        "BAD_RESPONSE",
+        "iLink omitted its media upload URL.",
+        true,
+      );
+    }
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: Buffer.from(args.ciphertext),
+      redirect: "manual",
+      signal: bounded.signal,
+    });
+    if (!response.ok || response.status !== 200) {
+      throw new WechatIlinkError(
+        "HTTP_ERROR",
+        `iLink media upload failed with HTTP ${response.status}.`,
+        response.status >= 500,
+      );
+    }
+    const downloadParam = response.headers.get("x-encrypted-param")?.trim();
+    if (!downloadParam) {
+      throw new WechatIlinkError(
+        "BAD_RESPONSE",
+        "iLink media upload omitted x-encrypted-param.",
+        true,
+      );
+    }
+    return downloadParam;
+  } catch (error) {
+    throw transferError(error, signal, bounded.timedOut());
+  } finally {
+    bounded.cleanup();
   }
-  const response = await fetchImpl(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: Buffer.from(args.ciphertext),
-    redirect: "manual",
-    signal,
-  });
-  if (!response.ok || response.status !== 200) {
-    throw new WechatIlinkError(
-      "HTTP_ERROR",
-      `iLink media upload failed with HTTP ${response.status}.`,
-      response.status >= 500,
-    );
-  }
-  const downloadParam = response.headers.get("x-encrypted-param")?.trim();
-  if (!downloadParam) {
-    throw new WechatIlinkError(
-      "BAD_RESPONSE",
-      "iLink media upload omitted x-encrypted-param.",
-      true,
-    );
-  }
-  return downloadParam;
 }

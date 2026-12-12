@@ -208,28 +208,72 @@ export function tryRestoreWithFallback(dbFilePath: string): RestoreResult | null
   return null;
 }
 
+const RESTORE_SIDECARS = ['-wal', '-journal', '-shm'] as const;
+
+export function recoverInterruptedRestore(dstDb: string, exclusive: boolean): void {
+  const staging = `${dstDb}.restore-pending`;
+  const stat = fs.lstatSync(staging, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!exclusive || !stat.isDirectory()) throw new Error('Database restore requires exclusive startup');
+
+  const candidate = path.join(staging, 'candidate.db');
+  const uncommitted = fs.existsSync(candidate);
+  for (const suffix of RESTORE_SIDECARS) {
+    const parked = path.join(staging, 'previous' + suffix);
+    const original = fs.lstatSync(parked, { throwIfNoEntry: false });
+    if (!original) continue;
+    if (!original.isFile()) throw new Error('Invalid database restore artifact');
+    if (uncommitted) {
+      if (fs.existsSync(dstDb + suffix)) throw new Error('Database sidecar already exists');
+      fs.renameSync(parked, dstDb + suffix);
+    } else {
+      fs.unlinkSync(parked);
+    }
+  }
+  for (const suffix of [...RESTORE_SIDECARS, '']) fs.rmSync(candidate + suffix, { force: true });
+  fs.rmdirSync(staging);
+}
+
 function tryRestoreFrom(srcBackup: string, dstDb: string): boolean {
+  const staging = `${dstDb}.restore-pending`;
   try {
-    fs.copyFileSync(srcBackup, dstDb);
+    fs.mkdirSync(staging, { mode: 0o700 });
   } catch (err) {
-    log.warn('[localDb] tryRestoreFrom copy failed', srcBackup, err);
+    log.warn('[localDb] cannot start restore', err);
     return false;
   }
-  let probe: Database.Database | null = null;
   try {
-    probe = createBetterSqliteDatabase(dstDb, { readonly: true });
-    const row = probe.prepare('PRAGMA quick_check').get() as
-      | { quick_check?: string }
-      | undefined;
-    const value = row ? Object.values(row)[0] : undefined;
-    return value === 'ok';
+    const candidate = path.join(staging, 'candidate.db');
+    fs.copyFileSync(srcBackup, candidate);
+    if (!isUsableSnapshot(candidate)) return false;
+
+    for (const suffix of RESTORE_SIDECARS) {
+      const sidecar = dstDb + suffix;
+      const stat = fs.lstatSync(sidecar, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isFile()) return false;
+      fs.renameSync(sidecar, path.join(staging, 'previous' + suffix));
+    }
+    fs.renameSync(candidate, dstDb);
+    return true;
   } catch (err) {
-    log.warn('[localDb] tryRestoreFrom probe failed', srcBackup, err);
+    log.warn('[localDb] tryRestoreFrom failed', srcBackup, err);
     return false;
   } finally {
     try {
-      probe?.close();
-    } catch {
+      recoverInterruptedRestore(dstDb, true);
+    } catch (err) {
+      log.error('[localDb] restore cleanup needs exclusive recovery on restart', err);
     }
+  }
+}
+
+function isUsableSnapshot(candidate: string): boolean {
+  if (fs.statSync(candidate).size === 0) return false;
+  const probe = createBetterSqliteDatabase(candidate, { readonly: true });
+  try {
+    return probe.pragma('quick_check', { simple: true }) === 'ok';
+  } finally {
+    probe.close();
   }
 }

@@ -456,7 +456,8 @@ function runPlanUsageSubprocess(options: {
     const markExited = () => {
       if (exited) return;
       exited = true;
-      cleanupTimers();
+      clearTimeout(exitTimer);
+      clearTimeout(forceKillTimer);
       activePlanUsageCleanups.delete(cleanupForReset);
       options.onExited();
     };
@@ -504,6 +505,7 @@ function runPlanUsageSubprocess(options: {
       finish(err);
       markExited();
     });
+    child.once('exit', markExited);
     child.once('close', (code) => {
       markExited();
       finish(new Error(`claude cli exited before get_usage response (code ${code})`));

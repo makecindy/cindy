@@ -157,7 +157,7 @@ function renderExternalMessage(schedule: Schedule, run: ScheduleRun): string {
 
   if (run.status === 'failed' && run.errorMsg) {
     const scriptExit = schedule.executionMode === 'script'
-      ? /^(script exited with code [^:]+: )([\s\S]*)$/.exec(run.errorMsg)
+      ? /^(script (?:exited with code [^:]+|was killed by signal [^:]+): )([\s\S]*)$/.exec(run.errorMsg)
       : null;
     const errorText = scriptExit && run.errorMsg.length > 200
       ? `${scriptExit[1]}…${scriptExit[2].slice(-(199 - scriptExit[1].length))}`

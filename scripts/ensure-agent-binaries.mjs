@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { downloadDirDistFromCdn, downloadFromCdn } from './agent-binary-cdn-fallback.mjs';
 import { missingDirDistFile, verifyDirDistManifest, writeDirDistManifest } from '../tools/shared/dir-dist-manifest.mjs';
+import { sha256File } from '../tools/shared/verify-sha256.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
@@ -138,7 +139,20 @@ export function listSiblingWorktreeRoots(rootDir) {
   return roots;
 }
 
-export function tryReuseFromSiblingWorktree({ candidates, binFile, version, destDir }) {
+export function pinnedBinarySha256(kind, platformKey, binFile) {
+  const cfg = KINDS[kind];
+  if (!cfg) throw new Error(`Unknown kind: ${kind} (known: ${Object.keys(KINDS).join(', ')})`);
+  try {
+    const pin = JSON.parse(fs.readFileSync(path.join(ROOT, 'tools', cfg.pinDir ?? kind, 'latest.json'), 'utf8'));
+    const asset = pin.runtimeAssets?.[platformKey];
+    if (!/^[0-9a-f]{64}$/.test(asset?.sha256 ?? '')) return null;
+    return path.posix.basename(new URL(asset.url).pathname) === binFile ? asset.sha256 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function tryReuseFromSiblingWorktree({ candidates, binFile, version, destDir, expectedSha256 = null }) {
   for (const candidateDir of candidates) {
     const srcBin = path.join(candidateDir, binFile);
     if (readInstalledVersion(path.join(candidateDir, '.version')) !== version) continue;
@@ -148,6 +162,11 @@ export function tryReuseFromSiblingWorktree({ candidates, binFile, version, dest
     try {
       fs.mkdirSync(destDir, { recursive: true });
       fs.copyFileSync(srcBin, tmpBin, fs.constants.COPYFILE_FICLONE);
+      if (expectedSha256 && sha256File(tmpBin) !== expectedSha256) {
+        fs.rmSync(tmpBin, { force: true });
+        warn(`local copy does not match the pinned sha256, skipping: ${candidateDir}`);
+        continue;
+      }
       if (process.platform !== 'win32') fs.chmodSync(tmpBin, 0o755);
       fs.renameSync(tmpBin, destBin);
       fs.writeFileSync(path.join(destDir, '.version'), `${version}\n`);
@@ -285,7 +304,10 @@ export async function ensureBinary(
         binaryRelativePath,
         requiredFiles,
       })
-      : tryReuseFromSiblingWorktree(reuseOptions);
+      : tryReuseFromSiblingWorktree({
+        ...reuseOptions,
+        expectedSha256: pinnedBinarySha256(kind, platformKey, binFile),
+      });
     if (reusedFrom) {
       log(`${kind} ${platformKey}: reused local copy @ ${version} from ${reusedFrom}`);
     }

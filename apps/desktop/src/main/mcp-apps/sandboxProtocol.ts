@@ -208,8 +208,9 @@ export function registerMcpAppProtocol(): void {
       const isPackageEntry = resourceEntry?.remotePackage && url.pathname === resourceEntry.assets?.entryPath;
       if (url.hostname.endsWith('-view') && (isAsset || isPackageEntry || url.pathname.startsWith('/__cindy/files/'))) {
         const entry = resourceEntry;
-        const frame = details.frame;
+        let frame: WebFrameMain | null | undefined;
         try {
+          frame = details.frame;
           const frameUrl = isAsset ? frame?.url.split('#', 1)[0] : frame?.url;
           if (!entry || !frame || entry.owner !== getCurrentDbClientSnapshot() ||
               entry.caller !== `renderer:${details.webContentsId}` ||
@@ -226,12 +227,18 @@ export function registerMcpAppProtocol(): void {
       }
       if (url.pathname !== '/bridge') { callback({ requestHeaders: details.requestHeaders }); return; }
       const entry = documents.get(url.hostname);
-      const frame = details.frame;
-      if (details.method !== 'POST' || !entry?.bridge || !frame ||
-        entry.owner !== getCurrentDbClientSnapshot() ||
-        entry.caller !== `renderer:${details.webContentsId}` ||
-        !isSandboxFrameUrl(frame.url, url.hostname) ||
-        (entry.bridge.frame && entry.bridge.frame !== frame)) {
+      let frame: WebFrameMain | null | undefined;
+      try {
+        frame = details.frame;
+        if (details.method !== 'POST' || !entry?.bridge || !frame ||
+          entry.owner !== getCurrentDbClientSnapshot() ||
+          entry.caller !== `renderer:${details.webContentsId}` ||
+          !isSandboxFrameUrl(frame.url, url.hostname) ||
+          (entry.bridge.frame && entry.bridge.frame !== frame)) {
+          callback({ cancel: true }); return;
+        }
+      } catch (error) {
+        if (!isDisposedFrameError(error)) throw error;
         callback({ cancel: true }); return;
       }
       entry.bridge.frame = frame;
