@@ -264,3 +264,14 @@ it('pauses restarts after a failed helper and after an unlock request', async ()
   unlocked.stdout.write('{"jpeg":"anBlZw==","cursor":null}\n');
   await expect(resumed).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
 });
+
+it('deduplicates and validates excluded window IDs and supports non-overlay preparePrivacy on macOS', async () => {
+  const { child, owner } = setup(true);
+  owner.setExcludedWindows([7, 0, -1, 8, 7, Number.NaN, 0x1_0000_0000]);
+  const preparing = owner.preparePrivacy('1', undefined, false);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  expect(h.spawn.mock.calls[0][1]).toEqual(['1', '7,8']);
+  child.stdout.write('anBlZw==\n');
+  await expect(preparing).resolves.toBeUndefined();
+  expect(owner.privacyReady).toBe(true);
+});

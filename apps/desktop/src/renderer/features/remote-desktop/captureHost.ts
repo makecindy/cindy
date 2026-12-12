@@ -181,6 +181,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let live: Awaited<ReturnType<typeof liveScreenStream>> | null = null;
   let audio: Awaited<ReturnType<typeof nativeAudioStream>> | null = null;
   let recoverCapture: (() => void) | null = null;
+  let captureResetPending = false;
   let resetAudio: ((resume: boolean) => void) | null = null;
   let activeLease: string | null = null;
   let attemptId: string | undefined;
@@ -250,6 +251,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     audio?.stop();
     audio = null;
     recoverCapture = null;
+    captureResetPending = false;
     resetAudio = null;
     activeLease = null;
     if (heartbeat) clearInterval(heartbeat);
@@ -338,8 +340,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     }
     if (command.op === 'capture-reset') {
       if (command.lease === activeLease) {
-        native?.clear();
-        recoverCapture?.();
+        if (native) native.clear();
+        else if (recoverCapture) recoverCapture();
+        else captureResetPending = true;
         resetAudio?.(command.nativeAudio === true);
       }
       return;
@@ -482,7 +485,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           live = result;
           captured = result.stream;
         } else if (command.portalCapture) captured = await portal.capture(lease);
-        else if (command.cursorOverlay) {
+        else if (command.cursorOverlay || command.preferNativeVideo) {
           let audioSource: MediaStream | null = null;
           try {
             if (command.settings?.audio && command.sourceId && !command.nativeAudio) {
@@ -503,8 +506,22 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         } else
           try {
             captured = await boundedCapture();
+            if (captureResetPending && command.nativeCapture && current === generation) {
+              captureResetPending = false;
+              const audioTracks = captured.getAudioTracks();
+              captured.getVideoTracks().forEach((track) => track.stop());
+              try {
+                captured = await nativeStream();
+                if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
+                for (const track of audioTracks) captured.addTrack(track);
+              } catch (error) {
+                audioTracks.forEach((track) => track.stop());
+                throw error;
+              }
+            }
           } catch (error) {
             if (!command.nativeCapture || current !== generation) throw error;
+            captureResetPending = false;
             captured = await nativeStream();
           }
         if (current !== generation) {
@@ -721,6 +738,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         let recovering = false;
         recoverCapture = () => {
           if (!command.nativeCapture || native || recovering || current !== generation) return;
+          captureResetPending = false;
           recovering = true;
           void (async () => {
             const replacement = await nativeStream();
@@ -924,6 +942,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (track.kind === 'video') track.contentHint = profile.contentHint;
           rtc.addTrack(track, captured);
         });
+        if (captureResetPending && !native && current === generation) recoverCapture?.();
         await rtc.setRemoteDescription({
           type: 'offer',
           sdp:

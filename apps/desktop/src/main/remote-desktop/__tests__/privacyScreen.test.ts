@@ -108,7 +108,7 @@ vi.mock('electron', () => ({
     setBounds(bounds: typeof this.bounds) {
       this.bounds = bounds;
     }
-    showInactive() {}
+    showInactive = vi.fn();
     focus = vi.fn();
     isVisible() {
       return true;
@@ -991,4 +991,36 @@ it('logs and keeps the Linux cover up without unhandled rejections when disablin
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+it('publishes excluded mask IDs only after the input watcher is ready and waits for in-flight prepare on concurrent set', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  let resolveWatch!: (monitor: typeof f.monitor) => void;
+  f.watch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveWatch = resolve;
+      }),
+  );
+  const first = f.masks.set(true, () => true);
+  await settle();
+  expect(state.windows).toHaveLength(1);
+  const mask = state.windows[0];
+  expect(mask.showInactive).not.toHaveBeenCalled();
+  expect(f.excluded).not.toHaveBeenCalled();
+
+  let secondResolved = false;
+  const second = f.masks.set(true, () => true).then(() => {
+    secondResolved = true;
+  });
+  await settle();
+  expect(secondResolved).toBe(false);
+
+  resolveWatch(f.monitor);
+  await Promise.all([first, second]);
+  expect(secondResolved).toBe(true);
+  expect(f.excluded).toHaveBeenCalledExactlyOnceWith([mask.id]);
+  expect(f.excluded).toHaveBeenCalledBefore(mask.showInactive);
+  f.masks.stop();
 });

@@ -162,6 +162,10 @@ export class PrivacyScreen {
       return;
     }
     if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+    if (this.preparing) {
+      await this.preparing.catch(() => {});
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+    }
     if (this.windows.length || this.shown) return;
     const preparing = this.prepare(current);
     this.preparing = preparing;
@@ -190,13 +194,17 @@ export class PrivacyScreen {
       const ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
       if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      this.excluded(ids);
       const { monitor } = await this.watch(generation, ids);
       if (!current() || generation !== this.generation) {
         monitor.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
+      if (this.windows.some((window) => window.isDestroyed())) {
+        monitor.stop();
+        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      }
       this.monitor = monitor;
+      this.excluded(ids);
       setLocalPrivacyScreenActive(this, true);
       for (const window of this.windows) this.showMask(window, windowsShell, taskbar);
       this.shown = true;

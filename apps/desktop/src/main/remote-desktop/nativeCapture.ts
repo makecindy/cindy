@@ -287,7 +287,14 @@ export class NativeDesktopCapture {
   private excludedWindows = '';
   private confirmedExclusion = '';
   setExcludedWindows(ids: number[]): void {
-    const next = ids.join(',');
+    const unique: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids) {
+      if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffff_ffff || seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    const next = unique.join(',');
     if (next === this.excludedWindows) return;
     this.stop();
     this.excludedWindows = next;
@@ -303,10 +310,14 @@ export class NativeDesktopCapture {
   get privacyReady(): boolean {
     return !!this.excludedWindows && this.confirmedExclusion === this.excludedWindows;
   }
-  async preparePrivacy(display: string, settings?: RemoteDesktopVideoSettings): Promise<void> {
+  async preparePrivacy(
+    display: string,
+    settings?: RemoteDesktopVideoSettings,
+    overlay = true,
+  ): Promise<void> {
     if (process.platform !== 'darwin' && !(process.platform === 'linux' && isX11Desktop())) return;
     this.stop();
-    const frame = await this.frame(display, true, settings);
+    const frame = await this.frame(display, overlay, settings);
     if (!frame || !this.privacyReady) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
   }
   private windows: WindowsDesktopConnection | null = null;

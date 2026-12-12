@@ -413,7 +413,11 @@ vi.mock('../../computer-permission-guide/request', () => ({
   MAC_ACCESSIBILITY_SETTINGS_URL: '',
   MAC_SCREEN_RECORDING_SETTINGS_URL: '',
 }));
-import { registerRemoteDesktopIpc, requestRemoteDesktop } from '../index';
+import {
+  registerRemoteDesktopIpc,
+  requestRemoteDesktop,
+  setAwayCaptureExcludedWindows,
+} from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { PrivacyScreen } from '../privacyScreen';
@@ -3148,3 +3152,115 @@ it(
     }
   },
 );
+
+it('uses native capture on macOS when exclusions exist before offer or appear mid-session without cursorOverlay', async () => {
+  const platform = process.platform;
+  const getSystemVersion = process.getSystemVersion;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'getSystemVersion', {
+    value: () => '15.0',
+    configurable: true,
+  });
+  const maskExcludedSpy = vi
+    .spyOn(PrivacyScreen.prototype, 'set')
+    .mockImplementation(async function (this: PrivacyScreen, enabled: boolean) {
+      const excluded = (this as unknown as { excluded: (ids: number[]) => void }).excluded;
+      excluded(enabled ? [4242] : []);
+    });
+  const maskStopSpy = vi.spyOn(PrivacyScreen.prototype, 'stop').mockImplementation(function (
+    this: PrivacyScreen,
+  ) {
+    const excluded = (this as unknown as { excluded: (ids: number[]) => void }).excluded;
+    excluded([]);
+  });
+  try {
+    h.source = Promise.resolve([{ id: 'screen:1', display_id: '1' }]);
+    setAwayCaptureExcludedWindows([9001]);
+    const preExcludedOffer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      false,
+      'pre-excluded',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await waitForHostOffer();
+    const firstOffer = h.owner.send.mock.calls.at(-1)[1];
+    expect(firstOffer).toMatchObject({
+      op: 'offer',
+      nativeCapture: true,
+      preferNativeVideo: true,
+      cursorOverlay: false,
+    });
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), firstOffer.id, 'answer');
+    await preExcludedOffer;
+    h.deps.stopVideo();
+
+    setAwayCaptureExcludedWindows([]);
+    const unexcludedOffer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      false,
+      'mid-session-away',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await waitForHostOffer();
+    const secondOffer = h.owner.send.mock.calls.at(-1)[1];
+    expect(secondOffer).toMatchObject({
+      op: 'offer',
+      nativeCapture: true,
+      cursorOverlay: false,
+    });
+    expect(secondOffer.preferNativeVideo).toBeUndefined();
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), secondOffer.id, 'answer');
+    await unexcludedOffer;
+
+    setAwayCaptureExcludedWindows([9002]);
+    expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+      op: 'capture-reset',
+      lease: h.lease,
+    });
+    h.deps.stopVideo();
+
+    setAwayCaptureExcludedWindows([]);
+    h.preparePrivacy.mockClear();
+    const privacyOffer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      false,
+      'mid-session-privacy',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await waitForHostOffer();
+    const thirdOffer = h.owner.send.mock.calls.at(-1)[1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), thirdOffer.id, 'answer');
+    await privacyOffer;
+
+    const resetCallsBefore = h.owner.send.mock.calls.filter(
+      ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'capture-reset',
+    ).length;
+    await h.deps.privacyScreen(true, () => true);
+    expect(h.preparePrivacy).toHaveBeenCalledWith('1', undefined, false);
+    const resetCallsAfter = h.owner.send.mock.calls.filter(
+      ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'capture-reset',
+    );
+    expect(resetCallsAfter).toHaveLength(resetCallsBefore + 1);
+    expect(resetCallsAfter.at(-1)?.[1]).toMatchObject({
+      op: 'capture-reset',
+      lease: h.lease,
+    });
+  } finally {
+    h.deps.stopPrivacyScreen();
+    setAwayCaptureExcludedWindows([]);
+    h.deps.stopVideo();
+    maskExcludedSpy.mockRestore();
+    maskStopSpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'getSystemVersion', {
+      value: getSystemVersion,
+      configurable: true,
+    });
+  }
+});

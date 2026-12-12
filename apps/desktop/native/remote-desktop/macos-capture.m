@@ -373,17 +373,95 @@ static NSString *standardCursorShape(NSCursor *cursor) {
   return @"default";
 }
 
-// Window-only views report the cursor relative to the window's live frame.
-static CGRect windowBounds(CGWindowID window) {
+static BOOL windowPlacement(CGWindowID window, CGRect *boundsOut, BOOL *onScreenOut) {
+  if (boundsOut) *boundsOut = CGRectNull;
+  if (onScreenOut) *onScreenOut = NO;
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window);
-  CGRect bounds = CGRectNull;
+  BOOL found = NO;
   if (list && CFArrayGetCount(list) > 0) {
+    found = YES;
     CFDictionaryRef info = CFArrayGetValueAtIndex(list, 0);
     CFDictionaryRef raw = CFDictionaryGetValue(info, kCGWindowBounds);
-    if (!raw || !CGRectMakeWithDictionaryRepresentation(raw, &bounds)) bounds = CGRectNull;
+    CGRect bounds = CGRectNull;
+    if (raw && CGRectMakeWithDictionaryRepresentation(raw, &bounds) && boundsOut) *boundsOut = bounds;
+    CFTypeRef onscreen = CFDictionaryGetValue(info, kCGWindowIsOnscreen);
+    if (onscreen && CFGetTypeID(onscreen) == CFBooleanGetTypeID() && onScreenOut) {
+      *onScreenOut = CFBooleanGetValue((CFBooleanRef)onscreen) ? YES : NO;
+    } else if (onscreen && CFGetTypeID(onscreen) == CFNumberGetTypeID() && onScreenOut) {
+      int value = 0;
+      if (CFNumberGetValue((CFNumberRef)onscreen, kCFNumberIntType, &value)) *onScreenOut = value != 0;
+    }
   }
   if (list) CFRelease(list);
+  return found;
+}
+
+static CGRect windowBounds(CGWindowID window) {
+  CGRect bounds = CGRectNull;
+  windowPlacement(window, &bounds, NULL);
   return bounds;
+}
+
+@protocol ExcludedWindowIdentity <NSObject>
+@property(nonatomic, readonly) CGWindowID windowID;
+@end
+
+static NSArray<NSNumber *> *parseExcludedWindowIDs(NSString *excluded) {
+  if (!excluded.length) return @[];
+  NSArray<NSString *> *parts = [excluded componentsSeparatedByString:@","];
+  NSMutableArray<NSNumber *> *result = [NSMutableArray arrayWithCapacity:parts.count];
+  NSMutableSet<NSNumber *> *seen = [NSMutableSet setWithCapacity:parts.count];
+  for (NSString *part in parts) {
+    const char *raw = part.UTF8String;
+    if (!raw || raw[0] < '0' || raw[0] > '9') return nil;
+    char *end = NULL;
+    unsigned long value = strtoul(raw, &end, 10);
+    if (!end || *end != '\0' || value == 0 || value > UINT32_MAX) return nil;
+    NSNumber *number = @((uint32_t)value);
+    if (![seen containsObject:number]) {
+      [seen addObject:number];
+      [result addObject:number];
+    }
+  }
+  return result.count ? result : nil;
+}
+
+static BOOL isExcludedWindowOffDisplay(
+  CGWindowID window,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *)
+) {
+  if (CGRectIsNull(displayBounds) || CGRectIsEmpty(displayBounds)) return NO;
+  CGRect bounds = CGRectNull;
+  BOOL onScreen = NO;
+  if (!inspect(window, &bounds, &onScreen)) return NO;
+  if (!onScreen || CGRectIsNull(bounds) || CGRectIsEmpty(bounds)) return NO;
+  return !CGRectIntersectsRect(bounds, displayBounds);
+}
+
+static BOOL selectExcludedWindows(
+  NSArray<NSNumber *> *targetIDs,
+  NSArray *shareableWindows,
+  CGRect displayBounds,
+  BOOL (^inspect)(CGWindowID, CGRect *, BOOL *),
+  NSMutableArray *matchedOut
+) {
+  if (!targetIDs.count) return NO;
+  NSMutableSet<NSNumber *> *remaining = [NSMutableSet setWithArray:targetIDs];
+  for (id window in shareableWindows) {
+    CGWindowID wid = [(id<ExcludedWindowIdentity>)window windowID];
+    NSNumber *key = @(wid);
+    if ([remaining containsObject:key]) {
+      [matchedOut addObject:window];
+      [remaining removeObject:key];
+    }
+  }
+  for (NSNumber *missing in remaining) {
+    if (!isExcludedWindowOffDisplay((CGWindowID)missing.unsignedIntValue, displayBounds, inspect)) {
+      return NO;
+    }
+  }
+  return YES;
 }
 
 // The pointer moves constantly but its image rarely changes. Encode the PNG
@@ -467,8 +545,8 @@ static void appendText(NSMutableData *data, const char *text) { [data appendByte
 
 // SCShareableContent can fail while macOS switches login state (unlock, fast
 // user switching). Retry briefly inside this helper before failing the capture.
-static const int contentAttempts = 4;
-static const int64_t contentRetryDelay = 300 * NSEC_PER_MSEC;
+static const int contentAttempts = 6;
+static const int64_t contentRetryDelay = 200 * NSEC_PER_MSEC;
 // `start` runs on the lifetime queue; it returns NO to retry with fresh content.
 API_AVAILABLE(macos(12.3))
 static void loadShareableContent(CaptureLifetime *lifetime, BOOL excludeDesktop, BOOL onScreenOnly,
@@ -722,20 +800,23 @@ int main(int argc, const char *argv[]) {
             return YES;
           });
     } else if (excluded.length) {
-      NSArray<NSString *> *ids = [excluded componentsSeparatedByString:@","];
-      // Explicit exclusion is mandatory: NSWindowSharingNone alone is ignored
-      // by modern ScreenCaptureKit. Never fall back to an unfiltered stream.
+      NSArray<NSNumber *> *excludedIDs = parseExcludedWindowIDs(excluded);
+      if (!excludedIDs.count) return 2;
       if (@available(macOS 12.3, *))
       loadShareableContent(lifetime, NO, NO, 0, ^BOOL(SCShareableContent *content) {
             SCDisplay *selected = nil;
             for (SCDisplay *candidate in content.displays) if (candidate.displayID == display) selected = candidate;
             NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
-            for (SCWindow *window in content.windows)
-              if ([ids containsObject:[NSString stringWithFormat:@"%u", window.windowID]]) [windows addObject:window];
-            // ScreenCaptureKit may omit windows belonging to another display from
-            // this display's shareable-content snapshot. A partial match is
-            // still valid; an empty match is fail-closed.
-            if (!selected || windows.count == 0) return NO;
+            if (!selected || !selectExcludedWindows(
+                  excludedIDs,
+                  content.windows,
+                  CGDisplayBounds(selected.displayID),
+                  ^BOOL(CGWindowID wid, CGRect *boundsOut, BOOL *onScreenOut) {
+                    return windowPlacement(wid, boundsOut, onScreenOut);
+                  },
+                  windows)) {
+              return NO;
+            }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected excludingWindows:windows];
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             config.width = width; config.height = height;
