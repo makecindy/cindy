@@ -546,6 +546,48 @@ describe('session model switch reconciliation and superseded guards', () => {
       },
     });
     expect(refetchApplied).toEqual([{ model: 'gpt-5.4', modelGroupBinding: null }]);
+
+    const partialIntentFailureApplied: Array<Partial<RemoteSession>> = [];
+    const previousIntent: NonNullable<RemoteSession['agentSwitchIntent']> = {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3',
+      providerId: 'openai',
+    };
+    const previousPluginIntent: NonNullable<RemoteSession['pluginEngineSwitchIntent']> = {
+      providerId: 'acp-plugin:demo',
+      model: 'acp-old',
+      agentDeviceId: null,
+    };
+    await recoverOptimisticControlPatch({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      optimisticPatch: {
+        model: 'acp-new',
+        agentSwitchIntent: null,
+        pluginEngineSwitchIntent: null,
+        modelGroupBinding: null,
+      },
+      rollbackPatch: {
+        model: 'old-model',
+        agentSwitchIntent: previousIntent,
+        pluginEngineSwitchIntent: previousPluginIntent,
+        modelGroupBinding: hostBinding,
+      },
+      recover: 'refetch',
+      maker: {
+        getSession: async () => unboundSession,
+        getSessionAgentSwitchIntent: async () => { throw new Error('intent timeout'); },
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { partialIntentFailureApplied.push(patch); },
+      },
+    });
+    expect(partialIntentFailureApplied).toEqual([{
+      model: 'gpt-5.4',
+      agentSwitchIntent: previousIntent,
+      pluginEngineSwitchIntent: previousPluginIntent,
+      modelGroupBinding: null,
+    }]);
   });
 
   it('reconciles failed switch with authoritative session fields and falls back when RPC fails', async () => {

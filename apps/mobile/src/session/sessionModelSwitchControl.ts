@@ -75,32 +75,41 @@ export async function recoverOptimisticControlPatch(args: {
   const { deviceId, sessionId, optimisticPatch, rollbackPatch, recover, maker, store } = args;
   let recovered = false;
   if (recover === 'refetch') {
-    try {
-      const readsAgentSwitchIntent = Object.prototype.hasOwnProperty.call(
-        optimisticPatch,
-        'agentSwitchIntent',
-      ) || Object.prototype.hasOwnProperty.call(optimisticPatch, 'pluginEngineSwitchIntent');
-      const [fresh, freshAgentSwitchIntent] = await Promise.all([
-        maker.getSession(sessionId),
-        readsAgentSwitchIntent
-          ? maker.getSessionAgentSwitchIntent(sessionId)
-          : Promise.resolve(undefined),
-      ]);
+    const readsAgentSwitchIntent = Object.prototype.hasOwnProperty.call(
+      optimisticPatch,
+      'agentSwitchIntent',
+    ) || Object.prototype.hasOwnProperty.call(optimisticPatch, 'pluginEngineSwitchIntent');
+    const [freshResult, freshIntentResult] = await Promise.allSettled([
+      maker.getSession(sessionId),
+      readsAgentSwitchIntent
+        ? maker.getSessionAgentSwitchIntent(sessionId)
+        : Promise.resolve(undefined),
+    ]);
+    const fresh = freshResult.status === 'fulfilled' && freshResult.value ? freshResult.value : null;
+    const hasFreshIntent = readsAgentSwitchIntent && freshIntentResult.status === 'fulfilled';
+    if (fresh || hasFreshIntent) {
       const reconcile: Record<string, unknown> = {};
       for (const key of Object.keys(optimisticPatch)) {
         if (key === 'agentSwitchIntent' || key === 'pluginEngineSwitchIntent') {
-          Object.assign(reconcile, sessionAgentSwitchIntentPatch(freshAgentSwitchIntent));
+          if (hasFreshIntent) {
+            Object.assign(reconcile, sessionAgentSwitchIntentPatch(freshIntentResult.value));
+          } else {
+            reconcile[key] = rollbackPatch[key as keyof RemoteSession];
+          }
           continue;
         }
-        if (key === 'modelGroupBinding') {
-          reconcile[key] = fresh.modelGroupBinding ?? null;
-          continue;
+        if (fresh) {
+          if (key === 'modelGroupBinding') {
+            reconcile[key] = fresh.modelGroupBinding ?? null;
+          } else {
+            reconcile[key] = fresh[key as keyof RemoteSession];
+          }
+        } else {
+          reconcile[key] = rollbackPatch[key as keyof RemoteSession];
         }
-        reconcile[key] = fresh[key as keyof RemoteSession];
       }
       store.applySessionPatch(deviceId, sessionId, reconcile as Partial<RemoteSession>);
       recovered = true;
-    } catch {
     }
   }
   if (!recovered) {
