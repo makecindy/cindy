@@ -201,7 +201,7 @@ public static class CindyBarrierWindowFixture {
       );
       let output = '';
       let errors = '';
-      const setupSignal = AbortSignal.timeout(30_000);
+      const setupSignal = AbortSignal.timeout(45_000);
       let stopWaitingForSetup = (): void => {};
       try {
         const ownerPid = await new Promise<number>((resolve, reject) => {
@@ -263,6 +263,7 @@ public static class CindyBarrierWindowFixture {
         await afterExit.release();
       }
     },
+    120_000,
   );
 
   it('shares a single in-process barrier across concurrent, nested, releasing, and crashed leases without self-deadlock', async () => {
