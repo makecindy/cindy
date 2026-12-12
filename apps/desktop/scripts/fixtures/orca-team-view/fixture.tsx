@@ -43,6 +43,7 @@ const models = [
   { id: 'fixture-model', name: 'Fixture Model', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
   { id: 'fixture-fast', name: 'Fixture Fast', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
   { id: 'fixture-buddy', name: 'Fixture Buddy', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
+  { id: 'fixture-long', name: 'Fixture Model With An Unusually Long Name For A Narrow Settings Panel', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
 ];
 const modelById = new Map(models.map((model) => [model.id, model]));
 const provider = {
@@ -69,8 +70,8 @@ const projects = ['cindy', 'design-system'].map((name) => ({
   path: `/projects/${name}`, name, description: `/projects/${name}`, missing: false,
 }));
 const remoteDevices: readonly WorkerTeamDevice[] = [
-  { deviceId: 'mini', name: 'Mac mini', platform: 'darwin', online: true, supported: true, supportsCompanionWorker: true },
-  { deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, supported: true },
+  { deviceId: 'mini', name: 'Mac mini', platform: 'darwin', online: true, supported: true, protocol: 'agent-net', supportsCompanionWorker: true },
+  { deviceId: 'studio', name: 'Mac Studio', platform: 'darwin', online: true, supported: true, protocol: 'device-link' },
   { deviceId: 'laptop', name: 'MacBook Air', platform: 'darwin', online: true, supported: true },
   { deviceId: 'office', name: '办公室主机', platform: 'win32', online: true, supported: false },
   { deviceId: 'spare', name: '备用电脑', platform: 'darwin', online: false, supported: true },
@@ -155,16 +156,17 @@ function Fixture({ scenario }: { scenario: string }) {
     const large = [...multi, ...moreDevices.map(({ deviceId }, index) => ({ role: roleChoices[index], executionDeviceId: deviceId }))];
     const seeds = scenario === 'many' ? large
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
-        : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' ? multi
+        : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' || scenario === 'v5-canvas' ? multi
           : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
             : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'mini' }]
-              : base;
+              : scenario === 'v5-add' ? [] : base;
     return {
       members: seeds.map((seed, index) => ({
         id: `fixture-${index}`,
         values: {
           ...workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
           ...(scenario === 'invalid' && index === 1 ? { model: 'missing-model' } : {}),
+          ...(scenario === 'selected' && index === 0 ? { model: 'fixture-long' } : {}),
         },
       })),
       pinnedDevices: [],
@@ -190,12 +192,20 @@ function Fixture({ scenario }: { scenario: string }) {
   return (
     <>
       <div className="flex h-screen items-center justify-center bg-[var(--surface)]">
-        <Button data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
+        <Button data-ui-page-control data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
       </div>
       <WorkerTeamView
         open={open}
         onClose={() => setOpen(false)}
-        lead={{ name: 'Cindy 桌面客户端', modelLabel: 'Fixture Model' }}
+        lead={{
+          name: 'Cindy 桌面客户端',
+          agent: 'codex',
+          modelLabel: 'Fixture Model',
+          computer: scenario.startsWith('v5-')
+            ? { name: 'MacBook Pro', platform: 'darwin', isCurrent: true }
+            : undefined,
+        }}
+        autoOpenAddMember={scenario === 'v5-add'}
         draft={draft}
         onDraftChange={setDraft}
         devices={devices}
@@ -259,7 +269,6 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
   const values = member.values;
   const local = values.executionDeviceId === null;
   const devices = fixtureDevices(ctx.case);
-  const device = devices.find(({ deviceId }) => deviceId === values.executionDeviceId);
   const currentOnChange = useRef(onChange);
   currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
@@ -318,7 +327,6 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
       },
     }}
     moreSettings={{
-      moreSettingsSummary: device?.name ?? t('orca.workerProject.current'),
       project: local ? { selection: project, disabled: false, dialogueAllowed: true } : null,
       execution: devices.length > 0 && !values.selectedBotKey ? {
         devices: devices.filter((device) => device.online),
@@ -406,7 +414,10 @@ void mountPage({
       },
     },
     getNewMakerWorktreeBranchPreference: async () => null,
-    worktreeListBranches: async () => ({ branches: ['main', 'feature/team'] }),
+    worktreeListBranches: async () => ({ branches: [
+      'main',
+      _ctx.case === 'selected' ? 'feature/team-settings-with-a-long-worktree-source-and-no-word-breaks' : 'feature/team',
+    ] }),
     showOpenDirectoryDialog: async () => ({ canceled: false, path: _ctx.case === 'favorites-local' ? favoriteDirectory : '/projects/design-system' }),
   }),
   render: (ctx) => {

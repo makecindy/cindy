@@ -1,9 +1,13 @@
+import { lazy } from 'react';
 import { Wrench } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin } from '../../types';
-import { CindyMakeTabBody } from './CindyMakeTabBody';
+
+const CindyMakeTabBody = lazy(() =>
+  import('./CindyMakeTabBody').then((module) => ({ default: module.CindyMakeTabBody })),
+);
 
 export interface CindyMakeState {
   taskSessionId: string | null;
