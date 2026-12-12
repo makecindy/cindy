@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,7 @@ test('packaged and Windows layouts do not build a development helper', () => {
   }
 });
 
-test('builds a missing helper from another cwd and fails closed without a compiler', { skip: process.platform === 'win32' }, () => {
+test('builds a missing helper from another cwd and fails closed without a compiler', { skip: process.platform === 'win32' }, async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-host-owner-'));
   try {
     const source = fileURLToPath(new URL('../../desktop/native/posix-resident-owner/', import.meta.url));
@@ -34,9 +35,17 @@ test('builds a missing helper from another cwd and fails closed without a compil
     const built = run(process.env);
     assert.equal(built.status, 0, built.stderr);
     assert.equal(existsSync(executable), true);
-    const resident = spawnSync(executable, ['exit 7'], { cwd: root, detached: true, encoding: 'utf8', stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-    assert.equal(resident.signal, 'SIGKILL');
-    assert.equal(resident.output[4], 'E7\n');
+    const resident = spawn(executable, ['exit 7'], {
+      cwd: root, detached: true, timeout: 10000, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
+    });
+    let status = '';
+    resident.stdio[4].setEncoding('utf8').on('data', chunk => {
+      status += chunk;
+      if (status === 'R\n') resident.stdio[3].write('0\n');
+    });
+    const [, signal] = await once(resident, 'close');
+    assert.equal(signal, 'SIGKILL');
+    assert.equal(status, 'R\nE7\n');
     const cached = run({ ...process.env, PATH: path.join(root, 'missing') });
     assert.equal(cached.status, 0, cached.stderr);
   } finally {
