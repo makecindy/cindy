@@ -1076,4 +1076,119 @@ describe('listAvailableMediaModels', () => {
     resolveGuides({ guides: [] });
     await expect(execPromise).rejects.toBeInstanceOf(MediaModelCatalogError);
   });
+
+  it('scopes executability checks and refresh backoff by active owner and endpoint without reset', async () => {
+    const guide = {
+      schemaVersion: 1 as const,
+      guideId: 'scoped-image-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [
+        {
+          capability: 'image.generate' as const,
+          request: {
+            method: 'POST' as const,
+            path: '/images/generations',
+            bodyEncoding: 'json' as const,
+            bodyModelPath: ['model'],
+            timeoutMs: 1_000,
+            maxRequestBytes: 1_024,
+            maxResponseBytes: 1_024,
+          },
+          response: {
+            mode: 'sync' as const,
+            media: [
+              {
+                path: ['data', '*', 'url'],
+                encoding: 'url' as const,
+                kind: 'image' as const,
+                allowedUrlHosts: ['example.com'],
+              },
+            ],
+          },
+          instructions: '按协议组装请求。',
+          exampleBody: { prompt: 'hello' },
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          officialDocs: 'https://example.com/images-api',
+        },
+      ],
+    };
+
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    getClientEndpointMock.mockReturnValue('https://model-access.example.com');
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path.startsWith('/api/model-access/models')) {
+        return Promise.resolve({ ...payload, models: [payload.models[1]] });
+      }
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({ guides: [{ modelId: 'image-with-guide', guide }] });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    await listExecutableMediaModels(['image.generate'], { includeSharedImages: false });
+    expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(true);
+    expect(isMediaModelExecutableForLegacyInput('image-with-guide', 'image.generate')).toBe(true);
+
+    activeDataOwnerIdMock.mockReturnValue('owner-b');
+    expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(false);
+    expect(isMediaModelExecutableForLegacyInput('image-with-guide', 'image.generate')).toBe(false);
+
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(true);
+    getClientEndpointMock.mockReturnValue('https://model-access-cn.example.com');
+    expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(false);
+    expect(isMediaModelExecutableForLegacyInput('image-with-guide', 'image.generate')).toBe(false);
+
+    resetExecutableMediaModelCache();
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    getClientEndpointMock.mockReturnValue('https://model-access.example.com');
+
+    let fetchCount = 0;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      fetchCount += 1;
+      if (activeDataOwnerIdMock() === 'owner-a') {
+        return Promise.reject(new Error('owner-a outage'));
+      }
+      if (getClientEndpointMock() === 'https://model-access.example.com') {
+        return Promise.reject(new Error('global-endpoint outage'));
+      }
+      if (path.startsWith('/api/model-access/models')) {
+        return Promise.resolve({ ...payload, models: [payload.models[1]] });
+      }
+      if (path === '/api/model-access/invocation-guides') {
+        return Promise.resolve({ guides: [{ modelId: 'image-with-guide', guide }] });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    await expect(
+      listExecutableMediaModels(['image.generate'], { includeSharedImages: false }),
+    ).rejects.toThrow('owner-a outage');
+    const callsAfterOwnerAFail = fetchCount;
+
+    await expect(
+      listExecutableMediaModels(['image.generate'], { includeSharedImages: false }),
+    ).rejects.toThrow('owner-a outage');
+    expect(fetchCount).toBe(callsAfterOwnerAFail);
+
+    activeDataOwnerIdMock.mockReturnValue('owner-b');
+    await expect(
+      listExecutableMediaModels(['image.generate'], { includeSharedImages: false }),
+    ).rejects.toThrow('global-endpoint outage');
+    const callsAfterGlobalFail = fetchCount;
+    expect(callsAfterGlobalFail).toBeGreaterThan(callsAfterOwnerAFail);
+
+    await expect(
+      listExecutableMediaModels(['image.generate'], { includeSharedImages: false }),
+    ).rejects.toThrow('global-endpoint outage');
+    expect(fetchCount).toBe(callsAfterGlobalFail);
+
+    getClientEndpointMock.mockReturnValue('https://model-access-cn.example.com');
+    const cnResult = await listExecutableMediaModels(['image.generate'], {
+      includeSharedImages: false,
+    });
+    expect(cnResult.models.map((m) => m.id)).toEqual(['image-with-guide']);
+    expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(true);
+  });
 });

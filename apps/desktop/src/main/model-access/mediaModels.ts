@@ -150,45 +150,70 @@ function isSameMediaCatalogScope(a: MediaCatalogScope | null, b: MediaCatalogSco
 }
 
 function mediaCatalogFlightKey(generation: number, scope: MediaCatalogScope): string {
-  return `${generation}:${scope.endpoint}:${scope.ownerId}`;
+  return JSON.stringify([generation, scope.endpoint, scope.ownerId]);
 }
 
-let executableMediaSnapshot: ExecutableMediaSnapshot | null = null;
-let executableMediaSnapshotScope: MediaCatalogScope | null = null;
+let executableMediaSnapshotEntry: {
+  scope: MediaCatalogScope;
+  snapshot: ExecutableMediaSnapshot;
+} | null = null;
+let executableMediaBackoff: {
+  scope: MediaCatalogScope;
+  failures: number;
+  nextRefreshAt: number;
+  lastError: unknown;
+} | null = null;
 let executableMediaRefreshInflight: Promise<ExecutableMediaSnapshot> | null = null;
 let executableMediaRefreshInflightKey: string | null = null;
 const gatewayMediaModelsInflightByKey = new Map<string, Promise<GatewayMediaCatalogEntry[]>>();
 let executableMediaCacheGeneration = 0;
-let executableMediaRefreshFailures = 0;
-let executableMediaNextRefreshAt = 0;
-let executableMediaLastRefreshError: unknown = null;
+
+function getScopedExecutableMediaSnapshot(
+  scope: MediaCatalogScope = currentMediaCatalogScope(),
+): ExecutableMediaSnapshot | null {
+  if (
+    executableMediaSnapshotEntry &&
+    isSameMediaCatalogScope(executableMediaSnapshotEntry.scope, scope)
+  ) {
+    return executableMediaSnapshotEntry.snapshot;
+  }
+  return null;
+}
+
+function getScopedRefreshBackoff(scope: MediaCatalogScope) {
+  if (
+    executableMediaBackoff &&
+    isSameMediaCatalogScope(executableMediaBackoff.scope, scope)
+  ) {
+    return executableMediaBackoff;
+  }
+  return null;
+}
 
 export function resetExecutableMediaModelCache(): void {
   executableMediaCacheGeneration += 1;
-  executableMediaSnapshot = null;
-  executableMediaSnapshotScope = null;
+  executableMediaSnapshotEntry = null;
+  executableMediaBackoff = null;
   executableMediaRefreshInflight = null;
   executableMediaRefreshInflightKey = null;
   gatewayMediaModelsInflightByKey.clear();
-  executableMediaRefreshFailures = 0;
-  executableMediaNextRefreshAt = 0;
-  executableMediaLastRefreshError = null;
 }
 
 export function isMediaModelExecutable(
   modelId: string,
   capability: MediaCapability,
 ): boolean {
-  return executableMediaSnapshot?.capabilitiesByModel.get(modelId)?.has(capability) === true;
+  return getScopedExecutableMediaSnapshot()?.capabilitiesByModel.get(modelId)?.has(capability) === true;
 }
 
 export function isMediaModelExecutableForLegacyInput(
   modelId: string,
   capability: MediaCapability,
 ): boolean {
+  const snapshot = getScopedExecutableMediaSnapshot();
   return (
-    executableMediaSnapshot?.legacyCapabilitiesByModel.get(modelId)?.has(capability) === true &&
-    isMediaModelExecutable(modelId, capability)
+    snapshot?.legacyCapabilitiesByModel.get(modelId)?.has(capability) === true &&
+    snapshot.capabilitiesByModel.get(modelId)?.has(capability) === true
   );
 }
 
@@ -422,12 +447,14 @@ function parseResolvedGuidePayload(
   return parsed.value;
 }
 
-async function fetchMediaInvocationGuideBatch(): Promise<{
+async function fetchMediaInvocationGuideBatch(
+  endpoint?: string,
+): Promise<{
   byModel: Map<string, unknown>;
   duplicateModelIds: Set<string>;
 }> {
   const payload = await serverApiFetch<unknown>(MODEL_ACCESS_INVOCATION_GUIDES_PATH, {
-    baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
+    baseUrl: () => endpoint ?? getClientEndpoint('modelAccessApiBaseUrl'),
     timeoutMs: MEDIA_GUIDE_PREFLIGHT_TIMEOUT_MS,
     logLabel: MODEL_ACCESS_INVOCATION_GUIDES_PATH,
   });
@@ -508,7 +535,7 @@ function filterExecutableGatewayMediaCandidates(
 
 async function buildExecutableMediaSnapshot(
   prefetchedGatewayModels?: readonly GatewayMediaCatalogInput[],
-  options?: { bypassGatewayModelsInflight?: boolean },
+  options?: { bypassGatewayModelsInflight?: boolean; endpoint?: string },
 ): Promise<ExecutableMediaSnapshot> {
   let models: GatewayMediaCatalogEntry[];
   let batch: { byModel: Map<string, unknown>; duplicateModelIds: Set<string> };
@@ -522,11 +549,11 @@ async function buildExecutableMediaSnapshot(
         unavailableByModel: new Map(),
       };
     }
-    batch = await fetchMediaInvocationGuideBatch();
+    batch = await fetchMediaInvocationGuideBatch(options?.endpoint);
   } else {
     const [modelsResult, batchResult] = await Promise.allSettled([
       fetchGatewayMediaModels({ bypassInflight: options?.bypassGatewayModelsInflight }),
-      fetchMediaInvocationGuideBatch(),
+      fetchMediaInvocationGuideBatch(options?.endpoint),
     ]);
     if (modelsResult.status === 'rejected') throw modelsResult.reason;
     models = filterExecutableGatewayMediaCandidates(modelsResult.value);
@@ -591,10 +618,8 @@ async function getExecutableMediaSnapshot(
 ): Promise<ExecutableMediaSnapshot> {
   const bypassInflight = forceRefresh || prefetchedGatewayModels !== undefined;
   const scope = currentMediaCatalogScope();
-  const hasScopedSnapshot =
-    executableMediaSnapshot !== null &&
-    isSameMediaCatalogScope(executableMediaSnapshotScope, scope);
-  if (hasScopedSnapshot && !bypassInflight) return executableMediaSnapshot!;
+  const scopedSnapshot = getScopedExecutableMediaSnapshot(scope);
+  if (scopedSnapshot && !bypassInflight) return scopedSnapshot;
   const existingFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, scope);
   if (
     !bypassInflight &&
@@ -603,10 +628,11 @@ async function getExecutableMediaSnapshot(
   ) {
     return executableMediaRefreshInflight;
   }
-  if (!bypassInflight && Date.now() < executableMediaNextRefreshAt) {
-    if (hasScopedSnapshot) return executableMediaSnapshot!;
+  const scopedBackoff = getScopedRefreshBackoff(scope);
+  if (!bypassInflight && scopedBackoff && Date.now() < scopedBackoff.nextRefreshAt) {
+    if (scopedSnapshot) return scopedSnapshot;
     throw (
-      executableMediaLastRefreshError ??
+      scopedBackoff.lastError ??
       new MediaModelCatalogError('媒体调用说明目录暂时不可用，请稍后重试。')
     );
   }
@@ -620,17 +646,16 @@ async function getExecutableMediaSnapshot(
     try {
       const snapshot = await buildExecutableMediaSnapshot(prefetchedGatewayModels, {
         bypassGatewayModelsInflight: forceRefresh && prefetchedGatewayModels === undefined,
+        endpoint: scope.endpoint,
       });
       const afterScope = currentMediaCatalogScope();
       if (!isSameMediaCatalogScope(scope, afterScope)) {
         throw new MediaCatalogIdentityChangedError();
       }
       if (generation !== executableMediaCacheGeneration) {
-        if (
-          executableMediaSnapshot &&
-          isSameMediaCatalogScope(executableMediaSnapshotScope, afterScope)
-        ) {
-          return executableMediaSnapshot;
+        const currentSnapshot = getScopedExecutableMediaSnapshot(afterScope);
+        if (currentSnapshot) {
+          return currentSnapshot;
         }
         const newerFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, afterScope);
         if (
@@ -654,11 +679,8 @@ async function getExecutableMediaSnapshot(
         }
         return snapshot;
       }
-      executableMediaSnapshot = snapshot;
-      executableMediaSnapshotScope = afterScope;
-      executableMediaRefreshFailures = 0;
-      executableMediaNextRefreshAt = 0;
-      executableMediaLastRefreshError = null;
+      executableMediaSnapshotEntry = { scope: afterScope, snapshot };
+      executableMediaBackoff = null;
       return snapshot;
     } catch (error) {
       const afterScope = currentMediaCatalogScope();
@@ -668,21 +690,23 @@ async function getExecutableMediaSnapshot(
           : new MediaCatalogIdentityChangedError();
       }
       if (generation === executableMediaCacheGeneration) {
-        executableMediaRefreshFailures += 1;
-        const multiplier = 2 ** Math.min(executableMediaRefreshFailures - 1, 10);
-        executableMediaNextRefreshAt =
-          Date.now() +
-          Math.min(
-            MEDIA_GUIDE_REFRESH_BACKOFF_INITIAL_MS * multiplier,
-            MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS,
-          );
-        executableMediaLastRefreshError = error;
+        const failures = (getScopedRefreshBackoff(afterScope)?.failures ?? 0) + 1;
+        const multiplier = 2 ** Math.min(failures - 1, 10);
+        executableMediaBackoff = {
+          scope: afterScope,
+          failures,
+          nextRefreshAt:
+            Date.now() +
+            Math.min(
+              MEDIA_GUIDE_REFRESH_BACKOFF_INITIAL_MS * multiplier,
+              MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS,
+            ),
+          lastError: error,
+        };
       }
-      if (
-        executableMediaSnapshot &&
-        isSameMediaCatalogScope(executableMediaSnapshotScope, afterScope)
-      ) {
-        return executableMediaSnapshot;
+      const currentSnapshot = getScopedExecutableMediaSnapshot(afterScope);
+      if (currentSnapshot) {
+        return currentSnapshot;
       }
       throw error;
     }
