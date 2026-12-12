@@ -159,10 +159,14 @@ import {
   type CachedChatThreadIndex,
 } from '@/chat/chatMessageCache';
 import {
+  __testing as cloudCacheTesting,
   cacheCloudConversation,
+  forgetCloudConversation,
   MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES,
+  MAX_CLOUD_CONVERSATION_REVISIONS,
   peekCloudConversation,
   readCloudConversation,
+  type CachedCloudConversation,
 } from '@/chat/cloudConversationCache';
 import { HomeRowDisplayContext, HomeSessionInfoMeta, useHomeSessionPr } from '@/session/HomeSessionInfoMeta';
 import { clearHomeSessionPrCache, homeSessionPrCacheKey, refreshHomeSessionPr } from '@/session/homeSessionPrStore';
@@ -561,5 +565,104 @@ describe('session history and cache fluidity regressions', () => {
     expect(peekChatMessages('room-shared')).toBeNull();
     expect(chatCacheTesting.activeReadCount()).toBe(0);
     expect(chatCacheTesting.revisionCount()).toBeLessThanOrEqual(MAX_CHAT_REVISIONS);
+  });
+
+  it('prevents stale readCloudConversation from pinning older disk data across LRU eviction, forget, and account switches', async () => {
+    const makeCloudPage = (actorId: string, text: string): CachedCloudConversation => ({
+      roomId: `cloud-${actorId}`,
+      before: null,
+      messages: [{
+        id: `cm-${actorId}-${text}`,
+        seq: '1',
+        authorId: 'u1',
+        author: { kind: 'human', name: 'User' } as never,
+        content: [{ type: 'text', text } as never],
+      } as never],
+    });
+    const textOf = (page: CachedCloudConversation | null) =>
+      (page?.messages[0]?.content[0] as { text?: string } | undefined)?.text;
+
+    await cacheCloudConversation('actor-hot', makeCloudPage('actor-hot', 'OLD_CLOUD'));
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-pad-${i}`, makeCloudPage(`actor-pad-${i}`, `pad-${i}`));
+    }
+    expect(peekCloudConversation('actor-hot')).toBeNull();
+
+    const hotKey = 'u-fluidity:cloud-companion:actor-hot';
+    const staleReadGate = enqueueGate(h.diskReadGatesByKey, hotKey);
+    const staleRead = readCloudConversation('actor-hot');
+    await Promise.resolve();
+
+    const hotWriteGate = enqueueGate(h.diskWriteGatesByKey, hotKey);
+    const liveWrite = cacheCloudConversation('actor-hot', makeCloudPage('actor-hot', 'NEW_CLOUD'));
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-evict-${i}`, makeCloudPage(`actor-evict-${i}`, `evict-${i}`));
+    }
+    expect(textOf(peekCloudConversation('actor-hot'))).toBe('NEW_CLOUD');
+
+    staleReadGate.release();
+    expect(textOf(await staleRead)).toBe('NEW_CLOUD');
+    expect(textOf(peekCloudConversation('actor-hot'))).toBe('NEW_CLOUD');
+
+    hotWriteGate.release();
+    await liveWrite;
+    expect(cloudCacheTesting.pendingWriteCount()).toBe(0);
+
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-after-${i}`, makeCloudPage(`actor-after-${i}`, `after-${i}`));
+    }
+    expect(textOf(await readCloudConversation('actor-hot'))).toBe('NEW_CLOUD');
+
+    await cacheCloudConversation('actor-done', makeCloudPage('actor-done', 'OLD_DONE'));
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-done-pad-${i}`, makeCloudPage(`actor-done-pad-${i}`, `p-${i}`));
+    }
+    const doneKey = 'u-fluidity:cloud-companion:actor-done';
+    const doneReadGate = enqueueGate(h.diskReadGatesByKey, doneKey);
+    const staleDoneRead = readCloudConversation('actor-done');
+    await Promise.resolve();
+    await cacheCloudConversation('actor-done', makeCloudPage('actor-done', 'NEW_DONE'));
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-done-evict-${i}`, makeCloudPage(`actor-done-evict-${i}`, `e-${i}`));
+    }
+    doneReadGate.release();
+    expect(await staleDoneRead).toBeNull();
+    expect(peekCloudConversation('actor-done')).toBeNull();
+    expect(textOf(await readCloudConversation('actor-done'))).toBe('NEW_DONE');
+
+    setMobileAuthOwner('u-cloud-a');
+    await cacheCloudConversation('actor-shared', makeCloudPage('actor-shared', 'A_CLOUD'));
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-a-pad-${i}`, makeCloudPage(`actor-a-pad-${i}`, `a-${i}`));
+    }
+    const gateA = enqueueGate(h.diskReadGatesByKey, 'u-cloud-a:cloud-companion:actor-shared');
+    const readA = readCloudConversation('actor-shared');
+    await Promise.resolve();
+
+    setMobileAuthOwner('u-cloud-b');
+    await cacheCloudConversation('actor-shared', makeCloudPage('actor-shared', 'B_STALE_CLOUD'));
+    for (let i = 0; i < 20; i += 1) {
+      await cacheCloudConversation(`actor-b-pad-${i}`, makeCloudPage(`actor-b-pad-${i}`, `b-${i}`));
+    }
+    const gateB = enqueueGate(h.diskReadGatesByKey, 'u-cloud-b:cloud-companion:actor-shared');
+    const readB = readCloudConversation('actor-shared');
+    await Promise.resolve();
+    expect(cloudCacheTesting.activeReadCount()).toBe(1);
+
+    gateA.release();
+    expect(await readA).toBeNull();
+    expect(cloudCacheTesting.activeReadCount()).toBe(1);
+
+    await forgetCloudConversation('actor-shared');
+    for (let i = 0; i < 160; i += 1) {
+      await cacheCloudConversation(`actor-b-bulk-${i}`, makeCloudPage(`actor-b-bulk-${i}`, `bulk-${i}`));
+    }
+    expect(cloudCacheTesting.revisionCount()).toBeLessThanOrEqual(MAX_CLOUD_CONVERSATION_REVISIONS + 1);
+
+    gateB.release();
+    expect(await readB).toBeNull();
+    expect(peekCloudConversation('actor-shared')).toBeNull();
+    expect(cloudCacheTesting.activeReadCount()).toBe(0);
+    expect(cloudCacheTesting.revisionCount()).toBeLessThanOrEqual(MAX_CLOUD_CONVERSATION_REVISIONS);
   });
 });
