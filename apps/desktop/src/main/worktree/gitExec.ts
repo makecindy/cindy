@@ -75,6 +75,16 @@ export class GitExecError extends Error {
   }
 }
 
+export function isUnsupportedWorktreeListOption(error: GitExecError): boolean {
+  let commandIndex = 0;
+  while (error.args[commandIndex] === '-c') commandIndex += 2;
+  const [command, subcommand, ...options] = error.args.slice(commandIndex);
+  return error.exitCode === 129 &&
+    command === 'worktree' && subcommand === 'list' &&
+    options.includes('--porcelain') && options.includes('-z') &&
+    /^error: (?:unknown switch|unknown option) [`'"](?:-)?z['"`][ \t]*\r?$/m.test(error.stderr);
+}
+
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
   disableFsMonitor?: boolean;

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createBranchSyncHandlers } from '../branchSyncHandlers';
+import { branchSyncFailureMessage, createBranchSyncHandlers } from '../branchSyncHandlers';
 import { GitExecError } from '../gitExec';
 const calls = vi.hoisted(() => ({ status: vi.fn(), sync: vi.fn() }));
 vi.mock('../branchSync', () => ({ readBranchSyncStatus: calls.status, syncBranch: calls.sync }));
@@ -169,4 +169,35 @@ it('validates and forwards explicit rebase strategy on sync requests', async () 
     syncedMode: 'rebase',
   });
   expect(calls.sync).toHaveBeenCalledWith({ ...req, strategy: 'rebase' });
+});
+
+it.each(['status', 'sync'] as const)('explains an unsupported worktree option through %s', async (action) => {
+  calls[action].mockRejectedValueOnce(new GitExecError({
+    args: ['worktree', 'list', '--porcelain', '-z'],
+    exitCode: 129,
+    stdout: '',
+    stderr: "error: unknown switch `z'\n   or: git worktree lock [<options>] <path>",
+  }));
+  await expect(handlers[action]({}, req)).rejects.toThrow('branch-sync:unsupportedGit');
+});
+
+it('classifies a Host-prefixed Git error at the shared error boundary', () => {
+  const error = new GitExecError({
+    args: ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.fsmonitor=false',
+      'worktree', 'list', '--porcelain', '-z'],
+    exitCode: 129,
+    stdout: '',
+    stderr: "error: unknown switch `z'",
+  });
+  expect(branchSyncFailureMessage(error)).toBe('branch-sync:unsupportedGit');
+});
+
+it('still reports a genuine ref lock as busy', async () => {
+  calls.sync.mockRejectedValueOnce(new GitExecError({
+    args: ['fetch'],
+    exitCode: 128,
+    stdout: '',
+    stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at a but expected b",
+  }));
+  await expect(handlers.sync({}, req)).rejects.toThrow('branch-sync:busy');
 });
