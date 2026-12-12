@@ -442,6 +442,48 @@ function rethrowMarketSkillDecodeError(error: unknown): never {
   throw new MarketSkillExtractError(error instanceof Error ? error.message : String(error), { cause: error });
 }
 
+function uncompressedLimitError(): MarketSkillExtractError {
+  return new MarketSkillExtractError(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
+}
+
+async function inflateEntryLimited(entry: JSZip.JSZipObject, maxBytes: number): Promise<Buffer> {
+  const declared = (entry as { _data?: { uncompressedSize?: unknown } })._data?.uncompressedSize;
+  if (typeof declared === 'number' && Number.isFinite(declared) && declared > maxBytes) {
+    throw uncompressedLimitError();
+  }
+
+  const stream = entry.nodeStream('nodebuffer') as unknown as NodeJS.ReadableStream & {
+    destroy?: (error?: Error) => void;
+  };
+  return await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      stream.destroy?.(err);
+      reject(err);
+    };
+    stream.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        fail(uncompressedLimitError());
+        return;
+      }
+      chunks.push(buf);
+    });
+    stream.on('error', (err: Error) => fail(err));
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+  });
+}
+
 async function unpackMarketSkill(bytes: Uint8Array, stagingDir: string, signal: AbortSignal, check?: () => void) {
   const io = stageIo(check);
   await io.mkdir(stagingDir);
@@ -463,7 +505,8 @@ async function unpackMarketSkill(bytes: Uint8Array, stagingDir: string, signal: 
       continue;
     }
     await io.mkdir(path.dirname(dest));
-    const buf = await entry.async('nodebuffer').catch(rethrowMarketSkillDecodeError);
+    const remaining = MAX_SKILL_UNCOMPRESSED - totalUncompressedBytes;
+    const buf = await inflateEntryLimited(entry, remaining).catch(rethrowMarketSkillDecodeError);
     totalUncompressedBytes += buf.byteLength;
     if (totalUncompressedBytes > MAX_SKILL_UNCOMPRESSED) {
       throw new MarketSkillExtractError(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
