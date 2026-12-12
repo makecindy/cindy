@@ -4,6 +4,7 @@ import { useSyncExternalStore, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
+import { resolveChatRowPreview } from '@/chat/chatServerClient';
 import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread, subscribeRemoteResourceCache, remoteResourceCacheRevision } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -29,7 +30,8 @@ export function BotGroupListRow({ row, online, active, last = false, statusOverr
   const unread = unreadCount !== undefined ? unreadCount > 0 : mainUnread;
   const mentioned = row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned);
   const title = resolveRemoteText(display.title, i18n.language);
-  const preview = display.preview ? parseMobileMarkdownInlines(resolveRemoteText(display.preview, i18n.language))
+  const rawPreview = display.preview !== undefined || row.chatPreview ? resolveChatRowPreview(row, i18n.language) : '';
+  const preview = rawPreview ? parseMobileMarkdownInlines(rawPreview)
     .map((inline) => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim() : '';
   const summary = preview || t(!row.host.deviceId && display.preview === undefined ? 'groupChat.server.previewUnavailable' : 'groupChat.list.noMessages');
   const activity = display.teammateActivity?.phase === 'needs-interaction'

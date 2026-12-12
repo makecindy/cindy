@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -14,7 +14,7 @@ import { FuseV1Options } from '@electron/fuses';
 import ts from 'typescript';
 import { packagedDesktopLayout } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 import {
-  assembleNativeAbiReport, bundleHostProbe, checkNativeAbiReport, checkProbeReport, checkWrongAbi, packageProbe, packageRelative, readPackagedFile, runHostProbe, scanHelpers,
+  assembleNativeAbiReport, bundleHostProbe, checkNativeAbiReport, checkProbeReport, checkWrongAbi, packageProbe, packageRelative, readPackagedFile, runHostProbe, scanHelpers, shouldWriteLifecycleReceipt, writeLifecycleReceipt,
   type HelperScan, type NativeAbiFacts, type NativeAbiReport, type PackagedBinary, type WrongAbiResult,
 } from '../../apps/desktop/scripts/package-native-abi.mts';
 import { describeBinary, type NativeAbiProbeReport } from '../../apps/desktop/src/main/localDb/nativeAbiProbe.ts';
@@ -23,7 +23,7 @@ const repo = fileURLToPath(new URL('../..', import.meta.url));
 const target = `${process.platform}-${process.arch}`;
 const vecName = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
 const vecSource = path.join(repo, 'apps/desktop/native/sqlite-vec', target, vecName);
-const vecIsLfsPointer = readFileSync(vecSource).subarray(0, 24).toString('latin1') === 'version https://git-lfs.';
+const vecIsLfsPointer = existsSync(vecSource) && readFileSync(vecSource).subarray(0, 24).toString('latin1') === 'version https://git-lfs.';
 const sqliteAddon = createRequire(path.join(repo, 'package.json')).resolve('better-sqlite3/build/Release/better_sqlite3.node');
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const nodeMessage = (compiled: string, required: string) => `The module '/x/better_sqlite3.node'\nwas compiled against a different Node.js version using\nNODE_MODULE_VERSION ${compiled}. This version of Node.js requires\nNODE_MODULE_VERSION ${required}. Please try re-compiling or re-installing\nthe module.`;
@@ -90,6 +90,7 @@ test('binary headers report format, every architecture and the addon ABI marker'
   assert.deepEqual(describeBinary(fatMacho64([0x0100000c, 0x01000007]))?.arches, ['arm64', 'x64']);
   assert.deepEqual(describeBinary(thinMacho32(7)), { format: 'macho', arches: ['ia32'], abi: { kind: 'none' } });
   assert.deepEqual(describeBinary(pe(0x8664))?.arches, ['x64']);
+  assert.deepEqual(describeBinary(pe(0xaa64))?.arches, ['arm64']);
   assert.deepEqual(describeBinary(pe(0x14c))?.arches, ['ia32']);
   assert.deepEqual(describeBinary(elf(0x28))?.arches, ['unknown-28']);
   for (const bytes of [pe(0x8664, 0), fatMacho([0x01000007, 0x0100000c], 20), fatMacho([]), fatMacho64([0x0100000c, 0x01000007], 40), Buffer.from('#!/bin/sh\n'), Buffer.alloc(0)]) {
@@ -193,12 +194,16 @@ test('the native ABI report rejects every probe, helper, fuse and negative-contr
 
 const ATOMIC = 'resources/tools/windows-atomic-rename/cindy-windows-atomic-rename.exe';
 
-function facts(platform: 'linux' | 'win32' = 'linux'): NativeAbiFacts {
+function facts(platform: 'linux' | 'win32' = 'linux', arch: 'x64' | 'arm64' = 'x64'): NativeAbiFacts {
   const base = report();
   const format = platform === 'win32' ? 'pe' : 'elf';
   for (const side of [base.host.probe, base.desktop.probe!]) {
     side.runtime.platform = platform;
-    for (const binary of [side.betterSqlite3.binary, side.sqliteVec.binary, side.nodePty.binary, side.sharp.binary]) binary.format = format;
+    side.runtime.arch = arch;
+    for (const binary of [side.betterSqlite3.binary, side.sqliteVec.binary, side.nodePty.binary, side.sharp.binary]) {
+      binary.format = format;
+      binary.arches = [arch];
+    }
   }
   const executable = platform === 'win32' ? 'Cindy.exe' : 'cindy';
   if (platform === 'win32') base.host.probe.runtime.execPath = 'bin/node.exe';
@@ -207,7 +212,7 @@ function facts(platform: 'linux' | 'win32' = 'linux'): NativeAbiFacts {
   const inventory = Object.fromEntries([hostProbe.betterSqlite3, hostProbe.sqliteVec, hostProbe.nodePty, hostProbe.sharp]
     .map(({ binary }) => [binary.file, binary.sha256]));
   return {
-    commit: base.commit, target: `${platform}-x64`, region: base.region,
+    commit: base.commit, target: `${platform}-${arch}`, region: base.region,
     host: { root: 'host-root', version: base.host.version, probe: hostProbe, inventory },
     desktop: { root: 'desktop-root', version: base.desktop.version, executable, fuses: { [FuseV1Options.RunAsNode]: '0'.charCodeAt(0) }, probe: base.desktop.probe },
     wrongAbi: base.wrongAbi,
@@ -216,13 +221,15 @@ function facts(platform: 'linux' | 'win32' = 'linux'): NativeAbiFacts {
 
 function packagedFiles(value: NativeAbiFacts, change: (files: Record<string, Record<string, PackagedBinary>>) => void = () => {}) {
   const format = value.target.startsWith('win32') ? 'pe' : 'elf';
-  const entry = (file: string, arches = ['x64']) => [file, { file, format, arches }] as const;
+  const targetArch = value.target.split('-')[1];
+  const wrongArch = targetArch === 'arm64' ? 'x64' : 'arm64';
+  const entry = (file: string, arches = [targetArch]) => [file, { file, format, arches }] as const;
   const desktopPty = 'resources/app.asar/node_modules/node-pty/build/Release';
   const files: Record<string, Record<string, PackagedBinary>> = {
     [value.host.root]: Object.fromEntries([entry(value.host.probe.runtime.execPath), entry('a/node-pty/build/Release/pty.node'),
-      entry('a/node-pty/build/Release/spawn-helper'), entry(ATOMIC), entry('a/other.node', ['arm64'])]),
+      entry('a/node-pty/build/Release/spawn-helper'), entry(ATOMIC), entry('a/other.node', [wrongArch])]),
     [value.desktop.root]: Object.fromEntries([entry(value.desktop.executable), entry(`${desktopPty}/pty.node`),
-      entry(`${desktopPty}/spawn-helper`), entry(ATOMIC), entry('resources/app.asar/node_modules/other.node', ['arm64'])]),
+      entry(`${desktopPty}/spawn-helper`), entry(ATOMIC), entry('resources/app.asar/node_modules/other.node', [wrongArch])]),
   };
   change(files);
   const calls: [string, string[]][] = [];
@@ -255,6 +262,13 @@ test('report assembly checks the Host inventory, reads the RunAsNode fuse and sc
   assert.throws(() => checkNativeAbiReport(withoutAtomic, expected(windows)), /Desktop helper check misses resources\/tools\/windows-atomic-rename/);
   const armAtomic = await assembleNativeAbiReport(windows, packagedFiles(windows, files => { files['desktop-root'][ATOMIC].arches = ['arm64']; }).scan);
   assert.throws(() => checkNativeAbiReport(armAtomic, expected(windows)), /Desktop resources\/tools\/windows-atomic-rename\/cindy-windows-atomic-rename\.exe lacks x64/);
+
+  const windowsArm64 = facts('win32', 'arm64');
+  const scannedArm64 = packagedFiles(windowsArm64);
+  checkNativeAbiReport(await assembleNativeAbiReport(windowsArm64, scannedArm64.scan), expected(windowsArm64));
+  assert.deepEqual(scannedArm64.calls.map(([, requested]) => requested.at(-1)), [ATOMIC, ATOMIC]);
+  const x64Atomic = await assembleNativeAbiReport(windowsArm64, packagedFiles(windowsArm64, files => { files['desktop-root'][ATOMIC].arches = ['x64']; }).scan);
+  assert.throws(() => checkNativeAbiReport(x64Atomic, expected(windowsArm64)), /Desktop resources\/tools\/windows-atomic-rename\/cindy-windows-atomic-rename\.exe lacks arm64/);
 
   const armHelper = await assembleNativeAbiReport(linux, packagedFiles(linux, files => {
     files['desktop-root']['resources/app.asar/node_modules/node-pty/build/Release/spawn-helper'].arches = ['arm64'];
@@ -549,5 +563,62 @@ test('Desktop ABI runner prints the trace even if the smoke child is killed with
     assert.match(run.stderr, /Desktop smoke trace:[\s\S]*runner:launch:start[\s\S]*smoke:child-spawned/);
     assert.match(run.stderr, /2026-01-01T00:00:00\.000Z app:ready/);
     assert.match(run.stderr, /smoke:child-exited[\s\S]*runner:launch:done status=1[\s\S]*Desktop smoke failed/);
+  });
+});
+
+test('Windows lifecycle receipt covers both win32-x64 and win32-arm64 targets', async () => {
+  assert.equal(shouldWriteLifecycleReceipt('win32-x64', 'receipt.json'), true);
+  assert.equal(shouldWriteLifecycleReceipt('win32-arm64', 'receipt.json'), true);
+  assert.equal(shouldWriteLifecycleReceipt('win32-arm64', undefined), false);
+  assert.equal(shouldWriteLifecycleReceipt('win32-arm64', ''), false);
+  assert.equal(shouldWriteLifecycleReceipt('linux-x64', 'receipt.json'), false);
+  assert.equal(shouldWriteLifecycleReceipt('darwin-arm64', 'receipt.json'), false);
+
+  await withTemp(async dir => {
+    for (const winTarget of ['win32-x64', 'win32-arm64'] as const) {
+      const hostOut = path.join(dir, `host-out-${winTarget}`);
+      const hostRoot = path.join(dir, `host-root-${winTarget}`);
+      const receipt = path.join(dir, `receipt-${winTarget}.json`);
+      const tempBaseDir = path.join(dir, `staged-${winTarget}`);
+      await mkdir(hostOut, { recursive: true });
+      await mkdir(hostRoot, { recursive: true });
+      await mkdir(tempBaseDir, { recursive: true });
+      await writeFile(path.join(hostRoot, 'release.json'), JSON.stringify({ version: '1.2.3' }));
+      await writeFile(
+        path.join(hostOut, 'host-package-index.json'),
+        JSON.stringify({ archives: [{ region: 'global', sha256: 'a'.repeat(64) }] }),
+      );
+      const stagedRoot = await writeLifecycleReceipt({
+        receipt,
+        hostOut,
+        hostRoot,
+        target: winTarget,
+        commit: 'b'.repeat(40),
+        region: 'global',
+        runId: '42',
+        tempBaseDir,
+      });
+      const written = JSON.parse(await readFile(receipt, 'utf8'));
+      assert.deepEqual(written, {
+        root: stagedRoot,
+        target: winTarget,
+        commit: 'b'.repeat(40),
+        region: 'global',
+        sha256: 'a'.repeat(64),
+        runId: '42',
+      });
+      assert.equal(await readFile(path.join(stagedRoot, 'release.json'), 'utf8'), JSON.stringify({ version: '1.2.3' }));
+    }
+    await assert.rejects(
+      writeLifecycleReceipt({
+        receipt: path.join(dir, 'linux.json'),
+        hostOut: dir,
+        hostRoot: dir,
+        target: 'linux-x64',
+        commit: 'b'.repeat(40),
+        region: 'global',
+      }),
+      /only applies to win32/,
+    );
   });
 });

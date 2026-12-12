@@ -423,6 +423,7 @@ export async function evaluateModelGroupBeforeSend(
     picked = usablePick(pickModelGroupCandidate(pool, facts, {
       now,
       keepKey: currentInRoute ? currentKey : null,
+      ...(staleAndHeavy && hasRunNativeThread && currentInRoute ? { preservesContext: sameSeat } : {}),
       needsImage: turn.hasImages === true && hasUsableVision,
     }));
   }
