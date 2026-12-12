@@ -17,7 +17,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -3531,6 +3531,7 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
   const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
   const sockets = new Map();
+  const tunnelPorts = [];
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   let host, desktop, held = null;
   t.after(async () => {
@@ -3575,6 +3576,10 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
       readPublicIpv4: async () => null,
       terminator: { endsKeySessions: true, terminateFingerprints: async () => ({ supported: true, terminated: 0, unmapped: 0 }),
         terminateAll: async () => ({ supported: true, terminated: 0, unmapped: 0 }) },
+      connectTunnel: async (port, events) => {
+        tunnelPorts.push(port);
+        return { write: async data => events.data(data), pause() {}, resume() {}, destroy() {} };
+      },
     },
   });
   await host.setEnabled(true);
@@ -3586,6 +3591,8 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   await waitFor(() => desktop.getStatus() === 'online');
   await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
   const ssh = request => desktop.invoke('host', { channel: SSH_ACCESS_CHANNEL, args: [request] });
+  const tunnel = request => desktop.invoke('host', { channel: SSH_TUNNEL_CHANNEL, args: [request] });
+  const tunnelId = 'host-test-tunnel-0001';
   const settingsFile = () => JSON.parse(fs.readFileSync(path.join(profile, 'device-link-settings.json'), 'utf8'));
   const authorizedKeys = () => fs.readFileSync(path.join(home, '.ssh', 'authorized_keys'), 'utf8');
 
@@ -3600,6 +3607,11 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   assert.deepEqual({ ok: enrolled.ok, authorized: enrolled.result.authorized, endpoint: enrolled.result.endpoint },
     { ok: true, authorized: true, endpoint: { user: 'tester', port: 22, addresses: [{ kind: 'lan', host: '10.0.0.9' }], hostKeys: [KEY_B] } });
   assert.ok(authorizedKeys().includes(`${KEY_A} cindy-device:desktop\n`));
+  assert.deepEqual(enrolled.result.transports, ['tunnel']);
+  assert.deepEqual((await tunnel({ action: 'open', tunnelId })).result, { tunnelId });
+  assert.deepEqual(tunnelPorts, [22]);
+  assert.deepEqual((await tunnel({ action: 'write', tunnelId, seq: 0, data: 'cGluZw==' })).result, { seq: 0 });
+  assert.deepEqual((await tunnel({ action: 'read', tunnelId, offset: 0 })).result, { offset: 0, data: 'cGluZw==', eof: false });
   const added = await host.sshAccess('ssh-key-add', { publicKey: `${KEY_B} me@laptop\n`, label: 'work' });
   assert.equal(added.state.manualKeys[0].label, 'work');
   assert.match(authorizedKeys(), /cindy-manual:work/);
@@ -3607,6 +3619,7 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
 
   held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   assert.match((await ssh({ action: 'withdraw', requestId: 'host-test-0002' })).error.message, /^\[SSH_ACCESS_UNAVAILABLE\]/);
+  assert.match((await tunnel({ action: 'read', tunnelId, offset: 4 })).error.message, /^\[SSH_TUNNEL_UNAVAILABLE\]/);
   await assert.rejects(host.sshAccess('ssh-access-off', {}));
   assert.equal((await ssh({ action: 'status' })).result.authorized, true);
   held = null;
@@ -3627,7 +3640,7 @@ const PINNED_DISPATCH_PORTS = {
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
   'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
-  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'setTelegramRemoteOnline'],
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'sshTunnel', 'setTelegramRemoteOnline'],
   unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',

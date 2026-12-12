@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import { SSH_ACCESS_CHANNEL, type SshAccessRequest } from '@cindy/device-link';
+import { SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL, type SshAccessRequest } from '@cindy/device-link';
 import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -20,15 +20,17 @@ import { getUserDataDir } from '../userDataPath.js';
 import { bindSshDeviceHostsController } from './ipc.desktop.js';
 import { probeSshBanner } from './sshdProbe.js';
 import { createSshAccessController, type SshAccessController, type SshAccessControllerPeer } from './sshAccessController.js';
+import { createSshTunnelForwarders } from './sshTunnelForwarder.js';
 
 const NOTIFY_DEBOUNCE_MS = 200;
+
+type LinkInvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
 export interface DesktopSshAccessControllerLinkPorts {
   selfDeviceId(): string | null;
   peer(deviceId: string): SshAccessControllerPeer | null;
-  backgroundInvoke(deviceId: string, channel: string, args: unknown[]): Promise<
-    { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }
-  >;
+  backgroundInvoke(deviceId: string, channel: string, args: unknown[]): Promise<LinkInvokeResult>;
+  streamInvoke(deviceId: string, channel: string, args: unknown[]): Promise<LinkInvokeResult>;
   notifyChanged(): void;
 }
 
@@ -67,6 +69,10 @@ export function createDesktopSshAccessController(link: DesktopSshAccessControlle
     upsertHost: (spec, options) => upsertPinnedDeviceHost(spec, options),
     renameHost: (fromAlias, spec) => renamePinnedDeviceHost(fromAlias, spec),
     generateKeyPair: (comment) => generateOpenSshEd25519KeyPair(comment),
+    tunnels: createSshTunnelForwarders({
+      invoke: (deviceId, request) => link.streamInvoke(deviceId, SSH_TUNNEL_CHANNEL, [request]),
+      log: createLogger('ssh-tunnel'),
+    }),
     onChanged: notify,
     log,
   });

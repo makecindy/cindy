@@ -10,6 +10,7 @@ import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import { SSH_TUNNEL_CHANNEL } from './sshTunnel.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -218,6 +219,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   SETUP_TRANSFER_CHANNEL,
   AGENT_NET_SWITCH_CHANNEL,
   SSH_ACCESS_CHANNEL,
+  SSH_TUNNEL_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   WOL_WAKE_CHANNEL,
