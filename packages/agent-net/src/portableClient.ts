@@ -70,8 +70,8 @@ export interface BinarySocket {
 export interface PortableClientOptions {
   relayUdpEnabled?(): boolean;
   assertCurrent(): void;
-  sha256(data: Uint8Array): string;
-  md5?(data: Uint8Array): Uint8Array;
+  sha256(data: Uint8Array): string | Promise<string>;
+  md5?(data: Uint8Array): Uint8Array | Promise<Uint8Array>;
   verifyCertificate(root: string, certificate: unknown, now?: number): certificate is DeviceCertificate;
   verifyDelegation?(root: string, delegation: unknown): delegation is Delegation;
   createWebSocket(url: string, headers: Record<string, string>): BinarySocket;
@@ -224,13 +224,14 @@ export class PortableAgentNetClient implements SocketClient {
     this.signer = signer; this.activeCertificate = Object.freeze({ ...certificate });
   }
   path(resource: string): string { return '/api/agent-net' + (this.delegation ? '/guest' : '') + resource; }
-  async header(method: string, path: string, body: string | Uint8Array = ''): Promise<string> {
+  async header(method: string, path: string, body: string | Uint8Array = '', precomputedHash?: string): Promise<string> {
     this.options.assertCurrent();
     const entropy = await this.signer.random();
     this.options.assertCurrent();
     if (fromBase64Url(entropy).length < 18) throw new Error('INVALID_NATIVE_RANDOM');
     const plain = { at: Date.now(), nonce: entropy.slice(0, 24) };
-    const hash = this.options.sha256(typeof body === 'string' ? utf8(body) : body);
+    const hash = precomputedHash ?? await this.options.sha256(typeof body === 'string' ? utf8(body) : body);
+    this.options.assertCurrent();
     const signature = await this.signer.sign(requestPayload(method, this.delegation ? guestRequestPath(path, this.delegation.networkId, this.delegation.id) : path, hash, plain));
     this.options.assertCurrent();
     return (this.delegation ? 'AgentNetGuest ' : 'AgentNet ') + toBase64Url(utf8(JSON.stringify({
@@ -292,7 +293,10 @@ export class PortableAgentNetClient implements SocketClient {
   }
   private async mediaRequest<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string, signal?: AbortSignal,
     extraHeaders: Record<string, string> = {}, beforeSend?: () => void): Promise<T> {
-    const path = this.path(resource), authorization = await this.header(method, path, body);
+    const path = this.path(resource);
+    const contentSha256 = body ? await this.options.sha256(body) : undefined;
+    this.options.assertCurrent();
+    const authorization = await this.header(method, path, body, contentSha256);
     this.options.assertCurrent();
     beforeSend?.();
     const controller = new AbortController();
@@ -305,7 +309,7 @@ export class PortableAgentNetClient implements SocketClient {
     if (signal?.aborted) controller.abort(); else signal?.addEventListener('abort', abort, { once: true });
     try {
       const response = await (this.options.fetch ?? fetch)(this.base + path, { method, headers: { authorization,
-        ...(body ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': this.options.sha256(body) } : {}),
+        ...(body && contentSha256 ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': contentSha256 } : {}),
         ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: fetchBody(body) } : {}), redirect: 'error', signal: controller.signal });
       this.options.assertCurrent();
       if (!response.ok) {
@@ -423,7 +427,9 @@ export class PortableAgentNetClient implements SocketClient {
     guard: () => void): Promise<ChunkReceipt | PortableAgentNetClientError | typeof STORAGE_UNREACHABLE> {
     this.syncRouteGeneration();
     const resource = '/media/' + encodeURIComponent(id);
-    const md5 = toBase64Url(this.options.md5!(body)).replace(/-/g, '+').replace(/_/g, '/') + '==';
+    const md5Bytes = await this.options.md5!(body);
+    guard();
+    const md5 = toBase64Url(md5Bytes).replace(/-/g, '+').replace(/_/g, '/') + '==';
     let grant: DirectMediaGrant;
     try {
       const response = await this.request<{ request?: unknown; accelerate?: unknown; preferAccelerate?: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal, assertCurrent: guard });

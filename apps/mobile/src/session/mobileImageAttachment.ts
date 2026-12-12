@@ -43,7 +43,7 @@ export interface BuildMobileImageAttachmentCandidateDeps {
 
 const WHITELISTED_IMAGE_EXTS = new Set(['.jpeg', '.jpg', '.png', '.gif', '.webp']);
 const HEIC_MIME_TYPES = new Set(['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence']);
-const IMAGE_JPEG_COMPRESS = 0.9;
+export const MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY = 0.9;
 
 export function buildMobileImageAttachmentCandidate(
   asset: MobileImagePickerAssetLike,
@@ -93,7 +93,7 @@ export async function convertMobileImageToJpegNative(
   if (options?.resize) context.resize(options.resize);
   const image = await context.renderAsync();
   try {
-    const saved = await image.saveAsync({ compress: IMAGE_JPEG_COMPRESS, format: SaveFormat.JPEG });
+    const saved = await image.saveAsync({ compress: MOBILE_IMAGE_TRANSCODE_JPEG_QUALITY, format: SaveFormat.JPEG });
     return saved.uri;
   } finally {
     image.release();
