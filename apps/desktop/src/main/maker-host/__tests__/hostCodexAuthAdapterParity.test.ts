@@ -538,7 +538,7 @@ describe.each(ASSEMBLIES)(`Host and desktop Codex adapters (${environment.label}
         const opts = { providerId, credentialMode } as AuthAdapterOptions;
         const reachable = CODEX_AUTH_ADAPTER_ENTRY_INPUTS.includes(`${providerId ?? '-'} | ${credentialMode ?? '-'}`);
         const desktop = new DesktopCodexAuthAdapter();
-        vi.spyOn(desktop, 'ensureGlobalCodexAssets').mockResolvedValue();
+        vi.spyOn(desktop, 'ensureGlobalCodexAssets').mockResolvedValue(true);
         const dp = profile(f);
         const d = await read(desktop, dp.codexHome, opts);
         const hp = profile(f);

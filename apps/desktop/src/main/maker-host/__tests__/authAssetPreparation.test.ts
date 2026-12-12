@@ -199,6 +199,19 @@ describe('asset preparation boundaries', () => {
     expect(prepare).toHaveBeenCalledTimes(4);
   });
 
+  it('caches past a reused built-in Skill bundle version instead of reprojecting every palette load', async () => {
+    const conflict = 'kept built-in Skill cindy-skill-creator because bundle version 85 was reused for different bytes';
+    state.builtIns.mockResolvedValue({ descriptors: [], projectionSafe: false, warnings: [], persistentWarnings: [conflict] });
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    await adapter.ensureSharedGlobalSkills();
+    await adapter.ensureSharedGlobalSkills();
+    expect(state.links).toHaveBeenCalledTimes(1);
+    expect(state.logs.filter((entry) => entry.warning === conflict)).toEqual([
+      { level: 'warn', scope: 'auth-adapters:asset-prep', warning: conflict },
+    ]);
+  });
+
   it('caches past persistent projection warnings, reports them once, and reruns on input changes', async () => {
     const conflict = 'cannot link skill x from a to b: path exists and is not a managed symlink/junction';
     const persistent = [SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE, conflict];
@@ -261,7 +274,7 @@ describe('asset preparation boundaries', () => {
     Object.defineProperty(adapter, 'codexHome', { value: 'unused-codex-listing-home' });
 
     await adapter.ensureGlobalCodexSkillsForListing();
-    await adapter.ensureGlobalCodexSkillsForListing();
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
     expect(state.codexLinks).toHaveBeenCalledTimes(1);
     expect(state.bridge).not.toHaveBeenCalled();
 
@@ -275,5 +288,22 @@ describe('asset preparation boundaries', () => {
     state.owner.generation += 1;
     await adapter.ensureGlobalCodexSkillsForListing();
     expect(state.codexLinks).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns listing cleanliness and keeps a warned projection out of the cache', async () => {
+    state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
+    state.managedSkills = [{ claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' }];
+    const adapter = Object.assign(Object.create(DesktopCodexAuthAdapter.prototype), {
+      listingSkillsPrep: new PreparationCache(60_000),
+    }) as DesktopCodexAuthAdapter;
+    Object.defineProperty(adapter, 'codexHome', { value: 'unused-codex-listing-home' });
+
+    state.codexLinks.mockResolvedValueOnce({ changed: false, sources: [], warnings: ['cannot link skill z: EACCES'] });
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(false);
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
+    expect(state.codexLinks).toHaveBeenCalledTimes(2);
+
+    expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
+    expect(state.codexLinks).toHaveBeenCalledTimes(2);
   });
 });

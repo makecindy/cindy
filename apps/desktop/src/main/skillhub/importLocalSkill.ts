@@ -11,6 +11,7 @@ import {
   withSharedGlobalSkillProjectionMutation,
 } from '../authBoundaryQuarantine.js';
 import { createLogger, maskPath } from '../logger';
+import { paletteSkillListReuse } from '../maker-ipc/paletteSkillListCache';
 import {
   prepareSharedGlobalSkillLinks,
   prepareSharedProjectSkillLinks,
@@ -607,6 +608,7 @@ export async function importLocalSkill(
       log.warn('[importLocal] prepare shared global skill links failed:', err);
     }
 
+    paletteSkillListReuse.clear();
     assertOwner();
     return {
       success: true,

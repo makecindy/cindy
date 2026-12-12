@@ -1119,6 +1119,7 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { recordGhostCallMedia } from './ghostMediaLedger.js';
 import { resolveGhostMediaHandoverTarget } from './ghostMediaHandoverTargetTracker.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
+import { paletteSkillListReuse } from '../maker-ipc/paletteSkillListCache.js';
 import { ghostSetupNavigationForAction } from './ghostSetupNavigation.js';
 import { assessPluginSetup, pluginSetupProbes, pluginOauthReauthSuggestion } from './pluginSetupService.js';
 import { resolveGatewayConnection } from '../model-access/gatewayConnection.js';
@@ -12494,7 +12495,7 @@ function broadcastGhostsChanged(
   const visible = ghosts
     .filter((ghost) => isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)))
     .map(projectGhostForRenderer);
-  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible });
+  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
     try {
@@ -12505,7 +12506,10 @@ function broadcastGhostsChanged(
       });
     }
   }
-  if (!opts?.projectionOnly) scheduleGhostSkillReconcile();
+  if (!opts?.projectionOnly) {
+    scheduleGhostSkillReconcile();
+    paletteSkillListReuse.clear();
+  }
 }
 
 let skillReconcileInFlight = false;

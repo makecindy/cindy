@@ -608,11 +608,14 @@ export interface AgentDeps {
   resolvePiManagedPackageResources?: (options?: {
     snapshotRoot?: string;
     startupTraceId?: string;
+    palettePreview?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
     promptTemplates: string[];
     packageRoots: string[];
+    incomplete?: boolean;
+    inspectionComputedAt?: number;
   }>;
 
   resolvePiNativePackagePaths?: () => Promise<PiNativePackageEntry[]>;
