@@ -252,6 +252,7 @@ import {
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { ConnectionRecoveryProgress, ConnectionRejoinButton } from '@/components/ConnectionBanner';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { ConnectionNoticeOverlay, useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
 import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
@@ -4994,6 +4995,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         </View>
         </ConnectionNoticeOverlay>
         ) : null}
+        <AgentNetRefusalBanner density="compact" suppressed={showConnectionNotice} />
       </View>
 
       {residentList.enabled ? (
@@ -6457,6 +6459,7 @@ function HomeSessionRowInner({
     session: latestItem.session,
     taskInfoFields,
     inboxMode,
+    pinnedRow: pinnedView !== undefined,
     projectLabel,
     extraSourceLabel: extraLabel,
     hideRemoteIcon,
