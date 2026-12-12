@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 interface WindowsPins {
   open(directory: string, leaf: boolean, parent?: object): object;
   verify(pin: object, device: bigint, inode: bigint): void;
-  replaceSibling(source: string, name: string, inode: bigint): void;
+  replaceSibling(source: string, name: string, inode: bigint, replaceIfExists?: boolean): void;
   close(pin: object): void;
 }
 
@@ -33,6 +33,15 @@ export function replacePinnedSibling(source: string, destination: string, inode:
   }
   if (synchronous) return fs.renameSync(source, destination);
   return fs.promises.rename(source, destination);
+}
+
+export async function publishPinnedSibling(source: string, destination: string, inode: bigint): Promise<void> {
+  if (path.dirname(source) !== path.dirname(destination)) changed();
+  if (process.platform === 'win32') {
+    nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), inode, false);
+    return;
+  }
+  await fs.promises.link(source, destination);
 }
 
 function changed(): never {

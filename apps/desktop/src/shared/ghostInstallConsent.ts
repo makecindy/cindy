@@ -142,6 +142,7 @@ export interface GhostInstallConsentRequest {
   purpose?: 'task-capability' | 'share-replace' | 'ui-capability';
   requestId: string;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+  pluginScope?: 'public' | 'organization';
   trust?: GhostTrustLevel;
   initiator: GhostInstallConsentInitiator;
   origin: GhostInstallConsentOrigin;
