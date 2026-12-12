@@ -61,7 +61,7 @@ const SIDEBAR_RUN_FIELDS = {
   readAt: 'optional', firedAt: 'optional', finishedAt: 'optional',
   canSwitchPluginEngine: 'optional', failureKind: 'optional', preRunBlocked: 'optional',
   preRunTransientQuiet: 'optional', errorMsg: 'optional', failureRecovered: 'optional',
-  missingPlugin: 'optional', prCheckDiagnosis: 'optional',
+  missingPlugin: 'optional', precheckContext: 'optional', prCheckDiagnosis: 'optional',
 } as const;
 
 const POLICY_FIELDS = { runId: 'required', sessionId: 'optional', silenced: 'required' } as const;

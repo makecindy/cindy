@@ -149,6 +149,7 @@ const SIDEBAR_RUN: HostIpcSchema = {
     errorMsg: OPTIONAL_STRING,
     failureRecovered: { type: 'boolean', optional: true },
     missingPlugin: OPTIONAL_OPAQUE,
+    precheckContext: OPTIONAL_OPAQUE,
     prCheckDiagnosis: OPTIONAL_OPAQUE,
   },
 };

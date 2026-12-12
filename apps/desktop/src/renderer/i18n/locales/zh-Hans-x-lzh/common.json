@@ -18754,6 +18754,7 @@
       "prCheck_auth": "请于 {{device}} 重登 GitHub。凡 {{failures}} 次未成。自 {{retry}} 始，循例可复检。",
       "prCheck_rate-limit": "GitHub 暂限 {{device}} 之请。凡 {{failures}} 次未成。自 {{retry}} 始，循例可复检。",
       "prCheck_unknown": "{{device}} 检 PR 未成，详见纪录。凡 {{failures}} 次未成。自 {{retry}} 始，循例可复检。",
+      "checkStreak": "连验 {{failures}} 次皆未过",
       "precheck": "自动查验暂受阻。",
       "preRunBlocked": "行前查验未过，此轮未启。",
       "rateLimited": "自动查验暂受阻：请求限流。",

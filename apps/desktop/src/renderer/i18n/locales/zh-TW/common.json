@@ -18762,6 +18762,7 @@
       "prCheck_auth": "請在 {{device}} 上重新登入 GitHub。已連續失敗 {{failures}} 次。自 {{retry}} 起，定期檢查可自動重試。",
       "prCheck_rate-limit": "GitHub 暫時限制了 {{device}} 的請求頻率。已連續失敗 {{failures}} 次。自 {{retry}} 起，定期檢查可自動重試。",
       "prCheck_unknown": "{{device}} 上的 PR 檢查失敗，請查看執行詳情。已連續失敗 {{failures}} 次。自 {{retry}} 起，定期檢查可自動重試。",
+      "checkStreak": "連續 {{failures}} 次檢查失敗",
       "precheck": "自動檢查暫時受阻。",
       "preRunBlocked": "啟動前檢查未通過，本輪未開始。",
       "rateLimited": "自動檢查暫時受阻：請求限流。",

@@ -18763,6 +18763,7 @@
       "prCheck_auth": "{{device}}에서 GitHub에 다시 로그인하세요. 연속 실패 횟수는 {{failures}}회입니다. {{retry}}부터 정기 확인을 다시 시도할 수 있습니다.",
       "prCheck_rate-limit": "GitHub가 {{device}}의 요청 빈도를 제한했습니다. 연속 실패 횟수는 {{failures}}회입니다. {{retry}}부터 정기 확인을 다시 시도할 수 있습니다.",
       "prCheck_unknown": "{{device}}에서 PR 확인에 실패했습니다. 실행 세부 정보를 확인하세요. 연속 실패 횟수는 {{failures}}회입니다. {{retry}}부터 정기 확인을 다시 시도할 수 있습니다.",
+      "checkStreak": "검사 {{failures}}회 연속 실패",
       "precheck": "자동 확인이 일시적으로 차단되었습니다.",
       "preRunBlocked": "실행 전 검사에 실패해 이번 실행이 시작되지 않았습니다.",
       "rateLimited": "요청 한도 초과로 자동 확인이 일시적으로 차단되었습니다.",
