@@ -119,7 +119,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import * as sidebarVisibility from '../companionSidebarVisibility';
 import * as workspaceData from '../useBotWorkspaceData';
-import { TeammatesSection } from '../TeammatesSection';
+import { TeammatesSection, localCompanionAvatarProps } from '../TeammatesSection';
 import { botListSubtitleText } from '../botListDisplay';
 import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
@@ -228,6 +228,43 @@ afterEach(() => {
   cleanup();
   sessionsStore.reset();
   vi.useRealTimers();
+});
+
+describe('local companion avatar props', () => {
+  it('keeps only the fields the avatar state machine reads', () => {
+    const profile = bot({ id: 'writer', name: 'Writer' }) as unknown as import('../botStore').BotProfile;
+    const activities = new Map([
+      ['writer-chat', {
+        sessionId: 'writer-chat',
+        phase: 'completed',
+        workingPhase: 'thinking',
+        lastActivityAtMs: 5000,
+        turnGeneration: 7,
+        gracefulStopState: 'none',
+        currentActionSummary: '整理回复',
+        compactDetail: '整理回复',
+        attention: true,
+        workflow: null,
+        startedAtMs: 1000,
+        source: 'local',
+      }],
+    ]) as unknown as ReadonlyMap<string, import('../../../../shared/agentIsland').AgentIslandSessionActivity>;
+    const activity = localCompanionAvatarProps(profile, activities);
+    expect(activity).toEqual({
+      phase: 'completed',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 5000,
+      gracefulStopState: 'none',
+      turnGeneration: 7,
+      sessionId: 'writer-chat',
+    });
+    expect(activities.size).toBe(1);
+  });
+
+  it('returns null when the companion has no session activity', () => {
+    const profile = bot({ id: 'writer', name: 'Writer' }) as unknown as import('../botStore').BotProfile;
+    expect(localCompanionAvatarProps(profile, new Map())).toBeNull();
+  });
 });
 
 describe('one Cindy entry across devices', () => {

@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BotAvatar } from '../BotAvatar';
-import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from '../BotPortraitPicker';
+import { BOT_PORTRAIT_COUNT, BotPortraitPicker, PORTRAIT_PICKER_OWNER_KEY, galleryPortrait } from '../BotPortraitPicker';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -332,5 +332,103 @@ describe('custom portrait crop confirmation', () => {
 
     rerender(<BotPortraitPicker allowLiveAvatar value="cindy://avatar/live/blackcat" onChange={onChange} />);
     expect(screen.getByTestId('portrait-picker-live-cat')).not.toBeNull();
+  });
+});
+
+vi.mock('../animated-avatar/AnimatedCompanionPortrait', () => ({
+  AnimatedCompanionPortrait: ({ portraitIndex, ownerKey }: { portraitIndex: number; ownerKey: string }) => (
+    <span data-hovered-portrait={portraitIndex} data-preview-owner={ownerKey} />
+  ),
+}));
+
+describe('hovered portrait preview lifecycle', () => {
+  const previews = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[data-hovered-portrait]')).map((node) =>
+      node.getAttribute('data-hovered-portrait'),
+    );
+  const flushDismissal = () =>
+    act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+  const openPicker = () => {
+    const trigger = screen.getByRole('button', { name: 'bots.profile.changeAvatar' });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+  };
+  const portraitTile = (index: number) =>
+    screen.getByRole('button', { name: index === 0 ? 'Cindy' : `bots.guided.portrait-${index}` });
+
+  it('animates only the tile under the pointer', () => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(3));
+    expect(previews()).toEqual(['3']);
+    fireEvent.pointerEnter(portraitTile(4));
+    expect(previews()).toEqual(['4']);
+    fireEvent.pointerLeave(portraitTile(4));
+    expect(previews()).toEqual([]);
+  });
+
+  it('namespaces the hover preview away from companion ids', () => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(0));
+    const preview = document.querySelector('[data-hovered-portrait]');
+    expect(preview?.getAttribute('data-preview-owner')).toBe(PORTRAIT_PICKER_OWNER_KEY);
+    expect(PORTRAIT_PICKER_OWNER_KEY).toBe('#portrait-picker');
+    expect(PORTRAIT_PICKER_OWNER_KEY).not.toBe('portrait-picker');
+  });
+
+  it.each([
+    [
+      'escape',
+      () => {
+        fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
+      },
+    ],
+    [
+      'an outside pointer press',
+      () => {
+        fireEvent.pointerDown(document.body);
+        fireEvent.click(document.body);
+      },
+    ],
+  ])('drops the hovered preview after closing with %s and reopening', async (_path, close) => {
+    render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    await flushDismissal();
+    fireEvent.pointerEnter(portraitTile(6));
+    expect(previews()).toEqual(['6']);
+    close();
+    await flushDismissal();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openPicker();
+    expect(screen.getByRole('dialog')).not.toBeNull();
+    expect(previews()).toEqual([]);
+    fireEvent.pointerEnter(portraitTile(7));
+    expect(previews()).toEqual(['7']);
+  });
+
+  it('drops the hovered preview when a selection closes the picker', async () => {
+    const onChange = vi.fn();
+    render(<BotPortraitPicker onChange={onChange} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(2));
+    fireEvent.click(portraitTile(2));
+    await waitFor(() => expect(onChange).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    openPicker();
+    expect(previews()).toEqual([]);
+  });
+
+  it('drops the hovered preview when the picker becomes unavailable', () => {
+    const view = render(<BotPortraitPicker onChange={vi.fn()} />);
+    openPicker();
+    fireEvent.pointerEnter(portraitTile(0));
+    expect(previews()).toEqual(['0']);
+    view.rerender(<BotPortraitPicker onChange={vi.fn()} disabled />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.rerender(<BotPortraitPicker onChange={vi.fn()} />);
+    expect(previews()).toEqual([]);
   });
 });

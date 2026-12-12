@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import {
   isSessionRightStatusWaitingOrError,
   resolveSessionRightStatus,
@@ -114,6 +114,20 @@ export function useAgentIslandActivity(sessionId: string): AgentIslandSessionAct
 
 export function useAgentIslandActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
   return useSyncExternalStore(subscribe, getActivityMap, getActivityMap);
+}
+
+export function useAgentIslandActivitySelection<T>(
+  select: (activities: ReadonlyMap<string, AgentIslandSessionActivity>) => T,
+  isEqual: (left: T, right: T) => boolean,
+): T {
+  const selection = useRef<{ value: T } | null>(null);
+  const readSelection = useCallback(() => {
+    const next = select(activityMap);
+    if (selection.current && isEqual(selection.current.value, next)) return selection.current.value;
+    selection.current = { value: next };
+    return next;
+  }, [isEqual, select]);
+  return useSyncExternalStore(subscribe, readSelection, readSelection);
 }
 
 function getActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
