@@ -293,6 +293,7 @@
       "networkSecretGhCliDetail": "主机按需读本机 gh 登录令牌，且唯注入 GitHub API 请求；法器代码不能读取或保存令牌。若 gh 不可用，可于法器规制中设备用之 Personal Access Token。",
       "networkSecretOrganizationIdentity": "将以君之 Cindy 企业身分为凭证「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 将按需签发短时之身分断言，唯由主机遣予明列之服务域名；法器代码不能读取或保存令牌。",
+      "networkSecretPublicIdentity": "用 Cindy 身分：予法器后端此法器专属之固定 ID（不含邮箱、手机号等联络之方）",
       "networkSecretOauth": "将导君于 {{host}} 竟 OAuth 授权({{name}})",
       "networkSecretOauthDetail": "授权流程与一切令牌由主机代管，法器代码不能读；客户端凭证由君于本法器详情页自填。下为其所请权柄范围(scopes)之原文，请确认后再许。",
       "networkConnections": "可连君所增之 {{label}}",
