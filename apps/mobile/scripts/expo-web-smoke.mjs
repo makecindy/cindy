@@ -5,23 +5,30 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
 const outDir = mkdtempSync(join(tmpdir(), 'xdt-mobile-web-smoke-'));
-const pnpmBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+const invocation = resolvePnpmInvocation(
+  ['exec', 'expo', 'export', '--platform', 'web', '--output-dir', outDir],
+  { npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync) },
+);
 
 try {
   const result = spawnSync(
-    pnpmBin,
-    ['exec', 'expo', 'export', '--platform', 'web', '--output-dir', outDir],
+    invocation.command,
+    invocation.args,
     {
       cwd: mobileRoot,
       env: {
         ...process.env,
         CI: '1',
         EXPO_NO_TELEMETRY: '1',
+        ...invocation.env,
       },
+      shell: invocation.shell,
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: 'inherit',
     },
   );

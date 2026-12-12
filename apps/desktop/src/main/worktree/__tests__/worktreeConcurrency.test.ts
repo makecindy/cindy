@@ -39,7 +39,7 @@ describe('worktreeConcurrency', () => {
     const realRepo = path.join(root, 'repo-real');
     const aliasRepo = path.join(root, 'repo-link');
     await fs.mkdir(realRepo);
-    await fs.symlink(realRepo, aliasRepo, 'dir');
+    await fs.symlink(realRepo, aliasRepo, 'junction');
 
     const order: string[] = [];
     const firstGate = deferred();
@@ -94,7 +94,7 @@ describe('worktreeConcurrency', () => {
     const repoB = path.join(root, 'repo-b');
     const repoC = path.join(root, 'repo-c');
     await fs.mkdir(repoA);
-    await fs.symlink(repoA, repoAAlias, 'dir');
+    await fs.symlink(repoA, repoAAlias, 'junction');
     await fs.mkdir(repoB);
     await fs.mkdir(repoC);
 
