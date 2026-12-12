@@ -4,12 +4,12 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
 import { FormField } from '@/components/ui/form-field';
-import { Textarea } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { SCHEDULE_WEBHOOK_PRESETS } from '@cindy/maker-scheduler/webhook-formats';
-import { parseWebhookFormatText, validGithubRepositories } from '../lib/scheduleFormLogic';
+import { parseWebhookCooldownSeconds, parseWebhookFormatText, supportsWebhookCooldown, validGithubRepositories } from '../lib/scheduleFormLogic';
 import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
 import { WebhookEventSelect } from './WebhookEventSelect';
 import { PluginEventSourceFields } from './PluginEventSourceFields';
@@ -40,6 +40,8 @@ const CONNECTION_LABELS: Record<string, string> = {
 interface WebhookSourceFieldsProps {
   preset: string;
   signed: boolean;
+  cooldownSeconds?: string;
+  onCooldownSecondsChange?(value: string): void;
   formatText: string;
   events: string;
   repositories?: string;
@@ -65,6 +67,8 @@ interface WebhookSourceFieldsProps {
 export function WebhookSourceFields({
   preset,
   signed,
+  cooldownSeconds,
+  onCooldownSecondsChange,
   formatText,
   events,
   repositories = '',
@@ -87,7 +91,7 @@ export function WebhookSourceFields({
   gitlabPluginFields,
 }: WebhookSourceFieldsProps) {
   const { t } = useTranslation();
-  const [advancedOpen, setAdvancedOpen] = useState(!signed);
+  const [advancedOpen, setAdvancedOpen] = useState(!signed || Boolean(cooldownSeconds));
   const connectionId = useId();
   const scopeId = useId();
   const family = familyOf(preset);
@@ -274,6 +278,17 @@ export function WebhookSourceFields({
                   onCheckedChange={onSignedChange}
                 />
               </div>
+            )}
+            {onCooldownSecondsChange && supportsWebhookCooldown(preset) && (
+              <FormField
+                label={t('scheduler.editor.webhook.cooldownLabel')}
+                hint={t('scheduler.editor.webhook.cooldownHint')}
+                error={parseWebhookCooldownSeconds(cooldownSeconds ?? '') === undefined
+                  ? t('scheduler.editor.webhook.cooldownInvalid') : undefined}
+              >
+                {(control) => <Input {...control} inputMode="decimal" placeholder="300"
+                  value={cooldownSeconds ?? ''} onChange={onCooldownSecondsChange} />}
+              </FormField>
             )}
             <p className={hintClass}>{t('scheduler.editor.webhook.quotaHint')}</p>
           </div>

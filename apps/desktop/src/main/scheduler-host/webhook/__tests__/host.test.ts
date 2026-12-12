@@ -286,6 +286,28 @@ describe('ScheduleWebhookHost', () => {
     }
   });
 
+  it('rearms an existing Webhook batch after the saved cooldown is shortened', async () => {
+    const stateDir = path.join(dirs.root, 'schedule-webhooks');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const now = Date.now();
+    const pending = { deliveryId: 'queued-event', event: 'issues', receivedAt: now - 20_000 };
+    fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ endpoints: { s1: {
+      endpointId: withTrigger.webhookTrigger!.endpointId, pending: [pending], omitted: 0,
+      firstPendingAt: pending.receivedAt, lastStartedAt: now - 30_000, received: 1, ignored: 0, receipts: {},
+    } } }));
+    scheduler.schedules = [withTrigger];
+    const getSchedule = vi.spyOn(scheduler, 'get');
+    await host.start();
+    await vi.waitFor(() => expect(getSchedule).toHaveBeenCalledWith(withTrigger.id));
+    expect(scheduler.runNow).not.toHaveBeenCalled();
+
+    scheduler.change([{ ...withTrigger, webhookTrigger: { ...withTrigger.webhookTrigger!, cooldownMs: 0 } }]);
+    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+    expect(scheduler.runNow).toHaveBeenCalledWith(withTrigger.id, expect.objectContaining({
+      webhook: { events: [pending], omitted: 0 },
+    }));
+  });
+
   it('runs plugin events for the automations that chose them without an account or address', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });

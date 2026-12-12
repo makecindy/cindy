@@ -13,6 +13,8 @@ import {
   isEffortValue,
   applyRunMode,
   buildScheduleInput,
+  parseWebhookCooldownSeconds,
+  supportsWebhookCooldown,
   captureBinding,
   scheduleEngineFormFields,
   sessionAgentKindToScheduleAgentKind,
@@ -271,6 +273,7 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     manual: s.manual,
     ...prFields(s),
     webhookEnabled: Boolean(s.webhookTrigger),
+    webhookCooldownSeconds: s.webhookTrigger?.cooldownMs === undefined ? undefined : String(s.webhookTrigger.cooldownMs / 1_000),
     webhookEvents: (s.webhookTrigger?.events ?? []).join(', '),
     ...webhookSourceFormFields(s.webhookTrigger?.source, s.webhookTrigger?.events),
     ...scheduleEngineFormFields(s),
@@ -495,6 +498,11 @@ export function useScheduleForm(initial: Schedule | null = null): UseScheduleFor
     if (current.prEnabled) {
       try { normalizePrTrigger({ url: current.prUrl ?? '', change: current.prChange ?? 'any' }); }
       catch { return { key: 'scheduler.prTrigger.invalid' }; }
+    }
+    if (current.webhookEnabled && supportsWebhookCooldown(current.webhookPreset)
+      && current.webhookCooldownSeconds !== undefined
+      && parseWebhookCooldownSeconds(current.webhookCooldownSeconds) === undefined) {
+      return { key: 'scheduler.editor.webhook.cooldownInvalid' };
     }
     if (current.webhookEnabled && current.webhookPreset === 'custom' && !parseWebhookFormatText(current.webhookFormat)) {
       return { key: 'scheduler.editor.webhook.customInvalid' };

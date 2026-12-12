@@ -1810,6 +1810,8 @@ export function ScheduleFormDialog({
                               }
                             }}
                             signed={form.webhookSigned !== false}
+                            cooldownSeconds={form.webhookCooldownSeconds}
+                            onCooldownSecondsChange={(value) => setField('webhookCooldownSeconds', value)}
                             formatText={form.webhookFormat ?? ''}
                             events={form.webhookEvents ?? ''}
                             repositories={form.webhookRepositories ?? ''}

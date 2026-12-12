@@ -654,6 +654,27 @@ it('enables recurring timed checks for a saved event-only PR automation', async 
   }), true));
 });
 
+it.each([
+  { previous: undefined, input: '0', saved: 0 },
+  { previous: 0, input: '', saved: null },
+  { previous: 1_234, input: '2,5', saved: 2_500 },
+])('loads and saves an ordinary Webhook cooldown ($previous to $saved)', async ({ previous, input, saved }) => {
+  const form = mount(schedule({
+    webhookTrigger: { endpointId: 'existing', events: ['issues'], source: { preset: 'github' }, cooldownMs: previous },
+  }));
+  const advanced = await screen.findByRole('button', { name: 'routines.advancedSettings' });
+  if (advanced.getAttribute('aria-expanded') !== 'true') fireEvent.click(advanced);
+  const field = await screen.findByRole('textbox', { name: 'scheduler.editor.webhook.cooldownLabel' }) as HTMLInputElement;
+  expect(field.value).toBe(previous === undefined ? '' : String(previous / 1_000));
+  fireEvent.change(field, { target: { value: '-1' } });
+  expect(screen.getByText('scheduler.editor.webhook.cooldownInvalid')).toBeTruthy();
+  fireEvent.change(field, { target: { value: input } });
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    webhookTrigger: { cooldownMs: saved, events: ['issues'], source: { preset: 'github' } },
+  }), true));
+});
+
 it('preserves both triggers when editing an existing timed Webhook', async () => {
   const form = mount(schedule({ preRunHook: { command: 'node check.mjs https://github.com/example/project/pull/85' },
     webhookTrigger: { endpointId: 'existing', events: ['issues.opened'], source: { preset: 'github' } } }));
