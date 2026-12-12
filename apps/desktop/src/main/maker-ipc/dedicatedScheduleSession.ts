@@ -312,8 +312,6 @@ export function createDedicatedScheduleSessionProvisioner(
           }
         }
         if (matchedDir) {
-          // A project-bound source always resolves to its own project when only
-          // a workingDir is given, so select the matched checkout explicitly.
           const matchedProject = await resolveProject({
             callerSessionId: sourceRow.id,
             projectDir: matchedDir,

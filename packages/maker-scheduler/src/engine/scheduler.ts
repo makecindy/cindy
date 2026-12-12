@@ -307,7 +307,6 @@ export interface SchedulerOptions {
     scheduleId: string;
     runId: string;
     errorMsg: string;
-    /** The run itself finished successfully; errorMsg explains why the schedule was auto-paused. */
     autoPaused?: boolean;
   }) => Promise<void> | void;
   instanceId?: string;

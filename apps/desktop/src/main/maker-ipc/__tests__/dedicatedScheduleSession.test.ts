@@ -516,8 +516,6 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     });
     const createdBaseRepos: string[] = [];
     const h = makeHarness({
-      // Mirrors production: a project-bound source ignores workingDir and only
-      // an explicit projectDir selects another project.
       resolveSessionProject: async ({ projectDir }) => ({
         ok: true as const,
         projectDir: projectDir ?? clientRepo,

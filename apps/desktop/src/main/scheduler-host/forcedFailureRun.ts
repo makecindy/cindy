@@ -10,8 +10,6 @@ export function buildForcedFailureRun(input: {
 }): ScheduleRun {
   const { scheduleId, runId, errorMsg, run, now } = input;
   if (run !== undefined && run.status !== 'running') {
-    // A run that already finished keeps its status; an auto-pause reason is
-    // appended to its text so the notification still explains the pause.
     if (!input.autoPaused) return run;
     return { ...run, resultText: [run.resultText?.trim(), errorMsg].filter(Boolean).join('\n\n') };
   }
