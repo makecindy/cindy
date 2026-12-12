@@ -15732,6 +15732,7 @@
     }
   },
   "common": {
+    "save": "存之",
     "dismiss": "阖"
   },
   "commonUi": {
@@ -17536,6 +17537,12 @@
       "editCancelAria": "罢修（Esc）",
       "syntheticContinueLabel": "续未竟之差事（系统指令）",
       "syntheticTriggerLabel": "系统之令",
+      "mergePrevious": "并入前讯",
+      "confirmAttachmentEdit": "核附件所属",
+      "checkAttachmentGroups": "依下列文段配附件而存乎？",
+      "attachToWholeEdit": "余件所属之段已不可辨。欲使余件属新文全篇而存乎？取消可续改。",
+      "mergePreviousGroup": "合并相连 {{count}} 讯",
+      "mergeUnavailable": "此数讯今不可并。",
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",

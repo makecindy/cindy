@@ -15953,6 +15953,7 @@
     }
   },
   "common": {
+    "save": "Enregistrer",
     "dismiss": "Fermer"
   },
   "commonUi": {
@@ -17784,6 +17785,12 @@
       "syntheticContinueLabel": "Poursuivre la tâche inachevée (instruction système)",
       "syntheticTriggerLabel": "Instruction système",
       "showMore_many": "{{count}} de plus",
+      "mergePrevious": "Fusionner avec le message précédent",
+      "confirmAttachmentEdit": "Vérifier la position des pièces jointes",
+      "checkAttachmentGroups": "Enregistrer les pièces jointes avec les passages indiqués ?",
+      "attachToWholeEdit": "Les groupes d’origine ne peuvent plus être identifiés. Enregistrer les pièces jointes restantes pour l’ensemble du message modifié ? Annulez pour poursuivre la modification.",
+      "mergePreviousGroup": "Fusionner {{count}} messages consécutifs",
+      "mergeUnavailable": "Ces messages ne peuvent plus être fusionnés.",
       "holdAction": "Mettre en pause l’envoi",
       "releaseHoldAction": "Reprendre l’envoi",
       "heldRowLabel": "En pause à partir de ce message",

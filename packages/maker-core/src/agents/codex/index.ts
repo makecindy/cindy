@@ -1230,8 +1230,13 @@ export async function toAppServerInput(
         plannedInputs.push({ type: 'localImage', path: finalPath });
       }
     } else if (block.type === 'file') {
-      referencedPaths.push(referencedPathForBlock(block.path, workingDir, 'file'));
-      insertPreambleOnce();
+      const ref = referencedPathForBlock(block.path, workingDir, 'file');
+      if (block.manualMergeAttachment) {
+        plannedInputs.push({ type: 'text', text: formatReferencedPathsForCodex([ref], '') });
+      } else {
+        referencedPaths.push(ref);
+        insertPreambleOnce();
+      }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
         plannedInputs.push({ type: 'mention', name: block.name || basenameForMention(block.path), path: block.path });

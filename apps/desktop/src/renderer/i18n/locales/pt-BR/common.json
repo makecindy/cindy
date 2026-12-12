@@ -15953,6 +15953,7 @@
     }
   },
   "common": {
+    "save": "Salvar",
     "dismiss": "Fechar"
   },
   "commonUi": {
@@ -17784,6 +17785,12 @@
       "syntheticContinueLabel": "Continuar a tarefa inacabada (instrução do sistema)",
       "syntheticTriggerLabel": "Instrução do sistema",
       "showMore_many": "mais {{count}}",
+      "mergePrevious": "Mesclar com a mensagem anterior",
+      "confirmAttachmentEdit": "Revisar a posição dos anexos",
+      "checkAttachmentGroups": "Salvar os anexos junto aos trechos indicados?",
+      "attachToWholeEdit": "Não foi possível identificar os grupos originais. Salvar os anexos restantes para a mensagem editada inteira? Cancele para continuar editando.",
+      "mergePreviousGroup": "Mesclar {{count}} mensagens consecutivas",
+      "mergeUnavailable": "Não é mais possível mesclar estas mensagens.",
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Pausado a partir desta mensagem",

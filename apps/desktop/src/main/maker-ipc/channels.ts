@@ -41,6 +41,7 @@ export const MAKER_INVOKE = {
   INPUT_UPDATE_TEXT: 'maker:input:update-text',
   INPUT_UPDATE_CONTENT: 'maker:input:update-content',
   INPUT_MOVE: 'maker:input:move',
+  INPUT_MERGE: 'maker:input:merge',
   INPUT_SET_HOLD: 'maker:input:set-hold',
   INPUT_SET_EXPANDED: 'maker:input:set-expanded',
   INPUT_SET_INTERACTION_LOCK: 'maker:input:set-interaction-lock',

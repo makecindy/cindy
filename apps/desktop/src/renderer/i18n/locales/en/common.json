@@ -15809,6 +15809,7 @@
     }
   },
   "common": {
+    "save": "Save",
     "dismiss": "Dismiss"
   },
   "commonUi": {
@@ -17620,6 +17621,12 @@
       "editCancelAria": "Cancel edit (Esc)",
       "syntheticContinueLabel": "Continue the unfinished session (system instruction)",
       "syntheticTriggerLabel": "System instruction",
+      "mergePrevious": "Merge into previous message",
+      "confirmAttachmentEdit": "Review attachment placement",
+      "checkAttachmentGroups": "Save with these attachments next to the indicated text?",
+      "attachToWholeEdit": "The original attachment groups cannot be identified in this edit. Save with the remaining attachments applying to the entire edited message? Cancel to keep editing.",
+      "mergePreviousGroup": "Merge {{count}} consecutive messages",
+      "mergeUnavailable": "These messages can no longer be merged.",
       "holdAction": "Pause sending",
       "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",

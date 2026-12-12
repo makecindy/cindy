@@ -292,6 +292,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
     },
+    transferQueueAttachments: (id, from, to) => {
+      ctx.attachmentOwnership.transferCurrent(id, from, to);
+      const owner = ctx.attachmentOwnership.getCurrentOwnerId(id, to);
+      if (owner) ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markDurable(id, to, owner));
+    },
     onDiscardedQueuedMessage: (id, item, opts) => {
       if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         ctx.sealDiscardedInput(id, item);

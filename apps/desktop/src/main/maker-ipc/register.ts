@@ -2018,7 +2018,7 @@ import {
   validateAskUserQuestionAttachments,
 } from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
-import { requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
+import { readQueueMerge, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
@@ -24736,6 +24736,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     describeQueueBehindDispatch: (_sessionId, item, pendingQueue) =>
       buildOrcaQueueDispatchNote(item, pendingQueue),
+    transferQueueAttachments: (id, from, to) => {
+      queuedAttachmentOwnership.transferCurrent(id, from, to);
+      const owner = queuedAttachmentOwnership.getCurrentOwnerId(id, to);
+      queueMicrotask(() => markQueuedAttachmentDurableAfterSnapshot(id, to, owner));
+    },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
@@ -26380,6 +26385,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           cid,
           update,
           (updated, previous) => stampQueuedEditProvenance(sid, updated, remote, editor, previous),
+          (item as { attachmentEditApproval?: unknown }).attachmentEditApproval,
         );
         acceptedByCoordinator = result.updated;
         if (result.updated) {
@@ -26412,6 +26418,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         throw err;
       }
+    },
+  );
+
+  ipcMain.handle(
+    MAKER_INVOKE.INPUT_MERGE,
+    async (_e, sessionId: unknown, clientIds: unknown, opts?: unknown) => {
+      const { sessionId: sid, clientIds: ids } = readQueueMerge(sessionId, clientIds);
+      await inputCoordinator.ensureQueueRestored(sid);
+      await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      return inputCoordinator.mergeManualQueue(sid, ids);
     },
   );
 

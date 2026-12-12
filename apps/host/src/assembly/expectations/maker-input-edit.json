@@ -1,3 +1,3 @@
 {
-  "replyChannels": ["maker:input:move"]
+  "replyChannels": ["maker:input:merge", "maker:input:move"]
 }

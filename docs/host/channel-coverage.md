@@ -1058,6 +1058,7 @@
 | `maker:input:compact` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:enqueue` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:input:get-projection` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
+| `maker:input:merge` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:input:move` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:input:remove` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:resume` | invoke | contract | — | 0 | `maker-ipc/register.ts` |

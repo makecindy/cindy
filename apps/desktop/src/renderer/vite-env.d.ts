@@ -7520,6 +7520,8 @@ interface ElectronAPI {
         locked: boolean,
         opts?: { expectedClearBoundaryMs?: number | null },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       setHold: (
         sessionId: string,
         clientId: string | null,

@@ -15810,6 +15810,7 @@
     }
   },
   "common": {
+    "save": "Speichern",
     "dismiss": "Schließen"
   },
   "commonUi": {
@@ -17622,6 +17623,12 @@
       "editCancelAria": "Bearbeitung abbrechen (Esc)",
       "syntheticContinueLabel": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
       "syntheticTriggerLabel": "Systemanweisung",
+      "mergePrevious": "Mit vorheriger Nachricht zusammenführen",
+      "confirmAttachmentEdit": "Zuordnung der Anhänge prüfen",
+      "checkAttachmentGroups": "Mit diesen Anhängen bei den angegebenen Textstellen speichern?",
+      "attachToWholeEdit": "Die ursprünglichen Gruppen lassen sich nicht mehr zuordnen. Mit den verbleibenden Anhängen für die gesamte bearbeitete Nachricht speichern? Zum Weiterbearbeiten abbrechen.",
+      "mergePreviousGroup": "{{count}} aufeinanderfolgende Nachrichten zusammenführen",
+      "mergeUnavailable": "Diese Nachrichten können nicht mehr zusammengeführt werden.",
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",

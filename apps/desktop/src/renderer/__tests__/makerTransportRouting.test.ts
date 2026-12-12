@@ -188,6 +188,8 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
 
     const api = makerApiFor('rs');
+    await expect(api.input.merge('rs', ['a', 'b'])).rejects.toThrow('QUEUE_MANUAL_MERGE_UNAVAILABLE');
+    expect(invoke).not.toHaveBeenCalled();
     api.fork('rs', 'msg');
     api.forkStripEncrypted('rs');
     api.rewindPreview('rs', 'c1');

@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { queueMessageToComposerEditDraft } from '@/lib/queueComposerEdit';
+import { buildMakerUserMessage, sanitizeQueuedMessageForPersistence, updateQueuedMessageContent } from '../../shared/agentInputQueue';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { list as listMessages } from '@/lib/messageService';
@@ -696,6 +698,53 @@ describe('renderer input queue facade', () => {
 
     await expect(makerChatStore.steerQueuedMessage(sid, item.clientId)).resolves.toBe(false);
     expect(input.steer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { text: 'edited A\n\ninserted paragraph\n\nedited B', groups: ['edited A → A.png', 'edited B → B.txt'] },
+    { text: 'edited A\ninserted paragraph\nedited B', groups: ['edited A → A.png', 'edited B → B.txt'] },
+    { text: 'one entirely rewritten paragraph', groups: [] },
+  ])('keeps a merged attachment edit until confirmed and reopens the saved message: $text', async ({ text, groups }) => {
+    const sid = 'edit-association-' + text.length;
+    const item = queued('a', 'A\n\nB');
+    item.manualMergeSections = [{ end: 1, fileCount: 1 }, { end: 4, fileCount: 1 }];
+    item.files = [
+      { id: 'image', name: 'A.png', path: '/A.png', category: 'image', ext: 'png', mimeType: 'image/png', size: 1 },
+      { id: 'document', name: 'B.txt', path: '/B.txt', category: 'file', ext: 'txt', mimeType: 'text/plain', size: 1 },
+    ];
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+    const confirmAttachmentEdit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const edit = {
+      content: { text, mentions: [], hasQuotes: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [] },
+      files: item.files, confirmAttachmentEdit,
+    };
+    expect(await makerChatStore.updateQueueItemContent(sid, 'a', edit)).toBe(false);
+    expect(confirmAttachmentEdit).toHaveBeenCalledWith(groups);
+    expect(input.updateContent).not.toHaveBeenCalled();
+    expect(makerChatStore.getSnapshot(sid).pendingQueue[0]?.text).toBe(item.text);
+    input.updateContent.mockImplementationOnce(async (_session, _client, payload) => {
+      const { attachmentEditApproval } = payload as AgentInputQueuedMessage & { attachmentEditApproval: string };
+      expect(() => updateQueuedMessageContent(item, payload)).toThrow('QUEUE_ATTACHMENT_ASSOCIATION_CONFIRMATION_REQUIRED');
+      expect(() => updateQueuedMessageContent(item, { ...payload, text: text + '!' }, attachmentEditApproval)).toThrow();
+      const updated = updateQueuedMessageContent(item, payload, attachmentEditApproval);
+      const restored = JSON.parse(JSON.stringify(sanitizeQueuedMessageForPersistence(updated))) as AgentInputQueuedMessage;
+      return projection(sid, { pendingQueue: [restored] });
+    });
+    expect(await makerChatStore.updateQueueItemContent(sid, 'a', edit)).toBe(true);
+    const reopened = makerChatStore.getSnapshot(sid).pendingQueue[0]!;
+    expect(reopened.text).toBe(text);
+    const draft = queueMessageToComposerEditDraft(sid, reopened);
+    expect(draft.originalAttachmentIds).toEqual(['image', 'document']);
+    expect(draft.draft.text?.content?.map(paragraph =>
+      (paragraph.content ?? []).map(node => node.text ?? '').join('')).join('\n')).toBe(text);
+    const message = buildMakerUserMessage(reopened);
+    const separator = text.includes('\n\n') ? '\n\n' : '\n';
+    expect(message).toMatchObject({ content: groups.length ? [
+      { type: 'text', text: 'edited A' }, { type: 'image', path: '/A.png' },
+      { type: 'text', text: separator + 'inserted paragraph' }, { type: 'text', text: separator + 'edited B' },
+      { type: 'file', path: '/B.txt', manualMergeAttachment: true },
+    ] : [{ type: 'text', text }, { type: 'image', path: '/A.png' }, { type: 'file', path: '/B.txt' }] });
   });
 
   it('replaces queued text and attachments through update-content', async () => {

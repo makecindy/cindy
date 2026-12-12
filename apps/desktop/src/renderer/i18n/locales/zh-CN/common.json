@@ -15732,6 +15732,7 @@
     }
   },
   "common": {
+    "save": "保存",
     "dismiss": "关闭"
   },
   "commonUi": {
@@ -17536,6 +17537,12 @@
       "editCancelAria": "取消编辑（Esc）",
       "syntheticContinueLabel": "继续未完成的任务（系统指令）",
       "syntheticTriggerLabel": "系统指令",
+      "mergePrevious": "合并到上一条",
+      "confirmAttachmentEdit": "确认附件归属",
+      "checkAttachmentGroups": "按以下段落和附件的对应关系保存？",
+      "attachToWholeEdit": "无法确定剩余附件原本对应的段落。将它们作为整条编辑后消息的附件保存？取消可继续编辑。",
+      "mergePreviousGroup": "合并连续 {{count}} 条消息",
+      "mergeUnavailable": "这些消息当前无法合并。",
       "holdAction": "暂停发送",
       "releaseHoldAction": "继续发送",
       "heldRowLabel": "从这条开始暂停",

@@ -15953,6 +15953,7 @@
     }
   },
   "common": {
+    "save": "Guardar",
     "dismiss": "Cerrar"
   },
   "commonUi": {
@@ -17784,6 +17785,12 @@
       "syntheticContinueLabel": "Continuar la tarea inconclusa (instrucción del sistema)",
       "syntheticTriggerLabel": "Instrucción del sistema",
       "showMore_many": "{{count}} más",
+      "mergePrevious": "Combinar con el mensaje anterior",
+      "confirmAttachmentEdit": "Revisar la ubicación de los adjuntos",
+      "checkAttachmentGroups": "¿Guardar los adjuntos junto al texto indicado?",
+      "attachToWholeEdit": "No se pueden identificar los grupos originales. ¿Guardar los adjuntos restantes para todo el mensaje editado? Cancela para seguir editando.",
+      "mergePreviousGroup": "Combinar {{count}} mensajes consecutivos",
+      "mergeUnavailable": "Ya no se pueden combinar estos mensajes.",
       "holdAction": "Pausar envío",
       "releaseHoldAction": "Reanudar envío",
       "heldRowLabel": "En pausa desde este mensaje",
