@@ -10172,11 +10172,16 @@ describe('CodexAgent MCP thread context hooks', () => {
           model: 'gpt-5.4',
         },
       });
+      const isSharedHome = spawnedHome === path.join(tmpRoot, 'shared-cindy-codex');
+      const resumeId = isSharedHome ? '0199ae4e-d6b0-7755-a755-66754cd7a848' : '0199ae4e-d6b0-7755-a755-66754cd7a847';
+      const resumePath = isSharedHome
+        ? path.join(spawnedHome, 'sessions', 'rollout-imported-0199ae4e-d6b0-7755-a755-66754cd7a848.jsonl')
+        : legacyRollout;
       transport.setMockResponse('thread/resume', {
         result: {
           thread: {
-            id: '0199ae4e-d6b0-7755-a755-66754cd7a847',
-            path: legacyRollout,
+            id: resumeId,
+            path: resumePath,
           },
           model: 'gpt-5.4',
         },
@@ -10184,7 +10189,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       transport.setMockResponse('thread/read', {
         result: {
           thread: {
-            id: '0199ae4e-d6b0-7755-a755-66754cd7a847',
+            id: resumeId,
             model: 'gpt-5.4',
           },
         },
@@ -10250,6 +10255,27 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(prepareCodexSkills.mock.calls).toEqual([[cindyHome, externalHome]]);
       await resumedLegacy.close();
 
+      const sharedHome = path.join(tmpRoot, 'shared-cindy-codex');
+      const sharedRollout = path.join(sharedHome, 'sessions', 'rollout-imported-0199ae4e-d6b0-7755-a755-66754cd7a848.jsonl');
+      await fs.mkdir(path.dirname(sharedRollout), { recursive: true });
+      await fs.writeFile(sharedRollout, '{"type":"session_meta"}\n');
+      const sharedThreadId = '0199ae4e-d6b0-7755-a755-66754cd7a848';
+      indexed.set(sharedThreadId, { historyHome: sharedHome, sqliteHome: sharedHome, rolloutPath: sharedRollout });
+      const resumedShared = await agent.startSession({
+        sessionId: 'shared-resume',
+        resumeSessionId: sharedThreadId,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+      });
+      expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(sharedHome);
+      expect(prepareCodexSkills.mock.calls).toEqual([
+        [cindyHome, externalHome],
+        [sharedHome, externalHome],
+      ]);
+      await resumedShared.close();
+
       const appStorage = path.join(tmpRoot, 'local-agent-app');
       const appHistoryHome = path.join(appStorage, 'native-history');
       const appSession = await agent.startSession({
@@ -10265,9 +10291,10 @@ describe('CodexAgent MCP thread context hooks', () => {
           storageDirectory: appStorage,
         },
       });
-      expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(appHistoryHome);
+      expect(createdStdioOptions[3].env?.CODEX_HOME).toBe(appHistoryHome);
       expect(prepareCodexSkills.mock.calls).toEqual([
         [cindyHome, externalHome],
+        [sharedHome, externalHome],
         [appHistoryHome, externalHome],
       ]);
       await appSession.close();
@@ -10281,8 +10308,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
       });
       expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a901');
-      expect(createdStdioOptions[3].env?.CODEX_HOME).toBe(cindyHome);
-      expect(createdStdioOptions[3].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+      expect(createdStdioOptions[4].env?.CODEX_HOME).toBe(cindyHome);
+      expect(createdStdioOptions[4].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
     } finally {
       MockCodexTransport.onCreate = null;
       await agent.dispose();

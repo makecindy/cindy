@@ -5103,11 +5103,13 @@ assertRouteCurrent();
       assertCurrentHost('initialize');
       if (!opts.remoteHostId && this.deps.prepareCodexSkills && !hostedGuest) {
         if (!initResp.codexHome) throw new Error('Codex did not report its local Skill home');
-        const resolvedTargetCodexHome = path.resolve(sessionStorage?.historyHome ?? initResp.codexHome);
-        const canPrepareCodexSkills = !subscriptionHistoryHome
-          || resolvedTargetCodexHome === path.resolve(subscriptionHistoryHome)
-          || (localApplicationHome !== undefined && resolvedTargetCodexHome === path.resolve(localApplicationHome));
-        if (canPrepareCodexSkills) {
+        const isExternalSourceHome = Boolean(
+          subscriptionSourceHome
+          && (path.resolve(initResp.codexHome) === path.resolve(subscriptionSourceHome)
+            || (sessionStorage?.historyHome !== undefined
+              && path.resolve(sessionStorage.historyHome) === path.resolve(subscriptionSourceHome))),
+        );
+        if (!isExternalSourceHome) {
           await this.deps.prepareCodexSkills(initResp.codexHome, subscriptionSourceHome);
           assertCurrentHost('Skill projection refresh');
         }
