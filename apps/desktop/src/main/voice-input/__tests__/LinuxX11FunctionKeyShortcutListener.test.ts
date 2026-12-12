@@ -102,7 +102,7 @@ const x11Env: NodeJS.ProcessEnv = {
   XAUTHORITY: '/home/user/.Xauthority',
   HOME: '/home/user',
   CINDY_AUTH_TOKEN: 'secret-token-must-not-leak',
-  OPENAI_API_KEY: 'sk-secret-must-not-leak',
+  OPENAI_API_KEY: 'fake-openai-key-must-not-leak',
 };
 
 async function flushMicrotasks(): Promise<void> {
