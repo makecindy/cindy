@@ -295,8 +295,10 @@ export function classifyBotWorkspaceTasks(
   const archived = shared.archived.map(toDesktopItem);
   const allTasks = [...inbox, ...working, ...snoozed, ...archived,
     ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
-  const sidebarSessionSet = new Set(shared.sidebarTasks.map((item) => item.session));
-  const sidebarTasks = allTasks.filter((item) => sidebarSessionSet.has(item.session));
+  const desktopItemBySession = new Map(allTasks.map((item) => [item.session, item]));
+  const sidebarTasks = shared.sidebarTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
   return {
     allTasks,

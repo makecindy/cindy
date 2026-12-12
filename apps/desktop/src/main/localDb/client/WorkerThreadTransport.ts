@@ -1,3 +1,4 @@
+import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
 import { memberWriter, assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
@@ -40,6 +41,7 @@ import {
   DB_RPC_CANCELLED,
   admitWorkerTransaction,
   startDbRequest,
+  type CorruptionEvent,
   type DbTransport,
   type DbTransportTerminationInfo,
   type LogEvent,
@@ -52,6 +54,9 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const __name = (fn, name) => Object.defineProperty(fn, "name", { configurable: true, value: name });
+const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
+const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
@@ -517,11 +522,11 @@ function readLocalWorktreeReferences() {
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1000, 5000, 30000, 5 * 60000, 30 * 60000];
 
-function dispatchTx(readyDb, payload) {
-  return batchAutoReviewProjection(readyDb, expectString(asRecord(payload, 'tx args').name, 'name'), () => dispatchTransaction(readyDb, payload));
+function dispatchTx(readyDb, payload, admitted = false) {
+  return batchAutoReviewProjection(readyDb, expectString(asRecord(payload, 'tx args').name, 'name'), () => dispatchTransaction(readyDb, payload, admitted));
 }
 
-function dispatchTransaction(readyDb, payload) {
+function dispatchTransaction(readyDb, payload, admitted) {
   const request = asRecord(payload, 'tx args');
   const name = expectString(request.name, 'name');
   switch (name) {
@@ -534,7 +539,8 @@ function dispatchTransaction(readyDb, payload) {
     case 'authorization.readProjection':
       return readAutoReviewProjection(readyDb, request.args, createAutoReviewIntentProjection);
     case 'rewind.commit':
-      return rewindCommit(readyDb, request.args);
+      if (request.args?.requireHistoryWriter === true && !admitted) throw new Error('History writer is unavailable');
+      return readyDb.transaction(() => rewindCommit(readyDb, request.args)).immediate();
     case 'session.treeRehydrate':
       return sessionTreeRehydrate(readyDb, request.args);
     case 'fork.session':
@@ -861,33 +867,43 @@ function contextRebuild(readyDb, args) {
     payload.expectedClearedAt === undefined || payload.expectedClearedAt === null
       ? null
       : expectNumber(payload.expectedClearedAt, 'expectedClearedAt');
-  return readyDb.transaction(() => {
-    const replacement = payload.replacementRoute === undefined
-      ? null : asRecord(payload.replacementRoute, 'replacementRoute');
-    const sessionResult = replacement
-      ? readyDb.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-        ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
-          nullableString(replacement.providerId), nullableString(replacement.effort),
-          fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
-          expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
-      : payload.expectedSdkSessionId !== undefined
+  const commit = readyDb.transaction(() => {
+    let timestamp = markerCreatedAt;
+    if (payload.manualAcp !== undefined) {
+      const condition = asRecord(payload.manualAcp, 'manualAcp');
+      const outcome = applyManualAcpRebuild(readyDb, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
+      if (outcome.reused) return outcome;
+      timestamp = outcome.updatedAt;
+    } else {
+      const replacement = payload.replacementRoute === undefined
+        ? null : asRecord(payload.replacementRoute, 'replacementRoute');
+      const sessionResult = replacement
         ? readyDb.prepare(
-            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
-          ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
-      : readyDb.prepare(
-          'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
-        ).run(updatedAt, sessionId, expectedClearedAt);
-    if (sessionResult.changes !== 1) {
-      throw Object.assign(new Error('Session missing or clear-boundary changed: ' + sessionId), {
-        code: 'PRECONDITION_FAILED',
-      });
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL, model = ?, provider_id = ?, effort = COALESCE(?, effort), fast_mode = ? WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+          ).run(updatedAt, expectString(replacement.model, 'replacementRoute.model'),
+            nullableString(replacement.providerId), nullableString(replacement.effort),
+            fastModeToStorage(replacement.fastMode), sessionId, expectedClearedAt,
+            expectString(replacement.expectedSdkSessionId, 'replacementRoute.expectedSdkSessionId'), 'deleted')
+        : payload.expectedSdkSessionId !== undefined
+          ? readyDb.prepare(
+              'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1) AND sdk_session_id = ? AND status != ?',
+            ).run(updatedAt, sessionId, expectedClearedAt, expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), 'deleted')
+        : readyDb.prepare(
+            'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ?, list_message_count = NULL WHERE id = ? AND ifnull(cleared_at, -1) = ifnull(?, -1)',
+          ).run(updatedAt, sessionId, expectedClearedAt);
+      if (sessionResult.changes !== 1) {
+        throw Object.assign(new Error('Session missing or clear-boundary changed: ' + sessionId), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }
+      // 只追加新边界。删掉更早的 context_rebuild 会让 fork 丢掉中间失效点。
     }
-    // 只追加新边界。删掉更早的 context_rebuild 会让 fork 丢掉中间失效点。
     readyDb.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
-    ).run(markerId, markerClientId, sessionId, markerContent, markerCreatedAt, markerCreatedAt);
-  })();
+    ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
+    if (payload.manualAcp !== undefined) return { updatedAt: timestamp };
+  });
+  return payload.manualAcp !== undefined ? commit.immediate() : commit();
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
@@ -1921,6 +1937,11 @@ function rewindCommit(readyDb, args) {
   ).all(sessionId);
   // edit-last-message 原子守卫(与 worker/opHandlers/tx.ts 镜像同步):软删同一
   // 临界区内断言 target 之后没有更新的可见 user 消息,命中 → 抛错,软删不发生。
+  if (payload.requireHistoryWriter === true && !rows.some(row =>
+    row.id === targetMessageId && row.client_id === targetClientId &&
+    row.role === 'user' && row.created_at === targetCreatedAt)) {
+    throw new Error('Rewind anchor changed');
+  }
   if (requireLatestUser) {
     for (const row of rows) {
       if (
@@ -2754,7 +2775,7 @@ parentPort.on('message', async (req) => {
     const result = req.memberAdmission ? requireReadyDb().transaction(() => {
       admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
       if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence, memberFenceVersion);
-      const result = dispatchTx(requireReadyDb(), req.args);
+      const result = dispatchTx(requireReadyDb(), req.args, true);
       admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({ memberAdmission: req.id, committing: true }));
       return result;
     }).immediate() : await dispatch(req.op, req.args);
@@ -2830,6 +2851,7 @@ export interface WorkerThreadTransportOptions {
   betterSqliteModulePath?: string;
   workerScriptPath?: string;
   useInlineWorker?: boolean;
+  optimizeInitialDelayMs?: number;
   maxInFlightRpcs?: number;
   maxQueuedRpcs?: number;
   rpcTimeoutMs?: number;
@@ -3097,11 +3119,14 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
-    const transaction = (item.req.args as { name?: string } | undefined)?.name;
-    const member = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
+    const tx = item.req.args as { name?: string; args?: { manualAcp?: unknown; requireHistoryWriter?: boolean } } | undefined;
+    const transaction = tx?.name;
+    const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
       transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
-      transaction === 'orca.promoteSideChatLead');
-    const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+      transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' || transaction === 'session.treeRehydrate' ||
+      (transaction === 'rewind.commit' && tx?.args?.requireHistoryWriter === true) ||
+      (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
+    const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
       admitMember: state && (() => {
@@ -3220,17 +3245,25 @@ export class WorkerThreadTransport implements DbTransport {
     else this.replanCounts.set(scheduleId, count);
   }
 
+  private recordCorruption(serialized: CorruptionEvent): void {
+    if (this.corruptionError || !isSqliteCorruption(serialized)) return;
+    this.corruptionError = Object.assign(new Error(serialized.message), {
+      code: serialized.code,
+      ...(serialized.stack ? { stack: serialized.stack } : {}),
+    });
+    for (const queued of this.queued.splice(0)) {
+      if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
+      queued.reject(createCorruptDbUnavailableError(this.corruptionError));
+    }
+    try { this.opts.onCorruption?.(this.corruptionError); } catch { }
+  }
+
   private handleMessage(msg: WorkerMessage): void {
     if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
-      if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {
-        this.corruptionError = Object.assign(new Error(msg.error.message), { code: msg.error.code });
-        for (const queued of this.queued.splice(0)) {
-          if (queued.queueTimeout) clearTimeout(queued.queueTimeout);
-          queued.reject(createCorruptDbUnavailableError(this.corruptionError));
-        }
-        try { this.opts.onCorruption?.(this.corruptionError); } catch { }
+      if (!msg.ok && isSqliteCorruption(msg.error)) {
+        this.recordCorruption(msg.error);
       }
       const pending = this.pending.get(msg.id);
       const receivedAt = performance.timeOrigin + performance.now();
@@ -3261,6 +3294,11 @@ export class WorkerThreadTransport implements DbTransport {
         pending.reject(err);
       }
       this.drainQueue();
+      return;
+    }
+
+    if (msg.event === 'corruption') {
+      this.recordCorruption(msg.payload);
       return;
     }
 

@@ -889,6 +889,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
+    connectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
@@ -937,7 +938,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [pinnedSourceDeviceId, setPinnedSourceDeviceId] = useState<string | null>(null);
   const sourcePinned = !!selectedDeviceId && pinnedSourceDeviceId === selectedDeviceId;
   const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
-    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
+    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible, connectionEpoch);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
   const activeHostModelGroup = useMemo(
     () => (modelGroupChoice && modelGroupChoice.controlledDeviceId === selectedDeviceId
@@ -2267,7 +2268,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const composerAtQuery = composerTrigger.kind === 'at' ? composerTrigger.query : '';
   const visibleSlashCommands = useMemo(
     () => composerTrigger.kind === 'slash'
-      ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 5)
+      ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 'all')
       : [],
     [composerTrigger, slashCommands, t],
   );
@@ -5846,9 +5847,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           }
           applyGuard(guardResult);
         }
-        if (useDurableCreation && effectiveDraft.workspaceKind === 'dialogue'
-          && !effectiveDraft.agentDeviceId && !effectiveDraft.pluginEngine
-          && !collabDraft && !resolveModelRoute && sendAttachments.length === 0) {
+        if (useDurableCreation) {
           endBackgroundDelivery = beginNewSessionBackgroundDelivery(
             authOwnerAtCreate, deviceIdSnapshot, sessionId, firstMessageClientId, holdBackgroundConnection,
           );

@@ -78,6 +78,24 @@ export function partnerSessionIdentityKey(
   return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
 }
 
+function partnerActiveTaskRank(
+  item: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone'>,
+): number {
+  if (item.status === 'awaiting' || item.status === 'error') return 0;
+  if (item.status === 'running') return 1;
+  if (item.unreadDone) return 2;
+  return 3;
+}
+
+export function comparePartnerActiveTasks(
+  a: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone' | 'activityAtMs'>,
+  b: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone' | 'activityAtMs'>,
+): number {
+  const rankDiff = partnerActiveTaskRank(a) - partnerActiveTaskRank(b);
+  if (rankDiff !== 0) return rankDiff;
+  return b.activityAtMs - a.activityAtMs;
+}
+
 function archivedSortMs<T extends PartnerTaskSessionLike>(item: ClassifiedPartnerTask<T>): number {
   const archivedAt = Date.parse(item.session.archivedAt ?? '');
   return Number.isFinite(archivedAt) ? archivedAt : item.activityAtMs;
@@ -217,7 +235,9 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     ? archived.slice(0, historyLimit)
     : archived;
   const allTasks = [...inbox, ...working, ...snoozed, ...recentArchived, ...unsectioned];
-  const sidebarTasks = [...inbox, ...working].filter((item) => item.isSidebarTask);
+  const sidebarTasks = [...inbox, ...working]
+    .filter((item) => item.isSidebarTask)
+    .sort(comparePartnerActiveTasks);
 
   let awaitingCount = 0;
   let errorCount = 0;

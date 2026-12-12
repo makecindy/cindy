@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
-import { gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
 import { CodexFileRewindExecutionError } from './codexFileRewindExecutor';
 import type { CodexRewindPlan, CodexFileRestorePlan } from './codexFileRewindPlanner';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
@@ -32,6 +32,7 @@ export interface CodexFileRestoreExecutionResult {
 }
 
 interface CodexFileRestoreExecutorDeps {
+  beforeWrite?: () => void;
   gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>;
   createRollbackId: () => string;
   createShadowSavepoint: (
@@ -84,13 +85,16 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
     return { fileRestore: null, threadRollback: await hooks.commitThreadRollback(null) };
   }
 
-  return enqueueGitRepoWrite(plan.repoRoot, async () => {
+  const execute = async () => {
+    deps.beforeWrite?.();
     const fileRestore = await executeCodexFileRestorePlanLocked(plan, deps);
     try {
+      deps.beforeWrite?.();
       return { fileRestore, threadRollback: await hooks.commitThreadRollback(fileRestore) };
     } catch (err) {
       if (fileRestore.restoredFiles.length > 0 || fileRestore.deletedFiles.length > 0) {
         try {
+          deps.beforeWrite?.();
           await compensateCodexFileRestoreExecutionLocked(fileRestore, sessionId, deps);
         } catch (compErr) {
           hooks.onCompensationError?.(compErr, fileRestore);
@@ -98,7 +102,8 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
       }
       throw err;
     }
-  });
+  };
+  return enqueueGitRepoWrite(plan.repoRoot, () => deps.beforeWrite ? withWorktreeGitAdmission(deps.beforeWrite, execute) : execute());
 }
 
 export async function compensateCodexFileRestoreExecution(
@@ -365,15 +370,17 @@ async function makeWorktreeMatchCommit(
   }
 
   for (const { realAbs } of deletions) {
+    deps.beforeWrite?.();
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
       if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return;
       throw err;
     });
-    await pruneEmptyParents(repoReal, realAbs);
+    await pruneEmptyParents(repoReal, realAbs, deps.beforeWrite);
   }
 
   if (toRestore.length > 0) {
     for (const { realAbs } of collisionsToClear) {
+      deps.beforeWrite?.();
       await fs.rm(realAbs, { recursive: true, force: true });
     }
     await withPathspecFile(
@@ -460,9 +467,10 @@ async function resolveRealPathInsideRepo(
   return { kind: 'ok', realAbs: path.join(parentReal, path.basename(absPath)) };
 }
 
-async function pruneEmptyParents(repoReal: string, realFilePath: string): Promise<void> {
+async function pruneEmptyParents(repoReal: string, realFilePath: string, beforeWrite?: () => void): Promise<void> {
   let dir = path.dirname(realFilePath);
   while (dir !== repoReal && dir.startsWith(repoReal + path.sep)) {
+    beforeWrite?.();
     try {
       await fs.rmdir(dir);
     } catch {

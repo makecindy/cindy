@@ -2376,6 +2376,7 @@ export interface SessionChatState {
   fastMode: boolean | 'ultrafast';
   planModeEnabled: boolean;
   planModeRev: number;
+  contextReadingRevision?: number;
   lastStopWasSideTask: boolean;
   lastStopWasPrivateReply?: boolean;
   lastStopWasIm?: boolean;
@@ -2405,6 +2406,7 @@ export type SessionChatLightState = Pick<
   | 'recoverableError'
   | 'errorRetryText'
   | 'errorCanContinue'
+  | 'errorInstanceId'
   | 'errorPersistId'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
@@ -6874,6 +6876,7 @@ function applyBackgroundStatus(
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
+  let contextReadingRevision = state.contextReadingRevision;
   if (
     typeof data.contextWindow === 'number' &&
     data.contextWindow > 0 &&
@@ -6883,9 +6886,11 @@ function applyBackgroundStatus(
     contextTokens = data.contextTokens;
     contextWindow = data.contextWindow;
     contextWindowFromRuntime = true;
+    contextReadingRevision = (contextReadingRevision ?? 0) + 1;
   }
   return {
     ...state,
+    contextReadingRevision,
     agentStatus: {
       ...state.agentStatus,
       status,
@@ -6964,6 +6969,7 @@ function handleStatusUpdate(
 
   return {
     ...state,
+    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -9646,6 +9652,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
       && queueHead?.clientId === state.inputRecovery.clientId
       && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
     errorCanContinue: state.errorCanContinue,
+    errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
@@ -9711,6 +9718,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.inputNotDispatched === b.inputNotDispatched &&
     a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
+    a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
@@ -11975,6 +11983,7 @@ function ensureInitialMessages(sessionId: string): void {
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
   const planModeRevAtFetchStart = state.planModeRev;
+  const contextReadingAtFetchStart = state.contextReadingRevision;
 
   _historyFetchInFlight.add(sessionId);
   emitStateNotifications(sessionId);
@@ -12029,8 +12038,11 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            contextTokens: session.contextTokens || s.agentStatus.contextTokens,
-            contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+              contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
+                ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
+              contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            }),
           };
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
@@ -18486,6 +18498,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),
+          ...(typeof c.handoffWorkLedgerCount === 'number' && Number.isSafeInteger(c.handoffWorkLedgerCount)
+            && c.handoffWorkLedgerCount > 0 ? { handoffWorkLedgerCount: c.handoffWorkLedgerCount } : {}),
           resumed: c.resumed === true,
           ...(c.nativeHistory === 'restored' || c.nativeHistory === 'fallback'
             ? { nativeHistory: c.nativeHistory } : {}),

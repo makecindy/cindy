@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export interface AsyncJsonSettings<T> {
   read(): Promise<T>;
-  update<R>(change: (current: T) => { next: T; result: R }): Promise<R>;
+  update<R>(change: (current: T) => { next: T; result: R }, assertCurrent?: () => void): Promise<R>;
   createIfMissing(value: T, assertCurrent: () => void): Promise<boolean>;
   idle(): Promise<void>;
   reset(assertCurrent?: () => void, validateCurrent?: (value: T) => void): Promise<void>;
@@ -13,12 +13,13 @@ export interface AsyncJsonSettings<T> {
 
 const RETRYABLE_RENAME = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
-async function replaceFile(file: string, contents: string): Promise<void> {
+async function replaceFile(file: string, contents: string, assertCurrent?: () => void): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     await fs.writeFile(temporary, contents, 'utf8');
     for (let attempt = 0; ; attempt++) {
+      assertCurrent?.();
       try {
         await fs.rename(temporary, file);
         return;
@@ -80,10 +81,13 @@ export function createAsyncJsonSettings<T>(options: {
   };
   return {
     read: () => inOrder(() => load(options.filePath())),
-    update: change => inOrder(async () => {
+    update: (change, assertCurrent) => inOrder(async () => {
+      assertCurrent?.();
       const file = options.filePath();
-      const { next, result } = change(await load(file));
-      await replaceFile(file, `${JSON.stringify(next, null, 2)}\n`);
+      const current = await load(file);
+      assertCurrent?.();
+      const { next, result } = change(current);
+      await replaceFile(file, `${JSON.stringify(next, null, 2)}\n`, assertCurrent);
       return result;
     }),
     createIfMissing: (value, assertCurrent) => inOrder(async () => {

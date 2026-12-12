@@ -300,7 +300,7 @@ describe('classifyBotWorkspaceTasks', () => {
       undefined, 1,
     );
     const fresh = classify(true);
-    expect(fresh.sidebarTasks.map(({ session }) => session.id)).toEqual([remote.id, running.id]);
+    expect(fresh.sidebarTasks.map(({ session }) => session.id)).toEqual([running.id, remote.id]);
     expect(fresh.inbox.map(({ session }) => session.id)).toEqual([remote.id]);
     expect(fresh.inbox[0]?.unreadDone).toBe(true);
     expect(fresh.archived).toHaveLength(1);
@@ -367,9 +367,9 @@ describe('classifyBotWorkspaceTasks', () => {
 
     expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
       't-wait',
+      't-run',
       't-proj',
       't-collab',
-      't-run',
     ]);
     expect(summary.archived.map((item) => item.session.id)).toEqual(['t-arch']);
     const archived = classify({ ...collaboration, status: 'archived' });
@@ -427,11 +427,11 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
   };
 
   it('previews five rows per group, expands groups independently and puts outputs last', () => {
-    const taskSections = ['inbox', 'working', 'snoozed', 'archived'];
+    const taskSections = ['active', 'snoozed', 'archived'];
     const sections = [...taskSections, 'automations', 'outputs'];
     h.sessions = taskSections.flatMap(section => Array.from({ length: 7 }, (_, index) => {
       const id = `${section}-${index + 1}`;
-      if (section === 'working') h.runningIds.add(id);
+      if (section === 'active' && index < 2) h.runningIds.add(id);
       return makeSession({
         id,
         title: id,
@@ -442,7 +442,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }));
     h.prRefs = Array.from({ length: 7 }, (_, index) => ({
       id: `pr-${index + 1}`,
-      sessionId: 'inbox-1',
+      sessionId: 'active-1',
       owner: 'example',
       repo: 'cindy',
       prNumber: index + 1,
@@ -500,9 +500,9 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       fireEvent.click(within(group(section)).getByRole('button', { name: 'bots.glance.showLess' }));
       expect(rows(section)).toHaveLength(5);
     }
-    fireEvent.click(more('inbox'));
-    expect(rows('inbox')).toHaveLength(7);
-    expect(rows('working')).toHaveLength(5);
+    fireEvent.click(more('active'));
+    expect(rows('active')).toHaveLength(7);
+    expect(rows('archived')).toHaveLength(5);
     expect(rows('outputs')).toHaveLength(5);
     expect(group('outputs').parentElement?.lastElementChild).toBe(group('outputs'));
   });
@@ -533,8 +533,9 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     );
 
     expect(screen.getByTestId('bot-glance-panel')).toBeTruthy();
-    expect(screen.getByTestId('bot-glance-section-inbox')).toBeTruthy();
-    expect(screen.getByTestId('bot-glance-section-working')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-section-active')).toBeTruthy();
+    expect(screen.queryByTestId('bot-glance-section-inbox')).toBeNull();
+    expect(screen.queryByTestId('bot-glance-section-working')).toBeNull();
     expect(screen.getByTestId('bot-glance-section-archived')).toBeTruthy();
     expect(h.mainViewMode).toHaveBeenCalledWith('inbox');
 
@@ -545,7 +546,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(nativeRows.every(el => el?.classList.contains('group/card') === (mode === 'list'))).toBe(true);
     expect(rows.slice(0, 3).map((el) => el.querySelector('[data-sidebar-right-status]')?.getAttribute('data-sidebar-right-status')))
       .toEqual(['error', 'awaiting', 'running']);
-    expect(within(screen.getByTestId('bot-glance-section-working')).getByRole('button', { name: /Followed idle task/ })).toBeTruthy();
+    expect(within(screen.getByTestId('bot-glance-section-active')).getByRole('button', { name: /Followed idle task/ })).toBeTruthy();
     expect(rows[3].querySelector('[data-sidebar-right-status="running"]')).toBeNull();
 
     fireEvent.click(within(rows[1]).getByRole('button', { name: 'bots.workspace.openInMain' }));
@@ -575,7 +576,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy' }} ctx={ctx} active shellVisible />
     </UnavailableWorktreeProvider>);
 
-    for (const [bucket, title] of [['inbox', 'Shared pending task'], ['archived', 'Shared archived task']]) {
+    for (const [bucket, title] of [['active', 'Shared pending task'], ['archived', 'Shared archived task']]) {
       const section = within(screen.getByTestId(`bot-glance-section-${bucket}`));
       expect(section.getByRole('button', { name: new RegExp(title) })).toBeTruthy();
       expect(section.getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
@@ -638,23 +639,25 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         </UnavailableWorktreeProvider>,
       );
 
-      const inboxSection = screen.getByTestId('bot-glance-section-inbox');
-      const workingSection = screen.getByTestId('bot-glance-section-working');
+      const activeSection = screen.getByTestId('bot-glance-section-active');
       const archivedSection = screen.getByTestId('bot-glance-section-archived');
+      const activeRows = within(activeSection).getAllByTestId('bot-glance-panel-task');
+      const workingRow = activeRows.find((row) => row.textContent?.includes('Working panel task'))!;
+      const pendingRow = activeRows.find((row) => row.textContent?.includes('Pending panel task'))!;
 
-      expect(within(inboxSection).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
-      expect(within(inboxSection).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeTruthy();
-      expect(within(inboxSection).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeTruthy();
+      expect(within(pendingRow).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
+      expect(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeTruthy();
+      expect(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeTruthy();
 
-      expect(within(workingSection).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
-      expect(within(workingSection).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
-      expect(within(workingSection).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
+      expect(within(workingRow).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
+      expect(within(workingRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
+      expect(within(workingRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
 
       expect(within(archivedSection).getByRole('button', { name: 'bots.workspace.openInMain' })).toBeTruthy();
       expect(within(archivedSection).getByRole('button', { name: 'ccAgent.sidebar.sessionMenu.unarchive' })).toBeTruthy();
 
       const user = userEvent.setup();
-      await user.click(within(inboxSection).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' }));
+      await user.click(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' }));
       await user.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.inbox.indefinite' }));
       await waitFor(() => expect(patchMeta).toHaveBeenCalledWith(
         pendingTask.id,
@@ -663,7 +666,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       ));
       expect(h.patchState).not.toHaveBeenCalled();
 
-      await user.click(within(inboxSection).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' }));
+      await user.click(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' }));
       await waitFor(() => expect(h.runSessionAction).toHaveBeenCalledWith(
         pendingTask.id,
         'archive',
@@ -794,14 +797,14 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(h.preflight).toHaveBeenCalledExactlyOnceWith(session.id, undefined);
     expect(h.patchState).not.toHaveBeenCalled();
     view.rerender(overview());
-    expect(screen.queryByTestId('bot-glance-section-inbox')).toBeNull();
+    expect(screen.queryByTestId('bot-glance-section-active')).toBeNull();
     const archiveSection = screen.getByTestId('bot-glance-section-archived');
     expect(within(archiveSection).getByRole('button', { name: session.title })).toBeTruthy();
     await act(async () => fireEvent.click(within(archiveSection).getByRole('button', { name: 'ccAgent.sidebar.sessionMenu.unarchive' })));
     expect(h.unarchiveSession).toHaveBeenCalledExactlyOnceWith(session.id, { kind: 'local' });
     view.rerender(overview());
     expect(screen.queryByTestId('bot-glance-section-archived')).toBeNull();
-    expect(within(screen.getByTestId('bot-glance-section-inbox')).getByRole('button', { name: session.title })).toBeTruthy();
+    expect(within(screen.getByTestId('bot-glance-section-active')).getByRole('button', { name: session.title })).toBeTruthy();
   });
 
   it.each(['disconnected', 'connected'] as const)('undoes the matching offline archive after the host is %s', async (connectionStatus) => {
@@ -982,16 +985,16 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     h.runningSnapshot = new Map([['t-routine', { isRunning: true }]]);
     const pane = <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-routine' }} ctx={ctx} active shellVisible />;
     const { rerender } = render(pane);
-    expect(screen.getByText('ccAgent.sidebar.inbox.working')).toBeTruthy();
+    expect(screen.getByText('bots.workspace.inProgress')).toBeTruthy();
 
     h.sessions = [{ ...h.sessions[0]!, lastTurnEndedAt: 1765012000000 }];
     h.runningSnapshot = new Map();
-  h.bindingState.mockReset().mockResolvedValue('unbound');
+    h.bindingState.mockReset().mockResolvedValue('unbound');
     rerender(<BotGlanceTabBody {...pane.props} />);
     expect(screen.getByText('Quiet partner routine')).toBeTruthy();
     expect(screen.getByTestId('bot-glance-task-menu')).toBeTruthy();
-    expect(screen.queryByText('ccAgent.sidebar.inbox.archived')).toBeNull();
-    expect(screen.queryByText('ccAgent.sidebar.inbox.working')).toBeNull();
+    expect(screen.queryByText('bots.workspace.done')).toBeNull();
+    expect(screen.queryByText('bots.workspace.inProgress')).toBeNull();
   });
 
   it('clears passive done attention when viewing a completed task in Level-2, but preserves awaiting/error and blocks Esc during awaiting prompts', () => {
@@ -1439,7 +1442,7 @@ describe('BotSidebarNestedTasks', () => {
     }
   });
 
-  it.each(['list', 'avatar'] as const)('restores inbox actions in %s mode without opening the task or affecting working rows', (mode) => {
+  it.each(['list', 'avatar'] as const)('exposes complete and open-in-main actions in %s mode without snooze or working complete buttons', (mode) => {
     const pending = makeSession({ id: 'pending', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: 'other-device', deviceLinkConnectionStatus: 'disconnected' });
     const running = makeSession({ id: 'running', title: 'Working report', userSendAt: '2026-12-06T09:40:00Z' });
     const summary = classifyBotWorkspaceTasks([pending, running], new Set(['running']), new Map([['pending', 'done']]), new Map(), () => null);
@@ -1456,7 +1459,7 @@ describe('BotSidebarNestedTasks', () => {
 
     const pendingRow = screen.getByText('Pending report').closest('[data-task-bucket]')! as HTMLElement;
     const workingRow = screen.getByText('Working report').closest('[data-task-bucket]')! as HTMLElement;
-    expect(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeTruthy();
+    expect(within(pendingRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
     fireEvent.click(within(pendingRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' }));
     expect(onCompleteTask).toHaveBeenCalledExactlyOnceWith(pending);
     expect(h.navigate).not.toHaveBeenCalled();
@@ -1471,28 +1474,20 @@ describe('BotSidebarNestedTasks', () => {
     expect(onCompleteTask).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the existing snooze menu and write target for a local pending task, without exposing shared task writes', async () => {
+  it('keeps shared nested tasks read-only while allowing complete on local idle tasks', () => {
     const pending = makeSession({ id: 'local-pending', title: 'Local report', userSendAt: '2026-12-06T09:40:00Z' });
     const shared = makeSession({ id: 'shared-pending', title: 'Shared report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: sharedTaskGuestPeer('task', 'member', 'other-device'), deviceLinkConnectionStatus: 'connected' });
     const summary = classifyBotWorkspaceTasks([pending, shared], new Set(), new Map([[pending.id, 'done'], [shared.id, 'done']]), new Map(), () => null);
-    const patch = vi.spyOn(sessionService, 'patchMeta').mockImplementation(async (_id, meta) => ({ ...pending, ...meta } as Session));
     const onCompleteTask = vi.fn();
-    try {
-      render(<BotSidebarNestedTasks partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} expanded activeTaskId={null} now={Date.now()} onCompleteTask={onCompleteTask} />);
-      const localRow = screen.getByText('Local report').closest('[data-task-bucket]')! as HTMLElement;
-      const sharedRow = screen.getByText('Shared report').closest('[data-task-bucket]')! as HTMLElement;
-      expect(within(sharedRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
-      expect(within(sharedRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
-      const user = userEvent.setup();
-      await user.click(within(localRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' }));
-      await user.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.inbox.indefinite' }));
-      expect(patch).toHaveBeenCalledExactlyOnceWith(pending.id, { snoozedUntil: expect.any(String) }, { kind: 'local' });
-      expect(onCompleteTask).not.toHaveBeenCalled();
-      expect(h.navigate).not.toHaveBeenCalled();
-      expect(h.openBotGlanceTab).not.toHaveBeenCalled();
-    } finally {
-      patch.mockRestore();
-    }
+    render(<BotSidebarNestedTasks partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} expanded activeTaskId={null} now={Date.now()} onCompleteTask={onCompleteTask} />);
+    const localRow = screen.getByText('Local report').closest('[data-task-bucket]')! as HTMLElement;
+    const sharedRow = screen.getByText('Shared report').closest('[data-task-bucket]')! as HTMLElement;
+    expect(within(sharedRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.complete' })).toBeNull();
+    expect(within(localRow).queryByRole('button', { name: 'ccAgent.sidebar.inbox.snooze' })).toBeNull();
+    fireEvent.click(within(localRow).getByRole('button', { name: 'ccAgent.sidebar.inbox.complete' }));
+    expect(onCompleteTask).toHaveBeenCalledExactlyOnceWith(pending);
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.openBotGlanceTab).not.toHaveBeenCalled();
   });
 
   it('renders only active Inbox sidebarTasks (inbox + working) without a redundant home-chat row, and opens tasks in Level-2', () => {
@@ -1525,7 +1520,7 @@ describe('BotSidebarNestedTasks', () => {
     expect(container.innerHTML).not.toContain('border-l');
 
     const rows = screen.getAllByTestId('bot-nested-task-row');
-    expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['pending', 'pending', 'running']);
+    expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['running', 'pending', 'pending']);
 
     fireEvent.click(screen.getByText('Continue reviewing the draft'));
     expect(h.navigate).not.toHaveBeenCalled();
@@ -1821,12 +1816,12 @@ describe('BotSidebarNestedTasks', () => {
     expect(groupIds).toEqual(['g-child-hop', 'g-child-tag', 'g-main']);
   });
 
-  it('supports inline expand/collapse and direct main open for group nested tasks when bot is null', () => {
-    const tasks = Array.from({ length: 5 }, (_, index) =>
+  it('supports inline expand/collapse capped at 8 rows and direct main open for group nested tasks when bot is null', () => {
+    const tasks = Array.from({ length: 10 }, (_, index) =>
       makeSession({
         id: `gt-${index + 1}`,
         title: `Group task ${index + 1}`,
-        userSendAt: `2026-12-06T09:5${index}:00Z`,
+        userSendAt: `2026-12-06T09:${String(10 + index).padStart(2, '0')}:00Z`,
       }),
     );
     const summary = classifyBotWorkspaceTasks(tasks, new Set(), new Map(), new Map(), () => null);
@@ -1843,26 +1838,26 @@ describe('BotSidebarNestedTasks', () => {
       />,
     );
 
-    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(4);
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(3);
     fireEvent.click(screen.getByTestId('bot-nested-view-all'));
-    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(5);
+    expect(screen.getAllByTestId('bot-nested-task-row')).toHaveLength(8);
   });
 
-  it('splits nested partner tasks into inbox and working sections with independent folds so older inbox rows never hide running tasks', () => {
-    const oldInbox = Array.from({ length: 5 }, (_, index) =>
+  it('shows a single priority-sorted 3-row preview without inbox/working headers so running tasks stay visible', () => {
+    const oldIdle = Array.from({ length: 5 }, (_, index) =>
       makeSession({
-        id: `old-inbox-${index + 1}`,
-        title: `Old inbox ${index + 1}`,
+        id: `old-idle-${index + 1}`,
+        title: `Old idle ${index + 1}`,
         userSendAt: `2026-12-0${index + 1}T09:00:00Z`,
       }),
     );
     const liveWorking = makeSession({
       id: 'live-working-1',
       title: 'Latest running task',
-      userSendAt: '2026-12-06T11:55:00Z',
+      userSendAt: '2026-12-01T08:00:00Z',
     });
     const summary = classifyBotWorkspaceTasks(
-      [...oldInbox, liveWorking],
+      [...oldIdle, liveWorking],
       new Set([liveWorking.id]),
       new Map(),
       new Map(),
@@ -1883,40 +1878,31 @@ describe('BotSidebarNestedTasks', () => {
       />,
     );
 
-    const inboxSection = screen.getByTestId('bot-nested-section-inbox');
-    const workingSection = screen.getByTestId('bot-nested-section-working');
-    expect(within(inboxSection).getAllByTestId('bot-nested-task-row').map((el) => el.textContent)).toEqual([
-      expect.stringContaining('Old inbox 5'),
-      expect.stringContaining('Old inbox 4'),
-      expect.stringContaining('Old inbox 3'),
-      expect.stringContaining('Old inbox 2'),
-    ]);
-    expect(within(inboxSection).getByTestId('bot-nested-view-all')).toBeTruthy();
-    expect(within(workingSection).getAllByTestId('bot-nested-task-row').map((el) => el.textContent)).toEqual([
+    expect(screen.queryByTestId('bot-nested-section-inbox')).toBeNull();
+    expect(screen.queryByTestId('bot-nested-section-working')).toBeNull();
+    expect(screen.getAllByTestId('bot-nested-task-row').map((el) => el.textContent)).toEqual([
       expect.stringContaining('Latest running task'),
+      expect.stringContaining('Old idle 5'),
+      expect.stringContaining('Old idle 4'),
     ]);
-
-    const workingHeader = within(workingSection).getByRole('button', { name: /ccAgent\.sidebar\.inbox\.working/ });
-    expect(workingHeader.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(workingHeader);
-    expect(workingHeader.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('bot-nested-view-all')).toBeTruthy();
   });
 
-  it('splits avatar-mode active tasks into inbox and working sections with independent folds', () => {
-    const oldInbox = Array.from({ length: 5 }, (_, index) =>
+  it('shows a single compact 3-row preview in avatar mode without inbox/working headers', () => {
+    const oldIdle = Array.from({ length: 5 }, (_, index) =>
       makeSession({
-        id: `strip-inbox-${index + 1}`,
-        title: `Strip inbox ${index + 1}`,
+        id: `strip-idle-${index + 1}`,
+        title: `Strip idle ${index + 1}`,
         userSendAt: `2026-12-0${index + 1}T09:00:00Z`,
       }),
     );
     const liveWorking = makeSession({
       id: 'strip-working-1',
       title: 'Strip running task',
-      userSendAt: '2026-12-06T11:55:00Z',
+      userSendAt: '2026-12-01T08:00:00Z',
     });
     const summary = classifyBotWorkspaceTasks(
-      [...oldInbox, liveWorking],
+      [...oldIdle, liveWorking],
       new Set([liveWorking.id]),
       new Map(),
       new Map(),
@@ -1941,11 +1927,13 @@ describe('BotSidebarNestedTasks', () => {
       />,
     );
 
-    const inboxSection = screen.getByTestId('bot-icons-section-inbox');
-    const workingSection = screen.getByTestId('bot-icons-section-working');
-    expect(within(inboxSection).getAllByTestId('bot-icons-task-row')).toHaveLength(4);
-    expect(within(workingSection).getAllByTestId('bot-icons-task-row').map((el) => el.textContent)).toEqual([
+    expect(screen.queryByTestId('bot-icons-section-inbox')).toBeNull();
+    expect(screen.queryByTestId('bot-icons-section-working')).toBeNull();
+    expect(screen.getByTestId('bot-icons-active-toggle').textContent).not.toContain('ccAgent.sidebar.inbox.inbox');
+    expect(screen.getAllByTestId('bot-icons-task-row').map((el) => el.textContent)).toEqual([
       expect.stringContaining('Strip running task'),
+      expect.stringContaining('Strip idle 5'),
+      expect.stringContaining('Strip idle 4'),
     ]);
   });
 

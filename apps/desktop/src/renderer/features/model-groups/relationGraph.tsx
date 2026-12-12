@@ -30,16 +30,19 @@ import {
   remoteAccountPoolKey,
   shareAccountQuotaWindows,
   shareAccountUsageCard,
-  useProviderAccountPools,
   useRemoteProviderAccountPools,
   useShareQuotaAccounts,
   type RemoteAccountPoolTarget,
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
-import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
-import { usePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  useModelGroupsTarget,
+  useRouteAccountPools,
+  useRoutePluginEngines,
+  useRouteProviderGroups,
+  useRouteProviders,
+} from '@/features/model-groups/modelGroupsTarget';
 import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
-import { useProviders } from '@/hooks/useProviders';
 import { createLogger } from '@/lib/logger';
 import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
 import { parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -374,11 +377,12 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     .map((route) => `${route.id}\u0001${route.candidates.map((candidate) => modelGroupCandidateKey(candidate)).join('\u0002')}`)
     .join('\u0003');
   const foreground = useLiveQuotaForeground(routesKey.length > 0);
+  const targetResolve = useModelGroupsTarget()?.resolve;
   useEffect(() => {
     let cancelled = false;
     const ids = routesKey ? routesKey.split('\u0003').map((entry) => entry.split('\u0001')[0]) : [];
     let settled = false;
-    const api = window.electronAPI?.modelGroups;
+    const api = targetResolve ? { resolve: targetResolve } : window.electronAPI?.modelGroups;
     if (!api?.resolve || ids.length === 0 || !foreground) return undefined;
     const invalidated = new Set<string>();
     const deviceKeys = new Map<string, Set<string>>();
@@ -474,7 +478,7 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     void read(true);
     if (!passive) void read(false);
     return () => { cancelled = true; offPresence?.(); };
-  }, [routesKey, refreshKey, foreground, passive, collectTraces]);
+  }, [routesKey, refreshKey, foreground, passive, collectTraces, targetResolve]);
   return live;
 }
 
@@ -663,15 +667,29 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         effectiveModels = geminiModelsFromWindows(account.windows);
         windows = shareAccountQuotaWindows(account, now, effectiveModels);
       }
-      const poolWindows: QuotaPoolWindow[] = windows.map((window) => ({
-        remainingPercent: window.remainingPercent,
-        resetsAtMs: window.resetsAt,
-        windowMinutes: window.windowMinutes && window.windowMinutes > 0 ? window.windowMinutes : window.kind === 'session' ? 300 : 10_080,
-        kind: window.kind,
-        label: window.label,
-        groupKey: effectiveModels.length === 1 ? '' : undefined,
-      }));
-      return { account: { ...account, windows }, poolWindows };
+      const queriedModels = new Set(
+        effectiveModels.map((item) => item.id?.trim().toLowerCase()).filter((id): id is string => Boolean(id)),
+      );
+      const poolWindows: QuotaPoolWindow[] = windows.map((window) => {
+        const narrowedModels = window.models?.length && queriedModels.size > 0
+          ? window.models.filter((id) => queriedModels.has(id.trim().toLowerCase()))
+          : window.models;
+        const forwardedModels = narrowedModels && narrowedModels.length > 0 ? narrowedModels : window.models;
+        return {
+          remainingPercent: window.remainingPercent,
+          resetsAtMs: window.resetsAt,
+          windowMinutes: window.windowMinutes && window.windowMinutes > 0 ? window.windowMinutes : window.kind === 'session' ? 300 : 10_080,
+          kind: window.kind,
+          label: window.label,
+          groupKey: effectiveModels.length === 1 ? '' : undefined,
+          ...(forwardedModels ? { models: forwardedModels } : {}),
+        };
+      });
+      return {
+        account: { ...account, windows },
+        poolWindows,
+        multiPoolAggregation: effectiveModels.length > 0 ? ('tightest' as const) : ('highest' as const),
+      };
     };
     const scopedAccountCard = (account: SubscriptionAccountView, cardOptions: Parameters<typeof accountUsageCard>[1], options?: PluginWindowMatchOptions): UsageCardAccount | null => {
       const model = cardOptions.model;
@@ -741,8 +759,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
         const reading = readShareQuota(account, scopedModel ? [scopedModel] : []);
-        const member = { id: shareMemberId, family: candidate.providerId, name: label, windows: reading.poolWindows };
-        const shareLeft = windowsRemainingPercent(member.windows);
+        const member: QuotaPoolMemberInput = {
+          id: shareMemberId,
+          family: candidate.providerId,
+          name: label,
+          windows: reading.poolWindows,
+          multiPoolAggregation: reading.multiPoolAggregation,
+        };
+        const shareLeft = windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation);
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
@@ -1038,8 +1062,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             : geminiModels;
           const reading = readShareQuota(only, effectiveModels);
           const matchedWindows = reading.poolWindows;
-          singleLeft = windowsRemainingPercent(matchedWindows);
-          singleMember = { id, name: item.name, family: item.providerId, windows: matchedWindows };
+          singleLeft = windowsRemainingPercent(matchedWindows, reading.multiPoolAggregation);
+          singleMember = {
+            id,
+            name: item.name,
+            family: item.providerId,
+            windows: matchedWindows,
+            multiPoolAggregation: reading.multiPoolAggregation,
+          };
           if (singleLeft != null || only.windows.length > 0) {
             singleCard = shareAccountUsageCard(reading.account, {
               title: item.location ? `${item.name} · ${item.location}` : item.name,
@@ -1192,11 +1222,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               : []);
         const reading = readShareQuota(only, models, node.geminiScope);
         const matchedWindows = reading.poolWindows;
-        const left = windowsRemainingPercent(matchedWindows);
+        const left = windowsRemainingPercent(matchedWindows, reading.multiPoolAggregation);
         if (left != null) node.left = left;
         else if (models.length > 0) node.left = null;
         node.poolMembers = matchedWindows.length > 0
-          ? [{ id: node.id, name: node.name, family: candidate.providerId, windows: matchedWindows }]
+          ? [{
+              id: node.id,
+              name: node.name,
+              family: candidate.providerId,
+              windows: matchedWindows,
+              multiPoolAggregation: reading.multiPoolAggregation,
+            }]
           : [];
         if (left != null || only.windows.length > 0) {
           node.usageCard = shareAccountUsageCard(reading.account, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
@@ -1260,13 +1296,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           if (!view || view.accounts.length < 2) continue;
           const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
             .map((account, index) => {
-              const windows = readShareQuota(account, models, node.geminiScope).poolWindows;
+              const reading = readShareQuota(account, models, node.geminiScope);
               return {
                 key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
                 id: `#${index}`,
                 name: t('providerShare.insights.account', { number: index + 1 }),
-                windows,
-                left: windowsRemainingPercent(windows),
+                windows: reading.poolWindows,
+                multiPoolAggregation: reading.multiPoolAggregation,
+                left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
               };
             })
             .filter((row) => row.left != null);
@@ -1280,6 +1317,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             name: row.name,
             family: candidate.providerId,
             windows: row.windows,
+            multiPoolAggregation: row.multiPoolAggregation,
           }));
           const shareScopedPool = computeWeightedQuotaPool(shareScopedMembers, now);
           settledMembers.set(node.id, shareScopedMembers);
@@ -1445,13 +1483,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       if (!node) continue;
       const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
         .map((account, index) => {
-          const windows = readShareQuota(account, geminiModelsFromWindows(account.windows)).poolWindows;
+          const reading = readShareQuota(account, geminiModelsFromWindows(account.windows));
           return {
             key: nodeId('account', `${item.agentDeviceId}\u0000${item.providerId}\u0000#${index}`),
             id: `#${index}`,
             name: t('providerShare.insights.account', { number: index + 1 }),
-            windows,
-            left: windowsRemainingPercent(windows),
+            windows: reading.poolWindows,
+            multiPoolAggregation: reading.multiPoolAggregation,
+            left: windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation),
           };
         })
         .filter((row) => row.left != null);
@@ -1461,6 +1500,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         name: row.name,
         family: item.providerId,
         windows: row.windows,
+        multiPoolAggregation: row.multiPoolAggregation,
       }));
       const sharePool = computeWeightedQuotaPool(shareMembers, now);
       settledMembers.set(node.id, shareMembers);
@@ -1757,9 +1797,9 @@ export function useRelationGraphData(
   const ownLive = useLiveSourceQuota(sharedLive ? [] : probes, refreshKey, passiveQuota);
   const live = sharedLive ?? ownLive;
 
-  const { providers } = useProviders();
-  const engines = usePluginEngines();
-  const providerGroups = useLocalProviderGroups();
+  const { providers } = useRouteProviders();
+  const engines = useRoutePluginEngines();
+  const providerGroups = useRouteProviderGroups();
   const localUsable = useMemo(() => providers.filter((provider) => provider.connected && !provider.suspended && !provider.removed
     && !provider.subscriptionPoolAlias), [providers]);
   const localPooled = useMemo(() => localUsable.filter((provider) => !!provider.subscriptionAccountPool
@@ -1793,7 +1833,7 @@ export function useRelationGraphData(
     }
     return ids.filter((id) => wanted.has(id));
   }, [enabled, localPooled, pooledEngines, standalonePickedAccounts, passiveQuota, localUsable, onlyKey, config, providerGroups]);
-  const pools = useProviderAccountPools(poolIds, passiveQuota ? refreshKey : null);
+  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null);
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
     const out: RemoteAccountPoolTarget[] = [];
     if (!enabled) return out;

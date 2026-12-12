@@ -12,7 +12,6 @@ import type {
   CompanionProfileRepairField,
   CompanionProfileRepairResult,
   CompanionCindyCopy,
-  CompanionMergeResult,
   CompanionTranscriptMessage,
   CompanionCloudActionResult,
   CompanionCloudSyncOptions,
@@ -34,7 +33,7 @@ import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlo
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { createCompanionTranscriptCache, readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
-import { flushCompanionMergeSource, isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
+import { isCindyCompanion, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, type CompanionApi, type CompanionLog } from './types.js';
@@ -65,7 +64,6 @@ export interface CompanionCloudHost {
     receiveVersion?: (deviceId: string) => Promise<number>;
     targets: (deviceId: string, botId?: string) => Promise<CompanionTransferTarget[]>;
     handOver?: (deviceId: string, botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
-    merge?: (deviceId: string, keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
     flush?: (deviceId: string, botId: string) => Promise<CompanionCloudActionResult>;
   };
   stopBotTurns?: (botId: string) => Promise<void>;
@@ -103,8 +101,6 @@ export interface CompanionCloudRuntime {
   transcript: (botId: string, before?: string, assertWritable?: () => void) => Promise<CompanionTranscriptPage>;
   receivePrivateReport: (botId: string) => Promise<boolean>;
   cindyCopies: () => Promise<CompanionCindyCopy[]>;
-  mergeCindy: (keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
-  mergeCindyHere: (keepBotId: string, fromBotIds: string[]) => Promise<CompanionMergeResult>;
   flushHere: (botId: string) => Promise<CompanionCloudActionResult>;
   arrivalNotices: (botId: string) => CompanionArrivalNotice[];
   profileFailure: (botId: string) => BotProfileSourceFailure | undefined;
@@ -420,55 +416,6 @@ export function startCompanionCloud(input: {
     return value;
   };
 
-  async function mergeHere(keepBotId: string, fromBotIds: string[]): Promise<CompanionMergeResult> {
-    if (input.paused?.(keepBotId)) return { ok: false, code: 'PAUSED' };
-    const keep = pick(null).find(bot => bot.botId === keepBotId);
-    const keepActor = actorOf(keepBotId);
-    const materializer = input.host.materializer;
-    if (!keep || !keepActor || !materializer) return { ok: false, code: 'FAILED' };
-    const copies = await runtime.cindyCopies();
-    const from = fromBotIds.flatMap(botId => {
-      const actor = actorOf(botId);
-      return actor && botId !== keepBotId && copies.some(copy => copy.botId === botId) ? [actor] : [];
-    });
-    if (!from.length || !copies.some(copy => copy.botId === keepBotId)) return { ok: false, code: 'FAILED' };
-    const roomOf = (actor: { id: string; externalId: string; name: string }) => mirror.ensureRoom(actor.externalId, actor.id, actor.name);
-    for (const actor of from) {
-      const synced = await syncCopy(actor);
-      if (!synced.ok) return synced as CompanionMergeResult;
-    }
-    const devices = await input.host.listDevices?.().catch(() => []) ?? [];
-    const labelled = from.map(actor => ({ ...actor, label: devices.find(device => device.deviceId === actor.homeDeviceId)?.name?.trim() || '' }));
-    try {
-      const summary = await mergeCompanionsInto({ api: input.api, store, host: materializer, keep: keepActor, from: labelled, humanActorId: input.humanActorId,
-        roomOf, fence, ...(input.media ? { media: input.media } : {}), ...(input.log ? { log: input.log } : {}),
-        beforeRetire: async () => {
-          for (const actor of from) {
-            const synced = await syncCopy(actor);
-            if (!synced.ok) throw Object.assign(new Error(synced.code), { companionResult: synced });
-          }
-        },
-        importHistory: async () => {
-          const sessionId = await input.host.canonicalSession(keepBotId);
-          if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
-          const inserted = await importCloudHistory({ api: input.api, host: materializer, sessionId, botActorId: keepActor.id,
-            roomId: await roomOf(keepActor), fence, ...(input.media ? { download: input.media.download } : {}), ...(input.log ? { log: input.log } : {}) });
-          if (inserted > 0) state.update(keepBotId, keepActor.id, entry => { entry.pendingRebuild = true; });
-        } });
-      for (const actor of from) actor.disabled = true;
-      input.log?.info?.('Copies of Cindy merged', { actorId: keepActor.id, merged: summary.merged, messages: summary.messages });
-      await refreshForeground?.().catch(() => undefined);
-      publish(); mirrors.kick(keepBotId); uploads.kick(keepBotId);
-      return { ok: true, ...summary };
-    } catch (error) {
-      input.log?.warn('Merging copies of Cindy will need another try', { code: errorCode(error) });
-      await refreshForeground?.().catch(() => undefined);
-      publish();
-      const settled = (error as { companionResult?: CompanionCloudActionResult } | null)?.companionResult;
-      return (settled ?? actionFailure(error)) as CompanionMergeResult;
-    }
-  }
-
   const transcripts = createCompanionTranscriptCache();
 
   const materializing = new Map<string, Promise<CompanionMaterializeResult>>();
@@ -621,8 +568,14 @@ export function startCompanionCloud(input: {
     const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
     const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
     const current = record.installationId;
-    let owner: InstallOwner = current === installId ? 'mine'
-      : typeof record.deviceId === 'string' && record.deviceId !== input.selfDeviceId ? 'handed' : 'other';
+    const handedFromOtherDevice = typeof record.deviceId === 'string'
+      && !!input.selfDeviceId
+      && record.deviceId !== input.selfDeviceId;
+    let owner: InstallOwner = handedFromOtherDevice
+      ? 'handed'
+      : current === installId
+        ? 'mine'
+        : 'other';
     if ((owner === 'other' && (mode === 'takeover' || typeof current !== 'string')) || (owner === 'handed' && mode !== 'check')) {
       try {
         await api('/preferences', 'POST', { operationId: `cinstall:${actor.id}:${installId}:${row?.revision ?? 0}`,
@@ -758,7 +711,7 @@ export function startCompanionCloud(input: {
         const previous = identityConflicts.get(botId);
         identityConflicts.set(botId, { actorId: actor.id, conflictingBotId: error.conflictingBotId });
         if (previous?.actorId !== actor.id || previous.conflictingBotId !== error.conflictingBotId) {
-          input.log?.warn('Companion take-over blocked by a different local Cindy; merge or move the identities explicitly', {
+          input.log?.warn('Companion take-over blocked by a different local Cindy; choose a different main computer', {
             actorId: actor.id, botId, conflictingBotId: error.conflictingBotId, code: errorCode(error),
           });
         }
@@ -839,42 +792,9 @@ export function startCompanionCloud(input: {
       return { ok: true };
     }
     catch (error) {
-      input.log?.warn('Companion sync before a merge did not finish', { code: errorCode(error) });
+      input.log?.warn('Companion flush did not finish', { code: errorCode(error) });
       return syncFailure(error);
     }
-  }
-
-  async function flushLocalCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
-    const botId = actor.externalId;
-    const known = state.bot(botId);
-    if (known?.actorId === actor.id && known.demoted && !known.mirror && !known.prefsSeeded
-      && !known.backfill && !known.storeSeeded && !Object.keys(known.prefs).length && !Object.keys(known.stored ?? {}).length
-      && installOwner(botId) === 'mine' && !pick(null).some(bot => bot.botId === botId)) {
-      if (input.paused?.(botId)) return { ok: false, code: 'PAUSED' };
-      if (materializing.has(botId) || await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
-      try {
-        const hasData = await input.host.hasLocalData?.(botId);
-        fence.assertCurrent();
-        if (materializing.has(botId)) return { ok: false, code: 'BUSY' };
-        if (actor.homeDeviceId !== input.selfDeviceId || installOwner(botId) !== 'mine') return { ok: false, code: 'HOME_CONFLICT' };
-        if (hasData === false) return { ok: true };
-      } catch { }
-      return { ok: false, code: 'FAILED' };
-    }
-    return flushOwn(botId);
-  }
-
-  async function syncCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
-    const link = input.host.homeLink;
-    const flush = link?.flush;
-    return flushCompanionMergeSource({
-      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId,
-      flushLocal: () => mirrors.exclusive(() => uploads.exclusive(() => flushLocalCopy(actor))),
-      ...(link && flush ? { remote: {
-        version: home => link.version(home), flush: home => flush.call(link, home, actor.externalId),
-        failure: error => actionFailure(error, 'OFFLINE'),
-      } } : {}),
-    });
   }
 
   async function settleBusy(botId: string, whenBusy: CompanionSwitchOptions['whenBusy']): Promise<boolean> {
@@ -1426,34 +1346,6 @@ export function startCompanionCloud(input: {
         if (isCindyCompanion(actor.externalId, profile)) copies.push({ botId: actor.externalId, name: actor.name, homeDeviceId: actor.homeDeviceId ?? null });
       }
       return copies;
-    },
-
-    async mergeCindy(keepBotId, fromBotIds) {
-      const self = input.selfDeviceId;
-      if (!self || !live()) return { ok: false, code: 'NOT_ENABLED' };
-      const keep = actorOf(keepBotId);
-      if (!keep?.homeDeviceId) return { ok: false, code: 'FAILED' };
-      if (keep.homeDeviceId === self) return mergeHere(keepBotId, fromBotIds);
-      const link = input.host.homeLink;
-      if (!link?.merge) return { ok: false, code: 'HOME_OUTDATED' };
-      const version = await link.version(keep.homeDeviceId).catch(() => 0);
-      if (version === 0) return { ok: false, code: 'OFFLINE' };
-      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
-      try {
-        const result = await link.merge(keep.homeDeviceId, keepBotId, fromBotIds);
-        await refreshForeground?.().catch(() => undefined);
-        publish();
-        return result;
-      } catch (error) {
-        await refreshForeground?.().catch(() => undefined);
-        return actionFailure(error, 'OFFLINE') as CompanionMergeResult;
-      }
-    },
-
-    async mergeCindyHere(keepBotId, fromBotIds) {
-      if (!input.selfDeviceId || !live()) return { ok: false, code: 'NOT_ENABLED' };
-      if (actorOf(keepBotId)?.homeDeviceId !== input.selfDeviceId) return { ok: false, code: 'HOME_CONFLICT' };
-      return mergeHere(keepBotId, fromBotIds);
     },
 
     async flushHere(botId) {

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 let writes: Promise<void> = Promise.resolve();
 export function useLockOnExitPreference(deviceId: string) {
-  return useRemoteDesktopPreference(deviceId, "lock-on-exit", true);
+  return useRemoteDesktopPreference(deviceId, "lock-on-exit", false);
 }
 export function useRemoteDesktopPreference(
   deviceId: string,

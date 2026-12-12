@@ -311,6 +311,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     const deps = {
       LOCAL_DATA_OWNER_ID: 'local-v1',
       assertNotClientModeLocalAuthWrite: () => {},
+      assertLifecycleWriteCurrent: () => {},
       getActiveAppSession: () => ({ mode, dataOwnerId: null }),
       isPassiveSharedUserDataInstance: () => false,
       withGhostSkillProjectionOwnerCommit: async (hooks: {

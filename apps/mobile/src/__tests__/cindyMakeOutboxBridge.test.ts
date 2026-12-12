@@ -58,7 +58,11 @@ describe('Cindy Make outbox bridge guards', () => {
       expect(isPendingPlainText(record)).toBe(true);
       expect(isPendingPlainText({ ...record, item: {
         ...record.item, text: '/review', slashCommandRanges: [{ start: 0, end: 7 }],
-      } })).toBe(false);
+      } })).toBe(true);
+      expect(isPendingPlainText({ ...record, uploads: [{ slot: 0, fileName: 'img.png', name: 'img.png', kind: 'image', size: 12 }] })).toBe(true);
+      expect(isPendingPlainText({ ...record, resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' } })).toBe(true);
+      expect(isPendingPlainText({ ...record, item: { ...record.item, sessionRefs: [{ sessionId: 'other' }] } })).toBe(true);
+      expect(isPendingPlainText({ ...record, chat: { roomId: 'room-1', after: 0, input: { clientId: 'c1', text: 'hi', mentions: { all: false, botIds: [] } } } })).toBe(false);
       beginOutboxBackgroundSend(record, () => release, requestWork);
       await Promise.resolve();
       owner.foreground = false;
@@ -70,7 +74,7 @@ describe('Cindy Make outbox bridge guards', () => {
       expect(release).toHaveBeenCalledTimes(1);
       expect(callbacks.canRun(record)).toBe(false);
       beginOutboxBackgroundSend(record, () => release, requestWork);
-      await vi.advanceTimersByTimeAsync(8_001);
+      await vi.advanceTimersByTimeAsync(25_001);
       expect(release).toHaveBeenCalledTimes(2);
       expect(callbacks.canRun(record)).toBe(false);
       owner.foreground = true;

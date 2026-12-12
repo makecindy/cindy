@@ -16,6 +16,31 @@ const idleReader = createComputerIdleReader(
     : path.join(app.getAppPath(), 'native', 'wayland-idle', 'monitor.cjs'),
 );
 if (isKdeWaylandSession()) void app.whenReady().then(idleReader.start);
+if (typeof app.once === 'function') app.once('before-quit', () => idleReader.close());
+
+const computerRuntime = createComputerRuntime({
+  downloadEdition: CURRENT_CINDY_REGION,
+  isSecureTarget: async target => (await import('../input-handoff/macDriver.js')).isSecureInputTarget(target),
+  getPath: name => app.getPath(name),
+  prepareIdleSample: (options) => {
+    if (!isKdeWaylandSession()) return undefined;
+    const pending = options?.ifExpired ? idleReader.ensureFresh() : idleReader.refresh();
+    return pending ? pending.then(() => undefined) : undefined;
+  },
+  powerMonitor: {
+    on: (event, listener) => sharedPowerMonitor.on(event, listener),
+    removeListener: (event, listener) => sharedPowerMonitor.removeListener(event, listener),
+    getSystemIdleTime: idleReader.sample,
+    getSystemIdleState: threshold => powerMonitor.getSystemIdleState(threshold),
+  },
+  outboundFetch,
+  resolveOutboundProxy: resolveDesktopOutboundProxy,
+});
+
+export function resetDesktopInputGuardStateForTests(): void {
+  idleReader.close();
+  computerRuntime.resetDesktopInputGuardStateForTests();
+}
 
 export const {
   getComputerDriverAppBundlePath,
@@ -50,7 +75,6 @@ export const {
   grantComputerDriverPermissions,
   hasActiveComputerDriverOperations,
   USER_INPUT_ACTIVE_WINDOW_MS,
-  resetDesktopInputGuardStateForTests,
   seedDesktopScreenLocked,
   isDesktopScreenLocked,
   msSinceForeignDesktopInput,
@@ -60,16 +84,4 @@ export const {
   cleanupComputerDriverSession,
   cleanupAllComputerDriverSessions,
   getComputerMcpDeps
-} = createComputerRuntime({
-  downloadEdition: CURRENT_CINDY_REGION,
-  isSecureTarget: async target => (await import('../input-handoff/macDriver.js')).isSecureInputTarget(target),
-  getPath: name => app.getPath(name),
-  powerMonitor: {
-    on: (event, listener) => sharedPowerMonitor.on(event, listener),
-    removeListener: (event, listener) => sharedPowerMonitor.removeListener(event, listener),
-    getSystemIdleTime: idleReader.sample,
-    getSystemIdleState: threshold => powerMonitor.getSystemIdleState(threshold),
-  },
-  outboundFetch,
-  resolveOutboundProxy: resolveDesktopOutboundProxy,
-});
+} = computerRuntime;

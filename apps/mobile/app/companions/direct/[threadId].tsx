@@ -16,7 +16,7 @@ import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import {
   cachedBotItem,
@@ -59,7 +59,7 @@ export default function CompanionDirectMessages() {
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
-  const { subscribe, unsubscribe } = useDeviceLink();
+  const { subscribe, unsubscribe } = useDeviceLinkActions();
   const { value, error, online, hostOffline, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
     deviceId,
     'maker:bot-direct-message-thread:get',

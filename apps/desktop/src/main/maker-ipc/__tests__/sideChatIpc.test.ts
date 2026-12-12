@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   create: vi.fn(), list: vi.fn(), broadcast: vi.fn(), fromWebContents: vi.fn(),
+  db: {},
 }));
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => mocks.handlers.set(channel, handler) },
@@ -14,14 +15,17 @@ vi.mock('../../maker-orchestration/fork.desktop.js', () => ({
   forkSessionAtMessage: vi.fn(), forkSessionStripEncrypted: vi.fn(),
 }));
 vi.mock('../../localDb/ipc/sessionCreatedBroadcast.js', () => ({ emitSessionCreated: mocks.broadcast }));
+vi.mock('../../localDb/client/current.js', async importOriginal => ({ ...await importOriginal<object>(), getDbClient: () => mocks.db }));
 
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { markAppContentWindow } from '../../windowFocusClassifier';
+import { configureOwnerContext } from '../../ownerContext';
 import { registerMakerForkIpc } from '../fork';
 import { MAKER_INVOKE } from '../channels';
 
 describe('side chat IPC caller boundary', () => {
   const channels = [MAKER_INVOKE.SIDE_CHAT, MAKER_INVOKE.SIDE_CHAT_LIST];
+  let generation: number;
   function event(kind = 'trusted') {
     const frame = { url: kind === 'external' ? 'https://untrusted.example/' : 'http://localhost:5173/', parent: null };
     const win = { isDestroyed: () => false };
@@ -33,6 +37,8 @@ describe('side chat IPC caller boundary', () => {
     return Promise.resolve().then(() => mocks.handlers.get(channel)!(caller, 'parent'));
   }
   beforeEach(() => {
+    generation = 1;
+    configureOwnerContext({ read: () => ({ dataOwnerId: 'test-user', generation, boundaryPending: false }), fallbackBaseDir: () => '/unused' });
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173/');
     vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
     mocks.handlers.clear();
@@ -75,7 +81,18 @@ describe('side chat IPC caller boundary', () => {
     }
     expect(mocks.create).not.toHaveBeenCalled();
     await handler(caller, { parentSessionId: 'parent', childId });
-    expect(mocks.create).toHaveBeenCalledExactlyOnceWith('parent', childId);
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith('parent', childId, expect.any(Function));
+  });
+
+  it('rejects publishing when the admitted writer has changed', async () => {
+    mocks.create.mockImplementationOnce(async (_parent, _child, assertOwner: () => void) => {
+      expect(assertOwner).not.toThrow();
+      generation++;
+      expect(assertOwner).toThrow('[PERMISSION_DENIED]');
+      return { id: 'child' };
+    });
+    await expect(invoke(channels[0], event())).rejects.toThrow('[PERMISSION_DENIED]');
+    expect(mocks.broadcast).not.toHaveBeenCalled();
   });
 
   it('preserves authorized same-account device-link calls without an Electron frame', async () => {

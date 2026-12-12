@@ -323,7 +323,7 @@ function VersionTechnicalFields({ release }: { release: ContributionReleaseView 
 function VersionSubmittedContent({ release, loading }: { release?: ContributionReleaseView; loading: boolean }) {
   const { t } = useTranslation();
   const content = release?.content;
-  const permissions = usePluginPermissionFacts(content?.permissions ?? []);
+  const permissions = usePluginPermissionFacts(content?.permissions ?? [], 'public');
   const notes = content?.manifestView.releaseNotes;
   if (loading) return <p role="status">{t(`${copy}.loading`)}</p>;
   return (
@@ -431,7 +431,7 @@ function VersionCard({
   const marketContent = row.kind === 'published' ? published : null;
   const preview = row.kind === 'local' ? draft.prepared : undefined;
   const content = release?.content;
-  const permissions = usePluginPermissionFacts(content?.permissions ?? (marketContent ? ghostPermissionItems(marketContent.manifest) : []));
+  const permissions = usePluginPermissionFacts(content?.permissions ?? (marketContent ? ghostPermissionItems(marketContent.manifest) : []), 'public');
   const reasons = [...new Set([release?.reason, ...events.map(event => event.reason)]
     .map(reason => reason?.trim()).filter((reason): reason is string => Boolean(reason)))];
   const alreadySubmitted = installation && status !== 'pending' && row.kind !== 'local' && row.kind !== 'market' &&

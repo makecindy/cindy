@@ -1,8 +1,6 @@
 import { installReviewedMarketPlugin, type MarketInstallAccess } from '../plugins/market-install.js';
 import { configureHostPluginSourceArchive } from '../plugins/source-archive.js';
-import type { PluginObjectUrlOptions } from '@cindy/plugin-protocol';
-import { downloadVerifiedPluginObject } from '../../../desktop/src/main/plugin-market/downloadVerifiedPluginCore.js';
-import { installSharedPlugin } from '../../../desktop/src/main/plugin-market/localShareInstallCore.js';
+import { bindLocalShareInstall, type LocalShareReceiver } from './plugin-local-share-install-stage5.js';
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
 import { selectMarketRemoval } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { marketSourceSelection, ownerMarketSources } from '../../../desktop/src/main/plugin-market/marketLifecycleCore.js';
@@ -211,7 +209,8 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
       check();
       const reviewed = runtime.localUpdateSource(existing, inspected);
       const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file',
-        trust: inspected.trust.level, force: reviewed.sourceChanged, target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
+        trust: inspected.trust.level, force: reviewed.sourceChanged || (selection && 'alwaysConfirm' in selection && selection.alwaysConfirm === true),
+        target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
       }, existing, inspected.manifest, expectedPackageSha256);
       check();
       return { ghost: await runtime.updateLocalPackage(file, existing, inspected, decision, check, { reviewed, assertMutationCurrent: check }) };
@@ -244,19 +243,12 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
         captureProgress: () => github.publish,
       });
     },
-    async installLocalShare(snapshotId: string, expected: unknown, prompt: GhostInstallConsentPrompt, access: {
-      ticket(id: string): Promise<unknown>; fetch: typeof fetch; urlOptions?: PluginObjectUrlOptions;
-    }) {
+    bindLocalShare(receiver: LocalShareReceiver, prompt: GhostInstallConsentPrompt) {
       const scope = capture();
-      const ghost = await installSharedPlugin(snapshotId, expected, prompt, {
-        access: () => ({ assertCurrent: scope.check, ticket: access.ticket }),
-        tempRoot: tmpdir, urlOptions: () => access.urlOptions,
-        download: (url, binding, file) => downloadVerifiedPluginObject(url, binding, file, access.urlOptions, undefined,
-          async (url, init) => ({ response: await access.fetch(url, init) })),
-        install: async (file, selection) => (await install(scope, file, { enable: true, expectedPackageSha256: selection.sha256 },
-          prompt, undefined, selection)).ghost,
-      });
-      return { ghost };
+      if (scope.owner.mode !== 'cloud') throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in to install a local share');
+      return bindLocalShareInstall(receiver, runtime.ownerId, scope.check, async (file, snapshot, check) =>
+        install({ ...scope, check }, file, { enable: true, expectedPackageSha256: snapshot.sha256 },
+          prompt, undefined, snapshot));
     },
     installMarket(id: string, selection: unknown, prompt: GhostInstallConsentPrompt, access: MarketInstallAccess) {
       const { owner, check } = capture();

@@ -1,14 +1,6 @@
-import path from 'node:path';
-import { utilityProcess } from 'electron';
+import { importRuntime } from './sessionImportOwnership.js';
 import type { DirectoryInfo } from './importDirectoryProcess.js';
 import type { ScanContext, SourceListResult } from './types.js';
-
-function startProbe() {
-  return utilityProcess.fork(path.join(__dirname, 'importDirectoryProcess.js'), [], {
-    serviceName: 'cindy-session-import-directories',
-    stdio: 'ignore',
-  });
-}
 
 const DIRECTORY_TIMEOUT_MS = 2000;
 const RESCAN_EXTRA_MS = 3000;
@@ -20,11 +12,18 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
   run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
   waitForSlowDirectory = false,
 ): Promise<Result> {
-  let child: Electron.UtilityProcess | undefined;
+  const runtime = importRuntime();
+  let child: ReturnType<typeof runtime.startProbe> | undefined;
+  async function closeChild() {
+    const previous = child;
+    child = undefined;
+    previous?.kill();
+    await previous?.closed;
+  }
   async function probe(request: Request): Promise<ProbeResponse<Request> | null> {
     let partial: ProbeResponse<Request> | null = null;
     try {
-      child ??= startProbe();
+      child ??= runtime.startProbe();
       const current = child;
       return await new Promise<ProbeResponse<Request> | null>((resolve, reject) => {
         const finish = () => {
@@ -59,15 +58,14 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
         }
       });
     } catch {
-      child?.kill();
-      child = undefined;
+      await closeChild();
       return partial;
     }
   }
   try {
     return await run(probe);
   } finally {
-    child?.kill();
+    await closeChild();
   }
 }
 
