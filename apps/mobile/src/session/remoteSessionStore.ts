@@ -5191,6 +5191,7 @@ export const remoteSessionStore = {
           localRow as unknown as Record<string, unknown> | undefined,
         );
         if (Object.keys(filtered).length > 0) {
+          sessionMetaWriteGuard.advanceSnapshotFences(sessionId, Object.keys(filtered));
           this.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
         }
       }

@@ -58,6 +58,7 @@ export interface LatestWriteGuard {
     fields: readonly string[],
     observeFields?: readonly string[],
   ): { isLatest(): boolean; markSettled(): void };
+  advanceSnapshotFences(key: string, fields: readonly string[]): void;
   captureSnapshot(key: string, fields: readonly string[]): { staleFields(): string[] };
 }
 
@@ -92,6 +93,9 @@ export function createLatestWriteGuard(): LatestWriteGuard {
           bumpSnapshotFences(mineSlots);
         },
       };
+    },
+    advanceSnapshotFences(key, fields) {
+      bumpSnapshotFences(fields.map((field) => `${key} ${field}`));
     },
     captureSnapshot(key, fields) {
       const captured = fields.map((field) => {

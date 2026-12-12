@@ -589,3 +589,58 @@ it('recovers masked effort and Fast pushes directly in the focused session even 
     remoteSessionStore.clear();
   }
 });
+
+it('preserves a newer authoritative host push that arrives while a post-settle read is in flight', async () => {
+  const deviceId = 'dev-post-settle-push-race';
+  const sessionId = 's-post-settle-push-race';
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [makeRemoteSession(sessionId, {
+    model: 'model-a',
+    effort: 'low',
+    fastMode: false,
+  })]);
+
+  const getSessionDeferred = createDeferred<RemoteSession>();
+  const getIntentDeferred = createDeferred<unknown>();
+  const refetch = refreshAuthoritativeSessionModelState({
+    deviceId,
+    sessionId,
+    maker: {
+      getSession: () => getSessionDeferred.promise,
+      getSessionAgentSwitchIntent: () => getIntentDeferred.promise,
+    },
+    store: remoteSessionStore,
+    guard: sessionMetaWriteGuard,
+    pendingWrites: sessionPendingWrites,
+    isCurrent: () => true,
+  });
+
+  getSessionDeferred.resolve(makeRemoteSession(sessionId, {
+    model: 'model-b',
+    providerId: 'openai',
+    effort: 'high',
+    fastMode: false,
+    modelGroupBinding: null,
+  }));
+  await Promise.resolve();
+
+  remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+    sessionId,
+    patch: { model: 'model-c', providerId: 'anthropic' },
+  });
+  expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+    model: 'model-c',
+    providerId: 'anthropic',
+  });
+
+  getIntentDeferred.resolve(null);
+  await refetch;
+
+  expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+    model: 'model-c',
+    providerId: 'anthropic',
+    effort: 'high',
+    modelGroupBinding: null,
+  });
+  remoteSessionStore.clear();
+});
