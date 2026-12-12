@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { normalizeSessionAgentSwitchIntent, resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
 import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
 import {
@@ -12,6 +13,8 @@ import {
   isModelSetSuperseded,
   reconcileFailedAgentSwitch,
   reconcileImmediateAgentSwitch,
+  recoverOptimisticControlPatch,
+  refreshAuthoritativeSessionModelState,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import { isSamePluginEngineChoice } from '@/session/pluginEngines';
@@ -23,6 +26,8 @@ const callbackNames = [
   'loadComposerAgentCapabilities',
   'canStageModelWindowSelection',
   'selectUnifiedComposerModel',
+  'requestPostSettleModelSync',
+  'runControlAction',
   'writeSessionAgentSwitchIntent',
   'selectComposerPluginEngine',
 ];
@@ -43,6 +48,8 @@ const compileSingleCallback = (name: string) => ts.transpileModule(
   `const ${name} = ${callbacks.get(name)}; return ${name};`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
+const postSettleSyncJs = compileSingleCallback('requestPostSettleModelSync');
+const runControlActionJs = compileSingleCallback('runControlAction');
 const writeSwitchJs = compileSingleCallback('writeSessionAgentSwitchIntent');
 const pluginEngineJs = compileSingleCallback('selectComposerPluginEngine');
 const studioProviders = [{ id: 'studio-account' }];
@@ -267,6 +274,39 @@ it('requests post-settle reseed when a newer model push is masked during immedia
 
   const getSessionDeferred = createDeferred<RemoteSession>();
   const getIntentDeferred = createDeferred<unknown>();
+  const maker = {
+    switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+    getSession: vi.fn()
+      .mockImplementationOnce(() => getSessionDeferred.promise)
+      .mockResolvedValue(makeRemoteSession(sessionId, {
+        agentKind: 'codex',
+        model: 'model-c',
+        providerId: 'openai',
+        effort: 'high',
+        modelGroupBinding: null,
+      })),
+    getSessionAgentSwitchIntent: vi.fn()
+      .mockImplementationOnce(() => getIntentDeferred.promise)
+      .mockResolvedValue(null),
+  };
+  const requestPostSettleModelSync = new Function(
+    'remoteSessionStore',
+    'getMobileAuthOwner',
+    'refreshAuthoritativeSessionModelState',
+    'maker',
+    'sessionMetaWriteGuard',
+    'sessionPendingWrites',
+    'isMobileAuthOwnerCurrent',
+    postSettleSyncJs,
+  )(
+    remoteSessionStore,
+    getMobileAuthOwner,
+    refreshAuthoritativeSessionModelState,
+    maker,
+    sessionMetaWriteGuard,
+    sessionPendingWrites,
+    isMobileAuthOwnerCurrent,
+  );
   const env = {
     deviceId,
     sessionId,
@@ -282,11 +322,8 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     sessionMetaWriteGuard,
     SESSION_MODEL_SELECTION_FIELDS,
     sessionPendingWrites,
-    maker: {
-      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
-      getSession: vi.fn(() => getSessionDeferred.promise),
-      getSessionAgentSwitchIntent: vi.fn(() => getIntentDeferred.promise),
-    },
+    maker,
+    requestPostSettleModelSync,
     isAgentSwitchSuperseded,
     reconcileFailedAgentSwitch,
     reconcileImmediateAgentSwitch,
@@ -354,6 +391,40 @@ it('requests post-settle reseed when a newer model push is masked during immedia
 
   const getSessionDeferred = createDeferred<RemoteSession>();
   const getIntentDeferred = createDeferred<unknown>();
+  const maker = {
+    switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
+    getSession: vi.fn()
+      .mockImplementationOnce(() => getSessionDeferred.promise)
+      .mockResolvedValue(makeRemoteSession(sessionId, {
+        agentKind: 'acp',
+        model: 'model-c',
+        providerId: 'acp-plugin:demo',
+        effort: 'high',
+        modelGroupBinding: null,
+      })),
+    getSessionAgentSwitchIntent: vi.fn()
+      .mockImplementationOnce(() => getIntentDeferred.promise)
+      .mockResolvedValue(null),
+    setModel: vi.fn(),
+  };
+  const requestPostSettleModelSync = new Function(
+    'remoteSessionStore',
+    'getMobileAuthOwner',
+    'refreshAuthoritativeSessionModelState',
+    'maker',
+    'sessionMetaWriteGuard',
+    'sessionPendingWrites',
+    'isMobileAuthOwnerCurrent',
+    postSettleSyncJs,
+  )(
+    remoteSessionStore,
+    getMobileAuthOwner,
+    refreshAuthoritativeSessionModelState,
+    maker,
+    sessionMetaWriteGuard,
+    sessionPendingWrites,
+    isMobileAuthOwnerCurrent,
+  );
   const env = {
     deviceId,
     sessionId,
@@ -374,12 +445,8 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     SESSION_MODEL_SELECTION_FIELDS,
     remoteSessionStore,
     sessionPendingWrites,
-    maker: {
-      switchSessionAgent: vi.fn(async () => ({ switched: true, deferred: false })),
-      getSession: vi.fn(() => getSessionDeferred.promise),
-      getSessionAgentSwitchIntent: vi.fn(() => getIntentDeferred.promise),
-      setModel: vi.fn(),
-    },
+    maker,
+    requestPostSettleModelSync,
     isAgentSwitchSuperseded,
     isModelSetSuperseded,
     reconcileFailedAgentSwitch,
@@ -424,6 +491,101 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)?.model).toBe('model-c');
   } finally {
     unregister();
+    remoteSessionStore.clear();
+  }
+});
+
+it('recovers masked effort and Fast pushes directly in the focused session even when Home has no active reseed handler', async () => {
+  const deviceId = 'dev-focused-no-home-reseed';
+  const sessionId = 's-focused-no-home-reseed';
+  remoteSessionStore.clear();
+  const initialSession = makeRemoteSession(sessionId, {
+    effort: 'low',
+    fastMode: false,
+  });
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [initialSession]);
+
+  const pendingFieldsAtRefetch: string[][] = [];
+  const refetchDone = createDeferred<void>();
+  const controlDeferred = createDeferred<boolean>();
+  const maker = {
+    getSession: vi.fn(async () => {
+      pendingFieldsAtRefetch.push(sessionPendingWrites.pendingFields(sessionId));
+      return makeRemoteSession(sessionId, {
+        effort: 'max',
+        fastMode: false,
+        modelGroupBinding: null,
+      });
+    }),
+    getSessionAgentSwitchIntent: vi.fn(async () => null),
+  };
+  const basePostSettleSync = new Function(
+    'remoteSessionStore',
+    'getMobileAuthOwner',
+    'refreshAuthoritativeSessionModelState',
+    'maker',
+    'sessionMetaWriteGuard',
+    'sessionPendingWrites',
+    'isMobileAuthOwnerCurrent',
+    postSettleSyncJs,
+  )(
+    remoteSessionStore,
+    getMobileAuthOwner,
+    async (args: Parameters<typeof refreshAuthoritativeSessionModelState>[0]) => {
+      await refreshAuthoritativeSessionModelState(args);
+      refetchDone.resolve();
+    },
+    maker,
+    sessionMetaWriteGuard,
+    sessionPendingWrites,
+    isMobileAuthOwnerCurrent,
+  );
+
+  const env = {
+    controlBusy: false,
+    canUseRemoteSessionControls: true,
+    setControlBusy: vi.fn(),
+    outboxConnectionDispatchBlocked: false,
+    setError: vi.fn(),
+    deviceId,
+    sessionId,
+    currentSession: initialSession,
+    sessionPendingWrites,
+    sessionMetaWriteGuard,
+    remoteSessionStore,
+    recoverOptimisticControlPatch,
+    maker,
+    requestPostSettleModelSync: basePostSettleSync,
+    formatRemoteError: (err: unknown) => String(err),
+  };
+
+  try {
+    const runControl = new Function(...Object.keys(env), runControlActionJs)(...Object.values(env));
+    const pendingWrite = runControl(
+      () => controlDeferred.promise,
+      { effort: 'high', fastMode: true },
+      { recover: 'refetch', protectModelSelection: true },
+    );
+
+    remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+      sessionId,
+      patch: { effort: 'max', fastMode: false },
+    });
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      effort: 'high',
+      fastMode: true,
+    });
+
+    controlDeferred.resolve(true);
+    expect(await pendingWrite).toBe(true);
+    await refetchDone.promise;
+
+    expect(pendingFieldsAtRefetch).toEqual([[]]);
+    expect(remoteSessionStore.getSessions().find((item) => item.id === sessionId)).toMatchObject({
+      effort: 'max',
+      fastMode: false,
+    });
+  } finally {
     remoteSessionStore.clear();
   }
 });

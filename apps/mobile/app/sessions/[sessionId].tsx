@@ -416,6 +416,7 @@ import {
   reconcileFailedAgentSwitch,
   reconcileImmediateAgentSwitch,
   recoverOptimisticControlPatch,
+  refreshAuthoritativeSessionModelState,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import type { AgentKind } from '@cindy/model-providers/types';
@@ -9129,6 +9130,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const safetySwitchInFlightCountRef = useRef(0);
   const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
 
+  const requestPostSettleModelSync = useCallback((targetDeviceId: string, targetSessionId: string) => {
+    remoteSessionStore.requestReseed(targetDeviceId);
+    const owner = getMobileAuthOwner();
+    void refreshAuthoritativeSessionModelState({
+      deviceId: targetDeviceId,
+      sessionId: targetSessionId,
+      maker,
+      store: remoteSessionStore,
+      guard: sessionMetaWriteGuard,
+      pendingWrites: sessionPendingWrites,
+      isCurrent: () => isMobileAuthOwnerCurrent(owner),
+    });
+  }, [maker]);
+
   const runControlAction = useCallback(async (
     action: () => Promise<void | boolean>,
     optimisticPatch?: Partial<RemoteSession>,
@@ -9208,7 +9223,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         remoteSessionStore.noteLocalSessionMutation(deviceId);
       }
       if (needsPostSettleReseed && deviceId) {
-        remoteSessionStore.requestReseed(deviceId);
+        requestPostSettleModelSync(deviceId, sessionId);
       }
       setControlBusy(false);
     }
@@ -9218,6 +9233,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId,
     maker,
     outboxConnectionDispatchBlocked,
+    requestPostSettleModelSync,
     sessionId,
     canUseRemoteSessionControls,
   ]);
@@ -9315,7 +9331,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       remoteSessionStore.noteLocalSessionMutation(deviceId);
       releasePending();
       if (needsPostSettleReseed) {
-        remoteSessionStore.requestReseed(deviceId);
+        requestPostSettleModelSync(deviceId, sessionId);
       }
       if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
     }
@@ -9324,6 +9340,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId,
     maker,
     outboxConnectionDispatchBlocked,
+    requestPostSettleModelSync,
     sessionId,
     canUseRemoteSessionControls,
     showTransientNotice,
@@ -9957,7 +9974,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         remoteSessionStore.noteLocalSessionMutation(deviceId);
         releasePending();
         if (needsPostSettleReseed) {
-          remoteSessionStore.requestReseed(deviceId);
+          requestPostSettleModelSync(deviceId, sessionId);
         }
         if (agentSwitchWriteSeqRef.current === seq) setControlBusy(false);
       }
@@ -9966,7 +9983,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSafetySwitchSettledSeq((n) => n + 1);
     }
   }, [canUseRemoteSessionControls, controlBusy, currentSession, deviceId, maker, noteSafetyRefusalModelSwitched, pluginEngineSwitchEligible,
-    currentPluginEngineIsRemote, pluginEngineTask, runControlAction, sessionAgentSwitchSupported, sessionId, showTransientNotice, t]);
+    currentPluginEngineIsRemote, pluginEngineTask, requestPostSettleModelSync, runControlAction, sessionAgentSwitchSupported, sessionId, showTransientNotice, t]);
   const refreshSessionPluginEngines = useCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
@@ -10146,10 +10163,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       remoteSessionStore.noteLocalSessionMutation(deviceId);
       releasePending();
       if (needsPostSettleReseed) {
-        remoteSessionStore.requestReseed(deviceId);
+        requestPostSettleModelSync(deviceId, sessionId);
       }
     }
-  }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, clearStagedSafetyRefusalModelSwitch, showTransientNotice, t]);
+  }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, clearStagedSafetyRefusalModelSwitch, requestPostSettleModelSync, showTransientNotice, t]);
   const updatePendingRouteDeferredEffort = useCallback((next: string) => {
     if (!sessionId || !deviceId || !activeSessionModelGroupBinding?.pendingSwitch) return false;
     if (!next && (activeSessionModelGroupBinding.isSourceRoute || !activeSessionModelGroupBinding.deferredEffort)) return false;

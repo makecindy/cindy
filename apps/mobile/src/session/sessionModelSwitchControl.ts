@@ -1,4 +1,5 @@
 import { mobileAgentVendor, sessionAgentSwitchIntentPatch, type MobileSessionAgentKind } from './sessionAgentSwitch';
+import type { LatestWriteGuard, PendingWriteTracker } from './swipeRowRegistry';
 import type { RemoteSession } from './types';
 
 export const SESSION_MODEL_SELECTION_FIELDS = [
@@ -178,6 +179,55 @@ export async function reconcileImmediateAgentSwitch(args: {
     ...intentPatch,
   });
   return { needsReseed };
+}
+
+const AUTHORITATIVE_RUNTIME_DESCRIPTOR_KEYS = [
+  'runtimeGeneration',
+  'runtimeBaseline',
+  'runtimeEffective',
+  'runtimePending',
+] as const;
+
+export async function refreshAuthoritativeSessionModelState(args: {
+  deviceId: string;
+  sessionId: string;
+  maker: SessionModelSwitchMakerPort;
+  store: Pick<SessionModelSwitchStorePort, 'applySessionPatch'>;
+  guard: Pick<LatestWriteGuard, 'captureSnapshot'>;
+  pendingWrites: Pick<PendingWriteTracker, 'pendingFields'>;
+  isCurrent?: () => boolean;
+}): Promise<void> {
+  const { deviceId, sessionId, maker, store, guard, pendingWrites, isCurrent } = args;
+  const fence = guard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+  const [freshSessionResult, freshIntentResult] = await Promise.allSettled([
+    maker.getSession(sessionId),
+    maker.getSessionAgentSwitchIntent(sessionId),
+  ]);
+  if (isCurrent && !isCurrent()) return;
+
+  const patch: Partial<RemoteSession> = {};
+  if (freshSessionResult.status === 'fulfilled' && freshSessionResult.value) {
+    Object.assign(patch, pickAuthoritativeModelSnapshotPatch(freshSessionResult.value));
+  }
+  if (freshIntentResult.status === 'fulfilled') {
+    Object.assign(patch, sessionAgentSwitchIntentPatch(freshIntentResult.value));
+  }
+  if (Object.keys(patch).length === 0) return;
+
+  const blocked = new Set<string>([
+    ...fence.staleFields(),
+    ...pendingWrites.pendingFields(sessionId),
+  ]);
+  if (blocked.size > 0) {
+    for (const key of AUTHORITATIVE_RUNTIME_DESCRIPTOR_KEYS) blocked.add(key);
+  }
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (!blocked.has(key)) filtered[key] = value;
+  }
+  if (Object.keys(filtered).length > 0) {
+    store.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);
+  }
 }
 
 export async function reconcileFailedAgentSwitch(args: {

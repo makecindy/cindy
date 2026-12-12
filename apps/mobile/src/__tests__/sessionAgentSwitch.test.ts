@@ -20,7 +20,9 @@ import {
   reconcileFailedAgentSwitch,
   reconcileImmediateAgentSwitch,
   recoverOptimisticControlPatch,
+  refreshAuthoritativeSessionModelState,
 } from '@/session/sessionModelSwitchControl';
+import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { RemoteSession } from '@/session/types';
 
@@ -619,5 +621,91 @@ describe('session model switch reconciliation and superseded guards', () => {
       pluginEngineSwitchIntent: null,
       modelGroupBinding: hostBinding,
     }]);
+  });
+
+  it('refreshes authoritative model state without clobbering newer writes or stale auth owners', async () => {
+    const guard = createLatestWriteGuard();
+    const pendingWrites = createPendingWriteTracker();
+
+    const partialApplied: Array<Partial<RemoteSession>> = [];
+    const unbound = baseSession({
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'max',
+      fastMode: true,
+    });
+    delete (unbound as Partial<RemoteSession>).modelGroupBinding;
+    await refreshAuthoritativeSessionModelState({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      maker: {
+        getSession: async () => unbound,
+        getSessionAgentSwitchIntent: async () => { throw new Error('timeout'); },
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { partialApplied.push(patch); },
+      },
+      guard,
+      pendingWrites,
+      isCurrent: () => true,
+    });
+    expect(partialApplied).toEqual([
+      expect.objectContaining({
+        model: 'gpt-5.4',
+        effort: 'max',
+        fastMode: true,
+        modelGroupBinding: null,
+      }),
+    ]);
+    expect(partialApplied[0]).not.toHaveProperty('agentSwitchIntent');
+
+    let resolveGetSession!: (value: RemoteSession) => void;
+    const inflightSession = new Promise<RemoteSession>((resolve) => { resolveGetSession = resolve; });
+    const concurrentApplied: Array<Partial<RemoteSession>> = [];
+    const inflight = refreshAuthoritativeSessionModelState({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      maker: {
+        getSession: () => inflightSession,
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { concurrentApplied.push(patch); },
+      },
+      guard,
+      pendingWrites,
+      isCurrent: () => true,
+    });
+    const newerWrite = guard.begin('s1', ['effort']);
+    newerWrite.markSettled();
+    resolveGetSession(baseSession({
+      model: 'gpt-5.4',
+      effort: 'low',
+      fastMode: true,
+      runtimeGeneration: 9,
+      modelGroupBinding: null,
+    }));
+    await inflight;
+    expect(concurrentApplied).toHaveLength(1);
+    expect(concurrentApplied[0]).toMatchObject({ model: 'gpt-5.4', fastMode: true, modelGroupBinding: null });
+    expect(concurrentApplied[0]).not.toHaveProperty('effort');
+    expect(concurrentApplied[0]).not.toHaveProperty('runtimeGeneration');
+
+    const staleOwnerApplied: Array<Partial<RemoteSession>> = [];
+    await refreshAuthoritativeSessionModelState({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      maker: {
+        getSession: async () => unbound,
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { staleOwnerApplied.push(patch); },
+      },
+      guard,
+      pendingWrites,
+      isCurrent: () => false,
+    });
+    expect(staleOwnerApplied).toEqual([]);
   });
 });

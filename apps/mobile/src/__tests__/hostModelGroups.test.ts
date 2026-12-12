@@ -1381,6 +1381,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     clearStagedSafetyRefusalModelSwitch,
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
+    requestPostSettleModelSync: vi.fn(),
     sessionMetaWriteGuard: createLatestWriteGuard(),
     sessionPendingWrites: createPendingWriteTracker(),
     remoteSessionStore: {
