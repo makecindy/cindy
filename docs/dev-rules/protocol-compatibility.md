@@ -8,6 +8,14 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 跨区供应商分享目录的只读核验
+
+- 官方签发区域的 `POST /api/device-link/provider-shares/x/session` 可追加 `directoryReadSupported: true`。仅当明确声明支持时，客户端向同一签发区域发送 `POST /x/directory`，请求体为 `{}`，认证为现有的 `ProviderShareGuest` 凭证，响应为 `{ shares: ReceivedShare[] }`。
+- 目录读取只核验名单与主机状态，不签发、延长或轮换凭证，不登记设备、不触发 relay 重连。客户端在从请求开始计算的 30 分钟展示期限到期前 5 分钟按区域单飞核验；换证期限仍独立保持 ≤12 小时或凭证到期前一小时，不因目录读取而顺延。
+- 网络失败不延长目录展示期限；429 与 Retry-After 沿用现有退避，权威空名单、暂停与撤权仍及时移除或停用。换账号或退出后的迟到响应不得恢复旧名单。
+- 先部署兼容服务端再发布客户端；新客户端连接未声明支持的旧服务端不探测新接口，保留原换证周期与有界展示，旧客户端忽略能力位。仅官方跨区 HTTP 接口增加能力，不改变同区域、Agent-Net、自建 relay 或跨端帧格式。
+- 回归入口为 Desktop `providerShareCrossRegion.test.ts` 与 Server `providerShareCrossRegionRoutes.test.ts`，覆盖超过展示期限后的新名单、旧连接与凭证保持、失败不续期、身份隔离及撤权。
+
 ## 本机应用使用远程 ACP 插件引擎
 
 - 远程 ACP 的 Skill 列表和斜杠展开共用启动授权。控制端从伙伴配置推导 `options.acpSkillsAllowed: true`，新宿主仅接受布尔值 `true`。旧控制端缺少此字段时，宿主关闭这两项能力。隔离伙伴首次启动和重连时，若宿主声明 `pluginEngineHostedSkills`，还须声明 `pluginEngineSkillPolicy` 才能开任务。
@@ -44,11 +52,21 @@
 
 `byokModelRelay` 允许插件引擎经 Cindy 转发调用 BYOK 模型，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
 
-在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].byokModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedByokModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。发布该能力前的宿主保留未知的引擎扩展，但不会启用企业转发。理解本期协议的宿主安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
+在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].byokModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。普通手动安装仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedByokModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。发布该能力前的宿主保留未知的引擎扩展，但不会启用企业转发。理解本期协议的宿主安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
 
 Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执已批准、`PUT /harnesses` 上报 `available: true`，且生效的路由包含 `anthropic-messages` 时才配对。与普通路由相同，运行时提供路由则整份覆盖 `ghost.json` 静态声明；省略路由时回退到静态声明。生效的路由须省略 `providers` 或在名单中包含 `byok`；名单条目按并集匹配。上报 `available: false`，或运行时路由不再支持 Messages 或匹配企业 BYOK 时，已运行的引擎立即撤权；仅省略路由且静态声明仍匹配时不撤权。`byok` 已符合原 slug 校验，wire 格式、拒绝空数组及拒绝 `byok-<UUID>` 的规则不变。从支持本类别的版本起，`byok` 是保留类别，不再按精确 ID 匹配同名个人供应商。旧版 Cindy 接受上报，但只按精确 ID 匹配，不会匹配企业 BYOK；若个人供应商的 ID 恰好是 `byok`，则可能匹配该行。只允许配对企业 BYOK 的插件必须把 `minCindyVersion` 设为首次支持该类别的 Cindy 版本或更高版本。新版 Node Host 的普通代理不匹配此类别。入口使用 `CINDY_HOST_MODEL_PROXY_URL`（带 `/v1`）、`CINDY_HOST_MODEL_PROXY_TOKEN`、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`；口令可复用，可放在 `Authorization: Bearer` 或 `x-api-key`。所有宿主模型路由可追加 `CINDY_HOST_MODEL_CONTEXT_WINDOW` 和 `CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`，为已确认的十进制 token 数，未知时省略，旧插件可忽略。安装授权项、确认指纹和回执字段不变。
 
+企业 BYOK 目录 v3 可选能力 `byok_plugin_engines` 使用现有 `X-Cindy-Model-Capabilities` 请求头。服务端在 v3 响应顶层以 `capabilities: ["byok_plugin_engines"]` 确认能力，声明并收到确认的客户端接收供应商 `pluginEngine: { market: "organization", pluginId, ghostId, name }` 和模型 `pluginEngine: { wireProtocol: "anthropic-messages" }`。模型可仅有插件引擎，此时 `agents: []`，不伪造内置引擎路由；未协商时保留原解析规则。能力集合随目录缓存保存，能力变化不做同 revision 内容比较。缓存不能授予本次运行的绑定授权；请求失败或旧服务端返回未确认能力的目录时，仍可保留本次运行最后一次确认的绑定。旧响应照常更新普通模型，但不能授予新绑定或判定解绑。同一供应商的连接换代不撤销绑定；如果旧响应明确给出的模型 nativeApi 与已确认的 wireProtocol 不同，则在本次运行中按供应商与模型暂停该插件路由；后续未确认的目录即使显示格式匹配、没有给出格式或省略了模型，也不会解除暂停。重新收到确认能力且通过校验的目录时再判断；切换账号清除暂停记录。模型行手动重试或审阅安装会先刷新目录；没有取到确认时只提示稍后再试，不开始安装。已经关联的成员安装不能借未知状态恢复到不限供应商。账号切换时绑定授权失效。绑定要求当前企业市场、ghostId 和已核实的 pluginId 交付身份；规范 ID 对应市场区域别名时，以按规范 ID 请求返回的实际交付 ID 写入账本和维护路径，另记规范绑定 ID。非法绑定或模型插件字段暂停授权而不解释为解绑，未协商或未成功取得实时目录同样不触发卸载；管理员授权不写入成员批准回执。绑定安装复用市场下载与账本，按 ID 取详情，不依赖市场可见列表或默认安装开关。后续维护使用账本内 pluginId 经 `POST /api/plugins/resolve?usage=none` 获取版本摘要与下架通知，复用现有空闲静默升级与下架卸载流程。绑定安装由供应商管理，解绑先撤权再卸载；此前已有的成员安装不接管，解绑后仅按独立成员批准恢复旧行为。
+
 BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
+
+## 插件下载确认
+
+- 新桌面宿主提供 `cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText? })`。插件先检查 `typeof cindy.downloads.confirm === 'function'`；旧宿主没有这个方法，保留插件原有确认和 `downloads.start({ id, url, sha256, bytes? })` 流程。旧插件无需修改调用。
+- `bytes` 是必填的精确字节数。`body` 为 1–300 个 UTF-16 单元的纯文本；可选的 `confirmText` 为 1–12 个 UTF-16 单元的纯文本。宿主独立显示插件名、域名、URL 文件名和易读的大小；插件文本不替换这些事实，不解析链接或富文本。
+- 用户确认后返回 `{ ok: true, start() }`，此时尚未访问网络或下载。无参 `start()` 只能启动原样确认的 `id`、`url`、`sha256`、`bytes`，结果与直接下载相同。许可只可使用一次，5 分钟内未用即失效；插件实例、版本、批准状态、运行页面或账号范围改变也失效。内部许可不作为插件 API 的字段，不与实际下载后交给 Node 入口的凭证混用。
+- 用户取消或发起确认的插件页关闭／重载时，返回 `{ ok: false, cancelled: true, message: string }`，并收起确认框。确认超时或宿主无法打开确认框时，返回 `{ ok: false, message: string }`，分别说明超时或确认不可用，不带 `cancelled`。这些情况均不发网络请求、不发放凭证；通用 `cindy.confirm` 超时仍按未确认处理。
+- 托管插件没有成员联网批准时，直接调用 `downloads.start` 仍由宿主逐次询问；带确认的 `start()` 不再二次询问。已批准联网的插件直接下载行为不变，主动调用 `confirm` 则同样显示一次。确认不授予一般联网；经确认的下载不跨域跳转，仍校验公网地址、SHA-256 和大小。
 
 ## 任务重试进度
 
@@ -149,15 +167,15 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 ## 任务轮次的实时状态归属
 
 - `maker:event` 的前台 `status`、`done`、`error` 事件在事件根上追加可选字段 `hostTurn: { runtime: string; seq: number }`。`runtime` 是宿主由内部会话实例派生的不透明标识（1–64 位 URL 安全字符），不外露原值，会话实例重建后改变；`seq` 是该实例内单调递增的轮次代次（正整数）。字段在 `redactEventForRenderer` 边界标注，Desktop 与 Node Host 共用该边界；后台事件、无轮次代次的事件及宿主合成事件不带该字段。自建中转按原通道透传。
-- 客户端用 `@cindy/maker-shared` 的 `createHostTurnTracker` 判断，只看这三类事件上的字段：同一 `runtime` 内按 `seq` 排序，较小的是旧轮次，其读数、结束与错误一律忽略，不改变运行状态，不推进活动时间，也不修改未指明轮次的计划卡片；较大的是新轮次，清零 token 用量与生成速度，可直接打开运行状态。客户端仍认为上一轮在运行（漏收结束）时重新计时，否则保留已有起始时间；流式回复与子任务卡片只在确实收到上一轮结束时才按轮次开始收尾，漏收时保持原样，以免误收新轮次先到的内容。`runtime` 变化时只有运行中的 `status` 才切换，之后该任务所有旧 `runtime` 的事件按旧轮次处理；其余无法排序的事件按原规则处理。同一轮次结束后补发的最终用量照常接收。
+- 客户端用 `@cindy/maker-shared` 的 `createHostTurnTracker` 判断，只看这三类事件上的字段：同一 `runtime` 内按 `seq` 排序，较小的是旧轮次，其读数、结束与错误一律忽略，不改变运行状态，不推进活动时间，也不修改未指明轮次的计划卡片；较大的是新轮次，清零 token 用量与生成速度，可直接打开运行状态。客户端仍认为上一轮在运行（漏收结束）时重新计时，否则保留已有起始时间；流式回复与子任务卡片只在确实收到上一轮结束时才按轮次开始收尾，漏收时保持原样，以免误收新轮次先到的内容。`runtime` 变化时只有运行中的 `status` 才切换，之后该任务最近 64 个旧 `runtime` 的事件按旧轮次处理；其余无法排序的事件按原规则处理。同一轮次结束后补发的最终用量照常接收。
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
+- 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
 ## Agent-Net 媒体直传加速备选路线
 
 - `media-direct-v1` 的直传签发响应（创建 `POST /api/agent-net/media` 返回 `{ id, chunkBytes, transfer?, preferAccelerate? }`、上传 `POST /api/agent-net/media/:id/upload` 返回 `{ request, accelerate?, preferAccelerate? }`，下载 `GET /api/agent-net/media/:id` 带 `x-agent-net-media-transfer: direct-v1` 返回 `{ transfer, size, request, accelerate?, preferAccelerate? }`）追加可选 append-only 字段 `accelerate?: DirectMediaRequest`（结构与 `request` 同源，由服务端用 OSS 传输加速域名独立签名）与 `preferAccelerate?: true`（服务端按客户端出口 IP 国家与 OSS 桶区域是否跨区给出的初始路由提示，仅在具备加速通道且跨区时返回，不参与鉴权、限流或计费）。
 - 旧客户端仅读取 `request` 自动忽略 `accelerate` 与 `preferAccelerate`；旧服务端不返回 `accelerate` 时新客户端沿用单地址直传与中转降级，未返回 `preferAccelerate` 时继续走原客户端首包探测/竞速逻辑；`accelerate` 校验非法、与 `request.url` 相同或 `method` 不一致时客户端静默忽略 `accelerate` 与 `preferAccelerate`，不阻断 `request`。自建中转 `RelayDirectMedia` 追加可选 `appendAccelerate` / `readAccelerate` 钩子，`RelayOptions` 追加可选 `preferMediaAccelerate` 钩子，缺省保持原单地址与无提示响应。
 - 新客户端（Desktop/Host `AgentNetClient` 与 Mobile `PortableAgentNetClient` 共用 `DirectMediaRouteState`）在存在 `accelerate` 时：若服务端提示 `preferAccelerate: true` 且加速通道未被本地抑制，上传跳过 1 MiB 首块探测、下载 0ms 直走 `accelerate`（但不会仅因服务端提示把状态永久钉死，同区或关闭海外代理后下一次即回源站）；否则下载首读在普通直传 1.5s 无响应头或失败时并行竞速 `accelerate`，上传首块未校准时探测 1 MiB 并在普通直传超时/出错或低速（< 128 KiB/s）时经 `/commit` 对齐写入位置后切 `accelerate`，实测胜出后记忆 30 分钟。任意直走 `accelerate` 失败、403 或中途停滞时立即回退主源站并抑制加速 30 分钟（覆盖持续的 `preferAccelerate` 提示），在 `networkChanged` / `resetMediaRoutes` 时清空全部偏好与抑制；双直传均不可达仍按原链路降级到 Agent-Net 服务端中转。
-- 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
 ### 本机 Host 的插件名册通知
 
@@ -204,3 +222,49 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 鉴权使用独立的 `AgentNetAccount` 头：`{ deviceId, signingKey, card, proof }`。名片沿用 `audience: 'cindy-agent-net-sharing'`、`purpose: 'network-session'`，`nonce` 为 `sha256(sharingAccountPayload(deviceId, signingKey))`，签名前缀为 `cindy-agent-net/sharing-account/1`。它与 `AgentNetIdentity` 的网络会话前缀不同，两种凭证不能互相顶替。`proof` 绑定请求方法、路径与空请求体，并计入防重放。只信任本区和对区签发方，跨区账号沿用 `x:<region>:<sub>`。
 - 新客户端只在服务端声明该能力时才调用。旧服务端没有这一能力，客户端保持现有发现方式，不报错、不重试。旧客户端不受影响。自建中转与私有分享不提供此接口，接入方式不变。客户端用 `providerShareMembershipsValid` 校验应答，未知字段一律忽略。
 - 桌面端刷新收到的分享时，同时查询本区和对区的官方服务。查询成功后 5 分钟内不再查；失败时按退避重试，网络变化或唤醒后立即重试。查到的网络记为分享来源，与 `sharing-origins` 发现的来源合并。打开分享链接时如果服务端返回 `PROVIDER_SHARE_ALREADY_MEMBER`，桌面端也会记下该分享所在的网络。
+
+## 队列改序锚点
+
+- `maker:input:move` 沿用原通道与参数顺序，第四个参数 `opts` 追加可选 `beforeClientId` 或 `afterClientId`（二选一，非空且不含空白/控制字符，长度沿用 `sanitizeSourceMessageClientId` 上限），由 `@cindy/maker-shared/queue` 的 `QueueMoveAnchor` 声明，`queueMoveAnchor()` 按客户端当时的队列取被越过的相邻行（若相邻行 `clientId` 不满足上述格式则省略锚点，回退为按序号移动）。Desktop 主进程（`maker-ipc/register.ts`，供远控 Device Link 与主进程入口调用）与 Node Host HTTP 入口 `/api/input/move` 共用 `inputQueueEditCore.ts` 与 `AgentInputCoordinator.move`，按当前队列解析锚点并忽略 `targetIndex`；锚点已不在队列，或目标位置被新设的暂停点隔开时，返回 `PRECONDITION_FAILED`（消息含 `QUEUE_MOVE_ANCHOR_STALE`）且不改序（不带锚点的旧请求仍按原规则贴着暂停点放置），两个字段同时出现或类型/格式不符返回 `INVALID_PARAMS`。因 Desktop 渲染层暂不发送锚点，Desktop `preload` / `ElectronAPI` 类型与本机 `MAKER_INPUT_EDIT_IPC` `v1` 合约路由（`moveLocal`）仍保持仅按序号移动且合约指纹不变，避免跨版本 Desktop 与本机 Node Host 的普通序号改序因指纹不匹配被拒绝（后续 Desktop 渲染层接入锚点时再协商扩展本机合约）。
+- 新客户端仍发送当时正确的 `targetIndex`，旧宿主忽略锚点按序号移动；旧客户端不带锚点，新宿主照旧按序号移动。手机端上下移动以被越过的可见行为锚点，被拒时多一次投影读取刷新队列而不报错；Desktop 渲染层暂不发送。Node Host 收到 `opts` 后同时按 `expectedClearBoundaryMs` 校验，与 Desktop 一致。无新通道、relay 帧或数据库迁移。
+
+## 同账号远控批量读取任务 PR 关联
+
+- 同账号普通 device-link 通道开放既有 `git-context:pr-refs:list-all`（无参数，结果为 `SessionPrRef[] | null`，`null` 表示被控端未登录），按后台读取调度。共享任务访客与跨账号 scoped peer 仍拒绝。
+- Desktop 被控端与 Host `git-worktree` 绑定对非本机调用均使用 `listRemoteListablePrRefs`，先按远程侧栏的任务范围查询再取前 2000 条：与 `local-db:sessions:list` 相同的任务来源与 Bot 条件、未删除、非草稿，并排除远端不可见的 Bot 会话；回包前按当前任务可见性复核，只留普通任务与可见 Bot 会话，可见性未就绪时拒绝。结果优先返回活跃任务（`status = 'active'` 排在 `archived` 之前），其后再按置顶、优先级、最近出现排序，序列化超过 1 MiB 时截去排在后面的条目。本机调用不变。Node Host 的 device-link 目前未挂载 `git-context:pr-refs:*`，对该通道仍返回 `CHANNEL_NOT_ALLOWED`。
+- 旧被控端返回 `CHANNEL_NOT_ALLOWED`，控制端继续逐任务调用 `git-context:pr-refs:list`；旧控制端不调用新通道，行为不变。本次不改控制端，`git-context:pr-refs-changed` 仍不转发给远端。不新增通道、relay 帧或数据库迁移。
+
+## 跨电脑 send_to_session 统一投递（`steerDelivery`）
+
+- `DL_SESSION_HANDOFF_CHANNEL` 的 `task-action-capability` 追加可选能力位 `steerDelivery: 1`；Desktop 与 Node Host 共用 `sessionHandoffCore.ts`（`attemptHandoffSteer`）同时声明。
+- 向已有任务发送时，handoff 请求追加可选 `delivery?: 'queue' | 'steer'`（缺省 `'queue'`；`action: 'create'` 拒绝 `delivery: 'steer'`）；响应的 `wakeKind` 追加 `'steered'`，并追加可选 `queuedMessageId` 与 `steerFallbackReason`（`'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' | 'STEER_UNCERTAIN'`）。插话成功时两端释放任务动作租约/票据；未能插成（含静默轮次、插件回传续接、SSH/不支持同轮插话的引擎、输入边界忙或不确定状态）自动安全回退排队并返回 `steerFallbackReason`，被输入筛选拦截时返回 `PERMISSION_DENIED` 不回退排队。
+- 新发起端检测到旧接收端缺 `steerDelivery: 1` 时，省略 `delivery` 字段沿用原排队投递，并在收到 `wakeKind: 'queued'` 时于回执补充 `steerFallbackReason: 'STEER_UNSUPPORTED'`；目标空闲直接启动时不附加回退原因。旧发起端不发送 `delivery`，新接收端保持原行为。无新通道、relay 帧或数据库迁移。
+- `maker:list-active`（含 `summary: true, snapshotVersion: 2` 投影）在 Desktop 与 Node Host 同步追加可选安全摘要字段 `activityCurrentActionSummary`（由 `safeSessionActionSummary` 派生并经 tunnel 投影截断至 120 字符，不含提示词或工具参数），供跨电脑 `get_task_digest` 读取远程任务 `current_action_summary`。旧被控端省略该字段，旧控制端忽略未知字段；不新增通道、relay 帧或数据库迁移。
+
+## 隐藏 Lead 跨电脑创建远端 Worker 继承隐藏状态
+
+- `maker:orca:remote-worker:open` 请求追加可选 append-only 布尔字段 `hidden?: boolean`（仅在发起端 Lead 处于后台隐藏状态 `hidden_at != null` 时传 `true`；非布尔值返回 `INVALID_PARAMS`）。
+- Desktop 与 Node Host 共用的 `createOrcaRemoteWorkerSessionOpener` 收到 `hidden: true` 时，为远端执行会话写入 `hidden_at`、更新 `sessionFlagRegistry` 并跳过 `broadcastSessionCreated`，避免隐藏任务的跨电脑 Worker 暴露到执行端侧栏、跨设备列表或移动端。
+- 旧执行端解析器忽略未知字段并照旧创建远端任务（不报错）；旧发起端省略 `hidden` 时新执行端行为不变。不新增通道、能力位、relay 帧或数据库迁移。
+
+## 手机端原子新建任务与快速入队回执
+
+- 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
+- 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
+- 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。
+
+## 远程设置新增设置域（`gitSafetyMode`、`codexCompaction`）
+
+- Desktop 被控端在远程设置的 `open` 响应与设置网页 `connect` 的 `domains` 中追加两个设置域：`gitSafetyMode`（`{ mode: 'off' | 'existing-git' | 'all-projects' }`，经 `git-safety` 设置段读写，与本机三档选择一致）和 `codexCompaction`（`{ serverEnabled: boolean }`，未自定义时读作 `true`，清除即恢复默认）。Node Host 仍不申报设置域。
+- 旧控制端按自身已知设置域过滤，忽略新域，旧的布尔 `gitSafety` 域保留不变；新控制端连接旧被控端时，因对方未申报新域而不显示 Git 安全与 Codex 压缩，行为与之前一致。
+- 远程「关于」页的自动更新策略不新增设置域，复用现有 `device-link:peer-app-update:v1` 的 `status` 与 `set-policy`；被控端未声明 `canManageAutoUpdate: true` 或为 Node Host 时不显示。
+- 申报列表现为 60 个（含 2 个已退役域）。`cloudClientCapabilitiesSchema.domains` 与设置网页 `batchDomains` 上限均为 64，超过后经云端与设置网页路径的连接会被旧端拒绝（device-link 路径不限数量）；以后新增设置域前须先核对余量，必要时改为按需申报。
+
+## 远程设置管理被控电脑的智能路由（`cloud:model-groups:v1`）
+
+- 新增云端私有 device-link 通道 `cloud:model-groups:v1`（`CLOUD_MODEL_GROUPS_CHANNEL`），不进入 `packages/device-link` allowlist，只在被控端本机注册，和 `cloud:provider-settings:v1` 同一套门禁：入口校验调用方是当前账号拥有者（否则 `PERMISSION_DENIED`，换人后 `OWNER_CHANGED`），写入走 `runReportedRemoteChange` 维护闸门。
+- 请求为 `{ op: 'read' }` 或 `{ op: 'save', ownerGeneration, revision, update }`。`read` 返回 `{ status: 'ready' | 'unreadable', ownerGeneration, revision, config, supportedOps }`，`config` 是被控端完整的智能路由配置（含隐藏的自动路由，控制端自行过滤显示），响应超过 512 KiB 时返回 `SETTINGS_RESPONSE_TOO_LARGE`；`save` 的 `update` 超过 384 KiB 时在写入前返回 `INVALID_PARAMS`，为保存后的完整配置（含自动路由与 `autoModelPriorities`）留出回包余量。`save` 的 `update` 与本机 `model-groups:set` 同一解析与校验（含 `sourceRouteEdits`），只在 `revision` 与被控端配置文件当前 HMAC 修订一致、拥有者代次未变时提交；修订不一致返回 `REVISION_CONFLICT`（已登记为 IPC 错误码），控制端只在这个错误码下重读一次、且仅在同一拥有者代次下重放本次修改；超时等结果不明的错误不重放，避免已落盘的修改被再次应用。其余错误原样上抛、未知错误统一为 `PRECONDITION_FAILED` 且不泄露细节。控制端丢弃在一次保存发出前开始、却在其后返回的读取结果。
+- 实时选路与额度沿用已在 allowlist 的 `model-groups:resolve`（`dryRun`、`cachedQuota`、`passiveQuota`）；订阅账号额度沿用 `maker:subscription-accounts` 的只读 `read`。本机 `model-groups:set` 仍不对远程开放。
+- Desktop 与 Node Host 都注册该通道：Host 经 `/api/model-groups/settings-read`、`/api/model-groups/settings-save` 复用桌面同一核心，`settings-save` 缺少非空 `revision` 时直接拒绝；`settings-read` 可在维护暂停期间读取，`settings-save` 被暂停拒绝。保存成功后两端都推送 `maker:provider:changed`，控制端据此重读。
+- 旧被控端未注册通道，返回 `DEVICE_LINK_CHANNEL_NOT_ALLOWED`，新控制端视为不支持，不显示「智能路由」入口，不回退到其他写入路径；被控端返回 `unreadable` 或暂时读不到时同样不显示入口；旧控制端不调用该通道，行为不变。relay 不检查通道名，无 relay 帧、服务端或数据库迁移改动。
+- 测试：`instance-runtime/__tests__/modelGroupsChannel.test.ts`（读写、修订冲突、拥有者变更、维护闸门、错误透传与隐藏），`model-groups/__tests__/store.test.ts`（按修订原子提交），`cloud-settings/__tests__/remoteModelGroupsStore.test.ts`（控制端重读重放与拥有者隔离），`cloud-settings/__tests__/remoteSmartRouting.test.tsx`（远程页打开路由、保存只写被控端；旧端不显示入口），Host `service.test.mjs`（维护暂停时拒绝保存）。

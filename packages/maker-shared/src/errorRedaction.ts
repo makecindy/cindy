@@ -1,6 +1,7 @@
 export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
 export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
+export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
 
@@ -58,7 +59,7 @@ const UPSTREAM_STATUS_SUFFIX_BODY_RE =
   /^\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)$/i;
 
 const ANCHORED_UPSTREAM_SAFETY_TEXT_RE =
-  /^(?:(?:(?:claude|opus|sonnet|haiku)\b[^'\r\n]{0,40}|our|the\s+model(?:'s)?)\s*(?:'s|’s)?\s+safeguards?\s+(?:flagged|blocked|stopped)\s+this\s+(?:message|request|response)(?:\b|$)|this request was blocked as it seems to violate anthropic(?:'s|’s)? terms of service(?:\b|$)|the model provider blocked this response under its safety policy\.?$|this request was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity|safety) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|your request|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies)|filtered due to the prompt triggering azure openai(?:'s|’s)? content management policy)(?:\b|$)|invalid prompt:\s*we(?:'ve|’ve| have) limited access to this content for safety reasons(?:\b|$)|openai(?:'s|’s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation|responsibleaipolicyviolation|datainspectionfailed|sensitivecontentdetected|reasoning_extraction)\]?(?:\s*[:—.-]|$)|(?:the )?(?:response|candidate|prompt|request|output) was blocked (?:due to|by) (?:FinishReason\.)?(?:safety|prohibited[_ ]content|blocklist|spii|image[_ ]safety|image[_ ]prohibited[_ ]content|model[_ ]armor|jailbreak|safety filters?|safety settings?|content filtering|a guardrail)(?:\b|$)|(?:your )?(?:input|output|request|response) was blocked by a guardrail(?:\b|$)|FinishReason\.(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)(?:\b|$)|content exists risk(?:\b|$)|(?:input|output) data may contain inappropriate content(?:\b|$)|the request was rejected because it was considered high risk(?:\b|$)|the (?:request failed|response was blocked) because the (?:input|output) text may contain sensitive information(?:\b|$)|系统检测到输入或生成内容可能包含不安全或敏感内容)/i;
+  /^(?:(?:(?:claude|opus|sonnet|haiku)\b[^'\r\n]{0,40}|our|the\s+model(?:'s)?)\s*(?:'s|’s)?\s+safeguards?\s+(?:flagged|blocked|stopped)\s+this\s+(?:message|request|response)(?:\b|$)|this request was blocked as it seems to violate anthropic(?:'s|’s)? terms of service(?:\b|$)|the model provider blocked this response under its safety policy\.?$|this (?:request|content) was flagged for (?:possible|potential) (?:cybersecurity|cbrn|biological|biosecurity|safety) risk(?:\b|$)|output blocked by content filtering policy(?:\b|$)|(?:invalid prompt:\s*)?(?:your prompt|your request|this request|the response|the output) (?:was )?(?:rejected as a result of our safety system|blocked by our safety system|flagged as potentially violating our usage polic(?:y|ies)|violates our usage polic(?:y|ies)|filtered due to the prompt triggering azure openai(?:'s|’s)? content management policy)(?:\b|$)|invalid prompt:\s*we(?:'ve|’ve| have) limited access to this content for safety reasons(?:\b|$)|openai(?:'s|’s)? safety system (?:has )?blocked the output stream\b[^\r\n]*\bsafety_violation\b|\[?(?:content_policy_violation|moderation_blocked|cyber_policy_violation|misalignment_policy_violation|responsibleaipolicyviolation|datainspectionfailed|sensitivecontentdetected|reasoning_extraction)\]?(?:\s*[:—.-]|$)|(?:the )?(?:response|candidate|prompt|request|output) was blocked (?:due to|by) (?:FinishReason\.)?(?:safety|prohibited[_ ]content|blocklist|spii|image[_ ]safety|image[_ ]prohibited[_ ]content|model[_ ]armor|jailbreak|safety filters?|safety settings?|content filtering|a guardrail)(?:\b|$)|(?:your )?(?:input|output|request|response) was blocked by a guardrail(?:\b|$)|FinishReason\.(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)(?:\b|$)|content exists risk(?:\b|$)|(?:input|output) data may contain inappropriate content(?:\b|$)|the request was rejected because it was considered high risk(?:\b|$)|the (?:request failed|response was blocked) because the (?:input|output) text may contain sensitive information(?:\b|$)|系统检测到输入或生成内容可能包含不安全或敏感内容)/i;
 
 export const TLS_CERTIFICATE_ERROR_REASON = 'tls-certificate-error';
 
@@ -290,6 +291,18 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
 export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
 export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
   'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
+
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON = 'acp-byok-plugin-binding-removed';
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE =
+  'Your administrator disabled this plugin engine for the model. Choose another model to continue.';
+
+export function byokModelRelayErrorReason(bindingRemoved?: boolean) {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+}
+
+export function byokModelRelayErrorMessage(bindingRemoved?: boolean): string {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE : ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE;
+}
 
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
@@ -591,6 +604,7 @@ export function canOfferCodexHistoryRecovery(input: {
 const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
   'PLUGIN_ENGINE_POOL_UNAVAILABLE',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_TIMEOUT',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'SUBSCRIPTION_ACCOUNT_LIMITED',
   'SUBSCRIPTION_POOL_MODEL_LIMITED',

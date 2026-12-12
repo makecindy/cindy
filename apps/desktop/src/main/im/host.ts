@@ -60,7 +60,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { imHostAccountScope } from './accountScopeBridge';
 import { blueBubblesStateStorage } from './imessage/storage';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { ownerScopedImSecrets } from './ownerScopedStorage';
+import { ownerScopedImSecrets, assertOwnerScopeSettledForWrite } from './ownerScopedStorage';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from './accountBoundary';
 import { getDbClient } from '../localDb/client/current';
 import { WechatIM, WECHAT_AUTH_BASE_URL } from './wechat/WechatIM';
@@ -72,7 +72,6 @@ import { fetchPublicImageBytes } from './publicImageFetch';
 import { buildPersonalBotCommandMenu } from './shared/botCommands';
 import { createPersonalTelegramTransport } from './telegram/personalTransport.js';
 import { shouldAnnounceFeishuLifecycle } from './feishu/lifecycleAnnouncements';
-import { getClientEndpoint } from '../clientEndpointsService.js';
 import './transportText';
 import { imChatMembersAllowed } from './shared/chatSettingsStore';
 import { clearPersonalChannelState } from './shared/personalChannelIpc';
@@ -155,7 +154,17 @@ const host: IMHost = {
       const wrapped = disconnectChannel
         ? async (payload: unknown) => {
             const ownerKey = activeOwnerScopeKey();
+            const domestic = disconnectChannel === 'wecom' || disconnectChannel === 'dingtalk';
+            const generation = domestic ? captureImAccountGeneration() : null;
+            const assertCurrent = () => {
+              if (!domestic) return;
+              assertOwnerScopeSettledForWrite(ownerKey);
+              if (generation === null || !isImAccountGenerationCurrent(generation))
+                throwIpcError('PRECONDITION_FAILED', 'Domestic IM owner changed');
+            };
+            assertCurrent();
             const result = await handler(payload);
+            assertCurrent();
             await clearPersonalChannelState(disconnectChannel, ownerKey);
             return result;
           }
@@ -178,18 +187,9 @@ const host: IMHost = {
   createLogger,
 };
 
-function safeShareBaseUrl(): string | null {
-  try {
-    return getClientEndpoint('shareBaseUrl');
-  } catch {
-    return null;
-  }
-}
-
 export const feishuIm: FeishuIM = createFeishuIM(host, {
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
-  shareBaseUrl: safeShareBaseUrl,
 });
 export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
   return createFeishuIM(host, {
@@ -197,7 +197,6 @@ export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
     ipc: false,
     guests: true,
     shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
-    shareBaseUrl: safeShareBaseUrl,
   });
 }
 

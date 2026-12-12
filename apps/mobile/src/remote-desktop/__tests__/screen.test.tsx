@@ -198,6 +198,7 @@ const fixture = vi.hoisted(() => ({
   trickleIce: false,
   iceRegion: false,
   iceTransportPolicy: false,
+  linkReading: null as null | { path: "direct" | "relay" | "deviceLink"; transport?: string; rttMs: number | null },
   focused: true,
   status: "online",
   appState: null as null | ((state: string) => void),
@@ -479,6 +480,8 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     invoke: fixture.invoke,
     beginBackgroundTransition: fixture.beginBackgroundTransition,
     openLink: fixture.openLink,
+    getDeviceConnections: (ids: string[]) =>
+      new Map(fixture.linkReading ? ids.map((id) => [id, fixture.linkReading]) : []),
   }),
 }));
 vi.mock("@/auth/AuthContext", () => ({
@@ -585,6 +588,7 @@ beforeEach(async () => {
   fixture.trickleIce = false;
   fixture.iceRegion = false;
   fixture.iceTransportPolicy = false;
+  fixture.linkReading = null;
   fixture.size = { width: 390, height: 844 };
   fixture.displaySize = null;
   fixture.openLink.mockResolvedValue({});
@@ -739,6 +743,42 @@ describe("remote desktop controls", () => {
     );
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+  });
+
+  it("shows lockScreenServiceRequired immediately without PermissionGuide or auto-reconnect", async () => {
+    fixture.hostPlatform = "win32";
+    const baseInvoke = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (device, channel, args) => {
+      const [request] = (args as [Record<string, unknown>]) ?? [];
+      if (request?.op === "offer")
+        throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return baseInvoke(device, channel, args);
+    });
+    await act(async () => {
+      fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: '{"type":"iceConfig","epoch":"lease","attemptId":"attempt-1"}',
+        },
+      });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: '{"type":"offer","epoch":"lease","attemptId":"attempt-1","sdp":"sdp"}',
+        },
+      });
+    });
+    expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+    expect(host.textContent).not.toContain("remoteDesktop.permissionHint");
+    expect(host.textContent).not.toContain("remoteDesktop.permissionsTitle");
+    expect(button("connect")).not.toBeNull();
+    const starts = requests().filter((r) => r.op === "start").length;
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(starts);
+    expect(requests().filter((r) => r.op === "frame")).toHaveLength(0);
   });
 
   it("times out while waiting for the first frame and ignores late presentation", async () => {
@@ -2187,6 +2227,139 @@ describe("remote desktop controls", () => {
     expect(directOffer).toMatchObject({ op: "offer", iceRoute: "direct" });
     expect(directOffer).not.toHaveProperty("iceRegion");
     expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+  });
+
+  const offerRoute = async (attemptId: string) => {
+    await viewerMessage({ type: "iceConfig", attemptId });
+    await viewerMessage({ type: "offer", attemptId, sdp: `offer-${attemptId}` });
+    return (requests().findLast((r) => r.op === "offer") as { iceRoute?: string } | undefined)
+      ?.iceRoute;
+  };
+
+  it("tries direct video first while the device link is direct and lets the service choose after it fails", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "1", reason: "connect-timeout" });
+    expect(await offerRoute("2")).toBeUndefined();
+    await viewerMessage({ type: "fallback", attemptId: "2", reason: "connect-timeout" });
+    expect(await offerRoute("3")).not.toBe("direct");
+  });
+
+  it("counts a direct Device Link connection and ignores a relayed link or an old computer", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "deviceLink", transport: "webrtc", rttMs: 6 };
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    act(() => root.unmount());
+    fixture.invoke.mockClear();
+    fixture.linkReading = { path: "relay", transport: "udp", rttMs: 480 };
+    root = createRoot(host);
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(await offerRoute("2")).toBeUndefined();
+    act(() => root.unmount());
+    fixture.invoke.mockClear();
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    fixture.iceTransportPolicy = false;
+    root = createRoot(host);
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(await offerRoute("3")).toBeUndefined();
+  });
+
+  it("keeps the relay the user picked even while the device link is direct", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await AsyncStorage.setItem("cindy.mobile.remote-desktop.route.v1.computer", "relay");
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<RemoteDesktopScreen />));
+    await act(async () => {});
+    await connect();
+    expect(await offerRoute("1")).not.toBe("direct");
+    await AsyncStorage.removeItem("cindy.mobile.remote-desktop.route.v1.computer");
+  });
+
+  it("keeps trying direct while the computer waits for screen recording, and again after retry", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "1", reason: "capture-pending" });
+    expect(await offerRoute("2")).toBe("direct");
+    await viewerMessage({ type: "fallback", attemptId: "2", reason: "transport" });
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      if (args[2][0].op === "offer") throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return original(...args);
+    });
+    expect(await offerRoute("3")).toBeUndefined();
+    expect(button("connect")).not.toBeNull();
+    fixture.invoke.mockImplementation(original);
+    await act(async () => button("connect").click());
+    await connect();
+    expect(await offerRoute("4")).toBe("direct");
+  });
+
+  it.each([
+    { refusal: "DESKTOP_CAPTURE_PENDING", reason: "host", nextRoute: "direct" },
+    { refusal: "DESKTOP_CAPTURE_PENDING", reason: "capture-pending", nextRoute: "direct" },
+    { refusal: "DESKTOP_CAPTURE_PENDING", reason: "connect-timeout", nextRoute: undefined },
+    { refusal: "DESKTOP_VIDEO_TIMEOUT", reason: "host", nextRoute: undefined },
+  ])("keeps the correct native video route after $refusal and $reason", async ({ refusal, reason, nextRoute }) => {
+    fixture.nativeMedia = fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "offer" && request.attemptId === "native-1") throw new Error(refusal);
+      return original(...args);
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const emitNative = (message: object) => act(async () => {
+      fixture.nativeMessage!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...message }) } });
+    });
+    const nativeOfferRoute = async (attemptId: string) => {
+      await emitNative({ type: "iceConfig", attemptId });
+      await emitNative({ type: "offer", attemptId, sdp: "offer" });
+      const offer = requests().findLast((request) => request.op === "offer" && request.attemptId === attemptId);
+      expect(offer).toBeDefined();
+      return offer?.iceRoute;
+    };
+    expect(await nativeOfferRoute("native-1")).toBe("direct");
+    expect(fixture.nativeReceive).toHaveBeenCalledWith(expect.objectContaining({
+      type: "fallback", epoch: "lease", attemptId: "native-1", retry: true,
+      capturePending: refusal === "DESKTOP_CAPTURE_PENDING",
+    }));
+    await emitNative({ type: "fallback", attemptId: "native-1", reason, retry: true });
+    expect(await nativeOfferRoute("native-2")).toBe(nextRoute);
+    await emitNative({ type: "fallback", attemptId: "native-2", reason: "host", retry: true });
+    expect(await nativeOfferRoute("native-3")).toBeUndefined();
+  });
+
+  it("sends a direct offer refused within two seconds once more after 0.6s", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    const original = fixture.invoke.getMockImplementation()!;
+    let offers = 0;
+    fixture.invoke.mockImplementation(async (...args) => {
+      if (args[2][0].op === "offer" && ++offers === 1) throw new Error("DESKTOP_VIDEO_BUSY");
+      return original(...args);
+    });
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    expect(requests().filter((r) => r.op === "offer")).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const sentOffers = requests().filter((r) => r.op === "offer");
+    expect(sentOffers).toHaveLength(2);
+    expect(sentOffers[1]).toEqual(sentOffers[0]);
+    expect(sent().filter((m) => m.type === "fallback" && m.attemptId === "1")).toEqual([]);
+    expect(sent()).toContainEqual(expect.objectContaining({ type: "answer", attemptId: "1" }));
   });
 
   it("starts connecting immediately when connectionRoute finishes loading last", async () => {
@@ -4179,7 +4352,7 @@ describe("remote desktop controls", () => {
             : finish(stored),
         );
         expect(requests().filter((r) => r.op === "start")).toEqual([
-          { op: "start", displayId: "display", lockOnExit: stored !== "false" },
+          { op: "start", displayId: "display", lockOnExit: stored === "true" },
         ]);
       } finally {
         read.mockRestore();

@@ -2,13 +2,20 @@ import { readLocalWorkerCreationSelection } from '../../../state/workerCreationP
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
+import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../newTaskTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
+import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { clearDraft, clearDraftAndNotify, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { beginLocalCapabilitiesRefresh, commitLocalCapabilitiesSnapshot } from '@/hooks/useAgentCapabilities';
+import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
+import { listOrcaTeamFavorites, saveOrcaTeamFavorite } from '@/state/orcaTeamFavorites';
 import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
@@ -17,6 +24,7 @@ import {
   readWorkerRolePrefs,
   setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
+  workerPermissionOverride,
   workerRoleOwnerKey,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
@@ -44,9 +52,21 @@ import {
   CreateWorkerPopover,
   isAbsoluteRemoteDir,
   parseExecutionDevices,
+  type CreateWorkerForm,
+  type CreateWorkerPopoverProps,
 } from '../CreateWorkerPopover';
+import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { readWorkerTeamDraftMemory, workerTeamDraftScope } from '../workerTeamDraftMemory';
+import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import { createOrcaEnableRequest } from '../orcaMemberCreation';
+import { createWorkerDraft } from '../workerFormDraft';
+import type { WorkerTeamDraft } from '../workerTeamDraft';
+import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
+import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
+import { clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 
 const mocks = vi.hoisted(() => ({
+  region: 'global',
   modelsByAgent: {
     codex: [] as Array<{
       id: string;
@@ -150,6 +170,11 @@ const mocks = vi.hoisted(() => ({
   modelGroupsLoaded: true,
 }));
 
+vi.mock('../../../../shared/brandRegion', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../shared/brandRegion')>(),
+  get CURRENT_CINDY_REGION() { return mocks.region; },
+}));
+
 vi.mock('@/features/model-groups/modelGroupsClient', () => ({
   useModelGroups: () => ({
     config: mocks.modelGroupsConfig,
@@ -231,9 +256,10 @@ vi.mock('react-i18next', () => ({
     (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
 
-vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {} }));
+vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { insertSystemCard: vi.fn(), forgetWindowSystemCard: vi.fn() } }));
 
-vi.mock('@/hooks/useAgentCapabilities', () => ({
+vi.mock('@/hooks/useAgentCapabilities', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useAgentCapabilities')>(),
   useAgentCapabilities: (agent: 'codex' | 'claude-code' | null, deviceId?: string) => ({
     ...(agent ? (mocks.capabilityReads.push({ agent, deviceId }), {}) : {}),
     capabilities: agent ? mocks.capabilitiesByAgent[agent] : null,
@@ -413,6 +439,7 @@ function installRemoteHost(kind: 'memoryHost' | 'oldHost', initial: WorkerCreati
 
 describe('CreateWorkerPopover', () => {
   beforeEach(() => {
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
     (window as unknown as { electronAPI: unknown }).electronAPI = { workerPrefsOwnerScopeKey };
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
@@ -440,10 +467,1464 @@ describe('CreateWorkerPopover', () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
     window.localStorage.clear();
     resetProviderModelMemoryForTest();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
+
+  it.each([
+    [false, 'global', '1', false],
+    [false, 'cn', '1', false],
+    [false, 'dev', undefined, false],
+    [false, 'dev', '1', true],
+    [true, 'global', undefined, false],
+    [true, 'global', '0', false],
+    [true, 'global', '1', true],
+  ] as const)('offers the team switch for the expected build (DEV %s, region %s, switch %s)', async (dev, region, flag, available) => {
+    vi.stubEnv('DEV', dev);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+    mocks.region = region;
+    onTestFinished(() => {
+      mocks.region = 'global';
+    });
+    await act(async () => { render(<CreateWorkerPopover
+      leadSessionId="lead"
+      open
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Task', onSubmit: vi.fn() }}
+    />); });
+    expect(Boolean(screen.queryByRole('radio', { name: 'orca.teamMode.team' }))).toBe(available);
+  });
+
+  it('opens the local add popover from the collaboration dialog with the keyboard and restores focus on Escape', async () => {
+    vi.stubEnv('DEV', true);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+      } },
+    };
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(<OrcaTeamEnableDialog
+      viewId="team-add-keyboard"
+      leadSessionId="lead"
+      leadName="Task"
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      eligible
+      open
+      onClose={onClose}
+      onCreate={vi.fn()}
+      enableFirst={createOrcaEnableRequest()}
+      onFirstCreated={vi.fn()}
+    />);
+    const single = screen.getByRole('radio', { name: 'orca.teamMode.single' });
+    expect(single.getAttribute('aria-checked')).toBe('true');
+    single.focus();
+    await user.keyboard('{ArrowRight}');
+
+    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
+    expect(screen.queryByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeNull();
+    expect(screen.getByRole('img', { name: 'Codex' }).getAttribute('title')).toBe('Codex');
+    expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
+    const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
+    const local = within(screen.getByRole('region', { name: 'orca.createWorker.thisComputer' }));
+    const add = local.getByRole('button', { name: 'orca.teamView.addMember' });
+    expect(add.getAttribute('aria-expanded')).toBe('true');
+    await waitFor(() => expect(picker.contains(document.activeElement)).toBe(true));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(document.activeElement).toBe(add));
+    expect(screen.queryByRole('dialog', { name: 'orca.teamView.addMember' })).toBeNull();
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('saves a team for the Lead composer before any session exists', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const getCollaborationSettings = vi.fn(async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }));
+    const enableOrca = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: { getCollaborationSettings } },
+    };
+    const submit = vi.fn(() => true);
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover
+      open
+      onClose={vi.fn()}
+      onCreate={onCreate}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit }}
+    />);
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentReview' });
+    await waitFor(() => expect(template.disabled).toBe(false));
+    await user.click(template);
+    expect(screen.getByText('orca.newTaskTeam.createTogether')).toBeTruthy();
+    const writeToLead = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(writeToLead.disabled).toBe(false));
+    await user.click(writeToLead);
+
+    expect(getCollaborationSettings).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'developer' }) }),
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer' }) }),
+    ], expect.objectContaining({ members: [expect.anything(), expect.anything()] }));
+    expect(enableOrca).not.toHaveBeenCalled();
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
+  function setNewTaskDialogueCapability(dialogue: boolean | null) {
+    commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), dialogue === null ? [] : [['codex', {
+      availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [],
+      supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: dialogue,
+    }]]);
+  }
+
+  function setUpNewTaskFavorites(owner: string, dialogue = true) {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    setDataOwnerGeneration(owner);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+      } },
+    };
+    setNewTaskDialogueCapability(dialogue);
+    onTestFinished(() => {
+      setNewTaskDialogueCapability(null);
+      setDataOwnerGeneration(null);
+    });
+  }
+
+  const pickNewTaskFavorite = async (name: string) => {
+    const favorite = await screen.findByRole<HTMLButtonElement>('button', { name });
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+  };
+
+  it.each([true, false])('honors the task host capability for a new-task favorite with an independent dialogue (%s)', async (supported) => {
+    const owner = 'new-task-dialogue-favorite';
+    setUpNewTaskFavorites(owner, supported);
+    expect((await saveOrcaTeamFavorite(owner, { name: 'Independent review', members: [
+      { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high', workerDialogue: true },
+    ] })).ok).toBe(true);
+    const submit = vi.fn(() => true);
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await pickNewTaskFavorite('Independent review');
+    await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    if (!supported) {
+      expect(send.disabled).toBe(true);
+      fireEvent.click(send);
+      expect(submit).not.toHaveBeenCalled();
+      return;
+    }
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    expect(submit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerDialogue: true }) }),
+    ], expect.anything());
+  });
+
+  it.each([true, false])('honors the task host capability when reopening an independent dialogue draft (%s)', async (supported) => {
+    setUpNewTaskFavorites('new-task-dialogue-draft', supported);
+    const submit = vi.fn(() => true);
+    const values = createWorkerDraft(false);
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'reviewer', values: {
+        ...values, selectedRole: 'reviewer', project: { ...values.project, target: { dialogue: true } },
+      } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
+    await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    await act(async () => {});
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    expect(send.disabled).toBe(!supported);
+    fireEvent.click(send);
+    if (supported) {
+      expect(submit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerDialogue: true }) }),
+      ], expect.anything());
+    } else {
+      expect(submit).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([false, null])('keeps a favorite dialogue selected when the open composer loses capability (%s)', async (capability) => {
+    const owner = 'new-task-favorite-dialogue-refresh';
+    setUpNewTaskFavorites(owner);
+    expect((await saveOrcaTeamFavorite(owner, { name: 'Independent review', members: [
+      { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high', workerDialogue: true },
+    ] })).ok).toBe(true);
+    const submit = vi.fn(() => true);
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit }} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await pickNewTaskFavorite('Independent review');
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+
+    act(() => setNewTaskDialogueCapability(capability));
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send);
+    expect(submit).not.toHaveBeenCalled();
+
+    act(() => setNewTaskDialogueCapability(true));
+    await waitFor(() => expect(send.disabled).toBe(false));
+    fireEvent.click(send);
+    expect(submit).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerDialogue: true }) }),
+    ], expect.anything());
+  });
+
+  it.each([true, false, null])('checks the remote task host before confirming a restored independent dialogue (%s)', async (supported) => {
+    setUpNewTaskFavorites('remote-new-task-dialogue');
+    mocks.capabilitiesByAgent['claude-code'] = supported === null ? null : {
+      ...mocks.capabilitiesByAgent['claude-code']!,
+      supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: supported,
+    };
+    Object.assign(window.electronAPI, {
+      deviceLink: { invoke: async (_device: string, channel: string) =>
+        channel === 'maker:collaboration-settings:get' ? { workerHardLimit: 5, workerSoftLimit: 3 } : null },
+    });
+    const submit = vi.fn(() => true);
+    const values = createWorkerDraft(false);
+    render(<CreateWorkerPopover open deviceId="remote-host" onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit, editDraft: {
+        members: [{ id: 'reviewer', values: {
+          ...values, selectedRole: 'reviewer', project: { ...values.project, target: { dialogue: true } },
+        } }],
+        pinnedDevices: [], customRoles: [],
+      } }} />);
+    await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    await act(async () => {});
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    expect(send.disabled).toBe(supported !== true);
+    expect(screen.getAllByText('orca.teamView.favorites.unavailable').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.saveNew' })).toBeNull();
+    fireEvent.click(send);
+    if (supported) {
+      expect(submit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerDialogue: true }) }),
+      ], expect.anything());
+    } else {
+      expect(submit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reopens the latest confirmed team after confirming changes on a different host', async () => {
+    const owner = 'new-task-confirmed-team-host';
+    setUpNewTaskFavorites(owner);
+    for (const name of ['Parked favorite', 'Active favorite', 'Editing favorite']) {
+      expect((await saveOrcaTeamFavorite(owner, { name, members: [
+        { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' },
+      ] })).ok).toBe(true);
+    }
+    Object.assign(window.electronAPI, {
+      deviceLink: { invoke: async (_device: string, channel: string) =>
+        channel === 'maker:collaboration-settings:get' ? { workerHardLimit: 5, workerSoftLimit: 3 } : null },
+    });
+    const submit = vi.fn();
+    function Composer() {
+      const [open, setOpen] = useState(true);
+      const [deviceId, setDeviceId] = useState<string>();
+      const [confirmed, setConfirmed] = useState<WorkerTeamDraft>({
+        members: [{ id: 'reviewer', values: { ...createWorkerDraft(false), selectedRole: 'reviewer' } }],
+        pinnedDevices: [], customRoles: [],
+      });
+      const reopen = (target?: string) => { setDeviceId(target); setOpen(true); };
+      return open ? <CreateWorkerPopover open deviceId={deviceId} onClose={() => setOpen(false)} onCreate={vi.fn()}
+        teamEnable={{ leadName: 'Lead', newTask: { draftKey: NEW_MAKER_DRAFT_KEY }, editDraft: confirmed, onSubmit: (members, draft) => {
+          submit(members);
+          setConfirmed(draft);
+          setOpen(false);
+          return true;
+        } }} /> : <>
+        <button onClick={() => reopen()}>Open local team</button>
+        <button onClick={() => reopen('remote-host')}>Open remote team</button>
+      </>;
+    }
+    const selectReviewerTask = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+      return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    };
+    const editTask = async (task: string) => fireEvent.change(await selectReviewerTask(), { target: { value: task } });
+    const saveTask = async () => {
+      const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+      await waitFor(() => expect(send.disabled).toBe(false));
+      fireEvent.click(send);
+    };
+    const expectSavedTask = (call: number, initialTask: string) => {
+      expect(submit).toHaveBeenNthCalledWith(call, [
+        expect.objectContaining({ form: expect.objectContaining({ initialTask }) }),
+      ]);
+    };
+    render(<Composer />);
+    await editTask('Parked blank task');
+    await pickNewTaskFavorite('Parked favorite');
+    await editTask('Parked favorite task');
+    await pickNewTaskFavorite('Active favorite');
+    await editTask('Task A');
+    await saveTask();
+    expectSavedTask(1, 'Task A');
+    fireEvent.click(screen.getByRole('button', { name: 'Open local team' }));
+    await pickNewTaskFavorite('Editing favorite');
+    await editTask('Task not yet parked');
+    expect(within(screen.getByRole('button', { name: 'Editing favorite' }))
+      .getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open remote team' }));
+    await editTask('Task B');
+    await saveTask();
+    expectSavedTask(2, 'Task B');
+    fireEvent.click(screen.getByRole('button', { name: 'Open local team' }));
+    await saveTask();
+    expectSavedTask(3, 'Task B');
+    fireEvent.click(screen.getByRole('button', { name: 'Open local team' }));
+    expect(within(await screen.findByRole('button', { name: 'Editing favorite' }))
+      .getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    expect(within(await screen.findByRole('button', { name: 'Parked favorite' }))
+      .getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    expect((await selectReviewerTask()).value).toBe('Parked blank task');
+    await pickNewTaskFavorite('Parked favorite');
+    expect((await selectReviewerTask()).value).toBe('Parked favorite task');
+    await pickNewTaskFavorite('Editing favorite');
+    expect((await selectReviewerTask()).value).toBe('Task not yet parked');
+  });
+
+  it.each(['sent', 'discarded', 'replaced after an owner change'] as const)('restores an edited favorite from the same new-task composer until it is %s', async (end) => {
+    const owner = 'new-task-parked-favorites';
+    const composerKey = NEW_MAKER_DRAFT_KEY;
+    setUpNewTaskFavorites(owner);
+    for (const [name, role] of [['Favorite A', 'reviewer'], ['Favorite B', 'developer']]) {
+      expect((await saveOrcaTeamFavorite(owner, { name, members: [
+        { role, agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' },
+      ] })).ok).toBe(true);
+    }
+
+    function Composer({ draftKey = composerKey }: { draftKey?: string }) {
+      const [open, setOpen] = useState(true);
+      const [confirmed, setConfirmed] = useState<WorkerTeamDraft>();
+      return <>
+        {!open && <button onClick={() => setOpen(true)}>Open team composer</button>}
+        {open && <CreateWorkerPopover open onClose={() => setOpen(false)} onCreate={vi.fn()} teamEnable={{
+          leadName: 'Lead', newTask: { draftKey }, editDraft: confirmed,
+          onSubmit: (_members, draft) => {
+            setConfirmed(draft);
+            setOpen(false);
+            return true;
+          },
+        }} />}
+      </>;
+    }
+    const selectReviewer = () => fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    const view = render(<Composer />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const selectDeveloper = () => fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentReview' });
+    await waitFor(() => expect(template.disabled).toBe(false));
+    fireEvent.click(template);
+    selectDeveloper();
+    fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+      target: { value: 'Keep this with the unsaved team' },
+    });
+    await pickNewTaskFavorite('Favorite A');
+    selectReviewer();
+    fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+      target: { value: 'Keep this with Favorite A' },
+    });
+    await pickNewTaskFavorite('Favorite B');
+    const favoriteA = () => screen.getByRole('button', { name: 'Favorite A' });
+    expect(within(favoriteA()).getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    const writeToLead = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await waitFor(() => expect(writeToLead.disabled).toBe(false));
+    fireEvent.click(writeToLead);
+    fireEvent.click(screen.getByRole('button', { name: 'Open team composer' }));
+    expect(within(favoriteA()).getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    await pickNewTaskFavorite('Favorite A');
+    selectReviewer();
+    expect(screen.getByDisplayValue('Keep this with Favorite A')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    selectDeveloper();
+    expect(screen.getByDisplayValue('Keep this with the unsaved team')).toBeTruthy();
+    await pickNewTaskFavorite('Favorite B');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+    view.rerender(<Composer key="other" draftKey="another-new-task" />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await pickNewTaskFavorite('Favorite A');
+    selectReviewer();
+    expect(screen.queryByDisplayValue('Keep this with Favorite A')).toBeNull();
+    view.rerender(<></>);
+    if (end === 'sent') clearDraftAndNotify(composerKey, { reason: 'sent' });
+    else if (end === 'discarded') discardDraft(composerKey);
+    else {
+      setDataOwnerGeneration('another-owner');
+      setDataOwnerGeneration(owner);
+    }
+    view.rerender(<Composer key="fresh" />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await pickNewTaskFavorite('Favorite A');
+    selectReviewer();
+    expect(within(favoriteA()).queryByText('orca.teamView.favorites.modified')).toBeNull();
+    expect(screen.queryByDisplayValue('Keep this with Favorite A')).toBeNull();
+  });
+
+  it('keeps an unavailable previous-host companion visible until the member is reconfigured', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      deviceLink: {
+        invoke: async (_device: string, channel: string) => {
+          if (channel === 'maker:collaboration-settings:get') return { workerHardLimit: 5, workerSoftLimit: 3 };
+          return null;
+        },
+      },
+    };
+    const submit = vi.fn(() => true);
+    const values = { ...createWorkerDraft(false), selectedBotKey: 'local:previous-bot' };
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover
+      open deviceId="host-b" onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{
+        leadName: 'Lead', newTask: { recheckMembers: new Set(['member']) },
+        editDraft: { members: [{ id: 'member', values }], pinnedDevices: [], customRoles: [] },
+        onSubmit: submit,
+      }}
+    />);
+
+    const member = await screen.findByRole('button', { name: 'orca.teamView.companionUnavailable' });
+    await user.click(member);
+    expect(screen.getByText('orca.newTaskTeam.recheckMember')).toBeTruthy();
+    const writeToLead = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    expect(writeToLead.disabled).toBe(true);
+    await user.click(writeToLead);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each(['remote', 'local'] as const)('recalculates a saved mixed team before saving on a %s host', async (target) => {
+    vi.stubEnv('DEV', true);
+    setDataOwnerGeneration('worker-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    mocks.capabilitiesByAgent['claude-code']!.supportsOrcaWorkerPermissionMode = true;
+    const newHostPermission = Promise.withResolvers<{ defaultMode: 'auto'; override: null }>();
+    const readLocalPermission = vi.fn(() => newHostPermission.promise);
+    const getCollaborationSettings = vi.fn(async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }));
+    const targetDeviceId = target === 'remote' ? 'host-b' : undefined;
+    const invoke = vi.fn(async (device: string, channel: string, _args: unknown[]) => {
+      if (channel === 'maker:worker-permission-preference') {
+        return device === 'host-a' ? { defaultMode: 'bypassPermissions', override: null } : newHostPermission.promise;
+      }
+      if (channel === 'maker:collaboration-settings:get') return getCollaborationSettings();
+      if (channel === 'maker:worker-roles:get') return { roles: [] };
+      return null;
+    });
+    Object.assign(window.electronAPI, {
+      deviceLink: { invoke },
+      workerPermissionPreference: readLocalPermission,
+      localDb: { orcaWorkflows: { getCollaborationSettings } },
+    });
+    const draft = {
+      members: (['developer', 'reviewer', 'tester'] as const).map((role, index) => ({
+        id: role,
+        values: {
+          ...createWorkerDraft(false),
+          selectedRole: role,
+          permissionChosen: index !== 1,
+          selectedWorkerPermissionMode: index === 0 ? 'auto' as const : 'bypassPermissions' as const,
+        },
+      })),
+      pinnedDevices: [],
+      customRoles: [],
+    };
+    const onSubmitA = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>().mockReturnValue(true);
+    const user = userEvent.setup();
+    const panel = render(<CreateWorkerPopover open deviceId="host-a" onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: draft, onSubmit: onSubmitA }}
+    />);
+    const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    await user.click(await screen.findByRole('button', { name: /^orca\.createWorker\.templates\.reviewer\.name/ }));
+    await waitFor(() => expect(screen.getByTestId('permission-selector').dataset.mode).toBe('bypassPermissions'));
+    await waitFor(() => expect(save().disabled).toBe(false));
+    await user.click(save());
+    const [members, savedDraft] = onSubmitA.mock.calls[0];
+    expect(members[1].form).toMatchObject({ followsWorkerPermissionDefault: true, workerPermissionMode: 'bypassPermissions' });
+    const savedTeam = { version: 1 as const, hostDeviceId: 'host-a', draft: savedDraft, members };
+    const recheckMembers = new Set(getNewTaskTeamMembersToRecheck(savedTeam, targetDeviceId ?? null));
+    const onSubmitB = vi.fn(() => true);
+    panel.rerender(<CreateWorkerPopover open deviceId={targetDeviceId} onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{
+        leadName: 'Lead',
+        newTask: {
+          recheckMembers,
+          recheckPermissionDefaults: members.some(({ id, form }) => recheckMembers.has(id) && hasWorkerPermissionSnapshot(form)),
+        },
+        editDraft: savedDraft,
+        onSubmit: onSubmitB,
+      }}
+    />);
+    expect(await screen.findByText('orca.newTaskTeam.recheckMember')).toBeTruthy();
+    expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
+    if (target === 'local') expect(readLocalPermission).toHaveBeenCalledOnce();
+    expect(save().disabled).toBe(true);
+    await user.click(save());
+    expect(onSubmitB).not.toHaveBeenCalled();
+    await act(async () => newHostPermission.resolve({ defaultMode: 'auto', override: null }));
+    await waitFor(() => expect(save().disabled).toBe(false));
+    await user.click(save());
+    expect(onSubmitB).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ id: 'developer', form: expect.objectContaining({ workerPermissionMode: 'auto' }) }),
+      expect.objectContaining({ id: 'reviewer', form: expect.objectContaining({ followsWorkerPermissionDefault: true, workerPermissionMode: 'auto' }) }),
+      expect.objectContaining({ id: 'tester', form: expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }) }),
+    ], expect.anything());
+    if (target === 'remote') {
+      expect(invoke.mock.calls).not.toContainEqual(['host-b', 'maker:worker-roles:apply', [
+        expect.objectContaining({ role: 'reviewer', permission: 'bypassPermissions' }),
+      ]]);
+    }
+  });
+
+  it('uses the Lead context to apply favorites through the team creation form', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const owner = 'team-favorites-entry';
+    setDataOwnerGeneration(owner);
+    vi.stubGlobal('navigator', {
+      locks: { request: async <T,>(_key: string, run: () => T) => run() },
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      setDataOwnerGeneration(null);
+    });
+    const inherited = { directory: '/lead', baseRepo: null, branch: null, exists: true };
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+        projectContext: async (_lead: string, directory?: string) => directory
+          ? { ...inherited, directory, exists: false }
+          : { selected: inherited, inherited, dialogue: false, projects: [] },
+      } },
+    };
+    const member = { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' } as const;
+    expect((await saveOrcaTeamFavorite(owner, { name: 'Release review', members: [member] })).ok).toBe(true);
+    expect((await saveOrcaTeamFavorite(owner, {
+      name: 'Removed project', members: [{ ...member, workingDir: '/removed' }],
+    })).ok).toBe(true);
+
+    const onSubmit = vi.fn(() => true);
+    const form = (supportsOrcaWorkerProject: boolean) => <CreateWorkerPopover
+      leadSessionId="lead"
+      open
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      teamEnable={{ leadName: 'Task', onSubmit }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true, capabilities: { supportsOrcaWorkerProject } }}
+    />;
+    const view = render(form(false));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.getAllByText('orca.teamView.favorites.unavailable').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Release review' })).toBeNull();
+
+    view.rerender(form(true));
+    const removed = await screen.findByRole('button', { name: 'Removed project' });
+    await waitFor(() => expect((removed as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.developmentTest' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
+    const start = () => screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
+    await waitFor(() => expect(start().disabled).toBe(false));
+
+    await act(async () => fireEvent.click(removed));
+    expect(start().disabled).toBe(true);
+    expect(document.getElementById(removed.getAttribute('aria-describedby')!)?.getAttribute('aria-label'))
+      .toBe('orca.teamView.favorites.invalid');
+    const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent)
+      .toBe('orca.teamView.favorites.fix.project');
+    fireEvent.click(start());
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const blank = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.blank' });
+    await waitFor(() => expect(blank.disabled).toBe(false));
+    fireEvent.click(blank);
+    expect(within(screen.getByTestId('worker-team-canvas')).getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).toBeTruthy();
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.save' });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    await act(async () => fireEvent.click(save));
+    expect(listOrcaTeamFavorites(owner)[0].members).toEqual([expect.objectContaining({ role: 'tester' })]);
+
+    const release = screen.getByRole('button', { name: 'Release review' }) as HTMLButtonElement;
+    await waitFor(() => expect(release.disabled).toBe(false));
+    await act(async () => fireEvent.click(release));
+    expect(release.getAttribute('aria-pressed')).toBe('true');
+    const restored = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    await waitFor(() => expect(restored.getAttribute('aria-describedby')).toBeNull());
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(start());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+      [expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', model: 'codex/gpt-5.5', effort: 'high' }) })],
+      expect.objectContaining({ members: [expect.objectContaining({ values: expect.objectContaining({ initialTask: '' }) })] }),
+    );
+  });
+
+  it('enables favorites for a local ACP Lead using the task computer snapshot', async () => {
+    vi.stubEnv('DEV', true);
+    const owner = 'local-acp-favorites';
+    setDataOwnerGeneration(owner);
+    vi.stubGlobal('navigator', {
+      locks: { request: async <T,>(_key: string, run: () => T) => run() },
+    });
+    const getCapabilities = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+      maker: { listAvailableAgents: async () => ['codex'], getCapabilities },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+      } },
+    };
+    onTestFinished(() => {
+      commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []);
+      vi.unstubAllGlobals();
+      setDataOwnerGeneration(null);
+    });
+    expect((await saveOrcaTeamFavorite(owner, {
+      name: 'Release review', members: [{ role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' }],
+    })).ok).toBe(true);
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }], supportsOrcaWorkerProject: true };
+
+    render(<OrcaTeamEnableDialog
+      viewId="acp-lead-view"
+      leadSessionId="lead"
+      leadName="ACP task"
+      leadModel={{ agent: 'acp', model: 'plugin-model', providerId: 'plugin' }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true }}
+      eligible
+      open
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      projectSelectionEnabled={false}
+      enableFirst={createOrcaEnableRequest()}
+      onFirstCreated={vi.fn()}
+    />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.queryByRole('button', { name: 'Release review' })).toBeNull();
+
+    act(() => {
+      commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), [['codex', {
+        availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], supportsOrcaWorkerProject: true,
+      }]]);
+    });
+    const favorite = await screen.findByRole('button', { name: 'Release review' }) as HTMLButtonElement;
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+    expect(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+    expect(favorite.getAttribute('aria-pressed')).toBe('true');
+    expect(getCapabilities).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded',
+    'cleared a different draft', 'edited after reopening', 'capabilities arrived while closed', 'edited favorite',
+  ])(
+    'restores only the matching draft after closing the collaboration dialog (%s)', async (scenario) => {
+      vi.stubEnv('DEV', true);
+      const owner = 'favorite-reopen-owner';
+      setDataOwnerGeneration(owner);
+      const capabilitiesArrivedWhileClosed = scenario === 'capabilities arrived while closed';
+      vi.stubGlobal('navigator', {
+        locks: { request: async <T,>(_key: string, run: () => T) => run() },
+      });
+      const worker = { id: 'worker', sessionId: 'worker-session', teamId: 'team', leadSessionId: 'lead', label: 'reviewer', status: 'idle' };
+      const enableOrca = vi.fn(async () => ({ workerId: worker.id, workerSessionId: worker.sessionId, dispatched: false }));
+      const onFirstCreated = vi.fn();
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        workerPrefsOwnerScopeKey,
+        orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+        maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
+        localDb: { orcaWorkflows: {
+          getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+          listWorkersByLeads: async () => ({ lead: enableOrca.mock.calls.length ? [worker] : [], other: [] }),
+          getByLeadSession: async () => null,
+        } },
+      };
+      const enableFavorites = () => commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), [['codex', {
+        availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], supportsOrcaWorkerProject: true,
+      }]]);
+      if (capabilitiesArrivedWhileClosed) commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []);
+      else enableFavorites();
+      onTestFinished(() => {
+        commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []);
+        vi.unstubAllGlobals();
+        setDataOwnerGeneration(null);
+        clearWorkerProjectionStore();
+      });
+      expect((await saveOrcaTeamFavorite(owner, {
+        name: 'Saved review', members: [{ role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' }],
+      })).ok).toBe(true);
+      const enableFirst = createOrcaEnableRequest();
+      function Harness({ lead = 'lead' }: { lead?: string }) {
+        const [open, setOpen] = useState(false);
+        return <>
+          <button onClick={() => setOpen(true)}>Open collaboration</button>
+          <OrcaTeamEnableDialog
+            viewId="favorites-reopen-view"
+            leadSessionId={lead}
+            leadName="Task"
+            leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+            favoritesContext={{ leadSessionId: lead, leadIsOnCurrentComputer: true }}
+            eligible
+            open={open}
+            onClose={() => setOpen(false)}
+            onCreate={vi.fn()}
+            projectSelectionEnabled={false}
+            enableFirst={enableFirst}
+            onFirstCreated={onFirstCreated}
+          />
+        </>;
+      }
+      const view = render(<Harness />);
+      const open = () => fireEvent.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      const switchToTeam = () => fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+      const close = () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+      const developer = () => screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+      open();
+      switchToTeam();
+      const draftScope = workerTeamDraftScope(getDataOwnerGeneration(), 'lead')!;
+      expect(readWorkerTeamDraftMemory(draftScope)).toEqual({});
+      if (capabilitiesArrivedWhileClosed) {
+        expect(screen.queryByRole('button', { name: 'Saved review' })).toBeNull();
+        const add = await screen.findByRole('button', { name: 'orca.teamView.addMember' });
+        await waitFor(() => expect(add.getAttribute('aria-expanded')).toBe('true'));
+        fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+      } else {
+        const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentTest' });
+        await waitFor(() => expect(template.disabled).toBe(false));
+        fireEvent.click(template);
+      }
+      const editedAfterReopening = scenario === 'edited after reopening';
+      if (editedAfterReopening) {
+        const tester = screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' });
+        fireEvent.click(within(tester.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+      }
+      fireEvent.click(developer());
+      fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+        target: { value: 'Keep this unsent task' },
+      });
+      if (capabilitiesArrivedWhileClosed) {
+        expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft).toBeUndefined();
+        close();
+        expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
+        act(() => { enableFavorites(); });
+        open();
+        fireEvent.click(developer());
+        expect(screen.getByDisplayValue('Keep this unsent task')).toBeTruthy();
+      }
+      if (editedAfterReopening) {
+        close();
+        open();
+        fireEvent.click(developer());
+        expect(screen.getByDisplayValue('Keep this unsent task')).toBeTruthy();
+        fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+          target: { value: 'Keep the new text too' },
+        });
+      }
+      const saved = await screen.findByRole('button', { name: 'Saved review' }) as HTMLButtonElement;
+      await waitFor(() => expect(saved.disabled).toBe(false));
+      await act(async () => fireEvent.click(saved));
+      expect(saved.getAttribute('aria-pressed')).toBe('true');
+      expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft?.length).toBeGreaterThan(0);
+      const editFavorite = scenario === 'edited favorite';
+      const selectReviewer = () => fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+      if (editFavorite) {
+        selectReviewer();
+        fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+          target: { value: 'Keep this task with the saved review' },
+        });
+      }
+      if (scenario === 'creation succeeded') {
+        const start = screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement;
+        await waitFor(() => expect(start.disabled).toBe(false));
+        fireEvent.click(start);
+        await waitFor(() => expect(onFirstCreated).toHaveBeenCalledTimes(1));
+        fireEvent.click(await screen.findByRole('button', { name: 'orca.teamProgress.done' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        open();
+        switchToTeam();
+        expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
+        return;
+      }
+      if (scenario === 'cleared a different draft') {
+        const reviewer = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+        fireEvent.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+        expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
+        expect(readWorkerTeamDraftMemory(draftScope).unsavedDraft?.length).toBeGreaterThan(0);
+      }
+      close();
+      expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
+
+      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft'
+        && !editedAfterReopening && !capabilitiesArrivedWhileClosed && !editFavorite) {
+        if (scenario === 'different Lead') view.rerender(<Harness lead="other" />);
+        else act(() => setDataOwnerGeneration(scenario === 'account changed' ? 'other-owner' : owner));
+        open();
+        switchToTeam();
+        expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
+        close();
+        if (scenario !== 'different Lead') return;
+        view.rerender(<Harness />);
+      }
+      open();
+      expect(screen.getByRole('button', { name: 'Saved review' }).getAttribute('aria-pressed'))
+        .toBe(scenario === 'cleared a different draft' ? 'false' : 'true');
+      if (editFavorite) {
+        selectReviewer();
+        expect(screen.getByDisplayValue('Keep this task with the saved review')).toBeTruthy();
+      }
+      const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }) as HTMLButtonElement;
+      await waitFor(() => expect(parked.disabled).toBe(false));
+      fireEvent.click(parked);
+      fireEvent.click(developer());
+      expect((screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }) as HTMLTextAreaElement).value)
+        .toBe(editedAfterReopening ? 'Keep the new text too' : 'Keep this unsent task');
+      expect(screen.getByText('orca.teamView.favorites.customized')).toBeTruthy();
+      if (editFavorite) {
+        const favorite = screen.getByRole<HTMLButtonElement>('button', { name: 'Saved review' });
+        expect(within(favorite).getByText('orca.teamView.favorites.modified')).toBeTruthy();
+        await act(async () => fireEvent.click(favorite));
+        selectReviewer();
+        expect(screen.getByDisplayValue('Keep this task with the saved review')).toBeTruthy();
+      }
+      if (scenario === 'same Lead') {
+        const canvas = within(screen.getByTestId('worker-team-canvas'));
+        for (const member of ['developer', 'tester']) {
+          const card = canvas.getByRole('button', { name: `orca.createWorker.templates.${member}.name` });
+          fireEvent.click(within(card.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+        }
+        expect(readWorkerTeamDraftMemory(draftScope)).toEqual({});
+        close();
+        open();
+        switchToTeam();
+        expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    'background', 'first rejected', 'capacity', 'state unavailable',
+    'uncertain ended here', 'uncertain ended elsewhere', 'uncertain still active', 'uncertain lookup failed',
+    'uncertain wrong team', 'uncertain wrong Lead', 'uncertain stopped on another device',
+    'uncertain first member', 'uncertain first member ended here',
+  ] as const)('keeps the team draft across modes and handles the real queue (%s)', async scenario => {
+    let workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
+    let blockBeforeWrite = false;
+    const uncertain = scenario.startsWith('uncertain');
+    const firstUncertain = scenario === 'uncertain first member' || scenario === 'uncertain first member ended here';
+    const firstWrite = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const add = (label: string) => {
+      const workerId = `worker-${label}`;
+      const workerSessionId = `session-${label}`;
+      workers = [...workers, { id: workerId, sessionId: workerSessionId, teamId: 'team', leadSessionId: 'lead', label, status: 'idle' }];
+      return { workerId, workerSessionId, dispatched: false };
+    };
+    const enableOrca = vi.fn(async (_id: string, { label }: { label: string }) => {
+      firstWrite.resolve();
+      await releaseFirst.promise;
+      if (scenario === 'first rejected' && enableOrca.mock.calls.length === 1) {
+        throw new Error('[WORKER_LIMIT_HARD_EXCEEDED] Member limit reached');
+      }
+      if (firstUncertain) {
+        add(label);
+        throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+      }
+      return add(label);
+    });
+    const createWorker = vi.fn(async ({ label }: { label: string }) => {
+      if (uncertain) throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+      return add(label);
+    });
+    const getByWorkerSession = vi.fn(async (_workerSessionId: string) => {
+      if (scenario === 'uncertain lookup failed') throw new Error('Team read failed');
+      return {
+        id: scenario === 'uncertain wrong team' ? 'another-team' : 'team',
+        leadSessionId: scenario === 'uncertain wrong Lead' ? 'another-lead' : 'lead',
+        status: scenario === 'uncertain still active' ? 'active' : 'completed',
+      };
+    });
+    const disableOrca = vi.fn(async () => { workers = []; return { ok: true }; });
+    const invokeRemote = vi.fn(async () => ({ ok: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      maker: { enableOrca, disableOrca, listAvailableAgents: async () => ['codex'] },
+      deviceLink: { invoke: invokeRemote },
+      localDb: { sessions: { list: async () => [] }, orcaWorkflows: {
+        getCollaborationSettings: async () => {
+          if (blockBeforeWrite && scenario === 'state unavailable') throw new Error('Settings unavailable');
+          return { workerHardLimit: blockBeforeWrite && scenario === 'capacity' ? 0 : 5, workerSoftLimit: 3 };
+        },
+        listWorkersByLeads: async () => ({ lead: workers }),
+        getByLeadSession: async () => null,
+        getByWorkerSession,
+        createWorker,
+      } },
+    };
+    const user = userEvent.setup();
+    const onCreateSingle = vi.fn();
+    const enable = createOrcaEnableRequest();
+    const viewId = 'lead-view';
+    let stopFromOtherView: () => Promise<boolean>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const { run, blockingRun } = useOrcaTeamEnableRun('lead', viewId);
+      const { requestStop } = useStopOrcaCollabWithoutNavigation({ leadSessionId: 'lead' });
+      stopFromOtherView = requestStop;
+      return <>
+        <button onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun, viewId) : setOpen(true)}>Open collaboration</button>
+        {run && <button onClick={() => orcaTeamEnableRuns.view(run, viewId)}>View progress</button>}
+        <OrcaTeamEnableDialog
+          viewId={viewId}
+          leadSessionId="lead"
+          leadName="Task"
+          leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+          open={open}
+          onClose={() => setOpen(false)}
+          onCreate={onCreateSingle}
+          projectSelectionEnabled={false}
+          enableFirst={enable}
+          onFirstCreated={vi.fn()}
+          eligible
+        />
+      </>;
+    }
+    onTestFinished(() => {
+      releaseFirst.resolve();
+      setDataOwnerGeneration(null);
+      clearWorkerProjectionStore();
+    });
+    render(<Harness />);
+    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' }).title).toBe('orca.teamMode.newHint');
+    expect(screen.getByTestId('orca-team-new-dot')).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.queryByTestId('orca-team-new-dot')).toBeNull();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'orca.teamView.developmentReview' }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+    const submit = await screen.findByRole('button', { name: 'orca.teamView.start' });
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    const task = screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' });
+    fireEvent.change(task, { target: { value: 'Review the local changes' } });
+    blockBeforeWrite = scenario === 'capacity' || scenario === 'state unavailable';
+    await user.click(submit);
+    if (blockBeforeWrite) {
+      const edit = await screen.findByRole('button', { name: 'orca.teamProgress.edit' });
+      expect(enableOrca).not.toHaveBeenCalled();
+      expect(createWorker).not.toHaveBeenCalled();
+      blockBeforeWrite = false;
+      await user.click(edit);
+      expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+      expect(screen.getByDisplayValue('Review the local changes')).toBeTruthy();
+      return;
+    }
+    await waitFor(() => expect(enableOrca).toHaveBeenCalledTimes(1));
+    await firstWrite.promise;
+    expect(createWorker).not.toHaveBeenCalled();
+    if (scenario === 'first rejected') {
+      await act(async () => { releaseFirst.resolve(); });
+      await user.click(await screen.findByRole('button', { name: 'orca.teamProgress.edit' }));
+      expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+      expect(enableOrca).toHaveBeenCalledTimes(1);
+      expect(createWorker).not.toHaveBeenCalled();
+      await waitFor(() => expect((screen.getByRole('button', { name: 'orca.teamView.start' }) as HTMLButtonElement).disabled).toBe(false));
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.start' }));
+      await waitFor(() => expect(createWorker).toHaveBeenCalledTimes(1));
+      await user.click(await screen.findByRole('button', { name: 'orca.teamProgress.done' }));
+      expect(enableOrca).toHaveBeenCalledTimes(2);
+      expect(onCreateSingle).not.toHaveBeenCalled();
+      return;
+    }
+    await user.click(screen.getByRole('button', { name: 'orca.teamProgress.background' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => { releaseFirst.resolve(); });
+    if (!firstUncertain) {
+      await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: 'lead', label: 'reviewer' })));
+    }
+    if (uncertain) {
+      await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+      expect(screen.queryByRole('button', { name: 'orca.teamProgress.edit' })).toBeNull();
+      expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
+      const endedHere = scenario === 'uncertain ended here' || scenario === 'uncertain first member ended here';
+      const endedElsewhere = scenario === 'uncertain ended elsewhere';
+      const stoppedOnAnotherDevice = scenario === 'uncertain stopped on another device';
+      if (endedHere) {
+        expect(workers).toHaveLength(1);
+        await act(async () => { expect(await stopFromOtherView()).toBe(true); });
+        expect(disableOrca).toHaveBeenCalledExactlyOnceWith('lead');
+        expect(workers).toHaveLength(0);
+      } else if (stoppedOnAnotherDevice) {
+        onTestFinished(() => {
+          remoteProjectsStore.__resetPinnedOriginsForTest();
+          __resetStickySessionOriginForTest();
+        });
+        await act(async () => {
+          remoteProjectsStore.pinSessionOrigin('other-device', 'lead');
+          expect(await stopFromOtherView()).toBe(true);
+        });
+        expect(invokeRemote).toHaveBeenCalledExactlyOnceWith('other-device', 'maker:session:disable-orca', ['lead']);
+        expect(disableOrca).not.toHaveBeenCalled();
+        expect(workers).toHaveLength(1);
+      }
+      if (endedElsewhere) workers = [];
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(getByWorkerSession).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const readsOriginalTeam = !endedHere && !firstUncertain && !stoppedOnAnotherDevice;
+      if (!readsOriginalTeam) expect(getByWorkerSession).not.toHaveBeenCalled();
+      else expect(getByWorkerSession).toHaveBeenCalledExactlyOnceWith('session-developer');
+
+      await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      if (endedHere || endedElsewhere) {
+        expect(screen.getByRole('radio', { name: 'orca.teamMode.team' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+        await user.click(screen.getByRole('button', { name: 'View progress' }));
+        await user.click(screen.getByRole('button', { name: 'orca.teamProgress.done' }));
+        await user.click(screen.getByRole('button', { name: 'View progress' }));
+      }
+      expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
+      expect(enableOrca).toHaveBeenCalledTimes(1);
+      expect(createWorker).toHaveBeenCalledTimes(firstUncertain ? 0 : 1);
+      expect(getByWorkerSession).toHaveBeenCalledTimes(readsOriginalTeam ? 1 : 0);
+      return;
+    }
+    workers = [];
+    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'View progress' }));
+    await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+    expect(screen.getAllByText('orca.teamProgress.status.created')).toHaveLength(2);
+    expect(enableOrca).toHaveBeenCalledTimes(1);
+    expect(onCreateSingle).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'all follow', 'all follow a Full access Lead', 'mixed with a Full access Lead',
+    'snapshot on enable', 'snapshot on append', 'conflict on a later member', 'conflict on the first member',
+  ] as const)('preserves the permissions shown in team setup (%s)', async scenario => {
+    const owner = 'team-permission-owner';
+    setDataOwnerGeneration(owner);
+    onTestFinished(() => {
+      setDataOwnerGeneration(null);
+      clearWorkerProjectionStore();
+    });
+    const fullAccessLead = scenario.includes('Full access Lead');
+    const leadMode = fullAccessLead ? 'bypassPermissions' : 'auto';
+    const originalPreference = fullAccessLead ? 'auto' : null;
+    setWorkerPermissionModePreference(originalPreference, owner);
+    const currentPreference = () => workerPermissionOverride(readWorkerCreationPrefs(), owner);
+    type Request = { label: string; workerPermissionMode?: OrcaWorkerPermissionMode; followsWorkerPermissionDefault?: true };
+    const created: { label: string; actual: OrcaWorkerPermissionMode }[] = [];
+    const workers: { id: string; sessionId: string; teamId: string; leadSessionId: string; label: string; status: 'idle' }[] = [];
+    const add = (request: Request) => {
+      const mode = request.workerPermissionMode;
+      const actual = mode ?? resolveDefaultOrcaWorkerPermissionMode(currentPreference(), leadMode);
+      if (mode) setWorkerPermissionModePreference(mode, owner);
+      created.push({ label: request.label, actual });
+      const workerId = `worker-${request.label}`;
+      const workerSessionId = `session-${request.label}`;
+      workers.push({ id: workerId, sessionId: workerSessionId, teamId: 'team', leadSessionId: 'lead', label: request.label, status: 'idle' });
+      return { workerId, workerSessionId, dispatched: false };
+    };
+    const enableOrca = vi.fn(async (_lead: string, request: Request) => add(request));
+    const createWorker = vi.fn(async (request: Request) => add(request));
+    const preference = vi.fn(async () => ({ defaultMode: 'bypassPermissions', override: currentPreference(), followsLeadPermissionDefault: true }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      workerPermissionPreference: preference,
+      maker: { enableOrca, listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [...workers] }),
+        getByLeadSession: async () => null,
+        createWorker,
+      } },
+    };
+    const enable = createOrcaEnableRequest();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <OrcaTeamEnableDialog
+        viewId="lead-permission-view"
+        leadSessionId="lead"
+        leadName="Task"
+        leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+        leadPermissionMode={leadMode}
+        open={open}
+        onClose={() => setOpen(false)}
+        onCreate={vi.fn()}
+        projectSelectionEnabled={false}
+        enableFirst={enable}
+        onFirstCreated={vi.fn()}
+        eligible
+      />;
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    const selectMember = (role: string) => user.click(screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` }));
+    const permission = () => screen.getByTestId('permission-selector');
+    const selectAuto = async (role: string) => {
+      await selectMember(role);
+      expect(permission().dataset.mode).toBe('bypassPermissions');
+      await user.click(permission());
+      expect(permission().dataset.mode).toBe('auto');
+    };
+    if (scenario === 'snapshot on enable' || scenario === 'conflict on the first member') {
+      await selectAuto('reviewer');
+    } else if (!scenario.startsWith('all follow')) {
+      await selectAuto('developer');
+    }
+    if (scenario.startsWith('snapshot')) {
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.addMember' }));
+      await user.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+      expect(permission().dataset.mode).toBe('bypassPermissions');
+      await user.click(permission());
+      await user.click(permission());
+      expect(permission().dataset.mode).toBe('bypassPermissions');
+    }
+    const submit = async () => {
+      const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+      await waitFor(() => expect(start.disabled).toBe(false));
+      await user.click(start);
+    };
+    if (scenario.startsWith('conflict')) {
+      const initialPrefs = localStorage.getItem('workerCreationPrefs');
+      await submit();
+      const conflict = await screen.findByText('orca.teamView.permissionConflict');
+      const role = scenario === 'conflict on the first member' ? 'developer' : 'reviewer';
+      const card = screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` });
+      expect(card.getAttribute('aria-describedby')).toBe(conflict.id);
+      expect(screen.queryByText('orca.teamProgress.title')).toBeNull();
+      expect(enableOrca).not.toHaveBeenCalled();
+      expect(createWorker).not.toHaveBeenCalled();
+      expect(localStorage.getItem('workerCreationPrefs')).toBe(initialPrefs);
+      await selectAuto(role);
+      expect(screen.queryByText('orca.teamView.permissionConflict')).toBeNull();
+      await submit();
+      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+      expect(created).toEqual([{ label: 'developer', actual: 'auto' }, { label: 'reviewer', actual: 'auto' }]);
+      return;
+    }
+
+    await submit();
+    await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+    const enableOptions = enableOrca.mock.calls[0]?.[1];
+    const reviewerOptions = createWorker.mock.calls.find(([request]) => request.label === 'reviewer')?.[0];
+    expect(enableOptions?.workerPermissionMode).toBe(scenario === 'snapshot on enable' ? 'bypassPermissions'
+      : scenario.startsWith('all follow') ? undefined : 'auto');
+    expect(reviewerOptions?.workerPermissionMode).toBe(scenario === 'snapshot on append' ? 'bypassPermissions'
+      : scenario === 'snapshot on enable' ? 'auto' : undefined);
+    if (scenario !== 'snapshot on enable') expect(reviewerOptions?.followsWorkerPermissionDefault).toBe(true);
+    expect(created).toEqual(expect.arrayContaining([
+      { label: 'developer', actual: scenario.startsWith('all follow') || scenario === 'snapshot on enable' ? 'bypassPermissions' : 'auto' },
+      { label: 'reviewer', actual: scenario === 'snapshot on enable' ? 'auto' : 'bypassPermissions' },
+    ]));
+    if (scenario.startsWith('snapshot')) {
+      expect(created).toHaveLength(3);
+      expect(created).toContainEqual({ label: 'developer-2', actual: 'bypassPermissions' });
+      expect(['auto', 'bypassPermissions']).toContain(currentPreference());
+    } else {
+      expect(created).toHaveLength(2);
+      expect(currentPreference()).toBe(scenario.startsWith('all follow') ? originalPreference : 'auto');
+    }
+  });
+
+  it.each([
+    'default task', 'adopted draft', 'existing attachment', 'draft edited', 'attachment added',
+    'browser comment', 'composer quote', 'background', 'background refresh failed', 'not dispatched',
+    'queued instruction', 'unknown delivery', 'missing outcome', 'two views',
+    'sidebar tab hidden', 'unrelated session', 'hidden before receipt',
+    'first member changes project with a default reviewer directory',
+    'first member changes project with an inferred reviewer directory',
+    'first member changes project with an explicit reviewer directory',
+    'first member selects the recorded directory',
+    'first member selects dialogue',
+    'first member selects the recorded directory and reviewer selects the source worktree',
+  ] as const)(
+    'finishes a companion team without losing an unsent draft or taking over the route (%s)', async scenario => {
+      const source = 'companion-team-source';
+      const initialTask = scenario === 'default task' ? 'orca.createWorker.companionDefaultContinueTask' : 'Use the original draft';
+      const text = plainTextToTiptapDoc(initialTask);
+      const attachment = {
+        id: 'attachment', name: 'notes.txt', path: '/notes.txt', ext: 'txt', size: 8, category: 'text' as const, mimeType: 'text/plain',
+      };
+      saveDraft(source, {
+        text,
+        quotes: scenario === 'composer quote' ? [{ text: 'This quote was not copied into the task' }] : undefined,
+        attachments: scenario === 'existing attachment' ? [attachment] : [],
+        browserComments: scenario === 'browser comment' ? [{
+          id: 'comment', markerNumber: 1, pageUrl: 'https://example.test', comment: 'Comment on the page',
+          target: {
+            kind: 'element', markerNumber: 1, point: { x: 8, y: 8 }, viewport: { width: 100, height: 100 },
+            region: null, selectedText: null, immediate: false, targetTag: null, targetLabel: null, targetRole: null,
+            targetSelector: null, targetPath: null, nearbyText: null, themeVariant: null, designBaseline: null,
+          },
+          screenshot: { ...attachment, name: 'screenshot.png', ext: 'png', category: 'image', mimeType: 'image/png' },
+        }] : undefined,
+      });
+      const firstWrite = Promise.withResolvers<string>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const onFirstCreated = vi.fn();
+      const firstRequest = vi.fn<(form: CreateWorkerForm) => void>();
+      const listSessions = vi.fn(async () => {
+        if (scenario === 'background refresh failed') throw new Error('Session list unavailable');
+        return [];
+      });
+      const actualLead = 'companion-team-lead';
+      const testsMemberProjects = scenario.startsWith('first member');
+      const firstSelectsDialogue = scenario === 'first member selects dialogue';
+      const usesSourceWorktree = scenario.startsWith('first member selects');
+      const explicitReviewerDirectory = scenario === 'first member changes project with an explicit reviewer directory'
+        || scenario === 'first member selects the recorded directory and reviewer selects the source worktree';
+      const sourceRecordedDirectory = usesSourceWorktree ? '/repo-a'
+        : scenario === 'first member changes project with an inferred reviewer directory' ? '/source-session' : '/repo-b';
+      const gitProject = (directory: string) => ({
+        directory, baseRepo: directory, branch: 'main', exists: true, dirty: false, isWorktree: false,
+      });
+      const sourceProject = usesSourceWorktree
+        ? { ...gitProject('/repo-b'), baseRepo: sourceRecordedDirectory, isWorktree: true }
+        : gitProject('/repo-b');
+      let reviewerWorkingDir: string | undefined;
+      const createWorker = vi.fn(async (request: { leadSessionId: string; workingDir?: string }) => {
+        if (scenario === 'two views') throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+        reviewerWorkingDir = request.workingDir ?? firstRequest.mock.calls[0]?.[0].workingDir ?? sourceRecordedDirectory;
+        return { workerId: 'second-worker', workerSessionId: 'second-worker-session', dispatched: false };
+      });
+      const queued = scenario === 'queued instruction';
+      const rejected = scenario === 'not dispatched';
+      const unknown = scenario === 'unknown delivery';
+      const dispatchOutcome = queued
+        ? { kind: 'session-dispatch', source: 'test', dispatched: true, wakeKind: 'queued' } as const
+        : rejected || unknown
+          ? {
+              kind: 'host-send', source: 'test', context: 'test', accepted: false,
+              code: rejected ? 'SEND_FAILED' : 'DELIVERY_UNKNOWN', message: 'First instruction was not confirmed',
+            } as const
+          : undefined;
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        workerPrefsOwnerScopeKey,
+        showOpenDirectoryDialog: async () => ({ canceled: false, path: '/repo-a' }),
+        maker: { listAvailableAgents: async () => ['codex'] },
+        localDb: { sessions: { list: listSessions }, orcaWorkflows: {
+          getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+          projectContext: async (_leadId: string, directory?: string) => directory
+            ? directory === sourceProject.directory ? sourceProject : gitProject(directory)
+            : {
+                recordedDirectory: sourceRecordedDirectory, inherited: sourceProject, selected: sourceProject, dialogue: false,
+                projects: [{ path: '/repo-b', name: 'Source project B', description: '', missing: false }],
+              },
+          listWorkersByLeads: async () => ({
+            [source]: [],
+            [actualLead]: [{
+              id: 'first-worker', sessionId: 'first-worker-session', teamId: 'team',
+              leadSessionId: actualLead, label: 'developer', status: 'idle',
+            }],
+          }),
+          getByLeadSession: async () => null,
+          createWorker,
+        } },
+      };
+      onTestFinished(() => {
+        releaseFirst.resolve();
+        clearDraft(source);
+        setDataOwnerGeneration(null);
+        clearWorkerProjectionStore();
+      });
+      const user = userEvent.setup();
+      function Harness({ viewVisible, currentSession }: { viewVisible: boolean; currentSession: string }) {
+        const [open, setOpen] = useState(true);
+        return <OrcaTeamEnableDialog
+          viewId="companion-view"
+          viewVisible={viewVisible}
+          leadSessionId={currentSession}
+          leadName="Companion"
+          leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+          companionLaunchContext={{ companionName: 'Companion', messageCount: 1, initialDraft: initialTask, latestTopic: null }}
+          companionDraftKey={source}
+          onCreate={vi.fn()}
+          open={open}
+          onClose={() => setOpen(false)}
+          projectSelectionEnabled={testsMemberProjects}
+          enableFirst={async ({ form, label }) => {
+            firstRequest(form);
+            firstWrite.resolve(form.initialTask);
+            await releaseFirst.promise;
+            return {
+              status: 'created', leadSessionId: actualLead, label, workerId: 'first-worker',
+              workerSessionId: 'first-worker-session',
+              dispatched: !queued && !rejected && !unknown && scenario !== 'missing outcome',
+              dispatchOutcome,
+            };
+          }}
+          onFirstCreated={onFirstCreated}
+          eligible
+        />;
+      }
+      function LeadPreview() {
+        const viewId = 'embedded-lead-view';
+        const { run } = useOrcaTeamEnableRun(actualLead, viewId);
+        return <>
+          {run && <button onClick={() => orcaTeamEnableRuns.view(run, viewId)}>View Lead progress</button>}
+          <OrcaTeamEnableDialog
+            viewId={viewId}
+            leadSessionId={actualLead}
+            leadName="Lead preview"
+            onCreate={vi.fn()}
+            open={false}
+            onClose={vi.fn()}
+            enableFirst={vi.fn()}
+            onFirstCreated={vi.fn()}
+            eligible={false}
+          />
+        </>;
+      }
+      const switchedView = scenario === 'sidebar tab hidden' || scenario === 'unrelated session' || scenario === 'hidden before receipt';
+      const renderViews = (viewVisible = true, currentSession = source) => <>
+        <Harness viewVisible={viewVisible} currentSession={currentSession} />
+        {(scenario === 'two views' || switchedView) && <LeadPreview />}
+      </>;
+      const { rerender } = render(renderViews());
+      await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+      await user.click(screen.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+      await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+      const start = await screen.findByRole('button', { name: 'orca.teamView.start' });
+      await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+      if (testsMemberProjects) {
+        const project = screen.getByRole('button', { name: 'orca.workerProject.label' });
+        await user.click(project);
+        if (firstSelectsDialogue) {
+          await user.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+        } else {
+          await user.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
+          await waitFor(() => expect(within(screen.getByRole('button', { name: 'orca.workerProject.label' })).getByText('repo-a')).toBeTruthy());
+        }
+        await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+      }
+      if (scenario !== 'default task') {
+        fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.companionGoalLabel' }), { target: { value: initialTask } });
+      }
+      if (explicitReviewerDirectory) {
+        await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+        const project = screen.getByRole('button', { name: 'orca.workerProject.label' });
+        await user.click(project);
+        await user.click(await screen.findByRole('button', { name: 'Source project B' }));
+        await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+      }
+      await user.click(start);
+      expect(await firstWrite.promise).toBe(initialTask);
+      if (scenario === 'draft edited') saveDraft(source, { text: plainTextToTiptapDoc('A newer draft'), attachments: [] });
+      if (scenario === 'attachment added') saveDraft(source, { text, attachments: [attachment] });
+      const clickedBackground = scenario === 'background' || scenario === 'background refresh failed';
+      const hiddenBeforeReceipt = scenario === 'hidden before receipt';
+      if (clickedBackground) {
+        await user.click(screen.getByRole('button', { name: 'orca.teamProgress.background' }));
+      } else if (hiddenBeforeReceipt) {
+        expect(screen.getByRole('dialog')).toBeTruthy();
+        rerender(renderViews(false));
+        expect(screen.queryByRole('dialog')).toBeNull();
+      }
+      const expectedDraft = getDraft(source);
+      await act(async () => { releaseFirst.resolve(); });
+      if (testsMemberProjects) {
+        expect(firstRequest).toHaveBeenCalledTimes(1);
+        const [firstForm] = firstRequest.mock.calls[0];
+        if (usesSourceWorktree) expect(firstForm).not.toHaveProperty('workingDir');
+        else expect(firstForm.workingDir).toBe('/repo-a');
+        expect(firstForm.workerDialogue).toBe(firstSelectsDialogue ? true : undefined);
+        await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: actualLead })));
+        if (explicitReviewerDirectory) expect(createWorker.mock.calls[0]?.[0].workingDir).toBe('/repo-b');
+        else expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty('workingDir');
+        expect(reviewerWorkingDir).toBe(explicitReviewerDirectory ? '/repo-b' : '/repo-a');
+      }
+      if (scenario === 'two views') {
+        await screen.findByText('orca.teamProgress.status.uncertain');
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'View Lead progress' }));
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
+      }
+      if (switchedView) {
+        if (!hiddenBeforeReceipt) {
+          await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+          if (scenario === 'sidebar tab hidden') rerender(renderViews(false));
+          else rerender(renderViews(true, 'unrelated-task'));
+        }
+        expect(screen.queryByRole('dialog')).toBeNull();
+        rerender(renderViews());
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await user.click(screen.getByRole('button', { name: 'View Lead progress' }));
+        expect(await screen.findAllByText('orca.teamProgress.status.created')).toHaveLength(2);
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+      }
+      if (clickedBackground || hiddenBeforeReceipt) {
+        expect(onFirstCreated).not.toHaveBeenCalled();
+        expect(listSessions).toHaveBeenCalledOnce();
+      } else {
+        expect(onFirstCreated).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ leadSessionId: actualLead }),
+          expect.objectContaining({ initialTask }),
+        );
+        expect(screen.getAllByText('orca.teamProgress.status.created').length).toBeGreaterThan(0);
+        expect(Boolean(screen.queryByText('orca.teamProgress.initialInstructionNotSent'))).toBe(rejected);
+        expect(Boolean(screen.queryByText('orca.teamProgress.initialInstructionUnconfirmed'))).toBe(
+          unknown || scenario === 'missing outcome',
+        );
+      }
+      const adoptedDraft = scenario === 'adopted draft' || scenario === 'two views'
+        || scenario === 'sidebar tab hidden' || scenario === 'unrelated session' || testsMemberProjects;
+      expect(getDraft(source)).toEqual(adoptedDraft ? undefined : expectedDraft);
+    },
+  );
 
   it('submits a plugin engine Worker only when plugin engines are offered, and a built-in pick replaces it', async () => {
     const onCreate = vi.fn();
@@ -3846,13 +5327,19 @@ describe('local Worker project selection', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
   });
 
-  function ProjectForm({ onCreate }: { onCreate: (fields: unknown) => void }) {
+  function ProjectForm({ onCreate, panel }: { onCreate: (fields: unknown) => void; panel?: boolean }) {
     const selection = useWorkerProjectSelection(true, 'lead', true);
     return <>
-      <WorkerProjectField selection={selection} disabled={false} />
+      <WorkerProjectField selection={selection} disabled={false} panel={panel} />
       <button disabled={!selection.ready} onClick={() => onCreate(selection.fields)}>Create</button>
     </>;
   }
+  it('uses the same localized worktree label for the project panel heading and branch picker', async () => {
+    render(<Tooltip.Provider><ProjectForm onCreate={vi.fn()} panel /></Tooltip.Provider>);
+    const worktreeLabel = 'ccAgent.sidebar.taskInfo.worktree';
+    expect(await screen.findByText(worktreeLabel)).toBeTruthy();
+    expect(screen.getByRole('button', { name: worktreeLabel })).toBeTruthy();
+  });
   it('explains a missing directory before non-Git details and keeps creation disabled', async () => {
     const missing = {...project, directory: '/gone', baseRepo: null, branch: null, exists: false};
     projectContext.mockResolvedValue({...context, selected: missing});

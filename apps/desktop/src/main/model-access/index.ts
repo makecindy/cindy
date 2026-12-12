@@ -1,9 +1,13 @@
+import { createModelAccessRotate } from './rotateCore.js';
 import { createRealtimeVoiceGuides } from './realtimeVoiceGuides.js';
 import { cloudQuotaOwnerKey, noteQuotaCredentialStatus, setQuotaCredentialStatusReader } from './quotaCredentialState.js';
 import { createByokCache } from './byokCache.js';
 import { byokSnapshotSecretIo } from '../secrets/providerSecretStore.js';
+import { createWindowGhostInstallConsentPrompt, republishGhostRoster } from '../cindy-brain/index.js';
+import type { IpcMainInvokeEvent } from 'electron';
 import { registerByokIpc } from './byokIpc.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { getPluginMarketService } from '../plugin-market/service.js';
 import { createByokRuntime } from './byokRuntime.js';
 import { broadcastReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
@@ -12,6 +16,7 @@ import { isProviderDisabled } from '@cindy/model-providers';
 import { createLogger } from '../logger.js';
 import * as authManager from '../authManager.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { runByokAction } from './byokAction.js';
 import { isExternalOrganizationByokUser } from './organizationManaged.js';
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -555,6 +560,16 @@ export function initModelAccess(): void {
       log.info('Cindy Auto changed in the enterprise pool directory; refreshing Cindy AI models');
       scheduleModelsSync();
     },
+    () => {
+      if (!authManager.isPassiveSharedUserDataInstance()) {
+        void getPluginMarketService().reconcileByokBindings().catch(() => log.warn('BYOK Plugin reconciliation failed'));
+      }
+    },
+    () => {
+      if (!isAppSessionBoundaryPending() && !authManager.isPassiveSharedUserDataInstance()) {
+        republishGhostRoster({ projectionOnly: true });
+      }
+    },
   );
   onXdCindyAutoModelsChanged = () => scheduleByokSync(byok, true);
 
@@ -607,9 +622,11 @@ export function initModelAccess(): void {
   ipcMain.handle('model-access:get-status', () => getModelAccessStatus());
   const byokControl = {
     getStatus: () => byok.getStatus(),
-    sync: () => {
+    retryBinding: (pluginId: string, event: IpcMainInvokeEvent) => getPluginMarketService().retryByokBinding(pluginId, createWindowGhostInstallConsentPrompt(event.sender)),
+    sync: async () => {
+      const scope = activeOwnerScopeKey();
       lastByokSyncStartedAt = Date.now();
-      return byok.sync();
+      return await byok.sync() && activeOwnerScopeKey() === scope && !isAppSessionBoundaryPending();
     },
   };
   registerByokIpc(ipcMain, byokControl, assertTrustedAppRendererEvent);
@@ -620,16 +637,10 @@ export function initModelAccess(): void {
     }
     return statusWithAccountTier(await sync.retry());
   };
-  const rotate = async (): Promise<ModelAccessStatus> => {
-    if (!getAppCapabilities().canUseCindyGateway) {
-      throwIpcError('PERMISSION_DENIED', 'Cindy AI requires a Cindy account.');
-    }
-    try {
-      return statusWithAccountTier(await sync.rotate());
-    } catch (err) {
-      mapServerError(err);
-    }
-  };
+  const rotate = createModelAccessRotate({
+    canUseGateway: () => getAppCapabilities().canUseCindyGateway,
+    rotate: () => sync.rotate(), statusWithAccountTier, mapServerError,
+  });
   ipcMain.handle('model-access:retry', retry);
   ipcMain.handle('model-access:rotate', rotate);
   cloudControl = {
@@ -637,10 +648,7 @@ export function initModelAccess(): void {
     retry,
     rotate,
     byokStatus: byokControl.getStatus,
-    byokRetry: async () => {
-      await byokControl.sync();
-      return byokControl.getStatus();
-    },
+    byokRetry: () => runByokAction(byokControl, 'retry'),
   };
 }
 

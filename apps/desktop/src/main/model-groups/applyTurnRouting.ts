@@ -154,7 +154,10 @@ export function describeModelGroupTurnSwitchCause(
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
-  return translate('modelGroups.turnSwitch.sourceDisabled').replaceAll('{{source}}', detail?.source ?? '');
+  const key = detail?.usesCredits
+    ? 'modelGroups.turnSwitch.sourceDisabledCredits'
+    : 'modelGroups.turnSwitch.sourceDisabled';
+  return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
 function describeSwitchReason(
@@ -162,7 +165,10 @@ function describeSwitchReason(
   decision: ModelGroupTurnDecisionSwitch,
 ): string {
   if (decision.cause === 'source-disabled' && ports.describeCause) {
-    return ports.describeCause(decision.cause, { source: decision.fromSource ?? decision.groupName });
+    return ports.describeCause(decision.cause, {
+      source: decision.fromSource ?? decision.groupName,
+      ...(decision.usesCredits ? { usesCredits: true } : {}),
+    });
   }
   return `${decision.fromLabel} → ${ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause]}`;
 }

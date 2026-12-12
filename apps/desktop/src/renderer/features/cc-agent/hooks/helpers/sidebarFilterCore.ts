@@ -165,20 +165,39 @@ export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks
   return 'all';
 }
 
+const CREATORS_STORAGE_VERSION = 3;
+
+function parseCreatorKeys(value: unknown): FilterCreators {
+  if (!Array.isArray(value)) return 'all';
+  const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
+  return keys.length ? keys : 'all';
+}
+
 export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterCreators {
   const raw = readSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId);
   if (!raw) return 'all';
   try {
-    const value: unknown = JSON.parse(raw);
-    if (value === 'none') return 'none';
-    if (!Array.isArray(value)) return 'all';
-    const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
-    return keys.length ? keys : 'all';
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as { version?: unknown; value?: unknown };
+      if (record.version === CREATORS_STORAGE_VERSION) {
+        if (record.value === 'all' || record.value === 'none') return record.value;
+        return parseCreatorKeys(record.value);
+      }
+      if (record.value === 'all' || record.value === 'none') return 'all';
+      return parseCreatorKeys(record.value);
+    }
+    if (parsed === 'none' || parsed === 'all') return 'all';
+    return parseCreatorKeys(parsed);
   } catch { return 'all'; }
 }
 
 export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
-  writeSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId, JSON.stringify(value));
+  writeSidebarOwnerStorage(
+    sidebarModeKey(CREATORS_KEY, mode),
+    ownerId,
+    JSON.stringify({ version: CREATORS_STORAGE_VERSION, value }),
+  );
   notifySidebarFilterChange();
 }
 
@@ -549,7 +568,7 @@ export function sidebarNarrowFilterCount(filter: {
 }
 
 export function sidebarHideCount(filter: {
-  creators: FilterCreators;
+  creators?: FilterCreators;
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;

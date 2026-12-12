@@ -147,6 +147,7 @@ test('native terminal SSE only replays and streams the requested owner', { timeo
     'x-cindy-host-owner': 'owner-a',
     'x-cindy-host-owner-generation': '3',
   };
+  const failure = events.publish({ type: 'message_created', sessionAction: true, ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 }, sessionId: 'shared-task', messageId: 'private-failure' });
   const old = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
   const current = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
   const response = await fetch(`${base}/events?since=0`, { headers });
@@ -158,6 +159,7 @@ test('native terminal SSE only replays and streams the requested owner', { timeo
     assert.equal(done, false);
     text += decoder.decode(value, { stream: true });
   }
+  assert.ok(!text.includes('private-failure') && text.includes(`id: ${failure.seq}\ndata: {"type":"host_event_hidden","seq":${failure.seq}}`));
   assert.equal(text.includes('"chunk":"old"'), false);
   assert.equal(text.includes('"chunk":"current"'), true);
   assert.ok(text.includes(`id: ${old.seq}\ndata: {"type":"host_event_hidden","seq":${old.seq}}`));

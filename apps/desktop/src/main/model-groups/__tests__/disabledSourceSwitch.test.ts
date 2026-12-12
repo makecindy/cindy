@@ -41,6 +41,7 @@ vi.mock('../sessionBindings.js', async (importOriginal) => {
 });
 
 const NOW = 1_700_000_000_000;
+const EXHAUSTED_WINDOW = { usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 7 * 24 * 3_600_000 };
 const ROUTE_ID = 'src:openai-gpt';
 const SELECTION = { type: 'route' as const, id: ROUTE_ID };
 
@@ -228,6 +229,45 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision.target).toMatchObject({ providerId: 'openai', agentDeviceId: 'share:peer' });
   });
 
+  it.each([
+    { hasImages: true, excludeVision: false, expected: 'openai-vision' },
+    { hasImages: false, excludeVision: false, expected: 'openai-b' },
+    { hasImages: true, excludeVision: true, expected: 'openai-b' },
+  ])('selects $expected from credits alternatives with images=$hasImages and vision excluded=$excludeVision', async ({
+    hasImages, excludeVision, expected,
+  }) => {
+    const vision: ModelGroupCandidate = { ...LOCAL_B, providerId: 'openai-vision' };
+    const route = autoRoute('order', [{ ...LOCAL_A, off: true }, { ...LOCAL_B, allowCredits: true }, { ...vision, allowCredits: true }], { autoSwitch: false });
+    const { deps, resolver, recordDecision } = setup(route, {
+      facts: (candidate) => ({
+        acceptsImage: candidate.providerId === vision.providerId,
+        windows: [EXHAUSTED_WINDOW],
+        credits: true,
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(
+      deps(modelGroupCandidateKey(LOCAL_A)),
+      's1',
+      CURRENT,
+      { hasImages, ...(excludeVision ? { excludedCandidateKeys: new Set([modelGroupCandidateKey(vision)]) } : {}) },
+    ));
+    expect(decision).toMatchObject({ cause: 'source-disabled', target: { providerId: expected } });
+    expect(resolver.commit(decision.decisionId!)).toBe(true);
+    expect(recordDecision).toHaveBeenCalledWith(SELECTION, expect.objectContaining({ why: 'creditsFallback' }));
+  });
+
+  it.each([true, false])('keeps credits without opt-in out of automatic switches when the current source is disabled=%s', async (disabled) => {
+    const route = autoRoute('order', [{ ...LOCAL_A, off: disabled }, LOCAL_B]);
+    const { deps } = setup(route, {
+      facts: (candidate) => ({
+        windows: [EXHAUSTED_WINDOW],
+        ...(candidate.providerId === LOCAL_B.providerId ? { credits: true } : {}),
+      }),
+    });
+    expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
+      .toEqual({ action: 'keep', reason: 'no-alternative' });
+  });
+
   it('moves an image message to a source without image support when the image-capable alternative has no quota left', async () => {
     const vision: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai-vision', model: 'gpt' };
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, vision, LOCAL_B], { autoSwitch: false }), {
@@ -263,6 +303,18 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     });
     expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
       .toEqual({ action: 'keep', reason: 'no-alternative' });
+  });
+
+  it('keeps an enabled source that used up its quota when the only alternative has credits', async () => {
+    const route = autoRoute('weighted', [LOCAL_A, LOCAL_B]);
+    const { deps } = setup(route, {
+      facts: (candidate) => ({
+        windows: [EXHAUSTED_WINDOW],
+        ...(candidate.providerId === LOCAL_B.providerId ? { credits: true } : {}),
+      }),
+    });
+    await expect(evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
+      .resolves.toEqual({ action: 'keep', reason: 'no-alternative' });
   });
 
   it('leaves a source that dropped out of the route alone when automatic switching is off', async () => {
@@ -348,6 +400,7 @@ describe('applying a disabled-source switch before sending', () => {
 
   const translate = (key: string) => ({
     'modelGroups.turnSwitch.sourceDisabled': 'turned off {{source}}, moved',
+    'modelGroups.turnSwitch.sourceDisabledCredits': 'turned off {{source}}, moved, this session is using credits',
   } as Record<string, string>)[key] ?? key;
 
   function ports(decision: ModelGroupTurnDecision, applied = true) {
@@ -382,6 +435,39 @@ describe('applying a disabled-source switch before sending', () => {
     }), expect.any(String));
   });
 
+  it('switches to the sole credits source and writes a note even when automatic switching is off', async () => {
+    const route = autoRoute('weighted', [{ ...LOCAL_A, off: true }, { ...LOCAL_B, allowCredits: true }], { autoSwitch: false });
+    const { deps } = setup(route, {
+      facts: (candidate) => candidate.providerId === LOCAL_B.providerId
+        ? { windows: [EXHAUSTED_WINDOW], credits: true }
+        : {},
+    });
+    const routingDeps = deps(modelGroupCandidateKey(LOCAL_A));
+    const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(switchDecision);
+    value.evaluateTurnRouting = (id, current, turn) => evaluateModelGroupBeforeSend(routingDeps, id, current, turn);
+
+    await expect(runModelGroupBeforeSend(value, 's1')).resolves.toMatchObject({ switched: true });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: LOCAL_B.providerId,
+      routeChangeAttribution: { by: 'model-group', reason: 'source-disabled' },
+    }));
+    expect(commitRoutePick).toHaveBeenCalledWith(expect.any(String));
+    expect(writeSwitchNote).toHaveBeenCalledWith('s1', expect.objectContaining({
+      pluginName: 'OpenAI Auto',
+      outcome: 'routed',
+      modelName: 'GPT · openai-b',
+      reason: 'turned off OpenAI Auto, moved, this session is using credits',
+    }), expect.any(String));
+  });
+
+  it('keeps the reason for a credits pick made for a different switch cause', async () => {
+    const { value, writeSwitchNote } = ports({ ...switchDecision, cause: 'preflight-unavailable', usesCredits: true });
+    await expect(runModelGroupBeforeSend(value, 's1')).resolves.toMatchObject({ switched: true });
+    expect(writeSwitchNote).toHaveBeenCalledWith('s1', expect.objectContaining({
+      reason: 'GPT · openai-a → modelGroups.turnSwitch.preflightUnavailable',
+    }), expect.any(String));
+  });
+
   it('does not count the pick when the switch does not land', async () => {
     const { value, commitRoutePick, writeSwitchNote } = ports(switchDecision, false);
     await expect(runModelGroupBeforeSend(value, 's1')).resolves.toEqual({ switched: false });
@@ -410,11 +496,41 @@ describe('applying a disabled-source switch before sending', () => {
     const en = createMainI18n(() => ['en']);
     expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', { source: 'OpenAI-Codex' }))
       .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically');
+    const credits = { source: 'OpenAI-Codex', usesCredits: true } as const;
+    expect(describeModelGroupTurnSwitchCause((key) => zh.t(key), 'source-disabled', credits))
+      .toBe('你在智能路由里关掉了 OpenAI-Codex，已自动换来源，这次用的是 credits');
+    expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', credits))
+      .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically. This session is using credits');
   });
 
   it('keeps the existing wording for the other causes', () => {
     expect(describeModelGroupTurnSwitchCause(translate, 'preflight-unavailable')).toBe('modelGroups.turnSwitch.preflightUnavailable');
     expect(describeModelGroupTurnSwitchCause(translate, 'image-input')).toBe('modelGroups.turnSwitch.imageInput');
     expect(describeModelGroupTurnSwitchCause(translate, 'cache-expired')).toBe('modelGroups.turnSwitch.cacheExpired');
+  });
+});
+
+describe('revisiting a long native conversation', () => {
+  it.each([
+    { native: true, urgency: 0.78, expected: LOCAL_B },
+    { native: false, urgency: 0.78, expected: OTHER_ENGINE },
+    { native: true, urgency: 0.52, expected: OTHER_ENGINE },
+    { native: true, urgency: 2.99, expected: LOCAL_B },
+  ])('uses the same Harness for comparable alternatives (native=$native, urgency=$urgency)', async ({ native, urgency, expected }) => {
+    const { deps } = setup(autoRoute('expiring', [LOCAL_A, OTHER_ENGINE, LOCAL_B]), {
+      facts: candidate => ({
+        contextWindow: 100_000,
+        inner: {
+          limited: false, fiveHourTight: candidate === LOCAL_A, headroom: 50,
+          urgency: candidate === OTHER_ENGINE ? (urgency > 2 ? 3 : 0.8) : urgency,
+        },
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: native ? 'native' : null,
+      contextTokens: 65_000, lastTurnEndedAt: NOW - 25 * 3_600_000,
+    }));
+    expect(decision.cause).toBe('cache-expired');
+    expect(targetKey(decision)).toBe(modelGroupCandidateKey(expected));
   });
 });

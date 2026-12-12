@@ -29,9 +29,10 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-export async function renameAtomicFile(tmpPath: string, targetPath: string): Promise<void> {
+export async function renameAtomicFile(tmpPath: string, targetPath: string, beforeRename?: () => void): Promise<void> {
   const maxRetries = process.platform === 'win32' ? WIN_RENAME_RETRY_DELAYS_MS.length : 0;
   for (let attempt = 0; ; attempt++) {
+    beforeRename?.();
     try {
       await fsp.rename(tmpPath, targetPath);
       return;

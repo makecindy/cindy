@@ -573,12 +573,28 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return projected.flatMap(item => item.status === 'fulfilled' ? [item.value] : []);
   }, failed => { if (listRead === failed) listRead = undefined; })).promise;
 
-  async function readDesktopRoster(read: ChatRequest) {
+  async function readDesktopRoster(
+    read: ChatRequest,
+    rosterCurrent: () => boolean,
+    activeExec: typeof execution,
+    sessionRoomIds: () => readonly string[],
+  ) {
     const person = await readIdentity(read, false);
     const desktopCapabilities = chatGroupCapabilities(person.me);
     const visibility = createConversationListState();
     if (desktopCapabilities.supportsListRemoval) await visibility.sync(read);
-    return { person, desktopCapabilities, rooms: await listRooms(read, room => !visibility.hidden(room.id), true) };
+    const candidates = activeExec?.current() ? await activeExec.collectLocalCloudRoomIds(sessionRoomIds()).catch(() => []) : [];
+    const joinedRoomIds = new Set<string>();
+    const dissolvedRoomIds = new Set<string>();
+    const rooms = await listRooms(read, room => {
+      joinedRoomIds.add(room.id);
+      if (room.dissolved_at) dissolvedRoomIds.add(room.id);
+      return !visibility.hidden(room.id);
+    }, true);
+    if (candidates.length && execution === activeExec && activeExec?.current() && rosterCurrent()) {
+      void activeExec.reconcileRooms(candidates, joinedRoomIds, dissolvedRoomIds, id => visibility.hidden(id), rosterCurrent).catch(() => {});
+    }
+    return { person, desktopCapabilities, rooms };
   }
 
   async function readDesktopList(): Promise<DesktopGroupList> {
@@ -599,13 +615,20 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         throw error;
       }
     };
-    const roster = fresh(desktopRosterRead) ?? (desktopRosterRead = startRead(() => {
-      desktopSummaryReads.clear();
-      return readDesktopRoster(read);
-    }, failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; })).promise;
-    const { person, desktopCapabilities, rooms } = await roster;
     const activeExec = execution?.current() ? execution : undefined;
     const sharedAssistantIds = activeExec?.createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
+    let roster = fresh(desktopRosterRead);
+    if (!roster) {
+      desktopSummaryReads.clear();
+      const entry: NonNullable<typeof desktopRosterRead> = startRead(
+        () => readDesktopRoster(read, () => current() && desktopRosterRead === entry,
+          activeExec, () => sharedAssistantIds?.trackedRoomIds() ?? []),
+        failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; },
+      );
+      desktopRosterRead = entry;
+      roster = entry.promise;
+    }
+    const { person, desktopCapabilities, rooms } = await roster;
     const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
       readSummary(desktopSummaryReads, room.id, async () => {
         const projection = person.projection;
@@ -655,6 +678,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!stillCurrent()) throwIpcError('OWNER_CHANGED', 'Group account changed');
       return { ok: true as const, ...result };
     } catch (error) {
+      if (action.data.type === 'restore' && stillCurrent()
+        && (error instanceof InvalidConversationListReceipt || (isIpcError(error) && error.code === 'RESULT_UNKNOWN'))) {
+        clearGroupReads();
+      }
       if (isIpcError(error)) throw error;
       const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
       if (error instanceof InvalidConversationListReceipt) throwIpcError('RESULT_UNKNOWN', 'The group restore receipt could not be verified');
@@ -710,15 +737,41 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       manage: input => safe(async () => {
         const id = chatId.parse(input.groupId);
         const action = groupActionInput.parse(input.action);
-        const operations = management(await identity());
+        const person = await identity();
+        const operations = management(person);
         switch (action.type) {
           case 'read': case 'notifications':
             await operations.manage(id, action);
             break;
-          case 'archive': case 'dissolve': case 'member':
-            await operations.manage(id, action);
+          case 'hide':
+            if (!chatGroupCapabilities(person.me).supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
+            await personalList.setHidden(request, id, true, randomUUID());
+            clearGroupReads();
+            emitChanged('');
+            return { listState: personalList.get(id) };
+          case 'archive': case 'dissolve': case 'member': {
+            const activeExec = execution;
+            const managed = await operations.manage(id, action);
+            if (action.type === 'dissolve') {
+              let mergedHidden = false;
+              if (managed && typeof managed === 'object' && 'listState' in managed && (managed as { listState?: unknown }).listState) {
+                try {
+                  personalList.merge((managed as { listState?: unknown }).listState);
+                  mergedHidden = personalList.hidden(id);
+                } catch {}
+              }
+              if (!mergedHidden && chatGroupCapabilities(person.me).supportsListRemoval) {
+                await personalList.setHidden(request, id, true, randomUUID()).catch(() => {});
+              }
+              clearGroupReads();
+              if (activeExec?.current()) void activeExec.cleanupDetachedRoom(id).catch(() => {});
+            } else if (action.type === 'member' && action.action === 'leave' && action.actorId === person.self) {
+              clearGroupReads();
+              if (activeExec?.current()) void activeExec.cleanupDetachedRoom(id).catch(() => {});
+            }
             emitChanged(action.type !== 'member' || action.action === 'leave' ? '' : id);
             break;
+          }
           case 'assistantDevice':
             activeExecution();
             await request(`/conversations/${id}/assistant-device`, 'POST', { operationId: randomUUID(), deviceId: action.deviceId });

@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import test from 'node:test';
+import test, { describe, type TestContext } from 'node:test';
+import { createReviewTransferGrants } from '../../../desktop/src/main/reviewer/reviewTransferGrant.js';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { artifactDigest, encodeArtifactEnvelope } from '@cindy/maker-shared/review-artifact-transfer';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { Session, CodexAgent, REVIEW_LIVE_DELIVERY, type Logger, type AgentSessionHandle } from '@cindy/maker-core';
@@ -44,21 +50,55 @@ async function readWire() {
   });
 }
 
-async function openSource(root: string) {
+type Cleanup = () => Promise<void>;
+
+function trackSnapshotResources(t: TestContext, cwd: string, root: string) {
+  const active = new Set<Cleanup>();
+  t.after(async () => {
+    const errors = [];
+    for (const close of [...active].reverse()) {
+      try { await close(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Snapshot cleanup failed');
+  });
+  t.after(() => { process.chdir(cwd); });
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const track = (dispose: Cleanup) => {
+    t.signal.throwIfAborted();
+    let closing: Promise<void> | undefined;
+    const close = () => closing ??= Promise.resolve().then(dispose).finally(() => active.delete(close));
+    active.add(close);
+    return close;
+  };
+  return { track, signal: t.signal };
+}
+
+async function openSource(root: string, track: (dispose: Cleanup) => Cleanup = dispose => dispose, resumeSessionId = 'source-thread') {
   const agent = new CodexAgent({ binaryPath: process.execPath, logger, runtimeConfig: {}, auth: {
     async getState() { return { authenticated: true }; }, async triggerLogin() { return { authenticated: true }; },
     async getAuthEnv() { return { CODEX_HOME: root }; }, async logout() {},
   } });
-  const handle = await agent.startSession({ sessionId: source, workingDir: root, model: 'gpt-5.4', resumeSessionId: 'source-thread' });
+  const dispose = track(() => agent.dispose());
+  const handle = await agent.startSession({ sessionId: source, workingDir: root, model: 'gpt-5.4', resumeSessionId });
   const session = new Session({ id: source, agentKind: 'codex', workDir: root, handle, capabilities: agent.capabilities, logger, turnStallMs: 0 });
-  return { agent, session };
+  return { agent, session, dispose };
 }
 
-async function replay(copy: string, root: string, session: Session, afterBoot?: (db: Database.Database) => Promise<void>, force?: string) {
+async function replay(
+  { track, signal }: ReturnType<typeof trackSnapshotResources>, copy: string, root: string, session: Session,
+  afterBoot?: (db: Database.Database) => Promise<void>, force?: string,
+) {
+  signal.throwIfAborted();
   const db = new Database(copy);
   const client = createDbClientForHandle({ db, drizzle: drizzle(db), dispose: async () => { db.close(); } });
+  const close = track(async () => { clearCurrentDbClient(client); await client.dispose(); });
   setCurrentDbClient(client, owner);
   const dispatched = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
+  const replayGeneration = session.getTurnGeneration() + 1;
+  const stopWatchingTurn = session.onEvent(event => {
+    if (event.type === 'done' && event.sessionTurnGeneration === replayGeneration) completed.resolve();
+  });
   const coordinator = new AgentInputCoordinator({
     emitProjection() {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => session.sdkSessionId,
@@ -70,7 +110,7 @@ async function replay(copy: string, root: string, session: Session, afterBoot?: 
       send?.onVendorTurnReserved?.(session.getTurnGeneration() + 1);
       const content = typeof wire === 'string' ? wire : wire.content;
       assert.equal(typeof content, 'string');
-      await session.send(content as string, { throwOnStartFailure: true });
+      await session.send(content as string, { signal, throwOnStartFailure: true });
       return { kind: 'session-dispatch', source: 'restart', dispatched: true };
     },
   });
@@ -105,30 +145,47 @@ async function replay(copy: string, root: string, session: Session, afterBoot?: 
       probeConnectivity: async () => true, resumeSessionNow: entry.online, parkForNetworkRecovery: entry.offline,
       setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as NodeJS.Timeout), log() {},
     });
-    const summary = await runner.run();
-    await runner.whenDispatchesSettled();
-    if (force || queued || summary.count) await dispatched.promise;
+    const cancel = () => {
+      runner.cancel();
+      dispatched.resolve();
+      completed.resolve();
+    };
+    signal.throwIfAborted();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const summary = await runner.run();
+      await runner.whenDispatchesSettled();
+      if (force || queued || summary.count) await Promise.all([dispatched.promise, completed.promise]);
+    } finally { signal.removeEventListener('abort', cancel); }
+    signal.throwIfAborted();
     await awaitAgentInputQueueSnapshotPersistence(source);
     await afterBoot?.(db);
-  } finally { clearCurrentDbClient(client); await client.dispose(); }
+  } finally {
+    stopWatchingTurn();
+    await close();
+  }
 }
 
-test('live review snapshots before the grant and after native receipt add no old startup turns', async t => {
+test('live review snapshots before the grant and after native receipt add no old startup turns', { timeout: 60_000 }, async t => {
   const cwd = process.cwd();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-snapshot-'));
+  const resources = trackSnapshotResources(t, cwd, root);
+  const { track } = resources;
   const layout = hostRuntimeLayout();
   configureUserDataDir(root);
   configureAppDataDir(path.join(root, 'app'));
   await fs.copyFile(new URL('../test-support/live-review-app-server.ts', import.meta.url), path.join(root, 'fixture.ts'));
   await fs.writeFile(path.join(root, 'app-server'), "import './fixture.ts';\n");
+  t.signal.throwIfAborted();
   process.chdir(root);
-  t.after(async () => { process.chdir(cwd); });
-  const db = await openOwnerDatabase({ userDataDir: root, ownerId: owner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
-  const client = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => { db.db.close(); } });
+  const opening = openOwnerDatabase({ userDataDir: root, ownerId: owner, isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  track(async () => { (await opening).db.close(); });
+  const db = await opening;
+  t.signal.throwIfAborted();
+  const client = createDbClientForHandle({ db: db.db, drizzle: db.drizzle });
+  track(async () => { clearCurrentDbClient(client); await client.dispose(); });
   setCurrentDbClient(client, owner);
-  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
-  const live = await openSource(root);
-  t.after(() => live.agent.dispose());
+  const live = await openSource(root, track);
   client.drizzle.insert(sessions).values({ id: source, status: 'active', title: 'Source', source: 'desktop', agentKind: 'codex',
     sdkSessionId: live.session.sdkSessionId, workingDir: root, workspaceKind: 'dialogue', lastTurnEndedAt: 1, createdAt: 1, updatedAt: 1 }).run();
   db.db.exec(`CREATE TABLE audit_timing(value TEXT);
@@ -143,6 +200,7 @@ test('live review snapshots before the grant and after native receipt add no old
     sent() {}, persistMessage: async () => {},
   });
   const input = queueFor(live.session);
+  const closeInput = track(() => input.dispose());
   type Input = Parameters<typeof deliverLiveReview>[0];
   let drained: Promise<void> | undefined;
   const port: Input = {
@@ -159,7 +217,7 @@ test('live review snapshots before the grant and after native receipt add no old
   };
   let grant = true;
   let consumes = 0;
-  const action = { session: live.session, message: findings, signal: new AbortController().signal, assertCurrent() {},
+  const action = { session: live.session, message: findings, signal: t.signal, assertCurrent() {},
     consume: async () => {
       consumes++;
       if (!grant) return 'unknown' as const;
@@ -197,9 +255,9 @@ test('live review snapshots before the grant and after native receipt add no old
   await input.drainHistories();
   assert.equal(input.goalInputBlocked(source), false);
   assert.deepEqual(db.db.prepare('SELECT * FROM audit_timing').all(), []);
-  await input.dispose();
+  await closeInput();
   setSessionInterruptionBootAtForTests(Date.now() + 100);
-  const restored = await openSource(root);
+  const restored = await openSource(root, track);
   try {
     for (const point of ['s0', 's1']) for (const image of ['baseline', point]) {
       for (const originalMainAlive of [true, false]) {
@@ -207,14 +265,15 @@ test('live review snapshots before the grant and after native receipt add no old
         for (let reconnect = 0; reconnect < 2; reconnect++) {
           await fs.copyFile(image, 'restored.db');
           await fs.copyFile(point + '.history', native);
-          await replay('restored.db', root, restored.session, async store => {
+          await replay(resources, 'restored.db', root, restored.session, async store => {
             assert.equal((await readWire()).length, 1, image);
             const probe = queueFor(restored.session, store);
+            const closeProbe = track(() => probe.dispose());
             await probe.ensureQueueRestored(source);
             const status = await deliverLiveReview({ ...port, withReviewTurn: (...args) => probe.withReviewTurn(...args) },
               { ...action, session: restored.session, consume: restoredGrant });
             assert.equal(status, originalMainAlive ? 'unknown' : 'not-sent');
-            await probe.dispose();
+            await closeProbe();
             assert.deepEqual(store.prepare('SELECT * FROM audit_timing').all(), []);
           });
           assert.equal((await readWire()).length, 1, image);
@@ -225,10 +284,10 @@ test('live review snapshots before the grant and after native receipt add no old
     setCurrentDbClient(client, owner);
     const before = (await readWire()).length;
     await fs.copyFile('baseline', 'force-live');
-    await replay('force-live', root, restored.session, undefined, findings);
+    await replay(resources, 'force-live', root, restored.session, undefined, findings);
     assert.equal((await readWire()).length, before + 1);
     await fs.copyFile('forced-image', 'force-restore');
-    await replay('force-restore', root, restored.session);
+    await replay(resources, 'force-restore', root, restored.session);
     const replayed = (await readWire()).slice(before);
     assert.equal(replayed.length, 2);
     assert.ok(replayed.every(entry => entry.threadId === 'source-thread' && JSON.stringify(entry.input).includes(findings)));
@@ -237,21 +296,22 @@ test('live review snapshots before the grant and after native receipt add no old
     marked.prepare('UPDATE sessions SET active_turn_started_at=22 WHERE id=?').run(source);
     marked.close();
     const beforeContinue = (await readWire()).length;
-    await replay('interrupted-source', root, restored.session);
+    await replay(resources, 'interrupted-source', root, restored.session);
     const continued = (await readWire()).slice(beforeContinue);
     assert.equal(continued.length, 1);
     assert.equal(continued[0].threadId, 'source-thread');
     assert.ok(continued[0].input.some(part => part.text?.includes(CONTINUE_AFTER_APP_EXIT_PROMPT)));
     await fs.copyFile('baseline', 'unrelated-live');
-    await replay('unrelated-live', root, restored.session, undefined, 'unrelated pending message');
+    await replay(resources, 'unrelated-live', root, restored.session, undefined, 'unrelated pending message');
     await fs.copyFile('forced-image', 'unrelated-restore');
-    await replay('unrelated-restore', root, restored.session);
+    await replay(resources, 'unrelated-restore', root, restored.session);
     assert.match(JSON.stringify((await readWire()).at(-1)?.input), /unrelated pending message/);
-  } finally { await restored.agent.dispose(); }
+  } finally { await restored.dispose(); }
   setCurrentDbClient(client, owner);
   for (const mode of ['absent', 'late', 'identical', 'locked', 'locked-after-grant', 'locked-before-rpc']) await t.test(mode, async () => {
-    const { agent, session } = await openSource(root);
+    const { dispose, session } = await openSource(root, track);
     const queue = queueFor(session);
+    const closeQueue = track(() => queue.dispose());
     try {
       await queue.ensureQueueRestored(source);
       if (mode === 'locked-before-rpc') session.setTurnLifecycleObserver({
@@ -287,9 +347,8 @@ test('live review snapshots before the grant and after native receipt add no old
       assert.equal(received.filter(r => r.itemId === 'original' && r.input[0].text === message).length, Number(mode === 'late'));
       if (mode === 'identical') assert.deepEqual(received.at(-1)?.input, (await readWire()).at(-1)?.input);
       if (!locked) assert.equal(received.at(mode === 'late' ? -2 : -1)?.itemId, 'steer');
-    } finally { await queue.dispose(); await agent.dispose(); }
+    } finally { await closeQueue(); await dispose(); }
   });
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
 });
 
 test('review cancellation and grant replies preserve the dispatch boundary and positive receipt', async t => {
@@ -333,7 +392,7 @@ test('review cancellation and grant replies preserve the dispatch boundary and p
   }
 });
 
-test('unknown receipt keeps live host turn alive for subsequent events while unconsumed grants refuse dispatch', async t => {
+test('unknown receipt keeps live host turn alive for subsequent events while unconsumed grants refuse dispatch', { timeout: 60_000 }, async t => {
   const cwd = process.cwd();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-unknown-alive-'));
   const layout = hostRuntimeLayout();
@@ -348,17 +407,13 @@ test('unknown receipt keeps live host turn alive for subsequent events while unc
   const live = await openSource(root);
   client.drizzle.insert(sessions).values({ id: source, status: 'active', title: 'Source', source: 'desktop', agentKind: 'codex',
     sdkSessionId: live.session.sdkSessionId, workingDir: root, workspaceKind: 'dialogue', lastTurnEndedAt: 1, createdAt: 1, updatedAt: 1 }).run();
-  const persisted: unknown[] = [];
   const store = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
   const queue = createInputQueue({
     getMaker: () => ({ getSession: () => live.session }), userDataDir: () => root,
     readSession: createHostSessionReader(() => false), getOwner: getCurrentDbClientSnapshot, hub: createEventHub(),
     loadQueueSnapshot: loadAgentInputQueueSnapshot, persistQueueSnapshot: saveAgentInputQueueSnapshot,
     markStarted() {}, markEnded() {}, sent() {},
-    persistMessage: async (...args: Parameters<typeof store>) => {
-      persisted.push(args[1]);
-      return store(...args);
-    },
+    persistMessage: store,
   });
   t.after(async () => {
     await queue.dispose();
@@ -420,13 +475,16 @@ test('unknown receipt keeps live host turn alive for subsequent events while unc
   await drained;
   await queue.drainHistories();
   assert.equal(queue.goalInputBlocked(source), false);
-  const rows = db.db.prepare('SELECT role, content FROM messages WHERE session_id=? ORDER BY rowid').all(source) as { role: string; content: string }[];
-  const serialized = JSON.stringify({ persisted, rows });
-  assert.match(serialized, /tool-output-after-steer/);
-  assert.match(serialized, /assistant-reply-after-steer/);
+  const reader = new Database(db.db.name, { readonly: true, fileMustExist: true });
+  try {
+    const rows = reader.prepare('SELECT role, content FROM messages WHERE session_id=? ORDER BY rowid').all(source) as { role: string; content: string }[];
+    assert.ok(rows.some(row => row.role === 'tool_use'));
+    assert.ok(rows.some(row => row.role === 'tool_result' && row.content.includes('tool-output-after-steer')));
+    assert.ok(rows.some(row => row.role === 'assistant' && row.content.includes('assistant-reply-after-steer')));
+  } finally { reader.close(); }
 });
 
-test('buffered userMessage and turnCompleted replayed before turn/start reply confirm delivered', async t => {
+test('buffered userMessage and turnCompleted replayed before turn/start reply confirm delivered', { timeout: 60_000 }, async t => {
   const cwd = process.cwd();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'review-buffered-'));
   const layout = hostRuntimeLayout();
@@ -476,6 +534,11 @@ test('buffered userMessage and turnCompleted replayed before turn/start reply co
     },
     readAutoReviewHistory: () => Promise.resolve([]),
   };
+  assert.equal(await deliverLiveReview(port, {
+    session: live.session, message: 'empty-start-reply', signal: new AbortController().signal,
+    assertCurrent() {}, consume: async () => 'consumed',
+  }), 'unknown');
+  assert.equal(queue.goalInputBlocked(source), false);
   const status = await deliverLiveReview(port, {
     session: live.session, message: 'findings:buffered-before-reply', signal: new AbortController().signal,
     assertCurrent() {}, consume: async () => 'consumed',
@@ -485,4 +548,142 @@ test('buffered userMessage and turnCompleted replayed before turn/start reply co
   assert.ok(drained);
   await drained;
   await queue.drainHistories();
+});
+
+describe('public review recovery', { concurrency: 2 }, () => {
+  test('an original-window grant and the native receipt survive both old Desktop restore points without another turn', async t => {
+    const cwd = process.cwd(), root = await fs.mkdtemp(path.join(os.tmpdir(), 'public-review-')), dir = path.join(root,'work');
+    const child = fork(new URL('../test-support/private-review-process.ts', import.meta.url), [root,'window',source,'op','none'], {cwd,execArgv:['--import','./src/loaders/test-region.mjs','--import','tsx','--import','./src/loaders/register-raw.mjs']});
+    const resources = trackSnapshotResources(t, cwd, root);
+    resources.track(async () => {
+      if (child.connected) child.disconnect();
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+    });
+    const [ready] = await once(child,'message');
+    assert.equal(ready.ready,true,JSON.stringify(ready));
+    const db = new Database(ready.file,{readonly:true});
+    resources.track(async () => { db.close(); });
+    process.chdir(dir);
+    await db.backup('baseline');
+    await fs.writeFile('snapshot-db-path',ready.file);
+    const doc = {id:crypto.randomUUID(),signal:new AbortController().signal};
+    const proxy = createHostIpcProxy({...ready,baseUrl:'http://127.0.0.1:'+ready.port,readOwner:()=>({...ready.owner,canEnterApp:true}),applyAuthState(){}});
+    const call = (fields: object) => proxy.invoke(findHostIpcEntry('maker:review:start')!,[{source,...fields}],doc);
+    const {databaseId, sourceStamp} = await call({step:'describe'}) as {databaseId:string; sourceStamp:string | null};
+    const grants = createReviewTransferGrants(() => ready.owner);
+    let consume: (id: string) => boolean = () => false, consumed = 0, allowed = true;
+    const released = new Set<string>();
+    const waitReleased = async (id: string) => {
+      const signal = AbortSignal.timeout(30000);
+      while (!released.has(id)) await once(child, 'message', { signal });
+    };
+    child.on('message', async ({nonce,request}: {nonce:string; request?: {method:string;child:string}}) => {
+      if (!request) return;
+      if (request.method === 'review.release') {
+        released.add(request.child);
+        child.send({ nonce, value: true });
+        return;
+      }
+      if (allowed && request.method === 'review.consume') {
+        await db.backup('s0'); await fs.copyFile('source-history','s0.history'); consumed++;
+      }
+      child.send({nonce,value:request.method === 'review.consume' ? (consume(request.child) ? 'consumed' : 'never-granted') : request.method === 'review.workspace' ? dir : true});
+    });
+    const start = async () => {
+      const binding = grants.confirm(databaseId,source);
+      const operationId = binding.operationId, scope = {databaseId, documentId:doc.id, sourceId:source, operationId,
+        ownerId:ready.owner.dataOwnerId, generation:ready.owner.ownerGeneration};
+      const args = {scope, databaseId, child:crypto.randomUUID(), ticket:crypto.randomUUID(), peer:'peer'};
+      assert.ok(grants.bind(binding,args.child));
+      if (!allowed) grants.forget(operationId);
+      consume = id => grants.consume(binding,id);
+      const data = Buffer.from('synthetic review material').toString('base64'), digest = artifactDigest(data);
+      const manifest = encodeArtifactEnvelope({scope,step:'manifest',items:[{kind:'inline',label:'input.txt',category:'text',mimeType:'text/plain',length:data.length,digest}]});
+      const chunk = encodeArtifactEnvelope({scope,step:'chunk',index:0,offset:0,data,digest});
+      await call({...args,step:'manifest',wire:Buffer.from(manifest).toString('base64'),digest:artifactDigest(manifest)});
+      await call({...args,step:'chunk',wire:Buffer.from(chunk).toString('base64')});
+      assert.equal((await call({...args,step:'start',sourceStamp}) as {ok:boolean}).ok,true);
+      return {card:'host-review-card:'+operationId, child:args.child, binding, observe: () => call({...args,step:'observe'})};
+    };
+    const card = db.prepare("SELECT content,json_extract(agent_meta,'$.reviewRun') AS meta FROM messages WHERE client_id=?");
+    const waitCard = async (key: string, field: string, value: string) => {
+      const signal = AbortSignal.timeout(30000);
+      while (true) {
+        const row = card.get(key) as {content:string;meta:string} | undefined;
+        if (row && JSON.parse(row.meta)[field] === value) return row.content;
+        await once(child,'message',{signal});
+      }
+    };
+    const normal = await start();
+    assert.match(await waitCard(normal.card,'delivery','delivered'),/Synthetic finding/);
+    assert.deepEqual(await normal.observe(), {ok:true, runId:normal.binding.operationId, reviewerSessionId:normal.child});
+    assert.equal(consumed,1);
+    assert.equal(released.has(normal.child), false);
+    await fs.unlink('snapshot-db-path');
+    const received = await readWire(), thread = received[1]?.threadId;
+    assert.equal(received.length,2); assert.match(JSON.stringify(received[1].input),/Synthetic finding/);
+    await fs.writeFile('zero-findings', '');
+    const zero = await start();
+    assert.match(await waitCard(zero.card, 'status', 'completed'), /No issues found/);
+    await waitReleased(zero.child);
+    await fs.unlink('zero-findings');
+    assert.equal(consumed, 1);
+    allowed = false;
+    const missing = await start();
+    assert.match(await waitCard(missing.card,'delivery','not-sent'),/Synthetic finding/);
+    await waitReleased(missing.child);
+    await fs.unlink('finish-turn');
+    const stopping = await start();
+    const denial = await fetch('http://127.0.0.1:'+ready.port+'/api/input/enqueue', {method:'POST',
+      headers:{authorization:'Bearer '+ready.token,'content-type':'application/json'},
+      body:JSON.stringify({sessionId:stopping.child,item:{clientId:'ordinary-message',text:'user input to the live reviewer'}})});
+    assert.ok(!denial.ok);
+    assert.match(await denial.text(),/UNSUPPORTED_CAPABILITY/);
+    assert.equal(db.prepare("SELECT count(*) FROM messages WHERE client_id='ordinary-message'").pluck().get(),0);
+    child.send({stopReviewer:stopping.child});
+    assert.equal(await waitCard(stopping.card,'failureCode','reviewer-closed'),'');
+    await waitReleased(stopping.child);
+    await fs.writeFile('finish-turn','');
+    await fs.unlink('finish-turn');
+    allowed = true;
+    const replacement = '48e00000-0000-4000-8000-000000000002';
+    const beforeReplacement = consumed;
+    const original = await start();
+    child.send({ replaceThread: replacement });
+    for (;;) { const [reply] = await once(child, 'message', {signal: AbortSignal.timeout(30000)}); if (reply.replaced === replacement) break; }
+    await fs.writeFile('finish-turn','');
+    await waitCard(original.card, 'status', 'completed');
+    const resolved = async () => {
+      for (;;) {
+        const meta = JSON.parse((card.get(original.card) as {meta:string}).meta);
+        if (meta.delivery !== 'unknown') return meta.delivery;
+        await once(child, 'message', {signal: AbortSignal.timeout(30000)});
+      }
+    };
+    const decision = await resolved();
+    const newReceipts = (await readWire()).filter(r => r.threadId === replacement).length;
+    assert.deepEqual({ decision, newReceipts, grants: consumed-beforeReplacement }, {decision:'not-sent', newReceipts:0, grants:0});
+    assert.match(await waitCard(original.card,'delivery','not-sent'), /Synthetic finding/);
+    await waitReleased(original.child);
+    assert.equal(released.has(normal.child), false);
+    const wire = await readWire();
+    assert.deepEqual(wire.filter(item=>item.threadId===thread),[received[1]]);
+    const restored = await openSource(dir, resources.track, thread);
+    setSessionInterruptionBootAtForTests(Date.now()+100);
+    for (const mainAlive of [true,false]) {
+      if (!mainAlive) { grants.retire(); child.disconnect(); await once(child,'exit'); }
+      for (const cut of ['s0','s1']) {
+        const history = await fs.readFile(cut+'.history','utf8');
+        assert.equal(history.trim().split('\n').map(r=>JSON.parse(r)).filter(row=>row.threadId===thread).length,cut==='s1'?1:0);
+        for (const image of ['baseline',cut]) for (let i=0;i<2;i++) {
+          await fs.copyFile(image,'restored-public.db'); await fs.writeFile('source-history',history);
+          await replay(resources, 'restored-public.db',dir,restored.session,async store => {
+            assert.equal((store.prepare(markers).get(source) as {start:number|null}).start,null);
+            assert.equal(grants.consume(normal.binding,normal.child),false);
+          });
+          assert.deepEqual(await readWire(),wire); assert.equal(await fs.readFile('source-history','utf8'),history);
+        }
+      }
+    }
+  });
 });
