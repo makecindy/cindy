@@ -319,7 +319,7 @@ function DeviceRow({ row, name, onClose, onWillOpen, ...props }: DeviceManagemen
           </Pressable>
         ) : showWolUpgradeHint ? (
           <View style={styles.wolHintRow} testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}>
-            <Text style={styles.wolHintText}>{t('devices.management.wol.proxyUpdateRequired')}</Text>
+            <Text style={styles.wolHintText}>{t('devices.management.wol.feedback.proxyUpdateRequired')}</Text>
           </View>
         ) : null}
       </View>

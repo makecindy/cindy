@@ -286,7 +286,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
         ]}
         testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}
       >
-        {t('devices.management.wol.proxyUpdateRequired')}
+        {t('devices.management.wol.feedback.proxyUpdateRequired')}
       </Text>
     ) : null;
 
