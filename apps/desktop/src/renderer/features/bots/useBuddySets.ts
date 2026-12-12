@@ -22,9 +22,9 @@ export type BuddySetsHookResult = [
   BuddySetsState,
   BuddySetsUpdate,
   BuddySetsStatus,
-  () => void,
+  () => BuddySetsStatus,
   boolean,
-  () => void,
+  () => BuddySetsState | null,
   BuddySetsCancel,
 ];
 
@@ -136,12 +136,12 @@ export function useBuddySets(): BuddySetsHookResult {
   const update = useCallback<BuddySetsUpdate>((change) =>
     attemptSave(dataOwnerId, change), [attemptSave, dataOwnerId]);
 
-  const retry = useCallback(() => { refresh(true); }, [refresh]);
+  const retry = useCallback(() => refresh(true), [refresh]);
 
   const retrySave = useCallback(() => {
     const pending = pendingSave.current;
-    if (!pending || pending.ownerId !== dataOwnerId) return;
-    attemptSave(pending.ownerId, composePending(pending.intents), true);
+    if (!pending || pending.ownerId !== dataOwnerId) return null;
+    return attemptSave(pending.ownerId, composePending(pending.intents), true);
   }, [attemptSave, dataOwnerId]);
 
   const cancel = useCallback<BuddySetsCancel>((requestId) => {

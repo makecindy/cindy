@@ -66,6 +66,7 @@ it('does not label members while the submenu is closed and reads current names w
     renderEntry={() => null}
     onChange={() => {}}
     onNewSet={() => {}}
+    onFocusFallback={() => {}}
     onRename={() => {}}
   />;
   const { rerender } = render(renderGroups(initial));
@@ -98,6 +99,7 @@ it('exposes buddy-set membership through controlled checkbox menu items', () => 
     renderEntry={() => null}
     onChange={onChange}
     onNewSet={() => {}}
+    onFocusFallback={() => {}}
     onRename={() => {}}
   />);
 
@@ -140,6 +142,7 @@ it('only allows removals until a full set has room for another buddy', () => {
     renderEntry={() => null}
     onChange={onChange}
     onNewSet={() => {}}
+    onFocusFallback={() => {}}
     onRename={() => {}}
   />;
   const { rerender } = render(groups(state));
@@ -189,6 +192,7 @@ it('distinguishes members on the same computer and preserves sidebar ordinals fo
     renderEntry={() => null}
     onChange={onChange}
     onNewSet={() => {}}
+    onFocusFallback={() => {}}
     onRename={() => {}}
   />);
 
@@ -231,6 +235,7 @@ it.each([
     renderEntry={() => null}
     onChange={onChange}
     onNewSet={() => {}}
+    onFocusFallback={() => {}}
     onRename={() => {}}
   />);
 

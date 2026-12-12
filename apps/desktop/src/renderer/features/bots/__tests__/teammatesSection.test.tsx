@@ -1542,6 +1542,30 @@ it.each(['list', 'icons', 'collapsed'] as const)('shows the pending roster until
 });
 
 describe('buddy-set persistence feedback', () => {
+  it.each(['delete', 'failed save', 'escape'] as const)('keeps sidebar focus after closing the set menu by %s', async (outcome) => {
+    mocks.buddySets = { version: 1, sets: [{ buddySetId: 'writers', name: 'Writers', buddyIds: [] }] };
+    mocks.updateBuddySets.mockImplementationOnce((change: (state: BuddySetsState) => BuddySetsState) => {
+      if (outcome === 'failed save') return null;
+      mocks.buddySets = change(mocks.buddySets);
+      return mocks.buddySets;
+    });
+    const view = await renderSidebar();
+    const opener = screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' });
+    await act(async () => { opener.focus(); });
+    fireEvent.keyDown(opener, { key: 'Enter' });
+    const remove = await screen.findByRole('menuitem', { name: 'bots.buddySets.deleteBuddySet' });
+    await act(async () => { remove.focus(); });
+    expect(document.activeElement).toBe(remove);
+
+    fireEvent.keyDown(remove, { key: outcome === 'escape' ? 'Escape' : 'Enter' });
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(mocks.updateBuddySets).toHaveBeenCalledTimes(outcome === 'escape' ? 0 : 1);
+    expect(opener.isConnected).toBe(outcome !== 'delete');
+    const target = outcome === 'delete' ? screen.getByRole('button', { name: 'bots.title' }) : opener;
+    await waitFor(() => expect(document.activeElement).toBe(target));
+  });
+
   it('hides buddy-set controls when buddy sets are unavailable', async () => {
     mocks.buddySetsStatus = 'unavailable';
     await renderSidebar();
@@ -1552,20 +1576,41 @@ describe('buddy-set persistence feedback', () => {
     expect(screen.queryByRole('menuitem', { name: /bots\.buddySets\.new/ })).toBeNull();
   });
 
-  it('offers an explicit retry when the local record could not be read', async () => {
+  it('moves focus off the read retry button only when reading recovers', async () => {
     mocks.buddySetsStatus = 'error';
-    await renderSidebar();
-    expect(screen.getByTestId('buddy-sets-read-error')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('buddy-sets-read-retry'));
-    expect(mocks.retryBuddySets).toHaveBeenCalledOnce();
+    mocks.retryBuddySets.mockReturnValueOnce('error').mockImplementationOnce(() => {
+      mocks.buddySetsStatus = 'ready';
+      return 'ready';
+    });
+    const view = await renderSidebar();
+    const retry = screen.getByTestId('buddy-sets-read-retry');
+    await act(async () => { retry.focus(); });
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByTestId('buddy-sets-read-error')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' }));
   });
 
-  it('offers an explicit retry when a buddy-set write did not land', async () => {
+  it('moves focus off the save retry button only when saving recovers', async () => {
+    mocks.buddySets = { version: 1, sets: [{ buddySetId: 'writers', name: 'Writers', buddyIds: [] }] };
     mocks.buddySetsSaveFailed = true;
-    await renderSidebar();
-    expect(screen.getByTestId('buddy-sets-save-error')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('buddy-sets-save-retry'));
-    expect(mocks.retrySaveBuddySets).toHaveBeenCalledOnce();
+    mocks.retrySaveBuddySets.mockReturnValueOnce(null).mockImplementationOnce(() => {
+      mocks.buddySets = emptyBuddySets();
+      mocks.buddySetsSaveFailed = false;
+      return mocks.buddySets;
+    });
+    const view = await renderSidebar();
+    const retry = screen.getByTestId('buddy-sets-save-retry');
+    await act(async () => { retry.focus(); });
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByTestId('buddy-sets-save-error')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Writers, bots.buddySets.actions' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' }));
   });
 
   it('keeps the name draft open when the local save fails', async () => {
@@ -1608,7 +1653,7 @@ describe('buddy-set persistence feedback', () => {
     expect(mocks.cancelBuddySetChange).toHaveBeenCalledOnce();
     expect(mocks.cancelBuddySetChange).toHaveBeenCalledWith('rename-target');
     if (delivery === 'storage refresh') {
-      await waitFor(() => expect(document.activeElement).toBe(view.container.querySelector('[data-sidebar-section="teammates"]')));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' })));
     }
   });
 

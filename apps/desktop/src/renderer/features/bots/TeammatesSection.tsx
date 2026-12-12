@@ -344,6 +344,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const menuPointerGuard = useTeammateMenuPointerGuard(contextMenu);
   const menuRestoreFocusRef = useRef(true);
   const sidebarRef = useRef<HTMLDivElement | null>(null);
+  const sectionTitleRef = useRef<HTMLButtonElement | null>(null);
   const viewStyleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const buddySetNameOpenerRef = useRef<HTMLElement | null>(null);
   const buddySetNameDialogKeyRef = useRef('none');
@@ -353,12 +354,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     buddySetNameOpenerRef.current = opener ?? (active instanceof HTMLElement ? active : null);
     setBuddySetNameRequest(request);
   };
+  const focusBuddySetControl = (opener?: HTMLElement | null) => {
+    const target = opener?.isConnected ? opener : sectionTitleRef.current;
+    target?.focus({ preventScroll: true });
+  };
   const restoreBuddySetNameFocus = (event: Event) => {
-    const opener = buddySetNameOpenerRef.current;
-    const target = opener?.isConnected ? opener : sidebarRef.current;
-    if (!target) return;
     event.preventDefault();
-    target.focus({ preventScroll: true });
+    focusBuddySetControl(buddySetNameOpenerRef.current);
     buddySetNameOpenerRef.current = null;
   };
   const previousSelectedGroupRef = useRef(groups.find(group => group.id === selectedGroupId));
@@ -1731,6 +1733,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <button
+            ref={sectionTitleRef}
             type="button"
             onClick={toggleCollapsed}
             aria-expanded={!collapsed}
@@ -2005,7 +2008,9 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
             data-testid="buddy-sets-read-error"
             message={buddySetText.loadFailed}
             actions={
-              <Button size="sm" compact variant="secondary" data-testid="buddy-sets-read-retry" onClick={retryBuddySets}>
+              <Button size="sm" compact variant="secondary" data-testid="buddy-sets-read-retry" onClick={() => {
+                if (retryBuddySets() !== 'error') focusBuddySetControl();
+              }}>
                 {buddySetText.retry}
               </Button>
             }
@@ -2019,7 +2024,9 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
             data-testid="buddy-sets-save-error"
             message={buddySetText.saveFailed}
             actions={
-              <Button size="sm" compact variant="secondary" data-testid="buddy-sets-save-retry" onClick={retrySaveBuddySets}>
+              <Button size="sm" compact variant="secondary" data-testid="buddy-sets-save-retry" onClick={() => {
+                if (retrySaveBuddySets()) focusBuddySetControl();
+              }}>
                 {buddySetText.retrySave}
               </Button>
             }
@@ -2042,6 +2049,7 @@ const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind ===
             onChange={updateBuddySets}
             onNewSet={(opener) => openBuddySetNameDialog(newBuddySetRequest(), opener)}
             onRename={(buddySetId, name, opener) => openBuddySetNameDialog({ kind: 'rename', buddySetId, name }, opener)}
+            onFocusFallback={focusBuddySetControl}
           />
         </div> : null}
         {roster.visible.length === 0 && roster.hidden.length === 0 && archivedBots.length === 0 && remoteBots.length === 0 && visibleGroups.length === 0 ? (

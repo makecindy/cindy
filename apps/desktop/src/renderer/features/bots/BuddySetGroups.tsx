@@ -113,7 +113,7 @@ export function buddySetCopy(t: TFunction) {
 }
 
 export function BuddySetGroups<T extends BuddySetChatEntry>({
-  groups, getCandidates, buddySets, renderEntry, onChange, onNewSet, onRename,
+  groups, getCandidates, buddySets, renderEntry, onChange, onNewSet, onRename, onFocusFallback,
 }: {
   groups: ReadonlyArray<{ set: BuddySet; rows: BuddySetRosterItem<T>[] }>;
   getCandidates: () => readonly BuddySetRosterItem<T>[];
@@ -122,6 +122,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
   onChange: (change: (current: BuddySetsState) => BuddySetsState) => void;
   onNewSet: (opener: HTMLElement | null) => void;
   onRename: (buddySetId: string, name: string, opener: HTMLElement | null) => void;
+  onFocusFallback: () => void;
 }) {
   const { t } = useTranslation();
   const copy = buddySetCopy(t);
@@ -164,7 +165,11 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                     </button>
                   </Tip>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" onCloseAutoFocus={(event) => {
+                  if (actionTriggers.current.get(set.buddySetId)?.isConnected) return;
+                  event.preventDefault();
+                  if (document.activeElement === document.body) onFocusFallback();
+                }}>
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>
                       <Users size={14} className="mr-2" />
