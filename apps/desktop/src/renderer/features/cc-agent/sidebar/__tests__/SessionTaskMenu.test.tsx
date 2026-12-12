@@ -740,13 +740,29 @@ it('holds passive clear when marking the currently open task unread from the men
   expect(hasSessionAttention(session.id)).toBe(true);
 });
 
-it('tracks remote row keys when marking a remote task unread', () => {
-  const remoteTask = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
-  render(<Harness target={remoteTask} />);
+it('isolates remote manual unread across devices sharing the same sessionId', () => {
+  const deviceATask = { ...session, deviceLinkDeviceId: 'device-a' } as Session;
+  const deviceBTask = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
+  render(<Harness target={deviceATask} />);
   openMenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'markAsUnread' }));
-  expect(getSessionAttentionKind(remoteTask.id)).toBe('done');
+  expect(getSessionAttentionKind(deviceATask.id, 'device-a')).toBe('done');
+  expect(getSessionAttentionKind(deviceBTask.id, 'device-b')).toBeUndefined();
+  expect(getSessionAttentionKind(session.id)).toBeUndefined();
+  expect(getManualUnreadRemoteRowKeys().has('device-a:task')).toBe(true);
+  expect(getManualUnreadRemoteRowKeys().has('device-b:task')).toBe(false);
+  cleanup();
+
+  render(<Harness target={deviceBTask} />);
+  openMenu();
+  expect(screen.getByRole('menuitem', { name: 'markAsUnread' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markAsUnread' }));
   expect(getManualUnreadRemoteRowKeys().has('device-b:task')).toBe(true);
+
+  expect(clearSessionAttention(deviceBTask.id, { deviceId: 'device-b' })).toBe(true);
+  expect(getSessionAttentionKind(deviceATask.id, 'device-a')).toBe('done');
+  expect(getSessionAttentionKind(deviceBTask.id, 'device-b')).toBeUndefined();
+  clearSessionAttention(deviceATask.id, { intent: 'explicit', deviceId: 'device-a' });
 });
 
 it('hides markAsUnread for already-unread, busy, archived, empty, plugin-page, and guest tasks', () => {

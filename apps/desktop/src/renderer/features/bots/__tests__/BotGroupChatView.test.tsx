@@ -4630,7 +4630,7 @@ it.each(['main', 'thread'])('reads the matching task completion in %s and preser
     act(() => window.dispatchEvent(new Event('focus')));
     act(() => addSessionAttention('early', 'done', sources.get('early')));
     expect(clearBridge).toHaveBeenCalledWith('early', 'passive');
-    expect(ids.map(getSessionAttentionKind)).toEqual([undefined, 'done', 'done', 'awaiting', undefined, 'error', 'done', 'done', 'done']);
+    expect(ids.map(id => getSessionAttentionKind(id))).toEqual([undefined, 'done', 'done', 'awaiting', undefined, 'error', 'done', 'done', 'done']);
     expect(mocks.navigate).not.toHaveBeenCalled();
   } finally {
     cleanup();

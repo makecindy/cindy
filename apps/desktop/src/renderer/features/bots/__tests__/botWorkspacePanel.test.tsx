@@ -43,7 +43,9 @@ const h = vi.hoisted(() => ({
   unarchiveSession: vi.fn(async () => undefined),
   bindingState: vi.fn<() => Promise<'attached' | 'unbound'>>(async () => 'unbound'),
   clearSessionAttention: vi.fn(),
+  clearSystemSessionAttention: vi.fn(),
   clearSessionAttentionMany: vi.fn(),
+  releaseManualUnreadHold: vi.fn(),
   runningSnapshot: new Map<string, Record<string, unknown>>(),
   prRefs: [] as SessionPrRef[],
   schedules: [] as Schedule[],
@@ -174,14 +176,18 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 vi.mock('@/lib/sessionAttentionStore', () => ({
+  getSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   getSessionAttentionKinds: () => h.attention,
   subscribeSessionAttention: () => () => {},
   useSessionAttentionKinds: () => h.attention,
+  useManualUnreadRemoteRowKeys: () => new Set<string>(),
   useSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   clearSessionAttention: (...args: unknown[]) => h.clearSessionAttention(...args),
+  clearSystemSessionAttention: (...args: unknown[]) => h.clearSystemSessionAttention(...args),
   clearSessionAttentionMany: (...args: unknown[]) => h.clearSessionAttentionMany(...args),
   markSessionUnread: vi.fn(() => true),
-  releaseManualUnreadHold: vi.fn(),
+  registerActiveViewedSession: vi.fn(() => () => undefined),
+  releaseManualUnreadHold: (...args: unknown[]) => h.releaseManualUnreadHold(...args),
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,
@@ -1970,6 +1976,62 @@ describe('BotSidebarNestedTasks', () => {
     );
 
     expect(grouped.get('group-live')?.map((s) => s.id)).toEqual(['group-cindy-ws']);
+  });
+
+  it('releases manual unread hold and passes deviceId when clicking mark-read in nested task menu', () => {
+    const remoteTask = makeSession({
+      id: 'shared-nested',
+      title: 'Remote unread task',
+      deviceLinkDeviceId: 'dev-a',
+      deviceLinkConnectionStatus: 'connected',
+    });
+    const peerTask = makeSession({
+      id: 'shared-nested',
+      title: 'Peer task on another device',
+      deviceLinkDeviceId: 'dev-b',
+      deviceLinkConnectionStatus: 'connected',
+    });
+    const summary = classifyBotWorkspaceTasks(
+      [remoteTask, peerTask],
+      new Set(),
+      new Map(),
+      new Map(),
+      () => null,
+      undefined,
+      Infinity,
+      undefined,
+      { remoteUnreadRows: new Set(['dev-a:shared-nested']) },
+    );
+    expect(summary.allTasks.find((item) => item.session.deviceLinkDeviceId === 'dev-a')?.unreadDone).toBe(true);
+    expect(summary.allTasks.find((item) => item.session.deviceLinkDeviceId === 'dev-b')?.unreadDone).toBe(false);
+
+    h.clearSessionAttention.mockReturnValue(true);
+    render(
+      <BotSidebarNestedTasks
+        bot={{ id: 'bot-1', name: 'Cindy', sessionId: 'root-s1' }}
+        partnerRoute="/bots/bot-1/session/root-s1"
+        partnerSelected
+        cloudHome={false}
+        summary={summary}
+        expanded
+        activeTaskId="shared-nested"
+        now={Date.now()}
+        onCompleteTask={vi.fn()}
+      />,
+    );
+
+    const rows = screen.getAllByTestId('bot-nested-task-row');
+    fireEvent.contextMenu(rows[0]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'agentIsland.native.markRead' }));
+
+    expect(h.releaseManualUnreadHold).toHaveBeenCalledWith('shared-nested', 'dev-a');
+    expect(h.clearSessionAttention).toHaveBeenCalledWith('shared-nested', {
+      intent: 'passive',
+      deviceId: 'dev-a',
+    });
+    expect(h.releaseManualUnreadHold.mock.invocationCallOrder[0]).toBeLessThan(
+      h.clearSessionAttention.mock.invocationCallOrder[0],
+    );
   });
 });
 

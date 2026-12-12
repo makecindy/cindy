@@ -755,16 +755,27 @@ export function CCAgentSidebarUpper() {
   const filesMatch = useMatch('/cc-agent/files/:sessionId');
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTask, provisionalDraftTaskId);
   const routeSessionId = orcaMatch?.params.sessionId ?? match?.params.sessionId;
+  const { search } = useLocation();
   const activeSessionId =
     routeSessionId === 'new' && provisionalDraftId ? provisionalDraftId : routeSessionId;
   const filesSessionId = filesMatch?.params.sessionId;
   const viewedBotSessionId = useViewedBotSessionId();
   const viewedSessionId = activeSessionId ?? filesSessionId;
   const activeViewedSessionId = viewedSessionId ?? viewedBotSessionId;
+  const rawRouteDeviceId = viewedSessionId ? new URLSearchParams(search).get('device') : null;
+  const activeViewedDeviceId = activeViewedSessionId
+    ? rawRouteDeviceId === 'local'
+      ? undefined
+      : rawRouteDeviceId ??
+        (viewedSessionId && !allSessionsForAttention.some((session) => session.id === viewedSessionId)
+          ? remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId ??
+            getSessionDeviceId(viewedSessionId)
+          : undefined)
+    : undefined;
   useEffect(() => {
     if (!activeViewedSessionId) return;
-    return registerActiveViewedSession(activeViewedSessionId);
-  }, [activeViewedSessionId]);
+    return registerActiveViewedSession(activeViewedSessionId, activeViewedDeviceId);
+  }, [activeViewedSessionId, activeViewedDeviceId]);
   const viewedDetailSource = useViewedSessionSource(viewedSessionId);
   const viewedListRow = viewedSessionId ? remoteProjectSessions.find(session => session.id === viewedSessionId)
     ?? allSessionsForAttention.find(session => session.id === viewedSessionId) : undefined;
@@ -781,7 +792,6 @@ export function CCAgentSidebarUpper() {
   }, [scheduleSessionIndex, remoteScheduleIndex]);
   const navigate = useNavigate();
 
-  const { search } = useLocation();
   const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
   const filesSession = useMemo(
     () => resolveDocModeFilesSession(allSessionsForAttention, filesSessionId, remoteProjectSessions, filesDeviceId),
@@ -979,6 +989,7 @@ export function CCAgentSidebarUpper() {
                 activeSessionId={activeSessionId}
                 viewedSessionId={viewedSessionId}
                 viewedSessionSource={viewedSessionSource}
+                viewedSessionDeviceId={activeViewedDeviceId}
                 attentionSessionId={viewedSessionId ?? viewedBotSessionId}
                 filter={filter}
                 hiddenProjects={hiddenProjects}
@@ -1009,6 +1020,7 @@ export function CCAgentSidebarUpper() {
               sessions={visibleSessionsWithRemote}
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
+              viewedSessionDeviceId={activeViewedDeviceId}
               attentionSessionId={viewedSessionId ?? viewedBotSessionId}
               notifications={railNotifications}
               manualPinnedOrder={filter.manualPinnedOrder}
@@ -1035,6 +1047,7 @@ interface ExpandedProps {
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
+  viewedSessionDeviceId: string | undefined;
   attentionSessionId: string | undefined;
   filter: ReturnType<typeof useSidebarFilter>;
   hiddenProjects: UseHiddenProjectsReturn;
@@ -1079,6 +1092,7 @@ function ExpandedView({
   activeSessionId,
   viewedSessionId,
   viewedSessionSource,
+  viewedSessionDeviceId,
   attentionSessionId,
   filter,
   hiddenProjects,
@@ -1388,6 +1402,7 @@ function ExpandedView({
     attentionSessionId,
     {
       viewedSessionSource,
+      viewedSessionDeviceId,
       onSessionDone: handleSessionDone,
       onSessionError: handleSessionError,
       onSessionNeedsReply: handleSessionNeedsReply,
@@ -1443,6 +1458,8 @@ function ExpandedView({
       notifications: sidebarNotifications,
       attentionKinds,
       urgentSessionIds: urgentSet,
+      remoteUnreadRows: manualUnreadRemoteRows,
+      remoteUnreadScheduleRows,
       remotePhaseOf: (sessionId, deviceId) =>
         getRemoteSessionActivity(sessionId, deviceId)?.phase,
     });
@@ -2685,10 +2702,14 @@ function ExpandedView({
         ),
       );
       if (target && target.source !== 'plugin-page') {
-        releaseManualUnreadHold(id);
-        clearNotification(id);
+        releaseManualUnreadHold(id, target.deviceLinkDeviceId);
+        clearNotification(id, target.deviceLinkDeviceId);
         markAutomationSessionRunsRead(id);
-        clearSystemSessionAttention(id);
+        if (target.deviceLinkDeviceId) {
+          clearSystemSessionAttention(id, 'passive', target.deviceLinkDeviceId);
+        } else {
+          clearSystemSessionAttention(id);
+        }
       }
       if (target?.orcaRole === 'lead') {
         const worker = pendingOrcaWorkerQuestion(id);
@@ -3765,8 +3786,9 @@ function ExpandedView({
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
-              releaseManualUnreadHold(id);
-              clearNotification(id);
+              const targetDeviceId = sessionsByIdRef.current.get(id)?.deviceLinkDeviceId;
+              releaseManualUnreadHold(id, targetDeviceId);
+              clearNotification(id, targetDeviceId);
               navigate('/cc-agent/' + encodeURIComponent(id));
             }} />
             {remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ? (
@@ -4079,6 +4101,7 @@ interface CollapsedProps {
   sessions: Session[];
   activeSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
+  viewedSessionDeviceId: string | undefined;
   attentionSessionId: string | undefined;
   notifications: ReadonlySet<string>;
   manualPinnedOrder: readonly string[];
@@ -4097,6 +4120,7 @@ function CollapsedView({
   sessions,
   activeSessionId,
   viewedSessionSource,
+  viewedSessionDeviceId,
   attentionSessionId,
   notifications,
   manualPinnedOrder,
@@ -4117,7 +4141,11 @@ function CollapsedView({
     [switcherDevices],
   );
   const { t } = useTranslation();
-  const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, { viewedSessionSource });
+  const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, {
+    viewedSessionSource,
+    viewedSessionDeviceId,
+    registerViewed: false,
+  });
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const urgentSet = useSessionAttentionUrgencySet();
   const handleOpenNewInNewWindow = useStableCallback(() => {

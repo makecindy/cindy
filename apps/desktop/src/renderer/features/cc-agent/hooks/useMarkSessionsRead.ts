@@ -26,7 +26,7 @@ export function useMarkSessionsRead() {
       if (owner && !owner.dataOwnerId) return false;
       clearSessionAttentionMany(
         [...sessionIds],
-        deviceId ? { intent: 'explicit' } : { releaseManualHold: true },
+        deviceId ? { intent: 'explicit', deviceId } : { releaseManualHold: true },
       );
       if (owner) {
         for (const id of sessionIds) invalidateLocalSessionReadFlight(id);

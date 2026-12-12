@@ -36,7 +36,11 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { DialogueGroupMenu } from '../DialogueGroupMenu';
 import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
-import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
+import {
+  useRemoteDevices,
+  useRemoteUnreadScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
+import { useManualUnreadRemoteRowKeys } from '@/lib/sessionAttentionStore';
 import {
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
@@ -457,6 +461,8 @@ export function ProjectsSection({
 
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const urgentSet = useSessionAttentionUrgencySet();
+  const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const collapsedAttentionToneFor = useCallback(
     (sessions: readonly Session[]) =>
@@ -466,11 +472,21 @@ export function ProjectsSection({
         notifications,
         attentionKinds,
         urgentSessionIds: urgentSet,
+        remoteUnreadRows: manualUnreadRemoteRows,
+        remoteUnreadScheduleRows,
         remotePhaseOf: (sessionId, deviceId) =>
           getRemoteSessionActivity(sessionId, deviceId)?.phase,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 getRemoteSessionActivity 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSet, remoteActivityRevision],
+    [
+      runningSessionIds,
+      notifications,
+      attentionKinds,
+      urgentSet,
+      manualUnreadRemoteRows,
+      remoteUnreadScheduleRows,
+      remoteActivityRevision,
+    ],
   );
   const viewedIdForSort = viewedSessionId ?? activeSessionId;
   const naturalPriorityContext = useMemo(() => {
@@ -479,7 +495,13 @@ export function ProjectsSection({
       if (kind === 'awaiting' || kind === 'error') waiting.add(sessionId);
     }
     return sidebarPriorityContext(
-      { runningSessionIds, attentionSessionIds: notifications, waitingSessionIds: waiting },
+      {
+        runningSessionIds,
+        attentionSessionIds: notifications,
+        waitingSessionIds: waiting,
+        remoteUnreadRows: manualUnreadRemoteRows,
+        remoteUnreadScheduleRows,
+      },
       [
         ...projects.flatMap((project) => project.sessions),
         ...dialogues,
@@ -493,6 +515,8 @@ export function ProjectsSection({
     notifications,
     urgentSet,
     attentionKinds,
+    manualUnreadRemoteRows,
+    remoteUnreadScheduleRows,
     projects,
     dialogues,
     unclassified,

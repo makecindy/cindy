@@ -6,7 +6,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import { getSessionDeviceId, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { getSessionAttentionKind, type AttentionKind } from '@/lib/sessionAttentionStore';
 
 const TONE_RANK: Record<AttentionKind, number> = { error: 3, awaiting: 2, done: 1 };
 
@@ -53,7 +53,10 @@ export function useRemoteLeadWorkerRunning(id: string, deviceId: string | null |
 export function remoteLampOf(id: string, deviceId: string | null | undefined): { running: boolean; tone: AttentionKind | null } | null {
   const remote = getRemoteSessionActivity(id, deviceId);
   const workerRunning = Boolean(deviceId && remoteLeadHasRunningWorker(id, deviceId));
-  if (!remote) return workerRunning ? { running: true, tone: null } : null;
+  if (!remote) {
+    const manualTone = deviceId ? (getSessionAttentionKind(id, deviceId) ?? null) : null;
+    return workerRunning || manualTone ? { running: workerRunning, tone: manualTone } : null;
+  }
   if (remote.phase === 'running') return { running: true, tone: null };
   return {
     running: workerRunning,

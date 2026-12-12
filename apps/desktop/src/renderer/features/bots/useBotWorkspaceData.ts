@@ -27,7 +27,11 @@ import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSess
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
-import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
+import {
+  useManualUnreadRemoteRowKeys,
+  useSessionAttentionKinds,
+  type AttentionKind,
+} from '@/lib/sessionAttentionStore';
 import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
@@ -162,6 +166,7 @@ function buildTaskInput(
   getRemoteActivity: (sessionId: string, deviceId: string) => RemoteSessionActivity | null | undefined,
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
   inboxContext?: BotWorkspaceInboxContext,
+  remoteUnreadRows?: ReadonlySet<string>,
 ) {
   const isRemote = Boolean(session.deviceLinkDeviceId);
   const remoteActivity = session.deviceLinkDeviceId
@@ -170,7 +175,14 @@ function buildTaskInput(
   const localActivity = isRemote ? null : (localActivityMap.get(session.id) ?? null);
   const runningInfo = isRemote ? null : (localRunningSnapshot.get(session.id) ?? null);
 
-  const rawAttention = attentionKinds.get(session.id) ?? null;
+  const sharedAttention = attentionKinds.get(session.id) ?? null;
+  const rawAttention: AttentionKind | null = isRemote
+    ? remoteUnreadRows?.has(`${session.deviceLinkDeviceId}:${session.id}`)
+      ? 'done'
+      : sharedAttention && sharedAttention !== 'done'
+        ? sharedAttention
+        : null
+    : sharedAttention;
   const isRunning = isRemote
     ? Boolean(
         remoteActivity &&
@@ -243,7 +255,7 @@ export function classifyBotWorkspaceTasks(
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
   historyLimit = Infinity,
   inboxContext?: BotWorkspaceInboxContext,
-  options?: { groupAssistant?: boolean; nowMs?: number },
+  options?: { groupAssistant?: boolean; nowMs?: number; remoteUnreadRows?: ReadonlySet<string> },
 ): BotWorkspaceTasksSummary {
   const metaBySession = new Map<Session, ReturnType<typeof buildTaskInput>['meta']>();
   const inputs = sessions.map((session) => {
@@ -255,6 +267,7 @@ export function classifyBotWorkspaceTasks(
       getRemoteActivity,
       localRunningSnapshot,
       inboxContext,
+      options?.remoteUnreadRows,
     );
     metaBySession.set(session, built.meta);
     return { ...built.input, signals: { ...built.input.signals, groupAssistant: options?.groupAssistant } };
@@ -486,6 +499,7 @@ export function useBotWorkspaceData(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(rawTasks, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
+  const remoteUnreadRows = useManualUnreadRemoteRowKeys();
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(rawTasks);
@@ -503,7 +517,7 @@ export function useBotWorkspaceData(
         localRunningSnapshot,
         BOT_WORKSPACE_TASK_LIMIT,
         inboxContext,
-        { nowMs },
+        { nowMs, remoteUnreadRows },
       );
     },
     [
@@ -511,6 +525,7 @@ export function useBotWorkspaceData(
       rawTasks,
       displayRunningSessionIds,
       attentionKinds,
+      remoteUnreadRows,
       localActivityMap,
       remoteActivityRevision,
       localRunningSnapshot,
@@ -604,6 +619,7 @@ export function useBotNestedTasksMap(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
+  const remoteUnreadRows = useManualUnreadRemoteRowKeys();
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
@@ -641,7 +657,7 @@ export function useBotNestedTasksMap(
           localRunningSnapshot,
           Infinity,
           inboxContext,
-          { nowMs },
+          { nowMs, remoteUnreadRows },
         ),
       );
     }
@@ -653,6 +669,7 @@ export function useBotNestedTasksMap(
     creators,
     displayRunningSessionIds,
     attentionKinds,
+    remoteUnreadRows,
     localActivityMap,
     remoteActivityRevision,
     localRunningSnapshot,
@@ -774,6 +791,7 @@ export function useGroupNestedTasksMap(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
+  const remoteUnreadRows = useManualUnreadRemoteRowKeys();
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
@@ -799,7 +817,7 @@ export function useGroupNestedTasksMap(
         localRunningSnapshot,
         Infinity,
         inboxContext,
-        { groupAssistant: true, nowMs },
+        { groupAssistant: true, nowMs, remoteUnreadRows },
       );
       result.set(groupId, summary);
     }
@@ -812,6 +830,7 @@ export function useGroupNestedTasksMap(
     remoteGroupSessionKeys,
     displayRunningSessionIds,
     attentionKinds,
+    remoteUnreadRows,
     localActivityMap,
     remoteActivityRevision,
     localRunningSnapshot,

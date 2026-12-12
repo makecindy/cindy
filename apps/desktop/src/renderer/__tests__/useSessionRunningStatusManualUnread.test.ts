@@ -4,12 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import {
+  clearSessionAttention,
   clearSessionAttentionMany,
   clearSystemSessionAttention,
   getSessionAttentionKind,
   hasSessionAttention,
+  isManualUnreadHeld,
   markSessionUnread,
+  registerActiveViewedSession,
+  registerViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 
 const storeMock = vi.hoisted(() => ({
@@ -121,5 +126,42 @@ describe('useSessionRunningStatus manual unread lifecycle', () => {
     await emitStatus(new Map([['s-open', runningInfo(true)]]));
     expect(view.result.current.notifications.has('s-open')).toBe(false);
     expect(hasSessionAttention('s-open')).toBe(false);
+  });
+
+  it('releases manual-unread hold when right-sidebar detail view hides while helper hooks stay mounted', () => {
+    const helperHook = renderHook(() =>
+      useSessionRunningStatus('s-open', { registerViewed: false }),
+    );
+    const owner = getDataOwnerGeneration();
+    const stopActive = registerActiveViewedSession('s-open');
+    const stopVisibleSource = registerViewedSessionSource('s-open', 'desktop', owner, {
+      visible: true,
+    });
+
+    act(() => {
+      expect(markSessionUnread('s-open')).toBe(true);
+    });
+    expect(isManualUnreadHeld('s-open')).toBe(true);
+    expect(clearSessionAttention('s-open', { intent: 'passive' })).toBe(false);
+
+    let stopHiddenSource: () => void = () => undefined;
+    act(() => {
+      stopActive();
+      stopVisibleSource();
+      stopHiddenSource = registerViewedSessionSource('s-open', 'desktop', owner, {
+        visible: false,
+      });
+    });
+
+    expect(isManualUnreadHeld('s-open')).toBe(false);
+    act(() => {
+      expect(clearSessionAttention('s-open', { intent: 'passive' })).toBe(true);
+    });
+    expect(hasSessionAttention('s-open')).toBe(false);
+
+    act(() => {
+      stopHiddenSource();
+    });
+    helperHook.unmount();
   });
 });

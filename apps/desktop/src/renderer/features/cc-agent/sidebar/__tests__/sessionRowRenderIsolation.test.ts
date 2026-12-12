@@ -265,7 +265,7 @@ describe('SessionItem — memo 包裹', () => {
     expect(source).not.toMatch(/useSessionAttentionKinds\s*\(/);
     expect(source).not.toMatch(/useSessionAttentionSnapshot\s*\(/);
     expect(source).not.toMatch(/useSessionAttentionUrgencySet\s*\(/);
-    expect(source).toMatch(/useSessionAttentionKind\s*\(\s*session\.id\s*\)/);
+    expect(source).toMatch(/useSessionAttentionKind\s*\(\s*session\.id(?:\s*,\s*session\.deviceLinkDeviceId)?\s*\)/);
   });
 });
 

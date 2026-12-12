@@ -47,7 +47,11 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
-import { useSessionAttentionKinds } from '@/lib/sessionAttentionStore';
+import {
+  useManualUnreadRemoteRowKeys,
+  useSessionAttentionKinds,
+} from '@/lib/sessionAttentionStore';
+import { sessionRowKey } from '../sessionRowKey';
 import { remoteLampOf } from '../../lib/sessionLampAggregation';
 import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting } from '@/lib/sessionStartingStore';
@@ -214,11 +218,14 @@ export function PinnedSection({
 
   const activities = useAgentIslandActivityMap();
   const attentionKinds = useSessionAttentionKinds();
+  const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
   useRemoteSessionActivityRevision();
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)
-    || notifications.has(session.id)
-    || attentionKinds.has(session.id)
-    || activities.get(session.id)?.phase === 'needs-interaction'
+    || (session.deviceLinkDeviceId
+      ? manualUnreadRemoteRows.has(sessionRowKey(session))
+      : notifications.has(session.id)
+        || attentionKinds.has(session.id)
+        || activities.get(session.id)?.phase === 'needs-interaction')
     || remoteLampOf(session.id, session.deviceLinkDeviceId)?.tone != null;
   const visibleEntries: PinnedSidebarEntry[] = collapsed ? entries.flatMap((entry): PinnedSidebarEntry[] => {
     if (entry.kind === 'session') return needsAttention(entry.session) ? [entry] : [];

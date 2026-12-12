@@ -973,6 +973,7 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
+        viewVisible={props.viewVisible !== false}
         renderPage={jump ? undefined : (session) => <PluginSessionContent
           key={JSON.stringify([session.deviceLinkDeviceId, session.id])}
           session={session} ownsRoute={props.routeOwner ?? !props.sessionIdProp}

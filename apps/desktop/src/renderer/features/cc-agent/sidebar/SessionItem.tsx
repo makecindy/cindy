@@ -466,7 +466,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     infoPrRef != null,
     infoWorktree != null,
   );
-  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
@@ -478,6 +478,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const pendingIssueConfirm = useSidebarIssueConfirm(
     session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
   );
+  const rowHasAttentionNotification = session.deviceLinkDeviceId
+    ? ownAttentionKind !== undefined ||
+      orcaWorkerAttentionKind !== undefined ||
+      remoteSchedule?.hasUnreadRun === true
+    : hasAttentionNotification ||
+      orcaWorkerAttentionKind !== undefined ||
+      remoteSchedule?.hasUnreadRun === true;
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
@@ -494,7 +501,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       ? remoteActivity?.phase === 'running' || remoteWorkerRunning || inboxRemoteRank === LIVE_TASK_PRIORITY.running
       : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
     hasAttentionNotification: inboxRemoteRank === undefined
-      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      ? rowHasAttentionNotification
       : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
@@ -1080,7 +1087,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           session={session}
           isRunning={leftIconRunning}
           isAttached={isAttached}
-          hasAttentionNotification={hasAttentionNotification}
+          hasAttentionNotification={rowHasAttentionNotification}
           isActive={isActive}
           showAttentionDot={false}
         />

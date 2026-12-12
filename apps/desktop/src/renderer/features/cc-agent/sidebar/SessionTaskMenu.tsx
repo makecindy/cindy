@@ -262,7 +262,7 @@ function ActiveSessionTaskMenu({
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
-  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttention(session.orcaRole === 'lead').get(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const localIslandActivity = useAgentIslandActivity(session.deviceLinkDeviceId ? '' : session.id);
@@ -456,7 +456,7 @@ function ActiveSessionTaskMenu({
           )}
           {pluginPage && (
             <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={writeBlocked && !guest}
-              onSelect={() => { clearSessionAttention(session.id, { intent: 'explicit' }); }}>
+              onSelect={() => { clearSessionAttention(session.id, { intent: 'explicit', deviceId: session.deviceLinkDeviceId }); }}>
               {t('agentIsland.native.markRead')}
             </DropdownMenuItem>
           )}

@@ -17,13 +17,14 @@ import {
   noteRemoteSessionSyncCompleted,
   noteRemoteSessionSyncStarted,
   registerActiveViewedSession,
+  registerViewedSessionSource,
   releaseManualUnreadHold,
   setRemoteReceiptDisplayReady,
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   getRemoteSessionActivity,
@@ -878,7 +879,10 @@ describe('markSessionUnread manual unread and active-view hold', () => {
   });
 
   afterEach(() => {
-    clearSessionAttentionMany(['mu-closed', 'mu-open', 'mu-remote'], { intent: 'explicit' });
+    clearSessionAttentionMany(['mu-closed', 'mu-open', 'mu-remote', 'mu-shared'], { intent: 'explicit' });
+    clearSessionAttentionMany(['mu-remote', 'mu-shared'], { intent: 'explicit', deviceId: 'dev-mu' });
+    clearSessionAttentionMany(['mu-shared'], { intent: 'explicit', deviceId: 'dev-a' });
+    clearSessionAttentionMany(['mu-shared'], { intent: 'explicit', deviceId: 'dev-b' });
     remoteProjectsStore.setDeviceSessions('dev-mu', 'Dev', []);
     vi.clearAllMocks();
   });
@@ -941,12 +945,66 @@ describe('markSessionUnread manual unread and active-view hold', () => {
     leaveView();
   });
 
-  it('tracks and clears remote row keys for manually unread remote tasks', () => {
-    expect(markSessionUnread('mu-remote', { deviceId: 'dev-mu' })).toBe(true);
-    expect(getSessionAttentionKind('mu-remote')).toBe('done');
-    expect(getManualUnreadRemoteRowKeys().has('dev-mu:mu-remote')).toBe(true);
+  it('isolates remote manual unread across devices and local tasks sharing the same sessionId', () => {
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    expect(getSessionAttentionKind('mu-shared', 'dev-a')).toBe('done');
+    expect(getSessionAttentionKind('mu-shared', 'dev-b')).toBeUndefined();
+    expect(getSessionAttentionKind('mu-shared')).toBeUndefined();
+    expect(hasSessionAttention('mu-shared')).toBe(false);
+    expect(getManualUnreadRemoteRowKeys().has('dev-a:mu-shared')).toBe(true);
+    expect(getManualUnreadRemoteRowKeys().has('dev-b:mu-shared')).toBe(false);
 
-    expect(clearSessionAttention('mu-remote')).toBe(true);
-    expect(getManualUnreadRemoteRowKeys().has('dev-mu:mu-remote')).toBe(false);
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(markSessionUnread('mu-shared')).toBe(true);
+    expect(getSessionAttentionKind('mu-shared', 'dev-a')).toBe('done');
+    expect(getSessionAttentionKind('mu-shared', 'dev-b')).toBe('done');
+    expect(getSessionAttentionKind('mu-shared')).toBe('done');
+
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(getSessionAttentionKind('mu-shared', 'dev-b')).toBeUndefined();
+    expect(getSessionAttentionKind('mu-shared', 'dev-a')).toBe('done');
+    expect(getSessionAttentionKind('mu-shared')).toBe('done');
+    expect(getManualUnreadRemoteRowKeys().has('dev-a:mu-shared')).toBe(true);
+    expect(getManualUnreadRemoteRowKeys().has('dev-b:mu-shared')).toBe(false);
+
+    expect(clearSessionAttention('mu-shared')).toBe(true);
+    expect(getSessionAttentionKind('mu-shared')).toBeUndefined();
+    expect(getSessionAttentionKind('mu-shared', 'dev-a')).toBe('done');
+    expect(getManualUnreadRemoteRowKeys().has('dev-a:mu-shared')).toBe(true);
+
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    expect(getSessionAttentionKind('mu-shared', 'dev-a')).toBeUndefined();
+    expect(getManualUnreadRemoteRowKeys().has('dev-a:mu-shared')).toBe(false);
+  });
+
+  it('scopes active-view holds by device and releases hold when viewed source becomes hidden', () => {
+    const leaveDevA = registerActiveViewedSession('mu-shared', 'dev-a');
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+    expect(markSessionUnread('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(isManualUnreadHeld('mu-shared', 'dev-a')).toBe(true);
+    expect(isManualUnreadHeld('mu-shared', 'dev-b')).toBe(false);
+
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-a' })).toBe(false);
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-b' })).toBe(true);
+    expect(getSessionAttentionKind('mu-shared', 'dev-a')).toBe('done');
+
+    leaveDevA();
+    expect(isManualUnreadHeld('mu-shared', 'dev-a')).toBe(false);
+    expect(clearSessionAttention('mu-shared', { deviceId: 'dev-a' })).toBe(true);
+
+    const owner = getDataOwnerGeneration();
+    const stopVisibleSource = registerViewedSessionSource('mu-open', 'desktop', owner, {
+      visible: true,
+    });
+    expect(markSessionUnread('mu-open')).toBe(true);
+    expect(isManualUnreadHeld('mu-open')).toBe(true);
+    stopVisibleSource();
+
+    const stopHiddenSource = registerViewedSessionSource('mu-open', 'desktop', owner, {
+      visible: false,
+    });
+    expect(isManualUnreadHeld('mu-open')).toBe(false);
+    expect(clearSessionAttention('mu-open')).toBe(true);
+    stopHiddenSource();
   });
 });

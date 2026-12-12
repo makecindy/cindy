@@ -67,6 +67,8 @@ export function isOrdinaryViewedSessionSource(source: string | null | undefined)
 
 interface UseSessionRunningStatusOptions {
   viewedSessionSource?: string | null;
+  viewedSessionDeviceId?: string | null;
+  registerViewed?: boolean;
   onSessionDone?: (sessionId: string, alertEventId?: string) => void;
   onSessionError?: (sessionId: string, alertEventId?: string) => void;
   onSessionNeedsReply?: (
@@ -354,19 +356,24 @@ export function useSessionRunningStatus(
     };
   }, []);
 
+  const registerViewed = options?.registerViewed !== false;
+  const viewedSessionDeviceId = options?.viewedSessionDeviceId ?? undefined;
+
   useEffect(() => {
-    if (!activeSessionId) return;
-    clearSessionAttention(activeSessionId);
+    if (!activeSessionId || !registerViewed) return;
+    if (viewedSessionDeviceId) clearSessionAttention(activeSessionId, { deviceId: viewedSessionDeviceId });
+    else clearSessionAttention(activeSessionId);
     const pendingTimer = pendingDoneTimersRef.current.get(activeSessionId);
     if (pendingTimer !== undefined) {
       clearTimeout(pendingTimer);
       pendingDoneTimersRef.current.delete(activeSessionId);
     }
-    return registerActiveViewedSession(activeSessionId);
-  }, [activeSessionId]);
+    return registerActiveViewedSession(activeSessionId, viewedSessionDeviceId);
+  }, [activeSessionId, registerViewed, viewedSessionDeviceId]);
 
-  const clearNotification = useCallback((sessionId: string) => {
-    clearSessionAttention(sessionId);
+  const clearNotification = useCallback((sessionId: string, deviceId?: string | null) => {
+    if (deviceId) clearSessionAttention(sessionId, { deviceId });
+    else clearSessionAttention(sessionId);
   }, []);
 
   const runningSessionIds = useMemo(() => deriveRunningSet(statusMap), [statusMap]);

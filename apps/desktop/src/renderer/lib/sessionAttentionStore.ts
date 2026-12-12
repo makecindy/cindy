@@ -32,57 +32,88 @@ export type AttentionKind = 'done' | 'awaiting' | 'error';
 
 export type AttentionClearIntent = 'explicit' | 'passive';
 
-type ViewedSource = { source: string | null; owner: DataOwnerGeneration };
+type ViewedSource = {
+  source: string | null;
+  owner: DataOwnerGeneration;
+  visible: boolean;
+  deviceId: string | null;
+};
 const viewedSources = new Map<string, Set<ViewedSource>>();
 const viewedSourceListeners = new Set<() => void>();
 const activeViewedTokens = new Map<string, Set<symbol>>();
-const manualUnreadHeldSessions = new Set<string>();
-const manualUnreadRemoteDevices = new Map<string, Set<string>>();
+const manualUnreadHeldRows = new Set<string>();
+const manualUnreadRemoteRows = new Set<string>();
 
-function isSessionCurrentlyViewed(sessionId: string): boolean {
-  if ((activeViewedTokens.get(sessionId)?.size ?? 0) > 0) return true;
+function sessionAttentionRowKey(sessionId: string, deviceId?: string | null): string {
+  return `${deviceId ?? ''}:${sessionId}`;
+}
+
+function isSessionCurrentlyViewed(sessionId: string, deviceId?: string | null): boolean {
+  const rowKey = sessionAttentionRowKey(sessionId, deviceId);
+  if ((activeViewedTokens.get(rowKey)?.size ?? 0) > 0) return true;
+  const normalizedDeviceId = deviceId || null;
   for (const entry of viewedSources.get(sessionId) ?? []) {
-    if (isDataOwnerGenerationCurrent(entry.owner)) return true;
+    if (
+      entry.visible &&
+      entry.deviceId === normalizedDeviceId &&
+      isDataOwnerGenerationCurrent(entry.owner)
+    ) {
+      return true;
+    }
   }
   return false;
 }
 
-export function registerActiveViewedSession(sessionId: string): () => void {
+export function registerActiveViewedSession(
+  sessionId: string,
+  deviceId?: string | null,
+): () => void {
+  const rowKey = sessionAttentionRowKey(sessionId, deviceId);
   const token = Symbol('active-viewed-session');
-  let tokens = activeViewedTokens.get(sessionId);
+  let tokens = activeViewedTokens.get(rowKey);
   if (!tokens) {
     tokens = new Set();
-    activeViewedTokens.set(sessionId, tokens);
+    activeViewedTokens.set(rowKey, tokens);
   }
   tokens.add(token);
   return () => {
     tokens.delete(token);
-    if (tokens.size === 0) activeViewedTokens.delete(sessionId);
-    if (!isSessionCurrentlyViewed(sessionId)) {
-      manualUnreadHeldSessions.delete(sessionId);
+    if (tokens.size === 0) activeViewedTokens.delete(rowKey);
+    if (!isSessionCurrentlyViewed(sessionId, deviceId)) {
+      manualUnreadHeldRows.delete(rowKey);
     }
   };
 }
 
-export function isManualUnreadHeld(sessionId: string): boolean {
-  return manualUnreadHeldSessions.has(sessionId);
+export function isManualUnreadHeld(sessionId: string, deviceId?: string | null): boolean {
+  return manualUnreadHeldRows.has(sessionAttentionRowKey(sessionId, deviceId));
 }
 
-export function releaseManualUnreadHold(sessionId: string): void {
-  manualUnreadHeldSessions.delete(sessionId);
+export function releaseManualUnreadHold(sessionId: string, deviceId?: string | null): void {
+  manualUnreadHeldRows.delete(sessionAttentionRowKey(sessionId, deviceId));
 }
 
-export function registerViewedSessionSource(sessionId: string, source: string | null, owner: DataOwnerGeneration) {
+export function registerViewedSessionSource(
+  sessionId: string,
+  source: string | null,
+  owner: DataOwnerGeneration,
+  options?: { visible?: boolean; deviceId?: string | null },
+) {
+  const normalizedDeviceId = options?.deviceId || null;
+  const visible = options?.visible !== false;
   const entries = viewedSources.get(sessionId) ?? new Set<ViewedSource>();
-  const entry = { source, owner };
+  const entry: ViewedSource = { source, owner, visible, deviceId: normalizedDeviceId };
   entries.add(entry);
   viewedSources.set(sessionId, entries);
+  if (!visible && !isSessionCurrentlyViewed(sessionId, normalizedDeviceId)) {
+    manualUnreadHeldRows.delete(sessionAttentionRowKey(sessionId, normalizedDeviceId));
+  }
   for (const notify of viewedSourceListeners) notify();
   return () => {
     entries.delete(entry);
     if (entries.size === 0) viewedSources.delete(sessionId);
-    if (!isSessionCurrentlyViewed(sessionId)) {
-      manualUnreadHeldSessions.delete(sessionId);
+    if (!isSessionCurrentlyViewed(sessionId, normalizedDeviceId)) {
+      manualUnreadHeldRows.delete(sessionAttentionRowKey(sessionId, normalizedDeviceId));
     }
     for (const notify of viewedSourceListeners) notify();
   };
@@ -157,20 +188,10 @@ function dropErrorExpiry(sessionId: string): void {
   scheduleErrorExpiryTimer();
 }
 
-function rebuildManualUnreadRemoteRowKeys(): ReadonlySet<string> {
-  const keys = new Set<string>();
-  for (const [sessionId, devices] of manualUnreadRemoteDevices) {
-    for (const deviceId of devices) {
-      keys.add(`${deviceId}:${sessionId}`);
-    }
-  }
-  return keys;
-}
-
 function emit(): void {
   idSnapshot = new Set(attentionMap.keys());
   kindSnapshot = new Map(attentionMap);
-  manualUnreadRemoteRowKeySnapshot = rebuildManualUnreadRemoteRowKeys();
+  manualUnreadRemoteRowKeySnapshot = new Set(manualUnreadRemoteRows);
   for (const l of listeners) l();
 }
 
@@ -437,16 +458,23 @@ export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
 export function clearSystemSessionAttention(
   sessionId: string,
   intent: AttentionClearIntent = 'passive',
+  deviceId?: string | null,
 ): void {
-  if (intent === 'passive' && manualUnreadHeldSessions.has(sessionId)) return;
-  if (intent === 'explicit') manualUnreadHeldSessions.delete(sessionId);
+  const explicitDeviceId = deviceId || undefined;
+  const indexedDeviceId = getSessionDeviceId(sessionId);
+  const resolvedDeviceId = explicitDeviceId ?? indexedDeviceId;
+  const rowKey = sessionAttentionRowKey(sessionId, resolvedDeviceId);
+  if (intent === 'passive' && manualUnreadHeldRows.has(rowKey)) return;
+  if (intent === 'explicit') manualUnreadHeldRows.delete(rowKey);
   if (typeof window === 'undefined') return;
-  const clear = window.electronAPI?.notificationClearSessionAttention;
-  if (clear) void clear(sessionId, intent).catch(() => undefined);
-  const deviceId = getSessionDeviceId(sessionId);
+  if (!explicitDeviceId || !attentionMap.has(sessionId)) {
+    const clear = window.electronAPI?.notificationClearSessionAttention;
+    if (clear) void clear(sessionId, intent).catch(() => undefined);
+  }
+  if (explicitDeviceId && indexedDeviceId && indexedDeviceId !== explicitDeviceId) return;
   const pending = pendingRemoteReceipts.get(sessionId);
   const knownRemote =
-    deviceId !== undefined
+    indexedDeviceId !== undefined
     || pending !== undefined
     || inflightReceiptSessions.has(sessionId)
     || remoteReceiptReadySessionIds.has(sessionId)
@@ -455,7 +483,7 @@ export function clearSystemSessionAttention(
   const receiptClass: RemoteReceiptClass = intent === 'explicit' ? 'explicit-action' : 'passive';
   const releaseGen = syncGenOf(sessionId).startedGen + 1;
   const retryState = pending?.transportRetry && remoteReceiptTargetState(sessionId, pending.transportRetry);
-  if (intent === 'explicit' && deviceId === undefined) {
+  if (intent === 'explicit' && indexedDeviceId === undefined) {
     inflightReceiptSessions.delete(sessionId);
   }
   const prev = retryState === 'stale' || (retryState === 'unindexed' && intent === 'explicit') ? undefined : pending;
@@ -473,8 +501,12 @@ export function clearSystemSessionAttention(
   flushPendingRemoteReceipt(sessionId);
 }
 
-function clearSystemAttention(sessionId: string, intent: AttentionClearIntent): void {
-  clearSystemSessionAttention(sessionId, intent);
+function clearSystemAttention(
+  sessionId: string,
+  intent: AttentionClearIntent,
+  deviceId?: string | null,
+): void {
+  clearSystemSessionAttention(sessionId, intent, deviceId);
 }
 
 export function subscribeSessionAttention(listener: () => void): () => void {
@@ -504,7 +536,15 @@ export function useManualUnreadRemoteRowKeys(): ReadonlySet<string> {
   );
 }
 
-export function getSessionAttentionKind(sessionId: string): AttentionKind | undefined {
+export function getSessionAttentionKind(
+  sessionId: string,
+  deviceId?: string | null,
+): AttentionKind | undefined {
+  if (deviceId) {
+    return manualUnreadRemoteRows.has(sessionAttentionRowKey(sessionId, deviceId))
+      ? 'done'
+      : undefined;
+  }
   return attentionMap.get(sessionId);
 }
 
@@ -516,11 +556,14 @@ export function useSessionAttentionKinds(): ReadonlyMap<string, AttentionKind> {
   return useSyncExternalStore(subscribeSessionAttention, getSessionAttentionKinds, getSessionAttentionKinds);
 }
 
-export function useSessionAttentionKind(sessionId: string): AttentionKind | undefined {
+export function useSessionAttentionKind(
+  sessionId: string,
+  deviceId?: string | null,
+): AttentionKind | undefined {
   return useSyncExternalStore(
     subscribeSessionAttention,
-    () => attentionMap.get(sessionId),
-    () => attentionMap.get(sessionId),
+    () => getSessionAttentionKind(sessionId, deviceId),
+    () => getSessionAttentionKind(sessionId, deviceId),
   );
 }
 
@@ -556,9 +599,9 @@ const groupReplyAttention = new Map<string, GroupReply>();
 const readGroupReplies = new WeakSet<GroupReply>();
 subscribeDataOwnerGeneration(() => {
   groupReplyAttention.clear();
-  manualUnreadHeldSessions.clear();
-  const hadRemoteManualUnread = manualUnreadRemoteDevices.size > 0;
-  manualUnreadRemoteDevices.clear();
+  manualUnreadHeldRows.clear();
+  const hadRemoteManualUnread = manualUnreadRemoteRows.size > 0;
+  manualUnreadRemoteRows.clear();
   errorAttentionExpiresAt.clear();
   clearErrorExpiryTimer();
   pendingRemoteReceipts.clear();
@@ -617,19 +660,26 @@ export function addSessionAttention(
 
 export function markSessionUnread(
   sessionId: string,
-  options?: { deviceId?: string; holdWhileViewed?: boolean },
+  options?: { deviceId?: string | null; holdWhileViewed?: boolean },
 ): boolean {
-  if (!sessionId || attentionMap.has(sessionId)) return false;
-  if (options?.holdWhileViewed || isSessionCurrentlyViewed(sessionId)) {
-    manualUnreadHeldSessions.add(sessionId);
-  }
-  if (options?.deviceId) {
-    let devices = manualUnreadRemoteDevices.get(sessionId);
-    if (!devices) {
-      devices = new Set();
-      manualUnreadRemoteDevices.set(sessionId, devices);
+  if (!sessionId) return false;
+  const deviceId = options?.deviceId || undefined;
+  const rowKey = sessionAttentionRowKey(sessionId, deviceId);
+  if (deviceId) {
+    if (manualUnreadRemoteRows.has(rowKey)) return false;
+    if (options?.holdWhileViewed || isSessionCurrentlyViewed(sessionId, deviceId)) {
+      manualUnreadHeldRows.add(rowKey);
     }
-    devices.add(options.deviceId);
+    if (getSessionDeviceId(sessionId) === deviceId) {
+      pendingRemoteReceipts.delete(sessionId);
+    }
+    manualUnreadRemoteRows.add(rowKey);
+    emit();
+    return true;
+  }
+  if (attentionMap.has(sessionId)) return false;
+  if (options?.holdWhileViewed || isSessionCurrentlyViewed(sessionId)) {
+    manualUnreadHeldRows.add(rowKey);
   }
   pendingRemoteReceipts.delete(sessionId);
   addSessionAttention(sessionId, 'done');
@@ -638,18 +688,40 @@ export function markSessionUnread(
 
 export function clearSessionAttention(
   sessionId: string,
-  options: { intent?: AttentionClearIntent } = {},
+  options: {
+    intent?: AttentionClearIntent;
+    deviceId?: string | null;
+    releaseManualHold?: boolean;
+  } = {},
 ): boolean {
   const intent = options.intent ?? 'passive';
-  if (intent === 'passive' && (attentionMap.get(sessionId) === 'error' || manualUnreadHeldSessions.has(sessionId))) {
+  const deviceId = options.deviceId || undefined;
+  const rowKey = sessionAttentionRowKey(sessionId, deviceId);
+  const releaseManualHold = options.releaseManualHold === true;
+  if (deviceId) {
+    if (intent === 'passive' && !releaseManualHold && manualUnreadHeldRows.has(rowKey)) {
+      return false;
+    }
+    manualUnreadHeldRows.delete(rowKey);
+    const removedRemoteUnread = manualUnreadRemoteRows.delete(rowKey);
+    if (removedRemoteUnread) emit();
+    if (intent === 'explicit') {
+      clearSystemAttention(sessionId, intent, deviceId);
+    }
+    return removedRemoteUnread;
+  }
+  if (
+    intent === 'passive' &&
+    (attentionMap.get(sessionId) === 'error' ||
+      (!releaseManualHold && manualUnreadHeldRows.has(rowKey)))
+  ) {
     return false;
   }
-  manualUnreadHeldSessions.delete(sessionId);
-  const removedRemoteUnread = manualUnreadRemoteDevices.delete(sessionId);
+  manualUnreadHeldRows.delete(rowKey);
   groupReplyAttention.delete(sessionId);
   dropErrorExpiry(sessionId);
   const removed = attentionMap.delete(sessionId);
-  if (removed || removedRemoteUnread) emit();
+  if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
   if (removed || intent === 'explicit') {
     clearSystemAttention(sessionId, intent);
@@ -658,14 +730,14 @@ export function clearSessionAttention(
 }
 
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
-  if (intent === 'passive' && (attentionMap.get(sessionId) === 'error' || manualUnreadHeldSessions.has(sessionId))) {
+  const rowKey = sessionAttentionRowKey(sessionId);
+  if (intent === 'passive' && (attentionMap.get(sessionId) === 'error' || manualUnreadHeldRows.has(rowKey))) {
     return;
   }
-  manualUnreadHeldSessions.delete(sessionId);
-  const removedRemoteUnread = manualUnreadRemoteDevices.delete(sessionId);
+  manualUnreadHeldRows.delete(rowKey);
   groupReplyAttention.delete(sessionId);
   dropErrorExpiry(sessionId);
-  if (attentionMap.delete(sessionId) || removedRemoteUnread) emit();
+  if (attentionMap.delete(sessionId)) emit();
   persistDoneState([sessionId]);
 }
 
@@ -714,21 +786,35 @@ if (import.meta.hot) {
 
 export function clearSessionAttentionMany(
   sessionIds: Iterable<string>,
-  options: { intent?: AttentionClearIntent; releaseManualHold?: boolean } = {},
+  options: {
+    intent?: AttentionClearIntent;
+    deviceId?: string | null;
+    releaseManualHold?: boolean;
+  } = {},
 ): number {
   const intent = options.intent ?? 'passive';
+  const deviceId = options.deviceId || undefined;
   const releaseManualHold = options.releaseManualHold === true;
   let changed = 0;
-  let remoteUnreadRemoved = false;
   let errorExpiryRemoved = false;
   const bridgeSessionIds: string[] = [];
   for (const sessionId of sessionIds) {
-    if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;
-    if (intent === 'passive' && !releaseManualHold && manualUnreadHeldSessions.has(sessionId)) {
+    const rowKey = sessionAttentionRowKey(sessionId, deviceId);
+    if (deviceId) {
+      if (intent === 'passive' && !releaseManualHold && manualUnreadHeldRows.has(rowKey)) {
+        continue;
+      }
+      manualUnreadHeldRows.delete(rowKey);
+      const removed = manualUnreadRemoteRows.delete(rowKey);
+      if (removed) changed += 1;
+      if (intent === 'explicit') bridgeSessionIds.push(sessionId);
       continue;
     }
-    manualUnreadHeldSessions.delete(sessionId);
-    if (manualUnreadRemoteDevices.delete(sessionId)) remoteUnreadRemoved = true;
+    if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;
+    if (intent === 'passive' && !releaseManualHold && manualUnreadHeldRows.has(rowKey)) {
+      continue;
+    }
+    manualUnreadHeldRows.delete(rowKey);
     groupReplyAttention.delete(sessionId);
     if (errorAttentionExpiresAt.delete(sessionId)) errorExpiryRemoved = true;
     const removed = attentionMap.delete(sessionId);
@@ -736,8 +822,8 @@ export function clearSessionAttentionMany(
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }
   if (errorExpiryRemoved) scheduleErrorExpiryTimer();
-  if (changed > 0 || remoteUnreadRemoved) emit();
-  if (bridgeSessionIds.length > 0) persistDoneState(bridgeSessionIds);
-  for (const sessionId of bridgeSessionIds) clearSystemAttention(sessionId, intent);
+  if (changed > 0) emit();
+  if (!deviceId && bridgeSessionIds.length > 0) persistDoneState(bridgeSessionIds);
+  for (const sessionId of bridgeSessionIds) clearSystemAttention(sessionId, intent, deviceId);
   return changed;
 }
