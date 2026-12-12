@@ -63,13 +63,6 @@ export function classifyCloneError(error: unknown): {
       '';
     const detail = fatalLine ? sanitizeCloneDiagnosticText(fatalLine) : undefined;
     const text = rawStderr.toLowerCase();
-    if (
-      /authentication failed|permission denied \(publickey\)|could not read username|terminal prompts disabled|access denied|returned error: 40[13]|host key verification failed|publickey/.test(
-        text,
-      )
-    ) {
-      return { reason: 'auth_failed', detail };
-    }
     if (/no space left on device|enospc/.test(text)) {
       return { reason: 'disk_full', detail };
     }
@@ -77,17 +70,28 @@ export function classifyCloneError(error: unknown): {
       return { reason: 'directory_not_empty', detail };
     }
     if (
-      /could not resolve host|failed to connect|connection refused|connection timed out|connection reset|connection closed by remote host|ssh: connect to host|kex_exchange_identification|network is unreachable|no route to host|temporary failure in name resolution|name or service not known|broken pipe|unable to access|rpc failed|early eof|unexpected disconnect|ssl|tls|gnutls|schannel|recv failure|operation timed out/.test(
+      /authentication failed|permission denied \((?:publickey|password|keyboard-interactive|gssapi)|permission to [^\n]+ denied|could not read username|could not read password|terminal prompts disabled|returned error: 40[13]|host key verification failed|invalid username or (?:password|token)/.test(
+        text,
+      ) ||
+      /^\s*remote:.*\baccess denied\b/m.test(text)
+    ) {
+      return { reason: 'auth_failed', detail };
+    }
+    if (
+      /repository\s+(?:.*\s+)?not found|does not appear to be a git repository|returned error: 404/.test(
+        text,
+      )
+    ) {
+      return { reason: 'not_found', detail };
+    }
+    if (
+      /could not resolve host|could not resolve proxy|proxy connect aborted|failed to connect|connection refused|connection timed out|connection reset|connection closed by remote host|ssh: connect to host|kex_exchange_identification|network is unreachable|no route to host|temporary failure in name resolution|name or service not known|broken pipe|rpc failed|early eof|unexpected disconnect|empty reply from server|ssl[_ ](?:connect|read|error)|ssl certificate|ssl routines|ssl:|tls handshake|tls[_ ]connect|gnutls[_ ]|schannel:|unable to get local issuer certificate|self[- ]signed certificate|certificate verify failed|recv failure|operation timed out|returned error: 5\d\d/.test(
         text,
       )
     ) {
       return { reason: 'network_error', detail };
     }
-    if (
-      /repository\s+(?:.*\s+)?not found|does not appear to be a git repository|could not read from remote repository|returned error: 404/.test(
-        text,
-      )
-    ) {
+    if (/could not read from remote repository/.test(text)) {
       return { reason: 'not_found', detail };
     }
     return { reason: 'unknown', detail };

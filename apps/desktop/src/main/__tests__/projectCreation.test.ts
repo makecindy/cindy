@@ -295,6 +295,96 @@ it('classifies clone errors and sanitizes credentials in diagnostics', () => {
   ).toBe('not_found');
   expect(
     classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/org/missing.git/': The requested URL returned error: 404",
+      }),
+    ).reason,
+  ).toBe('not_found');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/openssl/missing.git/': The requested URL returned error: 404",
+      }),
+    ).reason,
+  ).toBe('not_found');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: could not create work tree dir 'C:\\Projects\\Demo': Access is denied",
+      }),
+    ).reason,
+  ).toBe('unknown');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "remote: Access denied\nfatal: unable to access 'https://git.example.com/a/b.git/'",
+      }),
+    ).reason,
+  ).toBe('auth_failed');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/org/private.git/': The requested URL returned error: 403",
+      }),
+    ).reason,
+  ).toBe('auth_failed');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.',
+      }),
+    ).reason,
+  ).toBe('auth_failed');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/org/repo.git/': SSL certificate problem: unable to get local issuer certificate",
+      }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: "fatal: unable to access 'https://github.com/openssl/openssl.git/': unexpected error",
+      }),
+    ).reason,
+  ).toBe('unknown');
+  expect(
+    classifyCloneError(
+      new GitRunError({
+        args: ['clone'],
+        exitCode: 128,
+        stdout: '',
+        stderr: 'fatal: Could not read from remote repository.',
+      }),
+    ).reason,
+  ).toBe('not_found');
+  expect(
+    classifyCloneError(
       new GitRunError({ args: ['clone'], exitCode: 128, stdout: '', stderr: 'fatal: unable to access: Could not resolve host: github.com' }),
     ).reason,
   ).toBe('network_error');
