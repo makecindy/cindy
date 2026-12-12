@@ -2044,6 +2044,9 @@ async function cleanupIncompleteWorktreeTarget(
   if (!dirExists && !registered) return true;
   if (registered && dirExists) {
     if (await pathExists(path.join(wp, '.git'))) {
+      // 已注册的检出可能已含用户本地改动或不可复现的忽略文件：与回滚路径使用同一保护，绝不强删。
+      if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
+      if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
       await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
       return !(await pathExists(wp)) && !(await isRegisteredWorktreePath(baseRepo, wp));
     }

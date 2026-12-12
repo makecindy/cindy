@@ -270,7 +270,7 @@ it('rolls back partial registered checkout directory and restores reservation wh
     if (seeded) return;
     seeded = true;
     git(repoDir, 'worktree', 'add', '--no-checkout', '-b', meta.branch, meta.path, head);
-    fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'partial-checkout');
+    fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'original');
     throw new Error('simulated mid-checkout failure');
   };
   try {
@@ -300,7 +300,7 @@ it.each(['restore-and-retry', 'direct-retry', 'remove'] as const)(
       if (seeded) return;
       seeded = true;
       git(repoDir, 'worktree', 'add', '--no-checkout', '-b', meta.branch, meta.path, head);
-      fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'partial-checkout');
+      fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'original');
       throw new Error('simulated mid-checkout failure');
     };
     failure.onRemove = () => {
@@ -393,6 +393,58 @@ it('preserves activation branch and unregistered non-empty directory when incomp
   expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
   expect(await fs.readFile(path.join(meta.path, 'leftover.txt'), 'utf8')).toBe('preserve-me');
   expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+}, 30_000);
+
+it('preserves a registered checkout with uncommitted local work while the branch is still at the pending commit', async () => {
+  const { id, repo, meta, head } = await reserve();
+  let seeded = false;
+  failure.onAdd = (_args, repoDir) => {
+    if (seeded) return;
+    seeded = true;
+    git(repoDir, 'worktree', 'add', '-b', meta.branch, meta.path, head);
+    fsSync.writeFileSync(path.join(meta.path, 'notes.txt'), 'uncommitted-work');
+    throw new Error('simulated mid-checkout failure');
+  };
+  failure.onRemove = () => {
+    throw new Error('simulated transient worktree remove failure');
+  };
+  try {
+    const direct = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(direct.ok).toBe(false);
+  } finally {
+    failure.onAdd = null;
+    failure.onRemove = null;
+  }
+  const expectPreserved = async () => {
+    expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(meta.name);
+    expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+    expect(await fs.readFile(path.join(meta.path, 'notes.txt'), 'utf8')).toBe('uncommitted-work');
+  };
+  await expectPreserved();
+
+  await expect(restoreReservation(meta, guard)).rejects.toThrow('Failed to clean up incomplete checkout reservation');
+  await expectPreserved();
+
+  const retried = await createWorktree({
+    sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+    recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+  }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+  expect(retried.ok).toBe(false);
+  await expectPreserved();
+
+  await expect(removeWorktreeForSession(id, { canRemove: async () => true })).rejects.toThrow(
+    'Failed to clean up incomplete checkout reservation',
+  );
+  await expectPreserved();
+
+  await fs.rm(path.join(meta.path, 'notes.txt'));
+  await restoreReservation(meta, guard);
+  await checkReservation(meta);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
 }, 30_000);
 
 it('preserves a registered checkout and moved branch when recovery runs after the branch advanced', async () => {
