@@ -61,14 +61,24 @@ describe('注入接线(源码级守卫)', () => {
       'if (!context || context.sharedTask) return undefined;',
     );
 
-    expect(controllerPlatformSource).toContain("const MOBILE_PLATFORMS = new Set(['ios', 'android']);");
+    const deviceListSource = readFileSync(
+      resolve(process.cwd(), '../../packages/maker-shared/src/deviceList.ts'),
+      'utf8',
+    ).replace(/\r\n?/g, '\n');
+
+    expect(controllerPlatformSource).toContain(
+      "import { isMobilePlatform } from '@cindy/maker-shared/device-list';",
+    );
+    expect(controllerPlatformSource).toContain('export { isMobilePlatform };');
     expect(controllerPlatformSource).toContain("const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);");
-    const isMobileStart = controllerPlatformSource.indexOf('export function isMobilePlatform(');
-    const isMobileEnd = controllerPlatformSource.indexOf('\n}\n', isMobileStart);
+    const isMobileStart = deviceListSource.indexOf('export function isMobilePlatform(');
+    const isMobileEnd = deviceListSource.indexOf('\n}\n', isMobileStart);
     expect(isMobileStart).toBeGreaterThan(-1);
     expect(isMobileEnd).toBeGreaterThan(isMobileStart);
-    const isMobileBody = controllerPlatformSource.slice(isMobileStart, isMobileEnd);
-    expect(isMobileBody).toContain("typeof platform === 'string' && MOBILE_PLATFORMS.has(platform)");
+    const isMobileBody = deviceListSource.slice(isMobileStart, isMobileEnd);
+    expect(isMobileBody).toContain(
+      "platform === 'ios' || platform === 'android' || platform === 'harmonyos'",
+    );
     expect(isMobileBody).not.toContain('!isDesktopPlatform');
     expect(controllerPlatformSource).not.toMatch(/assert.*Access|sharedTask|isScopedPeer/);
 

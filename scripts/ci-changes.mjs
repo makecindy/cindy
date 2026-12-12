@@ -79,6 +79,8 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/newSessionWorktree.ts",
 	"apps/mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts",
 	"apps/mobile/src/session/sessionLinks.ts",
+	"apps/mobile/src/session/botGroupMentions.ts",
+	"apps/mobile/src/session/markdownImageSource.ts",
 	"apps/mobile/src/session/messageMarkdown.ts",
 	"apps/mobile/src/session/markdownRegexSearch.ts",
 	"apps/mobile/src/session/chatPathCandidate.ts",

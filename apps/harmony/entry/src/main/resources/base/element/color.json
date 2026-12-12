@@ -1,0 +1,173 @@
+{
+  "color": [
+    { "name": "group_mention_text", "value": "#1D4ED8" },
+    {
+      "name": "splash",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "canvas",
+      "value": "#F9F9F6"
+    },
+    {
+      "name": "panel",
+      "value": "#FFFFFC"
+    },
+    {
+      "name": "chip",
+      "value": "#EAEAE6"
+    },
+    {
+      "name": "chat_code_surface",
+      "value": "#F1F1EC"
+    },
+    {
+      "name": "ink",
+      "value": "#0F0F0F"
+    },
+    {
+      "name": "muted",
+      "value": "#4D4D4A"
+    },
+    {
+      "name": "faint",
+      "value": "#686864"
+    },
+    {
+      "name": "border_strong",
+      "value": "#858581"
+    },
+    {
+      "name": "line",
+      "value": "#CCCCC8"
+    },
+    {
+      "name": "history_floating_surface",
+      "value": "#C7F9F9F6"
+    },
+    {
+      "name": "history_floating_border",
+      "value": "#9ECCCCC8"
+    },
+    {
+      "name": "action",
+      "value": "#0F0F0F"
+    },
+    {
+      "name": "on_action",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "running",
+      "value": "#EA6B17"
+    },
+    {
+      "name": "recording",
+      "value": "#D91F37"
+    },
+    {
+      "name": "login_bg",
+      "value": "#EDEDED"
+    },
+    {
+      "name": "login_card",
+      "value": "#FAFAFA"
+    },
+    {
+      "name": "warning",
+      "value": "#963A18"
+    },
+    {
+      "name": "danger",
+      "value": "#A12622"
+    },
+    {
+      "name": "brand_splash",
+      "value": "#DF0C27"
+    },
+    {
+      "name": "drawer_scrim",
+      "value": "#59262626"
+    },
+    {
+      "name": "drawer_shadow",
+      "value": "#29000000"
+    },
+    {
+      "name": "scrim",
+      "value": "#66000000"
+    },
+    {
+      "name": "status_error",
+      "value": "#D91F37"
+    },
+    {
+      "name": "status_awaiting",
+      "value": "#19D2C1"
+    },
+    {
+      "name": "status_done",
+      "value": "#2AAE5B"
+    },
+    {
+      "name": "tag_red",
+      "value": "#ed615f"
+    },
+    {
+      "name": "tag_orange",
+      "value": "#eea34e"
+    },
+    {
+      "name": "tag_yellow",
+      "value": "#e5c744"
+    },
+    {
+      "name": "tag_green",
+      "value": "#70b568"
+    },
+    {
+      "name": "tag_blue",
+      "value": "#609bd4"
+    },
+    {
+      "name": "tag_purple",
+      "value": "#ab7bc6"
+    },
+    {
+      "name": "tag_gray",
+      "value": "#969696"
+    },
+    {
+      "name": "tag_pink",
+      "value": "#df83b0"
+    },
+    {
+      "name": "tag_coral",
+      "value": "#de8970"
+    },
+    {
+      "name": "tag_teal",
+      "value": "#53a89d"
+    },
+    {
+      "name": "tag_indigo",
+      "value": "#7c83cf"
+    },
+    {
+      "name": "tag_white",
+      "value": "#ffffff"
+    },
+    {
+      "name": "buddy_unread",
+      "value": "#417CDD"
+    },
+    {
+      "name": "buddy_external",
+      "value": "#1D4ED8"
+    },
+    {
+      "name": "buddy_external_surface",
+      "value": "#241D4ED8"
+    }
+  ]
+}

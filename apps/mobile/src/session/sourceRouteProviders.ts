@@ -23,12 +23,9 @@ function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' |
   return cleaned || fallback;
 }
 
-export const MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
+import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
+export { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
-
-export function isMobileSourceRouteProviderId(providerId: string | null | undefined): boolean {
-  return !!providerId && providerId.startsWith(MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX);
-}
 
 export interface HostSourceRouteMember {
   providerId: string;
