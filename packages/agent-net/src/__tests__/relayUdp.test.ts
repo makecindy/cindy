@@ -1378,6 +1378,45 @@ it('reapplies route preference on port when local network change clears an activ
   router.stop();
 });
 
+it('preserves active direct-stall relay fallback when local network change arrives while still on direct', () => {
+  fakeTimers();
+  let currentPath: 'direct' | 'relay' = 'direct';
+  const direct = { address: '198.51.100.12', port: 41000 };
+  const probes: Array<DirectAddress | string> = [];
+  const preferRelayCalls: boolean[] = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? direct : null),
+    activeRttMs: () => (currentPath === 'relay' ? 200 : null),
+    relayAddress: () => 'relay-link',
+    probe: (address) => { probes.push(address); },
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelayCalls.push(prefer); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+
+  expect(router.onDirectStalled()).toBe(true);
+  expect(preferRelayCalls).toEqual([true]);
+  probes.length = 0;
+
+  vi.advanceTimersByTime(1_000);
+  router.onLocalNetworkChanged();
+  expect(router.effectivePreferRelay()).toBe(true);
+  expect(preferRelayCalls).toEqual([true]);
+  expect(probes).toEqual(['relay-link']);
+
+  currentPath = 'relay';
+  router.onLocalNetworkChanged();
+  expect(router.effectivePreferRelay()).toBe(false);
+  expect(preferRelayCalls).toEqual([true, false]);
+  router.stop();
+});
+
 it('breaks sticky peer auto-prefer-relay when local direct measurements are clearly faster than relay', () => {
   fakeTimers();
   const direct = { address: '198.51.100.2', port: 41000 };

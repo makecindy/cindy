@@ -550,15 +550,19 @@ export class PathRouter<R> {
     this.returnAttempts = 0;
     this.offRelaySince = null;
     const hadDirectStallHold = this.directStallUntil > Number.NEGATIVE_INFINITY;
-    this.directStallUntil = Number.NEGATIVE_INFINITY;
+    const keepDirectStallHold = hadDirectStallHold && this.port.path() === 'direct' && this.now() < this.directStallUntil;
+    if (!keepDirectStallHold) this.directStallUntil = Number.NEGATIVE_INFINITY;
     this.nextCandidate = 0;
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;
     this.cancelFallbackReprobe();
     this.fallbackStreak = 0;
-    if (hadDirectStallHold) this.applyRoutePreference(false);
+    if (hadDirectStallHold && !keepDirectStallHold) this.applyRoutePreference(false);
     if (this.running) this.scheduleReprobe();
-    if (this.port.path() === 'relay') {
+    if (keepDirectStallHold) {
+      const relay = this.port.relayAddress();
+      if (relay) this.port.probe(relay);
+    } else if (this.port.path() === 'relay') {
       if (this.effectivePreferRelay()) this.measureStandbyPath();
       else this.probeCandidates();
     }
