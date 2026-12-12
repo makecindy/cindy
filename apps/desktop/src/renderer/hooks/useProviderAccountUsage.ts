@@ -1,4 +1,3 @@
-import { useLiveQuotaForeground } from './useLiveQuotaForeground';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCopilotUsageProvider } from '../../shared/copilotUsage';
@@ -25,6 +24,7 @@ import {
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
+import { startVisibleInterval } from './useWindowVisible';
 
 export interface ProviderAccountUsageState {
   supported: boolean;
@@ -128,7 +128,6 @@ export function useProviderAccountUsage(
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
       || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
-  const shown = useLiveQuotaForeground(supported && active);
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -271,20 +270,31 @@ export function useProviderAccountUsage(
   }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
-    if (!supported || !active || !shown) return;
+    if (!supported || !active) return;
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
     lifecycle.observed = true;
-    void load(false);
-    const timer = window.setInterval(() => void load(false, { background: true }), live ? 15_000 : REFRESH_INTERVAL_MS);
+    let initialLoaded = false;
+    const stopPolling = startVisibleInterval(
+      () => {
+        if (!initialLoaded) {
+          initialLoaded = true;
+          void load(false);
+        } else {
+          void load(false, { background: true });
+        }
+      },
+      live ? 15_000 : REFRESH_INTERVAL_MS,
+      { immediate: true },
+    );
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       lifecycle.liveRefreshes.delete(recovery);
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
     };
-  }, [supported, provider?.id, load, live, active, shown, refreshEpoch, lifecycle]);
+  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle]);
 
   return {
     supported: supported && active,

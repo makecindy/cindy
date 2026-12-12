@@ -1,9 +1,9 @@
-import { useLiveQuotaForeground } from './useLiveQuotaForeground';
 import { useCallback, useEffect, useState } from 'react';
 
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess';
 import { billingApi } from '../features/billing/api';
 import { useAuth } from '../contexts/AuthContext';
+import { isWindowShown, startVisibleInterval } from './useWindowVisible';
 
 const REFRESH_INTERVAL_MS = 60_000;
 
@@ -44,7 +44,6 @@ function isCreditUsage(v: unknown): v is ModelAccessCreditUsage {
 export function useModelAccessCreditUsageResult(enabled: boolean) {
   const { dataOwnerId, mode, user } = useAuth();
   const creditEnabled = enabled && mode === 'cloud' && user?.membershipKind === 'personal';
-  const shown = useLiveQuotaForeground(creditEnabled && !!dataOwnerId);
   const [snapshot, setSnapshot] = useState<CreditUsageSnapshot | null>(() =>
     readCache(dataOwnerId),
   );
@@ -53,7 +52,7 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const [request, setRequest] = useState<{ accountId: string; loading: boolean } | null>(null);
   useEffect(() => {
-    if (!shown || !creditEnabled || !dataOwnerId) return;
+    if (!creditEnabled || !dataOwnerId) return;
     const cached = readCache(dataOwnerId);
     if (cached) setSnapshot(cached);
     let cancelled = false;
@@ -75,14 +74,23 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
         });
     };
 
-    if (revision > 0 || !cached || Date.now() - cached.cachedAt >= REFRESH_INTERVAL_MS) load();
-    else setRequest({ accountId: dataOwnerId, loading: false });
-    const timer = setInterval(load, REFRESH_INTERVAL_MS);
+    const needsInitialLoad = revision > 0 || !cached || Date.now() - cached.cachedAt >= REFRESH_INTERVAL_MS;
+    let stopPolling: () => void;
+    if (revision > 0) {
+      load();
+      stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS);
+    } else if (needsInitialLoad) {
+      if (!isWindowShown()) setRequest({ accountId: dataOwnerId, loading: false });
+      stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS, { immediate: true });
+    } else {
+      setRequest({ accountId: dataOwnerId, loading: false });
+      stopPolling = startVisibleInterval(load, REFRESH_INTERVAL_MS, { lastRunAt: cached.cachedAt });
+    }
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stopPolling();
     };
-  }, [shown, creditEnabled, dataOwnerId, revision]);
+  }, [creditEnabled, dataOwnerId, revision]);
 
   const currentSnapshot = readCache(dataOwnerId) ?? snapshot;
   const usage =

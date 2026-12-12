@@ -1,5 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import {
+  getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
@@ -22,8 +23,9 @@ export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
   members: readonly WorkerMemberDraft[];
 }
 
-interface WorkerTeamDraftMemory {
+export interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
+  confirmedDraft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];
   favoriteDrafts?: ReadonlyMap<string, ParkedFavoriteDraft>;
   selection?: ({ favoriteId: string } & FavoriteDraftBaseline) | { favoriteId: null; signature: string };
@@ -50,6 +52,15 @@ subscribeDataOwnerGeneration(() => {
 export function workerTeamDraftScope(owner: DataOwnerGeneration, leadId: string | undefined): WorkerTeamDraftScope | null {
   if (!leadId || owner.dataOwnerId === null) return null;
   return { key: JSON.stringify([owner.dataOwnerId, owner.generation, leadId]), owner };
+}
+
+export function newTaskWorkerTeamDraftScope(owner: DataOwnerGeneration, draftKey: string | undefined): WorkerTeamDraftScope | null {
+  if (!draftKey || owner.dataOwnerId === null) return null;
+  return { key: JSON.stringify([owner.dataOwnerId, owner.generation, 'new-task', draftKey]), owner };
+}
+
+export function clearNewTaskWorkerTeamDraftMemory(draftKey: string): void {
+  clearWorkerTeamDraftMemory(newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), draftKey));
 }
 
 export function readWorkerTeamDraftMemory(scope: WorkerTeamDraftScope): WorkerTeamDraftMemory {
