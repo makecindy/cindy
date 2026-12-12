@@ -12,6 +12,7 @@ import {
 import type { JSONContent } from '@tiptap/core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { createLogger } from '@/lib/logger';
+import { createDraftImageBudget } from './composerDraftImageBudget';
 import { cleanupStagedChatAttachmentFiles } from './chatAttachmentStageCleanup';
 import {
   COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
@@ -207,6 +208,32 @@ interface RemoteOptimisticRecoveryState {
 }
 
 const drafts = new Map<string, ComposerDraft>();
+const imageBudget = createDraftImageBudget({
+  sessionId: (key) => key.startsWith(ownerPrefix()) && !listeners.has(key) && !draftFlushers.has(key)
+    ? key.slice(ownerPrefix().length) : undefined,
+  attachments: (key) => drafts.get(key)?.attachments ?? [],
+  replace: (key, file, url) => {
+    const draft = drafts.get(key)!;
+    const { base64: _payload, ...metadata } = file;
+    const attachments = draft.attachments.map((item) => item === file ? { ...metadata, url } : item);
+    drafts.set(key, { ...draft, attachments });
+    imageBudget.update(key, attachments, false);
+    syncDraftUrlsToMain();
+    syncDraftAttachments(key.slice(ownerPrefix().length));
+  },
+});
+
+function storeDraft(key: string, draft: ComposerDraft): void {
+  drafts.set(key, draft);
+  imageBudget.update(key, draft.attachments);
+  imageBudget.request();
+}
+
+function deleteStoredDraft(key: string): void {
+  drafts.delete(key);
+  imageBudget.update(key, []);
+}
+
 const draftDiscardGenerations = new Map<string, number>();
 const pendingDraftAttachments = new Set<{ sessionId: string }>();
 const remoteOptimisticRecoveries = new Map<string, RemoteOptimisticRecoveryState>();
@@ -241,6 +268,7 @@ export function setComposerDraftOwner(ownerId: string | null): void {
   activeDataOwnerId = ownerId;
   if (ownerChanged) {
     syncBridge.resetOwnerState();
+    imageBudget.request();
   }
   hydratePersistedDrafts();
 }
@@ -338,14 +366,14 @@ const syncBridge = createComposerDraftSyncBridge({
         attachments: [],
       };
       if (draftHasContent(next)) {
-        drafts.set(key, next);
+        storeDraft(key, next);
         if (hadContent) notifyDraftListeners(key, 'host-sync');
       } else {
         if (hadContent && (listeners.get(key)?.size ?? 0) > 0) {
-          drafts.set(key, next);
+          storeDraft(key, next);
           notifyDraftListeners(key, 'host-sync');
         }
-        drafts.delete(key);
+        deleteStoredDraft(key);
       }
       recomputeDraftPresence(localKey, key);
       syncDraftUrlsToMain();
@@ -372,7 +400,7 @@ const syncBridge = createComposerDraftSyncBridge({
     if (existing && attachmentsUnchanged) {
       if (existingText === nextText || JSON.stringify(existingText) === JSON.stringify(nextText)) return;
       if (!tiptapDocHasContent(existingText) && !tiptapDocHasContent(nextText)) {
-        drafts.set(key, { ...existing, text: nextText });
+        storeDraft(key, { ...existing, text: nextText });
         return;
       }
     }
@@ -382,14 +410,14 @@ const syncBridge = createComposerDraftSyncBridge({
       attachments: nextAttachments,
     };
     if (draftHasContent(nextDraft)) {
-      drafts.set(key, nextDraft);
+      storeDraft(key, nextDraft);
       notifyDraftListeners(key, 'host-sync');
     } else {
       if (existing && (listeners.get(key)?.size ?? 0) > 0) {
-        drafts.set(key, nextDraft);
+        storeDraft(key, nextDraft);
         notifyDraftListeners(key, 'host-sync');
       }
-      drafts.delete(key);
+      deleteStoredDraft(key);
     }
     recomputeDraftPresence(localKey, key);
     syncDraftUrlsToMain();
@@ -418,7 +446,7 @@ const syncBridge = createComposerDraftSyncBridge({
       };
     });
     if (!changed) return;
-    drafts.set(key, { ...existing, attachments: nextAttachments });
+    storeDraft(key, { ...existing, attachments: nextAttachments });
   },
   resolveRemoteSessionDeviceId: (sessionId) => remoteSessionDeviceResolver?.(sessionId) ?? null,
 });
@@ -481,7 +509,7 @@ function hydratePersistedDrafts(): void {
   for (const { sessionId, text } of readPersistedComposerDrafts(prefix)) {
     const key = `${prefix}${sessionId}`;
     if (drafts.has(key)) continue;
-    drafts.set(key, { text, attachments: [] });
+    storeDraft(key, { text, attachments: [] });
     persistedTextSnapshots.set(key, JSON.stringify(text));
     notifyDraftListeners(key, 'storage-sync');
     recomputeDraftPresence(sessionId, key);
@@ -538,7 +566,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   if (hasLocalEdit && current !== serialized) return;
   cancelPersistDraft(key);
   if (current === serialized) return;
-  drafts.set(key, { ...(existing ?? { attachments: [] }), text: incoming });
+  storeDraft(key, { ...(existing ?? { attachments: [] }), text: incoming });
   notifyDraftListeners(key, 'storage-sync');
   recomputeDraftPresence(change.sessionId, key);
 }
@@ -677,7 +705,10 @@ const draftFlushers = new Map<string, DraftListener>();
 export function registerDraftFlush(sessionId: string, flush: DraftListener): () => void {
   const key = draftKey(sessionId);
   draftFlushers.set(key, flush);
-  return () => { if (draftFlushers.get(key) === flush) draftFlushers.delete(key); };
+  return () => {
+    if (draftFlushers.get(key) === flush) draftFlushers.delete(key);
+    imageBudget.request();
+  };
 }
 
 export function flushDraft(sessionId: string): void {
@@ -730,14 +761,16 @@ function recomputeDraftPresence(sessionId: string, key = draftKey(sessionId)): v
 }
 
 export function getDraft(sessionId: string): ComposerDraft | undefined {
-  return drafts.get(draftKey(sessionId));
+  const key = draftKey(sessionId);
+  imageBudget.touch(key);
+  return drafts.get(key);
 }
 
 export function setDraftPermissionOverride(sessionId: string, mode: PermissionMode): void {
   const key = draftKey(sessionId);
   const draft = drafts.get(key);
   if (draft?.permissionModeOverride === mode) return;
-  drafts.set(key, { ...(draft ?? { text: null, attachments: [] }), permissionModeOverride: mode });
+  storeDraft(key, { ...(draft ?? { text: null, attachments: [] }), permissionModeOverride: mode });
   recomputeDraftPresence(sessionId, key);
 }
 
@@ -824,7 +857,7 @@ function saveDraftAtKey(
       JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
     syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
-  drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
+  storeDraft(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
     ? { ...nextDraft, builtInSkillIntent: intent }
     : nextDraft);
   if (!opts?.silent) {
@@ -858,7 +891,7 @@ function clearComposerDraftEntry(
   reason?: ComposerDraftClearReason,
 ): void {
   cancelPendingDraftAttachments(sessionId);
-  drafts.delete(key);
+  deleteStoredDraft(key);
   voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
   dropPersistedDraft(sessionId, key, reason);
@@ -894,7 +927,7 @@ export function clearDraftAndNotify(
   cancelPendingDraftAttachments(sessionId);
   const set = listeners.get(key);
   if (set && set.size > 0) {
-    drafts.set(key, { text: null, attachments: [] });
+    storeDraft(key, { text: null, attachments: [] });
     for (const fn of set) {
       try {
         fn('clear');
@@ -903,7 +936,7 @@ export function clearDraftAndNotify(
       }
     }
   }
-  drafts.delete(key);
+  deleteStoredDraft(key);
   voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
   dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
@@ -1353,7 +1386,7 @@ export function resetComposerDraftSyncForTest(): void {
   persistedTextSnapshots.clear();
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();
-  drafts.clear();
+  for (const key of drafts.keys()) deleteStoredDraft(key);
   pendingDraftAttachments.clear();
   presenceCache.clear();
 }
@@ -1392,7 +1425,10 @@ export function subscribeDraft(sessionId: string, handler: DraftChangeListener):
     const s = listeners.get(key);
     if (!s) return;
     s.delete(handler);
-    if (s.size === 0) listeners.delete(key);
+    if (s.size === 0) {
+      listeners.delete(key);
+      imageBudget.request();
+    }
   };
 }
 
