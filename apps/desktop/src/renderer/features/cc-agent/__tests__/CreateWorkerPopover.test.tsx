@@ -1653,7 +1653,6 @@ describe('CreateWorkerPopover', () => {
 
   it.each([
     'background', 'first rejected', 'capacity', 'state unavailable',
-    'completed still active', 'completed ended here', 'completed ended elsewhere',
     'uncertain ended here', 'uncertain ended elsewhere', 'uncertain still active', 'uncertain lookup failed',
     'uncertain wrong team', 'uncertain wrong Lead', 'uncertain stopped on another device',
     'uncertain first member', 'uncertain first member ended here',
@@ -1691,7 +1690,7 @@ describe('CreateWorkerPopover', () => {
       return {
         id: scenario === 'uncertain wrong team' ? 'another-team' : 'team',
         leadSessionId: scenario === 'uncertain wrong Lead' ? 'another-lead' : 'lead',
-        status: scenario === 'uncertain still active' || scenario === 'completed still active' ? 'active' : 'completed',
+        status: scenario === 'uncertain still active' ? 'active' : 'completed',
       };
     });
     const disableOrca = vi.fn(async () => { workers = []; return { ok: true }; });
@@ -1713,7 +1712,6 @@ describe('CreateWorkerPopover', () => {
     };
     const user = userEvent.setup();
     const onCreateSingle = vi.fn();
-    const onSwitchToSingle = vi.fn();
     const enable = createOrcaEnableRequest();
     const viewId = 'lead-view';
     let stopFromOtherView: () => Promise<boolean>;
@@ -1732,10 +1730,7 @@ describe('CreateWorkerPopover', () => {
           leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
           open={Boolean(open)}
           openInSingleMode={open === 'single'}
-          onSwitchToSingle={activeLeadId => {
-            onSwitchToSingle(activeLeadId);
-            if (!activeLeadId) setOpen('single');
-          }}
+          onSwitchToSingle={activeLeadId => { if (!activeLeadId) setOpen('single'); }}
           onClose={() => setOpen(false)}
           onCreate={onCreateSingle}
           projectSelectionEnabled={false}
@@ -1875,26 +1870,6 @@ describe('CreateWorkerPopover', () => {
       expect(enableOrca).toHaveBeenCalledTimes(1);
       expect(createWorker).toHaveBeenCalledTimes(firstUncertain ? 0 : 1);
       expect(getByWorkerSession).toHaveBeenCalledTimes(readsOriginalTeam ? 1 : 0);
-      return;
-    }
-    if (scenario.startsWith('completed')) {
-      const active = scenario === 'completed still active';
-      const endedHere = scenario === 'completed ended here';
-      if (endedHere) {
-        await act(async () => { expect(await stopFromOtherView()).toBe(true); });
-      } else if (!active) {
-        workers = [];
-      }
-      await user.click(screen.getByRole('button', { name: 'View progress' }));
-      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
-      expect(progressPanel().getAllByText('orca.teamProgress.status.created')).toHaveLength(2);
-      await user.click(screen.getByRole('radio', { name: 'orca.teamMode.single' }));
-      await waitFor(() => expect(onSwitchToSingle).toHaveBeenCalledExactlyOnceWith(active ? 'lead' : null));
-      expect(getByWorkerSession).toHaveBeenCalledTimes(endedHere ? 0 : 1);
-      expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
-      if (active) expect(screen.queryByRole('dialog')).toBeNull();
-      else expect(screen.getByRole('radio', { name: 'orca.teamMode.single', checked: true })).toBeTruthy();
-      expect(onCreateSingle).not.toHaveBeenCalled();
       return;
     }
     workers = [];

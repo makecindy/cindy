@@ -304,18 +304,6 @@ export const orcaTeamEnableRuns = {
   },
   background: backgroundView,
   dismiss: dismissRun,
-  async switchToSingle(run: TeamEnableRun, viewId: string): Promise<string | null | undefined> {
-    const state = runState.get(run);
-    if (!state || !isViewing(run, viewId)) return;
-    const current = run.queue.getSnapshot();
-    if (current.status !== 'finished') return;
-    const created = current.members[0]?.progress.status === 'created';
-    if (!created && isTeamEnableRunBlocking(run)) return;
-    const ended = created && (state.teamEnded || await run.queue.confirmTeamEnded(state.deviceId ?? null));
-    if (!isViewing(run, viewId) || runState.get(run) !== state || run.queue.getSnapshot().status !== 'finished') return;
-    backgroundView(viewId);
-    return created && !ended && !state.teamEnded ? current.leadSessionId : null;
-  },
   async complete(run: TeamEnableRun, viewId: string) {
     const state = runState.get(run);
     if (!state || !isViewing(run, viewId)) return;

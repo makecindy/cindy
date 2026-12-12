@@ -94,10 +94,14 @@ export function OrcaTeamEnableDialog({
   const teamProgress = useOrcaTeamCanvasProgress(viewVisible && viewing ? run : undefined, {
     leadTitle: taskTitle,
     onBackground: background,
-    onSwitchToSingle: async () => {
+    onSwitchToSingle: () => {
       if (!run) return;
-      const activeLeadId = await orcaTeamEnableRuns.switchToSingle(run, viewId);
-      if (activeLeadId !== undefined) onSwitchToSingle?.(activeLeadId);
+      const current = run.queue.getSnapshot();
+      if (current.status !== 'finished') return;
+      const hasTeam = current.members[0]?.progress.status === 'created';
+      if (!hasTeam && isTeamEnableRunBlocking(run)) return;
+      background();
+      onSwitchToSingle?.(hasTeam ? current.leadSessionId : null);
     },
     onClose: background,
     onEscape: background,
