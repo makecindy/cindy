@@ -1,12 +1,18 @@
 import {
+  BookOpen,
   CalendarDays,
   ChartColumn,
   Code,
   ContactRound,
+  FilePen,
+  FilePenLine,
+  FileText,
   Globe,
   MessageCircle,
+  PenLine,
   Podcast,
   Puzzle,
+  SquarePen,
   TabletSmartphone,
   Workflow,
   type LucideIcon,
@@ -31,6 +37,12 @@ export const MAIN_VIEW_ICONS = {
   'contact-round': ContactRound,
   podcast: Podcast,
   workflow: Workflow,
+  'file-pen': FilePen,
+  'file-pen-line': FilePenLine,
+  'file-text': FileText,
+  'square-pen': SquarePen,
+  'pen-line': PenLine,
+  'book-open': BookOpen,
 } satisfies Record<GhostMainViewIcon, LucideIcon> & Record<string, LucideIcon>;
 
 export type MainViewIconName = keyof typeof MAIN_VIEW_ICONS;

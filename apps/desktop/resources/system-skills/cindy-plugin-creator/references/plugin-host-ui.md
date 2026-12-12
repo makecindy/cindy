@@ -244,9 +244,9 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 `settings.section` 必须引用全局 view，页面使用原 AppBridge、CSP 和生命周期。
 这几个位置不支持 `presentation:"popover"`。已安装版本声明的位置直接生效，不按位置记录分项批准。
 
-`window.titlebar` 声明 `view` 或 `tool`，仅支持按钮；`icon` 使用原导航图标名，缺省为 puzzle。
-按钮在主窗（含完整任务副窗）和分离侧栏窗口的原标题区内显示，提示带插件来源，沿原页面/工具入口执行。
-系统窗口控件、菜单和快捷键保留原行为；没有任务时，引用任务 view 的按钮不可用。
+`window.titlebar` 声明 `view` 或 `tool`，仅支持按钮；`icon` 使用系统导航图标名（含 `mainView.preferredIcon` 支持的 `file-pen-line` / `square-pen` / `file-pen` / `file-text` / `pen-line` / `book-open` 等扩展线性图标），缺省为 puzzle。
+按钮在主窗（设置页除外，含完整任务副窗）和分离侧栏窗口的原标题区内显示，图标规格与侧栏切换按钮一致，提示带插件来源，沿原页面/工具入口执行。
+系统窗口控件、菜单和快捷键保留原行为；没有任务时，引用任务 view 的按钮自动隐藏且不占空标题栏。
 
 任务列表的每行内容、内置分组和任意布局面板不开放贡献位：前者处于长列表性能路径，后者由宿主布局树管理。
 插件可用全局插件交互视图和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。

@@ -11,6 +11,7 @@ import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiContro
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -510,14 +511,19 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
   </Popover>;
 }
 
+function normalizeTaskSessionId(sessionId: string | null | undefined): string | null {
+  return sessionId && !isBotGroupSidebarSessionId(sessionId) ? sessionId : null;
+}
+
 function EntryControl({ entry, sessionId, clientId, active, appearance }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance }) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
   const [value, setValue] = useState('');
   const [open, setOpen] = useState(false);
+  const taskSessionId = normalizeTaskSessionId(sessionId);
   const action = entry.contribution;
-  const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
-    ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId]);
+  const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId: taskSessionId,
+    ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, taskSessionId, clientId]);
   const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
   const state = entry.itemState ?? observedState;
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
@@ -525,7 +531,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const run = async (next?: string) => {
     if (pending || state?.disabled) return;
     setPending(true);
-    try { await runPluginUiEntry(entry, sessionId, next); if (next !== undefined) setValue(next); }
+    try { await runPluginUiEntry(entry, taskSessionId, next); if (next !== undefined) setValue(next); }
     catch { toast.error(t('pluginUi.actionFailed')); }
     finally { setPending(false); }
   };
@@ -549,10 +555,11 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   }
   if (appearance === 'titlebar') {
     const view = action.view && getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === action.view);
-    const unavailable = !!sessionId && !!getStickySessionDeviceId(sessionId) || !!view && view.scope === 'task' && !sessionId;
+    if (view && view.scope === 'task' && !taskSessionId) return null;
+    const unavailable = !!taskSessionId && !!getStickySessionDeviceId(taskSessionId);
     return <ChromeIconButton aria-label={`${title} · ${entry.ghost.manifest.name}`} tooltipSide="bottom"
       disabled={pending || state?.disabled || unavailable} onClick={() => void run()} className="shrink-0">
-      <Icon size={14} />
+      <Icon size={15} />
     </ChromeIconButton>;
   }
   if (appearance === 'rail') return <SidebarIconButton icon={Icon} label={`${title} · ${entry.ghost.manifest.name}`}
@@ -576,7 +583,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
       side={action.position === 'composer.header' || action.position === 'composer.toolbar' || statusbar ? 'top' : 'bottom'}
       aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2">
       {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
-        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
+        sessionId={taskSessionId} composerPlacement={JSON.stringify([action.id, clientId])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
@@ -711,16 +718,31 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   </span>;
 }
 
-export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance }: {
-  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string;
-  appearance?: ControlAppearance;
-}) {
-  if (appearance === 'composer-header') return <ComposerHeaderControls entries={entries} sessionId={sessionId} clientId={clientId} />;
-  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} />;
+export function visibleTitlebarEntries(
+  entries: readonly PluginUiEntry[],
+  sessionId: string | null,
+): readonly PluginUiEntry[] {
+  const taskSessionId = normalizeTaskSessionId(sessionId);
+  if (taskSessionId || entries.length === 0) return entries;
+  const visible = entries.filter(({ ghost, contribution }) => {
+    const view = contribution.view
+      ? getApprovedGhostHostUi(ghost)?.views?.find(item => item.id === contribution.view)
+      : undefined;
+    return view?.scope !== 'task';
+  });
+  return visible.length ? visible : NO_ENTRIES;
 }
 
-function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance }: {
-  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance;
+export function PluginUiSlotControls({ entries, sessionId = null, clientId, appearance, className }: {
+  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string;
+  appearance?: ControlAppearance; className?: string;
+}) {
+  if (appearance === 'composer-header') return <ComposerHeaderControls entries={entries} sessionId={sessionId} clientId={clientId} />;
+  return <ObservedPluginUiSlotControls entries={entries} sessionId={sessionId} clientId={clientId} appearance={appearance} className={className} />;
+}
+
+function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, appearance, className }: {
+  entries: readonly PluginUiEntry[]; sessionId?: string | null; clientId?: string; appearance?: ControlAppearance; className?: string;
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
@@ -732,10 +754,10 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
   }, [hasInline]);
   return <span ref={root}
     data-plugin-composer-toolbar={appearance === 'composer-toolbar' ? '' : undefined}
-    className={appearance === 'navigation'
+    className={[appearance === 'navigation'
     ? 'flex min-w-0 flex-col gap-0.5 [-webkit-app-region:no-drag]'
     : appearance === 'titlebar' ? 'inline-flex min-w-0 max-w-[min(16rem,30vw)] flex-nowrap items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]'
-      : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`}>
+      : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`, className].filter(Boolean).join(' ')}>
     {entries.map(entry => <EntryControl key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry}
       sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} />)}
   </span>;
@@ -771,10 +793,11 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
     const element = root.current;
     if (element) return observeSlotVisibility(element.closest('aside') ?? element.parentElement ?? element, setVisible);
   }, []);
+  const taskSessionId = normalizeTaskSessionId(sessionId);
   const state = usePluginUiControl(useMemo(() => ({ instanceId: entry.instanceId, id: entry.contribution.id,
-    sessionId }), [entry.instanceId, entry.contribution.id, sessionId]), entry.ghost, visible);
+    sessionId: taskSessionId }), [entry.instanceId, entry.contribution.id, taskSessionId]), entry.ghost, visible);
   const view = getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === entry.contribution.view);
-  const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
+  const available = !!view && (view.scope !== 'task' || taskSessionId && !getStickySessionDeviceId(taskSessionId));
   const title = state?.title ?? entry.contribution.title;
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">

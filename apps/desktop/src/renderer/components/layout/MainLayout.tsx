@@ -7,7 +7,7 @@ import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
-import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
+import { usePluginUiWindowCandidates, PluginUiSlotControls, visibleTitlebarEntries } from '@/cindy-brain/PluginUiContributions';
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
@@ -2018,6 +2018,10 @@ export function MainLayout() {
 
   const { settings: pluginSettings, sidebarSections: pluginSidebarSections,
     titlebarEntries: pluginTitlebarEntries, onGhostsChanged: handleInstalledGhostsChange } = usePluginUiWindowCandidates();
+  const visiblePluginTitlebarEntries = useMemo(
+    () => (isSettingsRoute ? [] : visibleTitlebarEntries(pluginTitlebarEntries, taskRightSidebarSessionId)),
+    [isSettingsRoute, pluginTitlebarEntries, taskRightSidebarSessionId],
+  );
   const rightSidebarCollapsedListenersRef = useRef(new Set<() => void>());
   const rightSidebarActiveTabRef = useRef<{ sessionId: string | null; tabId: string | null }>(null);
   const rightSidebarActiveTabListeners = useRef(new Set<() => void>());
@@ -2181,15 +2185,16 @@ export function MainLayout() {
                   sidebarWidth={sidebarWidth}
                   rightSidebarAvailable={rightSidebarAvailable}
                   trailing={
-                    pluginTitlebarEntries.length > 0 ||
+                    visiblePluginTitlebarEntries.length > 0 ||
                     (isMac && remoteDesktopDeviceId) ||
                     (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
-                        {pluginTitlebarEntries.length > 0 && (
+                        {visiblePluginTitlebarEntries.length > 0 && (
                           <PluginUiSlotControls
-                            entries={pluginTitlebarEntries}
+                            entries={visiblePluginTitlebarEntries}
                             sessionId={taskRightSidebarSessionId}
                             appearance="titlebar"
+                            className={rightSidebarAvailable ? 'mr-1' : 'mr-2'}
                           />
                         )}
                         {!isSettingsRoute && isSidebarCollapsed && (

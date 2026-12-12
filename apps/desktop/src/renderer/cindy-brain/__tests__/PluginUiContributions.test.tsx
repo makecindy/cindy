@@ -33,7 +33,7 @@ vi.mock('../PluginUiView', async () => {
   } };
 });
 import { memo } from 'react';
-import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '../PluginUiContributions';
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiMessageCandidates, visibleTitlebarEntries, type PluginUiMessageCandidates } from '../PluginUiContributions';
 
 let receive: ((update: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
 let receiveAction: (input: unknown) => void;
@@ -693,6 +693,85 @@ it('runs an approved titlebar action and restores the original chrome after revo
   view.rerender(<PluginUiProvider><Chrome /></PluginUiProvider>);
   expect(screen.queryByRole('button', { name: 'Refresh · Planner' })).toBeNull();
   expect(screen.getByText('Original chrome')).toBeTruthy();
+});
+
+it('filters task-only titlebar slots without a real task session (including virtual bot-group IDs) and renders document icons at 15px', () => {
+  const Chrome = ({ sessionId }: { sessionId: string | null }) => {
+    const entries = visibleTitlebarEntries(readPluginUiEntries('window.titlebar'), sessionId);
+    return <header data-has-trailing={entries.length > 0 ? 'true' : 'false'}>
+      {entries.length > 0 && <PluginUiSlotControls entries={entries} sessionId={sessionId} appearance="titlebar" />}
+    </header>;
+  };
+
+  installed.ghosts = [{
+    enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: {
+      schemaVersion: 3, id: 'editor', name: 'Editor', kind: 'chip', entry: 'main.js', version: '1', tools: [],
+      mcpApps: {
+        ui: { resources: [{ uri: 'ui://editor/v1', file: 'ui.html' }], tools: {} },
+        host: {
+          views: [{ id: 'doc', title: 'Edit Doc', resourceUri: 'ui://editor/v1', scope: 'task' }],
+          contributions: [{ id: 'task-edit', title: 'Edit Doc', position: 'window.titlebar', view: 'doc', icon: 'file-pen-line' }],
+        },
+      },
+    },
+  }];
+  const view = render(<PluginUiProvider><Chrome sessionId={null} /></PluginUiProvider>);
+  expect(screen.getByRole('banner').getAttribute('data-has-trailing')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
+
+  view.rerender(<PluginUiProvider><Chrome sessionId="bot-group:group-1" /></PluginUiProvider>);
+  expect(screen.getByRole('banner').getAttribute('data-has-trailing')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
+
+  installed.ghosts = [{
+    ...installed.ghosts[0],
+    manifest: {
+      ...installed.ghosts[0].manifest,
+      mcpApps: {
+        ui: { resources: [{ uri: 'ui://editor/v1', file: 'ui.html' }], tools: {} },
+        host: {
+          views: [
+            { id: 'doc', title: 'Edit Doc', resourceUri: 'ui://editor/v1', scope: 'task' },
+            { id: 'hub', title: 'Doc Hub', resourceUri: 'ui://editor/v1', scope: 'global' },
+          ],
+          contributions: [
+            { id: 'task-edit', title: 'Edit Doc', position: 'window.titlebar', view: 'doc', icon: 'file-pen-line' },
+            { id: 'global-hub', title: 'Doc Hub', position: 'window.titlebar', view: 'hub', icon: 'square-pen' },
+          ],
+        },
+      },
+    },
+  }];
+  view.rerender(<PluginUiProvider><Chrome sessionId={null} /></PluginUiProvider>);
+  expect(screen.getByRole('banner').getAttribute('data-has-trailing')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
+  const hubSvg = screen.getByRole('button', { name: 'Doc Hub · Editor' }).querySelector('svg');
+  expect(hubSvg?.getAttribute('width')).toBe('15');
+  expect(hubSvg?.getAttribute('height')).toBe('15');
+  expect(hubSvg?.classList.contains('lucide-square-pen')).toBe(true);
+
+  view.rerender(<PluginUiProvider><Chrome sessionId="bot-group:group-1" /></PluginUiProvider>);
+  expect(screen.getByRole('banner').getAttribute('data-has-trailing')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Doc Hub · Editor' })).toBeTruthy();
+
+  const RawTitlebar = () => (
+    <PluginUiSlotControls
+      entries={readPluginUiEntries('window.titlebar')}
+      sessionId="bot-group:group-1"
+      appearance="titlebar"
+    />
+  );
+  view.rerender(<PluginUiProvider><RawTitlebar /></PluginUiProvider>);
+  expect(screen.queryByRole('button', { name: 'Edit Doc · Editor' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Doc Hub · Editor' })).toBeTruthy();
+
+  view.rerender(<PluginUiProvider><Chrome sessionId="task-1" /></PluginUiProvider>);
+  const taskSvg = screen.getByRole('button', { name: 'Edit Doc · Editor' }).querySelector('svg');
+  expect(taskSvg?.getAttribute('width')).toBe('15');
+  expect(taskSvg?.getAttribute('height')).toBe('15');
+  expect(taskSvg?.classList.contains('lucide-file-pen-line')).toBe(true);
 });
 
 it('mounts the window host only for enabled and approved host declarations', () => {
