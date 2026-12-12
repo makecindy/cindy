@@ -5,6 +5,8 @@ import {
   classifyScheduleFailureReason,
   isScheduleModelOverloaded,
   localizeScheduleSubscriptionError,
+  precheckDescription,
+  readPrecheckContext,
   readPrCheckDiagnosis,
   scheduleRunMissingPlugin,
   type FailedScheduleRunSnapshot,
@@ -32,6 +34,7 @@ export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | und
     ...(typeof run.finishedAt === 'number' ? { finishedAt: run.finishedAt } : {}),
     scheduleId: run.scheduleId,
     failureKind: classifyScheduleFailure(run),
+    precheckContext: readPrecheckContext(run.preRunHookResult?.precheckContext),
     ...(run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
     ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
     ...(missingPlugin ? { missingPlugin } : {}),
@@ -64,8 +67,11 @@ export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | und
     }
     case 'pr-check-auth':
       return t('ccAgent.sidebar.inbox.health.automationPrCheckAuthDesc', locale);
-    case 'precheck':
-      return t('ccAgent.sidebar.inbox.health.automationPrecheckDesc', locale);
+    case 'precheck': {
+      const description = precheckDescription(snapshot, failures =>
+        t('chat.unreadFailedScheduleBanner.checkStreak', locale).replaceAll('{{failures}}', String(failures)));
+      return [t('ccAgent.sidebar.inbox.health.automationPrecheckDesc', locale), description].filter(Boolean).join(' ');
+    }
     case 'session-rebuild':
       return t('ccAgent.sidebar.inbox.health.automationSessionRebuildDesc', locale);
     case 'plugin-engine':
