@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:model-catalog-thinking:get",
+  "row": "| `maker:model-catalog-thinking:get` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}
