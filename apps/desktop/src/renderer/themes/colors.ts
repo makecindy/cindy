@@ -230,6 +230,22 @@ const GENERATED_DEFAULTS = {
     "light": "#7C5CFF",
     "dark": "#A993FF"
   },
+  "companion-black-cat-body": {
+    "light": "#111114",
+    "dark": "#1d1e23"
+  },
+  "companion-black-cat-collar": {
+    "light": "#f4132d",
+    "dark": "#f4132d"
+  },
+  "companion-black-cat-eyes": {
+    "light": "#ffffff",
+    "dark": "#ffffff"
+  },
+  "companion-black-cat-outline": {
+    "light": "#ebe1d4",
+    "dark": "#ebe1d4"
+  },
   "usage-heatmap-high": {
     "light": "var(--process-agent-task-icon)",
     "dark": "var(--process-agent-task-icon)"
@@ -3229,3 +3245,8 @@ registerColor('plugin-identity-team-bg', GENERATED_DEFAULTS["plugin-identity-tea
 registerColor('plugin-identity-custom-text', GENERATED_DEFAULTS["plugin-identity-custom-text"], 'Plugin provenance identity; owner-approved 2026-11-09');
 registerColor('plugin-identity-custom-bg', GENERATED_DEFAULTS["plugin-identity-custom-bg"], 'Plugin provenance identity; owner-approved 2026-11-09');
 registerColor('remote-agent-net-accent', GENERATED_DEFAULTS["remote-agent-net-accent"], '远程连接拓扑：Agent-Net 协议标识(图标与文字); owner-approved 2026-11-13');
+
+registerColor('companion-black-cat-body', GENERATED_DEFAULTS["companion-black-cat-body"], 'Black cat avatar illustration: body and paws');
+registerColor('companion-black-cat-collar', GENERATED_DEFAULTS["companion-black-cat-collar"], 'Black cat avatar illustration: collar');
+registerColor('companion-black-cat-eyes', GENERATED_DEFAULTS["companion-black-cat-eyes"], 'Black cat avatar illustration: eyes');
+registerColor('companion-black-cat-outline', GENERATED_DEFAULTS["companion-black-cat-outline"], 'Black cat avatar illustration: contrast outline');
