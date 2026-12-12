@@ -34,6 +34,7 @@ export class PrivacyScreen {
   private readonly maskDisplays = new WeakMap<BrowserWindow, number>();
   private readonly retired = new WeakSet<BrowserWindow>();
   private generation = 0;
+  private stopCount = 0;
   private inputGeneration = 0;
   private windowGeneration = 0;
   private partitionConfigured = false;
@@ -162,7 +163,18 @@ export class PrivacyScreen {
       return;
     }
     if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-    if (this.windows.length || this.shown) return;
+    const stopCount = this.stopCount;
+    while (this.preparing) {
+      const pending = this.preparing;
+      try {
+        await pending;
+      } catch (error) {
+        if (this.stopCount !== stopCount || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (!(error instanceof Error) || error.message !== 'DESKTOP_LEASE_EXPIRED') throw error;
+      }
+      if (this.stopCount !== stopCount || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+    }
+    if (this.shown) return;
     const preparing = this.prepare(current);
     this.preparing = preparing;
     try {
@@ -190,18 +202,22 @@ export class PrivacyScreen {
       const ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
       if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      this.excluded(ids);
       const { monitor } = await this.watch(generation, ids);
       if (!current() || generation !== this.generation) {
         monitor.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
+      if (this.windows.some((window) => window.isDestroyed())) {
+        monitor.stop();
+        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      }
       this.monitor = monitor;
+      this.excluded(ids);
       setLocalPrivacyScreenActive(this, true);
       for (const window of this.windows) this.showMask(window, windowsShell, taskbar);
       this.shown = true;
     } catch (error) {
-      if (generation === this.generation) this.stop();
+      if (generation === this.generation) this.teardown();
       else {
         for (const window of created) this.retire(window);
       }
@@ -511,6 +527,11 @@ export class PrivacyScreen {
   }
 
   stop(): void {
+    this.stopCount++;
+    this.teardown();
+  }
+
+  private teardown(): void {
     this.generation++;
     this.inputGeneration++;
     this.windowGeneration++;

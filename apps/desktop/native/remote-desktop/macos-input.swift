@@ -420,6 +420,8 @@ struct ExternalRemoteDesktopMatcher {
     "/System/Library/CoreServices/RemoteManagement/",
   ]
   static let bundleIdentifiers: Set<String> = [
+    "com.apple.screensharing.agent",
+    "com.apple.screensharing.daemon",
     "com.apple.ScreensharingAgent",
     "com.apple.screensharingd",
     "com.apple.AppleVNCServer",
@@ -441,6 +443,11 @@ struct ExternalRemoteDesktopMatcher {
     "dev.lizardbyte.app.Sunshine",
     "com.zuler.deskin",
     "com.edovia.screens.connect",
+    "com.netease.uuremote",
+    "com.netease.uuremote.server",
+    "com.netease.uuremote.agent",
+    "com.netease.uuremote.daemon",
+    "com.netease.uuremote.helper",
   ]
   static let executableNames: Set<String> = [
     "ScreensharingAgent",
@@ -461,13 +468,19 @@ struct ExternalRemoteDesktopMatcher {
     "nxnode",
     "sunshine",
     "DeskIn",
+    "UURemote",
+    "UURemoteServer",
   ]
   private var cache: [Int32: (matched: Bool, checkedAt: Double)] = [:]
 
   static func matches(path: String?, bundleId: String?) -> Bool {
-    if let bundleId = bundleId, bundleIdentifiers.contains(bundleId) { return true }
+    if let bundleId = bundleId,
+      bundleIdentifiers.contains(bundleId) || bundleId.hasPrefix("com.netease.uuremote.") {
+      return true
+    }
     guard let path = path, !path.isEmpty else { return false }
     if pathPrefixes.contains(where: { path.hasPrefix($0) }) { return true }
+    if path.contains("/UURemote.app/Contents/") || path.contains("/UU远程.app/Contents/") { return true }
     let name = URL(fileURLWithPath: path).lastPathComponent
     return executableNames.contains(name)
   }
