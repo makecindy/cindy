@@ -757,6 +757,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          fetch-depth: ${{ matrix.os == 'ubuntu-latest' && matrix.shard == 2 && 2 || 1 }}
       - name: Keep Windows temp files on the workspace drive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -863,8 +864,7 @@ jobs:
           EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           base="$EVENT_BASE"
-          if [[ -z "$base" ]]; then
-            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
             base=$(git rev-parse HEAD^1)
           elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$base"

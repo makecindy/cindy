@@ -2028,7 +2028,7 @@ function checkDeviceLinkCoverage(rows) {
 }
 
 export function handleCoverageFiles(summary, { root = repoRoot, ...options }) {
-  if (summary.unresolved.length) throw new Error(checkCoverageInvariants(summary)[0]);
+  if (summary.unresolved.length && !options.checkOnly) throw new Error(checkCoverageInvariants(summary)[0]);
   const rows = new Map(summary.rows.map(row => [debtKey(row), renderRow(row)]));
   if (rows.size !== summary.rows.length) throw new Error('Duplicate channel identity');
   return reconcileShards(root, rows, new Set(debtRows(summary.rows).map(debtKey)), options);
@@ -2090,15 +2090,16 @@ if (isMain) {
   const report = renderSummary(summary, { usageSource: usage.source, clientSource: clientUsage.source });
   const jsonPath = option('--json');
   if (jsonPath) fs.writeFileSync(jsonPath, `${JSON.stringify({ ...summary, contract: [...inventory.contract].sort() }, null, 2)}\n`);
+  const stdout = flag('--stdout');
+  if (stdout) process.stdout.write(renderMarkdown(summary));
   let debtIssue, baseline;
   try {
     const ledgerSummary = option('--usage') || option('--client-usage')
       ? summarize(inventory, readReport(undefined, USAGE_REL_PATH).report, readReport(undefined, CLIENT_USAGE_REL_PATH).report) : summary;
     baseline = handleCoverageFiles(ledgerSummary, { base: option('--base') ?? process.env.HOST_CHANNEL_BASE,
-      checkOnly: checkOnly || flag('--stdout'), retire });
+      checkOnly: checkOnly || stdout, retire });
     console.error('[host-channel-coverage] 基线过期条目：0 (stale=0)');
-    if (flag('--stdout')) process.stdout.write(renderMarkdown(summary));
-    else if (!checkOnly) process.stdout.write(report);
+    if (!stdout && !checkOnly) process.stdout.write(report);
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
@@ -2108,6 +2109,7 @@ if (isMain) {
     ...verifyInvokeOwnership(summary.rows),
     ...verifyDeviceInvokes(summary.rows),
   ] : [];
+  if (stdout && !checkOnly && summary.unresolved.length) issues.push(checkCoverageInvariants(summary)[0]);
   if (debtIssue) issues.push(debtIssue.message);
   if (!issues.length && emitDir) emitInventory(emitDir, summary, baseline);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';

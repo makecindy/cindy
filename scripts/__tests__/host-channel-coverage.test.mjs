@@ -1446,6 +1446,16 @@ function shardRepository(t) {
   return { root, git, rows, seed, write, commit, base, reconcile };
 }
 
+test('read-only reconciliation detects new debt alongside unresolved registrations', t => {
+  const { root, base } = shardRepository(t);
+  const summary = {
+    rows: [{ kind: 'invoke', channel: 'extra', category: 'A', sites: ['test.ts'], used: 0 }],
+    unresolved: [{ file: 'test.ts', line: 1, expression: 'dynamic' }],
+  };
+  assert.match(checkCoverageInvariants(summary)[0], /unresolved IPC/);
+  assert.throws(() => handleCoverageFiles(summary, { root, base, checkOnly: true }), /New or revived Host debt: invoke:extra/);
+});
+
 test('shard accounting rejects new debt, changed seeds, stale rows, missing registration and incorrect domain', t => {
   const { root, rows, write, seed, commit, base, reconcile } = shardRepository(t);
   const [event, invoke] = rows.keys();
