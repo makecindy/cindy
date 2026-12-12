@@ -5506,6 +5506,20 @@ function getPendingInteractionsForSession(sessionId: string): PendingInteraction
   return out;
 }
 
+export function getPendingInteractionCount(): number {
+  let count = 0;
+  for (const entry of pendingInteractionResolvers.values()) {
+    if (!entry.migrated) count += 1;
+  }
+  count += mcpSetupBridge.pendingSnapshots().length;
+  count += issueConfirmBridge.pendingSnapshots().length;
+  count += renameSessionsConfirmBridge.pendingSnapshots().length;
+  count += orcaWorkerPermissionConfirmBridge.pendingSnapshots().length;
+  count += ghostGrantConfirmBridge.pendingSnapshots().length;
+  count += ghostSetupInteractionBridge.pendingSnapshots().length;
+  return count;
+}
+
 function hasPendingAgentInteractionForSession(sessionId: string): boolean {
   return (
     Array.from(pendingInteractionResolvers.values()).some(

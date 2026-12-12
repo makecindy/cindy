@@ -249,3 +249,272 @@ it('routes Agent-Net WebRTC datagrams on the shared isolated capture process and
   expect(session.send(Uint8Array.of(0, 9, 10))).toBe(true);
   expect(fake.commands.at(-1)).toMatchObject({ action: 'send', connection: 'rtc-1' });
 });
+
+it('never queues ephemeral thumbnail pixels into desktopDirectRuntime IPC and writes zero pixels when draining after revoke', async () => {
+  const {
+    createDirectRuntimeHost,
+    DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+    DIRECT_LINK_CAPABILITY,
+    DIRECT_LINK_SIGNAL,
+    parseTransportPayload,
+    PROTOCOL_VERSION,
+    REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
+    RoutedDeviceLinkClient,
+  } = await import('@cindy/device-link');
+  type Envelope = import('@cindy/device-link').Envelope;
+  type WsLike = import('@cindy/device-link').WsLike;
+
+  const decodeInvokeResult = (raw: string): { id?: string; payload?: unknown } | null => {
+    const env = JSON.parse(raw) as Envelope;
+    if (env.kind !== 'invoke-result') return null;
+    const wrapped = parseTransportPayload(env.payload);
+    return { id: env.id, payload: wrapped ? JSON.parse(wrapped.data) : env.payload };
+  };
+
+  const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_DESKTOP_DIRECT_IPC_BASE64';
+  const NORMAL_MARKER = 'NORMAL_NON_EPHEMERAL_DIRECT_PAYLOAD';
+
+  class StubWs implements WsLike {
+    sent: Envelope[] = [];
+    bufferedAmount = 0;
+    asyncQueuedSend?: boolean;
+    private handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+    constructor(readonly url: string, asyncQueued = false) {
+      if (asyncQueued) this.asyncQueuedSend = true;
+    }
+    send(data: string): void { this.sent.push(JSON.parse(data) as Envelope); }
+    close(code?: number): void { this.emit('close', code ?? 1000); }
+    terminate(): void {}
+    on(event: string, cb: (...args: never[]) => void): void {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), cb as (...args: unknown[]) => void]);
+    }
+    emit(event: string, ...args: unknown[]): void {
+      for (const cb of this.handlers.get(event) ?? []) cb(...args);
+    }
+    push(env: Envelope): void { this.emit('message', { toString: () => JSON.stringify(env) }); }
+    ack(): void {
+      this.emit('open');
+      this.push({
+        v: PROTOCOL_VERSION,
+        kind: 'hello-ack',
+        payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'host-z', userId: 'unit-user', capabilities: [] },
+      });
+    }
+  }
+
+  vi.useFakeTimers();
+  const sockets: StubWs[] = [];
+  const client = new RoutedDeviceLinkClient(
+    {
+      getWsUrl: () => 'ws://agent-net-primary',
+      getToken: async () => 'agent-net-local-node',
+      getHello: () => ({ deviceName: 'host-z', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (url) => {
+        const ws = new StubWs(url, true);
+        sockets.push(ws);
+        return ws;
+      },
+    },
+    undefined,
+    {
+      active: () => true,
+      useForPeer: (peer) => peer === 'ctrl-a',
+      options: {
+        getWsUrl: () => 'ws://legacy-direct',
+        getToken: async () => 'account-token',
+        getHello: () => ({ deviceName: 'host-z', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        directRuntime: desktopDirectRuntime,
+        directRuntimeEnabled: () => true,
+        createWebSocket: (url) => {
+          const ws = new StubWs(url, false);
+          sockets.push(ws);
+          return ws;
+        },
+      },
+    },
+  );
+
+  try {
+    client.onFrame(() => undefined);
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primaryWs = sockets.find((s) => s.url === 'ws://agent-net-primary')!;
+    const legacyWs = sockets.find((s) => s.url === 'ws://legacy-direct')!;
+    primaryWs.ack();
+    legacyWs.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-direct-1',
+      src: 'ctrl-a',
+      dst: 'host-z',
+      payload: {
+        controllerName: 'Controller',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DIRECT_LINK_CAPABILITY],
+        transportStreamId: 'stream-ctrl-a',
+        transportBaseSeq: 1,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    client.sendLinkAccept('ctrl-a', 'open-direct-1', { appVersion: '1', allowlistHash: 'unit' });
+    await vi.advanceTimersByTimeAsync(1);
+
+    const legacyConn = client.legacyConnection()!;
+    const localStreamId = (legacyConn as unknown as {
+      peerTransport: Map<string, { streamId: string }>;
+    }).peerTransport.get('ctrl-a')!.streamId;
+
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'push',
+      src: 'ctrl-a',
+      dst: 'host-z',
+      payload: {
+        channel: DIRECT_LINK_SIGNAL,
+        payload: {
+          action: 'offer',
+          id: 'conn-direct-1',
+          stream: 'stream-ctrl-a',
+          targetStream: localStreamId,
+          sdp: 'v=0\r\nremote-offer',
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    const acceptCmd = fake.commands.find((cmd) => cmd.action === 'accept' && cmd.connection === 'conn-direct-1');
+    expect(acceptCmd).toBeDefined();
+    fake.handlers.get('direct-link:host:event')!(trustedEvent(), { type: 'open', connection: 'conn-direct-1' });
+    await vi.advanceTimersByTimeAsync(1);
+
+    fake.commands.length = 0;
+    legacyWs.sent.length = 0;
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-normal-1',
+      src: 'ctrl-a',
+      dst: 'host-z',
+      payload: { channel: 'local-db:sessions:list', args: [] },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    client.sendInvokeResult('ctrl-a', 'req-normal-1', { ok: true, result: { marker: NORMAL_MARKER } });
+    expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(NORMAL_MARKER))).toBe(true);
+
+    const pixelPayload = {
+      ok: true as const,
+      result: {
+        version: 1,
+        status: 'ok',
+        mimeType: 'image/jpeg',
+        dataBase64: SYNTHETIC_JPEG,
+        width: 320,
+        height: 180,
+        capturedAt: '2026-12-04T00:00:00.000Z',
+      },
+    };
+    const fallbackPayload = {
+      ok: true as const,
+      result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+    };
+
+    let authorized = true;
+    legacyWs.sent.length = 0;
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-thumb-direct-ok',
+      src: 'ctrl-a',
+      dst: 'host-z',
+      payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    client.sendInvokeResult('ctrl-a', 'req-thumb-direct-ok', pixelPayload, {
+      authorizeSend: () => authorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(SYNTHETIC_JPEG))).toBe(false);
+    expect(legacyWs.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(true);
+
+    authorized = false;
+    legacyWs.sent.length = 0;
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-thumb-direct-revoked',
+      src: 'ctrl-a',
+      dst: 'host-z',
+      payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    client.sendInvokeResult('ctrl-a', 'req-thumb-direct-revoked', pixelPayload, {
+      authorizeSend: () => authorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(SYNTHETIC_JPEG))).toBe(false);
+    expect(legacyWs.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const allRevokedOut = [
+      ...fake.commands.filter((cmd) => cmd.action === 'send').map((cmd) => cmd.text),
+      ...legacyWs.sent.map((frame) => JSON.stringify(frame)),
+    ];
+    const revokedDecoded = allRevokedOut
+      .map(decodeInvokeResult)
+      .find((item) => item?.id === 'req-thumb-direct-revoked');
+    expect(revokedDecoded?.payload).toEqual(fallbackPayload);
+
+    const rtcSent: string[] = [];
+    const hostBridge = createDirectRuntimeHost(
+      {
+        create: () => ({
+          offer: async () => 'sdp',
+          accept: async () => 'sdp',
+          answer: async () => undefined,
+          send: (text) => { rtcSent.push(text); },
+          bufferedAmount: 0,
+          close: () => undefined,
+        }),
+      },
+      () => undefined,
+    );
+    await hostBridge.command({ id: 'boot', action: 'accept', connection: 'conn-direct-1', sdp: 'v=0\r\n' });
+    for (const cmd of fake.commands) {
+      if (cmd.action === 'send') await hostBridge.command(cmd);
+    }
+    expect(rtcSent.some((text) => text.includes(NORMAL_MARKER))).toBe(true);
+    expect(rtcSent.some((text) => text.includes(SYNTHETIC_JPEG))).toBe(false);
+    hostBridge.dispose();
+
+    authorized = true;
+    legacyWs.asyncQueuedSend = true;
+    fake.commands.length = 0;
+    legacyWs.sent.length = 0;
+    legacyWs.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-thumb-only-async-ipc',
+      src: 'ctrl-a',
+      dst: 'host-z',
+      payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    client.sendInvokeResult('ctrl-a', 'req-thumb-only-async-ipc', pixelPayload, {
+      authorizeSend: () => authorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(fake.commands.some((cmd) => cmd.action === 'send' && cmd.text.includes(SYNTHETIC_JPEG))).toBe(false);
+    expect(legacyWs.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const asyncOnlyDecoded = fake.commands
+      .filter((cmd) => cmd.action === 'send')
+      .map((cmd) => decodeInvokeResult(cmd.text))
+      .find((item) => item?.id === 'req-thumb-only-async-ipc');
+    expect(asyncOnlyDecoded?.payload).toEqual(fallbackPayload);
+  } finally {
+    client.stop();
+  }
+});

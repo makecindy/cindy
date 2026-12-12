@@ -592,6 +592,8 @@ interface ChatInputProps {
     opts?: {
       deliveryMode?: MessageDeliveryMode;
       builtInSkillIntent?: BuiltInSkillDraftIntent;
+      independent?: boolean;
+      literalText?: boolean;
       providerId?: string | null;
       baselineRecovery?: boolean;
       managedSourceRecovery?: boolean;
@@ -3013,9 +3015,12 @@ export function ChatInput({
   const voiceInputStopAndSendRef = useRef<
     (deliveryMode?: MessageDeliveryMode) => void | Promise<void>
   >(() => {});
-  const composerSubmitRequestSendRef = useRef<(() => void | Promise<void>) | null>(null);
+  const composerSubmitRequestSendRef = useRef<
+    ((options?: { independentText?: string }) => void | Promise<void>) | null
+  >(null);
   const voiceInputCanStopAndSendRef = useRef(false);
   const composerCanSubmitRef = useRef(false);
+  const composerCanSubmitIndependentRef = useRef(false);
   const handleVoiceInputStartRef = useRef(handleVoiceInputStart);
   const disabledRef = useRef(composerEditorLocked);
   const disableAutofocusRef = useRef(disableAutofocus);
@@ -4988,61 +4993,98 @@ export function ChatInput({
       : null;
   }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
+    async (
+      deliveryMode: MessageDeliveryMode = 'queue',
+      captureReviewAction?: ReturnType<typeof bindReviewAction>,
+      sendOptions?: { independentText?: string },
+    ) => {
       if (!editor) return;
+      const independentText = sendOptions?.independentText?.trim();
+      const independent = Boolean(independentText);
+      const effectiveCaptureReviewAction = independent
+        ? null
+        : captureReviewAction !== undefined
+          ? captureReviewAction
+          : bindReviewAction();
       if (disabled || sendBlocked || sessionModelLoading) return;
-      if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
-          (!(await waitForFolders()) || editor.isDestroyed)) return;
+      if (
+        !independent &&
+        (folderTransfers.hasPending || waitingForFoldersRef.current) &&
+        (!(await waitForFolders()) || editor.isDestroyed)
+      ) {
+        return;
+      }
       if (sessionId && hasPendingAgentSendDispatch(sessionId)) return;
       const sourceSessionId = sessionId;
-      const selectedSlashCommand = window.electronAPI.hostClientMode
+      const selectedSlashCommand = !independent && window.electronAPI.hostClientMode
         ? selectedWindowSlashCommand(editor.state) : undefined;
       const sourceRemoteGhosts = deviceLinkDeviceId ? composerGhostsRef.current : null;
       const sourceStorageKey = storageKey;
       const sourceWorkingDir = workingDirRef.current;
       const sendInFlightKey = sourceStorageKey ?? sourceSessionId ?? '__draft__';
       if (dispatchSendInFlightKeysRef.current.has(sendInFlightKey)) return;
-      const optimisticallyClearRemoteComposer = Boolean(deviceLinkDeviceId && sourceSessionId);
+      const optimisticallyClearRemoteComposer = !independent && Boolean(deviceLinkDeviceId && sourceSessionId);
       const editorOwnsSourceAtStart = editorOwnsSourceDraft({
         editorDestroyed: editor.isDestroyed,
         editorStorageKey: storageKeyForDraftRef.current,
         sourceStorageKey,
       });
-      const serializedAtClick =
-        optimisticallyClearRemoteComposer && editorOwnsSourceAtStart
+      const serializedAtClick = independent
+        ? {
+            text: independentText!,
+            mentions: [],
+            hasQuotes: false,
+            agentReferences: [],
+            pastedTextRanges: [],
+            slashCommandRanges: [],
+          }
+        : optimisticallyClearRemoteComposer && editorOwnsSourceAtStart
           ? serializeEditorContent(editor)
           : null;
       const sourceDraftAtStart =
-        !editorOwnsSourceAtStart && sourceStorageKey
+        !independent && !editorOwnsSourceAtStart && sourceStorageKey
           ? getComposerDraft(sourceStorageKey)
           : undefined;
       const frozenSourceAtStart =
+        !independent &&
         !editorOwnsSourceAtStart &&
         frozenVoiceSendRef.current?.sourceStorageKey === sourceStorageKey
           ? frozenVoiceSendRef.current
           : null;
-      let documentBeforeOptimisticClear = editorOwnsSourceAtStart
-        ? editor.getJSON()
-        : (sourceDraftAtStart?.text ?? { type: 'doc', content: [{ type: 'paragraph' }] });
-      let attachmentsBeforeOptimisticClear = editorOwnsSourceAtStart
-        ? [...latestAttachmentsRef.current]
-        : [...(frozenSourceAtStart?.attachments ?? sourceDraftAtStart?.attachments ?? [])];
-      let commentsBeforeOptimisticClear = editorOwnsSourceAtStart
-        ? [...browserCommentsRef.current]
-        : [...(frozenSourceAtStart?.comments ?? sourceDraftAtStart?.browserComments ?? [])];
+      let documentBeforeOptimisticClear = independent
+        ? { type: 'doc', content: [{ type: 'paragraph' }] }
+        : editorOwnsSourceAtStart
+          ? editor.getJSON()
+          : (sourceDraftAtStart?.text ?? { type: 'doc', content: [{ type: 'paragraph' }] });
+      let attachmentsBeforeOptimisticClear = independent
+        ? []
+        : editorOwnsSourceAtStart
+          ? [...latestAttachmentsRef.current]
+          : [...(frozenSourceAtStart?.attachments ?? sourceDraftAtStart?.attachments ?? [])];
+      let commentsBeforeOptimisticClear = independent
+        ? []
+        : editorOwnsSourceAtStart
+          ? [...browserCommentsRef.current]
+          : [...(frozenSourceAtStart?.comments ?? sourceDraftAtStart?.browserComments ?? [])];
       const dataOwnerAtOptimisticClear = getDataOwnerGeneration();
       const finishAgentSendDispatch = sourceSessionId
         ? tryBeginAgentSendDispatch(sourceSessionId)
         : () => {};
       if (!finishAgentSendDispatch) return;
-      draftSaveSchedulerRef.current?.flush();
-      const builtInSkillIntent = sourceStorageKey ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent : undefined;
+      if (!independent) draftSaveSchedulerRef.current?.flush();
+      const builtInSkillIntent = !independent && sourceStorageKey
+        ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent
+        : undefined;
       dispatchSendInFlightKeysRef.current.add(sendInFlightKey);
       turnGenRef.current += 1;
-      showRecommendationRef.current = false;
-      if (sourceSessionId) dismissPromptRecommendation(sourceSessionId);
+      if (!independent) {
+        showRecommendationRef.current = false;
+        if (sourceSessionId) dismissPromptRecommendation(sourceSessionId);
+      }
       const lockCurrentComposer =
-        !optimisticallyClearRemoteComposer && storageKeyForDraftRef.current === sourceStorageKey;
+        !independent &&
+        !optimisticallyClearRemoteComposer &&
+        storageKeyForDraftRef.current === sourceStorageKey;
       if (lockCurrentComposer) {
         captureSendFocusForRestore();
         setSendDispatchInFlight(true);
@@ -5108,32 +5150,39 @@ export function ChatInput({
           pastedTextRanges: originalPastedTextRanges,
           slashCommandRanges: originalSlashCommandRanges,
         } = serializedContent;
-        const voiceDictation = frozenVoiceTextApplied || hasComposerVoiceDictation(sourceStorageKey);
+        const voiceDictation = !independent && (frozenVoiceTextApplied || hasComposerVoiceDictation(sourceStorageKey));
         let agentReferences = serializedAgentReferences;
         let pastedTextRanges = originalPastedTextRanges;
         let slashCommandRanges = originalSlashCommandRanges;
         const sourceDraftExtras =
-          sourceStorageKey !== undefined ? getComposerDraft(sourceStorageKey) : undefined;
+          !independent && sourceStorageKey !== undefined ? getComposerDraft(sourceStorageKey) : undefined;
         const frozenExtras =
-          frozenVoiceSend?.sourceStorageKey === sourceStorageKey ? frozenVoiceSend : null;
-        const sourceOwnedExtras = resolveSourceOwnedComposerExtras({
-          editorOwnsSource: editorOwnsSourceDraft({
-            editorDestroyed: editor.isDestroyed,
-            editorStorageKey: storageKeyForDraftRef.current,
-            sourceStorageKey,
-          }),
-          liveAttachments: latestAttachmentsRef.current,
-          liveComments: browserCommentsRef.current,
-          sourceAttachments: frozenExtras?.attachments ?? sourceDraftExtras?.attachments,
-          sourceComments: frozenExtras?.comments ?? sourceDraftExtras?.browserComments,
-        });
-        const attachmentsForSend = optimisticallyClearRemoteComposer
-          ? attachmentsBeforeOptimisticClear
-          : sourceOwnedExtras.attachments;
-        const commentsForSend = optimisticallyClearRemoteComposer
-          ? commentsBeforeOptimisticClear
-          : sourceOwnedExtras.comments;
+          !independent && frozenVoiceSend?.sourceStorageKey === sourceStorageKey ? frozenVoiceSend : null;
+        const sourceOwnedExtras = independent
+          ? { attachments: [], comments: [] }
+          : resolveSourceOwnedComposerExtras({
+              editorOwnsSource: editorOwnsSourceDraft({
+                editorDestroyed: editor.isDestroyed,
+                editorStorageKey: storageKeyForDraftRef.current,
+                sourceStorageKey,
+              }),
+              liveAttachments: latestAttachmentsRef.current,
+              liveComments: browserCommentsRef.current,
+              sourceAttachments: frozenExtras?.attachments ?? sourceDraftExtras?.attachments,
+              sourceComments: frozenExtras?.comments ?? sourceDraftExtras?.browserComments,
+            });
+        const attachmentsForSend = independent
+          ? []
+          : optimisticallyClearRemoteComposer
+            ? attachmentsBeforeOptimisticClear
+            : sourceOwnedExtras.attachments;
+        const commentsForSend = independent
+          ? []
+          : optimisticallyClearRemoteComposer
+            ? commentsBeforeOptimisticClear
+            : sourceOwnedExtras.comments;
         if (
+          !independent &&
           CINDY_MAKE_ENABLED &&
           classifyCindyMakeCommand(editorText, slashCommandsReady ? mergedCommands : null).kind !== 'none'
         ) {
@@ -5335,17 +5384,18 @@ export function ChatInput({
           installedGhostsRef.current,
           workingDirRef.current,
         );
-        const ghostCommandToken = parseGhostCommandToken(text);
+        const ghostCommandToken = !independent ? parseGhostCommandToken(text) : null;
         const usedGhost = ghostCommandToken
           ? findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)
           : null;
-        let routedText = expandGhostCommand(text, eligibleGhosts);
+        let routedText = independent ? text : expandGhostCommand(text, eligibleGhosts);
         const sendSnapshot = captureComposerSendSnapshot(
           editor.getJSON(),
           latestAttachmentsRef.current,
           browserCommentsRef.current,
         );
         if (
+          !independent &&
           !optimisticallyClearRemoteComposer &&
           editorOwnsSourceDraft({
             editorDestroyed: editor.isDestroyed,
@@ -5389,6 +5439,7 @@ export function ChatInput({
           });
         };
         const clearSentComposer = (options?: { preserveNewerContent?: boolean }) => {
+          if (independent) return;
           const editorOwnsSource = editorOwnsSourceDraft({
             editorDestroyed: editor.isDestroyed,
             editorStorageKey: storageKeyForDraftRef.current,
@@ -5544,6 +5595,7 @@ export function ChatInput({
           }: { updateLive?: boolean; recoveryBatch?: object } = {},
         ) => {
           if (
+            independent ||
             !documentBeforeOptimisticClear ||
             optimisticComposerRestored ||
             !sourceStorageKey ||
@@ -5625,15 +5677,17 @@ export function ChatInput({
                 onRemoteOptimisticFailure,
               )
             : () => {};
-        const onDeferredAccepted = () => {
-          if (optimisticallyClearRemoteComposer) {
-            optimisticComposerRestored = false;
-            clearSentComposer({ preserveNewerContent: true });
-          } else {
-            clearSentComposer({ preserveNewerContent: true });
-          }
-          markRecentPluginUsage();
-        };
+        const onDeferredAccepted = independent
+          ? undefined
+          : () => {
+              if (optimisticallyClearRemoteComposer) {
+                optimisticComposerRestored = false;
+                clearSentComposer({ preserveNewerContent: true });
+              } else {
+                clearSentComposer({ preserveNewerContent: true });
+              }
+              markRecentPluginUsage();
+            };
         const restoreRemoteComposerAndRelease = () => {
           try {
             if (sourceSessionId) restoreOptimisticallyClearedComposer();
@@ -5641,7 +5695,7 @@ export function ChatInput({
             releaseRemoteComposerTransition();
           }
         };
-        if (sourceSessionId) {
+        if (sourceSessionId && !independent) {
           try {
             clearSentComposer();
           } catch (error) {
@@ -5709,7 +5763,7 @@ export function ChatInput({
             }
             effortForSend = coordinator.getCommittedEffort(sessionId) ?? sendEffort;
           }
-          clearComposerTypingActivity();
+          if (!independent) clearComposerTypingActivity();
           result = await onSend(
             routedText,
             sendModel,
@@ -5720,7 +5774,8 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
-              ...(captureReviewAction ? { captureReviewAction } : {}),
+              ...(independent ? { independent: true, literalText: true } : {}),
+              ...(effectiveCaptureReviewAction ? { captureReviewAction: effectiveCaptureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
@@ -5752,7 +5807,7 @@ export function ChatInput({
           restoreRemoteComposerAndRelease();
           return;
         }
-        if (!sourceSessionId) clearSentComposer();
+        if (!sourceSessionId && !independent) clearSentComposer();
         releaseRemoteComposerTransition();
         markRecentPluginUsage();
       } finally {
@@ -5947,10 +6002,17 @@ export function ChatInput({
     () => handleClickSend(defaultDeliveryMode),
     [handleClickSend, defaultDeliveryMode],
   );
+  const handleComposerSubmitRequest = useCallback(
+    (options?: { independentText?: string }) =>
+      options?.independentText
+        ? dispatchSend(defaultDeliveryMode, null, { independentText: options.independentText })
+        : handleDefaultSend(),
+    [defaultDeliveryMode, dispatchSend, handleDefaultSend],
+  );
   useEffect(() => {
     voiceInputStopAndSendRef.current = handleClickSend;
-    composerSubmitRequestSendRef.current = handleDefaultSend;
-  }, [handleClickSend, handleDefaultSend]);
+    composerSubmitRequestSendRef.current = handleComposerSubmitRequest;
+  }, [handleClickSend, handleComposerSubmitRequest]);
 
   useEffect(() => {
     if (!editor || !storageKey) return;
@@ -5959,16 +6021,22 @@ export function ChatInput({
       timer = null;
       const request = peekComposerSubmitRequest(storageKey);
       if (!request || editor.isDestroyed) return;
+      const independentText = request.independentText?.trim();
       const ready =
-        composerCanSubmitRef.current &&
+        (independentText ? composerCanSubmitIndependentRef.current : composerCanSubmitRef.current) &&
         !!composerSubmitRequestSendRef.current &&
         !(sessionId && hasPendingAgentSendDispatch(sessionId)) &&
         !composerMutationLockedRef.current &&
-        !isEditorEmpty(editor) &&
-        latestAttachmentsRef.current.some((file) => file.url === request.attachmentUrl);
+        (independentText
+          ? true
+          : !isEditorEmpty(editor) &&
+            (!request.attachmentUrl ||
+              latestAttachmentsRef.current.some((file) => file.url === request.attachmentUrl)));
       if (ready) {
         takeComposerSubmitRequest(storageKey);
-        void composerSubmitRequestSendRef.current?.();
+        void composerSubmitRequestSendRef.current?.(
+          independentText ? { independentText } : undefined,
+        );
         return;
       }
       timer = setTimeout(attempt, 100);
@@ -8336,6 +8404,20 @@ export function ChatInput({
     !commonSendDisabled && (!modeBlocked(runningDeliveryMode) || !modeBlocked(alternateDeliveryMode));
   const modifierSendsAlternate = composerSendShortcutPreference === 'enter';
   composerCanSubmitRef.current = !queueEditActive && !sendButtonDisabled;
+  composerCanSubmitIndependentRef.current =
+    !queueEditActive &&
+    !disabled &&
+    !sendBlocked &&
+    !sessionModelLoading &&
+    !waitingForFolders &&
+    !remoteModelListBlocked &&
+    !agentSwitchInFlight &&
+    !sendDispatchInFlight &&
+    !(
+      !canAttemptBaselineRecovery &&
+      (noConnectedSource || selectedSourceDisconnected) &&
+      !(canRecoverManagedSource && defaultDeliveryMode === 'queue')
+    );
   useEffect(() => {
     voiceInputCanStopAndSendRef.current = !queueEditActive && !sendButtonDisabled;
   }, [queueEditActive, sendButtonDisabled]);

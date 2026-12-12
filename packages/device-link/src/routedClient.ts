@@ -590,15 +590,15 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     dst: string,
     requestId: string,
     payload: InvokeResultPayload,
-    sendGuard?: OutboundSendGuard,
+    sendControl?: Parameters<DeviceLinkClient['sendInvokeResult']>[3],
     allowClosedLegacyResponse?: boolean,
   ): void {
     const replyKey = dst + '\0' + requestId;
     const useLegacy = this.legacyReplies.has(replyKey);
     const usePrimary = !useLegacy && this.primaryReplies.has(replyKey);
     const connection = useLegacy ? this.legacy : usePrimary ? null : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
-    else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendControl, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendControl, allowClosedLegacyResponse);
     if (useLegacy) this.legacyReplies.delete(replyKey);
     else if (usePrimary) this.primaryReplies.delete(replyKey);
   }

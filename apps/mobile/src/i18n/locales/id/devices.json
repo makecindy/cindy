@@ -155,6 +155,10 @@
       }
     },
     "systemSection": "Sistem & versi",
+    "viewMode": {
+      "list": "Perangkat",
+      "wall": "Dinding Monitor"
+    },
     "wol": {
       "wakeButton": "Bangunkan",
       "wakeA11y": "Bangunkan {{name}} melalui LAN",

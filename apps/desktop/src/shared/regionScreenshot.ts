@@ -163,13 +163,15 @@ export interface RegionScreenshotComposeRequest {
   translationLanguage?: ScreenshotTranslationLanguage;
   id: string;
   ownerStamp: import('./dataOwnerPush').DataOwnerPushStamp;
-  action: RegionScreenshotAiAction;
+  action: RegionScreenshotAiAction | 'remote-frame' | 'remote-hand-back';
   target?: RegionScreenshotComposeTarget;
   url: string;
   filename: string;
   bytes: number;
   width: number;
   height: number;
+  targetSessionId?: string;
+  targetDeviceName?: string;
 }
 
 export type RegionHandle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';

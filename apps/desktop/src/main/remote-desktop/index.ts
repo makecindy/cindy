@@ -81,6 +81,7 @@ import {
   xwaylandSessionEvidence,
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
+import { createRemoteDesktopThumbnailHandler } from './thumbnail';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
 import {
   NativeDesktopCapture,
@@ -122,6 +123,7 @@ import {
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
 import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
+import { getLocalPrivacyScreenEpoch } from './privacyScreenPresence';
 import {
   coverDesktopLockFailure,
   coverRemoteDesktopExit,
@@ -287,10 +289,12 @@ function warnIfXWaylandCapture(): void {
 let privacyExcluded: number[] = [];
 let overlayExcluded: number[] = [];
 let awayExcluded: number[] = [];
+let privacyCoverToggleEpoch = 0;
 const applyExcludedWindows = () =>
   nativeCapture.setExcludedWindows([...privacyExcluded, ...overlayExcluded, ...awayExcluded]);
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
+  privacyCoverToggleEpoch += 1;
   applyExcludedWindows();
 }
 async function linuxInputSupported(): Promise<boolean> {
@@ -303,6 +307,7 @@ const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
 const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
+    privacyCoverToggleEpoch += 1;
     applyExcludedWindows();
   },
   () => {
@@ -1278,6 +1283,108 @@ export async function requestRemoteDesktop(
     : remoteDesktop.request(peer, value, source);
 }
 
+let pendingInteractionCountReader: (() => number) | null = null;
+
+function readDesktopCaptureEpoch(): string | null {
+  try {
+    if (powerMonitor.getSystemIdleState(1) === 'locked') {
+      return null;
+    }
+  } catch {
+  }
+  const handoffEpoch = getInputHandoffService()?.sensitiveEpoch?.() ?? 0;
+  const coverEpoch =
+    getLocalPrivacyScreenEpoch() + linuxPrivacy.transitionEpoch + privacyCoverToggleEpoch;
+  return `desktop:${sessionTransition}:${handoffEpoch}:${coverEpoch}`;
+}
+
+const thumbnailHandler = createRemoteDesktopThumbnailHandler({
+  readSettings: () => readDeviceLinkSettings(),
+  isPrivacyCovered: () =>
+    privacyScreen.active ||
+    isAwayCoverUp() ||
+    linuxPrivacy.active ||
+    linuxPrivacy.inputShielded ||
+    privacyExcluded.length > 0 ||
+    awayExcluded.length > 0,
+  readLockState: async () => {
+    try {
+      if (powerMonitor.getSystemIdleState(1) === 'locked') {
+        return 'locked';
+      }
+    } catch {
+    }
+    return readDesktopLockState();
+  },
+  readScreenPermission: async () => {
+    const status = await permissions.read();
+    return status.screenRecording;
+  },
+  readAttention: () => {
+    const snapshots = getInputHandoffService()?.pendingSnapshots() ?? [];
+    const activeHandoffPassword = snapshots.some(({ request }) =>
+      request.controls.some(
+        (control) =>
+          control.kind === 'text' &&
+          (control.contentType === 'password' || control.contentType === 'one-time-code'),
+      ),
+    );
+    const rawPendingInteractionCount = pendingInteractionCountReader?.() ?? 0;
+    const pendingInteractionCount =
+      Number.isInteger(rawPendingInteractionCount) && rawPendingInteractionCount > 0
+        ? rawPendingInteractionCount
+        : 0;
+    return {
+      pendingHandoffCount: snapshots.length,
+      pendingInteractionCount,
+      activeHandoffPassword,
+    };
+  },
+  readCaptureEpoch: () => readDesktopCaptureEpoch(),
+  captureDisplay: async (requestedDisplayId, maxWidth) => {
+    const originEpoch = readDesktopCaptureEpoch();
+    if (originEpoch === null) return null;
+    const displays = screen.getAllDisplays();
+    if (displays.length === 0) return null;
+    const targetDisplay = requestedDisplayId
+      ? displays.find((display) => String(display.id) === requestedDisplayId) ?? null
+      : screen.getPrimaryDisplay() ?? displays[0] ?? null;
+    if (!targetDisplay) return null;
+    const targetId = String(targetDisplay.id);
+    if (portalWayland()) return null;
+    if (nativeWayland()) {
+      const frame = await hyprlandCapture.frame(targetId, false).catch(() => null);
+      const jpeg = typeof frame === 'string' ? frame : frame?.jpeg;
+      if (!jpeg) return null;
+      return {
+        image: nativeImage.createFromBuffer(Buffer.from(jpeg, 'base64')),
+        displayId: targetId,
+        displayCount: displays.length,
+        captureEpoch: originEpoch,
+      };
+    }
+    const available = await desktopCapturer
+      .getSources({
+        types: ['screen'],
+        thumbnailSize: { width: maxWidth, height: Math.round((maxWidth * 3) / 4) },
+        fetchWindowIcons: false,
+      })
+      .catch(() => []);
+    const source = desktopCaptureSource(available, targetId, displays);
+    if (!source || source.thumbnail.isEmpty()) return null;
+    return {
+      image: source.thumbnail,
+      displayId: targetId,
+      displayCount: displays.length,
+      captureEpoch: originEpoch,
+    };
+  },
+});
+
+export function requestRemoteDesktopThumbnail(peer: string, value: unknown) {
+  return thumbnailHandler(peer, value);
+}
+
 function handoffWindowDeps(): Pick<
   DesktopControllerDeps,
   'handoffWindow' | 'handoffCurrent' | 'handoffEnded'
@@ -1310,6 +1417,7 @@ function handoffWindowDeps(): Pick<
 }
 
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
+  privacyCoverToggleEpoch += 1;
   if (
     enabled &&
     (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
@@ -1764,9 +1872,11 @@ export function registerRemoteDesktopIpc(
   isVoiceInputOwner?: Parameters<typeof denyAppDesktopCapture>[1],
   controllers?: RemoteDesktopControllerDirectory,
   liveScreens?: () => LiveScreenProvider,
+  readPendingInteractionCount?: () => number,
 ): void {
   controllerDirectory = controllers ?? null;
   liveScreenProvider = liveScreens ?? null;
+  pendingInteractionCountReader = readPendingInteractionCount ?? null;
   denyAppDesktopCapture(session.defaultSession, isVoiceInputOwner);
   const timer = setInterval(() => {
     remoteDesktop.tick();

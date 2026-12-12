@@ -244,7 +244,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClear = chatInputSource.indexOf(
-      'if (sourceSessionId) {',
+      'if (sourceSessionId && !independent) {',
       restoreHelperStart,
     );
     const clearCall = chatInputSource.indexOf('clearSentComposer();', optimisticClear);
@@ -266,7 +266,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClearStart = chatInputSource.indexOf(
-      'if (sourceSessionId) {',
+      'if (sourceSessionId && !independent) {',
       restoreHelperStart,
     );
     const onSendStart = chatInputSource.indexOf('result = await onSend(', optimisticClearStart);
@@ -319,7 +319,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(snapshotBlock).toContain('getComposerDraft(sourceStorageKey)');
     expect(snapshotBlock).toContain('frozenVoiceSendRef.current?.sourceStorageKey === sourceStorageKey');
-    expect(snapshotBlock).toContain('editorOwnsSourceAtStart\n        ? editor.getJSON()');
+    expect(snapshotBlock).toMatch(/editorOwnsSourceAtStart\s*\?\s*editor\.getJSON\(\)/);
     expect(snapshotBlock.indexOf('editorOwnsSourceAtStart')).toBeLessThan(
       snapshotBlock.indexOf('editor.getJSON()'),
     );
@@ -349,7 +349,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClear = chatInputSource.indexOf(
-      'if (sourceSessionId) {',
+      'if (sourceSessionId && !independent) {',
       restoreHelperStart,
     );
     const frozenReferenceHydration = chatInputSource.search(

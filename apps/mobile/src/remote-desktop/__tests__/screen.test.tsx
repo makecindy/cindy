@@ -18,6 +18,7 @@ import { retroDesktopViewport } from "../FoldDesktopSkin";
 import { RemoteDesktopControls } from "../RemoteDesktopControls";
 import { AppState } from "react-native";
 import { goBackGuarded } from "@/utils/backGuard";
+import { drainRemoteDesktopHandBack } from "@/session/composerAttachmentInbox";
 import { resolveMobileInvokeTimeoutMs } from "@/device-link/invokeTimeouts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { withTiming } from "react-native-reanimated";
@@ -176,6 +177,8 @@ const fixture = vi.hoisted(() => ({
   hostPlatform: "darwin" as string | undefined,
   deviceId: "computer",
   liveScreen: undefined as string | undefined,
+  sessionId: undefined as string | undefined,
+  authUser: undefined as { id: string } | undefined,
   getHost: (() => undefined) as () => string | undefined,
   platform: "ios",
   keyboardListeners: {} as Record<string, (event: unknown) => void>,
@@ -302,6 +305,7 @@ vi.mock("expo-router", () => ({
     deviceId: fixture.deviceId,
     deviceName: "My Mac",
     liveScreen: fixture.liveScreen,
+    sessionId: fixture.sessionId,
   }),
 }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
@@ -422,6 +426,7 @@ vi.mock("lucide-react-native", () => ({
   SlidersHorizontal: () => null,
   X: () => null,
   Camera: () => null,
+  CheckCircle2: () => null,
   Copy: () => null,
   House: () => null,
   Lock: () => null,
@@ -485,7 +490,11 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
   }),
 }));
 vi.mock("@/auth/AuthContext", () => ({
-  useAuth: () => ({ apiFetch: fixture.apiFetch }),
+  useAuth: () => ({
+    apiFetch: fixture.apiFetch,
+    user: fixture.authUser,
+    accountGeneration: 1,
+  }),
 }));
 vi.mock("@/config/env", () => ({
   DEVICE_LINK_API_BASE_URL: "https://relay.example.test",
@@ -565,6 +574,8 @@ beforeEach(async () => {
   fixture.hostPlatform = "darwin";
   fixture.deviceId = "computer";
   fixture.liveScreen = undefined;
+  fixture.sessionId = undefined;
+  fixture.authUser = undefined;
   fixture.securityAutoUnlock = false;
   fixture.securityBusy = false;
   fixture.securityNotice = null;
@@ -8128,5 +8139,27 @@ describe("live screen controls", () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
     expect(geometry().at(-1)).toBe("1080x1920");
+  });
+
+  it("hides frame capture on a task-opened plugin live screen while keeping hand-back to the originating task actionable", async () => {
+    fixture.sessionId = "task-live-1";
+    fixture.authUser = { id: "user-1" };
+    vi.mocked(goBackGuarded).mockClear();
+    await open();
+
+    expect(control("remoteDesktop.aiActionBar")).not.toBeNull();
+    expect(control("remoteDesktop.aiSendFrame")).toBeNull();
+    const handBack = control("remoteDesktop.aiHandBack") as HTMLButtonElement | null;
+    expect(handBack).not.toBeNull();
+
+    act(() => {
+      handBack!.click();
+    });
+
+    const handBackEntry = drainRemoteDesktopHandBack("task-live-1", "user-1:1");
+    expect(handBackEntry).toMatchObject({
+      accountKey: "user-1:1",
+    });
+    expect(goBackGuarded).toHaveBeenCalledTimes(1);
   });
 });

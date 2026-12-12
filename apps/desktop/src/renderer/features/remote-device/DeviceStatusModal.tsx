@@ -8,6 +8,7 @@ import {
   ChevronRight,
   History,
   Laptop,
+  LayoutGrid,
   Link2,
   Monitor,
   Plus,
@@ -35,7 +36,7 @@ import { RelayServicePanel, useSelfHostedRelayState } from '@/components/setting
 import { RemoteDesktopSetting } from '@/components/settings/RemoteDesktopSetting';
 import { SshAccessSetting } from '@/components/settings/SshAccessSetting';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
-import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
+import { canBeControlledPlatform, resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
 import { deviceLabel, selfDeviceName } from '@/components/settings/deviceLabels';
 import { useSshDeviceHosts } from '@/components/settings/SshDeviceHostRow';
 import { MobileDownloadDialog } from '@/components/sidebar/MobileDownloadDialog';
@@ -60,6 +61,7 @@ import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevic
 import type { AgentNetSwitchRejoin } from '../../../shared/selfHostedRelay';
 
 import { DeviceManagementCards } from './DeviceManagementCards';
+import { MonitorWallPanel } from './MonitorWallPanel';
 import { acknowledgeNewDevices, forgetSeenDevice, useNewDeviceArrival } from './deviceSeenRegistry';
 import {
   closeDeviceStatusModal,
@@ -93,6 +95,7 @@ export function DeviceStatusModal() {
     () => (mode === 'cloud' ? s : { ...s, devices: [] }),
     [mode, s],
   );
+  const visibleDevices = deviceCardsSettings.devices;
   const peerLinks = usePeerLinks(active);
   const relay = useSelfHostedRelayState(active);
   const recent = useRecentPresence(active);
@@ -138,18 +141,22 @@ export function DeviceStatusModal() {
   );
 
   const deviceNames = useMemo(
-    () => new Map((s.devices ?? []).map((device) => [device.deviceId, device.name] as const)),
-    [s.devices],
+    () => new Map((visibleDevices ?? []).map((device) => [device.deviceId, device.name] as const)),
+    [visibleDevices],
   );
   const onlineDeviceIds = useMemo(
-    () => new Set((s.devices ?? []).filter((device) => device.online).map((device) => device.deviceId)),
-    [s.devices],
+    () => new Set((visibleDevices ?? []).filter((device) => device.online).map((device) => device.deviceId)),
+    [visibleDevices],
   );
 
-  const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;
+  const self = (visibleDevices ?? []).find((d) => d.isSelf) ?? null;
   const selfName = self ? selfDeviceName(self) : t('settings.devices.thisDevice');
-  const others = useMemo(() => (s.devices ?? []).filter((d) => !d.isSelf), [s.devices]);
+  const others = useMemo(() => (visibleDevices ?? []).filter((d) => !d.isSelf), [visibleDevices]);
   const onlineOtherCount = useMemo(() => others.filter((d) => d.online).length, [others]);
+  const onlineDesktopCount = useMemo(
+    () => others.filter((d) => d.online && canBeControlledPlatform(d.platform)).length,
+    [others],
+  );
 
   const relayName =
     relay.state?.mode === 'self-hosted' && relay.state.relay?.name
@@ -197,8 +204,14 @@ export function DeviceStatusModal() {
     {
       id: 'devices',
       label: t('remoteDevice.statusModal.nav.devices'),
-      badge: s.devices ? `${onlineOtherCount}/${others.length}` : '—',
+      badge: visibleDevices ? `${onlineOtherCount}/${others.length}` : '—',
       Icon: Monitor,
+    },
+    {
+      id: 'monitor-wall',
+      label: t('remoteDevice.statusModal.nav.monitorWall'),
+      badge: visibleDevices ? String(onlineDesktopCount) : '—',
+      Icon: LayoutGrid,
     },
     {
       id: 'this-device',
@@ -226,7 +239,9 @@ export function DeviceStatusModal() {
   ];
 
   const activeTitle =
-    modal.tab === 'this-device'
+    modal.tab === 'monitor-wall'
+      ? t('remoteDevice.statusModal.nav.monitorWall')
+      : modal.tab === 'this-device'
       ? t('remoteDevice.statusModal.thisDeviceTitle')
       : modal.tab === 'topology'
         ? t('remoteDevice.statusModal.nav.topology')
@@ -549,16 +564,16 @@ export function DeviceStatusModal() {
 
                   <CloudDeviceDirectory
                     enabled={active}
-                    directory={s.listError ? [] : (s.devices?.map((d) => d.deviceId) ?? null)}
+                    directory={s.listError ? [] : (visibleDevices?.map((d) => d.deviceId) ?? null)}
                     names={deviceNames}
-                    offline={s.devices?.filter((d) => !d.online).map((d) => d.deviceId)}
+                    offline={visibleDevices?.filter((d) => !d.online).map((d) => d.deviceId)}
                     devicesOpen
                   >
                     {(cisCloud) => (
                       <CloudComputerSlotProvider
                         enabled={active}
                         entry={cloudComputerEntry}
-                        directory={s.listError ? [] : (s.devices?.map((d) => d.deviceId) ?? null)}
+                        directory={s.listError ? [] : (visibleDevices?.map((d) => d.deviceId) ?? null)}
                         onlineDeviceIds={onlineDeviceIds}
                         sshHosts={sshHosts.hosts}
                       >
@@ -585,6 +600,14 @@ export function DeviceStatusModal() {
                     )}
                   </CloudDeviceDirectory>
                 </div>
+              )}
+
+              {modal.tab === 'monitor-wall' && (
+                <MonitorWallPanel
+                  active={active && modal.tab === 'monitor-wall'}
+                  accountKey={accountKey}
+                  devices={visibleDevices ?? []}
+                />
               )}
 
               {modal.tab === 'this-device' && (

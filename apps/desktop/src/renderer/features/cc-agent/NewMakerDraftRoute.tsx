@@ -6367,6 +6367,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       mentions?: MentionedResource[],
       opts?: {
         providerId?: string | null;
+        independent?: boolean;
+        literalText?: boolean;
         quotesEncoded?: boolean;
         agentReferences?: AgentInputReference[];
         voiceDictation?: boolean;
@@ -6379,7 +6381,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
       const dataOwnerAtSend = getDataOwnerGeneration();
-      const clientCommand = window.electronAPI?.hostClientMode
+      const clientCommand = window.electronAPI?.hostClientMode && !opts?.literalText
         ? matchWindowSlashCommandName(message) : null;
       let selectedAgentCommand: UnifiedCommand | undefined;
       if (clientCommand) {

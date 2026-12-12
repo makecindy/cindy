@@ -79,7 +79,8 @@ export function insertPromptIntoEditor(
 
 export interface ComposerSubmitRequest {
   storageKey: string;
-  attachmentUrl: string;
+  attachmentUrl?: string;
+  independentText?: string;
   expiresAt: number;
 }
 

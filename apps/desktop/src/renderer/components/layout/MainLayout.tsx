@@ -2262,6 +2262,7 @@ export function MainLayout() {
                             <TaskRemoteDesktopButton
                               key={remoteDesktopDeviceId}
                               deviceId={remoteDesktopDeviceId}
+                              sessionId={rightSidebarSessionId}
                               className={rightSidebarAvailable ? 'mr-1' : 'mr-2'}
                             />
                           </>
@@ -2298,6 +2299,7 @@ export function MainLayout() {
                           <TaskRemoteDesktopButton
                             key={remoteDesktopDeviceId}
                             deviceId={remoteDesktopDeviceId}
+                            sessionId={rightSidebarSessionId}
                           />
                         </>
                       )}

@@ -1,6 +1,7 @@
 import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
-  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
+  DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
   type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
@@ -113,6 +114,9 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           }
         },
       });
+    }
+    if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+      return target.invoke(dst, payload, timeoutMs, options);
     }
     if (payload.channel === DL_REMOTE_TERMINAL_CHANNEL) {
       const allowClosedTargetTransport = links.ownsOutbound(dst) && links.isLinkReady(dst);
@@ -304,12 +308,12 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
-    sendInvokeResult: (dst, requestId, payload, sendGuard, allowClosedLegacyResponse) => {
-      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendGuard);
+    sendInvokeResult: (dst, requestId, payload, sendControl, allowClosedLegacyResponse) => {
+      if (links.ownsRequest(dst, requestId)) return links.sendInvokeResult(dst, requestId, payload, sendControl);
       const allowClosed = allowClosedLegacyResponse === true || links.ownsInbound(dst);
       return allowClosed
-        ? target.sendInvokeResult(dst, requestId, payload, sendGuard, true)
-        : target.sendInvokeResult(dst, requestId, payload, sendGuard);
+        ? target.sendInvokeResult(dst, requestId, payload, sendControl, true)
+        : target.sendInvokeResult(dst, requestId, payload, sendControl);
     },
     sendPush: (dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse) => {
       if (

@@ -28,6 +28,7 @@ import {
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -71,7 +72,12 @@ vi.mock('../../logger', async (importOriginal) => ({
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
-vi.mock('../../remote-desktop', () => ({ remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
+const syntheticDaemonThumbnailCapture = vi.hoisted(() => vi.fn());
+vi.mock('../../remote-desktop', () => ({
+  remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() },
+  requestRemoteDesktop: vi.fn(),
+  requestRemoteDesktopThumbnail: syntheticDaemonThumbnailCapture,
+}));
 const sharedTask = vi.hoisted(() => ({ refresh: vi.fn(), capture: vi.fn() }));
 vi.mock('../sharedTaskDispatch.js', async (original) => ({
   ...await original<typeof import('../sharedTaskDispatch.js')>(),
@@ -682,6 +688,48 @@ describe('daemon business dispatch', () => {
     } finally {
       invokeRegistry.reset();
     }
+  });
+
+  it('fails closed without capturing pixels on REMOTE_DESKTOP_THUMBNAIL_CHANNEL under daemon delegation', async () => {
+    const SYNTHETIC_JPEG = 'SYNTHETIC_DAEMON_THUMBNAIL_JPEG_BASE64';
+    syntheticDaemonThumbnailCapture.mockReset();
+    syntheticDaemonThumbnailCapture.mockResolvedValue({
+      version: 1,
+      status: 'ok',
+      format: 'jpeg',
+      dataBase64: SYNTHETIC_JPEG,
+      width: 320,
+      height: 180,
+      capturedAt: '2026-12-04T00:00:00.000Z',
+    });
+    const req = [{ version: 1, maxWidth: 320, format: 'jpeg' }];
+
+    const reply = await dispatchDaemonBusinessInvoke('phone', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req);
+    expect(reply).toEqual({
+      version: 1,
+      status: 'unavailable',
+      capturedAt: expect.any(String),
+    });
+    expect(JSON.stringify(reply)).not.toContain(SYNTHETIC_JPEG);
+    expect(syntheticDaemonThumbnailCapture).not.toHaveBeenCalled();
+
+    await expect(
+      dispatchDaemonBusinessInvoke(sharedTaskGuestPeer('task-1', 'member-1', 'guest-1'), REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    await expect(
+      dispatchDaemonBusinessInvoke(providerShareHostPeer('share-1', 'guest-2'), REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+
+    deviceLinkSettings.value.revokedControllers = ['phone'];
+    await expect(
+      dispatchDaemonBusinessInvoke('phone', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+    deviceLinkSettings.value.revokedControllers = [];
+    deviceLinkSettings.value.remoteControlEnabled = false;
+    await expect(
+      dispatchDaemonBusinessInvoke('phone', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+    expect(syntheticDaemonThumbnailCapture).not.toHaveBeenCalled();
   });
 
   it('holds the remote-invoke busy lease for the whole daemon-forwarded business call (#15119)', async () => {
@@ -3044,13 +3092,17 @@ it('fences a delayed code package reply and never keeps its bytes in the complet
   let active = true;
   const result = { ok: true as const, result: guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => active) };
   expect(__testing.sendInvokeResultSafe(client, 'phone', 'read', result, channel, args, 'read-fingerprint')).toBe(true);
-  const guard = sendInvokeResult.mock.calls[0]?.[3];
+  const rawGuard = sendInvokeResult.mock.calls[0]?.[3];
+  if (!rawGuard || !('isAuthorized' in rawGuard)) {
+    throw new Error('Expected outbound send guard');
+  }
+  const guard = rawGuard;
   expect(sendInvokeResult.mock.calls[0]?.[2]).toBe(result);
-  expect(guard?.isAuthorized()).toBe(true);
+  expect(guard.isAuthorized()).toBe(true);
   expect(__testing.completedRemoteInvokeResultSnapshot('phone', 'read')).toBeUndefined();
   active = false;
-  expect(guard?.isAuthorized()).toBe(false);
-  expect(guard?.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+  expect(guard.isAuthorized()).toBe(false);
+  expect(guard.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
   expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
   expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
 });

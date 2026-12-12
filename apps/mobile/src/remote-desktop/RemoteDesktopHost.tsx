@@ -11,11 +11,16 @@ import {
 import { NativeRemoteDesktopView } from "./NativeRemoteDesktopView";
 import { RemoteDesktopSession } from "./RemoteDesktopScreen";
 import { logDesktopNavigation } from "./remoteDesktopNavigationDebug";
+import {
+  clearComposerAnnotationInbox,
+  clearRemoteDesktopHandBackInbox,
+} from "@/session/composerAttachmentInbox";
 
 type Session = {
   account: string;
   deviceId: string;
   deviceName: string;
+  sessionId?: string;
   handoff?: string;
   screen?: string;
 };
@@ -30,6 +35,7 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
     | {
         deviceId?: string;
         deviceName?: string;
+        sessionId?: string;
         handoff?: string;
         liveScreen?: string;
       }
@@ -43,6 +49,10 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
     inDesktop && typeof params?.deviceId === "string" ? params.deviceId : "";
   const routeName =
     typeof params?.deviceName === "string" ? params.deviceName : routeDevice;
+  const routeSessionId =
+    inDesktop && typeof params?.sessionId === "string" && params.sessionId
+      ? params.sessionId
+      : undefined;
   const routeHandoff =
     inDesktop && typeof params?.handoff === "string" && params.handoff
       ? params.handoff
@@ -54,6 +64,14 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [visible, setVisible] = useState(true);
   const restorePending = useRef<Session | null>(null);
+  const prevAccountRef = useRef<string | undefined>(account);
+  useEffect(() => {
+    if (prevAccountRef.current !== account) {
+      prevAccountRef.current = account;
+      clearRemoteDesktopHandBackInbox();
+      clearComposerAnnotationInbox();
+    }
+  }, [account]);
   useEffect(() => {
     if (!NativeRemoteDesktopView || !account) {
       setSession(null);
@@ -65,11 +83,14 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
         current.deviceId === routeDevice &&
         current.handoff === routeHandoff &&
         current.screen === routeScreen
-          ? current
+          ? current.sessionId === routeSessionId
+            ? current
+            : { ...current, ...(routeSessionId ? { sessionId: routeSessionId } : { sessionId: undefined }) }
           : {
               account,
               deviceId: routeDevice,
               deviceName: routeName,
+              ...(routeSessionId ? { sessionId: routeSessionId } : {}),
               ...(routeHandoff ? { handoff: routeHandoff } : {}),
               ...(routeScreen ? { screen: routeScreen } : {}),
             },
@@ -77,7 +98,7 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
       setVisible(true);
     } else
       setSession((current) => (current?.account === account ? current : null));
-  }, [account, routeDevice, routeName, routeHandoff, routeScreen]);
+  }, [account, routeDevice, routeName, routeSessionId, routeHandoff, routeScreen]);
   const current = session?.account === account ? session : null;
   const owner = useRef(current);
   owner.current = current;
@@ -130,6 +151,7 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
             key={`${current.account}:${current.deviceId}:${current.handoff ?? ""}:${current.screen ?? ""}`}
             deviceId={current.deviceId}
             deviceName={current.deviceName}
+            sessionId={current.sessionId}
             handoff={current.handoff}
             screen={current.screen}
             focused={routeDevice === current.deviceId}
@@ -195,6 +217,7 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
                 params: {
                   deviceId: current.deviceId,
                   deviceName: current.deviceName,
+                  ...(current.sessionId ? { sessionId: current.sessionId } : {}),
                   ...(current.handoff ? { handoff: current.handoff } : {}),
                   ...(current.screen ? { liveScreen: current.screen } : {}),
                 },

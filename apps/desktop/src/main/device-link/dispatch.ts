@@ -165,9 +165,10 @@ import {
 } from '@cindy/model-providers/branding';
 import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
-import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import type { remoteDesktop, requestRemoteDesktop, requestRemoteDesktopThumbnail } from '../remote-desktop';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, type OrcaRemoteWorkerModelsResult, type SendInvokeResultOptions } from '@cindy/device-link';
+import { authorizeRemoteDesktopThumbnailSend } from '../remote-desktop/thumbnail.js';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -460,6 +461,7 @@ export interface InboundDispatchPorts {
   app: Pick<typeof app, "getVersion">;
   remoteDesktop?: Pick<typeof remoteDesktop, 'stop' | 'signalingLost'>;
   requestRemoteDesktop?: typeof requestRemoteDesktop;
+  requestRemoteDesktopThumbnail?: typeof requestRemoteDesktopThumbnail;
   remoteCredentialHost?: Pick<typeof remoteCredentialHost, 'close' | 'closeAll' | 'dispose'>;
   readDeviceLinkSettings: typeof readDeviceLinkSettings;
   noteControllerAccessAllowed: typeof noteControllerAccessAllowed;
@@ -558,6 +560,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     app,
     remoteDesktop,
     requestRemoteDesktop = unavailable('requestRemoteDesktop'),
+    requestRemoteDesktopThumbnail = unavailable('requestRemoteDesktopThumbnail'),
     remoteCredentialHost,
     readDeviceLinkSettings,
     noteControllerAccessAllowed,
@@ -4711,6 +4714,7 @@ function sendInvokeResultSafe(
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && channel !== REMOTE_DESKTOP_THUMBNAIL_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
@@ -4732,6 +4736,10 @@ function sendInvokeResultSafe(
   if (attempt.sent) {
     removeRemoteInvokeResultOutboxEntry(key, true);
     return true;
+  }
+  if (channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+    removeRemoteInvokeResultOutboxEntry(key, true);
+    return false;
   }
   return enqueueRemoteInvokeResult({
     src,
@@ -4813,6 +4821,28 @@ function trySendInvokeResult(
       sendGuard = { isAuthorized: () => memberGuard.isLinkCurrent() && memberGuard.isAuthorized() };
     }
   }
+  const thumbnailPixelResult =
+    channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL
+    && candidate.ok
+    && candidate.result
+    && typeof candidate.result === 'object'
+    && (candidate.result as { status?: unknown }).status === 'ok'
+      ? candidate.result
+      : undefined;
+  const sendOptions: SendInvokeResultOptions | undefined = thumbnailPixelResult
+    ? {
+        authorizeSend: () => authorizeRemoteDesktopThumbnailSend(thumbnailPixelResult),
+        ephemeral: true,
+        fallbackPayload: {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'unavailable',
+            capturedAt: new Date().toISOString(),
+          },
+        },
+      }
+    : undefined;
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -4831,8 +4861,13 @@ function trySendInvokeResult(
     } else candidate = denied;
   }
   try {
-    if (sendGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);
-    else client.sendInvokeResult(src, requestId, candidate);
+    if (sendOptions) {
+      client.sendInvokeResult(src, requestId, candidate, sendOptions);
+    } else if (sendGuard) {
+      client.sendInvokeResult(src, requestId, candidate, sendGuard);
+    } else {
+      client.sendInvokeResult(src, requestId, candidate);
+    }
     return { sent: true, result: candidate };
   } catch (err) {
     const code = err instanceof DeviceLinkError ? err.code : 'INTERNAL';
@@ -5155,6 +5190,10 @@ function flushRemoteInvokeResultOutbox(
     if (blockedPeers.has(queued.src)) continue;
     if ((!onlySrc || options?.respectOfflineGate) && isKnownUnroutable(queued.src)) {
       blockedPeers.add(queued.src);
+      continue;
+    }
+    if (queued.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+      removeRemoteInvokeResultOutboxEntry(key, true);
       continue;
     }
     if (hasRemoteBotSessionLookup() && queued.result.ok) {
@@ -5839,6 +5878,25 @@ function reserveDaemonRemoteInvokeAdmission(
 async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
+  }
+  if (channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      throw new DeviceLinkError(
+        'CHANNEL_NOT_ALLOWED',
+        `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`,
+      );
+    }
+    const admission = currentRemoteInvokeAdmissionFailure(src);
+    if (admission && !admission.ok) {
+      const { code, message } = admission.error;
+      const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
+      throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
+    }
+    return {
+      version: 1,
+      status: 'unavailable',
+      capturedAt: new Date().toISOString(),
+    };
   }
   if (channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL) projectDaemonWorkerCatalog(args[0]);
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
@@ -6739,6 +6797,13 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
     }
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
+    catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
+  }
+  if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return channelNotAllowed(payload.channel);
+    }
+    try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktopThumbnail(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
   }
 

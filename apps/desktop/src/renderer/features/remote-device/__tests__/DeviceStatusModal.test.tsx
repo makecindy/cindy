@@ -9,10 +9,13 @@ vi.mock('react-i18next', () => ({
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
 }));
 
+const mockAuthRef = {
+  current: { mode: 'cloud' as 'cloud' | 'local', dataOwnerId: 'owner-1' as string | null },
+};
 const mockSettingsRef = { current: null as DeviceLinkSettings | null };
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ mode: 'cloud', dataOwnerId: 'owner-1' }),
+  useAuth: () => mockAuthRef.current,
 }));
 vi.mock('@/hooks/useDeviceLinkSettings', () => ({
   useDeviceLinkSettings: () => mockSettingsRef.current!,
@@ -570,6 +573,7 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
 
 describe('DeviceStatusModal self-device settings navigation', () => {
   beforeEach(() => {
+    mockAuthRef.current = { mode: 'cloud', dataOwnerId: 'owner-1' };
     __resetDeviceStatusModalStoreForTests();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
@@ -577,12 +581,14 @@ describe('DeviceStatusModal self-device settings navigation', () => {
         openRemoteDesktop: vi.fn(async () => undefined),
         deviceLink: {
           setPeerPathPreference: vi.fn(async () => undefined),
+          invoke: vi.fn(async () => ({ ok: true, result: { version: 1, status: 'unavailable' } })),
         },
       },
     });
   });
 
   afterEach(() => {
+    mockAuthRef.current = { mode: 'cloud', dataOwnerId: 'owner-1' };
     cleanup();
     __resetDeviceStatusModalStoreForTests();
   });
@@ -642,6 +648,42 @@ describe('DeviceStatusModal self-device settings navigation', () => {
 
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.recent.title' })).toBeNull();
+  });
+
+  it('hides cached cloud devices and blocks monitor-wall remote desktop entry after switching to local mode', () => {
+    const openRemoteDesktop = window.electronAPI.openRemoteDesktop as ReturnType<typeof vi.fn>;
+    mockSettingsRef.current = makeSettings([
+      makeDevice('self', 'Dash Mac Studio', { isSelf: true }),
+      makeDevice('mac-online', 'Studio Mac', { online: true, platform: 'darwin' }),
+    ]);
+    openDeviceStatusModal({ tab: 'devices' });
+
+    const view = render(
+      <MemoryRouter>
+        <DeviceStatusModal />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('device-status-nav-devices').textContent).toContain('1/1');
+    expect(screen.getByTestId('device-status-nav-monitor-wall').textContent).toContain('1');
+    expect(screen.getByText('Studio Mac')).toBeTruthy();
+
+    mockAuthRef.current = { mode: 'local', dataOwnerId: null };
+    view.rerender(
+      <MemoryRouter>
+        <DeviceStatusModal />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('device-status-nav-devices').textContent).toContain('0/0');
+    expect(screen.getByTestId('device-status-nav-monitor-wall').textContent).toContain('0');
+
+    fireEvent.click(screen.getByTestId('device-status-nav-monitor-wall'));
+    expect(screen.getByTestId('monitor-wall-panel')).toBeTruthy();
+    expect(screen.getByTestId('monitor-wall-empty')).toBeTruthy();
+    expect(screen.queryByTestId('monitor-wall-card-mac-online')).toBeNull();
+    expect(screen.queryByText('Studio Mac')).toBeNull();
+    expect(openRemoteDesktop).not.toHaveBeenCalled();
   });
 
   it('uses calm viewing cues when a peer is only viewing and breathing cues only when it is executing here', () => {

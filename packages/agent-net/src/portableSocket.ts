@@ -102,6 +102,7 @@ function createChannelSendGuard(guard: WsWireGuard, replacement: Uint8Array | nu
 }
 
 export class AgentNetSocket extends SocketEvents implements WsLike {
+  readonly asyncQueuedSend = true;
   private transport!: Transport;
   private uplink: SocketUplink | null = null;
   private receiveDatagram: ((id: string, data: Uint8Array) => void) | null = null;

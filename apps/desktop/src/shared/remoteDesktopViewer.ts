@@ -29,6 +29,8 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  SEND_FRAME_TO_TASK: 'remote-desktop-viewer:send-frame-to-task',
+  HAND_BACK_TO_AGENT: 'remote-desktop-viewer:hand-back-to-agent',
 } as const;
 
 export const LIVE_SCREEN_EMBED = {
@@ -71,6 +73,8 @@ export interface LiveScreenEmbedBridge {
 export interface RemoteViewerTarget {
   deviceId: string;
   name: string;
+  sessionId?: string;
+  sessionTitle?: string;
   handoff?: string;
   screen?: RemoteViewerScreen;
 }
@@ -96,6 +100,7 @@ export interface RemoteViewerState {
   target: RemoteViewerTarget | null;
   active: boolean;
   generation: number;
+  sessionBindingGen?: number;
   resume?: boolean;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };
@@ -209,4 +214,12 @@ export interface RemoteDesktopViewerApi {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric',
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
+  sendFrameToTask?(
+    generation: number,
+    options?: {
+      displayId?: string;
+      sessionBindingGen?: number;
+    },
+  ): Promise<void>;
+  handBackToAgent?(generation: number, sessionBindingGen?: number): Promise<void>;
 }

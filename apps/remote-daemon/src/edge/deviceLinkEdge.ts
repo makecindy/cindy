@@ -11,6 +11,8 @@ import {
   projectDaemonWorkerCatalog,
   DeviceLinkClient,
   DeviceLinkError,
+  isScopedPeer,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
@@ -25,6 +27,7 @@ import {
   type PresenceSnapshot,
   type PushOwnerStamp,
   type PushPayload,
+  type SendInvokeResultOptions,
   type WsLike,
 } from '@cindy/device-link';
 import type {
@@ -576,6 +579,32 @@ export class DeviceLinkEdge {
         });
         return;
       }
+      if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+        if (isScopedPeer(src)) {
+          this.sendInvokeResult(src, env.id, {
+            ok: false,
+            error: {
+              code: 'CHANNEL_NOT_ALLOWED',
+              message: `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${payload.channel}' not allowed remotely`,
+            },
+          });
+          return;
+        }
+        const fallbackReply: InvokeResultPayload = {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'unavailable',
+            capturedAt: new Date().toISOString(),
+          },
+        };
+        this.sendInvokeResult(src, env.id, fallbackReply, {
+          ephemeral: true,
+          authorizeSend: () => false,
+          fallbackPayload: fallbackReply,
+        });
+        return;
+      }
 
       let reply: InvokeResultPayload;
       try {
@@ -602,10 +631,19 @@ export class DeviceLinkEdge {
     }
   }
 
-  private sendInvokeResult(peer: string, id: string, reply: InvokeResultPayload): void {
+  private sendInvokeResult(
+    peer: string,
+    id: string,
+    reply: InvokeResultPayload,
+    options?: SendInvokeResultOptions,
+  ): void {
     for (const candidate of [reply, OVERSIZED_INVOKE_RESULT]) {
       try {
-        this.client.sendInvokeResult(peer, id, candidate);
+        if (candidate === reply && options) {
+          this.client.sendInvokeResult(peer, id, candidate, options);
+        } else {
+          this.client.sendInvokeResult(peer, id, candidate);
+        }
         return;
       } catch (error) {
         if (error instanceof DeviceLinkError) {

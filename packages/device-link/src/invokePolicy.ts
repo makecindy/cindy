@@ -1,5 +1,6 @@
 import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
+import { REMOTE_DESKTOP_THUMBNAIL_CHANNEL } from './remoteDesktopThumbnail.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
   TASK_MIGRATION_CHANNEL,
@@ -57,6 +58,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:session:prewarm',
   'ghosts:composer-list',
   SSH_ACCESS_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
 ]);
 
 export function isViewPackageBlockRequest(channel: string | undefined, args?: readonly unknown[]): boolean {
