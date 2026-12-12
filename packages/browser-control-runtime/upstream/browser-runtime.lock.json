@@ -27,6 +27,10 @@
       "desc": "classify macOS Google Chrome Beta within the Chrome-only fallback"
     },
     {
+      "file": "extension/src/browser/chrome.executables.ts",
+      "desc": "prefer cached Playwright chrome-headless-shell on macOS when headless mode is requested to prevent Dock recent-apps pollution"
+    },
+    {
       "file": "extension/src/browser/chrome.ts",
       "desc": "resolve fresh Linux Xvfb display/XAUTHORITY env at pre-check and spawn time without caching stale endpoints"
     },
@@ -81,6 +85,10 @@
     {
       "file": "extension/src/browser/chrome.ts",
       "desc": "carry the host launch guard across profile writes and every managed Chrome spawn"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "pass effective headless mode into browser executable resolution so macOS headless launches prefer chrome-headless-shell"
     },
     {
       "file": "extension/src/browser/config.ts",
@@ -168,7 +176,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "39e11c51409637895b953497b309a6ccd322991a768b50895e3e9bef582b5628",
+  "contentHash": "b79af0962d5568b21ad26ddc1ac513909b63a54386953aa6aaf74ddb29cd267f",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

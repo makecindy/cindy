@@ -1,3 +1,6 @@
+> **当前通道清单**：运行 `node scripts/host-channel-coverage.mjs --stdout`，或在本提交的 client-ci → Host regressions（Ubuntu，分片 2）下载 `host-channel-coverage-<SHA>`。
+> 下方为切换提交父版 `e03ded06` 的固定底表。之后的逐键变更见 [通道分片](debt-shards/)。
+
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改。本文件只有固定说明和逐通道一行（按通道名排序），
@@ -1279,6 +1282,7 @@
 | `maker:schedule:list-runs` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` 等 2 个文件 |
 | `maker:schedule:list-runs:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:schedule:list-sidebar-index-runs` | invoke | contract | — | 2 | `maker-ipc/schedule.ts` 等 2 个文件 |
+| `maker:schedule:list-sidebar-index-runs:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:schedule:list-templates` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |
 | `maker:schedule:list:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:schedule:mark-all-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |
@@ -1412,6 +1416,10 @@
 | `model-favorites:host-changed` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `maker-ipc/modelFavoritesSync.ts` |
 | `model-favorites:host-ready` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 1 | `maker-ipc/modelFavoritesSync.ts` |
 | `model-favorites:host-reply` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `maker-ipc/modelFavoritesSync.ts` |
+| `model-groups:alignment-apply` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
+| `model-groups:alignment-pending` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
+| `model-groups:alignment-plan` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
+| `model-groups:alignment-undo` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
 | `model-groups:apply-switch-offer` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `model-groups/ipc.ts` |
 | `model-groups:bind-session` | invoke | contract | — | 0 | `model-groups/ipc.ts` |
 | `model-groups:commit` | invoke | contract | — | 0 | `model-groups/ipc.ts` |

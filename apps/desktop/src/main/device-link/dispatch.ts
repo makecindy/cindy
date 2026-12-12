@@ -1095,6 +1095,7 @@ function projectCompactScheduleSidebarIndexRun(item: unknown): unknown {
       ...(status === 'failed' ? {
         ...(row.preRunBlocked === true ? { preRunBlocked: true as const } : {}),
         ...(errorMsg !== undefined ? { errorMsg } : {}),
+        ...(row.preRunBlocked === true && row.precheckContext !== undefined ? { precheckContext: row.precheckContext } : {}),
         ...(row.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: row.prCheckDiagnosis } : {}),
         ...(row.missingPlugin !== undefined ? { missingPlugin: row.missingPlugin } : {}),
       } : {}),

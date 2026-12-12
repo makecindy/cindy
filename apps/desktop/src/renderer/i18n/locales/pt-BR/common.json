@@ -10199,9 +10199,14 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "ID do plugin",
         "hostsLabel": "Hosts de solicitação de identidade da organização",
+        "debugTitle": "Confirmar identidade de depuração Cindy",
+        "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com sua identidade pessoal atual às solicitações que enviar para os domínios abaixo. Confirme que este é o plugin que você acabou de criar. Se não confirmar, o plugin será instalado mesmo assim, só que sem identidade de depuração.",
+        "debugHostsLabel": "Domínios que recebem o token de depuração",
         "typedIdLabel": "Digite o ID do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
-        "cancel": "Cancelar"
+        "cancel": "Cancelar",
+        "debugConfirm": "Instalar e usar identidade de depuração",
+        "debugCancel": "Só instalar"
       },
       "installConsent": {
         "purposeTitle": "O que este plug-in faz",
@@ -10511,6 +10516,9 @@
         "networkSecretGhCliDetail": "O host lê o token de login local do gh apenas quando necessário e o injeta somente em solicitações à API do GitHub; o código do plugin não pode ler nem armazenar o token. Se o gh não estiver disponível, você pode configurar um Personal Access Token alternativo nas configurações do plugin.",
         "networkSecretOrganizationIdentity": "Usará sua identidade da organização Cindy como credencial “{{name}}”",
         "networkSecretOrganizationIdentityDetail": "A Cindy emite uma declaração de identidade de curta duração quando necessário, e o host a envia apenas aos hosts de serviço explicitamente listados. O código do plugin não pode ler nem armazenar o token.",
+        "networkSecretPublicIdentity": "Usa sua identidade Cindy: fornece ao backend do plugin um ID fixo exclusivo deste plugin (sem dados de contato como e-mail ou telefone)",
+        "identityUseTitle": "Usa a identidade Cindy",
+        "identityUsePersonal": "Fornecida automaticamente com sua identidade pessoal: um ID exclusivo do plugin, sem dados de contato como e-mail ou telefone",
         "networkSecretOauth": "Autorizar {{name}} ou usar uma conta conectada em {{host}}",
         "networkSecretOauthDetail": "O Cindy gerencia o login e os tokens. Você pode autorizar uma nova conta ou escolher uma conta conectada compatível. Confira os escopos abaixo; as contas conectadas mantêm suas permissões existentes.",
         "networkConnections": "Pode se conectar aos endereços de {{label}} que você adicionar",
@@ -15197,7 +15205,10 @@
       "portrait": "Retrato {{number}}",
       "upload": "Enviar imagem",
       "generateAvatar": "Gerar retrato",
-      "useAvatar": "Usar este retrato"
+      "useAvatar": "Usar este retrato",
+      "liveAvatars": "Avatares ao vivo",
+      "liveBlackCat": "Gato Preto Minimalista",
+      "liveBlackCatHint": "Reage ao vivo aos estados da conversa"
     },
     "import": {
       "title": "Importar um amigo",
@@ -19009,6 +19020,7 @@
       "prCheck_auth": "Entre novamente no GitHub em {{device}}. Falhas consecutivas: {{failures}}. As verificações agendadas poderão ser retomadas a partir de {{retry}}.",
       "prCheck_rate-limit": "O GitHub limitou as solicitações de {{device}}. Falhas consecutivas: {{failures}}. As verificações agendadas poderão ser retomadas a partir de {{retry}}.",
       "prCheck_unknown": "A verificação do PR falhou em {{device}}. Consulte os detalhes da execução. Falhas consecutivas: {{failures}}. As verificações agendadas poderão ser retomadas a partir de {{retry}}.",
+      "checkStreak": "{{failures}} verificações consecutivas com falha",
       "precheck": "As verificações automáticas estão temporariamente bloqueadas.",
       "preRunBlocked": "A verificação prévia falhou. Esta execução não foi iniciada.",
       "rateLimited": "As verificações automáticas estão temporariamente bloqueadas por um limite de frequência de solicitações.",

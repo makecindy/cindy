@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { decodeWindowsCursorFrame } from '../windowsCursorFrame';
+import { decodeWindowsCursorFrame, isStrictBase64Frame } from '../windowsCursorFrame';
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
@@ -115,7 +115,53 @@ describe('Windows local cursor frames', () => {
     '{"jpeg":"data:foo"}',
     'x'.repeat(1_750_001),
     JSON.stringify({ jpeg: 'x'.repeat(1_333_337) }),
+    JSON.stringify({ jpeg: '' }),
+    JSON.stringify({ jpeg: '====' }),
+    JSON.stringify({ jpeg: 'A===' }),
+    JSON.stringify({ jpeg: 'anBlZw=' }),
+    JSON.stringify({ jpeg: 'anBlZw' }),
+    JSON.stringify({ jpeg: 'AB==' }),
+    JSON.stringify({ jpeg: 'AAB=' }),
+    JSON.stringify({ jpeg: 'AA=A' }),
+    JSON.stringify({ jpeg: 'AA==AAAA' }),
+    JSON.stringify({ jpeg: 'AAAA    ' }),
+    JSON.stringify({ jpeg: 'AA  AA==' }),
+    JSON.stringify({ jpeg: 'AA\nAA' }),
+    JSON.stringify({ jpeg: 'AA\r\nAA==' }),
+    JSON.stringify({ jpeg: 'AA\tAA==' }),
+    JSON.stringify({ jpeg: '----' }),
+    JSON.stringify({ jpeg: '____' }),
+    JSON.stringify({ jpeg: `${'A'.repeat(65_530)}==AAAA` }),
+    JSON.stringify({ jpeg: `${'A'.repeat(65_528)}    AAAA` }),
+    JSON.stringify({ jpeg: `${'A'.repeat(65_532)}AA!A` }),
   ])('bounds malformed frame payloads', (text) => {
     expect(() => decodeWindowsCursorFrame(text, 1, () => png)).toThrow();
+  });
+
+  it('validates large canonical JPEG base64 frames across chunk boundaries and rejects bad bgra padding', () => {
+    const raw = Buffer.allocUnsafe(999_999);
+    for (let i = 0; i < raw.length; i++) raw[i] = (i * 29 + 5) & 0xff;
+    const largeJpeg = raw.toString('base64');
+    expect(largeJpeg.length).toBeLessThanOrEqual(1_333_336);
+    expect(isStrictBase64Frame(largeJpeg)).toBe(true);
+    expect(
+      decodeWindowsCursorFrame(JSON.stringify({ jpeg: largeJpeg, cursor: null }), 1, () => png),
+    ).toEqual({ jpeg: largeJpeg, cursor: null });
+
+    const padOne = Buffer.from([1, 2]).toString('base64');
+    const padTwo = Buffer.from([1]).toString('base64');
+    expect(decodeWindowsCursorFrame(padOne, 1, () => png)).toBe(padOne);
+    expect(decodeWindowsCursorFrame(padTwo, 1, () => png)).toBe(padTwo);
+
+    const badBgraSpace = `${cursor.bgra.slice(0, -4)}    `;
+    const badBgraUrl = `${cursor.bgra.slice(0, -4)}----`;
+    const encode = vi.fn(() => png);
+    for (const bgra of [badBgraSpace, badBgraUrl]) {
+      expect(decodeWindowsCursorFrame(frame({ ...cursor, bgra }), 1, encode)).toEqual({
+        jpeg: 'anBlZw==',
+        cursor: null,
+      });
+    }
+    expect(encode).not.toHaveBeenCalled();
   });
 });
