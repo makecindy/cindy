@@ -39,7 +39,7 @@ export interface SchedulerQueuedPromptRequest {
   persistedContent: string;
   origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string; replyRequest?: { sessionId: string; clientId: string } };
   signal?: AbortSignal;
-  onPreparing?: () => Promise<void>;
+  onPreparing?: (reason?: 'model-switched') => Promise<void>;
   onPreparationFailed?: (error: unknown) => void;
   onPersistedFailure?: (message: string, recovering: boolean) => void;
   onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => void | Promise<void>;
@@ -106,10 +106,11 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       deps.discardAcceptedCallback?.(clientId);
     }
   };
-  const registerPreparation = (clientId: string, req: SchedulerQueuedPromptRequest) => {
-    if (req.onPreparing) {
+  const registerPreparation = (clientId: string, req: SchedulerQueuedPromptRequest, reason?: 'model-switched') => {
+    const onPreparing = req.onPreparing;
+    if (onPreparing) {
       schedulerQueuedPromptPreparations.set(clientId, {
-        onPreparing: req.onPreparing,
+        onPreparing: () => onPreparing(reason),
         onPreparationFailed: error => {
           awaitingAcceptance.delete(clientId);
           deps.discardAcceptedCallback?.(clientId);
@@ -156,7 +157,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
     },
     rearmModelPreparation: (sessionId, item) => {
       const req = trackedPrompt(sessionId, item);
-      if (req && !req.signal?.aborted) registerPreparation(item.clientId, req);
+      if (req && !req.signal?.aborted) registerPreparation(item.clientId, req, 'model-switched');
     },
     trackPrompt,
     recoverySourceClientId,

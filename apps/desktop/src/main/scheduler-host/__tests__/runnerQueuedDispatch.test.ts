@@ -3094,7 +3094,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.listenerCount()).toBe(0);
   });
 
-  it.each(['Desktop', 'Host'] as const)('%s prepares the selected Pi provider and model after queued Codex preparation', async entry => {
+  it.each([['Desktop', 'schedule'], ['Host', 'schedule'], ['Desktop', 'session'], ['Host', 'session']] as const)(
+    '%s prepares the selected Pi provider and model after queued Codex preparation (%s group)', async (entry, binding) => {
     const codex = createSessionHarness(async () => ({ accepted: true }));
     const pi = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(codex.session, { agentKind: 'codex', model: 'first' });
@@ -3107,7 +3108,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     };
     const { runner, replaceLiveSession } = createRunnerHarness(codex.session, queue.deps, opts);
     mocks.getSessionProvider.mockReturnValue('primary-provider');
-    const fire = runner.fire(heartbeatSchedule({ modelGroup: 'daily', modelAgentKind: 'codex', model: 'saved-default' }), createFireContext());
+    const fire = runner.fire(heartbeatSchedule(binding === 'schedule'
+      ? { modelGroup: 'daily', modelAgentKind: 'codex', model: 'saved-default' }
+      : { model: undefined, modelAgentKind: undefined, providerId: undefined, effort: undefined, fastMode: false }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     const request = queue.enqueueCalls[0]!;
     expect(request.explicitModelRoute).toBe(false);
@@ -3115,7 +3118,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     replaceLiveSession(pi.session);
     opts.metaModel = 'second';
     mocks.getSessionProvider.mockReturnValue('backup-provider');
-    await queue.acceptRaw();
+    await request.onPreparing?.('model-switched');
+    await request.onAccepted({ permissionMode: 'ask', planMode: false });
     if (opts.prepareModelPreferences) expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(2);
     expect(checkModelRoute).toHaveBeenCalledWith('pi', 'second', 'backup-provider');
     pi.emit({ type: 'done', data: {}, source: 'pi' });
