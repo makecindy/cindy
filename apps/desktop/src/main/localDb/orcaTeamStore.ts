@@ -24,7 +24,7 @@ const log = createLogger('orca-team-store');
 
 interface OrcaTeamStoreOutput {
   broadcastSessionPatch(sessionId: string, patch: Record<string, unknown>): void;
-  compactSessionToolResults(input: { client: DbClient; sessionId: string }): Promise<void>;
+  compactSessionToolResults(input: { client: DbClient; sessionId: string; assertCurrent?: () => void }): Promise<void>;
 }
 
 let output: OrcaTeamStoreOutput | undefined;
@@ -215,9 +215,8 @@ export async function getTeamByLeadSession(
   return row ? teamToRecord(row) : null;
 }
 
-function pinTeamWrite(check?: () => void) {
+function pinTeamWrite(check?: () => void, owner = getCurrentDbClientSnapshot()) {
   if (!check) return undefined;
-  const owner = getCurrentDbClientSnapshot();
   return () => {
     check();
     if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
@@ -397,8 +396,9 @@ export async function markTeamEnded(
 }
 
 export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () => Promise<void>, check?: () => void): Promise<string[]> {
-  const assertCurrent = pinTeamWrite(check);
-  const client = getDbClient();
+  const owner = getCurrentDbClientSnapshot();
+  const assertCurrent = pinTeamWrite(check, owner);
+  const client = owner?.client ?? getDbClient();
   const candidateIds = await listActiveWorkerSessionIdsForTeam(teamId);
   const updatedIds = await withSessionRouteLocks(candidateIds, async () => {
     await beforeMutation?.();
@@ -408,13 +408,21 @@ export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () =
       sessionIds: candidateIds,
       now: Date.now(),
     }, [], assertCurrent);
-    assertCurrent?.();
-    for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    if (getCurrentDbClientSnapshot() === owner) {
+      for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    }
     return ids;
   });
-  for (const id of updatedIds) {
-    output?.broadcastSessionPatch(id, { status: 'archived' });
-    void output?.compactSessionToolResults({ client, sessionId: id });
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      output?.broadcastSessionPatch(id, { status: 'archived' });
+    }
+  }
+  assertCurrent?.();
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: id, assertCurrent } : { client, sessionId: id });
+    }
   }
   return updatedIds;
 }
@@ -437,8 +445,9 @@ export async function reconcileInactiveTeamWorkersForLead(
   leadSessionId: string,
   beforeMutation?: () => Promise<void>, check?: () => void,
 ): Promise<string[]> {
-  const assertCurrent = pinTeamWrite(check);
-  const client = getDbClient();
+  const owner = getCurrentDbClientSnapshot();
+  const assertCurrent = pinTeamWrite(check, owner);
+  const client = owner?.client ?? getDbClient();
   const candidateIds = await listActiveWorkerSessionIdsForInactiveTeams(leadSessionId);
   const updatedIds = await withSessionRouteLocks(candidateIds, async () => {
     await beforeMutation?.();
@@ -448,13 +457,21 @@ export async function reconcileInactiveTeamWorkersForLead(
       sessionIds: candidateIds,
       now: Date.now(),
     }, [], assertCurrent);
-    assertCurrent?.();
-    for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    if (getCurrentDbClientSnapshot() === owner) {
+      for (const id of ids) cleanupSessionRuntimeForTerminalStatus(id, 'archived');
+    }
     return ids;
   });
-  for (const id of updatedIds) {
-    output?.broadcastSessionPatch(id, { status: 'archived' });
-    void output?.compactSessionToolResults({ client, sessionId: id });
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      output?.broadcastSessionPatch(id, { status: 'archived' });
+    }
+  }
+  assertCurrent?.();
+  if (getCurrentDbClientSnapshot() === owner) {
+    for (const id of updatedIds) {
+      void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: id, assertCurrent } : { client, sessionId: id });
+    }
   }
   return updatedIds;
 }
@@ -759,7 +776,7 @@ export async function removeWorker(workerId: string, assertCurrent?: () => void)
   assertCurrent?.();
   if (removedSessionId) {
     output?.broadcastSessionPatch(removedSessionId, { status: 'archived', orcaRole: null });
-    void output?.compactSessionToolResults({ client, sessionId: removedSessionId });
+    void output?.compactSessionToolResults(assertCurrent ? { client, sessionId: removedSessionId, assertCurrent } : { client, sessionId: removedSessionId });
   }
 }
 

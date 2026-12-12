@@ -7,13 +7,19 @@ export async function compactSessionToolResults(options: {
   client: DbClient;
   drainWrites(): Promise<void>;
   sessionId: string;
+  assertCurrent?: () => void;
 }): Promise<void> {
   try {
+    options.assertCurrent?.();
     await options.drainWrites();
-    const result = await options.client.tx('toolResults.compactSession', {
+    options.assertCurrent?.();
+    const args = {
       sessionId: options.sessionId,
       now: Date.now(),
-    });
+    };
+    const result = options.assertCurrent
+      ? await options.client.tx('toolResults.compactSession', args, [], options.assertCurrent)
+      : await options.client.tx('toolResults.compactSession', args);
     if (result.compactedRows > 0) {
       log.info('task tool results compacted', {
         sessionId: options.sessionId,
