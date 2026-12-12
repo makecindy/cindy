@@ -51,35 +51,18 @@ export interface ListAgentSkillsOptions {
   remoteHostId?: string;
   forceReload?: boolean;
   includeManagedPiPackages?: boolean;
-  /**
-   * Host-owned preview marker: this read only renders an ephemeral catalog, so
-   * it may reuse a warm package inspection. A read whose result is kept —
-   * session startup, Bot hydration — must leave it unset and stay on the short
-   * window, or it freezes a package list that is already stale.
-   */
   palettePreview?: boolean;
 }
 
 export interface ListRuntimeSkillsOptions extends ListAgentSkillsOptions {
   runtimeConfigDir?: string;
-  /** A runtime read is never a preview, so it never reuses a warm package inspection. */
   palettePreview?: never;
 }
 
 export interface ListAgentSkillsResult {
   skills: AgentSkillCommand[];
   errors?: Array<{ path?: string; message: string }>;
-  /**
-   * A source that can recover on retry was left out of this roster — a managed
-   * package whose inspection hit its budget, for instance. It is not an error, but
-   * a caller that caches rosters must rescan instead of storing this one.
-   */
   incomplete?: boolean;
-  /**
-   * When the warm package inspection this roster merged was computed, if any.
-   * A caller that caches rosters must not keep this one past that inspection's
-   * own reuse window — it is the only bound on an install made outside Cindy.
-   */
   managedInspectionComputedAt?: number;
 }
 

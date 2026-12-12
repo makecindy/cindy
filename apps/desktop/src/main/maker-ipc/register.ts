@@ -8613,8 +8613,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         win.webContents.send(MAKER_PUSH.PI_PACKAGES_CHANGED);
       }
     }
-    // A Pi package change rewrites the Skills the palette lists; drop the snapshot
-    // here because the announcement above cannot reach an unmounted composer.
     paletteSkillListReuse.clear();
   });
   getAgentIslandService()?.setPermissionResolver(resolvePendingPermissionFromAgentIsland);
@@ -9855,28 +9853,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             workingDir: skillParams.workingDir,
             sessionId: skillParams.sessionId,
             remoteHostId: skillParams.remoteHostId,
-            // Pi merges the live runtime catalog into this roster, and a fork replaces
-            // that catalog in place. Reuse must follow the catalog it was merged from.
-            // The pair is unique per runtime instance: the instance id changes when the
-            // host rebuilds the runtime in place (project resource drift recycles it
-            // with the same session id), and that rebuilt instance restarts its
-            // generation counter at 1 — without the id it would hit the previous
-            // instance's cached roster inside the reuse window.
             runtimeGeneration: kind === 'pi' && skillParams.sessionId
               ? `${maker.getSession(skillParams.sessionId)?.instanceId ?? ''}:${maker.getSessionRuntimeCapabilities(skillParams.sessionId)?.generation ?? ''}`
               : undefined,
           });
           const ownerScope = activeOwnerScopeKey();
-          // A Device Link caller reads a roster that skipped local project-link
-          // preparation, so neither direction of the cache may mix with a local palette.
           const readOnlyRemote = isDeviceLinkInvoke();
-          // During an owner transition `activeOwnerScopeKey()` still reports the
-          // outgoing owner, so a hit here would hand its plugin Skills to the next one
-          // without the ownership check a rescan performs. Fail closed and rescan.
           const boundaryPending = isAppSessionBoundaryPending();
           if (skillParams.forceReload === true) {
-            // A forced reload drops every context's entry, not only this caller's:
-            // another session would otherwise keep serving the pre-change roster.
             paletteSkillListReuse.clear();
           } else if (!boundaryPending && !readOnlyRemote) {
             const reused = paletteSkillListReuse.read(reuseKey);
@@ -9898,11 +9882,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               ? Promise.resolve({ changed: false, clean: true })
               : measureTraceOperation('maker:list-agent-skills:project-links',
                   () => preparePaletteProjectSkillLinks(skillParams.workingDir));
-          // A preparation that warned or failed can leave its Skills out of a scan that
-          // reports no errors, so its roster must not be cached. The listing entry is
-          // skill-only: the Codex plugin launch gate must not run here, or an unexpected
-          // bridge/routing failure would reject before the scan and blank the roster that
-          // palette reads serve — including for an already-running session.
           const prepareGlobalAssets = (): Promise<boolean> =>
             measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
               if (kind === 'codex' && !skillParams.remoteHostId) {
@@ -9925,11 +9904,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (kind === 'codex' && projectLinks.changed) {
             skillParams.forceReload = true;
           }
-          // Host-owned preview marker: this channel renders an ephemeral catalog, so
-          // a plain read may reuse a warm package inspection. A forced reload asks
-          // for fresh data — Bot Settings refreshes its capability catalog that way,
-          // and it shows what the user then grants — so it re-inspects instead of
-          // inheriting an entry that predates a `pi install`.
           skillParams.palettePreview = isPalettePreviewRead(skillParams.forceReload);
           let descriptors: Awaited<ReturnType<typeof readBuiltInSkillDescriptorsInRequestScope>> | undefined;
           let disabled: ReadonlySet<string> | undefined;
@@ -9959,11 +9933,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...result,
             skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
           };
-          // `write` also drops a scan that started before a `forceReload` cleared the
-          // snapshot, and — inside one generation — a scan that started before the
-          // scan whose roster is already stored: a slow earlier scan finishing last
-          // must not overwrite the newer listing or restart the window from its
-          // completion.
           if (
             shouldCachePaletteSkillListing({
               preparationClean,
@@ -9974,9 +9943,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               readOnlyRemote,
             })
           ) {
-            // A roster merged from a warm package inspection must not outlive that
-            // inspection's window — it is the only bound on a `pi install` made
-            // outside Cindy (see paletteRosterReuseTtlMs).
             const reuseTtlMs = paletteRosterReuseTtlMs({
               inspectedAt: result.managedInspectionComputedAt,
               inspectionReuseMs: PALETTE_INSPECTION_REUSE_MS,

@@ -899,7 +899,6 @@ export async function readSessionAcpSendToSessionHint(session: Session, reviewMo
 function createDesktopBotCapabilityService() {
   return createBotCapabilityService({
     getMaker, getPluginRegistry, isBotToolsetAvailable,
-    // Only the palette listing consumes the clean flag; the capability catalog just waits for the preparation.
     prepareSharedSkills: async () => {
       await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
     },

@@ -750,16 +750,11 @@ describe('Pi package executable-code boundary', () => {
         packageRoots: [canonicalRoot],
       });
       expect(listSpawns()).toBe(1);
-      // A palette preview may reuse the finished inspection past the short window.
       clock.mockReturnValue(now + 5_000);
       await expect(store.resolveManagedPiPackageResources({ palettePreview: true })).resolves.toMatchObject({
         packageRoots: [canonicalRoot],
       });
       expect(listSpawns()).toBe(1);
-      // A runtime read keeps what it finds — a Bot hydration persists the Skill
-      // list it resolved — so it must re-inspect instead of inheriting the warm
-      // preview entry and reporting a just-installed package as unavailable.
-      // 40s is past the shared 30s window yet inside the palette's 60s one.
       clock.mockReturnValue(now + 40_000);
       await expect(store.resolveManagedPiPackageResources()).resolves.toMatchObject({
         packageRoots: [canonicalRoot],
@@ -782,10 +777,6 @@ describe('Pi package executable-code boundary', () => {
         packageRoots: [canonicalRoot],
       });
       expect(listSpawns()).toBe(1);
-      // Startup metadata is frozen into the task capability manifest, so it must
-      // not inherit that reuse and hide a package installed after the palette read.
-      // 40s sits past the shared 30s inspection window but inside the palette's
-      // 60s one, so a second spawn proves startup did not inherit the warm entry.
       clock.mockReturnValue(now + 40_000);
       await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
       expect(listSpawns()).toBe(2);
@@ -808,7 +799,6 @@ describe('Pi package executable-code boundary', () => {
       if (!stretched
         && (resolved === canonicalRoot || resolved.startsWith(`${canonicalRoot}${path.sep}`))) {
         stretched = true;
-        // Cross the per-package budget so this read degrades to `inspection-limit`.
         now += 3_000;
       }
       return originalReaddir(target, options);
@@ -817,8 +807,6 @@ describe('Pi package executable-code boundary', () => {
       await expect(store.resolveManagedPiPackageResources())
         .resolves.toMatchObject({ skills: [], incomplete: true });
       expect(listSpawns()).toBe(1);
-      // Same clock, far inside the reuse window: the degraded roster must retry
-      // instead of keeping this package's Skill missing.
       const retried = await store.resolveManagedPiPackageResources();
       expect(retried.skills).toHaveLength(1);
       expect(retried.incomplete).toBeUndefined();
@@ -850,9 +838,6 @@ describe('Pi package executable-code boundary', () => {
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     try {
       await vi.waitFor(() => expect(entered).toBe(true));
-      // The in-flight handoff in inspectAllPackagesServed happens before its
-      // first await, so the call below joins synchronously; advancing the mocked
-      // clock afterwards keeps durationMs > 0 deterministic without a real wait.
       second = store.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
       now += 15;
       release();
@@ -864,8 +849,6 @@ describe('Pi package executable-code boundary', () => {
         .map(([, fields]) => fields as Record<string, unknown>);
       const waitingEvents = eventsFor('fedcba9876543210');
       expect(waitingEvents).toHaveLength(5);
-      // Joining the in-flight inspection must record that wait on this startup's
-      // own stage event, so slow joins surface in the startup trace.
       expect(waitingEvents.find((event) => event.stage === 'package-inspection')).toMatchObject({
         status: 'ok',
       });
@@ -886,14 +869,6 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
-  // 测试价值：生产入口 listManagedPiPromptCommands(forceReload=true)（reuseMs=0 的唯一入口）；
-  // 用户看到的是强制刷新命令面板不继承在飞扫描的旧结果。
-  // Bug 依据：join 分支只查 identityMismatch，绕过调用方 reuseMs 契约——reuseMs=0 的调用方
-  // 会 join 并等待一个先于它开始的 walk；walk 读包列表之后的外部改动（terminal `pi install`
-  // 不发 Cindy token）对 identity 不可见，结果却不含该包。
-  // 覆盖缺口：既有 join 用例只覆盖 reuseMs>0（默认窗口）的合并与等待计时。
-  // 最小失败输入：挂起一个在飞 walk，随后发起 forceReload 调用；旧代码 join 后只产生 1 次 list spawn。
-  // tier：unit（进程内 fs gate，无真实等待）。
   it('re-inspects instead of joining in-flight work when the caller forbids reuse', async () => {
     const { root } = await createSkillOnlyPackage('npm:forced-reload-no-join');
     const store = await import('../pi-package-store.js');
@@ -912,13 +887,6 @@ describe('Pi package executable-code boundary', () => {
     const passive = store.resolveManagedPiPackageResources();
     try {
       await vi.waitFor(() => expect(entered).toBe(true));
-      // reuseMs = 0 must neither consume nor wait behind the in-flight walk:
-      // the forced caller walks the tree itself. Wait for the second list
-      // spawn before releasing so the forced caller is guaranteed to have
-      // passed the join decision while the first walk is still gated; a
-      // regression that joins regardless of reuseMs would hang here waiting
-      // for a second spawn that never starts, and after release it would
-      // consume the joined walk (one spawn total) and fail the final count.
       const commands = store.listManagedPiPromptCommands(true);
       await vi.waitFor(() => expect(runtime.spawns.filter(({ args }) => args.includes('list'))).toHaveLength(2));
       release();
@@ -2590,8 +2558,6 @@ describe('Pi package executable-code boundary', () => {
       skills: [],
       promptTemplates: [],
       packageRoots: [],
-      // A snapshot omits transiently skipped roots on its own path; a read-only
-      // roster names the gap so the palette does not cache it.
       ...(mode === 'metadata' ? { incomplete: true } : {}),
     });
 
@@ -2765,8 +2731,6 @@ describe('Pi package executable-code boundary', () => {
       await expect(store.resolveManagedPiPackageResources({
         snapshotRoot: path.join(runtime.userData, 'inspection-duration-first-snapshot'),
       })).resolves.toMatchObject({ packageRoots: [] });
-      // A degraded roster is never reused, so this read re-inspects instead of
-      // echoing the timed-out projection.
       const listed = await store.listPiPackages();
       expect(listed.packages).toMatchObject([{ source, enabled: true }]);
       expect(listed.packages[0]?.warning).toBeUndefined();

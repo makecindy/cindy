@@ -1368,9 +1368,6 @@ export async function prepareBuiltInSkills(
             recordedFingerprint !== undefined &&
             recordedFingerprint !== fingerprint;
           if (sameVersionConflict) {
-            // Deterministic for as long as this build ships these bytes: a later build
-            // that bumps the version changes the preparation cache key. Never treat it
-            // as a retryable failure, or every palette load repays the whole preparation.
             return { persistentWarning:
               `kept built-in Skill ${descriptor.name} because bundle version ${bundleVersion} was reused for different bytes`,
             };

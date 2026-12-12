@@ -290,9 +290,6 @@ describe('asset preparation boundaries', () => {
     expect(state.codexLinks).toHaveBeenCalledTimes(3);
   });
 
-  // Unit regression (PR #9199 Codex listing cleanliness): the palette must read a boolean
-  // it can gate its roster cache on, and a warned projection must stay out of the
-  // completion cache so the next read re-projects instead of inheriting a partial roster.
   it('returns listing cleanliness and keeps a warned projection out of the cache', async () => {
     state.links.mockResolvedValue({ warnings: [], persistentWarnings: [] });
     state.managedSkills = [{ claudeCommandName: 'cindy:learn', path: '/skills/learn/SKILL.md' }];
@@ -303,13 +300,10 @@ describe('asset preparation boundaries', () => {
 
     state.codexLinks.mockResolvedValueOnce({ changed: false, sources: [], warnings: ['cannot link skill z: EACCES'] });
     expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(false);
-    // The warned completion is not cached, so the next read re-projects (default mock is clean
-    // here) and that clean result starts caching again.
     expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
     expect(state.codexLinks).toHaveBeenCalledTimes(2);
 
     expect(await adapter.ensureGlobalCodexSkillsForListing()).toBe(true);
-    // A clean completion caches: still 2 calls, no re-projection while roots are unchanged.
     expect(state.codexLinks).toHaveBeenCalledTimes(2);
   });
 });

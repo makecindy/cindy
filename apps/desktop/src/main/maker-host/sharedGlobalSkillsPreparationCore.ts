@@ -68,7 +68,6 @@ export interface SharedGlobalSkillsPreparationPorts {
 }
 
 export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPreparationPorts): {
-  /** Resolves with whether the projection is clean; warnings mean some links may be missing. */
   ensureSharedGlobalSkills(): Promise<boolean>;
 } {
   const sharedSkillsPreparation = new PreparationCache(SHARED_SKILLS_PREPARATION_TTL_MS);

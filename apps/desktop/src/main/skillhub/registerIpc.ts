@@ -116,8 +116,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const broadcastLocalChange = () => {
-    // Activation, import and uninstall all land here; the palette snapshot has to
-    // drop even when no composer is mounted to hear the announcement below.
     paletteSkillListReuse.clear();
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
@@ -506,9 +504,6 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         return { success: false, error: 'Cindy built-in Skills are read-only' };
       }
       const result = await writeSkillFile(params);
-      // The edited SKILL.md may have been mounted with a stale description; the
-      // palette roster must drop even while no composer is mounted to hear the
-      // announcement below.
       if (result.success) broadcastLocalChange();
       return result;
     },
