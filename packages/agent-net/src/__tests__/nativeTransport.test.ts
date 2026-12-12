@@ -5744,33 +5744,36 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
   },
 );
 
-it('fires Session V2 sessionWire onDrain when session lanes drain without legacy data stream writes', async () => {
+it('fires session v2 onDrain when lane queues flush and when native core buffered bytes drop', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-drain'), remote = generateIdentity('remote-drain');
   const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
   let nextStream = 0;
-  let coreHold = true;
-  const coreBuffered = new Map<number, number>();
+  let coreBuffered = 0;
+  let acceptWrites = false;
   let inbound: { events: unknown[]; data: Array<{ stream: number; data: string }> } = {
     events: [{ kind: 'open', stream: 71 }],
     data: [{
       stream: 71,
-      data: Buffer.from([0x43, ...Buffer.from(JSON.stringify({ session: ['agent-net-session-v1', 'agent-net-session-v2'] }) + '\n')]).toString('base64url'),
+      data: Buffer.from([
+        0x43,
+        ...Buffer.from(JSON.stringify({ session: ['agent-net-session-v1', 'agent-net-session-v2'] }) + '\n'),
+      ]).toString('base64url'),
     }],
   };
+  let laneStreamId = 0;
   const engine: NativeEnginePort = {
     async command<T>(command: Record<string, unknown>): Promise<T> {
-      let value: unknown;
       if (command.op === 'identity') {
-        value = {
+        return {
           deviceId: local.deviceId,
           transportKey: local.transportKey,
           udpPort: null,
           features: ['stream-levels', 'stream-retired', 'probe-grants'],
-        };
+        } as T;
       }
       if (command.op === 'poll') {
-        value = {
+        const value = {
           packets: [],
           connections: [{
             id: 1,
@@ -5780,7 +5783,7 @@ it('fires Session V2 sessionWire onDrain when session lanes drain without legacy
             unacked: false,
             remoteKey: remote.transportKey,
             ...inbound,
-            buffered: coreHold ? [...coreBuffered.entries()] : [],
+            buffered: laneStreamId > 0 && coreBuffered > 0 ? [[laneStreamId, coreBuffered]] : [],
             rttUs: 0,
             sent: 0,
             received: 0,
@@ -5788,15 +5791,18 @@ it('fires Session V2 sessionWire onDrain when session lanes drain without legacy
           }],
         };
         inbound = { events: [], data: [] };
+        return value as T;
       }
-      if (command.op === 'openStream') value = ++nextStream;
+      if (command.op === 'openStream') return (++nextStream) as T;
       if (command.op === 'write') {
         const bytes = Buffer.from(command.data as string, 'base64url');
-        const stream = command.stream as number;
-        if (bytes.length >= 64) coreBuffered.set(stream, (coreBuffered.get(stream) ?? 0) + bytes.length);
-        value = bytes.length;
+        if (bytes[0] === 0x31) laneStreamId = command.stream as number;
+        if (!acceptWrites && laneStreamId === command.stream) return 0 as T;
+        if (laneStreamId === command.stream) coreBuffered += bytes.length;
+        return bytes.length as T;
       }
-      return value as T;
+      if (command.op === 'abandon') return 0 as T;
+      return undefined as T;
     },
     async destroy() {},
   };
@@ -5811,27 +5817,37 @@ it('fires Session V2 sessionWire onDrain when session lanes drain without legacy
     });
     await vi.advanceTimersByTimeAsync(100);
     const channel = channels[0]!;
+    channel.declareSessions!(['agent-net-session-v2']);
     const wire = channel.sessionWire!()!;
-    const legacyDrained = vi.fn();
-    const sessionDrained = vi.fn();
-    channel.onDrain!(legacyDrained);
-    wire.onDrain!(sessionDrained);
-
-    wire.write('normal', new Uint8Array(256).fill(0x61));
-    expect(channel.bufferedAmount).toBe(0);
-    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(256);
-
-    await vi.advanceTimersByTimeAsync(20);
-    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(256);
-    expect(sessionDrained.mock.calls.length).toBeGreaterThanOrEqual(1);
-    const drainsBeforeAck = sessionDrained.mock.calls.length;
-    expect(legacyDrained).not.toHaveBeenCalled();
-
-    coreHold = false;
+    wire.write('normal', new Uint8Array([0x01]));
+    acceptWrites = true;
     await vi.advanceTimersByTimeAsync(40);
+    coreBuffered = 0;
+    await vi.advanceTimersByTimeAsync(40);
+    acceptWrites = false;
+
+    let drains = 0;
+    wire.onDrain!(() => { drains += 1; });
+
+    wire.write('normal', new Uint8Array(64_000).fill(0x42));
+    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(64_000);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(drains).toBe(0);
+
+    acceptWrites = true;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBeGreaterThanOrEqual(1);
+    const afterQueueFlush = drains;
+
+    coreBuffered = 0;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBeGreaterThan(afterQueueFlush);
     expect(wire.bufferedAmount).toBe(0);
-    expect(sessionDrained.mock.calls.length).toBeGreaterThan(drainsBeforeAck);
-    expect(legacyDrained).not.toHaveBeenCalled();
+
+    const beforeClose = drains;
+    channel.close();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBe(beforeClose);
   } finally {
     await transport?.close();
     vi.useRealTimers();
