@@ -98,15 +98,16 @@ export class SpeechSynthesisSession {
         });
         this.deps.assertCurrent();
         if (epoch !== this.epoch || controller.signal.aborted) throw new SpeechError('cancelled');
-        this.diagnostic?.('headers', { httpStatus: response.status });
-        if (!response.ok || !response.body) throw new SpeechError('request');
         const rawContentType = response.headers.get('content-type')?.trim() ?? '';
         const contentType = rawContentType.split(';')[0]?.trim().toLowerCase();
         const contentTypes = encoded ? ['audio/mpeg'] : adapter.contentTypes;
-        if (!contentType || !contentTypes.includes(contentType))
-          throw new SpeechError('format');
-        if (!encoded && this.sampleRate === null)
+        const validType = contentTypes.includes(contentType);
+
+        if (response.ok && response.body && validType && !encoded && this.sampleRate === null)
           this.sampleRate = adapter.declaredSampleRate?.(rawContentType) ?? DEFAULT_PCM_SAMPLE_RATE;
+        this.diagnostic?.('headers', { httpStatus: response.status });
+        if (!response.ok || !response.body) throw new SpeechError('request');
+        if (!validType) throw new SpeechError('format');
         return encoded ? response.body : adapter.pcm(response.body);
       } catch (error) {
         if (response?.body && !response.body.locked)

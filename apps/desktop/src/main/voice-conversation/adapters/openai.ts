@@ -1,3 +1,4 @@
+import { MIMEType } from 'node:util';
 import type { SpeechAdapter } from './types.js';
 import { openRouterSpeechRequiresMp3 } from '../openrouter.js';
 
@@ -6,13 +7,17 @@ const MIN_SAMPLE_RATE = 8_000;
 const MAX_SAMPLE_RATE = 48_000;
 
 function declaredSampleRate(contentType: string): number | undefined {
-  for (const parameter of contentType.split(';').slice(1)) {
-    const separator = parameter.indexOf('=');
-    if (separator < 0) continue;
-    if (!SAMPLE_RATE_KEYS.has(parameter.slice(0, separator).trim().toLowerCase())) continue;
-    const rate = Number(parameter.slice(separator + 1).trim().replace(/^"|"$/g, ''));
-    if (Number.isInteger(rate) && rate >= MIN_SAMPLE_RATE && rate <= MAX_SAMPLE_RATE) return rate;
+  let mime: MIMEType;
+  try {
+    mime = new MIMEType(contentType.replace(/[ \t]*=[ \t]*/g, '='));
+  } catch {
     return undefined;
+  }
+  for (const [key, value] of mime.params) {
+    if (!SAMPLE_RATE_KEYS.has(key)) continue;
+    const rate = Number(value);
+    return Number.isInteger(rate) && rate >= MIN_SAMPLE_RATE && rate <= MAX_SAMPLE_RATE
+      ? rate : undefined;
   }
   return undefined;
 }

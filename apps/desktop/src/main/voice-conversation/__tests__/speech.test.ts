@@ -146,7 +146,7 @@ describe('speech transport', () => {
     expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/hello|test-key|gateway\.test|alloy/);
   });
 
-  it.each(['audio/mpeg', 'application/json'])(
+  it.each(['audio/mpeg', 'audio/wav;rate=44100', 'application/json'])(
     'rejects an incompatible %s body instead of playing it as PCM',
     async (contentType) => {
       const { speech } = make(
@@ -784,6 +784,13 @@ describe('declared PCM sample rate', () => {
     vi.fn<typeof fetch>(async () => new Response(bytes, { headers: { 'Content-Type': contentType } }));
 
   it.each([
+    ['audio/pcm;rate=24000', 24_000],
+    ['audio/pcm; sample_rate = 44100', 44_100],
+    ['audio/pcm\u00a0;rate=44100', 24_000],
+    ['audio/pcm;note="other;rate=44100"', 24_000],
+    ['audio/pcm;rate=', 24_000],
+    ['audio/pcm;rate=44100;', 44_100],
+    ['audio/x-pcm; SAMPLE_RATE="48000"', 48_000],
     ['audio/pcm;rate=44100;channels=1', 44_100],
     ['audio/pcm; sample_rate=16000', 16_000],
     ['audio/x-pcm; sample-rate=48000;channels=1', 48_000],
@@ -795,7 +802,8 @@ describe('declared PCM sample rate', () => {
   ])('plays %s at %i Hz', async (contentType, sampleRate) => {
     const { speech, diagnostic } = make(response(contentType));
     expect(await speech.start(input)).toEqual({ sampleRate });
-    expect((await speech.read('one')).pcm.byteLength).toBe(2);
+    expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ stage: 'headers', sampleRate }));
+    expect(new Uint8Array((await speech.read('one')).pcm)).toEqual(new Uint8Array([1, 2]));
     expect((await speech.read('one')).done).toBe(true);
     expect(diagnostic).toHaveBeenCalledWith(
       expect.objectContaining({ stage: 'complete', sampleRate }),
