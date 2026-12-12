@@ -1034,6 +1034,7 @@ function hasGlob(value: string): boolean {
 export async function ensureManagedConfigInclude(
   mainConfigPath: string,
   managedConfigPath: string,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const managedExisting = await readRawConfig(managedConfigPath);
   if (managedExisting) assertManagedConfigOwnership(managedExisting);
@@ -1086,7 +1087,7 @@ export async function ensureManagedConfigInclude(
   }
   const next = kept.join('');
   if (next !== existing) {
-    await writeAtomicPreservingTarget(mainConfigPath, next, existing);
+    await writeAtomicPreservingTarget(mainConfigPath, next, existing, assertCurrent);
   }
 }
 
@@ -1100,16 +1101,17 @@ export async function addManagedHostWithInclude(
   host: HostConfig,
   mainConfigPath: string,
   managedConfigPath: string,
+  assertCurrent?: () => void,
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
   const next = prepareManagedHostAdd(host, existing);
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
   try {
-    await ensureManagedConfigInclude(mainConfigPath, managedConfigPath);
+    await ensureManagedConfigInclude(mainConfigPath, managedConfigPath, assertCurrent);
   } catch (includeError) {
     try {
-      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing);
+      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertCurrent);
     } catch (rollbackError) {
       throw new AggregateError(
         [includeError, rollbackError],
@@ -1119,7 +1121,7 @@ export async function addManagedHostWithInclude(
     throw includeError;
   }
   return {
-    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing),
+    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertCurrent),
   };
 }
 
@@ -1127,6 +1129,7 @@ export async function updateManagedHostFields(
   host: HostConfig,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   const existingBytes = await readRawConfigBytes(managedConfigPath);
@@ -1142,6 +1145,7 @@ export async function updateManagedHostFields(
     managedConfigPath,
     (parsed as unknown as { toString(): string }).toString(),
     existing,
+    assertCurrent,
   );
 }
 
@@ -1177,6 +1181,7 @@ export async function removeManagedHost(
   alias: string,
   managedConfigPath: string,
   expectedToken: ManagedConfigWriteToken,
+  assertCurrent?: () => void,
 ): Promise<void> {
   assertManagedWriteToken(expectedToken);
   const existingBytes = await readRawConfigBytes(managedConfigPath);
@@ -1192,6 +1197,7 @@ export async function removeManagedHost(
     managedConfigPath,
     (parsed as unknown as { toString(): string }).toString(),
     existing,
+    assertCurrent,
   );
 }
 
@@ -1526,6 +1532,7 @@ async function writeAtomicPreservingTarget(
   filePath: string,
   content: string,
   expectedContent: string,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const requested = path.resolve(filePath);
   let target = requested;
@@ -1547,14 +1554,21 @@ async function writeAtomicPreservingTarget(
     if (requestedIsSymlink) throw error;
   }
 
+  assertCurrent?.();
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   const tempPath = path.join(
     path.dirname(target),
     `.${path.basename(target)}.cindy-${process.pid}-${randomBytes(6).toString('hex')}`,
   );
+  let created = false;
   try {
+    assertCurrent?.();
     await fs.writeFile(tempPath, content, { flag: 'wx', mode: existingMode ?? 0o600 });
-    if (existingMode !== undefined) await fs.chmod(tempPath, existingMode);
+    created = true;
+    if (existingMode !== undefined) {
+      assertCurrent?.();
+      await fs.chmod(tempPath, existingMode);
+    }
     if (await readRawConfig(target) !== expectedContent) {
       const conflict = new Error(
         'SSH config changed while Cindy was preparing an update; retry the operation.',
@@ -1562,9 +1576,10 @@ async function writeAtomicPreservingTarget(
       conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
       throw conflict;
     }
+    assertCurrent?.();
     await fs.rename(tempPath, target);
   } catch (error) {
-    await fs.unlink(tempPath).catch(() => undefined);
+    if (created) await fs.unlink(tempPath).catch(() => undefined);
     throw error;
   }
 }
@@ -1573,10 +1588,11 @@ async function restoreManagedConfigIfUnchanged(
   managedConfigPath: string,
   publishedContent: string,
   previousContent: string,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
   if (await readRawConfig(managedConfigPath) !== publishedContent) return false;
   try {
-    await writeAtomicPreservingTarget(managedConfigPath, previousContent, publishedContent);
+    await writeAtomicPreservingTarget(managedConfigPath, previousContent, publishedContent, assertCurrent);
     return true;
   } catch (error) {
     if ((error as { code?: string }).code === MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE) return false;

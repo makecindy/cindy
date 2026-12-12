@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
@@ -81,6 +82,12 @@ vi.mock('@cindy/maker-remote-ssh', async (importOriginal) => {
     removeManagedHost: mocks.removeManagedHost,
   };
 });
+
+vi.mock('../../appSessionState.js', async (original) => ({
+  ...await original<typeof import('../../appSessionState.js')>(),
+  peekCommittedAppSession: () => ({ generation: 1, dataOwnerId: 'fixture-owner' }),
+  isAppSessionBoundaryPending: () => false,
+}));
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -210,10 +217,13 @@ function failedRead(): ReadSshConfigResult {
   };
 }
 
+const fixtureFrame = {};
+const fixtureEvent = { senderFrame: fixtureFrame, sender: Object.assign(new EventEmitter(), { mainFrame: fixtureFrame }) };
+
 function handler(channel: string): (...args: any[]) => Promise<any> {
   const registered = mocks.handlers.get(channel);
   if (!registered) throw new Error(`handler not registered: ${channel}`);
-  return async (...args: any[]) => registered(...args);
+  return async (event: object, ...args: any[]) => registered(Object.keys(event).length ? event : fixtureEvent, ...args);
 }
 
 let initialListResult: {
@@ -363,6 +373,7 @@ describe('remote SSH mutation runtime semantics', () => {
     await getRemoteSshPool().hydrate([host('worker-dir')]);
     const remote = getRemoteSshPool().get('worker-dir')!;
     const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
     const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
       exitCode: 0, signal: null, stdout, stderr: '',
     });
@@ -375,6 +386,7 @@ describe('remote SSH mutation runtime semantics', () => {
         expect.objectContaining({ timeoutMs: 10_000 }));
     } finally {
       exec.mockRestore();
+      identity.mockRestore();
       status.mockRestore();
     }
   });
@@ -476,7 +488,7 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
       expect.objectContaining({ identityFile: current.identityFile }),
       expect.any(String),
-      'a'.repeat(64),
+      'a'.repeat(64), expect.any(Function),
     );
     expect(result.host.config).toMatchObject({
       identityFileConfigured: true,
@@ -1078,6 +1090,101 @@ describe('hosts for the person\'s own devices', () => {
     await expect(ensureRemoteHostReady(initial.alias, { allowFirstTrust: false })).resolves.toBeUndefined();
     expect(connectSpy).toHaveBeenCalledExactlyOnceWith(initial.alias, { allowFirstTrust: false });
     connectSpy.mockRestore();
+  });
+  it('still disconnects and refreshes committed update and remove edits if the calling window closes mid-flight', async () => {
+    const initial = host('close-update', { hostname: '192.0.2.61' });
+    const updated = host('close-update', { hostname: '192.0.2.62' });
+    await getRemoteSshPool().hydrate([initial]);
+    const poolHost = getRemoteSshPool().get(initial.id)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+    let windowOpen = true;
+    const docCheck = () => {
+      if (!windowOpen) throw Object.assign(new Error('[PERMISSION_DENIED] window closed'), { code: 'PERMISSION_DENIED' });
+    };
+    const ownerCheck = () => {};
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([initial]))
+      .mockResolvedValueOnce(successfulRead([updated]));
+    mocks.updateManagedHostFields.mockImplementationOnce(async () => {
+      windowOpen = false;
+    });
+    await expect(updateRemoteSshHost(updated, {}, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(disconnect).toHaveBeenCalled();
+    expect(getRemoteSshPool().get(initial.id)?.config.hostname).toBe('192.0.2.62');
+    expect(mocks.patchPref).toHaveBeenCalledWith(initial.id, expect.objectContaining({ displayName: initial.id }));
+
+    const target = host('close-remove', { hostname: '192.0.2.63' });
+    await getRemoteSshPool().hydrate([target]);
+    const removeHost = getRemoteSshPool().get(target.id)!;
+    const removeDisconnect = vi.spyOn(removeHost, 'disconnect').mockResolvedValue();
+    const removedListener = vi.fn();
+    const stopListener = onRemoteSshHostRemoved(removedListener);
+    windowOpen = true;
+    try {
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([target]))
+        .mockResolvedValueOnce(successfulRead([]));
+      mocks.removeManagedHost.mockImplementationOnce(async () => {
+        windowOpen = false;
+      });
+      await expect(removeRemoteSshHost({ id: target.id }, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(removeDisconnect).toHaveBeenCalled();
+      expect(getRemoteSshPool().get(target.id)).toBeUndefined();
+      expect(mocks.removePref).toHaveBeenCalledWith(target.id);
+      expect(removedListener).toHaveBeenCalledExactlyOnceWith(target.id);
+    } finally {
+      stopListener();
+    }
+  });
+
+  it('throws SSH_CONFIG_RELOAD_REQUIRED after disconnecting when refresh fails on a live window', async () => {
+    const initial = host('reload-err', { hostname: '192.0.2.64' });
+    const updated = host('reload-err', { hostname: '192.0.2.65' });
+    await getRemoteSshPool().hydrate([initial]);
+    const poolHost = getRemoteSshPool().get(initial.id)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([initial]))
+      .mockResolvedValueOnce(failedRead());
+    await expect(updateRemoteSshHost(updated, {}, () => {}, () => {})).rejects.toMatchObject({
+      code: 'SSH_CONFIG_RELOAD_REQUIRED',
+    });
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [REMOTE_SSH_INVOKE.STAT_REMOTE_PATH, 'SSH_EXEC_FAILED'],
+    [REMOTE_SSH_INVOKE.MKDIR_P_REMOTE, 'SSH_EXEC_FAILED'],
+    [REMOTE_SSH_INVOKE.LIST_REMOTE_DIR, 'SSH_REMOTE_LS_FAILED'],
+  ])('%s preserves SSH_NOT_CONNECTED and PERMISSION_DENIED instead of rewrapping them', async (channel, wrappedCode) => {
+    const target = host('path-codes', { hostname: '192.0.2.66' });
+    await getRemoteSshPool().hydrate([target]);
+    const poolHost = getRemoteSshPool().get(target.id)!;
+
+    await expect(handler(channel)({}, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: 'SSH_NOT_CONNECTED',
+    });
+
+    const closingFrame = {};
+    const closingSender = Object.assign(new EventEmitter(), { mainFrame: closingFrame });
+    const closingEvent = { senderFrame: closingFrame, sender: closingSender };
+    vi.spyOn(poolHost, 'getStatus').mockReturnValue('ready');
+    vi.spyOn(poolHost, 'captureReadyHostKey').mockImplementationOnce(async () => {
+      closingSender.emit('destroyed');
+      return { fingerprint: 'SHA256:fixture', assertCurrent: () => {} };
+    });
+    await expect(handler(channel)(closingEvent, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+
+    vi.spyOn(poolHost, 'captureReadyHostKey').mockResolvedValueOnce({
+      fingerprint: 'SHA256:fixture',
+      assertCurrent: () => {},
+    });
+    vi.spyOn(poolHost, 'exec').mockResolvedValueOnce({ stdout: '', stderr: 'boom', exitCode: 1, signal: null });
+    await expect(handler(channel)({}, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: wrappedCode,
+    });
   });
 });
 
