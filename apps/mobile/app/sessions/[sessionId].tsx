@@ -8135,7 +8135,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ) : (
         <Square
           color={stopTint}
-          size={splitComposer ? iconSize.xs : 10}
+          size={splitComposer ? iconSize.xs : iconSize.xxs}
           strokeWidth={0}
           fill={stopTint}
         />
