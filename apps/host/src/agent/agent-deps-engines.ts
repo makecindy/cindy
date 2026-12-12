@@ -40,6 +40,7 @@ export const PORTS_ONLY_CODEX_READS = {
   prepareCodexNativeRequestCatalog: undefined,
   supportsCodexNativeRequestTier: undefined,
   resolveCodexLocalAuthPolicy: undefined,
+  resolveCodexModelSupportsAudioInput: undefined,
   resolveCodexSubagentRoutingSignature: undefined,
   resolveCodexThreadContextWindow: undefined,
   resolveCodexThreadStorage: undefined,

@@ -178,6 +178,7 @@ import {
   supportsCodexResumeExcludeTurns,
   supportsCodexForkExcludeTurns,
   supportsCodexNativeTurnFork,
+  supportsCodexLocalAudioInput,
 } from './version-gates.js';
 import {
   emptyUserInputResponse,
@@ -268,6 +269,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
@@ -300,6 +302,7 @@ import {
   type ItemGuardianApprovalReviewCompletedNotification,
   type ItemGuardianApprovalReviewStartedNotification,
   type GuardianWarningNotification,
+  type CodexModelListItem,
   type CodexModelListResponse,
   type CommandExecutionRequestApprovalParams,
   type CommandExecutionRequestApprovalResponse,
@@ -1183,9 +1186,58 @@ function userMessageText(content: UserMessage['content']): string {
     .join('\n');
 }
 
+export const CODEX_LOCAL_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
+
+const CODEX_NATIVE_AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.m4a', '.webm', '.ogg']);
+
+function isCodexNativeAudioFile(rawPath: string, mimeType?: string): boolean {
+  if (rawPath.startsWith('http://') || rawPath.startsWith('https://')) return false;
+  const normalizedMime = mimeType?.trim().toLowerCase();
+  if (normalizedMime?.startsWith('video/')) return false;
+  const base = basenameForMention(rawPath);
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex <= 0) return false;
+  return CODEX_NATIVE_AUDIO_EXTENSIONS.has(base.slice(dotIndex).toLowerCase());
+}
+
+async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    const stat = await fs.stat(resolvedPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > CODEX_LOCAL_AUDIO_MAX_BYTES) return null;
+    const base = basenameForMention(resolvedPath);
+    const dotIndex = base.lastIndexOf('.');
+    const ext = dotIndex > 0 ? base.slice(dotIndex).toLowerCase() : '';
+    const normalizedMime = mimeType?.trim().toLowerCase();
+    if (ext === '.webm' && !normalizedMime?.startsWith('audio/')) {
+      const readLength = Math.min(stat.size, WEBM_HEADER_PEEK_BYTES);
+      const buffer = new Uint8Array(readLength);
+      handle = await fs.open(resolvedPath, 'r');
+      let totalRead = 0;
+      while (totalRead < readLength) {
+        const part = await handle.read(buffer, totalRead, readLength - totalRead, totalRead);
+        if (part.bytesRead === 0) break;
+        totalRead += part.bytesRead;
+      }
+      const bytes = totalRead === readLength ? buffer : buffer.subarray(0, totalRead);
+      if (!isAudioOnlyWebm(bytes, { allowPartialSegment: stat.size > readLength })) return null;
+    }
+    return resolvedPath;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+export interface ToAppServerInputOptions {
+  supportsLocalAudio?: boolean;
+}
+
 export async function toAppServerInput(
   content: UserMessage['content'],
   workingDir?: string,
+  options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
   if (typeof content === 'string') {
     return [{ type: 'text', text: content }];
@@ -1193,15 +1245,27 @@ export async function toAppServerInput(
 
   const resizer = getDefaultImageResizer();
   const localImageJobs = new Map<number, Promise<string>>();
+  const localAudioJobs = new Map<number, Promise<string | null>>();
   content.forEach((block, idx) => {
-    if (block.type !== 'image') return;
-    const raw = block.path;
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return;
-    localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+    if (block.type === 'image') {
+      const raw = block.path;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) return;
+      localImageJobs.set(idx, resizer.process(stripFileUrl(raw)));
+      return;
+    }
+    if (block.type === 'file' && options?.supportsLocalAudio === true && isCodexNativeAudioFile(block.path, block.mimeType)) {
+      const resolvedPath = resolveMentionPath(block.path, workingDir);
+      localAudioJobs.set(idx, resolveVerifiedLocalAudioPath(resolvedPath, block.mimeType));
+    }
   });
   const resizedPaths = new Map<number, string>();
   for (const [idx, p] of localImageJobs) {
     resizedPaths.set(idx, await p);
+  }
+  const localAudioPaths = new Map<number, string>();
+  for (const [idx, p] of localAudioJobs) {
+    const resolved = await p;
+    if (resolved) localAudioPaths.set(idx, resolved);
   }
 
   type PlannedInput = UserInput | { type: 'referencedPathsPreamble' } | { type: 'requestText'; text: string };
@@ -1231,8 +1295,13 @@ export async function toAppServerInput(
         plannedInputs.push({ type: 'localImage', path: finalPath });
       }
     } else if (block.type === 'file') {
-      referencedPaths.push(referencedPathForBlock(block.path, workingDir, 'file'));
-      insertPreambleOnce();
+      const audioPath = localAudioPaths.get(idx);
+      if (audioPath) {
+        plannedInputs.push({ type: 'localAudio', path: audioPath });
+      } else {
+        referencedPaths.push(referencedPathForBlock(block.path, workingDir, 'file'));
+        insertPreambleOnce();
+      }
     } else if (block.type === 'mention') {
       if (!block.kind && isToolMentionPath(block.path)) {
         plannedInputs.push({ type: 'mention', name: block.name || basenameForMention(block.path), path: block.path });
@@ -2747,13 +2816,18 @@ assertRouteCurrent();
   ): Promise<boolean> {
     const nativeSubscriptionAccount = options?.[NATIVE_SUBSCRIPTION_ACCOUNT];
     const credentialMode = nativeSubscriptionAccount ? 'oauth-bearer' : options?.credentialMode;
-    const key = codexLocalAuthHostIdentity(
-      nativeSubscriptionAccount ? `local-account:${nativeSubscriptionAccount.id}:models` : options?.providerId ? `local-account:${options.providerId}:models` : credentialMode
-        ? localControlPlaneHostKey(credentialMode) : hostKey(),
-      credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
-    );
+    const key = credentialMode
+      ? codexLocalAuthHostIdentity(
+          nativeSubscriptionAccount
+            ? `local-account:${nativeSubscriptionAccount.id}:models`
+            : options?.providerId
+              ? `local-account:${options.providerId}:models`
+              : localControlPlaneHostKey(credentialMode),
+          credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
+        )
+      : hostKey();
     return this.withHostOperation(async () => ({
-      key: credentialMode ? key : hostKey(),
+      key,
       host: credentialMode
         ? await this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
@@ -6479,29 +6553,38 @@ assertRouteCurrent();
       return undefined;
     }
 
+    const supportsLocalAudioInput = (): boolean => {
+      if (opts.remoteHostId || hostedGuest) return false;
+      if (!supportsCodexLocalAudioInput(initResp.userAgent)) return false;
+      const modelId = mutableCatalogModel ?? mutableModel;
+      return this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId) === true;
+    };
+
     const toTurnInput = async (
       content: UserMessage['content'],
       pinnedSkill?: PinnedSkillInvocation,
       sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
+      const inputOptions: ToAppServerInputOptions = { supportsLocalAudio: supportsLocalAudioInput() };
       if (hardReadOnly) {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
-          return toAppServerInput(content, opts.workingDir);
+          return toAppServerInput(content, opts.workingDir, inputOptions);
         }
         return toAppServerInput(
           await confineReadOnlyMessageContent(content, opts.workingDir, reviewReadGrants),
           opts.workingDir,
+          inputOptions,
         );
       }
       if (typeof content !== 'string') {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation requires a text command');
         }
-        return toAppServerInput(content, opts.workingDir);
+        return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
       const slash = parseLeadingSlashToken(

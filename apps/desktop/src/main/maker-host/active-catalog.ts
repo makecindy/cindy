@@ -2006,34 +2006,34 @@ export function setDiscoveredCodexModels(
   const previous = new Map(discoveredCodex.map((model) => [model.id, model]));
   discoveredCodex =
     options.source === 'list'
-      ? models.map((model) => {
-          const known = previous.get(model.id);
-          if (!known) return model;
-          return {
-            ...model,
-            discoveredMetadata: {
-              ...(model.discoveredMetadata ?? catalogModelMetadata(model)),
+        ? models.map((model) => {
+            const known = previous.get(model.id);
+            if (!known) return model;
+            const supportsImageInput = model.supportsImageInput ?? known.supportsImageInput;
+            const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
+            return {
+              ...model,
+              discoveredMetadata: {
+                ...(model.discoveredMetadata ?? catalogModelMetadata(model)),
+                ...(known.contextWindowVerified === true
+                  ? { contextWindow: known.contextWindow }
+                  : {}),
+                ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+                ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
+              },
               ...(known.contextWindowVerified === true
-                ? { contextWindow: known.contextWindow }
+                ? {
+                    contextWindow: known.contextWindow,
+                    contextWindowVerified: true,
+                  }
                 : {}),
-              ...(known.supportsImageInput !== undefined
-                ? { supportsImageInput: known.supportsImageInput }
+              ...(known.contextWindowMax !== undefined
+                ? { contextWindowMax: known.contextWindowMax }
                 : {}),
-            },
-            ...(known.contextWindowVerified === true
-              ? {
-                  contextWindow: known.contextWindow,
-                  contextWindowVerified: true,
-                }
-              : {}),
-            ...(known.contextWindowMax !== undefined
-              ? { contextWindowMax: known.contextWindowMax }
-              : {}),
-            ...(known.supportsImageInput !== undefined
-              ? { supportsImageInput: known.supportsImageInput }
-              : {}),
-          };
-        })
+              ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
+            };
+          })
       : [...models];
   markChanged();
 }

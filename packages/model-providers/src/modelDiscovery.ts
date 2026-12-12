@@ -376,6 +376,12 @@ export function parseModelsListResponse(
         (Array.isArray(inputModalities) && inputModalities.every(value => typeof value === 'string')
           ? inputModalities.includes("image")
           : undefined),
+      supportsAudioInput:
+        record.supports_audio_input ??
+        info.supports_audio_input ??
+        (Array.isArray(inputModalities) && inputModalities.every(value => typeof value === 'string')
+          ? inputModalities.includes("audio")
+          : undefined),
     }) };
     if (discoveredMetadata.contextWindowMax !== undefined &&
       discoveredMetadata.contextWindow !== undefined &&

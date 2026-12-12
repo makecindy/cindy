@@ -232,6 +232,7 @@ export interface CatalogModel {
   defaultEnabled?: boolean;
   newSessionDefault?: AgentKind[];
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   disabled?: boolean;
 }
 
@@ -303,6 +304,7 @@ export interface ProviderRuntimeModelConfig extends ModelMetadata {
   contextWindow?: number;
   defaultEnabled?: boolean;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   reasoning?: boolean;
   reasoningEfforts?: PiReasoningEffort[];
   reasoningDefaultEffort?: PiReasoningEffort;

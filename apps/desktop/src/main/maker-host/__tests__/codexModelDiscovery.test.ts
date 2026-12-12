@@ -508,3 +508,78 @@ it('does not put an unknown working default above an explicit smaller maximum', 
   expect(model).toMatchObject({ contextWindow: 64_000, contextWindowMax: 64_000 });
   expect(model.contextWindowVerified).not.toBe(true);
 });
+
+describe('Codex audio input capability discovery', () => {
+  it('reads supportsAudioInput from models_cache input_modalities and live app-server inputModalities', () => {
+    const cache = mapCodexModelsToCatalog({
+      models: [
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'GPT-6.3 Astra',
+          visibility: 'list',
+          supported_in_api: true,
+          context_window: 272_000,
+          input_modalities: ['text', 'image', 'audio'],
+          supported_reasoning_levels: [{ effort: 'high' }],
+        },
+        {
+          slug: 'gpt-6.2-sol',
+          display_name: 'GPT-6.2 Sol',
+          visibility: 'list',
+          supported_in_api: true,
+          context_window: 272_000,
+          input_modalities: ['text', 'image'],
+          supported_reasoning_levels: [{ effort: 'high' }],
+        },
+      ],
+    });
+    expect(cache[0]).toMatchObject({
+      id: 'gpt-6.3-astra',
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(cache[1]).toMatchObject({
+      id: 'gpt-6.2-sol',
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
+
+    const live = mapCodexAppServerModelsToCatalog([
+      {
+        id: 'gpt-6.3-astra',
+        model: 'gpt-6.3-astra',
+        displayName: 'GPT-6.3 Astra',
+        description: '',
+        hidden: false,
+        supportedReasoningEfforts: [{ reasoningEffort: 'high', description: '' }],
+        defaultReasoningEffort: 'high',
+        additionalSpeedTiers: [],
+        serviceTiers: [],
+        inputModalities: ['text', 'image', 'audio'],
+        isDefault: true,
+      },
+      {
+        id: 'gpt-6.2-sol',
+        model: 'gpt-6.2-sol',
+        displayName: 'GPT-6.2 Sol',
+        description: '',
+        hidden: false,
+        supportedReasoningEfforts: [{ reasoningEffort: 'high', description: '' }],
+        defaultReasoningEffort: 'high',
+        additionalSpeedTiers: [],
+        serviceTiers: [],
+        isDefault: false,
+      },
+    ]);
+    expect(live[0]).toMatchObject({
+      id: 'gpt-6.3-astra',
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(live[1]?.supportsAudioInput).toBeUndefined();
+    expect(live[1]?.discoveredMetadata?.supportsAudioInput).toBeUndefined();
+  });
+});

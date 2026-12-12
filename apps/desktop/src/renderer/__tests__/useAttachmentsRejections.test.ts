@@ -24,6 +24,7 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 import { useAttachments } from '@/hooks/useAttachments';
+import { buildMakerUserContentBlocks, type SdkAttachmentBlock } from '@/lib/messageAttachmentPayload';
 import {
   clearDraft,
   discardDraft,
@@ -780,5 +781,55 @@ describe('useAttachments inline rejections', () => {
     setDataOwnerGeneration('owner-a');
     setComposerDraftOwner('owner-a');
     clearDraft('owner-boundary-attachment-session');
+  });
+
+  it('classifies audio-only .webm as audio/webm through addFiles and buildMakerUserContentBlocks while keeping video .webm as video/webm', async () => {
+    const audioTrack = 'ae8b8381028686415f4f505553';
+    const header = '1a45dfa3874282847765626d18538067ff1654ae6b';
+    const audioBytes = Buffer.from(`${header}8d${audioTrack}`, 'hex');
+    const videoBytes = Buffer.from(`${header}92${audioTrack}ae83838101`, 'hex');
+    const peekFileHeader = vi.fn(async ({ filePath }: { filePath: string }) => {
+      if (filePath === '/tmp/voice.webm') {
+        return { success: true, actualBytes: audioBytes.length, data: audioBytes.toString('base64') };
+      }
+      if (filePath === '/tmp/clip.webm') {
+        return { success: true, actualBytes: videoBytes.length, data: videoBytes.toString('base64') };
+      }
+      return { success: false };
+    });
+    Object.assign(window.electronAPI as unknown as Record<string, unknown>, { peekFileHeader });
+
+    const { result, unmount } = renderHook(() => useAttachments('webm-routing-session'));
+    await act(async () => {
+      await result.current.addFiles(fileListOf([
+        { name: 'voice.webm', size: audioBytes.length },
+        { name: 'clip.webm', size: videoBytes.length },
+        { name: 'unreadable.webm', size: 64 },
+      ]));
+    });
+
+    expect(peekFileHeader).toHaveBeenCalledTimes(3);
+    expect(result.current.attachments.map((file) => ({ name: file.name, mimeType: file.mimeType }))).toEqual([
+      { name: 'voice.webm', mimeType: 'audio/webm' },
+      { name: 'clip.webm', mimeType: 'video/webm' },
+      { name: 'unreadable.webm', mimeType: 'video/webm' },
+    ]);
+
+    const blocks = buildMakerUserContentBlocks('Analyze these', [], result.current.attachments);
+    expect(
+      blocks
+        .filter((block): block is SdkAttachmentBlock => block.type === 'file')
+        .map((block) => ({
+          path: block.path,
+          mimeType: block.mimeType,
+        })),
+    ).toEqual([
+      { path: '/tmp/voice.webm', mimeType: 'audio/webm' },
+      { path: '/tmp/clip.webm', mimeType: 'video/webm' },
+      { path: '/tmp/unreadable.webm', mimeType: 'video/webm' },
+    ]);
+
+    unmount();
+    clearDraft('webm-routing-session');
   });
 });
