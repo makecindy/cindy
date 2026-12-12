@@ -2096,6 +2096,51 @@ describe('cindy-bridge extension source', () => {
     expect(filter(noIdsInput, rejected)).toBe(noIdsInput);
   });
 
+  it('restores a Gemini thought signature when the signed first parallel call is rejected (codex P1)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const signature = 'c2lnbmF0dXJlX2JhZA==';
+    const signedFirst = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [
+          { text: 'trying' },
+          { functionCall: { id: 'call_bad', name: 'codemode', args: {} }, thoughtSignature: signature },
+          { functionCall: { id: 'call_ok', name: 'bash', args: {} } },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'call_bad', name: 'codemode', response: { error: rejection } } },
+          { functionResponse: { id: 'call_ok', name: 'bash', response: { output: 'a.txt' } } },
+        ] },
+      ],
+    };
+    const repaired = filter(signedFirst, new Set(['call_bad']));
+    expect(repaired.contents[1].parts).toEqual([
+      { text: 'trying' },
+      { functionCall: { id: 'call_ok', name: 'bash', args: {} },
+        thoughtSignature: 'skip_thought_signature_validator' },
+    ]);
+    expect(JSON.stringify(signedFirst)).not.toContain('skip_thought_signature_validator');
+
+    const signedSurvives = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [
+          { functionCall: { id: 'call_ok_2', name: 'bash', args: {} }, thoughtSignature: signature },
+          { functionCall: { id: 'call_bad_2', name: 'codemode', args: {} }, thoughtSignature: signature },
+        ] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'call_ok_2', name: 'bash', response: { output: 'a.txt' } } },
+          { functionResponse: { id: 'call_bad_2', name: 'codemode', response: { error: rejection } } },
+        ] },
+      ],
+    };
+    const kept = filter(signedSurvives, new Set(['call_bad_2']));
+    expect(kept.contents[1].parts).toEqual([
+      { functionCall: { id: 'call_ok_2', name: 'bash', args: {} }, thoughtSignature: signature },
+    ]);
+  });
+
   it('merges consecutive model turns after dropping a rejected Google exchange (codex P1)', () => {
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_bad']);

@@ -5284,6 +5284,7 @@ export default async function cindyBridge(piApi: any) {
   // 判据见 dropRejectedToolCalls 注释：ID 只是候选过滤，真正的判据是配对结果
   // 带校验失败证据文本——同 ID 的后续合法轮次保留(greptile P1)。
   const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
+  const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
   const rejectedToolCallIds = new Set<string>();
   const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
     .filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
@@ -5524,7 +5525,19 @@ export default async function cindyBridge(piApi: any) {
           const hadToolCall = field === 'content' && message.role === 'assistant'
             && array.some((block: any) =>
               block && (block.type === 'tool_use' || block.type === 'function_call'));
-          const kept = rebuild(array);
+          let kept = rebuild(array);
+          if (field === 'parts' && message.role === 'model') {
+            const removedParts = removals.get(array);
+            const lostSignature = removedParts
+              ? [...removedParts].some((index) => typeof array[index]?.thoughtSignature === 'string'
+                && array[index].thoughtSignature.length > 0)
+              : false;
+            const firstCall = kept.findIndex((part: any) => part?.functionCall);
+            if (lostSignature && firstCall >= 0 && !kept[firstCall].thoughtSignature) {
+              kept = kept.slice();
+              kept[firstCall] = { ...kept[firstCall], thoughtSignature: GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER };
+            }
+          }
           if (!kept.length) { message = null; break; }
           message = { ...message, [field]: kept };
           if (hadToolCall && !kept.some((block: any) =>

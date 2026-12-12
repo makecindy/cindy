@@ -432,6 +432,13 @@ function responsesToolUseBody(
   ]);
 }
 
+function googleStreamBody(parts: Array<Record<string, unknown>>): string {
+  return 'data: ' + JSON.stringify({
+    candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+  }) + '\n\n';
+}
+
 function chatCompletionsStreamBody(text: string, model: string): string {
   return [
     `data: ${JSON.stringify({
@@ -979,6 +986,80 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
       expect(requests[1].messages.at(-1).role).toBe('user');
       expect(JSON.stringify(requests[1])).toContain('Run codemode once.');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a Gemini thought signature when a rejected parallel call was first (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-gemini-signed-12150-'));
+    const fixture = path.join(root, 'fixture.txt');
+    writeFileSync(fixture, 'fixture');
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.capabilityAdditions = {
+      availableModels: [
+        ...(deps.capabilityAdditions?.availableModels ?? []),
+        { id: 'google/gemini-3-pro', displayName: 'Gemini 3 Pro', contextWindow: 1_000_000,
+          efforts: [], defaultEffort: null },
+      ],
+    };
+    deps.resolvePiGatewayModelSpec = () => ({ api: 'google-generative-ai' });
+    const badCallId = 'call_google_reject_12150';
+    const okCallId = 'call_google_ok_12150';
+    const signature = 'c2lnbmF0dXJlX2JhZA==';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badCallId) || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected Gemini call still on the wire (pi#12150 lockout)';
+      }
+      const modelTurn = Array.isArray(request.contents)
+        ? request.contents.find((turn: any) => turn?.role === 'model'
+          && turn.parts?.some((part: any) => part?.functionCall?.id === okCallId))
+        : undefined;
+      if (!modelTurn) return undefined;
+      const survivingCall = modelTurn.parts.find((part: any) => part?.functionCall?.id === okCallId);
+      if (survivingCall?.thoughtSignature !== 'skip_thought_signature_validator') {
+        return 'fixture: signed Gemini parallel batch lost its thought signature';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-gemini-signed-12150',
+        workingDir: root, model: 'google/gemini-3-pro', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        googleStreamBody([
+          { text: 'trying' },
+          { functionCall: { id: badCallId, name: 'codemode', args: {} }, thoughtSignature: signature },
+          { functionCall: { id: okCallId, name: 'read', args: { path: fixture } } },
+        ]),
+        googleStreamBody([{ text: 'GOOGLE_REJECT_12150_DONE' }]),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode and read the fixture.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('GOOGLE_REJECT_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      const wire = JSON.stringify(requests[1]);
+      expect(wire).not.toContain(badCallId);
+      expect(wire).not.toContain(REJECTION_MARK);
+      expect(wire).toContain(okCallId);
+      expect(wire).toContain('skip_thought_signature_validator');
     } finally {
       await handle?.close();
       validateRequest = undefined;
