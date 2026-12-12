@@ -65,7 +65,7 @@ describe('buildMathWebViewHtml — 零阻塞外链约束', () => {
   });
 
   it('loader 使用随包分发的固定 KaTeX 资源', () => {
-    expect(MOBILE_KATEX_VERSION).toMatch(/^0\.16\./);
+    expect(MOBILE_KATEX_VERSION).toMatch(/^0\.18\./);
     expect(html).toContain('style.textContent =');
     expect(html).toContain('script.textContent =');
     expect(html).not.toContain('cdn.jsdelivr.net');

@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/1ebfe4429316a8e254a614f77e2b56c13ebacad53c99db2f4fd572bf249d1d9d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/6484103128336dbd8f7389a44fb8254b3921fd51b07066e32b5f875ccf7467f2",
   "creationInfo": {
     "created": "2026-12-11T22:37:00Z",
     "creators": [
@@ -10959,6 +10959,23 @@
     },
     {
       "name": "commander",
+      "SPDXID": "SPDXRef-Package-e3f4fca6827be3c1",
+      "versionInfo": "15.1.0",
+      "downloadLocation": "https://github.com/tj/commander.js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/commander@15.1.0"
+        }
+      ]
+    },
+    {
+      "name": "commander",
       "SPDXID": "SPDXRef-Package-46c524fe49c6c66b",
       "versionInfo": "7.2.0",
       "downloadLocation": "https://github.com/tj/commander.js",
@@ -10971,23 +10988,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/commander@7.2.0"
-        }
-      ]
-    },
-    {
-      "name": "commander",
-      "SPDXID": "SPDXRef-Package-e71c15049f457979",
-      "versionInfo": "8.3.0",
-      "downloadLocation": "https://github.com/tj/commander.js",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/commander@8.3.0"
         }
       ]
     },
@@ -15294,8 +15294,8 @@
     },
     {
       "name": "katex",
-      "SPDXID": "SPDXRef-Package-449725bc466fd161",
-      "versionInfo": "0.16.47",
+      "SPDXID": "SPDXRef-Package-3ad9302e89546cb3",
+      "versionInfo": "0.18.10",
       "downloadLocation": "https://github.com/KaTeX/KaTeX",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15305,7 +15305,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/katex@0.16.47"
+          "referenceLocator": "pkg:npm/katex@0.18.10"
         }
       ]
     },
@@ -24743,12 +24743,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-46c524fe49c6c66b"
+      "relatedSpdxElement": "SPDXRef-Package-e3f4fca6827be3c1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-e71c15049f457979"
+      "relatedSpdxElement": "SPDXRef-Package-46c524fe49c6c66b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26018,7 +26018,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-449725bc466fd161"
+      "relatedSpdxElement": "SPDXRef-Package-3ad9302e89546cb3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
