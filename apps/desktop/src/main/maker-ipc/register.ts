@@ -24705,12 +24705,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       interruptedTurnAutoResumeHooks.onRejectedUserTurn(sessionId, item);
     },
-    onBlockedQueueHead: (sessionId, item, error) => {
+    onUndispatchedInputFailure: (sessionId, item, error, location) => {
       if (item.origin?.kind !== 'orca' || item.orcaReportDelivery) return;
       void orcaTeamServiceForEvents?.handleWorkerRejectedInput({
         sessionId,
         clientId: item.clientId,
         error,
+        location,
       }).catch(() => {
         log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId: item.clientId });
       });

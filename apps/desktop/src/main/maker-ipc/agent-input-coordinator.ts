@@ -372,6 +372,8 @@ export type AgentInputSendResult =
       context: string;
     };
 
+export type UndispatchedInputFailureLocation = 'queue-head' | 'active-turn';
+
 export interface AgentInputCoordinatorDeps {
   now?: () => number;
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
@@ -533,7 +535,12 @@ export interface AgentInputCoordinatorDeps {
     opts: { retainForRetry: boolean },
   ) => void;
   onRejectedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
-  onBlockedQueueHead?: (sessionId: string, item: AgentInputQueuedMessage, error: string) => void;
+  onUndispatchedInputFailure?: (
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    error: string,
+    location: UndispatchedInputFailureLocation,
+  ) => void;
   persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) =>
     string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
@@ -5410,7 +5417,7 @@ export class AgentInputCoordinator {
       if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
       state.usageLimitWait = null;
       state.networkRecoveryWait = null;
-      if (startupAdmissionInput) this.notifyBlockedQueueHead(sessionId, startupAdmissionInput, state);
+      if (startupAdmissionInput) this.notifyUndispatchedInputFailure(sessionId, startupAdmissionInput, state, 'queue-head');
     }
     const releasedAbortLock = state.queueAbortPending;
     this.cancelScheduledDrain(state);
@@ -7048,6 +7055,9 @@ export class AgentInputCoordinator {
             true,
           );
         }
+        if (!latest.queueAbortPending) {
+          this.notifyUndispatchedInputFailure(sessionId, head, latest, 'queue-head');
+        }
         return;
       }
       if (head.autoResume) {
@@ -7090,6 +7100,9 @@ export class AgentInputCoordinator {
           parsedCode ? { code: parsedCode, reason: parsedCode } : undefined,
           false,
         );
+      }
+      if (!rewound && !recovering && !latest.queueAbortPending) {
+        this.notifyUndispatchedInputFailure(sessionId, head, latest, 'active-turn');
       }
       if (sharedSessionReconnectUndispatched) this.scheduleDrain(sessionId, 'shared-reconnect-undispatched');
       else if (schedulerOrigin && !recovering) this.scheduleDrain(sessionId, 'scheduler-prompt-cancelled');
@@ -7305,7 +7318,7 @@ export class AgentInputCoordinator {
             || this.explainDrainBlockGate(sessionId, latest, recovery) !== null) {
             this.queueHeadWaits.delete(recovery);
             this.notifyRejectedUserTurn(sessionId, item);
-            this.notifyBlockedQueueHead(sessionId, item, latest);
+            this.notifyUndispatchedInputFailure(sessionId, item, latest, 'queue-head');
             return;
           }
           log.info('retrying local ACP startup after shared service timeout', { sessionId, clientId: item.clientId });
@@ -7430,7 +7443,7 @@ export class AgentInputCoordinator {
         );
       }
       if (!cancelledByUserBoundary && !latest.queueAbortPending) {
-        this.notifyBlockedQueueHead(sessionId, item, latest);
+        this.notifyUndispatchedInputFailure(sessionId, item, latest, 'queue-head');
       }
       return;
     }
@@ -7507,6 +7520,9 @@ export class AgentInputCoordinator {
         },
         false,
       );
+    }
+    if (!cancelledByUserBoundary && !rewoundScheduler && !recovering && !latest.queueAbortPending) {
+      this.notifyUndispatchedInputFailure(sessionId, item, latest, 'active-turn');
     }
     if (schedulerOrigin && !recovering) this.scheduleDrain(sessionId, 'scheduler-prompt-cancelled');
     this.deps.onQueueEmptied?.(sessionId);
@@ -10110,7 +10126,7 @@ export class AgentInputCoordinator {
     );
     if (startupAdmissionInput) {
       this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
-      this.notifyBlockedQueueHead(sessionId, startupAdmissionInput, state);
+      this.notifyUndispatchedInputFailure(sessionId, startupAdmissionInput, state, 'queue-head');
     }
     if (
       state.activeTurn === null &&
@@ -10221,20 +10237,26 @@ export class AgentInputCoordinator {
     }
   }
 
-  private notifyBlockedQueueHead(
+  private notifyUndispatchedInputFailure(
     sessionId: string,
     item: AgentInputQueuedMessage,
     state: SessionInputState,
+    location: UndispatchedInputFailureLocation,
   ): void {
-    if (state.recovery?.kind !== 'queue-head' || state.recovery.clientId !== item.clientId) return;
-    if (state.pendingQueue[0]?.clientId !== item.clientId) return;
-    if (state.queuePaused || this.isQueueHeadWaitingRecovery(state)) return;
+    if (location === 'queue-head') {
+      if (state.recovery?.kind !== 'queue-head' || state.recovery.clientId !== item.clientId) return;
+      if (state.pendingQueue[0]?.clientId !== item.clientId) return;
+      if (state.queuePaused || this.isQueueHeadWaitingRecovery(state)) return;
+    } else {
+      if (state.recovery?.kind !== 'active-turn' || state.recovery.item.clientId !== item.clientId) return;
+      if (this.isQueueHeadWaitingRecovery(state)) return;
+    }
     const error = state.error?.trim();
     if (!error) return;
     try {
-      this.deps.onBlockedQueueHead?.(sessionId, item, error);
+      this.deps.onUndispatchedInputFailure?.(sessionId, item, error, location);
     } catch (err) {
-      log.warn('onBlockedQueueHead failed', {
+      log.warn('onUndispatchedInputFailure failed', {
         sessionId,
         clientId: item.clientId,
         error: errorMessage(err),

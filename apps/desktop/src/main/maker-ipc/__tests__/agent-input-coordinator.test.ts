@@ -3225,7 +3225,7 @@ function createHarness(opts?: {
   const onRejectedUserTurn = vi.fn<NonNullable<AgentInputCoordinatorDeps['onRejectedUserTurn']>>(
     () => {},
   );
-  const onBlockedQueueHead = vi.fn<NonNullable<AgentInputCoordinatorDeps['onBlockedQueueHead']>>(
+  const onUndispatchedInputFailure = vi.fn<NonNullable<AgentInputCoordinatorDeps['onUndispatchedInputFailure']>>(
     () => {},
   );
   const onQueueEmptied = vi.fn<NonNullable<AgentInputCoordinatorDeps['onQueueEmptied']>>(
@@ -3258,7 +3258,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
-    onBlockedQueueHead,
+    onUndispatchedInputFailure,
     onQueueEmptied,
     persistTerminalSendError,
     onPersistedSendRejected: opts?.onPersistedSendRejected,
@@ -3379,7 +3379,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
-    onBlockedQueueHead,
+    onUndispatchedInputFailure,
     onQueueEmptied,
     persistTerminalSendError,
     onUnconfirmedAutoResumeTurn,
@@ -8322,17 +8322,18 @@ describe('AgentInputCoordinator send transaction', () => {
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledTimes(1);
       expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
-      expect(h.onBlockedQueueHead).not.toHaveBeenCalled();
+      expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
       expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
 
       await vi.advanceTimersByTimeAsync(10_000);
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledTimes(2);
       expect(h.onRejectedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'local-1' }));
-      expect(h.onBlockedQueueHead).toHaveBeenCalledExactlyOnceWith(
+      expect(h.onUndispatchedInputFailure).toHaveBeenCalledExactlyOnceWith(
         sid,
         expect.objectContaining({ clientId: 'local-1' }),
         'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+        'queue-head',
       );
       expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
         code: 'STARTUP_FAILED',
@@ -8344,7 +8345,7 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
-  it('does not trigger onBlockedQueueHead when Orca input is skipped by plugin or dropped by startup revocation', async () => {
+  it('does not trigger onUndispatchedInputFailure when Orca input is skipped by plugin or dropped by startup revocation', async () => {
     const h = createHarness();
     const skippedSid = 'local-worker-skipped';
     h.sendToAgent.mockResolvedValueOnce(hostSendFailure('PLUGIN_TURN_SKIPPED', 'Skipped'));
@@ -8353,7 +8354,7 @@ describe('AgentInputCoordinator send transaction', () => {
     }));
     await flush();
     expect(h.onRejectedUserTurn).toHaveBeenCalledWith(skippedSid, expect.objectContaining({ clientId: 'skip-1' }));
-    expect(h.onBlockedQueueHead).not.toHaveBeenCalled();
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
     expect(h.coordinator.getVisibleQueueBlock(skippedSid)).toBeUndefined();
 
     const revokedSid = 'local-worker-revoked';
@@ -8367,8 +8368,57 @@ describe('AgentInputCoordinator send transaction', () => {
     }));
     await flush();
     expect(h.onRejectedUserTurn).toHaveBeenCalledWith(revokedSid, expect.objectContaining({ clientId: 'revoked-1' }));
-    expect(h.onBlockedQueueHead).not.toHaveBeenCalled();
+    expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
     expect(h.coordinator.getQueueControlSnapshot(revokedSid).pendingQueue).toEqual([]);
+  });
+
+  it('triggers onUndispatchedInputFailure across persisted startup failures and thrown send preparation errors', async () => {
+    const h = createHarness();
+    const persistedNotDispatchedSid = 'worker-persisted-not-dispatched';
+    h.sendToAgent.mockImplementationOnce(async (_id, _message, _opts, sendOpts) => {
+      await sendOpts.persistUserMessage?.onPersisted?.();
+      return hostSendFailure('LAZY_CREATE_FAILED', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] account paused');
+    });
+    h.coordinator.enqueue(persistedNotDispatchedSid, makeItem('persisted-1', 'run persisted', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run persisted' },
+    }));
+    await flush();
+    expect(h.onUndispatchedInputFailure).toHaveBeenLastCalledWith(
+      persistedNotDispatchedSid,
+      expect.objectContaining({ clientId: 'persisted-1' }),
+      'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] account paused',
+      'active-turn',
+    );
+
+    const thrownQueueHeadSid = 'worker-thrown-queue-head';
+    h.sendToAgent.mockRejectedValueOnce(new Error('preparation exploded before persist'));
+    h.coordinator.enqueue(thrownQueueHeadSid, makeItem('thrown-qh-1', 'run thrown qh', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run thrown qh' },
+    }));
+    await flush();
+    expect(h.onUndispatchedInputFailure).toHaveBeenLastCalledWith(
+      thrownQueueHeadSid,
+      expect.objectContaining({ clientId: 'thrown-qh-1' }),
+      'preparation exploded before persist',
+      'queue-head',
+    );
+
+    const thrownPersistedSid = 'worker-thrown-persisted';
+    h.sendToAgent.mockImplementationOnce(async (_id, _message, _opts, sendOpts) => {
+      await sendOpts.persistUserMessage?.onPersisted?.();
+      throw new Error('startup exploded after persist');
+    });
+    h.coordinator.enqueue(thrownPersistedSid, makeItem('thrown-at-1', 'run thrown persisted', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run thrown persisted' },
+    }));
+    await flush();
+    expect(h.onUndispatchedInputFailure).toHaveBeenLastCalledWith(
+      thrownPersistedSid,
+      expect.objectContaining({ clientId: 'thrown-at-1' }),
+      'startup exploded after persist',
+      'active-turn',
+    );
+    expect(h.onUndispatchedInputFailure).toHaveBeenCalledTimes(3);
   });
 
   it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {

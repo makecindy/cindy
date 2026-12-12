@@ -603,6 +603,7 @@ export interface OrcaTeamService {
     sessionId: string;
     clientId: string;
     error: string | null;
+    location?: 'queue-head' | 'active-turn';
   }): Promise<void>;
   captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture;
   noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void;
@@ -2408,11 +2409,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       const errorText = params.error?.trim() || 'Worker queued input could not start.';
       const hint = workerRouteFailureHint(errorText);
       const detail = hint ? `${hint}\n\n${errorText}` : errorText;
+      const hostNote = params.location === 'active-turn'
+        ? `(Host note: message ${params.clientId} was saved in Worker ${params.sessionId}'s history, but startup failed before the turn could run. ` +
+          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or continue via send_to_worker.)`
+        : `(Host note: queued message ${params.clientId} is still at the head of Worker ${params.sessionId}'s queue and was not delivered. ` +
+          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or withdraw queued message ${params.clientId} before sending duplicate work.)`;
       const report =
         `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n` +
         `${detail}\n\n` +
-        `(Host note: queued message ${params.clientId} is still at the head of Worker ${params.sessionId}'s queue and was not delivered. ` +
-        `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or withdraw queued message ${params.clientId} before sending duplicate work.)`;
+        hostNote;
       try {
         await deps.sendAutoBridgeToLead(
           link.leadSessionId,

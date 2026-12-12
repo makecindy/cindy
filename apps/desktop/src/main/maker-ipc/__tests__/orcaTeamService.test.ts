@@ -5100,6 +5100,22 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     const body = sendAutoBridgeToLead.mock.calls[0]![1];
     expect(body).toContain('subscription account is unavailable');
     expect(body).toContain('qm-initial');
+    expect(body).toContain('still at the head of Worker');
+
+    sendAutoBridgeToLead.mockClear();
+    broadcastOrcaWorkerChanged.mockClear();
+    setWorker(createWorker({ status: 'idle' }));
+    await service.handleWorkerRejectedInput({
+      sessionId: 'worker-session-1',
+      clientId: 'qm-persisted',
+      error: 'LAZY_CREATE_FAILED: startup failed after persistence',
+      location: 'active-turn',
+    });
+    expect(getWorker().status).toBe('error');
+    expect(broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+    const persistedBody = sendAutoBridgeToLead.mock.calls[0]![1];
+    expect(persistedBody).toContain('was saved in Worker worker-session-1\'s history');
+    expect(persistedBody).not.toContain('still at the head of Worker');
 
     sendAutoBridgeToLead.mockClear();
     broadcastOrcaWorkerChanged.mockClear();

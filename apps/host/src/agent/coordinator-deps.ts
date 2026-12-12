@@ -323,9 +323,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       }
       ctx.autoResume.onRejectedUserTurn(id, item);
     },
-    onBlockedQueueHead: (id, item, error) => {
+    onUndispatchedInputFailure: (id, item, error, location) => {
       if (item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
-        deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error);
+        deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }
     },
     onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
