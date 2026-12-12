@@ -33,6 +33,7 @@ import type {
   RemoteDaemonSettings,
 } from '../protocol.js';
 import type { RemoteDaemonServer } from './daemonServer.js';
+import { requestDesktopTurn, validateTurnGrant } from '../credentials/desktopTurn.js';
 import { DeviceLinkEdge } from './deviceLinkEdge.js';
 
 const FORBIDDEN_REFRESH_TOKEN_KEYS = new Set([
@@ -109,6 +110,7 @@ function sanitizeAgentNetForPersistence(
     rootPublicKey: config.rootPublicKey,
     signingPrivateKey: config.signingPrivateKey,
     transportPrivateKey: config.transportPrivateKey,
+    ...(config.desktopTurn ? { desktopTurn: validateTurnGrant(config.desktopTurn) } : {}),
     ...(config.fallbackWsUrl ? { fallbackWsUrl: config.fallbackWsUrl } : {}),
     ...(config.fallbackAuthorizationScheme
       ? { fallbackAuthorizationScheme: config.fallbackAuthorizationScheme }
@@ -156,6 +158,7 @@ export class RemoteDaemonEdgeManager {
   private readonly now: () => number;
 
   private standby = false;
+  private retryPersistence = false;
   private activeEdge: DeviceLinkEdge | null = null;
   private connectionEpochFloor = 0;
   private activeConfig: RemoteDaemonEdgeConfig | null = null;
@@ -310,6 +313,7 @@ export class RemoteDaemonEdgeManager {
         rootPublicKey,
         signingPrivateKey,
         transportPrivateKey,
+        ...(raw.desktopTurn ? { desktopTurn: validateTurnGrant(raw.desktopTurn) } : {}),
         ...(raw.fallbackWsUrl
           ? { fallbackWsUrl: assertValidUrl(raw.fallbackWsUrl, ['ws:', 'wss:'], 'fallbackWsUrl') }
           : {}),
@@ -402,7 +406,13 @@ export class RemoteDaemonEdgeManager {
     generation: number,
   ): Promise<void> {
     if (this.disposed || generation !== this.configGeneration) return;
-    if (this.standby && isDeepStrictEqual(this.activeConfig, next)) return;
+    const existing = this.activeConfig;
+    if (existing?.mode === 'agent-net' && next.mode === 'agent-net' && !next.desktopTurn &&
+        existing.desktopTurn && existing.desktopTurn.expiresAt > this.now() &&
+        existing.certificate.signature === next.certificate.signature && existing.relayUrl === next.relayUrl) {
+      next = { ...next, desktopTurn: existing.desktopTurn };
+    }
+    if (this.standby && !this.retryPersistence && isDeepStrictEqual(this.activeConfig, next)) return;
 
     if (
       this.activeEdge &&
@@ -448,6 +458,9 @@ export class RemoteDaemonEdgeManager {
         next.fallbackAccessToken !== previous.fallbackAccessToken ||
         next.fallbackExpiresAt !== previous.fallbackExpiresAt;
       this.activeConfig = next;
+      if (!renewed && this.credentialStore && !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn)) {
+        await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
+      }
       if (renewed) {
         const liveSocket = activeEdge.getActiveAgentNetSocket();
         const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next)).catch(() => {});
@@ -473,12 +486,13 @@ export class RemoteDaemonEdgeManager {
     }
 
     if (this.credentialStore) {
-      if (next.mode === 'agent-net') {
-        await this.credentialStore.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
-      } else if (next.mode === 'self-hosted-relay') {
-        await this.credentialStore.write(next).catch(() => {});
-      } else {
-        await this.credentialStore.clear().catch(() => {});
+      try {
+        if (next.mode === 'agent-net') await this.credentialStore.write(sanitizeAgentNetForPersistence(next));
+        else if (next.mode === 'self-hosted-relay') await this.credentialStore.write(next);
+        else await this.credentialStore.clear();
+        this.retryPersistence = false;
+      } catch {
+        this.retryPersistence = true;
       }
     }
 
@@ -752,9 +766,17 @@ export class RemoteDaemonEdgeManager {
   revoke(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
     if (this.disposed) return Promise.resolve();
     const revokeGeneration = ++this.configGeneration;
+    const config = this.activeConfig;
     this.deactivateActiveEdgeImmediate(reason);
+    const remote = config?.mode === 'agent-net' && config.desktopTurn
+      ? this.revokeTurn(config).catch(() => {}) : Promise.resolve();
     if (reason === 'device-removed') this.onDeviceRemoved?.();
-    return this.withConfigLock(() => this.revokeLocked(reason, revokeGeneration));
+    return Promise.all([this.withConfigLock(() => this.revokeLocked(reason, revokeGeneration)), remote]).then(() => {});
+  }
+
+  private async revokeTurn(config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>): Promise<void> {
+    if (!config.desktopTurn || config.desktopTurn.expiresAt <= this.now()) return;
+    await requestDesktopTurn(this.createAgentNetClient(config), config.desktopTurn, this.fetchImpl, { action: 'revoke' });
   }
 
   private async revokeLocked(
@@ -780,6 +802,17 @@ export class RemoteDaemonEdgeManager {
     this.remoteControlEnabledSnapshot = settings.remoteControlEnabled;
     this.remoteDesktopEnabledSnapshot = settings.remoteDesktopEnabled;
 
+    if (newlyRevoked.length > 0 || controlDisabled || desktopDisabled) {
+      const config = this.activeConfig;
+      if (config?.mode === 'agent-net' && config.desktopTurn) {
+        const next = { ...config, desktopTurn: undefined };
+        this.activeConfig = next;
+        void this.withConfigLock(async () => {
+          if (this.activeConfig === next) await this.credentialStore?.write(sanitizeAgentNetForPersistence(next)).catch(() => {});
+          await this.revokeTurn(config).catch(() => {});
+        });
+      }
+    }
     if (newlyRevoked.length > 0) {
       this.activeEdge?.closeInboundLinks('revoked', newlyRevoked);
       for (const peerId of newlyRevoked) {
@@ -821,6 +854,16 @@ export class RemoteDaemonEdgeManager {
         settings.remoteDesktopEnabled && !settings.revokedControllers.includes(peer);
     };
     if (!config || !allowed()) return { kind: 'stun' };
+    if (config.mode === 'agent-net' && config.desktopTurn) {
+      const grant = config.desktopTurn;
+      const lease = this.daemon.remoteDesktop.getActiveSummary();
+      if (!lease || lease.peer !== peer || !peer.length || peer.length > 256) return { kind: 'stun' };
+      if (grant.expiresAt <= this.now() || config.certificate.expiresAt <= this.now()) return { kind: 'stun' };
+      const result = await resolveDesktopVideoIceConfig(() => requestDesktopTurn(
+        this.createAgentNetClient(config), grant, this.fetchImpl, { action: 'ice', peerDeviceId: peer },
+      ));
+      return allowed() && this.daemon.remoteDesktop.getActiveSummary()?.lease === lease.lease ? result : { kind: 'stun' };
+    }
     const ws = config.mode === 'agent-net' ? config.fallbackWsUrl : config.wsUrl;
     const scheme = config.mode === 'agent-net' ? config.fallbackAuthorizationScheme :
       config.mode === 'self-hosted-relay' ? 'CindyRelay' : 'Bearer';

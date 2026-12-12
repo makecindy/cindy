@@ -13,7 +13,7 @@ import {
   certificatePayload,
   type DeviceCertificate,
 } from '@cindy/agent-net-protocol';
-import { publicBytes } from '@cindy/agent-net-relay';
+import { publicBytes, verifyRequestProof } from '@cindy/agent-net-relay';
 import {
   createRelaySigningKey,
   issueRelayDeviceCert,
@@ -305,6 +305,73 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     bridge.disconnect();
     const second = await bridge.connect();
     expect(second.connectionEpoch).toBeGreaterThan(first.connectionEpoch);
+  });
+
+  it('retries an unchanged standby identity when the key store unlocks after login', async () => {
+    const store = createMemoryCredentialStore();
+    const write = vi.spyOn(store.store, 'write').mockRejectedValueOnce(new Error('locked'));
+    const config = createSignedAgentNetConfig({ relayUrl: 'https://agent.invalid' });
+    daemon = new RemoteDaemonServer({
+      rootDir: tmpRoot,
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: store.store });
+    daemon.attachEdgeManager(edgeManager);
+    edgeManager.setStandby(true);
+    await edgeManager.applyConfig(config);
+    expect(store.stored).toBeNull();
+    await edgeManager.applyConfig(config);
+    expect(store.stored).toMatchObject({ certificate: config.certificate });
+    await edgeManager.applyConfig(config);
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a new signed desktop grant proof for a live lease and invalidates it when a controller is revoked', async () => {
+    const store = createMemoryCredentialStore();
+    const config = createSignedAgentNetConfig({ relayUrl: 'https://agent.invalid' });
+    const grantId = crypto.randomBytes(32).toString('base64url');
+    const desktopTurn = { baseUrl: 'https://relay.invalid', grantId, expiresAt: Date.now() + 600000 };
+    daemon = new RemoteDaemonServer({
+      rootDir: tmpRoot, adapter: {
+        platform: 'darwin', listDisplays: async () => [{ id: '1', name: 'Main', width: 800, height: 600 }],
+        canControl: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+      iceServers: [{ urls: ['turn:relay.invalid:3478'], username: 'test', credential: 'test-only' }],
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    }));
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, fetchImpl, credentialStore: store.store });
+    daemon.attachEdgeManager(edgeManager);
+    edgeManager.setStandby(true);
+    await edgeManager.applyConfig({ ...config, desktopTurn });
+    await edgeManager.applyConfig(config);
+    expect(store.stored).toMatchObject({ desktopTurn });
+    expect(await edgeManager.loadDesktopVideoIce('phone')).toEqual({ kind: 'stun' });
+    await daemon.routeInboundInvoke('phone', REMOTE_DESKTOP_CHANNEL, [{ op: 'start', displayId: '1', control: true }]);
+    expect(await edgeManager.loadDesktopVideoIce('wrong')).toEqual({ kind: 'stun' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) expect(await edgeManager.loadDesktopVideoIce('phone')).toMatchObject({ kind: 'flat' });
+    daemon.updateSettings({ revokedControllers: ['phone'] });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(3));
+    expect(store.stored).not.toHaveProperty('desktopTurn');
+    expect(await edgeManager.loadDesktopVideoIce('phone')).toEqual({ kind: 'stun' });
+    const nonces = new Set<string>();
+    for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
+      const revoke = index === 2;
+      const body = revoke ? { grantId } : { grantId, peerDeviceId: 'phone' };
+      expect(url).toBe('https://relay.invalid/api/device-link/desktop-turn/' + (revoke ? 'revoke' : 'ice-servers'));
+      expect(init).toMatchObject({ method: 'POST', body: JSON.stringify(body), redirect: 'error', cache: 'no-store' });
+      const header = new Headers(init?.headers).get('authorization')!;
+      expect(header).toMatch(/^AgentNet /);
+      const { proof } = JSON.parse(Buffer.from(header.slice(9), 'base64url').toString());
+      expect(verifyRequestProof(config.certificate.signingKey, proof, 'POST', '/api/agent-net/desktop-turn',
+        JSON.stringify({ action: revoke ? 'revoke' : 'ice', ...body }), Date.now())).toBe(true);
+      nonces.add(proof.nonce);
+    }
+    expect(nonces.size).toBe(3);
   });
 
   it('requests fresh peer-scoped TURN credentials without an app and drops late results on revocation', async () => {

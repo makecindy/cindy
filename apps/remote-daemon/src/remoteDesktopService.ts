@@ -143,6 +143,9 @@ export class RemoteDesktopService {
           onViewHeartbeat: (lease) => {
             this.controller.viewHeartbeat(lease);
           },
+          onConnectionState: (lease, state) => {
+            if (state === 'connected') this.controller.viewHeartbeat(lease);
+          },
           onChannelRequest: (lease, id, request) => {
             void this.handleMediaChannelRequest(lease, id, request);
           },

@@ -32,6 +32,7 @@ async function writeBundleFixture(root: string, includeNative = true) {
     if (process.platform === 'darwin') {
       await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
       await fs.writeFile(path.join(native, 'cindy-recovery-key'), 'key');
+      await fs.writeFile(path.join(native, 'cindy-remote-desktop-menu'), 'menu');
       const contents = path.join(sourceDir, 'CindyRemoteDaemon.app/Contents');
       await fs.mkdir(path.join(contents, 'MacOS'), { recursive: true });
       await fs.writeFile(path.join(contents, 'MacOS/CindyRemoteDaemon'), 'launcher');

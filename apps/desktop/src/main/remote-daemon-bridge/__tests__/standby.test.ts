@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { it, expect, vi } from 'vitest';
-import { markDeviceRemoved, readGrant } from '../../../../../remote-daemon/src/credentials/recovery.js';
-import { startDesktopStandby } from '../standby.js';
+import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../remote-daemon/src/credentials/recovery.js';
+import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
 
 const hooks = vi.hoisted(() => ({
   attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
@@ -20,6 +20,24 @@ vi.mock('../index.desktop.js', () => {
     revokeRemoteDaemonEdge: hooks.revoke,
     ensureAndAttachIndependentRemoteDaemon: hooks.attach,
   };
+});
+
+it('retains a menu stop across a failed settings write until the desktop switch is turned off', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'menu-stop-'));
+  const file = stopRequestPath(path.join(profile, 'remote-desktop-service'));
+  const disable = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'stopped');
+    await expect(consumeDesktopStop(profile, disable)).rejects.toThrow('offline');
+    expect(fs.existsSync(file)).toBe(true);
+    await consumeDesktopStop(profile, disable);
+    await consumeDesktopStop(profile, disable);
+    expect(disable).toHaveBeenCalledTimes(2);
+    expect(fs.existsSync(file)).toBe(false);
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
 });
 
 it('only provisions for an authorized desktop, invalidates before account changes, and leaves the service on app exit', async () => {

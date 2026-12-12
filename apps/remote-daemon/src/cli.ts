@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { resolveRemoteDaemonRoot, buildRemoteDaemonPaths } from './paths.js';
 import { REMOTE_DAEMON_VERSION, type DaemonEndpointRecord } from './protocol.js';
 import { RemoteDaemonServer } from './edge/daemonServer.js';
-import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSettings, readGrant } from './credentials/recovery.js';
+import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSettings, readGrant, stopRequestPath } from './credentials/recovery.js';
+import { createDesktopMenu } from './platform/desktopMenu.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
@@ -123,11 +124,21 @@ export async function runCli(argv: string[]): Promise<number> {
       };
       const retry = setInterval(() => void restore().catch(() => {}), 30000);
       retry.unref();
+      const menu = createDesktopMenu(() => {
+        if (readGrant(rootDir)?.id !== grant.id) return;
+        daemon.updateSettings({ remoteControlEnabled: false, remoteDesktopEnabled: false });
+        try {
+          fsSync.writeFileSync(stopRequestPath(rootDir), grant.id, { mode: 0o600 });
+        } catch {
+          markDeviceRemoved(rootDir, grant);
+        }
+      });
       const monitor = setInterval(() => {
         const settings = readGrantedSettings(rootDir, grant);
         if (fsSync.existsSync(grant.installDir)) missingSince = 0;
         else if (!missingSince) missingSince = Date.now();
         if (!settings || (missingSince && Date.now() - missingSince > 120000)) {
+          menu(null);
           clearInterval(monitor);
           clearInterval(retry);
           daemon.updateSettings({ remoteControlEnabled: false, remoteDesktopEnabled: false });
@@ -143,6 +154,9 @@ export async function runCli(argv: string[]): Promise<number> {
           last = fingerprint;
           daemon.updateSettings(settings);
         }
+        const status = daemon.getStatus();
+        const session = daemon.remoteDesktop.getActiveSummary();
+        menu(status.upstream.attached ? null : session?.controlling ? 3 : session ? 2 : status.deviceLinkConnected ? 1 : 0);
       }, 1000);
       monitor.unref();
       if (initialSettings) await restore();

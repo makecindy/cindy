@@ -167,6 +167,9 @@ function main() {
     );
     fs.chmodSync(macDest, 0o755);
 
+    execFileSync('xcrun', ['swiftc', path.join(root, 'native-macos/RemoteDesktopMenu.swift'),
+      '-o', path.join(outNativeDir, 'cindy-remote-desktop-menu')], { stdio: 'inherit' });
+
     const inputBuild = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-daemon-input-build-'));
     try {
       const caller = path.join(

@@ -19,6 +19,19 @@ export function grantPath(root: string): string {
   return path.join(root, 'state', 'grant.json');
 }
 
+export function stopRequestPath(root: string): string {
+  return path.join(root, 'state', 'stop-requested');
+}
+
+export function turnMarkerPath(root: string, baseUrl: string, subject: string, deviceId: string): string {
+  const owner = createHash('sha256').update(JSON.stringify([baseUrl, subject, deviceId])).digest('hex');
+  return path.join(root, 'state', 'turn-' + owner);
+}
+
+export function turnAuthorizationId(id: string, peers: readonly string[]): string {
+  return createHash('sha256').update(JSON.stringify([id, [...peers].sort()])).digest('hex');
+}
+
 export function readGrant(root: string): RecoveryGrant | null {
   try {
     const grant = JSON.parse(fs.readFileSync(grantPath(root), 'utf8'));
@@ -52,7 +65,7 @@ export function readGrantedSettings(root: string, grant: RecoveryGrant): RemoteD
   try {
     const profile = path.dirname(root);
     const read = (file: string) => JSON.parse(fs.readFileSync(path.join(profile, file), 'utf8'));
-    if (readGrant(root)?.id !== grant.id || fs.existsSync(removedScopePath(root, grant.scope)) ||
+    if (readGrant(root)?.id !== grant.id || fs.existsSync(stopRequestPath(root)) || fs.existsSync(removedScopePath(root, grant.scope)) ||
         read('app-session.json').activeMode !== 'cloud') return null;
     const settings = read('device-link-settings.json');
     const revoked = settings.revokedControllers ?? [];
@@ -129,7 +142,16 @@ export function createRecoveryStore(root: string, grant: RecoveryGrant,
       cipher.setAAD(aad);
       cipher.setAuthTag(bytes.subarray(12, 28));
       const config: StoredEdge = JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
-      if (!readGrantedSettings(root, grant) || !['agent-net', 'self-hosted-relay'].includes(config.mode)) return null;
+      const settings = readGrantedSettings(root, grant);
+      if (!settings || !['agent-net', 'self-hosted-relay'].includes(config.mode)) return null;
+      if (config.mode === 'agent-net' && config.desktopTurn) {
+        const marker = turnMarkerPath(root, config.desktopTurn.baseUrl, config.certificate.subject, config.certificate.deviceId);
+        let binding: string | undefined;
+        try {
+          binding = fs.readFileSync(marker, 'utf8');
+        } catch {}
+        if (binding !== turnAuthorizationId(grant.id, settings.revokedControllers)) delete config.desktopTurn;
+      }
       return config;
     },
     async write(config) {

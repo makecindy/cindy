@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  forgetGrant, grantPath, readGrant, removedScopePath, type RecoveryGrant,
+  forgetGrant, grantPath, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
 } from '../../../../remote-daemon/src/credentials/recovery.js';
 import { uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
 import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../remote-daemon/src/protocol.js';
@@ -14,6 +14,13 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('remote-desktop-service');
 
+export async function consumeDesktopStop(profile: string, disable: () => Promise<unknown>) {
+  const file = stopRequestPath(path.join(profile, 'remote-desktop-service'));
+  if (!fs.existsSync(file)) return;
+  await disable();
+  fs.rmSync(file, { force: true });
+}
+
 export function startDesktopStandby(options: {
   profile: string;
   installDir: string;
@@ -21,6 +28,9 @@ export function startDesktopStandby(options: {
   scope: () => string | null | undefined;
   settings: () => RemoteDaemonSettings;
   config: () => Promise<RemoteDaemonEdgeConfig | null>;
+  revokeTurn?: () => Promise<void>;
+  disableDesktop?: () => Promise<unknown>;
+  provisionTurn?: (config: RemoteDaemonEdgeConfig, id: string, authorized: () => boolean) => Promise<RemoteDaemonEdgeConfig>;
   loadIce: NonNullable<Parameters<typeof ensureAndAttachIndependentRemoteDaemon>[0]['loadDesktopVideoIce']>;
   onActivity: () => void;
   onChange: (changed: () => void) => () => void;
@@ -28,6 +38,7 @@ export function startDesktopStandby(options: {
   const rootDir = path.join(options.profile, 'remote-desktop-service');
   const state = path.join(rootDir, 'state');
   const scope = () => {
+    if (fs.existsSync(stopRequestPath(rootDir))) return null;
     const settings = options.settings();
     if (!settings.remoteControlEnabled || !settings.remoteDesktopEnabled) return null;
     const owner = options.scope();
@@ -37,10 +48,12 @@ export function startDesktopStandby(options: {
     return fs.existsSync(removedScopePath(rootDir, hash)) ? null : hash;
   };
   let stopped = false;
+  let savingStop = false;
   let revision = 0;
   let queue = Promise.resolve();
   let lastRefresh = 0;
   let lastGrant = readGrant(rootDir);
+  let revokedPeers = new Set(options.settings().revokedControllers);
   const disable = async () => {
     const client = getActiveRemoteDaemonBridge();
     if (client?.isDesktopStandby) {
@@ -53,6 +66,12 @@ export function startDesktopStandby(options: {
   };
   const reconcile = (changed = false) => {
     if (stopped) return;
+    if (!savingStop && options.disableDesktop && fs.existsSync(stopRequestPath(rootDir))) {
+      savingStop = true;
+      void consumeDesktopStop(options.profile, options.disableDesktop)
+        .catch(() => log.warn('could not save desktop stop request'))
+        .finally(() => { savingStop = false; });
+    }
     const current = scope();
     if (current === undefined) return;
     const previous = lastGrant;
@@ -62,9 +81,13 @@ export function startDesktopStandby(options: {
       forgetGrant(rootDir, previous);
       lastGrant = null;
     }
+    const peers = options.settings().revokedControllers;
+    const peerRemoved = peers.some(peer => !revokedPeers.has(peer));
+    revokedPeers = new Set(peers);
+    if (revoked || peerRemoved) revision++;
     syncSettingsToRemoteDaemon();
+    if (revoked || peerRemoved || !current) void options.revokeTurn?.();
     if (!current && !revoked) return;
-    if (revoked) revision++;
     const version = revision;
     const authorized = () => !stopped && revision === version && current === scope() &&
       (!lastGrant || readGrant(rootDir)?.id === lastGrant.id);
@@ -91,6 +114,11 @@ export function startDesktopStandby(options: {
       if (config) {
         client.syncEdgeConfig(config);
         lastRefresh = Date.now();
+        if (!options.provisionTurn || config.mode !== 'agent-net') return;
+        const id = turnAuthorizationId(lastGrant.id, peers);
+        const next = await options.provisionTurn(config, id, authorized);
+        if (!authorized() || !client.isDesktopStandby || client !== getActiveRemoteDaemonBridge()) return;
+        if (next.mode === 'agent-net' && next.desktopTurn) client.syncEdgeConfig(next);
       }
     }).catch(() => log.warn('could not synchronize remote desktop service'));
   };

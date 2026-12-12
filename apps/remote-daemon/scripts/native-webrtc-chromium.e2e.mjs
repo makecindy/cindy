@@ -372,6 +372,8 @@ try {
   assert.equal(beforeUpgrade.videoHeight, 360);
   assert.ok(beforeUpgrade.framesDecoded >= 8, `expected >= 8 decoded H.264 frames, got ${beforeUpgrade.framesDecoded}`);
   assert.ok(iceExchanges >= 1, 'expected Trickle ICE exchange');
+  daemon.remoteDesktop.signalingLost('chromium-viewer');
+  assert.equal(daemon.remoteDesktop.getActiveSummary()?.lease, lease, 'keep connected media before the first heartbeat');
 
   await page.evaluate(() => {
     window.__cindyDc.send(
