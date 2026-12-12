@@ -365,6 +365,24 @@ function parseOutbox(raw: unknown): PersistedOutboxFile {
   return { version: 1, nextSeq: raw.nextSeq, records };
 }
 
+export function cleanupDraftStagedFile(stagedPath: string | undefined, ownerDirectory: string): void {
+  if (!stagedPath) return;
+  const drafts = path.join(ownerDirectory, 'chat-attachments', 'drafts');
+  if (path.dirname(path.resolve(stagedPath)) !== drafts) return;
+  const physicalOwner = fs.realpathSync(ownerDirectory);
+  if (fs.realpathSync(drafts) !== path.join(physicalOwner, 'chat-attachments', 'drafts')) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(ownerDirectory, 'desktop-remote-outbox.json'), 'utf8'));
+    for (const record of parseOutbox(raw).records) {
+      const input = record.kind === 'message' ? record.queued : record.firstMessage;
+      if (input.attachments?.some(file => file.path && path.resolve(file.path) === path.resolve(stagedPath))) return;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  fs.rmSync(stagedPath, { force: true });
+}
+
 export function outboxMediaUrls(raw: unknown): Set<string> {
   const urls = new Set<string>();
   for (const rec of parseOutbox(raw).records)
