@@ -4,6 +4,9 @@ import { createGhostNewTaskRouter, createScopedGhostNewTaskRoute } from '../../.
 import { startInstalledPublish } from '../../../desktop/src/main/plugin-publisher/startInstalledPublishCore.js';
 import { prepareContributionWithPorts } from '../../../desktop/src/main/plugin-contributions/contributionPrepareCore.js';
 import { admitContributionSubmit, type SubmitAdmissionPorts, executeContributionSubmit } from '../../../desktop/src/main/plugin-contributions/contributionSubmitCore.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+
+const isAccountKey = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
 interface Operation {
   readonly document: object;
@@ -25,6 +28,8 @@ export function createPluginHandoffAuthorStage5(ports: {
   prepare(assertCurrent: () => void): Parameters<typeof prepareContributionWithPorts>[0];
   admission: Omit<SubmitAdmissionPorts, 'execute'>;
   submit(assertCurrent: () => void): Parameters<typeof executeContributionSubmit>[1];
+  contributionOwner(): string;
+  now?(): number;
 }) {
   const handoff = createGhostHandoffCommands(ports.handoff);
   const reuse = createGhostReuseAccount(ports.reuse);
@@ -84,5 +89,21 @@ export function createPluginHandoffAuthorStage5(ports: {
           ...ports.submit(scope.requireWrite), scope: { assertCurrent: scope.requireWrite },
         }),
       }, { assertCurrent: scope.requireWrite })),
+    'plugin-contributions:discard': (preparedId: string) => write(async scope => {
+      if (typeof preparedId !== 'string' || !preparedId || preparedId.length > 256)
+        throwIpcError('INVALID_PARAMS', 'Invalid contribution request');
+      const prepared = ports.prepare(scope.requireWrite);
+      const entry = prepared.entry(preparedId);
+      const owner = ports.contributionOwner();
+      if (!isAccountKey(entry.owner) || !isAccountKey(owner) || entry.owner !== owner)
+        throwIpcError('PRECONDITION_FAILED', 'Prepared contribution belongs to another account');
+      const now = ports.now?.() ?? Date.now();
+      if (!Number.isFinite(entry.expiresAt) || !Number.isFinite(now) || entry.expiresAt <= now)
+        throwIpcError('PRECONDITION_FAILED', 'Prepared contribution expired');
+      if (entry.pinned) return;
+      scope.requireWrite();
+      await prepared.release(preparedId);
+      scope.requireWrite();
+    }),
   };
 }
