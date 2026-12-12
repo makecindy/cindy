@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { GitExecError, gitExec } from './gitExec';
+import { gitExec } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { recycleJournalRoot, type WorktreeRecycleRecord } from './recycleJournal';
 
 type Snapshot = NonNullable<WorktreeRecycleRecord['snapshot']>;
@@ -123,14 +124,17 @@ export async function pinLfsRecovery(
 export async function restoreLfsFiles(
   directory: string, tree: string, objects: Record<string, string>, posixUmask: number | undefined, guardHeld: () => boolean,
 ): Promise<void> {
-  await withRawIndex(directory, tree, objects, async (extraEnv) => {
-    await gitExec([...noFilters, 'checkout-index', '--all', '--quiet'], directory, {
-      extraEnv: { ...extraEnv, GIT_WORK_TREE: directory }, posixUmask,
+  await withRawIndex(directory, tree, objects, async (indexEnv) => {
+    const extraEnv = { ...indexEnv, GIT_WORK_TREE: directory };
+    const { stdout: missing } = await gitExec(['ls-files', '--deleted', '-z'], directory, {
+      extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER,
+    });
+    if (!missing) return;
+    await gitExec([...noFilters, 'checkout-index', '--stdin', '-z'], directory, {
+      extraEnv, posixUmask, input: missing,
       assertBeforeSpawn: () => {
         if (!guardHeld()) throw new Error('Worktree recovery lost write admission');
       },
-    }).catch((error: unknown) => {
-      if (!(error instanceof GitExecError) || error.exitCode !== 1 || !guardHeld()) throw error;
     });
   });
 }
