@@ -304,6 +304,16 @@ describe('host IPC proxy', () => {
     });
   });
 
+  it('reads the legacy schedule sidebar when the Host lacks the precheck contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:list-sidebar-index-runs')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    const result = { runs: [], inflightRunIds: [], inflightPolicies: [] };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result } }));
+    await expect(proxy().invoke(legacy, [])).resolves.toEqual(result);
+    expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+  });
+
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
     const legacy = findHostIpcEntry('maker:schedule:update')!;
     const extended = findHostIpcEntry('maker:schedule:update:v2')!;

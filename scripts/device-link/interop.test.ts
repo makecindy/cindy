@@ -1,3 +1,4 @@
+import { DeviceLinkEdge } from '../../apps/remote-daemon/src/edge/deviceLinkEdge';
 import { encodeInvokeResultTransfer } from '../../packages/device-link/src/invokeTransfer';
 import { PROVIDER_GROUP_CHANGED_CHANNEL } from '../../packages/device-link/src/providerGroup';
 import { ORCA_WORKER_PERMISSION_PREFERENCE } from '../../packages/device-link/src/orcaWorkerRoles';
@@ -18,7 +19,7 @@ import { PLUGIN_SYNC_CHANNEL } from "../../packages/device-link/src/pluginSyncPr
 import { SSH_ACCESS_ANNOUNCE_CHANNEL, SSH_ACCESS_CHANNEL, SSH_ACCESS_EXAMPLES, parseSshAccessStatus } from "../../packages/device-link/src/sshAccess";
 import {
   COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL,
+  COMPANION_CLOUD_FLUSH_CHANNEL,
 } from "../../packages/device-link/src/companionCloud";
 import { deflateRawBase64Sync, inflateRawBase64TextBounded } from "../../packages/device-link/src/nodeCompression";
 import {
@@ -195,17 +196,38 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       await expect(controller.client.invoke(hostId, { channel: "maker:resolve-interaction", args })).resolves.toEqual({ ok: true, result: { accepted: true } });
       expect(data.received.some(frame => frame.kind === "invoke" && JSON.stringify(frame.payload) === JSON.stringify({ channel: "maker:resolve-interaction", args }))).toBe(true);
     } finally { stopDiagnostic(); }
+    const outboundInvoke = DeviceLinkEdge.prototype.invokeOutbound.bind({ client: controller.client });
     const moves = [
       { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [], result: { companionCloud: 2, companionCloudReceive: 4 } },
       { channel: COMPANION_CLOUD_TARGETS_CHANNEL, args: [], result: [{ deviceId: 'fixture-desktop', name: 'Fixture desktop', online: true }] },
       { channel: COMPANION_CLOUD_HAND_OVER_CHANNEL, args: ['fixture', 'fixture-desktop', { whenBusy: 'wait' }], result: { ok: false, code: 'BUSY' } },
       { channel: COMPANION_CLOUD_FLUSH_CHANNEL, args: ['fixture'], result: { ok: true } },
-      { channel: COMPANION_CLOUD_MERGE_CHANNEL, args: ['fixture', ['old-copy']], result: { ok: false, code: 'HOME_OUTDATED' } },
     ];
     for (const { channel, args, result } of moves) {
-      await expect(controller.client.invoke(hostId, { channel, args })).resolves.toEqual({ ok: true, result });
+      await expect(outboundInvoke(hostId, { channel, args })).resolves.toEqual({ ok: true, result });
       expect(data.received.some(frame => frame.kind === 'invoke' &&
         JSON.stringify(frame.payload) === JSON.stringify({ channel, args }))).toBe(true);
+    }
+    for (const channel of ['maker:companion-cloud:merge', 'maker:companion-cloud:merge-cindy']) {
+      const before = data.received.length;
+      let written = 0;
+      await expect(outboundInvoke(hostId, { channel, args: ['fixture', ['old-copy']] }, undefined,
+        { onRequestWritten: () => { written++; } })).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+      expect(written).toBe(0);
+      expect(data.received.slice(before).filter(frame => frame.kind === 'invoke' &&
+        (frame.payload as InvokePayload).channel === channel)).toHaveLength(0);
+      const outbound: string[] = [];
+      const stop = controller.client.onFrame(frame => {
+        if (frame.kind === 'invoke' && frame.src === hostId) outbound.push((frame.payload as InvokePayload).channel);
+      });
+      try {
+        expect(await controller.client.invoke(hostId, { channel, args: ['fixture', ['old-copy']] })).toMatchObject({
+          ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' },
+        });
+        expect(data.received.slice(before).filter(frame => frame.kind === 'invoke' &&
+          (frame.payload as InvokePayload).channel === channel)).toHaveLength(1);
+        expect(outbound).toEqual([]);
+      } finally { stop(); }
     }
     const sshStatus = await controller.client.invoke(hostId, { channel: SSH_ACCESS_CHANNEL, args: [{ action: "status" }] });
     expect(sshStatus.ok && parseSshAccessStatus(sshStatus.result)).toEqual(SSH_ACCESS_EXAMPLES.status.valid[0].expected);
