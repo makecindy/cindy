@@ -539,23 +539,33 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               message: '该任务的 worktree 尚未完成检出或正待清理，无法自动复用。',
             };
           }
+          const ownerToken = ports.captureOwnerToken();
+          ports.setProvisioningLock(input.sessionId, true);
+          let bindFailedMessage: string | null = null;
           try {
-            await ports.bindWorktreeToSession(
-              input.sessionId,
-              candidate,
-              ...optionalAdmission(input.assertCurrent),
-            );
-          } catch (err) {
-            input.assertCurrent?.();
-            return {
-              state: 'failed',
-              message: err instanceof Error ? err.message : String(err),
-            };
+            try {
+              await ports.bindWorktreeToSession(
+                input.sessionId,
+                candidate,
+                ...optionalAdmission(input.assertCurrent),
+              );
+            } catch (err) {
+              input.assertCurrent?.();
+              bindFailedMessage = err instanceof Error ? err.message : String(err);
+            }
+            if (bindFailedMessage === null) {
+              input.assertCurrent?.();
+              ports.updateQueuedWorkingDir?.(input.sessionId, candidate.path);
+            }
+          } finally {
+            if (!ownerToken || ports.isOwnerTokenCurrent(ownerToken)) {
+              ports.setProvisioningLock(input.sessionId, false);
+            }
           }
-          input.assertCurrent?.();
-          ports.updateQueuedWorkingDir?.(input.sessionId, candidate.path);
+          if (bindFailedMessage !== null) {
+            return { state: 'failed', message: bindFailedMessage };
+          }
           ports.onWorktreeBound?.(input.sessionId, candidate);
-          ports.setProvisioningLock(input.sessionId, false);
           return { state: 'ready', meta: candidate };
         }
       }

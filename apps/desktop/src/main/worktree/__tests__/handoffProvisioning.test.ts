@@ -450,10 +450,16 @@ describe('handoffProvisioning', () => {
       meta: makeMeta('reconcile-existing'),
     }));
     const existingMeta = makeMeta('reconcile-existing');
+    let lockedDuringBind: boolean | undefined;
     const h6 = await createHarness({
       isQueueBusy: async () => false,
       getRegisteredWorktree: () => existingMeta,
       createWorktree: reconcileCreate,
+      bindWorktreeToSession: async (sessionId, meta, admission) => {
+        admission?.();
+        lockedDuringBind = h6.locks.get(sessionId);
+        h6.boundWorktrees.set(sessionId, meta);
+      },
     });
     const reconciled = await h6.service.beginProvisioning({
       sessionId: 'reconcile-existing',
@@ -463,6 +469,8 @@ describe('handoffProvisioning', () => {
       reconcileExistingRegistration: true,
     });
     expect(reconciled).toEqual({ state: 'ready', meta: existingMeta });
+    expect(lockedDuringBind).toBe(true);
+    expect(h6.locks.get('reconcile-existing')).toBe(false);
     expect(reconcileCreate).not.toHaveBeenCalled();
     expect(h6.boundWorktrees.get('reconcile-existing')).toEqual(existingMeta);
   });
