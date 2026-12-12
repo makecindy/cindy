@@ -136,6 +136,28 @@ function nextAutoCandidate<T extends { row: AutoRowInput }>(band: readonly T[], 
   return band[(previous + 1) % band.length];
 }
 
+function autoQuotaScore(urgency: number | null, waste: number | null): number {
+  if (urgency === null) return AUTO_UNKNOWN_QUOTA_SCORE;
+  const surplus = Math.max(0, urgency - 1) * 0.12;
+  const forecast = (waste ?? 0) * 0.006;
+  return Math.max(0.05, Math.min(1, urgency)) + Math.min(0.24, Math.max(surplus, forecast));
+}
+
+function quotaRevisitPool<T extends { row: AutoRowInput; quotaScore: number; pace: number }>(
+  scored: T[],
+  current: AutoRowInput | undefined,
+): T[] {
+  const kept = current && scored.find(item => item.row === current);
+  if (!kept || scored.some(({ row }) =>
+    row.taskFit !== kept.row.taskFit || row.qualityPenalty !== kept.row.qualityPenalty)) return scored;
+  const byQuota = scored.filter(item => item.quotaScore - kept.quotaScore > AUTO_KEEP_SCORE_GAP)
+    .sort((a, b) => b.quotaScore - a.quotaScore || b.pace - a.pace);
+  const best = byQuota[0];
+  if (!best) return [kept];
+  return byQuota.filter(item => best.quotaScore - item.quotaScore <= AUTO_SOFT_ROTATE_GAP
+    && (item.row.preservesContext || best.pace - item.pace <= AUTO_SOFT_ROTATE_GAP));
+}
+
 function pickWithinTier<T extends AutoRowInput>(
   pool: readonly T[],
   options: {
@@ -147,8 +169,6 @@ function pickWithinTier<T extends AutoRowInput>(
 ): { picked: T; why: ModelGroupTraceWhy } {
   const { now, lastPickedKey, usageProfile, keepKey } = options;
   const current = keepKey ? pool.find(row => row.key === keepKey) : undefined;
-  const quotaOnlyRevisit = current !== undefined && pool.every(row =>
-    row.taskFit === current.taskFit && row.qualityPenalty === current.qualityPenalty);
   const enriched = pool.map((row) => {
     const timeFactor = row.urgency !== null
       ? effectiveRemainingTimeFactor(usageProfile, now, row.quota?.resetAtMs ?? null)
@@ -161,33 +181,31 @@ function pickWithinTier<T extends AutoRowInput>(
   const confidence = Math.min(1, totalUsageWeight / AUTO_USAGE_FULL_CONFIDENCE);
   const scored = enriched.map(({ row, effectiveUrgency, usageWeight }) => {
     const waste = projectedQuotaWastePercent(usageProfile, row.candidate, row.quota, now);
-    const quotaScore = effectiveUrgency === null ? AUTO_UNKNOWN_QUOTA_SCORE
-      : Math.max(0.05, Math.min(1, effectiveUrgency)) + (waste === null
-        ? Math.min(0.24, Math.max(0, effectiveUrgency - 1) * 0.12)
-        : Math.min(0.24, waste * 0.006));
+    const quotaScore = autoQuotaScore(effectiveUrgency, waste);
     const baseScore = quotaScore - row.qualityPenalty + row.taskFit;
-    const totalScore = row === current || quotaOnlyRevisit ? baseScore : baseScore - row.running * AUTO_RUNNING_PENALTY;
+    const totalScore = row === current ? baseScore : baseScore - row.running * AUTO_RUNNING_PENALTY;
     const preference = totalUsageWeight > 0 ? confidence * usageWeight / totalUsageWeight : 0;
-    return { row, baseScore, totalScore, preference };
+    return { row, pace: effectiveUrgency ?? AUTO_UNKNOWN_QUOTA_SCORE, quotaScore, baseScore, totalScore, preference };
   });
 
-  const sorted = [...scored].sort((a, b) => b.totalScore - a.totalScore || a.row.index - b.row.index);
+  const contenders = quotaRevisitPool(scored, current);
+  const sorted = [...contenders].sort((a, b) => b.totalScore - a.totalScore || a.row.index - b.row.index);
   const leader = sorted[0];
   const close = sorted.filter(item => leader.totalScore - item.totalScore <= AUTO_SOFT_ROTATE_GAP
     && item.row.running <= leader.row.running);
   const bestFit = Math.max(...close.map(item => item.row.taskFit));
   const band = close.filter(item => item.row.taskFit === bestFit);
-  const kept = current ? scored.find(item => item.row === current && item.row.taskFit >= bestFit
+  const kept = current ? contenders.find(item => item.row === current && item.row.taskFit >= bestFit
     && leader.totalScore - item.totalScore <= AUTO_KEEP_SCORE_GAP) : undefined;
   const nearby = keepKey ? band.find(item => item.row.preservesContext) : undefined;
   const strongest = Math.max(...band.map(item => item.preference));
   const preferred = band.filter(item => strongest - item.preference <= 0.1);
   const winner = kept ?? nearby ?? nextAutoCandidate(preferred, lastPickedKey);
-  const bestWithoutBusy = scored.reduce((top, item) => item.baseScore > top.baseScore ? item : top);
+  const bestWithoutBusy = contenders.reduce((top, item) => item.baseScore > top.baseScore ? item : top);
   let why: ModelGroupTraceWhy;
   if (!kept && !nearby && preferred.length < band.length) {
     why = 'usageHabit';
-  } else if (!kept && !quotaOnlyRevisit && bestWithoutBusy.row.running > winner.row.running) {
+  } else if (!kept && bestWithoutBusy.row.running > winner.row.running) {
     why = 'lessBusy';
   } else if (winner !== leader || scored.some(item => item.row.taskFit || item.row.qualityPenalty)) {
     why = 'autoBalance';

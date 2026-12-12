@@ -264,12 +264,49 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(pickModelGroupCandidate(route, facts, { now: NOW }).index).toBe(1);
   });
 
+  it.each([89, 10])('uses load among comparable replacements on a quota revisit at %i%% usage', used => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const sources = [...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }];
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(sources[0]) };
+    const current = fact([week(95, 20)]);
+    const busy = fact([week(used, 20)], { running: 4 });
+    const idle = fact([week(used, 20)]);
+    for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+      const route = autoRoute(rows);
+      const picked = pickModelGroupCandidate(route, [current, busy, idle], options);
+      expect(picked.index).toBe(2);
+      expect(picked.trace[2].why).toBe('lessBusy');
+      expect(pickModelGroupCandidate(route, [current, idle, busy], options).index).toBe(1);
+      const close = fact([week(used + 0.5, 20)]);
+      expect(pickModelGroupCandidate(route, [current, busy, close], options).index).toBe(2);
+      const worse = fact([week(used + 2, 20)]);
+      expect(pickModelGroupCandidate(route, [current, worse, busy], options).index).toBe(2);
+    }
+  });
+
   it('does not transfer continuity to a new representative of the same group', () => {
     const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
     const route = autoRoute([{ ...candidates[0], via }, { ...candidates[1], via }, { ...candidates[0], providerId: 'third' }]);
     const facts = [fact(null, { available: false }), fact(null, { running: 1 }), fact(null)];
     const picked = pickModelGroupCandidate(route, facts, { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) });
     expect(picked.index).toBe(2);
+  });
+
+  it.each([10, 15])('keeps equal expiring sources rotating with partial usage history and %i hours left', hours => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const sources = candidates.slice(0, 2);
+    const facts = sources.map(() => fact([week(80, hours)]));
+    for (const observed of sources) {
+      const usageProfile = buildAutoUsageProfile(Array.from({ length: 14 }, (_, day) => ({
+        ...observed, atMs: NOW - (day + 1) * DAY, tokens: day < 3 ? 90000 : 10000, origin: 'background' as const,
+      })), NOW);
+      for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+        const picks = rows.map(previous => pickModelGroupCandidate(autoRoute(rows), facts, {
+          now: NOW, usageProfile, lastPickedKey: modelGroupCandidateKey(previous),
+        }).index);
+        expect(picks).toEqual([1, 0]);
+      }
+    }
   });
 
   it('routes toward unused quota predicted from slower recent demand for otherwise equal peers', () => {
