@@ -208,7 +208,8 @@ import { createHash as pluginTaskConfigHash } from 'node:crypto';
 import { finishCompanionEnvironmentRemoval } from '../bot-import/runtime.js';
 import { setImportProbeConfirmation } from '../bot-import/probeAuthorization.js';
 import { requestHostInteraction, allowHostPagePermission } from './interactionRouter.js';
-import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from './interactionTimeout.js';
+import { pendingInteractionResolvers, type PendingInteractionEntry } from './pendingInteractionRegistry.js';
+import { schedulePendingInteractionTimeout } from './interactionTimeout.js';
 import { createTaskActionConfirmation } from './taskActionConfirmation.js';
 import { readTaskActionInput } from './taskActionInput.js';
 import { registerMcpAppsIpc } from '../mcp-apps/ipc.js';
@@ -984,7 +985,7 @@ import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
-import { ensureBotGroupLaneSession } from '../localDb/ipc/bots.js';
+import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
   firstLocalLinkedProjectDir,
   groupBotGroupIdSchema,
@@ -5146,15 +5147,6 @@ async function prepareUserMessageForAgent(
 }
 
 
-interface PendingInteractionEntry extends PendingInteractionTimeoutEntry {
-  request: InteractionRequest;
-  persistId?: string;
-  asyncReplyClientId?: string;
-  deferredDecision?: InteractionDecision;
-}
-
-const pendingInteractionResolvers = new Map<string, PendingInteractionEntry>();
-
 function noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void {
   const entry = pendingInteractionResolvers.get(requestId);
   if (entry && entry.kind === 'ask_user_question') entry.asyncReplyClientId = clientId;
@@ -5453,7 +5445,10 @@ function hasPendingWorkerQuestion(sessionId: string): boolean {
 }
 
 function publishWorkerQuestionState(entry: PendingInteractionEntry): void {
-  if (entry.kind !== 'ask_user_question' || !isKnownOrcaWorkerSession(entry.sessionId)) return;
+  if (entry.kind !== 'ask_user_question') return;
+  scheduleBotRemoteResourceChangedForSession(entry.sessionId, undefined, botId =>
+    sendBotProfileChangedToWindows({ botId, change: 'updated' }));
+  if (!isKnownOrcaWorkerSession(entry.sessionId)) return;
   broadcastSessionPatched(entry.sessionId, { orcaHasPendingQuestion: hasPendingWorkerQuestion(entry.sessionId) });
 }
 
@@ -7445,6 +7440,8 @@ export function setGoalAskAnswerObserver(
 
 export function installDesktopInteractionListener(session: {
   id: string;
+  instanceId?: string;
+  getTurnGeneration?(): number;
   setInteractionListener: (
     l: ((req: InteractionRequest) => Promise<InteractionDecision>) | null,
   ) => void;
@@ -7500,6 +7497,7 @@ export function installDesktopInteractionListener(session: {
         resolve,
         request: boundaryRequest,
         persistId: interactionPersistId ?? undefined,
+        ...(req.kind === 'ask_user_question' ? { questionTurn: session.getTurnGeneration?.(), questionInstance: session.instanceId } : {}),
       };
       pendingInteractionResolvers.set(req.requestId, entry);
       wakePresetSilentTurnForInteraction(session.id);
