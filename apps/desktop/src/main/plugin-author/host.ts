@@ -6,12 +6,12 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { PluginAuthorApi } from './api.js';
 
-export function pluginAuthorOwnerKey(): string | null {
+export function pluginAuthorOrganizationScope(): { id: string; lease: string } | null {
   if (isAppSessionBoundaryPending()) return null;
   const state = getAuthState();
   const user = state.isAuthenticated ? state.user : null;
   if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
-  return JSON.stringify([activeOwnerScopeKey(), getActiveAuthRealm(), user.id, user.orgId]);
+  return { id: user.orgId, lease: JSON.stringify([activeOwnerScopeKey(), getActiveAuthRealm(), user.id, user.orgId]) };
 }
 
 export function createPluginAuthorApi(): PluginAuthorApi {
@@ -20,6 +20,6 @@ export function createPluginAuthorApi(): PluginAuthorApi {
     pluginBaseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
     authBaseUrl: () => getClientEndpoint('authApiBaseUrl'),
     clientVersion: () => app.getVersion(),
-    ownerKey: pluginAuthorOwnerKey,
+    ownerKey: () => pluginAuthorOrganizationScope()?.lease ?? null,
   });
 }
