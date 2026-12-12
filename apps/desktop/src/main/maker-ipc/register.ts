@@ -1781,13 +1781,14 @@ import {
 } from '../maker-host/session-effort-store.js';
 import {
   findModelGroupRoute,
+  isAutoModelGroupId,
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
-import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
+import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -20484,6 +20485,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ? parseBotGroupIdFromRouteKey(row.routeKey) : null;
     return groupId ? readGroupBotSettingsEntry(groupId, row.botId).settings.modelRoute : null;
   };
+  const modelGroupSwitchNotes: Pick<RunModelGroupBeforeSendPorts, 'writeSwitchNote' | 'describeCause'> = {
+    writeSwitchNote: async (sessionId, note, clientId) => {
+      await createDbMessage(sessionId, {
+        clientId,
+        role: 'assistant',
+        content: '',
+        agentMeta: { pluginModelRoute: note } as never,
+      });
+    },
+    describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(
+      (key) => t(key as never) as string,
+      cause,
+      detail,
+    ),
+  };
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
@@ -20503,6 +20519,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(pick.route.agentDeviceId ? { agentDeviceId: pick.route.agentDeviceId } : {}),
         },
         commit: pick.commit,
+        reportSwitch: async (sessionId, from) => {
+          if (!from.providerId || !from.model) return;
+          const configuredRoute = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId });
+          if (!configuredRoute || !isAutoModelGroupId(configuredRoute.parent?.id ?? '')) return;
+          const fromKey = modelGroupCandidateKey({
+            providerId: from.providerId,
+            model: from.model,
+            agentKind: makerToDbEngineKind(from.agentKind),
+            agentDeviceId: from.agentDeviceId ?? undefined,
+            accountId: from.agentDeviceId ? undefined : readDesktopModelGroupTaskAccount(sessionId, from.providerId),
+          });
+          if (!configuredRoute.candidates.some((entry) => entry.off && modelGroupCandidateKey(entry) === fromKey)) return;
+          const { groupName, modelName, sourceName, why, route, trace } = pick.result;
+          const fromSource = trace.find((entry) => modelGroupCandidateKey(entry) === fromKey)?.sourceName;
+          await writeModelGroupSwitchNote(modelGroupSwitchNotes, sessionId, {
+            cause: 'source-disabled',
+            groupName,
+            fromLabel: fromSource ?? from.providerId,
+            fromSource: fromSource && fromSource !== from.providerId ? fromSource : groupName,
+            toLabel: `${modelName} · ${sourceName}`,
+            target: route,
+            ...(why === 'creditsFallback' ? { usesCredits: true } : {}),
+          });
+        },
       };
     },
     read: async (sessionId, purpose) => {
@@ -20983,19 +21023,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         pinLocalSource: (sid, { providerId, accountId }) => pinRoutedLocalAccount(sid, providerId, accountId),
         releaseLocalProviderGroup: releaseRoutedLocalProviderGroup,
         releaseForeignProviderGroup,
-        writeSwitchNote: async (sid, note, clientId) => {
-          await createDbMessage(sid, {
-            clientId,
-            role: 'assistant',
-            content: '',
-            agentMeta: { pluginModelRoute: note } as never,
-          });
-        },
-        describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(
-          (key) => t(key as never) as string,
-          cause,
-          detail,
-        ),
+        ...modelGroupSwitchNotes,
         commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },

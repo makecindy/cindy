@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
+  listWin32ProcessesNative: vi.fn(() => null as unknown),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -18,6 +19,9 @@ vi.mock('node:child_process', () => ({ execFile: mocks.execFile, spawn: mocks.sp
 vi.mock('../../scheduler-host/proc-util', () => ({ killProcessTree: mocks.killProcessTree }));
 vi.mock('../../device-link/crossProcessLock', () => ({
   withCrossProcessLock: mocks.withCrossProcessLock,
+}));
+vi.mock('../../utils/win32NativeProbe', () => ({
+  listWin32ProcessesNative: mocks.listWin32ProcessesNative,
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => mocks.logger,
