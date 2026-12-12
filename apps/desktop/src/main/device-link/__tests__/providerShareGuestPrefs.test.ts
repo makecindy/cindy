@@ -8,7 +8,8 @@ import { createIpcError } from '../../../shared/ipc-errors.js';
 import { setProviderShareCredentialConsentFromIpc } from '../providerShareGuestPrefsIpc.js';
 import * as crossProcessLock from '../crossProcessLock.js';
 
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
+const warnings = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: warnings, error: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
 
 import {
   configureProviderShareGuestPrefs,
@@ -203,6 +204,32 @@ describe('provider share guest prefs', () => {
 
     invalidateProviderShareGuestPrefsCache();
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
+  });
+
+  it('silently treats a missing or unavailable prefs path as untrusted', () => {
+    warnings.mockClear();
+    configureProviderShareGuestPrefs({ resolvePath: null });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'diagnostic')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(false);
+
+    configureProviderShareGuestPrefs({ resolvePath: () => { throw new Error('path unavailable'); } });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'diagnostic')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(false);
+    expect(warnings).not.toHaveBeenCalled();
+  });
+
+  it('silences unreadable prefs without letting a diagnostic read populate the authorization cache', async () => {
+    await setProviderShareCredentialConsent('share-1', 'global', true);
+    invalidateProviderShareGuestPrefsCache();
+    warnings.mockClear();
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw new Error('read unavailable'); });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'diagnostic')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(true);
+
+    invalidateProviderShareGuestPrefsCache();
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw new Error('read unavailable'); });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(false);
+    expect(warnings).not.toHaveBeenCalled();
   });
 
   it('rejects queued writes after ownership changes without publishing trust', async () => {

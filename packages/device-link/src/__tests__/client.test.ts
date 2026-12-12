@@ -1,3 +1,4 @@
+import { diagnosticOperation } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -296,6 +297,15 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['list', { collectionId: 'teammates' }, 'teammates'],
+    ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
+    ['get', { collectionId: 'plugins', ref: { collectionId: 'private@example.com' } }, 'other'],
+  ] as const)('projects resource %s to a static collection', (op, input, collection) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+  });
+
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
     'classifies parsed remote resource actionId %s in slow request diagnostics', async actionId => {
       vi.useFakeTimers();
@@ -318,7 +328,7 @@ describe('outbound invoke admission', () => {
         const records = info.mock.calls.filter(([s]) => s.startsWith('device-link diagnostic '))
           .map(([s]) => JSON.parse(s.slice('device-link diagnostic '.length)));
         expect(records).toContainEqual(expect.objectContaining({ stage: 'request', channel: 'maker:remote-resources:invoke',
-          operation: actionId === 'PRIVATE_ACTION' ? 'other-resource-action' : actionId }));
+          operation: `maker:remote-resources:invoke:plugins:${actionId === 'PRIVATE_ACTION' ? 'other' : actionId}` }));
         expect(JSON.stringify(info.mock.calls)).not.toContain('PRIVATE_');
       } finally { h.client.stop(); vi.useRealTimers(); }
     },
@@ -15191,6 +15201,38 @@ describe('bounded ordinary direct continuity', () => {
     } finally { owner.stop(); executor.stop(); vi.useRealTimers(); }
   });
 
+  it.each(['peer presence', 'relay disconnect'] as const)('notifies when a direct path becomes usable offline after %s', async loss => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const owner = makeRelayClient(relay, 'group-owner', timing, continuity);
+    const executor = makeRelayClient(relay, 'executor', timing, continuity);
+    const sockets = vi.spyOn(relay, 'makeWebSocket');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const directReadiness: boolean[] = [];
+    owner.onPeerPathChanged(({ deviceId, path }) => {
+      if (deviceId === 'executor' && path === 'direct') directReadiness.push(owner.hasOfflineDirectPath(deviceId));
+    });
+    executor.onFrame(env => {
+      if (env.kind === 'link-open') executor.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    try {
+      owner.start(); executor.start(); await pump();
+      const opening = owner.openLink('executor', { controllerName: 'Group owner', protocolVersion: 1, appVersion: '1' });
+      await pump(); await opening;
+      connectDirect({ id: 'group-owner', client: owner }, { id: 'executor', client: executor });
+      expect(directReadiness).toEqual([false]);
+      if (loss === 'peer presence') {
+        const socket = sockets.mock.results.find(result => result.value.ownerId === 'group-owner')!.value;
+        socket.push(presence('executor', false));
+        socket.push(presence('executor', false));
+      } else {
+        relay.disconnect('group-owner');
+        expect(owner.getStatus()).not.toBe('online');
+      }
+      expect(directReadiness).toEqual([false, true]);
+    } finally { owner.stop(); executor.stop(); vi.useRealTimers(); }
+  });
+
   it('keeps new outbound control available through an offline presence mask on a retained path', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay(), owner = makeRelayClient(relay, 'group-owner', timing, continuity),
@@ -15227,6 +15269,10 @@ describe('bounded ordinary direct continuity', () => {
     const sockets = vi.spyOn(relay, 'makeWebSocket');
     const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
     const executions: string[] = [];
+    const directReadiness: boolean[] = [];
+    owner.onPeerPathChanged(({ deviceId, path }) => {
+      if (deviceId === 'executor' && path === 'direct') directReadiness.push(owner.hasOfflineDirectPath(deviceId));
+    });
     executor.onFrame(env => {
       if (env.kind === 'link-open') executor.sendLinkAccept(env.src!, env.id!, { appVersion: '1', allowlistHash: 'hash' });
       if (env.kind === 'invoke') {
@@ -15249,6 +15295,7 @@ describe('bounded ordinary direct continuity', () => {
       await rejected;
       expect(executions).toEqual([]);
       expect(direct.isOpen()).toBe(code === 'DEVICE_OFFLINE');
+      expect(directReadiness).toEqual(code === 'DEVICE_OFFLINE' ? [false, true] : [false]);
       if (code === 'DEVICE_OFFLINE') {
         expect(owner.hasOfflineDirectPath('executor')).toBe(true);
         const next = owner.invoke('executor', { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });

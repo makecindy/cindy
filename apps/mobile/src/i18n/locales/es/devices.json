@@ -1255,7 +1255,7 @@
     "switchFailed": "No se puede cambiar la computadora principal en este momento. Vuelve a intentarlo más tarde.",
     "skillTargetOutdated": "“{{device}}” no puede recibir habilidades cuyo contenido supere 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro ordenador.",
     "skillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro ordenador.",
-    "unknownDevice": "otra computadora",
+    "unknownDevice": "Computadora sin nombre",
     "runsOn": "Se ejecuta en “{{device}}”",
     "homeTitle": "Computadora principal",
     "moveTo": "Mover a “{{device}}”",
@@ -1298,6 +1298,7 @@
       "disk-full": "No se pudo importar: no hay suficiente espacio en disco",
       "native-unloadable": "No se pudo importar: el historial original no se puede cargar"
     },
+    "folderUnconfirmed": "Estado de la carpeta sin confirmar",
     "folderMissing": "Falta la carpeta",
     "retry": "Reintentar",
     "done": "Listo",

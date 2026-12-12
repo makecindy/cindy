@@ -17,6 +17,7 @@ import {
 
 import {
   GHOST_FETCH_BODY_MAX_BYTES,
+  GHOST_FETCH_RAW_FILE_MAX_BYTES,
   GHOST_FETCH_INFLIGHT_LIMIT,
   GHOST_FETCH_LABEL_MAX_CHARS,
   GHOST_FETCH_MEDIA_MAX_BYTES,
@@ -55,9 +56,18 @@ import {
 
 export interface NetworkSlotDeps {
   getGhost(id: string): InstalledGhost | null;
+  onDeferredNetworkAccess?(ghost: InstalledGhost): void;
   createTransferProgress?(instanceKey: string, callId?: string): (bytes: number | undefined, total: number | undefined, message: string) => void;
-  readLibraryFile?(instanceKey: string, path: string, signal: AbortSignal): Promise<Response>;
+  readLibraryFile?(instanceKey: string, path: string, signal: AbortSignal, rangeHeader?: string): Promise<Response>;
   readHandoffFile?(instanceKey: string, ref: string, signal: AbortSignal): Promise<{ bytes: Uint8Array; name: string; mimeType: string } | 'changed' | null>;
+  readHandoffFileRange?(
+    instanceKey: string,
+    ref: string,
+    offset: number,
+    length: number | undefined,
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; totalSize: number; name: string; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null>;
   touchHandoffFiles?(instanceKey: string, refs: readonly string[]): Promise<void>;
   uploadFileSize?(instanceKey: string, value: string, library: boolean): Promise<number | undefined>;
   saveLibraryStream?(instanceKey: string, input: {
@@ -104,6 +114,14 @@ export interface NetworkSlotDeps {
     mimeType: string;
     ext: string;
   } | null>;
+  readGhostMediaRange?(
+    instanceKey: string,
+    hash: string,
+    offset: number,
+    length: number | undefined,
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; totalSize: number; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null>;
   takeDirDeposit(instanceKey: string, token: string, callId?: string): {
     files: Array<{ relPath: string; size: number; read(): Promise<Uint8Array> }>;
     totalBytes: number;
@@ -202,6 +220,7 @@ function parseRequestHeaders(raw: unknown): { headers: Record<string, string> } 
 
 const RESPONSE_HEADER_WHITELIST = [
   'content-type', 'content-length', 'cache-control', 'etag', 'last-modified', 'retry-after',
+  'range', 'upload-offset', 'tus-resumable',
   'mcp-session-id',
   'x-github-sso', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'x-ratelimit-resource',
 ];
@@ -263,6 +282,25 @@ function deleteHeaderVariants(headers: Record<string, string>, name: string): vo
   const lower = name.toLowerCase();
   for (const key of Object.keys(headers)) {
     if (key.toLowerCase() === lower) delete headers[key];
+  }
+}
+
+function hasHeaderVariant(headers: Record<string, string>, name: string): boolean {
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === lower);
+}
+
+function stripDeclaredSecretHeaders(
+  headers: Record<string, string>,
+  secrets: readonly GhostSecretDecl[],
+  connectionDecls: readonly GhostConnectionDecl[],
+): void {
+  for (const secret of secrets) {
+    deleteHeaderVariants(headers, secret.inject.header);
+  }
+  for (const decl of connectionDecls) {
+    deleteHeaderVariants(headers, decl.inject.header);
+    if (decl.source === 'glab-cli') deleteHeaderVariants(headers, 'Authorization');
   }
 }
 
@@ -681,6 +719,10 @@ export class GhostNetworkSlot {
       const transportError = ghostNetworkTransportRejection(url);
       if (transportError) return { ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN', message: transportError };
       const ghost = this.deps.getGhost(instanceKey);
+      if (ghost?.enabled && ghost.deferredDownloadHosts?.includes(url.hostname)) {
+        this.deps.onDeferredNetworkAccess?.(ghost);
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未获得联网授权；可从 BYOK 模型的插件引擎选项打开安装审阅' };
+      }
       if (!ghost?.enabled || !ghost.manifest.network?.hosts.some(pattern => ghostNetworkTargetMatches(pattern, url))) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'WebSocket 来源未在 network.hosts 中声明并批准' };
       }
@@ -716,7 +758,7 @@ export class GhostNetworkSlot {
     authorization: string, assertCurrent: () => void, signal: AbortSignal): Promise<GhostPipeFetchResult> {
     if (!/^Bearer [A-Za-z0-9._~+\/=-]{1,8192}$/.test(authorization))
       return { ok: false, message: 'NODE_AUTH_INVALID' };
-    if (payload.method !== 'POST' || !payload.uploadDir || payload.upload !== undefined || payload.body !== undefined)
+    if (payload.method !== 'POST' || !payload.uploadDir || payload.upload !== undefined || payload.rawFile !== undefined || payload.body !== undefined || payload.auth !== undefined)
       return { ok: false, message: 'NODE_AUTH_UPLOAD_REQUIRED' };
     return this.handleFetchRequest(instanceKey, payload, { authorization, assertCurrent, signal });
   }
@@ -729,6 +771,8 @@ export class GhostNetworkSlot {
       method?: unknown;
       headers?: unknown;
       body?: unknown;
+      rawFile?: unknown;
+      auth?: unknown;
       upload?: unknown;
       uploadDir?: unknown;
       timeoutMs?: unknown;
@@ -945,6 +989,83 @@ export class GhostNetworkSlot {
       }
       uploadDir = { token: d.token, fields, fileFieldPrefix, ...(fileField ? { fileField } : {}) };
     }
+    let rawFile:
+      | { kind: 'handoff' | 'library' | 'media'; ref: string; value: string; offset: number; length?: number }
+      | undefined;
+    if (p.rawFile !== undefined) {
+      if (typeof p.rawFile !== 'object' || p.rawFile === null || Array.isArray(p.rawFile)) {
+        return { ok: false, message: 'rawFile 必须是对象({ ref, offset?, length? })' };
+      }
+      const rf = p.rawFile as { ref?: unknown; offset?: unknown; length?: unknown };
+      if (typeof rf.ref !== 'string' || rf.ref.length === 0) {
+        return { ok: false, message: 'rawFile.ref 仅支持 handoff:<uuid> / library:<path> / cindy-media:<hash>' };
+      }
+      let kind: 'handoff' | 'library' | 'media';
+      let value: string;
+      if (GHOST_HANDOFF_REF_RE.test(rf.ref)) {
+        kind = 'handoff';
+        value = rf.ref;
+      } else if (rf.ref.startsWith('library:') && isSafeGhostRelativePath(rf.ref.slice('library:'.length))) {
+        kind = 'library';
+        value = rf.ref.slice('library:'.length);
+      } else if (rf.ref.startsWith('cindy-media:') && GHOST_MEDIA_HASH_RE.test(rf.ref.slice('cindy-media:'.length))) {
+        kind = 'media';
+        value = rf.ref.slice('cindy-media:'.length);
+      } else {
+        return { ok: false, message: 'rawFile.ref 仅支持 handoff:<uuid> / library:<path> / cindy-media:<hash>' };
+      }
+      let offset = 0;
+      if (rf.offset !== undefined) {
+        if (typeof rf.offset !== 'number' || !Number.isSafeInteger(rf.offset) || rf.offset < 0) {
+          return { ok: false, errorCode: 'RANGE_INVALID', message: 'rawFile.offset 必须是非负整数' };
+        }
+        offset = rf.offset;
+      }
+      let length: number | undefined;
+      if (rf.length !== undefined) {
+        if (typeof rf.length !== 'number' || !Number.isSafeInteger(rf.length) || rf.length < 1) {
+          return { ok: false, errorCode: 'RANGE_INVALID', message: 'rawFile.length 必须是正整数' };
+        }
+        if (rf.length > GHOST_FETCH_RAW_FILE_MAX_BYTES) {
+          return {
+            ok: false,
+            errorCode: 'TOO_LARGE',
+            limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES,
+            message: `rawFile 单次请求超过上限(${GHOST_FETCH_RAW_FILE_MAX_BYTES} 字节)`,
+          };
+        }
+        length = rf.length;
+      }
+      if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH') {
+        return { ok: false, message: 'rawFile 仅在 POST / PUT / PATCH 时允许' };
+      }
+      if (body !== undefined || upload !== undefined || uploadDir !== undefined) {
+        return { ok: false, message: 'rawFile 与 body / upload / uploadDir 互斥' };
+      }
+      if (asMode === 'media' || asMode === 'library') {
+        return {
+          ok: false,
+          message: asMode === 'media' ? "rawFile 与 as:'media' 不可同时使用" : 'rawFile 与 Library 下载不能同时使用',
+        };
+      }
+      if (kind === 'library' && !this.deps.readLibraryFile) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未声明或宿主不支持 Library 上传' };
+      }
+      if (kind === 'handoff' && !this.deps.readHandoffFileRange) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '宿主不支持交接文件分段上传' };
+      }
+      if (kind === 'media' && !this.deps.readGhostMediaRange) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '宿主不支持媒体文件分段上传' };
+      }
+      rawFile = { kind, ref: rf.ref, value, offset, ...(length !== undefined ? { length } : {}) };
+    }
+    let authMode: 'auto' | 'none' = 'auto';
+    if (p.auth !== undefined) {
+      if (p.auth !== 'auto' && p.auth !== 'none') {
+        return { ok: false, message: "auth 仅支持 'auto' / 'none'" };
+      }
+      authMode = p.auth;
+    }
     let label: string | undefined;
     if (p.label !== undefined) {
       if (typeof p.label !== 'string' || p.label.trim().length === 0 || p.label.length > GHOST_FETCH_LABEL_MAX_CHARS) {
@@ -961,7 +1082,7 @@ export class GhostNetworkSlot {
       authAccount = p.authAccount;
     }
 
-    const isHeavy = asMode === 'media' || asMode === 'file' || asMode === 'library' || upload !== undefined || uploadDir !== undefined;
+    const isHeavy = asMode === 'media' || asMode === 'file' || asMode === 'library' || upload !== undefined || uploadDir !== undefined || rawFile !== undefined;
     const timeoutDefault = isHeavy ? GHOST_FETCH_MEDIA_TIMEOUT_DEFAULT_MS : GHOST_FETCH_TIMEOUT_DEFAULT_MS;
     const timeoutMax = isHeavy ? GHOST_FETCH_MEDIA_TIMEOUT_MAX_MS : GHOST_FETCH_TIMEOUT_MAX_MS;
     let timeoutMs = timeoutDefault;
@@ -986,8 +1107,12 @@ export class GhostNetworkSlot {
     if (!ghost || !ghost.enabled) {
       return { ok: false, message: '意识不在可用状态' };
     }
-    if ((asMode === 'library' || upload?.library.length) && ghost.manifest.library !== true) {
+    if ((asMode === 'library' || upload?.library.length || rawFile?.kind === 'library') && ghost.manifest.library !== true) {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未声明 Library' };
+    }
+    if (ghost.deferredDownloadHosts?.includes(url.hostname)) {
+      this.deps.onDeferredNetworkAccess?.(ghost);
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未获得联网授权；可从 BYOK 模型的插件引擎选项打开安装审阅' };
     }
     const net = ghost.manifest.network;
     const hasLiveAgentAuthorization = (): boolean => {
@@ -1035,7 +1160,8 @@ export class GhostNetworkSlot {
       declaredHosts.some(pattern => ghostNetworkTargetMatches(pattern, target)) ||
       (defaultTls(target) && connectionHosts.includes(target.hostname));
     const hostAllowed = (target: URL): boolean =>
-      hostDeclared(target) || (defaultTls(target) && hasLiveAgentAuthorization());
+      !ghost.deferredDownloadHosts?.includes(target.hostname) &&
+      (hostDeclared(target) || (defaultTls(target) && hasLiveAgentAuthorization()));
     if (nodeAuth && (!defaultTls(url) || !net || !declaredHosts.some(pattern => ghostNetworkTargetMatches(pattern, url))))
       return { ok: false, message: 'NODE_AUTH_HOST_NOT_DECLARED' };
     if (!hostAllowed(url)) {
@@ -1066,15 +1192,26 @@ export class GhostNetworkSlot {
     timer.unref?.();
     let holdingMediaGate = false;
     const progress = this.deps.createTransferProgress?.(instanceKey, requestCallId);
-    const hasTransfer = !!upload || asMode === 'library';
+    const hasTransfer = !!upload || !!rawFile || asMode === 'library';
     const guardedFetchReleases: Array<() => Promise<void>> = [];
     try {
       const credentialGuards: Array<() => void> = [];
       const assertStillValid = () => { hostGuard(); nodeAuth?.assertCurrent(); for (const guard of credentialGuards) guard(); };
       assertStillValid();
-      const inject0 = await this.injectSecrets(
-        instanceKey, declaredSecrets, connectionDecls, url, declaredHosts, requestHeaders, authAccount, credentialGuards, asMode === 'stream',
-      );
+      const inject0 = authMode === 'none'
+        ? (() => {
+            stripDeclaredSecretHeaders(requestHeaders, declaredSecrets, connectionDecls);
+            return {
+              error: null,
+              usedExchange: false,
+              oauthInjected: new Map<string, string>(),
+              connectionInjected: new Map<string, { membershipId: string; audience: string; hostname: string }>(),
+              ghCliToken: null,
+            };
+          })()
+        : await this.injectSecrets(
+            instanceKey, declaredSecrets, connectionDecls, url, declaredHosts, requestHeaders, authAccount, credentialGuards, asMode === 'stream',
+          );
       assertStillValid();
       if (inject0.error) return { ok: false, message: inject0.error };
       let usedExchange = inject0.usedExchange;
@@ -1083,8 +1220,9 @@ export class GhostNetworkSlot {
       const connectionInjected = new Map(inject0.connectionInjected);
       let initialConnectionInjected = new Map(inject0.connectionInjected);
       this.deps.log?.info('ghost fetch-request start', { ghostId: instanceKey, callId, method, host: url.hostname, path: url.pathname,
-        ...(upload ? { uploadFiles: upload.hashes.length + upload.library.length } : {}),
+        ...(upload ? { uploadFiles: upload.hashes.length + upload.library.length + upload.handoff.length } : {}),
         ...(uploadDir ? { dirUpload: true } : {}),
+        ...(rawFile ? { rawFile: true } : {}),
       });
 
       if (upload) {
@@ -1115,10 +1253,22 @@ export class GhostNetworkSlot {
         requestHeaders['Content-Type'] = `multipart/form-data; boundary=${built.boundary}`;
       }
 
-      if (upload) progress?.(undefined, undefined, '正在上传');
+      if (rawFile) {
+        const built = await this.buildRawFileBody(instanceKey, rawFile, controller.signal, assertStillValid);
+        if ('error' in built) return { ok: false, message: built.error,
+          ...(built.limitBytes !== undefined ? { errorCode: 'TOO_LARGE', limitBytes: built.limitBytes } : {}),
+          ...(built.errorCode ? { errorCode: built.errorCode } : {}) };
+        body = built.body;
+        if (!hasHeaderVariant(requestHeaders, 'Content-Type')) {
+          requestHeaders['Content-Type'] = built.mimeType;
+        }
+      }
+
+      if (upload || rawFile) progress?.(undefined, undefined, '正在上传');
       let response: Response | null = null;
+      let finalUrl = url;
       const originalRequestMethod = method;
-      for (let attempt = 0; attempt < (nodeAuth ? 1 : 2); attempt++) {
+      for (let attempt = 0; attempt < (nodeAuth || authMode === 'none' ? 1 : 2); attempt++) {
         assertStillValid();
         if (attempt > 0) {
           this.invalidateExchangedTokens(instanceKey, declaredSecrets);
@@ -1168,24 +1318,30 @@ export class GhostNetworkSlot {
           const hopHeaders = { ...requestHeaders };
           if (bodyDropped) deleteHeaderVariants(hopHeaders, 'Content-Type');
           if (hop > 0) {
-            const hopInject = await this.injectSecrets(
-              instanceKey,
-              declaredSecrets,
-              connectionDecls,
-              currentUrl,
-              declaredHosts,
-              hopHeaders,
-              authAccount,
-              credentialGuards,
-              asMode === 'stream',
-            );
-            assertStillValid();
-            if (hopInject.error) return { ok: false, message: hopInject.error };
-            currentConnectionInjected = hopInject.connectionInjected;
-            currentGhCliToken = hopInject.ghCliToken;
-            usedExchange ||= hopInject.usedExchange;
-            for (const [k, v] of hopInject.oauthInjected) oauthInjected.set(k, v);
-            for (const [k, v] of hopInject.connectionInjected) connectionInjected.set(k, v);
+            if (authMode === 'none') {
+              stripDeclaredSecretHeaders(hopHeaders, declaredSecrets, connectionDecls);
+              currentConnectionInjected = new Map();
+              currentGhCliToken = null;
+            } else {
+              const hopInject = await this.injectSecrets(
+                instanceKey,
+                declaredSecrets,
+                connectionDecls,
+                currentUrl,
+                declaredHosts,
+                hopHeaders,
+                authAccount,
+                credentialGuards,
+                asMode === 'stream',
+              );
+              assertStillValid();
+              if (hopInject.error) return { ok: false, message: hopInject.error };
+              currentConnectionInjected = hopInject.connectionInjected;
+              currentGhCliToken = hopInject.ghCliToken;
+              usedExchange ||= hopInject.usedExchange;
+              for (const [k, v] of hopInject.oauthInjected) oauthInjected.set(k, v);
+              for (const [k, v] of hopInject.connectionInjected) connectionInjected.set(k, v);
+            }
           }
           if (currentConnectionInjected.size > 0) {
             let current: {
@@ -1253,6 +1409,7 @@ export class GhostNetworkSlot {
           responseConnectionInjected = currentConnectionInjected;
           responseGhCliToken = currentGhCliToken;
           responseMethod = currentMethod;
+          finalUrl = currentUrl;
           if (![301, 302, 303, 307, 308].includes(response.status)) break;
           if (nodeAuth) { await response.body?.cancel(); return { ok: false, message: 'NODE_AUTH_REDIRECT_BLOCKED' }; }
           const location = response.headers.get('location');
@@ -1344,12 +1501,30 @@ export class GhostNetworkSlot {
       if (upload?.handoff?.length && response.status >= 200 && response.status < 300) {
         await this.deps.touchHandoffFiles?.(instanceKey, upload.handoff).catch(() => {});
       }
+      if (rawFile?.kind === 'handoff' && response.status >= 200 && response.status < 300) {
+        await this.deps.touchHandoffFiles?.(instanceKey, [rawFile.ref]).catch(() => {});
+      }
 
       const contentType = response.headers.get('content-type') ?? '';
       const responseHeaders: Record<string, string> = {};
       for (const name of RESPONSE_HEADER_WHITELIST) {
         const v = response.headers.get(name);
         if (v !== null) responseHeaders[name] = v;
+      }
+      if (response.status === 200 || response.status === 201) {
+        const rawLocation = response.headers.get('location');
+        if (rawLocation) {
+          try {
+            const locationUrl = new URL(rawLocation, finalUrl);
+            if ((locationUrl.protocol === 'https:' || locationUrl.protocol === 'http:') &&
+                !locationUrl.username && !locationUrl.password &&
+                !ghostNetworkTransportRejection(locationUrl) &&
+                hostAllowed(locationUrl)) {
+              responseHeaders.location = locationUrl.href;
+            }
+          } catch {
+          }
+        }
       }
       if (asMode === 'stream') {
         controller.signal.throwIfAborted();
@@ -1627,13 +1802,7 @@ export class GhostNetworkSlot {
   }> {
     const hostname = target.hostname;
     const defaultTls = target.protocol === 'https:' && target.port === '';
-    for (const secret of secrets) {
-      deleteHeaderVariants(headers, secret.inject.header);
-    }
-    for (const decl of connectionDecls) {
-      deleteHeaderVariants(headers, decl.inject.header);
-      if (decl.source === 'glab-cli') deleteHeaderVariants(headers, 'Authorization');
-    }
+    stripDeclaredSecretHeaders(headers, secrets, connectionDecls);
     let usedExchange = false;
     let ghCliToken: string | null = null;
     const oauthInjected = new Map<string, string>();
@@ -2146,5 +2315,122 @@ export class GhostNetworkSlot {
       offset += chunk.byteLength;
     }
     return { body, boundary };
+  }
+
+  private async buildRawFileBody(
+    instanceKey: string,
+    rawFile: { kind: 'handoff' | 'library' | 'media'; ref: string; value: string; offset: number; length?: number },
+    signal: AbortSignal,
+    assertCurrent: () => void,
+  ): Promise<{ body: Uint8Array; mimeType: string } | { error: string; limitBytes?: number; errorCode?: string }> {
+    assertCurrent();
+    signal.throwIfAborted();
+    if (rawFile.kind === 'handoff') {
+      const copy = await this.deps.readHandoffFileRange!(
+        instanceKey,
+        rawFile.ref,
+        rawFile.offset,
+        rawFile.length,
+        GHOST_FETCH_RAW_FILE_MAX_BYTES,
+        signal,
+      );
+      assertCurrent();
+      signal.throwIfAborted();
+      if (!copy) return { error: '交接文件已过期或已被删除,请让用户重新发送', errorCode: GHOST_HANDOFF_UNAVAILABLE };
+      if (copy === 'changed') return { error: '交接文件在交出后被改动,已拒绝上传,请让用户重新发送', errorCode: GHOST_HANDOFF_UNAVAILABLE };
+      if (copy === 'range_invalid') return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
+      if (copy === 'too_large') {
+        return {
+          error: `rawFile 单次请求超过上限(${GHOST_FETCH_RAW_FILE_MAX_BYTES} 字节)`,
+          errorCode: 'TOO_LARGE',
+          limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES,
+        };
+      }
+      return { body: copy.bytes, mimeType: copy.mimeType || 'application/octet-stream' };
+    }
+    if (rawFile.kind === 'media') {
+      const media = await this.deps.readGhostMediaRange!(
+        instanceKey,
+        rawFile.value,
+        rawFile.offset,
+        rawFile.length,
+        GHOST_FETCH_RAW_FILE_MAX_BYTES,
+        signal,
+      );
+      assertCurrent();
+      signal.throwIfAborted();
+      if (!media || media === 'changed') return { error: '媒体文件不可用或无读取权限' };
+      if (media === 'range_invalid') return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
+      if (media === 'too_large') {
+        return {
+          error: `rawFile 单次请求超过上限(${GHOST_FETCH_RAW_FILE_MAX_BYTES} 字节)`,
+          errorCode: 'TOO_LARGE',
+          limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES,
+        };
+      }
+      return {
+        body: media.bytes,
+        mimeType: media.mimeType || 'application/octet-stream',
+      };
+    }
+    const rangeHeader = rawFile.length !== undefined
+      ? `bytes=${rawFile.offset}-${rawFile.offset + rawFile.length - 1}`
+      : (rawFile.offset > 0 ? `bytes=${rawFile.offset}-` : undefined);
+    const response = await this.deps.readLibraryFile!(instanceKey, rawFile.value, signal, rangeHeader);
+    assertCurrent();
+    signal.throwIfAborted();
+    if (response.status === 416) {
+      await response.body?.cancel().catch(() => {});
+      return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
+    }
+    if (!response.ok || (rangeHeader !== undefined && response.status !== 206)) {
+      await response.body?.cancel().catch(() => {});
+      return { error: 'Library 文件不可用' };
+    }
+    const declaredHeader = response.headers.get('content-length');
+    const declared = declaredHeader !== null ? Number(declaredHeader) : Number.NaN;
+    if (Number.isFinite(declared)) {
+      if (declared > GHOST_FETCH_RAW_FILE_MAX_BYTES) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          error: `rawFile 单次请求超过上限(${GHOST_FETCH_RAW_FILE_MAX_BYTES} 字节)`,
+          errorCode: 'TOO_LARGE',
+          limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES,
+        };
+      }
+      if (rawFile.length !== undefined && declared !== rawFile.length) {
+        await response.body?.cancel().catch(() => {});
+        return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
+      }
+    }
+    const reader = response.body?.getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (reader) {
+        const chunk = await reader.read();
+        assertCurrent();
+        signal.throwIfAborted();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > GHOST_FETCH_RAW_FILE_MAX_BYTES) {
+          return {
+            error: `rawFile 单次请求超过上限(${GHOST_FETCH_RAW_FILE_MAX_BYTES} 字节)`,
+            errorCode: 'TOO_LARGE',
+            limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES,
+          };
+        }
+        parts.push(chunk.value);
+      }
+    } finally {
+      await reader?.cancel().catch(() => {});
+    }
+    if (rawFile.length !== undefined && size !== rawFile.length) {
+      return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
+    }
+    return {
+      body: Buffer.concat(parts),
+      mimeType: response.headers.get('content-type') || 'application/octet-stream',
+    };
   }
 }

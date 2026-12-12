@@ -1,3 +1,6 @@
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
@@ -28,6 +31,7 @@ import * as schema from '../localDb/schema';
 import {
   messages,
   schedules,
+  recentWorkdirs,
   scheduleRuns,
   scheduleSessionLatestRuns,
   sessions,
@@ -594,9 +598,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
     const row = scheduleCreateToRow(s);
     this.admitWrite();
-    await db.insert(schedules).values(row);
+    const check = currentTemplateWrite();
+    if (check) {
+      check();
+      const client = getCurrentDbClientSnapshot()?.client;
+      if (!client?.withMemberDatabase) throw new Error('Schedule database unavailable');
+      client.withMemberDatabase(handle => {
+        const writer = drizzle(handle);
+        handle.transaction(() => {
+          check();
+          if (s.workingDir) {
+            if (!writer.select({ path: recentWorkdirs.path }).from(recentWorkdirs).where(eq(recentWorkdirs.path, s.workingDir)).get())
+              throw new Error('Schedule project registration changed');
+          }
+          if (s.targetSessionId && !writer.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, s.targetSessionId)).get())
+            throw new Error('Schedule target session changed');
+          const insert = writer.insert(schedules).values(row);
+          check();
+          insert.run();
+        }).immediate();
+      });
+    } else await db.insert(schedules).values(row);
+    assertTemplateDelivery();
     await commitReplyOrigin?.();
+    assertTemplateDelivery();
     const inserted = await this.get(s.id);
+    assertTemplateDelivery();
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
     }
@@ -742,7 +769,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row ? scheduleRunToCamel(row) : null;
   }
 
-  async claimInterruptedRun(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null> {
+  async settleInterruptedRemoteRun(runId: string, sessionId: string, finishedAt: number, error?: string): Promise<void> {
+    this.admitWrite();
+    const [settled] = await this.getDb().update(scheduleRuns).set({
+      status: error ? 'failed' : 'success', finishedAt, errorMsg: error ?? null,
+    }).where(and(
+      eq(scheduleRuns.id, runId), eq(scheduleRuns.sessionId, sessionId),
+      eq(scheduleRuns.status, 'interrupted'), eq(scheduleRuns.errorMsg, 'app restarted'),
+    )).returning({ id: scheduleRuns.id });
+    if (settled) this.bumpSidebarIndexCache();
+  }
+
+  async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null> {
     this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
@@ -751,6 +789,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       JOIN schedules s ON s.id = r.schedule_id
       JOIN sessions t ON t.id = r.session_id
       WHERE r.session_id = ${sessionId}
+        ${expectedRunId === undefined ? sql`` : sql`AND r.id = ${expectedRunId}`}
         AND r.status = 'interrupted' AND r.error_msg = 'app restarted'
         AND s.status = 'active' AND s.source != 'bot'
         AND COALESCE(s.execution_mode, 'agent') = 'agent'

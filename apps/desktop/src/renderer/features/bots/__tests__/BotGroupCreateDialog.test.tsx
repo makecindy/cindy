@@ -109,17 +109,21 @@ describe('BotGroupCreateDialog', () => {
     expect(screen.queryByRole('button', { name: 'bots.close' })).toBeNull();
   });
 
-  it('requires a name and at least two teammates before calling main', async () => {
-    await renderDialog();
+  it('requires a name and at least one teammate before calling main', async () => {
+    const { onCreated } = await renderDialog();
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.create.submit' }));
     expect(await screen.findByText('bots.groupChat.create.nameRequired')).toBeTruthy();
     expect(mocks.createBotGroup).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '周末出游' } });
-    fireEvent.click(checkbox('Bot a'));
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.create.submit' }));
     expect(await screen.findByText('bots.groupChat.create.minMembers')).toBeTruthy();
     expect(mocks.createBotGroup).not.toHaveBeenCalled();
+
+    fireEvent.click(checkbox('Bot a'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.create.submit' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('g-new', false));
+    expect(mocks.createBotGroup).toHaveBeenCalledWith({ name: '周末出游', botIds: ['a'] });
   });
 
   it('caps the selection at six and creates in picker order', async () => {

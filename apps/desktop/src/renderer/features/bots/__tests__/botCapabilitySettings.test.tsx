@@ -269,15 +269,23 @@ it('offers no capability selection for a V2 teammate', async () => {
       listAgentSkills: async () => ({ success: true, skills: [{ name: 'agent-ops', enabled: true }] }),
       plugins: { list: async () => [{ id: 'browser', name: 'Browser', available: true }] } },
   } });
-  const view = render(<BotCapabilitySettings expanded
+  const editor = (projectMode?: boolean) => <BotCapabilitySettings expanded
     bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
-    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [], projectMode: true } as unknown as BotProfile['capabilities']}
-    skills={[]} onChange={vi.fn()} />);
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [], projectMode } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />;
+  const view = render(editor());
+  expect(view.getByText('bots.capabilities.intro')).toBeTruthy();
+  view.rerender(editor(true));
+  expect(view.getByText('bots.capabilities.projectIntro')).toBeTruthy();
+  expect(view.queryByText('bots.capabilities.intro')).toBeNull();
   expect(await view.findByRole('switch', { name: 'hand-off' })).toBeTruthy();
   await waitFor(() => expect(h.list).toHaveBeenCalled());
   expect(view.queryByRole('switch', { name: 'Browser' })).toBeNull();
   expect(view.queryByRole('switch', { name: 'agent-ops' })).toBeNull();
   expect(view.queryByText('bots.capabilities.core.name')).toBeNull();
+  view.rerender(editor(false));
+  expect(view.getByText('bots.capabilities.intro')).toBeTruthy();
+  expect(view.queryByText('bots.capabilities.projectIntro')).toBeNull();
 });
 
 it('keeps learned skills searchable through a rejected ACP catalog and its retry in project mode', async () => {

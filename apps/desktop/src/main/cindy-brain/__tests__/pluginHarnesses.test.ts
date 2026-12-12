@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
+import { isByokRelayOnlyPluginEngine, supportsPluginEngineHostProvider } from '../../../shared/pluginEngines.js';
 import type { NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import {
   configurePluginHarnessRegistry,
@@ -371,9 +372,12 @@ describe('plugin harness registry', () => {
     now += 30 * 60_000;
     const onProbeResult = vi.fn();
     const options = { reportWorkerFailure: true, onProbeResult };
-    const probes = await Promise.all([registry.readUsage(key, undefined, options), registry.readUsage(key, undefined, options)]);
+    const firstProbe = registry.readUsage(key, undefined, options);
+    const startedAtMs = now;
+    now += 1000;
+    const probes = await Promise.all([firstProbe, registry.readUsage(key, undefined, options)]);
     expect(probes).toEqual([good, good]);
-    expect(onProbeResult.mock.calls).toEqual([[null], [null]]);
+    expect(onProbeResult.mock.calls).toEqual([[null, startedAtMs], [null, startedAtMs]]);
     expect(read).toHaveBeenCalledTimes(3);
     now += 4 * 60_000;
     expect(await registry.readUsage(key, undefined, options)).toEqual(good);
@@ -381,7 +385,7 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(3);
     now += 60_000;
     expect(await registry.readUsage(key, undefined, options)).toEqual(recovered);
-    expect(onProbeResult).toHaveBeenLastCalledWith(recovered);
+    expect(onProbeResult).toHaveBeenLastCalledWith(recovered, now);
     expect(read).toHaveBeenCalledTimes(4);
   });
 
@@ -690,6 +694,25 @@ describe('plugin harness registry', () => {
       hostModelRouting: { protocols: ['openai-responses'] },
       hostModelRoutingDeclared: true,
     });
+  });
+
+  it.each(['static', 'runtime', 'bound', 'approved relay'] as const)(
+    'keeps approved ordinary host routing without silently approving BYOK (%s)', scenario => {
+    const hostModelRouting = { protocols: ['anthropic-messages'], providers: ['xd', 'byok'] };
+    const approved = scenario === 'approved relay';
+    const installed = ghost(approved ? { approvedByokModelRelay: ['dsh'] } : {}, [{
+      ...harness, byokModelRelay: { protocol: 'anthropic-messages' },
+      ...(scenario === 'runtime' ? {} : { hostModelRouting }),
+    }]);
+    const r = setup([installed], { harnesses: [{ id: 'dsh', available: true,
+      ...(scenario === 'runtime' ? { hostModelRouting } : {}) }] },
+      'en', { canRelayByokModels: () => true, boundByokModels: () => scenario === 'bound' ? { 'byok-a': ['sonnet'] } : undefined });
+    const [engine] = r.registry.list();
+    expect(engine).toMatchObject({ availability: { state: 'available' }, hostModelRouting });
+    expect(engine).not.toHaveProperty('boundByokModels');
+    expect(isByokRelayOnlyPluginEngine({ ...engine!, models: [] })).toBe(false);
+    expect(supportsPluginEngineHostProvider(engine!, 'xd')).toBe(true);
+    expect(supportsPluginEngineHostProvider(engine!, 'byok-a')).toBe(approved);
   });
 
   it('uses static Messages for BYOK unless a runtime route replaces it', async () => {
