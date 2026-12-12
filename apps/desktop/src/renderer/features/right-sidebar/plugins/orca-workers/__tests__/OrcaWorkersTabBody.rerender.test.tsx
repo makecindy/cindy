@@ -7,11 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { OrcaWorkersTabBody } from '../OrcaWorkersTabBody';
-import { _resetStore, setTabCloseInterceptor } from '../../../store';
+import {
+  _resetStore,
+  closeTab,
+  getBucket,
+  importTabSnapshot,
+  setTabCloseInterceptor,
+} from '../../../store';
 
 const mocks = vi.hoisted(() => ({
   listSessions: vi.fn<() => Promise<Session[]>>(),
   getSession: vi.fn(),
+  requestStop: vi.fn(),
   panelCommits: new Map<string, number>(),
   panelPropsByLead: new Map<string, Record<string, unknown>>(),
   remoteSessions: [] as Session[],
@@ -58,7 +65,7 @@ vi.mock('@/features/cc-agent/hooks/useOrcaWorkerAttentionWatcher', () => ({
 }));
 
 vi.mock('@/features/cc-agent/hooks/useStopOrcaCollab', () => ({
-  useStopOrcaCollabWithoutNavigation: () => ({ requestStop: vi.fn() }),
+  useStopOrcaCollabWithoutNavigation: () => ({ requestStop: mocks.requestStop }),
 }));
 
 vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
@@ -133,6 +140,7 @@ describe('OrcaWorkersTabBody multi-team rerender isolation', () => {
     mocks.remoteListeners.clear();
     mocks.listSessions.mockReset();
     mocks.getSession.mockReset();
+    mocks.requestStop.mockReset();
   });
 
   afterEach(() => {
@@ -258,5 +266,121 @@ describe('OrcaWorkersTabBody multi-team rerender isolation', () => {
       agent: 'claude-code',
       model: 'claude-opus-4-6',
     });
+  });
+
+  it('settles loading after initial local session fetch failure so remote Orca tabs can stop or close', async () => {
+    mocks.listSessions.mockRejectedValueOnce(new Error('local list unavailable'));
+    mocks.requestStop.mockResolvedValue(true);
+    const remoteLead = makeSession('remote-lead-fail', {
+      orcaRole: 'lead',
+      deviceLinkDeviceId: 'dev-1',
+    });
+    const remoteEnded = makeSession('remote-ended-fail', {
+      orcaRole: null,
+      deviceLinkDeviceId: 'dev-1',
+    });
+    mocks.remoteSessions = [remoteLead, remoteEnded];
+
+    const leadCtx = {
+      ...makeCtx('remote-lead-fail'),
+      deviceLinkDeviceId: 'dev-1',
+    };
+    const endedCtx = {
+      ...makeCtx('remote-ended-fail'),
+      deviceLinkDeviceId: 'dev-1',
+    };
+    importTabSnapshot({
+      sessionId: leadCtx.sessionId,
+      tabs: [{ id: leadCtx.tabId, kind: 'orca-workers', state: {} }],
+      activeTabId: leadCtx.tabId,
+      persistable: false,
+    });
+    importTabSnapshot({
+      sessionId: endedCtx.sessionId,
+      tabs: [{ id: endedCtx.tabId, kind: 'orca-workers', state: {} }],
+      activeTabId: endedCtx.tabId,
+      persistable: false,
+    });
+
+    render(
+      <>
+        <OrcaWorkersTabBody ctx={leadCtx} state={{}} active />
+        <OrcaWorkersTabBody ctx={endedCtx} state={{}} active />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(mocks.listSessions).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(() => closeTab(leadCtx.sessionId, leadCtx.tabId));
+    expect(mocks.requestStop).toHaveBeenCalledTimes(1);
+    expect(getBucket(leadCtx.sessionId).tabs).toEqual([]);
+
+    await act(() => closeTab(endedCtx.sessionId, endedCtx.tabId));
+    expect(mocks.requestStop).toHaveBeenCalledTimes(1);
+    expect(getBucket(endedCtx.sessionId).tabs).toEqual([]);
+  });
+
+  it('resets loading on sessionsStore.reset and settles again if the reload fails', async () => {
+    let rejectFirst!: (reason: unknown) => void;
+    let rejectSecond!: (reason: unknown) => void;
+    mocks.listSessions
+      .mockImplementationOnce(() => new Promise<Session[]>((_resolve, reject) => {
+        rejectFirst = reject;
+      }))
+      .mockImplementationOnce(() => new Promise<Session[]>((_resolve, reject) => {
+        rejectSecond = reject;
+      }));
+    mocks.requestStop.mockResolvedValue(false);
+    const remoteLead = makeSession('remote-lead-reset', {
+      orcaRole: 'lead',
+      deviceLinkDeviceId: 'dev-1',
+    });
+    mocks.remoteSessions = [remoteLead];
+
+    const ctx = {
+      ...makeCtx('remote-lead-reset'),
+      deviceLinkDeviceId: 'dev-1',
+    };
+    importTabSnapshot({
+      sessionId: ctx.sessionId,
+      tabs: [{ id: ctx.tabId, kind: 'orca-workers', state: {} }],
+      activeTabId: ctx.tabId,
+      persistable: false,
+    });
+
+    render(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
+
+    await waitFor(() => {
+      expect(mocks.listSessions).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      sessionsStore.reset();
+    });
+
+    await waitFor(() => {
+      expect(mocks.listSessions).toHaveBeenCalledTimes(2);
+    });
+
+    await act(async () => {
+      rejectFirst(new Error('stale failure'));
+      await Promise.resolve();
+    });
+
+    await act(() => closeTab(ctx.sessionId, ctx.tabId));
+    expect(mocks.requestStop).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectSecond(new Error('reload failure'));
+      await Promise.resolve();
+    });
+
+    await act(() => closeTab(ctx.sessionId, ctx.tabId));
+    expect(mocks.requestStop).toHaveBeenCalledTimes(1);
   });
 });

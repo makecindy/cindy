@@ -78,22 +78,54 @@ function sameLeadSessionScalarSlice(
 
 function useLeadSessionScalarSlice(sessionId: string): LeadSessionScalarSlice {
   const cachedRef = useRef<LeadSessionScalarSlice | null>(null);
-
-  useEffect(() => {
-    if (sessionsStore.getByFilter('active') === null) {
-      void sessionsStore.ensureByFilter('active').catch(() => undefined);
-    }
-  }, []);
+  const loadSettledRef = useRef<boolean>(sessionsStore.getByFilter('active') !== null);
 
   const subscribe = useCallback((onStoreChange: () => void) => {
+    let revision = 0;
+    const settleLoad = (current: number) => {
+      if (current !== revision) return;
+      if (!loadSettledRef.current) {
+        loadSettledRef.current = true;
+        onStoreChange();
+      }
+    };
+    const startLoad = () => {
+      const current = ++revision;
+      void sessionsStore.ensureByFilter('active').then(
+        () => settleLoad(current),
+        () => settleLoad(current),
+      );
+    };
+
     const unsubLocal = sessionsStore.subscribe((change) => {
       if (change === 'reset') {
-        void sessionsStore.ensureByFilter('active').catch(() => undefined);
+        loadSettledRef.current = false;
+        onStoreChange();
+        startLoad();
+        return;
+      }
+      if (sessionsStore.getByFilter('active') !== null) {
+        loadSettledRef.current = true;
       }
       onStoreChange();
     });
     const unsubRemote = remoteProjectsStore.subscribe(onStoreChange);
+
+    if (sessionsStore.getByFilter('active') !== null) {
+      if (!loadSettledRef.current) {
+        loadSettledRef.current = true;
+        onStoreChange();
+      }
+    } else {
+      if (loadSettledRef.current) {
+        loadSettledRef.current = false;
+        onStoreChange();
+      }
+      startLoad();
+    }
+
     return () => {
+      revision += 1;
       unsubLocal();
       unsubRemote();
     };
@@ -101,7 +133,7 @@ function useLeadSessionScalarSlice(sessionId: string): LeadSessionScalarSlice {
 
   const getSnapshot = useCallback((): LeadSessionScalarSlice => {
     const localList = sessionsStore.getByFilter('active');
-    const isLoading = localList === null;
+    const isLoading = localList === null && !loadSettledRef.current;
     const leadSession =
       localList?.find((candidate) => candidate.id === sessionId) ??
       remoteProjectsStore
