@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/63382993c759c774e894e2dd2b7f973b5f131373f17e78fd68220481851c4016",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/4afc4b56165c001d681807db2f5f895f9076a95d1ae2f7b19b658f30df8c46eb",
   "creationInfo": {
-    "created": "2026-12-11T11:34:40Z",
+    "created": "2026-12-11T22:37:00Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -223,8 +223,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-c1ceca2f2838f34b",
-      "versionInfo": "1.9.0",
+      "SPDXID": "SPDXRef-Package-9d266d022875106a",
+      "versionInfo": "1.9.1",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15245,6 +15245,40 @@
       ]
     },
     {
+      "name": "tldts",
+      "SPDXID": "SPDXRef-Package-7e33590445e3b581",
+      "versionInfo": "6.1.86",
+      "downloadLocation": "https://github.com/remusao/tldts",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/tldts@6.1.86"
+        }
+      ]
+    },
+    {
+      "name": "tldts-core",
+      "SPDXID": "SPDXRef-Package-6d2598709888bd72",
+      "versionInfo": "6.1.86",
+      "downloadLocation": "https://github.com/remusao/tldts",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/tldts-core@6.1.86"
+        }
+      ]
+    },
+    {
       "name": "tmp",
       "SPDXID": "SPDXRef-Package-b335f2d01d3ed9cf",
       "versionInfo": "0.2.7",
@@ -16527,7 +16561,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c1ceca2f2838f34b"
+      "relatedSpdxElement": "SPDXRef-Package-9d266d022875106a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20958,6 +20992,16 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-77af2120b7718f8b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-7e33590445e3b581"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-6d2598709888bd72"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

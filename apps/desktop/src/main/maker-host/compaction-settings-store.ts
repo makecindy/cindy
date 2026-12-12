@@ -279,6 +279,7 @@ export function writeCodexServerCompaction(value: boolean | null): void {
 }
 
 export function getClaudeCompactionSettingsStore() { return currentStore(); }
+export function getCodexCompactionSettingsStore() { return codexStore(); }
 export function getPiCompactionSettingsStore() { return currentPiStore(false); }
 
 export function sealExplicitPiCompactionChoice(): void {

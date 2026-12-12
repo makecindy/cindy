@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
@@ -26,6 +26,7 @@ interface CacheEntry {
   unsupported: boolean;
   readAt: number | null;
   generation: number;
+  lastReconnectEpoch?: number;
   pending?: { generation: number; promise: Promise<boolean> };
   readers: Map<() => void, ModelGroupsTransport>;
 }
@@ -169,20 +170,34 @@ export function useHostModelGroupsState(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroupsState {
   const [, setVersion] = useState(0);
   const [ownerGeneration, setOwnerGeneration] = useState(() => getMobileAuthOwner().generation);
+  const lastFetchedConnectionRef = useRef<{ deviceId: string; epoch: number | undefined } | null>(null);
   useEffect(() => subscribeMobileAuthOwnerSafe(() => setOwnerGeneration(getMobileAuthOwner().generation)), []);
   useEffect(() => {
     if (!enabled || !deviceId || !maker || typeof maker.listModelGroups !== 'function') return;
     const key = cacheKey(deviceId);
     if (!key) return;
     const entry = entryFor(key);
+    const prev = lastFetchedConnectionRef.current;
+    const reconnected =
+      prev !== null
+      && prev.deviceId === deviceId
+      && prev.epoch !== undefined
+      && connectionEpoch !== undefined
+      && prev.epoch !== connectionEpoch;
+    lastFetchedConnectionRef.current = { deviceId, epoch: connectionEpoch };
+    if (reconnected && entry.lastReconnectEpoch !== connectionEpoch) {
+      entry.lastReconnectEpoch = connectionEpoch;
+      markStale(entry);
+    }
     const notify = () => setVersion((value) => value + 1);
     entry.readers.set(notify, maker);
     void readHostModelGroups(deviceId, maker, () => entry.readers.has(notify));
     return () => { entry.readers.delete(notify); };
-  }, [enabled, deviceId, maker, ownerGeneration]);
+  }, [enabled, deviceId, maker, ownerGeneration, connectionEpoch]);
   const key = enabled && deviceId ? cacheKey(deviceId) : null;
   return (key ? cache.get(key) : undefined) ?? UNREAD_MODEL_GROUPS;
 }

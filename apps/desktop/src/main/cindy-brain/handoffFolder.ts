@@ -35,7 +35,7 @@ export function createHandoffFolderReceipts(deps: {
     revoke(document: object, source?: string) {
       if (source === undefined || batches.get(document)?.source === source) batches.delete(document);
     },
-    async list(document: object, id: string, fallback: () => string) {
+    async list(document: object, id: string, fallback: () => string, access?: import('./ghostHandoffCommandsCore.js').HandoffAccess) {
       batches.delete(document);
       const localOwner = deps.localOwner();
       if (!localOwner) throw new Error('Handoff list owner unavailable');
@@ -49,7 +49,15 @@ export function createHandoffFolderReceipts(deps: {
         dir: original?.dir ?? '', identity: original?.identity ?? '',
       };
       batches.set(document, batch);
-      const files = await store.list(listKey, root);
+      let files;
+      try {
+        access?.assertCurrent();
+        files = await store.list(listKey, root, access);
+        access?.assertCurrent();
+      } catch (error) {
+        if (batches.get(document) === batch) batches.delete(document);
+        throw error;
+      }
       if (deps.localOwner() !== localOwner || batches.get(document) !== batch) throw new Error('Handoff list context changed');
       const valid = batch.owner && deps.owner() === batch.owner && key && original &&
         key === deps.key(id) && original.identity === handoffDirectory(store.currentRoot(), key)?.identity;

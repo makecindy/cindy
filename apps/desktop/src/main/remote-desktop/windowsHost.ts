@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createLogger } from '../logger';
@@ -31,6 +32,25 @@ export function windowsCargoTarget(arch: NodeJS.Architecture = process.arch): st
   if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
   if (arch === 'x64') return 'x86_64-pc-windows-msvc';
   throw new Error('Unsupported Windows desktop architecture: ' + arch);
+}
+
+export async function resolveWindowsCargoExecutable(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+  checkAccess: (filePath: string) => Promise<void> = fs.access,
+): Promise<string> {
+  const roots = [env.USERPROFILE, homeDir].filter(
+    (value, index, array): value is string => Boolean(value) && array.indexOf(value) === index,
+  );
+  for (const root of roots) {
+    const candidate = path.join(root, '.cargo', 'bin', 'cargo.exe');
+    try {
+      await checkAccess(candidate);
+      return candidate;
+    } catch {
+    }
+  }
+  return 'cargo';
 }
 
 async function resolveArtifacts(
@@ -118,6 +138,7 @@ async function resolveArtifacts(
     await fs.mkdir(helperDir, { recursive: true });
     const buildDir = path.join(installRoot, 'build');
     const cargoTarget = windowsCargoTarget();
+    const cargo = await resolveWindowsCargoExecutable();
     const buildCargo = (
       root: string,
       targetDir: string,
@@ -125,7 +146,7 @@ async function resolveArtifacts(
       name?: string,
     ) =>
       exec(
-        'cargo',
+        cargo,
         [
           'build',
           '--release',
