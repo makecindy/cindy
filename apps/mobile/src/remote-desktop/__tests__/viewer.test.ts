@@ -543,6 +543,33 @@ describe("Android remote desktop hardware input", () => {
     expect(scrolls.reduce((sum, e) => sum + (e.dy ?? 0), 0)).toBe(-3);
   });
 
+  it("keeps control during small wheel drift behind a slow ACK and re-aims across a click", () => {
+    const v = androidViewer();
+    v.mousePointer("pointermove", 60, 300, -1, 0);
+    v.flush();
+    for (let i = 0; i < 40; i++) {
+      const x = 100 + i % 2;
+      v.mousePointer("pointermove", x, 300, -1, 0);
+      v.wheel(x, 300, 1, -3);
+    }
+    v.mousePointer("pointerdown", 200, 300, 0, 1);
+    v.mousePointer("pointerup", 200, 300, 0, 0);
+    v.wheel(300, 300, 0, 12);
+    v.wheel(100, 300, 0, 8);
+    expect(v.messages.some((message) => message.type === "inputOverflow")).toBe(false);
+    expect(v.flushInput()).toEqual([
+      { kind: "move", x: 0.15, y: 0.5 },
+      { kind: "move", x: 0.25, y: 0.5 },
+      { kind: "scroll", dx: 40, dy: -120 },
+      { kind: "button", button: 0, down: true, x: 0.5, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.5, y: 0.5 },
+      { kind: "move", x: 0.75, y: 0.5 },
+      { kind: "scroll", dx: 0, dy: 12 },
+      { kind: "move", x: 0.25, y: 0.5 },
+      { kind: "scroll", dx: 0, dy: 8 },
+    ]);
+  });
+
   it("aims at the visible picture on an offset stage and clamps drags to fitted insets", () => {
     const v = androidViewer();
     v.send({ type: "displayGeometry", width: 1080, height: 1920, restore: true });

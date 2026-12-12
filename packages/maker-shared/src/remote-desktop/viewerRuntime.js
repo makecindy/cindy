@@ -1337,6 +1337,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelRestX = wheelRestY = 0;
     flush();
   }
+  let wheelAim = null;
+  function aimHardwareWheel(p) {
+    const tail = pending.at(-1);
+    const redundantHover = tail?.kind === "move" && tail.x === p.x && tail.y === p.y &&
+      !hardwareMouse && !heldMouse.size && !drag;
+    const scrollIndex = redundantHover ? -2 : -1;
+    if (wheelAim && pending.at(scrollIndex)?.kind === "scroll" &&
+        pending.at(scrollIndex - 1) === wheelAim) {
+      const picture = shown ?? layout();
+      const drift = Math.hypot((p.x - wheelAim.x) * picture.width, (p.y - wheelAim.y) * picture.height);
+      if (drift <= 2) {
+        if (redundantHover) pending.pop();
+        return;
+      }
+    }
+    wheelAim = { kind: "move", x: p.x, y: p.y };
+    queue(wheelAim);
+  }
   function stopEdgePan() {
     if (edgeFrame !== null) cancelAnimationFrame(edgeFrame);
     edgeFrame = null;
@@ -1810,11 +1828,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         wheelRestX = sx - wx;
         wheelRestY = sy - wy;
         if (!wx && !wy) return;
-        if (p) {
-          const aim = pending.at(-1)?.kind === "scroll" ? pending.at(-2) : null;
-          if (aim?.kind !== "move" || aim.x !== p.x || aim.y !== p.y)
-            queue({ kind: "move", x: p.x, y: p.y });
-        }
+        if (p) aimHardwareWheel(p);
         queue({
           kind: "scroll",
           dx: Math.max(-2000, Math.min(2000, wx)),
