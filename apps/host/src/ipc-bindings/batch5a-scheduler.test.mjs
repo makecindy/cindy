@@ -24,6 +24,7 @@ import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { registerOfficialBoundTasks, registerScheduledOfficial } from '../../../desktop/src/main/hook-control/taskCards.ts';
+import { saveGroupRunDelivery } from '../../../desktop/src/main/scheduler-host/cindyGroupDeliveryStore.ts';
 import { deliveryFingerprint, readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
@@ -330,6 +331,8 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     readBoundWorkingDir: async () => [],
     listActiveSessions: () => [],
     isProfileHeld: () => holdNow || holdOnSelect,
+    restoreManagedWorktree: async () => 'ready',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   const runtime = createHostScheduler({
@@ -363,6 +366,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     onSilentStopSettled: () => {},
     agentHandoffPending: { peek: () => false, consume: () => {} },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
   t.after(async () => {
@@ -551,6 +555,26 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
     assert.equal(typeof event.ownerStamp.ownerGeneration, 'number');
   }
   assert.ok(events.some(event => event.event?.type === 'read'));
+  h.assertNoResultMismatch();
+});
+
+test('maker-schedule: only the negotiated sidebar contract exposes blocked check details', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch5aHarness(t);
+  const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
+  const channel = 'maker:schedule:list-sidebar-index-runs';
+  const precheckContext = { script: 'check.cjs', code: 'HTTP 404', failures: 3 };
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, precheckContext };
+  h.sqlite.prepare(
+    'INSERT INTO schedule_runs (id, schedule_id, fired_at, status, cost_attribution, pre_run_hook_result) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('blocked', created.id, Date.now(), 'failed', 'unavailable', JSON.stringify(hook));
+
+  const current = await h.invoke(channel);
+  assert.equal(current.runs[0].preRunBlocked, true);
+  assert.deepEqual(current.runs[0].precheckContext, precheckContext);
+  const legacy = await h.invokeRaw(channel, []);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result.runs[0], 'precheckContext'), false);
+  assert.deepEqual(current, { ...legacy.body.result, runs: [{ ...legacy.body.result.runs[0], precheckContext }] });
   h.assertNoResultMismatch();
 });
 
@@ -933,10 +957,14 @@ test('maker-schedule: list-runs carries the optional Feishu confirmation flag wi
   h.wrapOperations(base => ({
     ...base,
     'maker:schedule:list-runs': async (...args) => (await base['maker:schedule:list-runs'](...args))
-      .map(row => ({ ...row, feishuNeedsConfirmation: true })),
+      .map(row => ({ ...row, feishuNeedsConfirmation: true, groupNeedsConfirmation: true })),
   }));
   const runs = await h.invoke('maker:schedule:list-runs', created.id, 10);
   assert.equal(runs[0].feishuNeedsConfirmation, true);
+  assert.equal(runs[0].groupNeedsConfirmation, true);
+  const legacy = await h.invokeRaw('maker:schedule:list-runs', [created.id, 10]);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result[0], 'groupNeedsConfirmation'), false);
   h.assertNoResultMismatch();
 });
 
@@ -951,10 +979,15 @@ test('maker-schedule: production Feishu storage reports CONFIRM as true and sent
   await saveRunDelivery('run-confirm', { text: 'CONFIRM', card: 'CONFIRM' }, () => {});
   await saveRunDelivery('run-sent', { text: 'sent', card: 'sent' }, () => {});
 
+  await saveGroupRunDelivery('run-confirm', { text: 'CONFIRM' }, () => {});
+  await saveGroupRunDelivery('run-sent', { text: 'sent' }, () => {});
   const runs = await production.runtime.localWriteOperations['maker:schedule:list-runs'](created.id, 10);
   const byId = new Map(runs.map(run => [run.id, run]));
   assert.equal(byId.get('run-confirm').feishuNeedsConfirmation, true);
   assert.equal(byId.get('run-sent').feishuNeedsConfirmation, false);
+  assert.equal(byId.get('run-confirm').groupNeedsConfirmation, true);
+  assert.equal(byId.get('run-confirm').status, 'success');
+  assert.equal(byId.get('run-sent').groupNeedsConfirmation, false);
 });
 
 test('maker-schedule: explicit undefined and null clear nullable fields over real HTTP', { timeout: TEST_TIMEOUT_MS }, async t => {

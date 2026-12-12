@@ -3222,6 +3222,25 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     expect(hasExclusiveSharedLegacyUserDataAccess(root, () => false)).toBe(true);
   });
 
+  it('reads a live instance from its backup without promoting it during a Host recovery status query', async () => {
+    const root = await tempRoot();
+    const ownerId = 'cloud-a';
+    await writeGhostDirAtPath(path.join(root, 'brain', 'legacy-plugin'), 'legacy-plugin');
+    await writeDevInstanceRecord(root, 4242);
+    const registry = path.join(root, '.dev-instances');
+    const record = path.join(registry, '4242.json');
+    const bytes = await fs.readFile(record);
+    await fs.rename(record, record + '.bak');
+    const status = getLegacyGhostRecoveryStatus(
+      { mode: 'cloud', dataOwnerId: ownerId, user: { id: ownerId } }, root, false,
+      { readOnly: true }, pid => pid === 4242,
+    );
+    expect(status.canRetry).toBe(false);
+    expect(status.state).toBe('deferred');
+    expect(await fs.readdir(registry)).toEqual(['4242.json.bak']);
+    expect(await fs.readFile(record + '.bak')).toEqual(bytes);
+  });
+
   it('restores an atomic-write backup before deciding that a live instance vanished', async () => {
     const root = await tempRoot();
     await writeDevInstanceRecord(root, 4242);
@@ -3301,17 +3320,9 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     await writeDevInstanceRecord(root, 999_991, root);
     await writeDevInstanceRecord(root, 999_992, root);
 
-    const past = new Date(Date.now() - 5_000);
-    await fs.utimes(devInstancesDir, past, past);
-
-    const dirStat = fsSync.statSync(devInstancesDir, { bigint: true });
-    const markerStat = fsSync.statSync(claimMarkerPath, { bigint: true });
-    const latestStampMs = Math.max(
-      Number(dirStat.mtimeNs / 1_000_000n),
-      Number(dirStat.ctimeNs / 1_000_000n),
-      Number(markerStat.mtimeNs / 1_000_000n),
-      Number(markerStat.ctimeNs / 1_000_000n),
-    );
+    const latestStampMs = Date.now() + 60_000;
+    const stamp = new Date(latestStampMs);
+    await Promise.all([devInstancesDir, claimMarkerPath].map(file => fs.utimes(file, stamp, stamp)));
 
     const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
     const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
@@ -3369,8 +3380,10 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     }
   });
 
-  it('binds cached blocking results to the candidate registry record and invalidates on in-place overwrite', async () => {
+  it('caches blocking results only after a writable scan and invalidates on in-place overwrite', async () => {
     const root = await tempRoot();
+    const ownerId = 'cloud-a';
+    await writeGhostDirAtPath(path.join(root, 'brain', 'legacy-plugin'), 'legacy-plugin');
     const devInstancesDir = path.join(root, '.dev-instances');
     expect(process.ppid).toBeGreaterThan(0);
     expect(process.ppid).not.toBe(process.pid);
@@ -3397,6 +3410,10 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(latestStampMs + 200);
+      expect(getLegacyGhostRecoveryStatus(
+        { mode: 'cloud', dataOwnerId: ownerId, user: { id: ownerId } }, root, false, { readOnly: true },
+      )).toMatchObject({ state: 'deferred', canRetry: false });
+      readdirSpy.mockClear();
       expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
       expect(readdirSpy).toHaveBeenCalledTimes(1);
 

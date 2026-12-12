@@ -22,6 +22,7 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const SHUTDOWN_REQUEST_GRACE_MS = 5_000;
 const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
 function send(response, status, body, extraHeaders = {}) {
@@ -88,9 +89,11 @@ export function createHostServer(input) {
   let ownerPaused = false;
   let ownerDrainGeneration = 0;
   let activeRequests = 0;
-  const drainWaiters = new Set();
+  let finishRequestDrain;
+  let stopFlight;
   const ownerRequests = new Set();
   let logoutFlight;
+  let logoutGeneration = 0;
   let authDrain;
   const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
@@ -107,6 +110,7 @@ export function createHostServer(input) {
   const logout = () => {
     if (logoutFlight) return logoutFlight;
     ownerDrainGeneration++;
+    logoutGeneration++;
     const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
     const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
@@ -148,6 +152,36 @@ export function createHostServer(input) {
         if (!deps.instanceId || expectedInstance !== deps.instanceId) {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
+      }
+      if (url.pathname === '/api/auth/enter-local' || url.pathname === '/api/auth/exit-local') {
+        const remote = request.socket.remoteAddress;
+        if (request.method !== 'POST' || !isTrustedNativeClient() || request.headers.origin !== undefined ||
+            request.headers.cookie !== undefined || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        if (!deps.localMode) { send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return; }
+        const ingressLogout = logoutGeneration;
+        const assertLive = () => {
+          if (stopping || logoutFlight || logoutGeneration !== ingressLogout || request.aborted || response.destroyed || deps.isStartupSettled?.() !== true)
+            throw createIpcError('PRECONDITION_FAILED', 'Host is unavailable');
+        };
+        const body = await readJson(request, 512);
+        assertLive();
+        if (!body || Object.keys(body).length !== 1 || typeof body.document !== 'string' ||
+            !/^[a-zA-Z0-9-]{1,128}$/.test(body.document)) {
+          send(response, 400, { error: 'INVALID_PARAMS' }); return;
+        }
+        if (ownerPaused || ingressOwnerDrain !== ownerDrainGeneration) {
+          send(response, 409, { error: 'PRECONDITION_FAILED' }); return;
+        }
+        const document = deps.localMode.captureDocument(body.document);
+        const check = () => { assertLive(); document.assertCurrent(); };
+        check();
+        const state = url.pathname === '/api/auth/enter-local'
+          ? await deps.localMode.enterLocal(check) : await deps.localMode.exitLocal(check);
+        check();
+        send(response, 200, { instance: deps.instanceId, document: body.document, state });
+        return;
       }
       if (request.method === 'POST' && url.pathname === MODEL_DOCUMENT_CONTROL) {
         if (!isTrustedNativeClient()) { send(response, 403, { error: 'unauthorized' }); return; }
@@ -418,6 +452,7 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
+              ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
               onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
@@ -661,10 +696,7 @@ export function createHostServer(input) {
     } finally {
       finishOwnerRequest?.();
       activeRequests--;
-      if (!activeRequests) {
-        for (const resolve of drainWaiters) resolve();
-        drainWaiters.clear();
-      }
+      if (!activeRequests) finishRequestDrain?.();
     }
   });
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
@@ -682,7 +714,19 @@ export function createHostServer(input) {
     });
   });
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
-  const stopAccepting = async (nativeHandoff) => {
+  const waitForRequests = () => {
+    if (!activeRequests) return;
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        finishRequestDrain = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, SHUTDOWN_REQUEST_GRACE_MS);
+      finishRequestDrain = finish;
+    });
+  };
+  const stopServer = async (nativeHandoff) => {
     stopping = true;
     deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
@@ -691,10 +735,10 @@ export function createHostServer(input) {
       if (nativeHandoff) await nativeHandoff;
     } finally {
       server.close();
-      const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
-      await Promise.all([cancelPendingAuth(), drained]);
+      await Promise.all([cancelPendingAuth(), waitForRequests()]);
     }
   };
+  const stopAccepting = nativeHandoff => stopFlight ??= stopServer(nativeHandoff);
   const freezeOwnerRequests = () => {
     if (!ownerPaused) ownerDrainGeneration++;
     ownerPaused = true;

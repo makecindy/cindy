@@ -19,6 +19,16 @@ export type LocalePreference = SupportedLocale | "system";
 
 export const DEFAULT_LOCALE: SupportedLocale = "en";
 
+export function requiredLocalesFor(locale: SupportedLocale): SupportedLocale[] {
+  const locales: SupportedLocale[] = [locale];
+  if (isClassicalLocale(locale)) {
+    const base = CLASSICAL_LOCALE_BASE[locale];
+    if (!locales.includes(base)) locales.push(base);
+  }
+  if (!locales.includes(DEFAULT_LOCALE)) locales.push(DEFAULT_LOCALE);
+  return locales;
+}
+
 export function isSupportedLocale(value: unknown): value is SupportedLocale {
   return (
     typeof value === "string" &&

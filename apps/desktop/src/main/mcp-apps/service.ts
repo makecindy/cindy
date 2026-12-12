@@ -26,6 +26,7 @@ export interface McpAppsServicePorts {
   review?(sessionId: string, serverId: string, tool: string, args: Record<string, unknown>,
     originDescription?: string, toolDefinition?: Pick<Tool, 'name' | 'description' | 'inputSchema'>): Promise<AutoReviewDecision>;
   allowPendingPage?(sessionId: string, requestId: string): void;
+  captureNewInput?: McpAppsHostDeps['captureNewInput'];
   send: McpAppsHostDeps['sendMessage'];
   pluginFiles?: McpAppsHostDeps['pluginFiles'];
   downloadFile?: McpAppsHostDeps['downloadFile'];
@@ -178,8 +179,10 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
           'destination' in update &&
           update.destination === 'session',
       )
-    )
+    ) {
+      if (!stillCurrent()) throw new Error('MCP_APP_TOOL_DENIED');
       pagePermissionGrants.allow(owner, grant);
+    }
   };
   const host = new McpAppsHost({
     downloadFile: ports.downloadFile,
@@ -309,6 +312,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         metadata: (scope) => (source ? { mcpApp: { ...source, scope } } : {}),
       });
     },
+    captureNewInput: ports.captureNewInput,
     sendMessage: send,
     disposeDocument: ports.disposeDocument,
     audit: (method) => createLogger('mcp-apps').debug('App request', { method }),

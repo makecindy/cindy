@@ -191,7 +191,7 @@
     "checking": "A verificar",
     "checkingAccessibility": "A procurar atualizações",
     "testFlightCheckingAccessibility": "A procurar atualizações de conteúdo",
-    "testFlightUpdateManaged": "Instale novas versões de teste a partir do TestFlight.",
+    "testFlightUpdateManaged": "Instale novas versões de teste a partir do TestFlight. Ative as Atualizações Automáticas no TestFlight para atualizar em segundo plano.",
     "testFlightNoContentUpdate": "Não há atualizações de conteúdo disponíveis.",
     "testFlightContentUpdateUnavailable": "Esta versão não permite procurar atualizações de conteúdo.",
     "googlePlayUpdateManaged": "Atualize para novas versões a partir do Google Play.",
@@ -698,5 +698,40 @@
     "sectionTitle": "Comunidade",
     "officialGroupLabel": "Comunidade Cindy",
     "officialGroupHint": "Adira ao grupo oficial no Cindy para partilhar feedback e dicas com a equipa e outros utilizadores."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico e feedback",
+    "toggle": "Enviar diagnósticos de falhas e erros",
+    "footer": "Desativado por predefinição nas versões da loja e ativado por predefinição nas compilações TestFlight, Beta e Canary. Pode desativá-lo a qualquer momento. Só são enviados tipos de erro, códigos de erro e contagens anonimizados — nunca as suas conversas, anexos ou os registos de depuração detalhados deste telemóvel.",
+    "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+    "status": {
+      "idle": "Nenhum diagnóstico pendente",
+      "uploading": "A enviar…",
+      "pending": "{{n}} pendentes",
+      "lastUpload": "Último envio {{time}}",
+      "lastUploadCode": "Último envio {{time}} · #{{code}}",
+      "waitingNetwork": "Será reenviado quando voltar a estar online"
+    },
+    "snapshot": "Enviar instantâneo do estado",
+    "upload": "Enviar diagnósticos",
+    "sending": "A enviar…",
+    "enabledFeedback": "Ativado. Falhas e erros enviarão diagnósticos automaticamente.",
+    "disabledFeedback": "Desativado. Os diagnósticos pendentes neste telemóvel foram apagados.",
+    "saveFailed": "Não foi possível guardar a definição. Pode voltar ao valor anterior após reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referência #{{code}}",
+      "uploadedCopied": "Enviado. Referência #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sem ligação. Será enviado quando estiver online.",
+      "queuedRetry": "Ainda não enviado. Nova tentativa automática.",
+      "offline": "Sem ligação. Tente novamente quando estiver online.",
+      "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+      "consentRequired": "Aceite a Política de Privacidade antes de enviar diagnósticos.",
+      "consentUnknown": "Não foi possível confirmar o seu consentimento de privacidade. Tente novamente dentro de momentos.",
+      "authPending": "Ainda a confirmar a sua sessão. Tente novamente dentro de momentos.",
+      "busy": "Já está a enviar. Aguarde.",
+      "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
+      "failed": "Falha no envio. Tente novamente mais tarde."
+    }
   }
 }

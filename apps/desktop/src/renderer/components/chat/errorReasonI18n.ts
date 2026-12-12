@@ -4,6 +4,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+  ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
@@ -21,6 +22,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
+  request_budget_exceeded: 'chat.errorBanner.requestBudgetExceeded',
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
   'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
   'empty-response': 'logic.errors.emptyResponse',
@@ -45,6 +47,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
     'logic.errors.codexCompactionNotConvergingModelSwitch',
   session_event_loop_crashed: 'logic.errors.sessionInterrupted',
   session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
+  orca_worker_archived_mid_turn: 'logic.errors.orcaWorkerArchivedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   bridge_turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   [REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON]: 'chat.errorBanner.remoteCompactEncryptedContent',
@@ -56,6 +59,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'acp-overloaded': 'chat.errorBanner.overloadBusyNoRetry',
   'acp-auth-required': 'chat.subscriptionAccountError.loginRequired',
   [ACP_BYOK_MODEL_RELAY_REVOKED_REASON]: 'chat.errorBanner.byokModelRelayRevoked',
+  [ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON]: 'chat.errorBanner.byokPluginBindingRemoved',
   [UPSTREAM_SERVER_ERROR_REASON]: 'chat.errorBanner.upstreamServerError',
   [UPSTREAM_STREAM_INTERRUPTED_REASON]: 'chat.errorBanner.streamInterruptedNoRetry',
   [CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON]: 'chat.errorBanner.claudeGatewayOpusPlanMismatch',

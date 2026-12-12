@@ -18,6 +18,7 @@ import {
   parseAgentErrorCode,
   requiresAgentErrorConfigurationChange,
   parseGeminiInputRateLimit,
+  pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
 
@@ -533,7 +534,17 @@ describe('subscription account startup guidance', () => {
     'does not invent a reset time for %s', metadata => {
       expect(localizeSubscriptionAccountError(`[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic${metadata}`, t)).toBe('chat.subscriptionAccountError.limited');
     });
+  it.each(['login', 'verification', 'quota', 'cooling'] as const)('keeps the old pool fallback readable for %s', reason => {
+    const raw = 'LAZY_CREATE_FAILED: ' + pluginPoolUnavailableMessage(reason);
+    expect(raw).toMatch(/(?:^|: Error: )No subscription account is available$/);
+    expect(parseAgentErrorCode(raw)?.code).toBe('PLUGIN_ENGINE_POOL_UNAVAILABLE');
+  });
   it('keeps old ambiguous failures cause-neutral and rejects unrelated messages', () => {
+    const pool = 'LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] ';
+    expect(localizeSubscriptionAccountError(pool + 'quota\nresetAtMs=100', t)).toBe('chat.subscriptionAccountError.poolModelLimited');
+    expect(localizeSubscriptionAccountError(pool + 'login', t)).toBe('chat.subscriptionAccountError.loginRequired');
+    expect(localizeSubscriptionAccountError(pool + 'verification', t)).toBe('chat.subscriptionAccountError.poolVerification');
+    expect(localizeSubscriptionAccountError(pool + 'some upstream text', t)).toBe('chat.subscriptionAccountError.poolUnavailable');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: The task subscription account requires login or quota reset', t)).toBe('chat.subscriptionAccountError.legacy');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: No subscription account is available', t)).toBe('chat.subscriptionAccountError.poolUnavailable');
     expect(localizeSubscriptionAccountError('LAZY_CREATE_FAILED: [SUBSCRIPTION_POOL_MODEL_LIMITED] diagnostic\nresetAtMs=1900000000000\notherAccountSignedOut=true', t, 'zh-CN'))
@@ -628,6 +639,7 @@ describe('isProviderSafetyRefusalError', () => {
     ['Codex stream safety_violation JSON with status suffix', '{"type":"error","error":{"code":"safety_violation","message":"Output blocked"}} (HTTP 400)', undefined],
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],
     ['OpenAI usage policy refusal', 'Invalid prompt: your prompt was flagged as potentially violating our usage policy.', undefined],
+    ['OpenAI cybersecurity Daybreak content refusal', "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you're doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.", undefined],
     ['Anthropic content filtering policy', 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}', undefined],
     ['Anthropic Opus 5.5 safeguards flagged with reasoning_extraction', "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]", undefined],
     ['Claude model_refusal_no_fallback JSON', JSON.stringify({ type: 'system', subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }), undefined],

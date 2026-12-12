@@ -550,7 +550,7 @@ export class Scheduler extends EventEmitter {
   private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
-  private readonly manualContinuations = new Set<string>();
+  private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
   private lastGateLogAt: number | null = null;
   private lastGateLogSignature: string | null = null;
@@ -942,19 +942,16 @@ export class Scheduler extends EventEmitter {
     const pendingScheduleIds = new Set([...this.inflightAttempts.values()].map((attempt) => attempt.scheduleId));
     for (const sch of due) {
       if (pendingScheduleIds.has(sch.id)) continue;
-      if (this.usesPrecheckPool(sch)) {
-        if (remainingPrecheckSlots > 0) {
-          remainingPrecheckSlots -= 1;
-          toFire.push(sch);
-        } else {
-          gatedSchedules.push(sch);
-        }
-      } else if (remainingExecSlots > 0) {
-        remainingExecSlots -= 1;
-        toFire.push(sch);
-      } else {
+      const precheck = this.usesPrecheckPool(sch);
+      if ((precheck ? remainingPrecheckSlots : remainingExecSlots) <= 0) {
         gatedSchedules.push(sch);
+        continue;
       }
+      const plannedFireAt = sch.nextFireAt!;
+      if (this.canTick?.({ scheduleId: sch.id, plannedFireAt, lateMs: Math.max(0, this.clock.now() - plannedFireAt) }) === false) continue;
+      if (precheck) remainingPrecheckSlots -= 1;
+      else remainingExecSlots -= 1;
+      toFire.push(sch);
     }
     const gated = gatedSchedules.length;
     for (const sch of toFire) {
@@ -1354,14 +1351,6 @@ export class Scheduler extends EventEmitter {
 
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
     if (this.tickHandle !== tickHandle) return;
-    if (this.canTick) {
-      const plannedFireAt = schedule.nextFireAt;
-      if (this.canTick(plannedFireAt === undefined ? undefined : {
-        scheduleId: schedule.id,
-        plannedFireAt,
-        lateMs: Math.max(0, this.clock.now() - plannedFireAt),
-      }) === false) return;
-    }
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
@@ -1566,6 +1555,7 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
       }
@@ -2050,15 +2040,16 @@ export class Scheduler extends EventEmitter {
   async resumeInterruptedRun(
     sessionId: string,
     runner: ScheduleRunner = this.runner,
+    expectedRunId?: string,
   ): Promise<{ completion: Promise<{ runId: string; deferred?: boolean }> } | null> {
     if (!this.storage.claimInterruptedRun || !this.started) return null;
     if (this.manualContinuations.has(sessionId)) {
       throw new Error('Interrupted scheduled run is already continuing');
     }
-    this.manualContinuations.add(sessionId);
+    this.manualContinuations.set(sessionId, null);
     try {
       const assertFireContext = this.captureFireContext?.();
-      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now());
+      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now(), expectedRunId);
       if (!run) {
         this.manualContinuations.delete(sessionId);
         return null;
@@ -2067,6 +2058,7 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
         throw new Error('scheduler stopped while resuming interrupted run');
       }
+      this.manualContinuations.set(sessionId, run.id);
       this.beginInflightAttempt({
         scheduleId: run.scheduleId,
         runId: run.id,
@@ -2250,6 +2242,7 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
       }
@@ -2982,6 +2975,27 @@ export class Scheduler extends EventEmitter {
       ...(attempt.targetSessionId ? { targetSessionId: attempt.targetSessionId } : {}),
       ...(attempt.workingDir ? { workingDir: attempt.workingDir } : {}),
     }));
+  }
+
+  hasInflightRunForSession(sessionId: string, excludeRunId?: string): boolean {
+    const continuationRunId = this.manualContinuations.get(sessionId);
+    if (continuationRunId !== undefined && continuationRunId !== excludeRunId) return true;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (excludeRunId && attempt.runId === excludeRunId) continue;
+      if (attempt.phase === 'finalizing') continue;
+      if (
+        attempt.targetSessionId === sessionId ||
+        this.runIdToSessionId.get(attempt.runId) === sessionId ||
+        this.runIdToBoundSessionId.get(attempt.runId) === sessionId
+      ) {
+        return true;
+      }
+      if (!attempt.scheduleAttributed && !attempt.targetSessionId) {
+        const snapshot = this.currentScheduleSnapshot(attempt.scheduleId);
+        if (!snapshot || snapshot.targetSessionId === sessionId) return true;
+      }
+    }
+    return false;
   }
 
   async withWorkingDirFence<T>(fence: WorktreeWorkingDirFence, run: () => Promise<T>): Promise<T> {
@@ -3840,6 +3854,18 @@ export class Scheduler extends EventEmitter {
           }
         }
       }
+      let precheckFailures: number | undefined;
+      if (result.decision === 'block' && result.precheckContext && this.storage.previousPrecheckFailures) {
+        try {
+          const previous = await this.storage.previousPrecheckFailures(scheduleId, firedAt);
+          if (previous !== undefined) {
+            precheckFailures = previous + 1;
+            result = { ...result, precheckContext: { ...result.precheckContext, failures: precheckFailures } };
+          }
+        } catch {
+          precheckFailures = undefined;
+        }
+      }
       const persistedResult: PreRunHookRunResult = quietFailure
         ? { ...result, transientQuiet: true }
         : result;
@@ -3861,6 +3887,7 @@ export class Scheduler extends EventEmitter {
       }
       return {
         quietFailure,
+        ...(precheckFailures !== undefined && { precheckFailures }),
         ...(persistentBackoffMs !== undefined
           ? {
               persistentBackoffMs,

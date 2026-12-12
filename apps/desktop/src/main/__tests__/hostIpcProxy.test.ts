@@ -304,6 +304,16 @@ describe('host IPC proxy', () => {
     });
   });
 
+  it('reads the legacy schedule sidebar when the Host lacks the precheck contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:list-sidebar-index-runs')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    const result = { runs: [], inflightRunIds: [], inflightPolicies: [] };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result } }));
+    await expect(proxy().invoke(legacy, [])).resolves.toEqual(result);
+    expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+  });
+
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
     const legacy = findHostIpcEntry('maker:schedule:update')!;
     const extended = findHostIpcEntry('maker:schedule:update:v2')!;
@@ -701,6 +711,25 @@ describe('client-mode registration', () => {
     expect(host.ipc).toHaveLength(0);
     await expect(handler(event('trusted'), 'parent')).resolves.toEqual([{ id: 'child' }]);
     expect(host.ipc[0]!.body.args).toEqual(['parent']);
+  });
+
+  it('routes companion lookups from trusted app frames and preserves a missing profile', async () => {
+    const { host, proxy } = fakeHost();
+    const entry = findHostIpcEntry('local-db:bots:get')!;
+    expect(entry).toMatchObject({ audience: ['local'], sender: 'trusted-app-renderer', access: 'read' });
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-window-main-frame': assertTrustedAppRendererEvent,
+    } });
+    const handler = handlers.get(entry.channel)!;
+    for (const kind of ['external', 'child'] as const) {
+      await expect(Promise.resolve().then(() => handler(event(kind), 'companion'))).rejects.toThrow('[PERMISSION_DENIED]');
+    }
+    expect(host.ipc).toHaveLength(0);
+    host.replies.push(() => ({ status: 404, body: { ok: false, error: { code: 'NOT_FOUND', message: 'Bot does not exist' } } }));
+    await expect(handler(event('trusted'), 'companion')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(host.ipc.map(call => call.body.args)).toEqual([['companion']]);
   });
 
   it('rejects Feishu confirmation locally and strips an omitted preload token from status requests', async () => {

@@ -22,6 +22,7 @@ import {
   Plug,
   RefreshCw,
   Sparkles,
+  Stethoscope,
   Target,
   X,
 } from 'lucide-react';
@@ -31,10 +32,14 @@ import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker
 import { useNavigate } from 'react-router-dom';
 
 import {
+  autoResumeInterruptionKind,
   hasInterruptionContext,
   readAutoResumeInfo,
   type AutoResumeCardInfo,
+  type AutoResumeInterruptionKind,
 } from '@/lib/autoResumePresentation';
+import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { cn } from '@/lib/utils';
 import { Collapse } from '@/components/ui/collapse';
 import { Spinner } from '@/components/ui/spinner';
@@ -62,6 +67,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/../shared/pluginEngines';
 import { builtInSkillDescriptionKey } from '@/features/skillhub/lib/builtInSkillPresentation';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { OrcaTeamEnableChatCard } from '@/features/cc-agent/OrcaTeamEnableChatCard';
 
 interface SystemCardProps {
   cardType:
@@ -81,6 +87,7 @@ interface SystemCardProps {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
     | 'review'
@@ -100,6 +107,7 @@ interface SystemCardProps {
   sessionId?: string;
   workingDir?: string;
   voiceCallAssistantLabel?: string;
+  onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
 }
 
 const cardClass = cn(
@@ -937,22 +945,36 @@ function AutoResumeSeparator() {
   );
 }
 
+const NETWORK_RECOVERY_LABEL_KEYS: Record<AutoResumeInterruptionKind, string> = {
+  stream: 'chat.systemCard.autoResume.labelStreamInterrupted',
+  'no-response': 'chat.systemCard.autoResume.labelNoResponse',
+  server: 'chat.systemCard.autoResume.labelServerError',
+  empty: 'chat.systemCard.autoResumeSeparator.label',
+  network: 'chat.systemCard.autoResume.labelNetworkRecovered',
+};
+
 function AutoResumeActionRow({
   state,
   info,
   inFlight,
+  onDiagnose,
 }: {
   state: 'live' | 'recorded';
   info: AutoResumeCardInfo;
   inFlight?: boolean;
+  onDiagnose?: (error: ErrorDiagnosisSource) => void;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const usageLimitReset = info.usageLimitReset === true;
   const networkRecovery = info.networkRecovery === true;
   const hasProgress =
-    !usageLimitReset && !networkRecovery && info.recoveryAction !== 'switch-source'
+    !usageLimitReset && info.recoveryAction !== 'switch-source'
     && info.attempt !== undefined && info.maxAttempts !== undefined;
+  const networkRecoveryLabel = networkRecovery
+    ? t(NETWORK_RECOVERY_LABEL_KEYS[autoResumeInterruptionKind(info)])
+    : null;
+  const showAttemptDetail = hasProgress && networkRecoveryLabel === null;
   const showSessionTotal = !usageLimitReset && !networkRecovery && !info.recoveryAction && info.sessionTotal !== undefined;
   const live = state === 'live' || (inFlight === true && info.outcome === undefined);
   const outcome = live ? undefined : info.outcome;
@@ -971,8 +993,14 @@ function AutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : usageLimitReset
     ? t('chat.systemCard.autoResume.labelUsageReset')
-    : networkRecovery
-    ? t('chat.systemCard.autoResume.labelNetworkRecovered')
+    : networkRecoveryLabel !== null
+    ? hasProgress
+      ? t('chat.systemCard.autoResume.labelWithAttempt', {
+          label: networkRecoveryLabel,
+          attempt: info.attempt,
+          total: info.maxAttempts,
+        })
+      : networkRecoveryLabel
     : routeRecovery !== null
     ? routeRecovery
     : live
@@ -998,11 +1026,13 @@ function AutoResumeActionRow({
       : outcome === 'failed'
         ? t('chat.systemCard.autoResume.labelFailed')
         : t('chat.systemCard.autoResume.labelNeutral');
-  const shownError = info.groupSwitchPending ? undefined : info.error;
-  const summary = live && info.recoveryAction && !info.agentSwitch ? undefined : info.reconnectStalled && !info.groupSwitchPending
+  const shownError = info.groupSwitchPending || !info.error ? undefined : redactSensitiveText(info.error);
+  const summary = networkRecoveryLabel !== null || (live && info.recoveryAction && !info.agentSwitch)
+    ? undefined
+    : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
-    : summarizeInterruption(shownError);
-  const canExpand = Boolean(shownError) || hasProgress || showSessionTotal;
+    : info.hasFoldedError ? undefined : summarizeInterruption(shownError);
+  const canExpand = Boolean(shownError) || showAttemptDetail || showSessionTotal;
   return (
     <div className="flex flex-col">
       <button
@@ -1065,19 +1095,19 @@ function AutoResumeActionRow({
             'select-text cursor-text',
           )}
         >
-          {info.error && (
+          {shownError && (
             <>
               <div className="text-12 text-[var(--text-secondary)]">
                 {t('chat.systemCard.autoResume.detail.reason')}
               </div>
               <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-[calc(var(--app-code-font-size)_+_4px)]">
-                {info.error}
+                {shownError}
               </pre>
             </>
           )}
-          {(hasProgress || showSessionTotal) && (
-            <div className={cn('flex flex-wrap gap-x-4 gap-y-0.5 text-12', info.error && 'mt-2')}>
-              {hasProgress && (
+          {(showAttemptDetail || showSessionTotal) && (
+            <div className={cn('flex flex-wrap gap-x-4 gap-y-0.5 text-12', shownError && 'mt-2')}>
+              {showAttemptDetail && (
                 <span>
                   {t('chat.systemCard.autoResume.detail.attempt', {
                     attempt: info.attempt,
@@ -1092,6 +1122,21 @@ function AutoResumeActionRow({
                   })}
                 </span>
               )}
+            </div>
+          )}
+          {shownError && onDiagnose && (
+            <div className="mt-2 flex">
+              <Button
+                size="sm"
+                compact
+                type="button"
+                data-split-pane-route-action=""
+                onClick={() => onDiagnose({ message: label, details: shownError, reason: info.interruptionReason })}
+                title={t('chat.errorBanner.diagnoseTitle')}
+              >
+                <Stethoscope size={12} />
+                {t('chat.errorBanner.diagnose')}
+              </Button>
             </div>
           )}
         </div>
@@ -1153,15 +1198,24 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
     ? t('newChat.pluginEngines.defaultModel')
     : rawToModel;
   const coverageKey = handoffCoverageKey(data);
-  const coverage = coverageKey ? t(coverageKey) : null;
+  const resumed = data?.resumed === true && data.nativeHistory !== 'fallback';
+  const coverage = coverageKey && resumed
+    ? t(data.handoffCoverage === 'complete' ? 'chat.systemCard.agentSwitch.resumedComplete' : 'chat.systemCard.agentSwitch.resumedCondensed')
+    : coverageKey ? t(coverageKey) : null;
+  const workCount = data?.handoffWorkLedgerCount;
+  const showWorkLog = typeof workCount === 'number' && Number.isSafeInteger(workCount) && workCount > 0;
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
+  const detailTitle = coverageKey ? t('chat.systemCard.handoffCoverage.details')
+    : isEnglishSourceHandoff(handoff)
+      ? t('chat.systemCard.agentSwitch.handoffTitleEnglishSource')
+      : t('chat.systemCard.agentSwitch.handoffTitle');
   const modelOnly = data?.modelOnly === true;
   const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` :
     agentRelocationLabel(data, sessionId, t) ??
     t('chat.systemCard.agentSwitch.label', { from: fromLabel, to: toLabel });
 
   return (
-    <div className="w-full select-none py-2" role="separator" aria-label={coverage ? `${label} · ${coverage}` : label}>
+    <div className="w-full select-none py-2 [container-type:inline-size]" role="separator" aria-label={coverage ? `${label} · ${coverage}` : label}>
       <div className="flex w-full items-center gap-3">
         <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
         <button
@@ -1170,27 +1224,32 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
           className={cn(
             'flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--msg-tool-card-border)]',
             'bg-background/50 px-2.5 py-1 text-11 text-muted-foreground',
+            coverage && '[@container(max-width:480px)]:rounded-xl',
             handoff && 'cursor-pointer hover:bg-[var(--msg-tool-card-bg)]',
           )}
           aria-expanded={expanded}
           title={handoff ? t('chat.systemCard.agentSwitch.toggleHint') : undefined}
         >
           <ArrowLeftRight size={12} className="shrink-0" />
-          <span className="min-w-0 truncate" title={label}>{label}</span>
-          {toModel && !modelOnly && (
-            <>
-              <span className="opacity-50">·</span>
-              <span title={toModel} className="min-w-0 truncate font-mono">
-                {toModel}
-              </span>
-            </>
-          )}
-          {coverage && (
-            <>
-              <span className="opacity-50">·</span>
-              <span className="min-w-0 break-words">{coverage}</span>
-            </>
-          )}
+          <span className="flex min-w-0 items-center gap-1.5 [@container(max-width:480px)]:flex-col [@container(max-width:480px)]:gap-0.5">
+            <span className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-x-1.5">
+              <span className="min-w-0 truncate" title={label}>{label}</span>
+              {toModel && !modelOnly && (
+                <>
+                  <span className="opacity-50 [@container(max-width:380px)]:hidden">·</span>
+                  <span title={toModel} className="min-w-0 truncate font-mono">
+                    {toModel}
+                  </span>
+                </>
+              )}
+            </span>
+            {coverage && (
+              <>
+                <span className="opacity-50 [@container(max-width:480px)]:hidden">·</span>
+                <span className="min-w-0 break-words">{coverage}</span>
+              </>
+            )}
+          </span>
           {!coverage && (Boolean(data?.resumed) || data?.nativeHistory === 'fallback') && (
             <>
               <span className="opacity-50">·</span>
@@ -1214,18 +1273,17 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
               'bg-[var(--msg-tool-card-bg)] px-4 py-3 select-text',
             )}
           >
-            <div className="mb-1.5 text-11 font-medium text-muted-foreground">
-              {t(
-                coverage
-                  ? 'chat.systemCard.handoffCoverage.details'
-                  : isEnglishSourceHandoff(handoff)
-                    ? 'chat.systemCard.agentSwitch.handoffTitleEnglishSource'
-                    : 'chat.systemCard.agentSwitch.handoffTitle',
-              )}
-            </div>
-            <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-12 leading-[1.55] text-[var(--msg-tool-text)]">
-              {handoff}
-            </pre>
+            {showWorkLog ? (
+              <div className="mb-1.5 text-12 font-medium tabular-nums">
+                {t('chat.systemCard.agentSwitch.workLogSize', { total: workCount })}
+              </div>
+            ) : null}
+            <details open={!showWorkLog}>
+              <summary className="cursor-pointer text-11 text-muted-foreground">{detailTitle}</summary>
+              <pre className="mt-1.5 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-12 leading-[1.55] text-muted-foreground">
+                {handoff}
+              </pre>
+            </details>
           </div>
         ) : null}
       </Collapse>
@@ -1474,6 +1532,12 @@ function ReviewCard({ data, workingDir }: { data?: Record<string, unknown>; work
           {t('chat.systemCard.review.additionalDirectories')}{additionalDirs.join(', ')}
         </p>
       )}
+      {status === 'completed' && (data?.delivery === 'delivered' || data?.delivery === 'not-sent' || data?.delivery === 'unknown') && (
+        <p role="status" className="mt-1 pl-[23px] text-xs text-muted-foreground">
+          {t(data.delivery === 'delivered' ? 'chat.systemCard.review.deliverySent' :
+            data.delivery === 'not-sent' ? 'chat.systemCard.review.deliveryNotSent' : 'chat.systemCard.review.deliveryUnknown')}
+        </p>
+      )}
       {status === 'running' && (
         <p className="mt-1 pl-[23px] text-xs text-muted-foreground">
           {t('chat.systemCard.review.readOnlyHint')}
@@ -1510,6 +1574,7 @@ export function SystemCard({
   workingDir,
   autoResumeInFlight,
   voiceCallAssistantLabel,
+  onDiagnoseError,
 }: SystemCardProps) {
   if (
     cardType === 'cindy-make-doctor' ||
@@ -1535,18 +1600,25 @@ export function SystemCard({
       return <GoalCompleteCard data={data} />;
     case 'goal-resumed':
       return <GoalResumedCard data={data as { kind?: string } | undefined} />;
+    case 'orca-team-enable':
+      return <OrcaTeamEnableChatCard sessionId={sessionId} runId={data?.runId} />;
     case 'plugin-model-route':
       return <PluginModelRouteCard data={data as Partial<PluginModelRouteNote> | undefined} />;
     case 'auto-resume': {
       const info = readAutoResumeInfo(data);
       return hasInterruptionContext(info) ? (
-        <AutoResumeActionRow state="recorded" info={info} inFlight={autoResumeInFlight === true} />
+        <AutoResumeActionRow
+          state="recorded"
+          info={info}
+          inFlight={autoResumeInFlight === true}
+          onDiagnose={onDiagnoseError}
+        />
       ) : (
         <AutoResumeSeparator />
       );
     }
     case 'auto-resume-pending':
-      return <AutoResumeActionRow state="live" info={readAutoResumeInfo(data)} />;
+      return <AutoResumeActionRow state="live" info={readAutoResumeInfo(data)} onDiagnose={onDiagnoseError} />;
     case 'agent-switch':
       return <AgentSwitchCard data={data} sessionId={sessionId} />;
     case 'context-rebuild':

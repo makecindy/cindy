@@ -32,6 +32,7 @@ import {
   broadcastSessionCreated,
   bootstrapScheduledSession,
   cancelSchedulerAutoResume,
+  checkHostOutboundConnectivity,
   enqueueSchedulerPrompt,
   ensureSchedulerQueueRestored,
   findSchedulerUsageLimitWait,
@@ -74,6 +75,7 @@ import {
   deleteUnusedScheduledTask,
   readScheduledTargetArchivedAt,
   readScheduledTargetStatus,
+  setInflightScheduledRunProbe,
 } from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
 import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
@@ -82,7 +84,7 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
-import { observeSleepDecision } from '../sleepAware.js';
+import { createSleepSchedulerGate } from '../sleepAware.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -90,6 +92,7 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 }
 
 const quietRunLog = createLogger('scheduler-host');
+const sleepAwareLog = createLogger('sleep-aware');
 
 function runDesktopSchedulerInBackground<T>(work: () => T): T {
   return withoutScheduleReplyOrigin(() =>
@@ -232,10 +235,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
-  canTick: (due) => {
-    if (due) observeSleepDecision('would-hold', due);
-    return true;
-  },
+  canTick: createSleepSchedulerGate({
+    probeConnectivity: () => checkHostOutboundConnectivity(),
+    log: (message, fields) => sleepAwareLog.info(message, fields),
+  }),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
@@ -258,3 +261,7 @@ export const getScheduleStorage = desktop.getScheduleStorage;
 export const getScheduleStorageIfInitialized = desktop.getScheduleStorageIfInitialized;
 export const getProjectAutomationLoader = desktop.getProjectAutomationLoader;
 export const resetScheduler = desktop.resetScheduler;
+
+setInflightScheduledRunProbe(
+  (sessionId, excludeRunId) => getSchedulerIfInitialized()?.hasInflightRunForSession(sessionId, excludeRunId) ?? false,
+);

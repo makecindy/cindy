@@ -7,6 +7,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import type { ProviderView } from '@cindy/model-providers';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 
 import '../boot-settings.ts';
@@ -18,6 +19,7 @@ import { holdError } from '../agent/profile-hold.ts';
 import { createHostAutoReview } from '../agent/auto-review.ts';
 import { createHostAuxiliaryModels, hostOneshotCredentials } from '../agent/auxiliary-models.ts';
 import { createHostProviderConfig } from '../agent/provider-config.ts';
+import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.ts';
 import { createHostModelGroups } from '../agent/model-groups.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
@@ -31,18 +33,24 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { encodeAuxiliaryRouteRef } from '../../../desktop/src/shared/auxiliaryModelChain.ts';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
+import { updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
 import { readProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.ts';
 import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.ts';
 import { bindNativeProviderAuth, isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import type { AuxiliaryModelHealth, AuxiliaryModelHealthSnapshot } from '../../../desktop/src/shared/auxiliaryModelHealth.ts';
 import type { AuxiliaryModelSettingsState } from '../../../desktop/src/shared/auxiliaryModelSettings.ts';
+import type { ModelGroupTraceEntry } from '../../../desktop/src/shared/modelGroups.ts';
 
 type Maker = ReturnType<Parameters<typeof createHostAutoReview>[0]['getMaker']>;
 interface Push { channel: string; payload: any }
@@ -102,7 +110,7 @@ function closeServer(server: http.Server): Promise<void> {
   });
 }
 
-async function createHarness(t: TestContext, options: { realRoutes?: boolean; claudeBinary?: string } = {}) {
+async function createHarness(t: TestContext, options: { realRoutes?: boolean; claudeBinary?: string; providers?: ProviderView[] } = {}) {
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch4g5c2-'));
   const cleanups: Array<() => void | Promise<void>> = [];
   t.after(async () => {
@@ -156,10 +164,10 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
     listProviderViews: async () => {
       views.reads += 1;
       views.beforeRead?.();
-      try { return await providerConfig.publicViews(true); }
+      try { return options.providers ?? await providerConfig.publicViews(true); }
       finally { views.read.resolve(); }
     },
-    listLocalAgents: () => ['claude-code'], runningSessions: () => [], readPricing: async () => ({ gateway: null, reference: null }),
+    listLocalAgents: () => options.providers ? ['codex'] : ['claude-code'], runningSessions: () => [], readPricing: async () => ({ gateway: null, reference: null }),
     createDbMessage: async () => undefined,
     isProfileHeld: () => queue.isHeldForDesktop(),
   }) : null;
@@ -246,7 +254,7 @@ async function createHarness(t: TestContext, options: { realRoutes?: boolean; cl
   });
   const settingsFile = ownerScopedUserDataPath('auxiliary-model-settings.json');
   return {
-    profileDir, gateway, queue, providerConfig, aux, review, pushes, events, claude, modelGroups, views, server, hostRequests, settingsFile, maker, asMaker, around,
+    profileDir, gateway, queue, providerConfig, groups, aux, review, pushes, events, claude, modelGroups, views, server, hostRequests, settingsFile, maker, asMaker, around,
     invoke: <T = unknown>(channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args) as Promise<T>,
     hold: () => queue.holdForDesktop('Fixture desktop owns the profile'),
     setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
@@ -455,6 +463,174 @@ test('claude-oauth:status answers from the cache while held, without the CLI or 
 });
 
 const ROUTE_ID = 'fixture-route';
+function subscriptionThenManaged(modelId: string, modelName: string): ProviderView[] {
+  return ([
+    { id: 'openai', name: 'OpenAI', subscriptionAccountPool: 'openai', auth: { method: 'oauth' } },
+    { id: 'xd', name: 'Cindy AI', auth: { method: 'managed' } },
+  ] as const).map<ProviderView>(view => ({
+    ...view, source: 'builtin', connected: true, agents: ['codex'],
+    routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'none' } },
+    models: { codex: [{ id: modelId, name: modelName, mode: 'chat', contextWindow: 128_000, defaultEffort: null, efforts: [] }] },
+  }));
+}
+
+test('Host session reads and binding updates both project the live account for an automatic route', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const model = 'gpt-5.5';
+  const [subscription, managed] = subscriptionThenManaged(model, 'Fixture model');
+  const providers: ProviderView[] = [
+    { ...subscription, logoKind: 'openai' },
+    { ...managed, id: 'openai-api-fixture', logoKind: 'openai', auth: { method: 'apiKey' },
+      routing: { codex: { upstream: 'https://api-fixture.example.invalid', authStrategy: 'none' } } },
+  ];
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const config = await h.groups.handlers.get({ includeSourceRoutes: true });
+  const route = config.routes.find(item => item.parent?.id === 'auto:openai'
+    && item.candidates.some(candidate => candidate.providerId === 'openai' && candidate.model === model));
+  assert.ok(route, 'fixture builds an automatic OpenAI route');
+  const sessionId = 'account-projection';
+  const target = { agentKind: 'codex' as const, providerId: 'openai', model };
+  await getDbClient().drizzle.insert(sessions).values({ id: sessionId, createdAt: 1, updatedAt: 1, ...target }).run();
+  const recorded = 'cindy-abcdef123456-12345678-1234-1234-1234-123456789abc';
+  assert.equal(bindModelGroupSession(sessionId, { type: 'route', id: route.id },
+    modelGroupCandidateKey({ ...target, accountId: recorded })), true);
+  assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, recorded);
+
+  await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
+  assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
+  assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+});
+
+test('Host smart routing always reads subscription quota and uses credits fallback only with opt-in', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providers = subscriptionThenManaged('fixture/first', 'Fixture First');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const updatedAt = Date.now();
+  const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
+  await writeStoredAccountUsage('openai', 'default', {
+    appServerBuckets: { codex: { limitId: 'codex', primary, secondary: null, updatedAt } },
+    credits: { hasCredits: true, unlimited: false, balance: '100' },
+    updatedAt,
+  });
+  const pool = await readDefaultSubscriptionPoolView('openai', { localView: true });
+  const stored = pool.accounts.find(account => account.id === 'default');
+  assert.equal(stored?.status, 'ready', JSON.stringify({ configured: pool.configured, status: stored?.status }));
+  assert.equal(stored.usage?.codex?.buckets.codex.primary?.usedPercent, 100);
+  const route = {
+    id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: providers.map(provider => ({
+      agentKind: 'codex', providerId: provider.id, model: 'fixture/first',
+    })),
+  };
+  const req = { selection: { type: 'route', id: ROUTE_ID }, dryRun: true } as const;
+  for (const allowCredits of [undefined, true] as const) {
+    const candidates = route.candidates.map(candidate => candidate.providerId === 'openai'
+      ? { ...candidate, allowCredits }
+      : candidate);
+    h.groups.handlers.set({ routes: [{ ...route, candidates }] });
+    const normal = await h.groups.handlers.resolve(req);
+    assert.equal(normal.outcome, 'routed');
+    if (normal.outcome === 'routed') {
+      assert.equal(normal.route.providerId, 'xd', JSON.stringify(normal.trace));
+      const exhausted: ModelGroupTraceEntry | undefined = normal.trace.find(entry => entry.providerId === 'openai');
+      assert.equal(exhausted?.why, 'limited');
+      assert.equal(exhausted.limitedUntilMs, primary.resetsAt * 1000);
+    }
+
+    h.groups.handlers.set({ routes: [{ ...route, candidates: candidates.filter(candidate => candidate.providerId === 'openai') }] });
+    const fallback = await h.groups.handlers.resolve(req);
+    assert.equal(fallback.outcome, allowCredits ? 'routed' : 'unavailable');
+    if (fallback.outcome === 'routed') {
+      assert.equal(fallback.route.providerId, 'openai');
+      assert.equal(fallback.why, 'creditsFallback');
+      assert.equal(fallback.trace.find(entry => entry.state === 'picked')?.limitedUntilMs, primary.resetsAt * 1000);
+    } else {
+      assert.equal(fallback.trace.find(entry => entry.providerId === 'openai')?.why, 'limited');
+      assert.deepEqual(fallback.creditsExcludedSources, [{ providerId: 'openai', soleAccount: true }]);
+    }
+  }
+});
+
+test('Host keeps quota and availability for a multi-account source without offering credits fallback', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providers = subscriptionThenManaged('fixture/pool', 'Fixture Pool');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  const second = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
+  await updatePool('openai', pool => ({
+    ...pool, accounts: [...pool.accounts, { ...pool.accounts[0]!, id: second }],
+  }));
+  const updatedAt = Date.now();
+  const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
+  for (const id of ['default', second]) {
+    await writeStoredAccountUsage('openai', id, {
+      appServerBuckets: { codex: { limitId: 'codex', primary, secondary: null, updatedAt } },
+      credits: { hasCredits: true, unlimited: false, balance: '100' },
+      updatedAt,
+    });
+  }
+  const pool = await readDefaultSubscriptionPoolView('openai', { localView: true });
+  assert.equal(pool.accounts.length, 2);
+  assert.ok(pool.accounts.every(account => account.status === 'ready'));
+  const route = {
+    id: ROUTE_ID, name: 'Fixture pool route', strategy: 'order',
+    candidates: providers.map(provider => ({ agentKind: 'codex', providerId: provider.id, model: 'fixture/pool' })),
+  };
+  const req = { selection: { type: 'route', id: ROUTE_ID }, dryRun: true } as const;
+  for (const allowCredits of [undefined, true] as const) {
+    const candidates = [{ ...route.candidates[0], allowCredits }, route.candidates[1]];
+    h.groups.handlers.set({ routes: [{ ...route, candidates }] });
+    const result = await h.groups.handlers.resolve(req);
+    assert.equal(result.outcome, 'routed');
+    assert.equal(result.route.providerId, 'xd');
+    assert.equal(result.trace[0]?.why, 'limited');
+    assert.equal(result.trace[0]?.limitedUntilMs, primary.resetsAt * 1000);
+    h.groups.handlers.set({ routes: [{ ...route, candidates: candidates.slice(0, 1) }] });
+    const poolOnly = await h.groups.handlers.resolve(req);
+    assert.equal(poolOnly.outcome, 'routed');
+    assert.equal(poolOnly.why, 'only');
+  }
+  await updatePool('openai', settings => ({
+    ...settings, accounts: settings.accounts.map(account => ({ ...account, paused: true })),
+  }));
+  const paused = await h.groups.handlers.resolve(req);
+  assert.equal(paused.outcome, 'unavailable');
+  assert.equal(paused.trace[0]?.why, 'unavailable');
+});
+
+test('Host smart routing reads the quota of the model it would run, not the general Codex quota', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providers = subscriptionThenManaged('fixture/spark', 'Fixture Spark');
+  const h = await createHarness(t, { realRoutes: true, providers });
+  assert.ok(h.groups);
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', pool => pool);
+  const updatedAt = Date.now();
+  const resetsAt = Math.ceil(updatedAt / 1000) + 3600;
+  await writeStoredAccountUsage('openai', 'default', {
+    appServerBuckets: {
+      codex: { limitId: 'codex', primary: { usedPercent: 100, windowMinutes: 10080, resetsAt }, secondary: null, updatedAt },
+      codex_spark: {
+        limitId: 'codex_spark', limitName: 'Fixture Spark',
+        primary: { usedPercent: 10, windowMinutes: 10080, resetsAt }, secondary: null, updatedAt,
+      },
+    },
+    credits: { hasCredits: false, unlimited: false, balance: '0' },
+    updatedAt,
+  });
+  h.groups.handlers.set({ routes: [{
+    id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: providers.map(provider => ({
+      agentKind: 'codex', providerId: provider.id, model: 'fixture/spark', off: false,
+      ...(provider.id === 'openai' ? { allowCredits: true as const } : {}),
+    })),
+  }] });
+  const picked = await h.groups.handlers.resolve({ selection: { type: 'route', id: ROUTE_ID }, dryRun: true });
+  assert.equal(picked.outcome, 'routed');
+  if (picked.outcome === 'routed') assert.equal(picked.route.providerId, 'openai', JSON.stringify(picked.trace));
+});
+
 function saveSmartRoute(h: Awaited<ReturnType<typeof createHarness>>) {
   fs.mkdirSync(path.dirname(h.settingsFile), { recursive: true });
   fs.writeFileSync(ownerScopedUserDataPath('model-groups.json'), JSON.stringify({ routes: [{

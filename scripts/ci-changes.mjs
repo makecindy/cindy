@@ -39,7 +39,6 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/plugins/usage-widgets/**",
 	"apps/mobile/assets/app-icons/**",
 	"apps/mobile/assets/icon.png",
-	"apps/mobile/assets/bot-presets/cindy.png",
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
@@ -158,9 +157,13 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/desktop/scripts/**",
 	"apps/desktop/package.json",
 	"apps/desktop/src/main/bootstrap-electron.ts",
+	"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+	"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	"apps/desktop/src/main/localDb/nativeAbiProbe.ts",
 	"apps/desktop/src/shared/pluginPageManual.mjs",
 	"apps/mobile/eas.json",
 	"apps/host/scripts/host-package-inputs.ts",
+	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/test-regressions.ts",
 	"apps/host/src/main.ts",
@@ -253,7 +256,12 @@ export function docsOnlyCiChanges() {
 	};
 }
 
+function isChannelInventory(file) {
+	return file === "docs/host/channel-coverage.md" || file === "docs/host/channel-debt-baseline.json" || file.startsWith("docs/host/debt-shards/");
+}
+
 function isStaticOnlyPath(file) {
+	if (isChannelInventory(file)) return false;
 	return (
 		file.startsWith("apps/docs/") ||
 		/^docs\/.+\.md$/.test(file) ||
@@ -404,6 +412,7 @@ export function classifyCiChanges(files, options = {}) {
 	};
 
 	for (const file of runtimeFiles) {
+		if (isChannelInventory(file)) { host = true; continue; }
 		if (isFullCiTriggerPath(file)) {
 			return fullCiChanges();
 		}

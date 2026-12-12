@@ -1,4 +1,4 @@
-import { waitForViewPackagePressure } from './viewPackageTransfer.js';
+import { assertViewPackageActive, waitForViewPackagePressure } from './viewPackageTransfer.js';
 import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
@@ -1421,6 +1421,7 @@ export class DeviceLinkClient {
     const timer = setTimeout(() => this.expireSameAccountDirectGrace(deviceId), DIRECT_PATH_SIGNALING_GRACE_MS);
     (timer as { unref?: () => void }).unref?.();
     this.sameAccountDirectGrace.set(deviceId, { wallUntil, monotonicUntil, timer, peerOffline });
+    this.emitPeerPathChanged({ deviceId, path: 'direct' });
     return true;
   }
 
@@ -1770,7 +1771,7 @@ export class DeviceLinkClient {
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
-    options?.cancelBeforeWrite?.throwIfAborted();
+    assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
@@ -1805,7 +1806,7 @@ export class DeviceLinkClient {
         await hooks.checkBeforeSendAsync();
         hooks.checkBeforeSend();
       }
-      options?.cancelBeforeWrite?.throwIfAborted();
+      assertViewPackageActive(options?.cancelBeforeWrite);
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }

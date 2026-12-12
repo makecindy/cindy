@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { RecipeBrowserSessions } from '@cindy/browser-control-runtime';
+import { DEFAULT_SCROLL_PIXELS, RecipeBrowserSessions, resolveScrollDelta } from '@cindy/browser-control-runtime';
 import { buildDomReadSource } from '@cindy/browser-control-runtime/dom-read';
 import type {
   BrowserExtensionBridge,
@@ -89,6 +89,7 @@ export function extensionSupportsParity(version: string | null | undefined): boo
 
 export const USER_BROWSER_CHUNKED_UPLOAD_VERSION = '0.4.61';
 const USER_BROWSER_FRAMES_VERSION = '0.4.61';
+export const USER_BROWSER_DIRECTIONAL_SCROLL_VERSION = '0.4.76';
 export const USER_BROWSER_SENSITIVE_FIELDS_VERSION = '0.4.57';
 
 function extensionAtLeast(version: string | null | undefined, wanted: string): boolean {
@@ -144,6 +145,10 @@ function outdated(action: BackendRequest['action'], what: string): BackendResult
   );
 }
 
+const CHROME_FAILURE_CAUSES = new Set([
+  'FRAME_NOT_READY', 'PERMISSION_DENIED', 'TAB_OR_WINDOW_GONE', 'PAGE_UNAVAILABLE',
+  'CAPTURE_RATE_LIMITED', 'BROWSER_BUSY', 'SCRIPT_CONNECTION_LOST', 'UNKNOWN',
+]);
 const UPLOAD_BATCH_BYTES_MAX = 30_000_000;
 const UPLOAD_CHUNK_BYTES = 4_000_000;
 const UPLOAD_CHUNKED_BYTES_MAX = 1024 * 1024 * 1024;
@@ -199,6 +204,16 @@ const LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE =
 
 const UNPAIRED_MESSAGE =
   '浏览器扩展已连到 Cindy,但还没完成配对或授权:请让用户在 Cindy Chrome 插件页确认这个浏览器,或重新启用插件后再查询 status。';
+const AUTHENTICATION_TIMEOUT_MESSAGE =
+  '浏览器扩展已连到 Cindy，但等待扩展完成认证超时。请检查 Cindy Chrome 扩展状态后再试。';
+
+function clientConnectionState(clients: BrowserExtensionClientInfo[]):
+  'connected' | 'authenticating' | 'pairing-required' | 'disconnected' {
+  if (clients.some(client => client.connected)) return 'connected';
+  if (clients.some(client => client.authenticationPending)) return 'authenticating';
+  if (clients.some(client => client.trusted === false)) return 'pairing-required';
+  return 'disconnected';
+}
 
 const DEFAULT_RECONNECT_WAIT_MS = 8_000;
 const DEFAULT_LAUNCH_COOLDOWN_MS = 60_000;
@@ -282,20 +297,40 @@ export class UserBrowserBackend implements BrowserBackend {
       const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) =>
         s.running && s.hasWindow === false;
       const prepare = async (): Promise<string | undefined> => {
-        let status = await control.bridge.status();
-        if (status.ok) {
-          for (const c of status.clients) {
-            if (c.connected) {
-              this.everReady.add(c.id);
+        const startupWaitMs = this.opts.startupWaitMs ?? 35_000;
+        const readConnection = async () => {
+          const status = await control.bridge.status();
+          if (!stillCurrent() || !status.ok) return { state: 'unavailable' } as const;
+          for (const client of status.clients) {
+            if (client.connected) {
+              this.everReady.add(client.id);
               this.lastFailedLaunchAt = null;
             }
           }
-        }
-        if (!stillCurrent() || !status.ok || status.clients.some(c => c.connected || c.trusted === false)) {
-          return undefined;
-        }
+          return { state: clientConnectionState(status.clients), hadConnected: status.hadConnectedClient };
+        };
+        const readAfterAuthentication = async () => {
+          let connection = await readConnection();
+          if (connection.state !== 'authenticating') return connection;
+          const deadline = now() + startupWaitMs;
+          while (stillCurrent() && connection.state === 'authenticating' && now() < deadline) {
+            await sleep(Math.min(250, deadline - now()));
+            if (!stillCurrent()) return { state: 'unavailable' } as const;
+            connection = await readConnection();
+          }
+          return connection;
+        };
+        const connectionMessage = {
+          'pairing-required': UNPAIRED_MESSAGE,
+          authenticating: AUTHENTICATION_TIMEOUT_MESSAGE,
+          connected: undefined,
+          disconnected: undefined,
+          unavailable: undefined,
+        };
+        let connection = await readAfterAuthentication();
+        if (!stillCurrent() || connection.state !== 'disconnected') return connectionMessage[connection.state];
 
-        const hadConnected = status.hadConnectedClient === true || this.everReady.size > 0;
+        const hadConnected = connection.hadConnected === true || this.everReady.size > 0;
         const launcher = this.opts.getLauncher?.(control) ?? this.opts;
         let browserState = await this.checkBrowserState(launcher);
         if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
@@ -307,18 +342,9 @@ export class UserBrowserBackend implements BrowserBackend {
             now() < reconnectDeadline
           ) {
             await sleep(500);
-            status = await control.bridge.status();
-            if (!status.ok || status.clients.some(c => c.connected || c.trusted === false)) {
-              if (status.ok) {
-                for (const c of status.clients) {
-                  if (c.connected) {
-                    this.everReady.add(c.id);
-                    this.lastFailedLaunchAt = null;
-                  }
-                }
-              }
-              return undefined;
-            }
+            if (!stillCurrent()) return undefined;
+            connection = await readAfterAuthentication();
+            if (connection.state !== 'disconnected') return connectionMessage[connection.state];
           }
           if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
           browserState = await this.checkBrowserState(launcher);
@@ -361,21 +387,22 @@ export class UserBrowserBackend implements BrowserBackend {
         await launchIfWanted();
         if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
 
-        const deadline = now() + (this.opts.startupWaitMs ?? 35_000);
+        const deadline = now() + startupWaitMs;
         while (stillCurrent() && this.connectedClients(control).length === 0 && now() < deadline) {
           await sleep(500);
-          await launchIfWanted();
-          if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
-          status = await control.bridge.status();
-          if (status.ok && status.clients.some(c => c.trusted === false)) return undefined;
-        }
-        if (launched && stillCurrent() && this.connectedClients(control).length === 0) {
-          const finalStatus = await control.bridge.status();
-          if (finalStatus.ok && !finalStatus.clients.some(c => c.connected || c.trusted === false)) {
-            this.lastFailedLaunchAt = now();
+          if (!stillCurrent()) return undefined;
+          connection = await readConnection();
+          if (connection.state === 'authenticating') continue;
+          if (connection.state !== 'disconnected') return connectionMessage[connection.state];
+          if (now() < deadline) {
+            await launchIfWanted();
+            if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
           }
         }
-        return undefined;
+        if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
+        connection = await readConnection();
+        if (launched && connection.state === 'disconnected') this.lastFailedLaunchAt = now();
+        return connectionMessage[connection.state];
       };
       state.promise = prepare().finally(() => { this.preparing = null; });
       this.preparing = state;
@@ -665,6 +692,7 @@ export class UserBrowserBackend implements BrowserBackend {
         ...(typeof execution === 'string' ? { execution } : {}),
         ...(job.clients ? { clients: job.clients } : {}),
         ...(job.reason ? { reason: job.reason } : {}),
+        ...(typeof job.cause === 'string' && CHROME_FAILURE_CAUSES.has(job.cause) ? { cause: job.cause } : {}),
       },
     };
   }
@@ -825,17 +853,15 @@ export class UserBrowserBackend implements BrowserBackend {
       });
     }
     let status = await control.bridge.status();
-    const deadline = (this.opts.now ?? Date.now)() + (this.opts.reconnectWaitMs ?? 8000);
-    if (status.ok) for (const c of status.clients) if (c.connected) this.everReady.add(c.id);
-    while (
-      status.ok &&
-      (status.hadConnectedClient === true || this.everReady.size > 0) &&
-      !status.clients.some((c) => c.connected || c.trusted === false) &&
-      (this.opts.now ?? Date.now)() < deadline
-    ) {
-      await sleep(500);
+    const now = this.opts.now ?? Date.now;
+    const deadline = now() + Math.min(this.opts.reconnectWaitMs ?? 2_000, 2_000);
+    while (status.ok && !this.disposed && now() < deadline) {
+      const connection = clientConnectionState(status.clients);
+      if (connection !== 'authenticating' && !(connection === 'disconnected' && this.preparing)) break;
+      await sleep(Math.min(250, deadline - now()));
       status = await control.bridge.status();
     }
+    if (status.ok) for (const c of status.clients) if (c.connected) this.everReady.add(c.id);
     if (!status.ok) {
       return actionOk(req.action, {
         ready: false,
@@ -858,7 +884,7 @@ export class UserBrowserBackend implements BrowserBackend {
         fullFeatures: extensionSupportsParity(c.version),
       }));
     const outdatedClients = clients.filter((c) => !c.fullFeatures);
-    const unpaired = clients.length === 0 && status.clients.some((c) => !c.trusted);
+    const unpaired = clientConnectionState(status.clients) === 'pairing-required';
     return actionOk(req.action, {
       ready: clients.length > 0,
       running: clients.length > 0,
@@ -1273,6 +1299,52 @@ export class UserBrowserBackend implements BrowserBackend {
           taskId,
         );
         return done(job);
+      }
+      case 'scroll': {
+        if (request.query) return unsupported(req.action, '语义元素查询(query)');
+        const scroll = resolveScrollDelta(request);
+        const directional = extensionAtLeast(
+          this.connectedClients(control).find((c) => c.id === record.clientId)?.version,
+          USER_BROWSER_DIRECTIONAL_SCROLL_VERSION,
+        );
+        const plainDefault = !request.ref && !request.selector
+          && scroll.deltaX === 0 && scroll.deltaY === DEFAULT_SCROLL_PIXELS;
+        if (!directional && !plainDefault) {
+          return actionFailed(
+            req.action,
+            `按方向、距离或指定区域滚动需要 Cindy 浏览器扩展 ${USER_BROWSER_DIRECTIONAL_SCROLL_VERSION} 或更新版本,当前扩展只能把整页向下滚动约 ${DEFAULT_SCROLL_PIXELS} 像素(不带参数的 scroll):请告知用户在扩展管理页更新或重新加载 Cindy 扩展;也可以改用 Cindy 专用浏览器(external),不要自行切换。`,
+            'BROWSER_RUNTIME_INVALID_REQUEST',
+          );
+        }
+        const job = await this.pageJob(
+          control,
+          record,
+          'scroll',
+          {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            direction: scroll.direction,
+            pixels: scroll.pixels,
+            deltaX: scroll.deltaX,
+            deltaY: scroll.deltaY,
+          },
+          taskId,
+        );
+        const position = job.scroll && typeof job.scroll === 'object' && !Array.isArray(job.scroll)
+          ? Object.fromEntries(Object.entries(job.scroll as Record<string, unknown>).filter(([key, value]) =>
+            (['x', 'y', 'maxX', 'maxY', 'movedX', 'movedY'].includes(key) && typeof value === 'number' && Number.isFinite(value))
+            || (['atTop', 'atBottom', 'atLeft', 'atRight'].includes(key) && typeof value === 'boolean')))
+          : {};
+        return done(job, {
+          direction: scroll.direction,
+          deltaX: scroll.deltaX,
+          deltaY: scroll.deltaY,
+          ...(typeof position.movedX === 'number' || typeof position.movedY === 'number'
+            ? { scrolled: (position.movedX ?? 0) !== 0 || (position.movedY ?? 0) !== 0 }
+            : {}),
+          ...(Object.keys(position).length ? { scroll: position } : {}),
+          ...(job.target === 'page' || job.target === 'element' ? { target: job.target } : {}),
+        });
       }
       case 'wait':
         return parity

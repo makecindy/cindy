@@ -17,7 +17,7 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceView } from '@cindy/device-link';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
@@ -126,7 +126,7 @@ function DeviceManagementContent() {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { getDeviceConnections } = useDeviceLink();
+  const { getDeviceConnections } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();

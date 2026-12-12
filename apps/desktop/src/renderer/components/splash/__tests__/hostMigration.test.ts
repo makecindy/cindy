@@ -60,6 +60,7 @@ it('cold main Splash reads the paused real backup before database installation a
   authContext.read.mockImplementation(() => ({ dataOwnerId: delegatedHostAuth.state?.dataOwnerId,
     dataOwnerGeneration: delegatedHostAuth.state?.ownerGeneration }));
   expect(delegatedHostAuth.state).toBeNull();
+  context.onTestFinished(() => { delegatedHostAuth.state = null; });
   let attachment = new AbortController();
   let attached: ReturnType<typeof createHostClient> | undefined;
   registerMigrationWindow({ handle: (k, v) => { handlers.set(k, v); } },
@@ -105,11 +106,11 @@ it('cold main Splash reads the paused real backup before database installation a
   delegatedHostAuth.state = await replacedRefresh;
   expect(readDelegatedMigrationScope(abandoned, instanceId)).toBe(false);
   delegatedHostAuth.state = null;
-  const started = performance.now();
   delegatedHostAuth.state = await refresh();
   expect(await window.electronAPI.localDb.migration.getStartupProgress()).toEqual(status.state);
-  const clock = vi.spyOn(performance, 'now').mockReturnValue(started + 5210);
-  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).rejects.toThrow(); } finally { clock.mockRestore(); }
+  const expiredAt = performance.now() + 5000;
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(expiredAt);
+  try { await expect(window.electronAPI.localDb.migration.getStartupProgress()).resolves.toEqual(status.state); } finally { clock.mockRestore(); }
   delegatedHostAuth.state = null;
   render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
   await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
@@ -143,9 +144,8 @@ it('cold main Splash reads the paused real backup before database installation a
     render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
     await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   }
-  await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 6000 });
-  expect(performance.now() - started).toBeGreaterThanOrEqual(4900);
-  expect(performance.now() - started).toBeLessThan(6100);
+  expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe(status.state.progress + '%');
+  expect(screen.getByTestId('splash-panel')).toBeTruthy();
   cleanup();
   const mirror = { dataOwnerId: abandoned.owner, ownerGeneration: abandoned.generation,
     realm: abandoned.realm, isAuthenticated: true } as NonNullable<typeof delegatedHostAuth.state>;

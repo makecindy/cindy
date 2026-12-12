@@ -26,7 +26,7 @@ export function RecordingPreview({ document: clip, bridge }: { document: Recordi
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
-    const next = URL.createObjectURL(new Blob([clip.bytes], { type: clip.format === 'gif' ? 'image/gif' : 'video/webm' }));
+    const next = URL.createObjectURL(new Blob([clip.bytes], { type: clip.format === 'gif' ? 'image/gif' : 'video/mp4' }));
     setUrl(next);
     return () => URL.revokeObjectURL(next);
   }, [clip]);
@@ -74,7 +74,7 @@ export function RecordingPreview({ document: clip, bridge }: { document: Recordi
   }
   return <div className="flex h-screen flex-col bg-[var(--surface)] text-[var(--text-primary)]">
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-3 [-webkit-app-region:drag] [&_button]:[-webkit-app-region:no-drag]">
-      <span className="text-12">{t('regionScreenshot.live.preview')} · {clip.format === 'gif' ? 'GIF' : 'WebM'}</span>
+      <span className="text-12">{t('regionScreenshot.live.preview')} · {clip.format === 'gif' ? 'GIF' : 'MP4'}</span>
       <span className="flex-1" />
       <Tip text={t('titleBar.minimize')} side="bottom"><Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" aria-label={t('titleBar.minimize')} onClick={() => bridge.minimize(clip.token)}><Minus size={14} /></Button></Tip>
       <Tip text={t('titleBar.close')} side="bottom"><Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0" disabled={saving} aria-label={t('titleBar.close')} onClick={() => bridge.close(clip.token)}><X size={14} /></Button></Tip>

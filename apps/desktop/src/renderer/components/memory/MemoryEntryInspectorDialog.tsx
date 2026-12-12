@@ -172,11 +172,10 @@ export function MemoryEntryInspectorDialog({
       : request.scope === 'project'
         ? t('bots.learning.memoryScopeProject')
         : t('settings.memory.entries.title');
-  const subtitle = loaded?.scope
-    ? scopeSubtitle(loaded.scope)
-    : request.deviceId
-      ? t('settings.memory.entries.remoteScopeNote')
-      : null;
+  const subtitle = [
+    request.deviceId ? t('settings.memory.entries.remoteScopeNote') : null,
+    scopeSubtitle(loaded?.scope ?? null),
+  ].filter(Boolean).join(' · ');
 
   return (
     <Dialog.Root
