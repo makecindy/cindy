@@ -30,7 +30,7 @@ import {
   localMakerDeltaBatcher,
 } from './localDeltaBroadcast.js';
 import { bindSessionUsageAccount } from '../usage/sessionUsageOwner.js';
-import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt } from './contextRecoveryAssembly.js';
+import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, clearNativeSessionRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt } from './contextRecoveryAssembly.js';
 import { desktopContextRecoveryAbortSignal } from './contextRecoveryAssembly.desktop.js';
 import { createSessionContextWindowBudgetReconcile } from './sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
@@ -813,6 +813,7 @@ import {
   touchUserSendInDb,
   captureSessionRecycleScope,
   clearSessionContextInDb,
+  clearUnusedNativeSessionInDb,
   createSessionRemoteHostIdReader,
   getSessionRowSnapshot,
   getSessionFsSnapshot,
@@ -23334,6 +23335,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createId: (...args) => createId(...args),
       log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
     }, sessionId, handoff, meta, signal),
+    clearNativeSession: (sessionId, expectedClearedAt, expectedSdkSessionId, signal) => clearNativeSessionRecoveryWithPorts({
+      captureDataOwnerBroadcastScope: (...args) => captureDataOwnerBroadcastScope(...args),
+      getCurrentDbClientSnapshot: (...args) => getCurrentDbClientSnapshot(...args),
+      isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
+      clearUnusedNativeSessionInDb: (...args) => clearUnusedNativeSessionInDb(...args),
+      broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
+    }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
     setPendingHandoff: (sessionId, handoff, expectedGeneration) =>
       agentHandoffPending.set(sessionId, handoff, expectedGeneration),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
@@ -24696,6 +24704,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         getAgentIslandService()?.releaseSilentTurnHold(sessionId);
       }
       interruptedTurnAutoResumeHooks.onRejectedUserTurn(sessionId, item);
+    },
+    onUndispatchedInputFailure: (sessionId, item, error, location) => {
+      if (item.origin?.kind !== 'orca' || item.orcaReportDelivery) return;
+      void orcaTeamServiceForEvents?.handleWorkerRejectedInput({
+        sessionId,
+        clientId: item.clientId,
+        error,
+        location,
+      }).catch(() => {
+        log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId: item.clientId });
+      });
     },
     persistTerminalSendError: (sessionId, message, attemptToken) => {
       if (attemptToken !== undefined) {

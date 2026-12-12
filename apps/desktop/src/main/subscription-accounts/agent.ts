@@ -651,7 +651,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 stopped = true;
               } else if (error instanceof AgentStartupCleanupPendingError)
                 void error.whenStopped.then(release, () => {});
-              if (!stopped || !switchable || current.pinned || options.resumeSessionId) throw failure;
+              if (!stopped || !switchable || options.resumeSessionId || (current.pinned && imported !== undefined)) throw failure;
               tried.add(current.accountId);
               lastFailure = failure;
             }

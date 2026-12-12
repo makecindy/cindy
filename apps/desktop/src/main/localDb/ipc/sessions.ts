@@ -58,6 +58,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 
+import { clearUnusedNativeSessionInDrizzle } from '../contextRebuildPersistence.js';
 import { getDbClient } from '../client/current';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
@@ -1093,6 +1094,20 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
     );
     broadcastSubagentRunsInvalidated(sessionId, ownerScope);
   }
+}
+
+export async function clearUnusedNativeSessionInDb(
+  sessionId: string,
+  expectedClearedAt: number | null,
+  expectedSdkSessionId: string,
+): Promise<{ updatedAt: number }> {
+  invalidateSessionGetFlight(sessionId);
+  return clearUnusedNativeSessionInDrizzle(
+    getDbClient().drizzle,
+    sessionId,
+    expectedClearedAt,
+    expectedSdkSessionId,
+  );
 }
 
 let registeredSessionIpcOpts: RegisterSessionIpcOpts = {};
