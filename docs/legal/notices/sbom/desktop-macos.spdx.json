@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/3620d12ec0e2c1625925695041e54ce9e42c3d75c2d6422155295f4ac6766c80",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/4afc4b56165c001d681807db2f5f895f9076a95d1ae2f7b19b658f30df8c46eb",
   "creationInfo": {
-    "created": "2026-12-11T05:14:06Z",
+    "created": "2026-12-11T22:37:00Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -223,8 +223,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-c1ceca2f2838f34b",
-      "versionInfo": "1.9.0",
+      "SPDXID": "SPDXRef-Package-9d266d022875106a",
+      "versionInfo": "1.9.1",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2377,8 +2377,8 @@
     },
     {
       "name": "@napi-rs/canvas",
-      "SPDXID": "SPDXRef-Package-dee8902d5acaddd6",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-d65a8e6230b2cbe6",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2388,14 +2388,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas@1.2.1"
         }
       ]
     },
     {
       "name": "@napi-rs/canvas-darwin-arm64",
-      "SPDXID": "SPDXRef-Package-fa2bcd8090d745ab",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-87642e84e7788d2e",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2405,14 +2405,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-arm64@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-arm64@1.2.1"
         }
       ]
     },
     {
       "name": "@napi-rs/canvas-darwin-x64",
-      "SPDXID": "SPDXRef-Package-39978a015654477b",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-e595cef74253cc5b",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -2422,7 +2422,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-x64@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas-darwin-x64@1.2.1"
         }
       ]
     },
@@ -12985,8 +12985,8 @@
     },
     {
       "name": "pdfjs-dist",
-      "SPDXID": "SPDXRef-Package-055ffab7d4480e98",
-      "versionInfo": "5.7.284",
+      "SPDXID": "SPDXRef-Package-140a0785e9e4d248",
+      "versionInfo": "6.5.438",
       "downloadLocation": "https://github.com/mozilla/pdf.js",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -12996,7 +12996,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/pdfjs-dist@5.7.284"
+          "referenceLocator": "pkg:npm/pdfjs-dist@6.5.438"
         }
       ]
     },
@@ -15245,6 +15245,40 @@
       ]
     },
     {
+      "name": "tldts",
+      "SPDXID": "SPDXRef-Package-7e33590445e3b581",
+      "versionInfo": "6.1.86",
+      "downloadLocation": "https://github.com/remusao/tldts",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/tldts@6.1.86"
+        }
+      ]
+    },
+    {
+      "name": "tldts-core",
+      "SPDXID": "SPDXRef-Package-6d2598709888bd72",
+      "versionInfo": "6.1.86",
+      "downloadLocation": "https://github.com/remusao/tldts",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/tldts-core@6.1.86"
+        }
+      ]
+    },
+    {
       "name": "tmp",
       "SPDXID": "SPDXRef-Package-b335f2d01d3ed9cf",
       "versionInfo": "0.2.7",
@@ -16527,7 +16561,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c1ceca2f2838f34b"
+      "relatedSpdxElement": "SPDXRef-Package-9d266d022875106a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -17177,17 +17211,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-dee8902d5acaddd6"
+      "relatedSpdxElement": "SPDXRef-Package-d65a8e6230b2cbe6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fa2bcd8090d745ab"
+      "relatedSpdxElement": "SPDXRef-Package-87642e84e7788d2e"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-39978a015654477b"
+      "relatedSpdxElement": "SPDXRef-Package-e595cef74253cc5b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20297,7 +20331,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-055ffab7d4480e98"
+      "relatedSpdxElement": "SPDXRef-Package-140a0785e9e4d248"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20958,6 +20992,16 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-77af2120b7718f8b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-7e33590445e3b581"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-6d2598709888bd72"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

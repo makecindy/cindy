@@ -61,6 +61,7 @@ interface PluginTaskTeamDeps<Workspace extends WorkspaceView> extends PluginTask
   readWorkerCompletion(snapshot: CurrentDbClientSnapshot, sessionId: string, status: string): Promise<{
     row?: WorkerSessionRow;
     completedAt: number | null;
+    failedAt?: number | null;
     status: string;
   }>;
   getSession(sessionId: string): {
@@ -406,7 +407,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     readPluginSessionMessageRows(db, sessionIds),
   ]);
   const workers = await Promise.all(team.workers.map(async (worker) => {
-    const { row, completedAt, status } = await deps.readWorkerCompletion(snapshot, worker.session_id, worker.status);
+    const { row, completedAt, failedAt, status } = await deps.readWorkerCompletion(snapshot, worker.session_id, worker.status);
     const [firstInput] = await db.select({ at: messages.createdAt }).from(messages)
       .where(and(eq(messages.sessionId, worker.session_id), eq(messages.role, 'user'), isNull(messages.rewindAt)))
       .orderBy(asc(messages.createdAt)).limit(1);
@@ -444,6 +445,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       providerId: row?.providerId,
       fastMode: row?.fastMode,
       completedAt,
+      ...(failedAt !== undefined ? { failedAt } : {}),
     };
   }));
   assertAccountCurrent();
