@@ -738,7 +738,7 @@ describe('WaylandGlobalShortcutsService', () => {
       XDG_CURRENT_DESKTOP: 'KDE',
       XDG_SESSION_TYPE: 'wayland',
       WAYLAND_DISPLAY: 'wayland-0',
-      OPENAI_API_KEY: 'sk-secret-do-not-leak',
+      OPENAI_API_KEY: 'fake-openai-key-must-not-leak',
       CINDY_ACCESS_TOKEN: 'secret-token',
     });
     expect(env.XDG_CURRENT_DESKTOP).toBe('KDE');
