@@ -1,0 +1,191 @@
+import test from 'node:test';
+import { createHostServer } from '../server.mjs';
+import { createWebAuth } from '../web-auth.mjs';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rename, rm, symlink } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { getHostDocumentLifetime, captureWritableGrant } from './document-lifetime.ts';
+import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
+
+const writable = 'maker:set-writable-dirs';
+const lock = 'maker:input:set-edit-lock';
+const owner = { dataOwnerId: 'one', ownerGeneration: 2 };
+function fixture(t, liveTime = false) {
+  let current = owner;
+  let time = Date.now();
+  const held = new Set();
+  const effects = [];
+  let beforeApply = () => {};
+  const makeEntry = channel => ({ channel, sender: 'trusted-app-renderer', contractVersion: 1, audience: ['local'],
+    access: 'write', params: [{ type: 'string' }, { type: 'json' }], result: { type: 'boolean' } });
+  const entries = [makeEntry(writable), makeEntry(lock)];
+  const route = createHostIpcRoute({ instanceId: 'host', entries, now: () => liveTime ? Date.now() : time, readOwnerStamp: () => current,
+    assertWritable() {}, bindings: {
+      [lock]: ([id], ctx) => {
+        const signal = getHostDocumentLifetime(ctx);
+        held.add(id);
+        signal.addEventListener('abort', () => held.delete(id), { once: true });
+        return true;
+      },
+      [writable]: async ([id, dirs], ctx) => {
+        const grant = captureWritableGrant(ctx, id, { retained: [], workingDir: undefined,
+          async apply(next, check) { await beforeApply(); check(); effects.push([...next]); },
+          async persist(next, check) { check(); assert.deepEqual(next, dirs); },
+          async terminate() { assert.fail('Unexpected termination'); },
+        });
+        await grant.apply(dirs, () => {});
+        await grant.persist(dirs, () => {});
+        return true;
+      },
+    } });
+  const call = (document, channel, body, trustedNativeClient = true) => route.handle({
+    channel, caller: 'local-api:host', trustedNativeClient, headers: { 'x-cindy-host-instance': 'host',
+      'x-cindy-ipc-document': document,
+      'x-cindy-ipc-contract': hostIpcFingerprint(makeEntry(channel)) }, body: { owner: current, ...body },
+  });
+  const control = (doc, operation, extra = {}) => call(doc, DOCUMENT_LIFETIME_CONTROL, { operation, ...extra });
+  const scopes = new Set();
+  t.after(async () => { for (const doc of scopes) await control(doc, 'retire'); });
+  async function open(doc) {
+    scopes.add(doc);
+    const reply = await control(doc, 'open', { born: time });
+    assert.equal(reply.status, 200);
+    return reply.body.result;
+  }
+  return { route, entries, open, control, call, held, effects, now: () => time, advance: ms => { time += ms; },
+    switchOwner: stamp => { current = stamp; }, beforeApply: f => { beforeApply = f; },
+    use: (doc, ticket, selection, dirs = [selection.root.path], trusted = true) =>
+      call(doc, writable, { args: ['task', dirs], documentTicket: ticket, writableSelections: [selection] }, trusted) };
+}
+
+async function picked(t, document = 'page') {
+  const root = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'picker-lifetime-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = path.join(root, 'selected');
+  await mkdir(directory);
+  const scope = { owner, instance: 'host', sessionId: 'task', document };
+  const signal = new AbortController().signal;
+  await recordClientDirectorySelection(scope, signal, directory);
+  const [selection] = takeClientDirectorySelections(scope, signal, [directory]);
+  return { root, directory, selection };
+}
+
+test('retirement releases only its own document lock and rejects in-flight registration and renewal', async t => {
+  const f = fixture(t);
+  const a = await f.open('a'), b = await f.open('b');
+  const take = (doc, ticket) => f.call(doc, lock, { args: [doc, true], documentTicket: ticket });
+  assert.equal((await take('a', a)).status, 200);
+  assert.equal((await take('b', b)).status, 200);
+  assert.equal((await f.control('a', 'retire')).status, 200);
+  assert.deepEqual([...f.held], ['b']);
+  assert.equal((await take('a', a)).status, 403);
+  assert.equal((await f.control('a', 'renew', { ticket: a, sent: f.now() })).status, 403);
+  f.advance(4 * DOCUMENT_LIFETIME_MS);
+  assert.equal((await f.control('a', 'open', { born: f.now() })).status, 403);
+  await f.control('late', 'retire');
+  assert.equal((await f.control('late', 'open', { born: f.now() })).status, 403);
+});
+
+test('expired documents release locks without another request and cannot be renewed', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  const born = f.now();
+  const ticket = await f.open('a');
+  await f.call('a', lock, { args: ['task', true], documentTicket: ticket });
+  assert.deepEqual([...f.held], ['task']);
+  f.advance(DOCUMENT_LIFETIME_MS / 2);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+  assert.equal((await f.control('a', 'renew', { ticket, sent: f.now() })).status, 200);
+  f.advance(DOCUMENT_LIFETIME_MS / 2);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+  assert.deepEqual([...f.held], ['task']);
+  f.advance(DOCUMENT_LIFETIME_MS / 2);
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 2);
+  assert.equal(f.held.size, 0);
+  assert.equal((await f.control('a', 'renew', { ticket, sent: f.now() })).status, 403);
+  assert.equal((await f.control('a', 'open', { born })).status, 403);
+});
+
+test('one native selection authorizes exactly one write on its own document, session, instance and owner', async t => {
+  const { directory, selection } = await picked(t);
+  const f = fixture(t);
+  const ticket = await f.open('page'), other = await f.open('other');
+  assert.equal((await f.use('other', other, selection)).status, 403);
+  f.switchOwner({ ...owner, ownerGeneration: 3 });
+  const changed = await f.open('page');
+  assert.equal((await f.use('page', changed, selection)).status, 403);
+  f.switchOwner(owner);
+  for (const bad of [{ ...selection, sessionId: 'other' }, { ...selection, instance: 'other' },
+    { ...selection, owner: { dataOwnerId: 'two', ownerGeneration: 2 } }, { ...selection, root: { path: directory } }])
+    assert.equal((await f.use('page', ticket, bad)).status, 403);
+  assert.equal((await f.use('page', ticket, selection, [directory + 'other'])).status, 403);
+  assert.equal((await f.use('page', ticket, selection, [directory], false)).status, 403);
+  assert.equal((await f.use('page', ticket, selection)).status, 200);
+  assert.equal((await f.use('page', ticket, selection)).status, 403);
+  assert.deepEqual(f.effects, [[directory]]);
+});
+
+test('replacement of a selected directory before the final write rejects even a link to the original inode', async t => {
+  const { directory, selection } = await picked(t);
+  const f = fixture(t);
+  const ticket = await f.open('page');
+  f.beforeApply(async () => {
+    await rename(directory, directory + '-original');
+    await symlink(directory + '-original', directory, 'junction');
+  });
+  const result = await f.use('page', ticket, selection);
+  assert.equal(result.status, 403);
+  assert.equal(f.effects.length, 0);
+});
+
+test('selection expiry and document retirement between capture and application perform zero writes', async t => {
+  for (const reason of ['retire', 'expiry']) {
+    const { selection } = await picked(t, reason);
+    const f = fixture(t);
+    const ticket = await f.open(reason);
+    if (reason === 'expiry') selection.expiresAt = f.now() + 20;
+    let admitted = 0;
+    f.beforeApply(async () => {
+      admitted++;
+      if (reason === 'retire') assert.equal((await f.control(reason, 'retire')).status, 200);
+      else f.advance(21);
+    });
+    assert.equal((await f.use(reason, ticket, selection)).status, 403);
+    assert.deepEqual([admitted, f.effects.length], [1, 0]);
+  }
+});
+
+test('native HTTP forwards the picker proof while browser-origin HTTP cannot submit or retire it', async t => {
+  const f = fixture(t, true);
+  const server = createHostServer({ instanceId: 'host', token: 'picker-fixture', webAuth: createWebAuth(),
+    ipcRoute: f.route, isOwnerReady: () => true, probe: () => ({ runtime: { state: 'ready' } }) });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const posts = [];
+  const retired = Promise.withResolvers();
+  const proxy = createHostIpcProxy({ baseUrl, instanceId: 'host', token: 'picker-fixture',
+    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    fetch(url, init) {
+      if (String(url).endsWith(encodeURIComponent(writable))) posts.push(init);
+      const response = fetch(url, init);
+      if (JSON.parse(init.body)?.operation === 'retire') response.then(retired.resolve, retired.reject);
+      return response;
+    } });
+  const { directory } = await picked(t);
+  const doc = { id: 'http-page', signal: new AbortController().signal };
+  await recordClientDirectorySelection({ owner, instance: 'host', document: doc.id, sessionId: 'task' }, doc.signal, directory);
+  await proxy.invoke(f.entries[0], ['task', [directory]], doc);
+  const spoof = { ...posts[0], headers: { ...posts[0].headers, origin: 'http://localhost' } };
+  assert.equal((await fetch(baseUrl + '/api/ipc/' + encodeURIComponent(writable), spoof)).status, 403);
+  assert.equal((await fetch(baseUrl + '/api/ipc/' + encodeURIComponent(DOCUMENT_LIFETIME_CONTROL),
+    { ...spoof, body: JSON.stringify({ owner, operation: 'retire' }) })).status, 403);
+  assert.deepEqual(f.effects, [[directory]]);
+  proxy.retireDocument(doc.id);
+  assert.equal((await retired.promise).status, 200);
+});
