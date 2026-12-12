@@ -1258,6 +1258,21 @@ async function probeProcessIdentity(
   }
 }
 
+const missingWmicByRunner = new WeakMap<ExecFileRunner, Set<string>>();
+
+function isMissingWmicRecorded(runCommand: ExecFileRunner, wmic: string): boolean {
+  return missingWmicByRunner.get(runCommand)?.has(wmic) ?? false;
+}
+
+function recordMissingWmic(runCommand: ExecFileRunner, wmic: string): void {
+  let missing = missingWmicByRunner.get(runCommand);
+  if (!missing) {
+    missing = new Set<string>();
+    missingWmicByRunner.set(runCommand, missing);
+  }
+  missing.add(wmic);
+}
+
 async function readWindowsIdentityWithPowershell(
   pid: number,
   runCommand: ExecFileRunner,
@@ -1266,8 +1281,10 @@ async function readWindowsIdentityWithPowershell(
     const powershell = `${process.env.SystemRoot ?? 'C:\\Windows'}`
       + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
     const script =
-      `$p = Get-CimInstance Win32_Process -Filter \"ProcessId = ${pid}\" -ErrorAction Stop; `
-      + `if ($null -eq $p) { 'MISSING' } else { $p.CreationDate.ToUniversalTime().Ticks }`;
+      `try { [System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToUniversalTime().Ticks } `
+      + `catch [System.ArgumentException], [System.InvalidOperationException] { 'MISSING' } `
+      + `catch { $p = Get-CimInstance Win32_Process -Filter \"ProcessId = ${pid}\" -ErrorAction Stop; `
+      + `if ($null -eq $p) { 'MISSING' } else { $p.CreationDate.ToUniversalTime().Ticks } }`;
     const { stdout } = await runCommand(
       powershell,
       ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
@@ -1288,8 +1305,20 @@ async function readWindowsIdentityWithWmic(
   pid: number,
   runCommand: ExecFileRunner,
 ): Promise<ProcessIdentityProbe> {
+  const wmic = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\wbem\\WMIC.exe`;
+  if (isMissingWmicRecorded(runCommand, wmic)) {
+    return { status: 'unavailable' };
+  }
+  if (runCommand === execFileAsync) {
+    try {
+      if (!fsSync.existsSync(wmic)) {
+        recordMissingWmic(runCommand, wmic);
+        return { status: 'unavailable' };
+      }
+    } catch {
+    }
+  }
   try {
-    const wmic = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\wbem\\WMIC.exe`;
     const { stdout } = await runCommand(
       wmic,
       ['process', 'where', `ProcessId=${pid}`, 'get', 'CreationDate', '/value'],
@@ -1315,7 +1344,10 @@ async function readWindowsIdentityWithWmic(
     );
     const identity = processIdentityFromStartMs(localMs - offsetMinutes * 60_000);
     return identity ? { status: 'found', identity } : { status: 'unavailable' };
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      recordMissingWmic(runCommand, wmic);
+    }
     return { status: 'unavailable' };
   }
 }
