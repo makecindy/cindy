@@ -1169,6 +1169,61 @@ describe('接管陈旧锁', () => {
     ).resolves.toEqual({ status: 'unavailable' });
   });
 
+  it('handles missing WMIC.exe ENOENT gracefully and skips repeated WMIC spawns', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const invokedFiles: string[] = [];
+      const runner = vi.fn(async (file: string) => {
+        invokedFiles.push(file);
+        if (file.toLowerCase().endsWith('wmic.exe')) {
+          throw Object.assign(new Error('spawn WMIC.exe ENOENT'), { code: 'ENOENT' });
+        }
+        throw new Error('powershell timed out');
+      });
+
+      await expect(__testing.probeProcessIdentity(123, runner)).resolves.toEqual({
+        status: 'unavailable',
+      });
+      await expect(__testing.probeProcessIdentity(456, runner)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      const wmicCalls = invokedFiles.filter((file) => file.toLowerCase().endsWith('wmic.exe'));
+      const powershellCalls = invokedFiles.filter((file) => file.toLowerCase().endsWith('powershell.exe'));
+      expect(powershellCalls).toHaveLength(2);
+      expect(wmicCalls).toHaveLength(1);
+
+      const selfIdentity = await __testing.readProcessIdentity(process.pid, runner);
+      expect(selfIdentity?.startedAtMs).toEqual(expect.any(Number));
+      expect(selfIdentity?.key).toMatch(/^start-ms:\d+$/);
+      expect(invokedFiles.filter((file) => file.toLowerCase().endsWith('wmic.exe'))).toHaveLength(1);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
+
+  it('parses Windows PowerShell ticks and uses Process.GetProcessById with Get-CimInstance fallback', async () => {
+    const expectedMs = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const ticks = Math.round((expectedMs + 62_135_596_800_000) * 10_000);
+    const seenArgs: string[][] = [];
+    const probe = await __testing.readWindowsIdentityWithPowershell(
+      4242,
+      async (_file, args) => {
+        seenArgs.push(args);
+        return { stdout: `${ticks}\r\n` };
+      },
+    );
+
+    expect(probe).toEqual({
+      status: 'found',
+      identity: { key: `start-ms:${expectedMs}`, startedAtMs: expectedMs },
+    });
+    const script = seenArgs[0]?.at(-1) ?? '';
+    expect(script).toContain('[System.Diagnostics.Process]::GetProcessById(4242)');
+    expect(script).toContain('Get-CimInstance Win32_Process -Filter "ProcessId = 4242"');
+  });
+
   it('retries transient empty-directory removal without recursive deletion', async () => {
     const gateDir = path.join(dir, 'lock.reclaim.d');
     await fsp.mkdir(gateDir);
