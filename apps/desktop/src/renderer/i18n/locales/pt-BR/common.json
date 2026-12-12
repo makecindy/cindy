@@ -3486,12 +3486,12 @@
         "dbSlimmingToastCompleted": "Limpeza do banco de dados concluída; {{size}} liberados",
         "dbSlimmingHistoryCleared": "O histórico foi limpo",
         "dbSlimmingFailure": {
-          "backup-failed": "Não foi possível criar ou manter o backup do banco de dados. Nenhum histórico foi limpo.",
-          "cleanup-failed": "A limpeza do banco de dados não foi concluída. O banco de dados original permanece inalterado.",
+          "backup-failed": "Não foi possível criar ou manter o backup do banco de dados.",
+          "cleanup-failed": "A limpeza do banco de dados não foi concluída.",
           "database-in-use": "Outra instância está usando o banco de dados, por isso a limpeza não foi executada.",
           "insufficient-space": "Não havia espaço em disco suficiente para limpar o banco de dados.",
-          "integrity-check-failed": "A verificação de integridade do banco de dados falhou. O banco de dados original foi restaurado.",
-          "replacement-failed": "Não foi possível instalar o banco de dados compactado. O banco de dados original foi restaurado.",
+          "integrity-check-failed": "A verificação de integridade do banco de dados falhou.",
+          "replacement-failed": "Não foi possível instalar o banco de dados compactado.",
           "recovery-failed": "A recuperação do banco de dados falhou. O Cindy interrompeu a abertura do banco de dados para proteger os dados originais.",
           "unknown": "A limpeza do banco de dados não foi concluída. Tente novamente."
         },

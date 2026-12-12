@@ -12,12 +12,15 @@ import {
   estimateDbFilesBytes,
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
+import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
+import { DbSlimmingWorkerPreReplacementError } from '../dbSlimmingWorkerClient';
 import { sessions } from '../schema';
 import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
   adoptDbSlimmingBackup,
   dbSlimmingRequestPath,
   readDbSlimmingRequest,
+  readDbSlimmingResult,
   type DbSlimmingRequestRecord,
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
@@ -254,9 +257,12 @@ function createLegacyCleanupFixture(): void {
 
 function createMarkerDatabase(filePath: string, marker: string): void {
   const db = createBetterSqliteDatabase(filePath);
-  db.exec('CREATE TABLE marker (value TEXT NOT NULL)');
-  db.prepare('INSERT INTO marker (value) VALUES (?)').run(marker);
-  db.close();
+  try {
+    db.exec('CREATE TABLE marker (value TEXT NOT NULL)');
+    db.prepare('INSERT INTO marker (value) VALUES (?)').run(marker);
+  } finally {
+    db.close();
+  }
 }
 
 function readMarker(filePath: string): string {
@@ -266,6 +272,13 @@ function readMarker(filePath: string): string {
   } finally {
     db.close();
   }
+}
+
+async function expectDiskFailure(pending: DbSlimmingRequestRecord, reason: string, restored: boolean, ready = true) {
+  const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+  expect(outcome.originalDatabaseReady).toBe(ready);
+  expect(outcome.result).toMatchObject({ status: 'failed', reason, originalDatabaseRestored: restored });
+  expect(readDbSlimmingResult(tmpDir)).toEqual(outcome.result);
 }
 
 describe('runDbSlimmingMaintenance', () => {
@@ -1055,7 +1068,7 @@ describe('runDbSlimmingMaintenance', () => {
     expect(firstOutcome.result).toMatchObject({
       status: 'failed',
       reason: 'cleanup-failed',
-      originalDatabaseRestored: true,
+      originalDatabaseRestored: false,
     });
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
     expect(fs.existsSync(workPath)).toBe(true);
@@ -1073,6 +1086,29 @@ describe('runDbSlimmingMaintenance', () => {
     expect(secondOutcome.result.status).toBe('completed');
     expect(fs.existsSync(workPath)).toBe(false);
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
+  it.each(['current', 'legacy'])('requires explicit restoration evidence for an untouched original on retry (%s)', async format => {
+    createCleanupFixture();
+    const pending = request();
+    writeDbSlimmingRequest(tmpDir, pending);
+    const bytes = fs.readFileSync(dbFilePath);
+    const prefix = dbFilePath + '.slimming-' + pending.id;
+    const first = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir, dbFilePath, request: pending, log,
+      beforeReplacement: async () => {
+        fs.mkdirSync(prefix + '.rollback');
+        fs.mkdirSync(prefix + '.work.vacuum');
+      },
+    });
+    expect(first).toMatchObject({ originalDatabaseReady: true, result: { reason: 'replacement-failed', originalDatabaseRestored: false } });
+    const retry = readDbSlimmingRequest(tmpDir)!;
+    expect(retry.phase).toBe('rollback-completed');
+    for (const suffix of ['.rollback', '.work.vacuum']) fs.rmdirSync(prefix + suffix);
+    if (format === 'legacy') writeDbSlimmingRequest(tmpDir, request({ phase: retry.phase, rollbackFailureReason: 'replacement-failed' }));
+    await expectDiskFailure(readDbSlimmingRequest(tmpDir)!, 'replacement-failed', false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(fs.readFileSync(dbFilePath).equals(bytes)).toBe(true);
   });
 
   it('fails closed when the scheduled source database is missing', async () => {
@@ -1146,6 +1182,8 @@ describe('runDbSlimmingMaintenance', () => {
     });
 
     expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+    expect(outcome.result).toMatchObject({ originalDatabaseRestored: false });
+    expect(readDbSlimmingResult(tmpDir)).toEqual(outcome.result);
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
     expect(readMarker(dbFilePath)).toBe('kept');
     expect(fs.existsSync(rollback)).toBe(false);
@@ -1164,6 +1202,8 @@ describe('runDbSlimmingMaintenance', () => {
     writeDbSlimmingRequest(tmpDir, pending);
     const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
     expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+    expect(outcome.result).toMatchObject({ originalDatabaseRestored: true });
+    expect(readDbSlimmingResult(tmpDir)).toEqual(outcome.result);
     expect(readMarker(dbFilePath)).toBe('original');
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });
@@ -1186,6 +1226,70 @@ describe('runDbSlimmingMaintenance', () => {
       expect(readDbSlimmingRequest(tmpDir)).toBeNull();
     },
   );
+
+  it('reports a committed replacement accurately when its retained backup fails validation', async () => {
+    createMarkerDatabase(dbFilePath, 'committed-replacement');
+    const pending = request({ phase: 'committed', backupEnabled: true });
+    fs.writeFileSync(dbFilePath + '.slimming-backup', 'damaged backup');
+    await expectDiskFailure(pending, 'backup-failed', false);
+    expect(readMarker(dbFilePath)).toBe('committed-replacement');
+  });
+
+  it('does not report restoration when the original fails verification after it was moved back', async () => {
+    createMarkerDatabase(dbFilePath, 'replacement');
+    const pending = request({
+      phase: 'replacement-installed', backupEnabled: true,
+      backupDirectory: path.join(tmpDir, 'offline'), backupDirectoryIdentity: '1:1',
+    });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    fs.writeFileSync(rollback, 'damaged original');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    await expectDiskFailure(pending, 'recovery-failed', false, false);
+    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('damaged original');
+    expect(readMarker(dbFilePath + '.slimming-' + pending.id + '.work')).toBe('replacement');
+
+    writeDbSlimmingResult(tmpDir, {
+      id: pending.id, ownerId: pending.ownerId, archiveAgeMonths: pending.archiveAgeMonths,
+      finishedAt: 3_000, status: 'failed', reason: 'replacement-failed', originalDatabaseRestored: true,
+    });
+    await expectDiskFailure(readDbSlimmingRequest(tmpDir)!, 'recovery-failed', false, false);
+    expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ phase: 'rollback-completed' });
+  });
+
+  it.each([['swap-prepared', false], ['scheduled', false], ['scheduled', true]] as const)('preserves the sole rollback database when a %s worker exits (live=%s)', async (phase, live) => {
+    const pending = request({ phase });
+    writeDbSlimmingRequest(tmpDir, pending);
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    const work = dbFilePath + '.slimming-' + pending.id + '.work';
+    if (live) createMarkerDatabase(dbFilePath, 'uncommitted replacement');
+    createMarkerDatabase(rollback, 'only original');
+    createMarkerDatabase(work, 'replacement');
+    const outcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir, dbFilePath, ownerId: pending.ownerId, leaseKind: 'writer', log, loadVectorExtension: () => false,
+      runMaintenance: async () => { throw new DbSlimmingWorkerPreReplacementError('worker exited'); },
+    });
+    expect([rollback, work].map(file => fs.existsSync(file))).toEqual([true, true]);
+    expect(readDbSlimmingRequest(tmpDir)).toEqual(pending);
+    expect(outcome).toMatchObject({ originalDatabaseReady: false, result: { reason: 'recovery-failed', originalDatabaseRestored: false } });
+    expect(fs.existsSync(dbFilePath)).toBe(live);
+    expect([readMarker(rollback), readMarker(work)]).toEqual(['only original', 'replacement']);
+  });
+
+  it('retains verified restoration across a rescheduled recovery', async () => {
+    const pending = request({ phase: 'swap-prepared', backupEnabled: true, backupDirectory: path.join(tmpDir, 'offline') });
+    const prefix = dbFilePath + '.slimming-' + pending.id;
+    createMarkerDatabase(prefix + '.rollback', 'original');
+    createMarkerDatabase(prefix + '.work', 'replacement');
+    fs.mkdirSync(prefix + '.work.vacuum');
+    writeDbSlimmingRequest(tmpDir, pending);
+    for (const phase of ['swap-prepared', 'scheduled']) {
+      const recovered = readDbSlimmingRequest(tmpDir)!;
+      expect(recovered.phase).toBe(phase);
+      await expectDiskFailure(recovered, 'backup-failed', true);
+      expect(readMarker(dbFilePath)).toBe('original');
+    }
+  });
 
   it('rebuilds a missing result after the commit marker is durable', async () => {
     createMarkerDatabase(dbFilePath, 'committed-replacement');

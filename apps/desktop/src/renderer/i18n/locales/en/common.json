@@ -3438,12 +3438,12 @@
         "dbSlimmingToastCompleted": "Database cleanup complete; freed {{size}}",
         "dbSlimmingHistoryCleared": "History has been cleared",
         "dbSlimmingFailure": {
-          "backup-failed": "The database backup could not be created or retained. No history was cleaned.",
-          "cleanup-failed": "Database cleanup did not finish. The original database is unchanged.",
+          "backup-failed": "The database backup could not be created or retained.",
+          "cleanup-failed": "Database cleanup did not finish.",
           "database-in-use": "Another instance is using the database, so cleanup was not run.",
           "insufficient-space": "There was not enough disk space to clean up the database.",
-          "integrity-check-failed": "The database integrity check failed. The original database was restored.",
-          "replacement-failed": "The compacted database could not be installed. The original database was restored.",
+          "integrity-check-failed": "The database integrity check failed.",
+          "replacement-failed": "The compacted database could not be installed.",
           "recovery-failed": "Database recovery failed. Cindy stopped opening the database to protect the original data.",
           "unknown": "Database cleanup did not finish. Try again."
         },

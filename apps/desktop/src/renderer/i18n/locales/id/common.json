@@ -3435,12 +3435,12 @@
         "dbSlimmingToastCompleted": "Pembersihan basis data selesai, {{size}} dibebaskan",
         "dbSlimmingHistoryCleared": "Riwayat sudah dibersihkan",
         "dbSlimmingFailure": {
-          "backup-failed": "Cadangan basis data tidak dapat dibuat atau dipertahankan. Riwayat tidak dibersihkan.",
-          "cleanup-failed": "Pembersihan basis data tidak selesai. Basis data asli tidak berubah.",
+          "backup-failed": "Cadangan basis data tidak dapat dibuat atau dipertahankan.",
+          "cleanup-failed": "Pembersihan basis data tidak selesai.",
           "database-in-use": "Basis data sedang dipakai instance lain, jadi pembersihan tidak dijalankan.",
           "insufficient-space": "Ruang disk tidak cukup, pembersihan basis data tidak dijalankan.",
-          "integrity-check-failed": "Pemeriksaan integritas basis data gagal. Basis data asli sudah dipulihkan.",
-          "replacement-failed": "Basis data hasil pemadatan tidak dapat dipasang. Basis data asli sudah dipulihkan.",
+          "integrity-check-failed": "Pemeriksaan integritas basis data gagal.",
+          "replacement-failed": "Basis data hasil pemadatan tidak dapat dipasang.",
           "recovery-failed": "Pemulihan basis data gagal. Cindy berhenti membuka basis data untuk melindungi data asli.",
           "unknown": "Pembersihan basis data tidak selesai. Coba lagi."
         },

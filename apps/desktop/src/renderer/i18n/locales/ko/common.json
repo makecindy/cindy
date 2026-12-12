@@ -3400,12 +3400,12 @@
         "dbSlimmingToastCompleted": "데이터베이스 정리 완료, {{size}} 확보",
         "dbSlimmingHistoryCleared": "기록이 정리되었습니다",
         "dbSlimmingFailure": {
-          "backup-failed": "데이터베이스 백업을 만들거나 유지할 수 없어 기록을 정리하지 않았습니다.",
-          "cleanup-failed": "데이터베이스 정리가 완료되지 않았습니다. 원본 데이터베이스는 변경되지 않았습니다.",
+          "backup-failed": "데이터베이스 백업을 만들거나 유지할 수 없습니다.",
+          "cleanup-failed": "데이터베이스 정리가 완료되지 않았습니다.",
           "database-in-use": "다른 인스턴스가 데이터베이스를 사용 중이어서 정리를 실행하지 않았습니다.",
           "insufficient-space": "디스크 공간이 부족해 데이터베이스 정리를 실행하지 않았습니다.",
-          "integrity-check-failed": "데이터베이스 무결성 검사에 실패해 원본 데이터베이스를 복원했습니다.",
-          "replacement-failed": "압축된 데이터베이스를 설치할 수 없어 원본 데이터베이스를 복원했습니다.",
+          "integrity-check-failed": "데이터베이스 무결성 검사에 실패했습니다.",
+          "replacement-failed": "압축된 데이터베이스를 설치할 수 없습니다.",
           "recovery-failed": "데이터베이스 복구에 실패했습니다. 원본 데이터를 보호하기 위해 Cindy가 데이터베이스를 열지 않았습니다.",
           "unknown": "데이터베이스 정리가 완료되지 않았습니다. 다시 시도해 주세요."
         },

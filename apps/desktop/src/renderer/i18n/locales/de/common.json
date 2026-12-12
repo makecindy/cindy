@@ -3438,12 +3438,12 @@
         "dbSlimmingToastCompleted": "Datenbankbereinigung abgeschlossen; {{size}} freigegeben",
         "dbSlimmingHistoryCleared": "Verlauf wurde geleert",
         "dbSlimmingFailure": {
-          "backup-failed": "Die Datenbanksicherung konnte nicht erstellt oder aufbewahrt werden. Es wurde kein Verlauf bereinigt.",
-          "cleanup-failed": "Die Datenbankbereinigung wurde nicht abgeschlossen. Die ursprüngliche Datenbank ist unverändert.",
+          "backup-failed": "Die Datenbanksicherung konnte nicht erstellt oder aufbewahrt werden.",
+          "cleanup-failed": "Die Datenbankbereinigung wurde nicht abgeschlossen.",
           "database-in-use": "Eine andere Instanz verwendet die Datenbank. Die Bereinigung wurde daher nicht ausgeführt.",
           "insufficient-space": "Es war nicht genügend Speicherplatz für die Datenbankbereinigung vorhanden.",
-          "integrity-check-failed": "Die Integritätsprüfung der Datenbank ist fehlgeschlagen. Die ursprüngliche Datenbank wurde wiederhergestellt.",
-          "replacement-failed": "Die komprimierte Datenbank konnte nicht installiert werden. Die ursprüngliche Datenbank wurde wiederhergestellt.",
+          "integrity-check-failed": "Die Integritätsprüfung der Datenbank ist fehlgeschlagen.",
+          "replacement-failed": "Die komprimierte Datenbank konnte nicht installiert werden.",
           "recovery-failed": "Die Wiederherstellung der Datenbank ist fehlgeschlagen. Cindy hat das Öffnen der Datenbank gestoppt, um die Originaldaten zu schützen.",
           "unknown": "Die Datenbankbereinigung wurde nicht abgeschlossen. Versuch es erneut."
         },

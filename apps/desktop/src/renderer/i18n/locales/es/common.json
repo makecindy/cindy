@@ -3486,12 +3486,12 @@
         "dbSlimmingToastCompleted": "Limpieza de la base de datos completada; se liberaron {{size}}",
         "dbSlimmingHistoryCleared": "Se borró el historial",
         "dbSlimmingFailure": {
-          "backup-failed": "No se pudo crear ni conservar la copia de seguridad de la base de datos. No se limpió ningún historial.",
-          "cleanup-failed": "La limpieza de la base de datos no finalizó. La base de datos original no ha cambiado.",
+          "backup-failed": "No se pudo crear ni conservar la copia de seguridad de la base de datos.",
+          "cleanup-failed": "La limpieza de la base de datos no finalizó.",
           "database-in-use": "Otra instancia está utilizando la base de datos, por lo que no se ejecutó la limpieza.",
           "insufficient-space": "No había suficiente espacio en disco para limpiar la base de datos.",
-          "integrity-check-failed": "La verificación de integridad de la base de datos falló. Se restauró la base de datos original.",
-          "replacement-failed": "No se pudo instalar la base de datos compactada. Se restauró la base de datos original.",
+          "integrity-check-failed": "La verificación de integridad de la base de datos falló.",
+          "replacement-failed": "No se pudo instalar la base de datos compactada.",
           "recovery-failed": "La recuperación de la base de datos falló. Cindy dejó de abrir la base de datos para proteger los datos originales.",
           "unknown": "La limpieza de la base de datos no finalizó. Inténtalo de nuevo."
         },

@@ -81,11 +81,24 @@ class DbSlimmingMaintenanceError extends Error {
   }
 }
 
+type RecoveryRequest = DbSlimmingRequestRecord & { originalDatabaseRestored?: boolean };
+
+export function needsDbSlimmingRecovery(dbFilePath: string, request: DbSlimmingRequestRecord): boolean {
+  if (request.phase !== 'scheduled') return true;
+  const { rollback, work } = maintenancePaths(dbFilePath, request);
+  return fs.existsSync(rollback) || (!fs.existsSync(dbFilePath) && [work, dbFilePath + '.slimming-backup'].some(file => fs.existsSync(file)));
+}
+
+export function hasRestoredScheduledDatabase(dbFilePath: string, request: RecoveryRequest): boolean {
+  return request.originalDatabaseRestored === true && !needsDbSlimmingRecovery(dbFilePath, request) && verifyDatabaseFile(dbFilePath);
+}
+
 export async function runDbSlimmingMaintenance(
   options: RunDbSlimmingMaintenanceOptions,
 ): Promise<RunDbSlimmingMaintenanceOutcome> {
   const now = options.now ?? Date.now;
-  let request = options.request;
+  let request: RecoveryRequest = options.request;
+  let originalDatabaseRestored = hasRestoredScheduledDatabase(options.dbFilePath, request);
   let replacementInstalled = request.phase === 'replacement-installed';
   let committed = request.phase === 'committed';
 
@@ -93,10 +106,13 @@ export async function runDbSlimmingMaintenance(
 
   const { paths, pinned, backupFailure } = resolveBackupPaths(options.dbFilePath, request);
   try {
-    if (request.phase === 'replacement-installed' && fs.existsSync(paths.work)) {
+    if (request.phase === 'replacement-installed' && fs.existsSync(paths.work) && fs.existsSync(options.dbFilePath)) {
+      const previous = readDbSlimmingResult(options.userDataDir);
       request = {
         ...request,
         phase: 'rollback-completed',
+        originalDatabaseRestored: previous?.id === request.id && previous.ownerId === request.ownerId &&
+          previous.status === 'failed' && previous.originalDatabaseRestored,
         rollbackFailureReason: request.rollbackFailureReason ?? 'recovery-failed',
       };
       writeDbSlimmingRequest(options.userDataDir, request);
@@ -113,11 +129,8 @@ export async function runDbSlimmingMaintenance(
         reason: originalDatabaseReady
           ? (request.rollbackFailureReason ?? 'recovery-failed')
           : 'recovery-failed',
-        originalDatabaseRestored: originalDatabaseReady,
+        originalDatabaseRestored: originalDatabaseReady && request.originalDatabaseRestored === true,
       };
-      if (!originalDatabaseReady) {
-        return { result, originalDatabaseReady: false };
-      }
       try {
         writeDbSlimmingResult(options.userDataDir, result);
       } catch (error) {
@@ -125,14 +138,14 @@ export async function runDbSlimmingMaintenance(
           requestId: request.id,
           error: error instanceof Error ? error.message : String(error),
         });
-        return { result, originalDatabaseReady: true };
+        return { result, originalDatabaseReady };
       }
-      if (!finalizeFailedCleanup(options.userDataDir, paths)) {
+      if (originalDatabaseReady && !finalizeFailedCleanup(options.userDataDir, paths)) {
         options.log.warn('database slimming rollback cleanup will be retried', {
           requestId: request.id,
         });
       }
-      return { result, originalDatabaseReady: true };
+      return { result, originalDatabaseReady };
     }
 
     if (request.phase === 'committed') {
@@ -161,7 +174,7 @@ export async function runDbSlimmingMaintenance(
         if (backupFailure) {
           result = {
             id: request.id, ownerId: request.ownerId, status: 'failed', finishedAt: now(),
-            archiveAgeMonths: request.archiveAgeMonths, reason: backupFailure.reason, originalDatabaseRestored: true,
+            archiveAgeMonths: request.archiveAgeMonths, reason: backupFailure.reason, originalDatabaseRestored: false,
           };
         } else {
           registerInstalledBackup(options, request, paths);
@@ -181,8 +194,8 @@ export async function runDbSlimmingMaintenance(
     }
 
     if (request.phase === 'swap-prepared') {
-      restoreOriginalDatabase(options.dbFilePath, paths, options.log);
-      request = { ...request, phase: 'scheduled' };
+      originalDatabaseRestored = restoreOriginalDatabase(options.dbFilePath, paths, options.log) || request.originalDatabaseRestored === true;
+      request = { ...request, phase: 'scheduled', originalDatabaseRestored };
       writeDbSlimmingRequest(options.userDataDir, request);
     } else if (request.phase === 'replacement-installed') {
       if (!verifyDatabaseFile(options.dbFilePath)) {
@@ -217,6 +230,9 @@ export async function runDbSlimmingMaintenance(
       return { result: recoveredResult, originalDatabaseReady: true };
     }
 
+    if (needsDbSlimmingRecovery(options.dbFilePath, request)) {
+      throw new DbSlimmingMaintenanceError('recovery-failed', 'scheduled database cleanup has unresolved recovery artifacts', false);
+    }
     if (backupFailure) throw backupFailure;
     recoverInterruptedCustomBackupInstall(paths);
     cleanupUncommittedArtifacts(paths);
@@ -273,7 +289,8 @@ export async function runDbSlimmingMaintenance(
     installReplacement(options.dbFilePath, paths);
     replacementInstalled = true;
 
-    request = { ...request, phase: 'replacement-installed' };
+    originalDatabaseRestored = false;
+    request = { ...request, phase: 'replacement-installed', originalDatabaseRestored };
     writeDbSlimmingRequest(options.userDataDir, request);
     registerInstalledBackup(options, request, paths, true);
 
@@ -316,8 +333,9 @@ export async function runDbSlimmingMaintenance(
     let recoveryStateDurable = true;
     if (!committed && (replacementInstalled || request.phase === 'swap-prepared')) {
       try {
-        restoreOriginalDatabase(options.dbFilePath, paths, options.log);
-        originalDatabaseReady = verifyDatabaseFile(options.dbFilePath);
+        const restored = restoreOriginalDatabase(options.dbFilePath, paths, options.log);
+        originalDatabaseRestored = restored || originalDatabaseRestored;
+        originalDatabaseReady = true;
       } catch (restoreError) {
         originalDatabaseReady = false;
         options.log.error('database slimming rollback failed', {
@@ -331,6 +349,7 @@ export async function runDbSlimmingMaintenance(
             ...request,
             phase: 'rollback-completed',
             rollbackFailureReason: maintenanceError.reason,
+            originalDatabaseRestored,
           };
           writeDbSlimmingRequest(options.userDataDir, request);
           rollbackMarkerDurable = true;
@@ -350,7 +369,7 @@ export async function runDbSlimmingMaintenance(
       finishedAt: now(),
       archiveAgeMonths: request.archiveAgeMonths,
       reason: originalDatabaseReady ? maintenanceError.reason : 'recovery-failed',
-      originalDatabaseRestored: originalDatabaseReady,
+      originalDatabaseRestored: !committed && originalDatabaseReady && originalDatabaseRestored,
     };
     let resultPersisted = false;
     try {
@@ -847,6 +866,7 @@ export function discardCancelledDbSlimmingMaintenance(
   dbFilePath: string,
   request: DbSlimmingRequestRecord,
 ): void {
+  if (needsDbSlimmingRecovery(dbFilePath, request)) throw new Error('database recovery artifacts must be preserved');
   const { paths, pinned } = resolveBackupPaths(dbFilePath, request);
   try {
     recoverInterruptedCustomBackupInstall(paths);
@@ -906,7 +926,8 @@ function restoreOriginalDatabase(
   dbFilePath: string,
   paths: MaintenancePaths,
   log: DbSlimmingMaintenanceLog,
-): void {
+): boolean {
+  let restored = false;
   removeSidecars(dbFilePath);
   const replacementWasInstalled = fs.existsSync(dbFilePath) && !fs.existsSync(paths.work);
   if (paths.defaultDirectoryBackup) {
@@ -918,6 +939,7 @@ function restoreOriginalDatabase(
     if (!fs.existsSync(dbFilePath) || replacementWasInstalled) {
       if (replacementWasInstalled) renameWithRetry(dbFilePath, paths.work);
       renameWithRetry(backup, dbFilePath);
+      restored = true;
     }
     if (paths.backupPrevious && fs.existsSync(paths.backupPrevious)) {
       renameWithRetry(paths.backupPrevious, backup);
@@ -928,12 +950,14 @@ function restoreOriginalDatabase(
     }
     if (replacementWasInstalled) renameWithRetry(dbFilePath, paths.work);
     renameWithRetry(paths.rollback, dbFilePath);
+    restored = true;
   }
   if (!fs.existsSync(dbFilePath) || !verifyDatabaseFile(dbFilePath)) {
     throw new Error('original database could not be restored');
   }
   restrictDbFilePermissions(dbFilePath);
-  log.warn('database slimming replacement rolled back', { databaseName: path.basename(dbFilePath) });
+  if (restored) log.warn('database slimming replacement rolled back', { databaseName: path.basename(dbFilePath) });
+  return restored;
 }
 
 function completedResult(
