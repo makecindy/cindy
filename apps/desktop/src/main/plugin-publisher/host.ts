@@ -1,6 +1,10 @@
 import { app, type WebContents } from 'electron';
 
-import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { getClientEndpoint } from '../clientEndpointsService.js';
+import { serverApiFetch } from '../serverApiClient.desktop.js';
+import { pluginAuthorOrganizationScope } from '../plugin-author/host.js';
+import { startInstalledPublish, installedPublishNetwork, captureInstalledPublisher } from './startInstalledPublishCore.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, onAuthStateChange, refresh } from '../authManager.js';
 import {
   getConnectionTokenProvider,
@@ -37,7 +41,7 @@ export const PLUGIN_PUBLISHER_PROGRESS_CHANNEL = 'plugin-publisher:progress';
 export const PLUGIN_PUBLISHER_CONFIRM_CHANNEL = 'plugin-publisher:confirm';
 
 const confirmBridge = new PluginPublisherConfirmBridge();
-const trackedConfirmRequesters = new WeakSet<WebContents>();
+const trackedConfirmRequesters = new WeakMap<WebContents, { generation: number }>();
 let orchestratorSingleton: PluginPublisherOrchestrator | null = null;
 let quitHooked = false;
 let authHooked = false;
@@ -134,13 +138,14 @@ export function createPluginPublisherApi(): PluginPublisherApi {
 
 export function trackPublisherConfirmRequester(contents: WebContents): void {
   if (trackedConfirmRequesters.has(contents)) return;
-  trackedConfirmRequesters.add(contents);
+  const stamp = { generation: 0 };
+  trackedConfirmRequesters.set(contents, stamp);
   const requesterId = contents.id;
-  const cancelPending = (): void => confirmBridge.cancelRequester(requesterId);
+  const cancelPending = (): void => { stamp.generation++; confirmBridge.cancelRequester(requesterId); };
   contents.once('destroyed', cancelPending);
   contents.on('render-process-gone', cancelPending);
-  contents.on('did-start-navigation', (_event, _url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument) cancelPending();
+  contents.on('did-start-navigation', (details, _url, isSameDocument, isMainFrame) => {
+    if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isSameDocument)) cancelPending();
   });
 }
 
@@ -249,10 +254,12 @@ export function startPluginPublish(
         facts,
         ownerStamp,
         (request) => {
+          sourceBinding?.assertCurrent?.();
           if (requester && !requester.isDestroyed()) {
             requester.send(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request);
             return true;
           }
+          if (sourceBinding?.assertCurrent) return false;
           return sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, request) > 0;
         },
         signal,
@@ -267,22 +274,28 @@ export async function startInstalledPluginPublish(
   expected: ContributionInstallationBinding | undefined,
   requester: WebContents,
 ) {
-  if (!currentPublisherIdentity()) throwIpcError('PERMISSION_DENIED', '需要组织身份才能发布到团队共享');
-  const { source } = readContributionInstallation(instanceId, expected);
-  if (source.kind !== 'local') {
-    throwIpcError('PERMISSION_DENIED', 'Only local plugin installations can be published to the organization');
-  }
-  const prepared = await prepareInstalledContribution(instanceId, 'manual', expected);
-  try {
-    const entry = getPreparedContribution(prepared.preparedId);
-    entry.pinned = true;
-    return startPluginPublish(entry.filePath, requester, {
-      manifestId: prepared.ghostId,
-      packageSha256: prepared.sha256,
-      onTerminal: () => releasePreparedContribution(prepared.preparedId),
-    });
-  } catch (error) {
-    await releasePreparedContribution(prepared.preparedId);
-    throw error;
-  }
+  const { publisher, orgSlug, assertCurrent } = captureInstalledPublisher({
+    publisher: currentPublisherIdentity, owner: publisherIdentityContextKey, pending: isAppSessionBoundaryPending,
+    document: () => {
+      trackPublisherConfirmRequester(requester);
+      const generation = trackedConfirmRequesters.get(requester)!.generation, frame = requester.mainFrame;
+      return () => !requester.isDestroyed() && requester.mainFrame === frame && trackedConfirmRequesters.get(requester)?.generation === generation;
+    },
+  });
+  return startInstalledPublish({
+    instanceId, expected, assertCurrent,
+    sourceKind: (id, binding) => readContributionInstallation(id, binding).source.kind,
+    prepare: (id, binding) => prepareInstalledContribution(id, 'manual', binding, assertCurrent),
+    pin: id => {
+      const entry = getPreparedContribution(id);
+      entry.pinned = true;
+      return entry.filePath;
+    },
+    start: (file, binding) => startPluginPublish(file, requester, { ...binding, network: installedPublishNetwork(assertCurrent, publisher, {
+      fetch: serverApiFetch, pluginBaseUrl: () => getClientEndpoint('pluginApiBaseUrl'), authBaseUrl: () => getClientEndpoint('authApiBaseUrl'),
+      clientVersion: () => app.getVersion(), ownerKey: () => pluginAuthorOrganizationScope()?.lease ?? null,
+      audience: publisherAudience(orgSlug), publisher: deps => new PluginPublisherApi(deps),
+    }) }),
+    release: releasePreparedContribution,
+  });
 }

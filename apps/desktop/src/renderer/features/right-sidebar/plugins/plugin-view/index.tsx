@@ -1,16 +1,10 @@
+import { lazy } from 'react';
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 
 import { Puzzle } from 'lucide-react';
-import { PluginUiView } from '@/cindy-brain/PluginUiView';
 import { getApprovedGhostHostUi } from '../../../../../shared/ghost';
 import type { TFunction } from 'i18next';
 
-import {
-  GhostChipPanelBody,
-  GhostPanelError,
-  GhostWebviewBody,
-} from '@/cindy-brain/ghostPanelBody';
-import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { MAIN_VIEW_ICONS, mainViewIconName } from '@/cindy-brain/mainViewIcons';
 import type { InstalledGhost } from '../../../../../shared/ghost';
@@ -21,7 +15,11 @@ import {
   type PluginViewTabState,
 } from '../../globalTabs';
 import { registerTabKind } from '../../registry';
-import type { TabKindBodyProps, TabKindPlugin } from '../../types';
+import type { TabKindPlugin } from '../../types';
+
+const PluginViewTabBody = lazy(() =>
+  import('./PluginViewTabBody').then((module) => ({ default: module.PluginViewTabBody })),
+);
 
 function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undefined {
   return useInstalledGhosts().find((ghost) => installedGhostStoragePart(ghost) === instanceId);
@@ -48,35 +46,6 @@ function PluginViewTabPillIcon({ state }: { state: PluginViewTabState }) {
   return <Icon size={13} />;
 }
 
-function PluginViewBody({ state }: TabKindBodyProps<PluginViewTabState>) {
-  const ghost = useInstalledGhostByInstance(state.instanceId);
-  const runtimeState = useGhostRuntimeState(state.instanceId);
-  if (!ghost || ghost.enabled === false) return null;
-  if (state.resourceViewId) return <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={null} input={state.resourceInput} />;
-  if (runtimeState === 'crashed' || runtimeState === 'fused') {
-    return <GhostPanelError ghost={ghost} state={runtimeState} />;
-  }
-  const view = effectivePluginView(state, ghost);
-  const panelHtml =
-    view === 'panel' && ghost.manifest.panel?.position !== 'tab'
-      ? ghost.manifest.panel?.html
-      : undefined;
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {panelHtml ? (
-        <GhostChipPanelBody ghost={ghost} />
-      ) : (
-        <GhostWebviewBody
-          ghost={ghost}
-          html={ghost.manifest.mainView?.html}
-          wallpaperCanvas
-          allowMultiple={ghost.manifest.mainView?.multiple === true}
-        />
-      )}
-    </div>
-  );
-}
-
 const plugin: TabKindPlugin<PluginViewTabState> = {
   kind: 'plugin-view',
   menu: {
@@ -89,7 +58,7 @@ const plugin: TabKindPlugin<PluginViewTabState> = {
   },
   TabPillTitle: PluginViewTabPillTitle,
   TabPillIcon: PluginViewTabPillIcon,
-  TabBody: PluginViewBody,
+  TabBody: PluginViewTabBody,
   defaultState: () => ({ instanceId: '' }),
   hydrateState: (raw) => {
     const instanceId =

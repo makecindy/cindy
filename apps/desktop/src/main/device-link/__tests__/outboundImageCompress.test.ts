@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
 import sharp from 'sharp';
+import { setSharpForTest, setSharpLoaderForTest, type SharpModule } from '../../utils/lazySharp';
 import {
   OUTBOUND_IMAGE_HARD_MAX_LONG_EDGE,
   OUTBOUND_IMAGE_JPEG_QUALITY,
@@ -130,6 +131,11 @@ describe('compressOutboundImage', () => {
 });
 
 describe('mayCompressOutboundImage', () => {
+  afterEach(() => {
+    setSharpForTest(null);
+    setSharpLoaderForTest(null);
+  });
+
   it('png/jpeg 可能压,gif/webp/未知 mime 恒直通(调用方据此决定是否读盘)', async () => {
     const { mayCompressOutboundImage } = await import('../outboundImageCompress');
     expect(mayCompressOutboundImage('image/png')).toBe(true);
@@ -137,5 +143,27 @@ describe('mayCompressOutboundImage', () => {
     expect(mayCompressOutboundImage('image/gif')).toBe(false);
     expect(mayCompressOutboundImage('image/webp')).toBe(false);
     expect(mayCompressOutboundImage(undefined)).toBe(false);
+  });
+
+  it('reuses lazySharp and degrades cleanly when sharp is unavailable', async () => {
+    const compressed = Buffer.alloc(64, 3);
+    const toBuffer = vi.fn().mockResolvedValue(compressed);
+    const jpeg = vi.fn(() => ({ toBuffer }));
+    const resize = vi.fn(() => ({ jpeg }));
+    const metadata = vi.fn().mockResolvedValue({ width: 4000, height: 3000 });
+    const rotate = vi.fn(() => ({ metadata, resize, jpeg }));
+    const mockSharp = vi.fn(() => ({ rotate })) as unknown as SharpModule;
+    setSharpForTest(mockSharp);
+
+    const bigJpeg = Buffer.alloc(OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES + 1, 7);
+    const result = await compressOutboundImage(bigJpeg, 'image/jpeg');
+    expect(mockSharp).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ bytes: compressed, contentType: 'image/jpeg', ext: 'jpg' });
+
+    setSharpForTest(null);
+    setSharpLoaderForTest(() => {
+      throw new Error('sharp missing');
+    });
+    expect(await compressOutboundImage(bigJpeg, 'image/jpeg')).toBeNull();
   });
 });

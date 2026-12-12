@@ -1,3 +1,4 @@
+import { modelSwitchPreservesContextWindow } from '../../shared/modelSwitchAssessment.js';
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
   findModelGroupRoute,
@@ -19,19 +20,22 @@ import {
 } from '../../shared/modelGroups.js';
 import {
   pickModelGroupCandidate,
+  modelGroupCandidateHasQuota,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
-import type { ModelGroupSessionBinding } from './sessionBindings.js';
+import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
+import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
   | 'source-disabled'
   | 'image-input'
-  | 'cache-expired';
+  | 'cache-expired'
+  | 'alignment';
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
@@ -51,6 +55,7 @@ export interface ModelGroupTurnCurrentRoute {
   sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
+  contextWindow?: number | null;
 }
 
 export interface ModelGroupTurnContext {
@@ -70,6 +75,7 @@ export interface ModelGroupTurnDecisionKeep {
 export interface ModelGroupTurnDecisionSwitch {
   action: 'switch';
   cause: ModelGroupTurnSwitchCause;
+  alignment?: ModelGroupPendingAlignment;
   selection: ModelGroupSelection;
   groupName: string;
   fromLabel: string;
@@ -111,6 +117,7 @@ export interface ModelGroupStatefulPick {
 }
 
 export interface ModelGroupTurnRoutingDeps {
+  clearAlignment?(sessionId: string, expected: ModelGroupPendingAlignment): void;
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
@@ -169,6 +176,7 @@ export async function evaluateModelGroupBeforeSend(
   const config = await deps.config();
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
+    if (bindingActive && storedBinding.alignment) deps.clearAlignment?.(sessionId, storedBinding.alignment);
     return { action: 'keep', reason: 'route-missing' };
   }
 
@@ -188,7 +196,7 @@ export async function evaluateModelGroupBeforeSend(
     ? (storedBinding.taskEffortLevel ?? current.effort ?? undefined)
     : undefined;
   const effectiveContextEffort = preferredTaskEffort ?? current.effort ?? undefined;
-  const facts = await deps.candidateFacts(
+  const candidateFacts = await deps.candidateFacts(
     route,
     {
       ...(turn.hasImages ? { hasImages: true } : {}),
@@ -200,15 +208,34 @@ export async function evaluateModelGroupBeforeSend(
     { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );
 
+  const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
+  const currentFact = candidateFacts[currentIdx];
+  const taskWindow = current.contextWindow;
+  const currentWindow = typeof taskWindow === 'number' && Number.isFinite(taskWindow) && taskWindow > 0
+    ? taskWindow
+    : currentFact?.contextWindow;
+  const contextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens) && current.contextTokens > 0
+    ? current.contextTokens
+    : 0;
+  const facts = hasRunNativeThread && contextTokens === 0
+    ? candidateFacts.map((fact, idx) => {
+      const candidate = route.candidates[idx];
+      if (idx === currentIdx || !isSameEngine(candidate, current)
+        || (candidate.agentDeviceId || undefined) !== currentLocation
+        || (candidate.providerId === current.providerId && (candidate.accountId ?? null) !== (currentAccountId ?? null))) {
+        return fact;
+      }
+      return modelSwitchPreservesContextWindow(currentWindow, fact.contextWindow) ? fact : { ...fact, available: false };
+    })
+    : candidateFacts;
+
   const fullPick = pickModelGroupCandidate(route, facts, {
     now,
     lastPickedKey: currentKey,
     needsImage: false,
   });
 
-  const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
   const currentCandidate = currentIdx >= 0 ? route.candidates[currentIdx] : undefined;
-  const currentFact = currentIdx >= 0 ? facts[currentIdx] : undefined;
   const currentTrace = currentIdx >= 0 ? fullPick.trace[currentIdx] : undefined;
 
   const hoursRedirected = target.via.some((e) => e.type === 'hours');
@@ -243,19 +270,11 @@ export async function evaluateModelGroupBeforeSend(
     && current.lastTurnEndedAt > 0
     ? now - current.lastTurnEndedAt
     : null;
-  const knownContextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens)
-    ? current.contextTokens
-    : 0;
-  const currentWindow = currentFact?.contextWindow ?? null;
   const staleAndHeavy = idleMs !== null
     && idleMs >= Math.max(cacheTtlMs, MODEL_GROUP_REVISIT_IDLE_MS)
-    && !!currentWindow && currentWindow > 0
-    && knownContextTokens >= currentWindow * MODEL_GROUP_REVISIT_CONTEXT_SHARE;
+    && !!currentFact?.contextWindow && currentFact.contextWindow > 0
+    && contextTokens >= currentFact.contextWindow * MODEL_GROUP_REVISIT_CONTEXT_SHARE;
   const cacheExpired = staleAndHeavy || (leftByHours && idleMs !== null && idleMs >= cacheTtlMs);
-
-  const contextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens) && current.contextTokens > 0
-    ? current.contextTokens
-    : 0;
 
   const usablePick = (pick: ReturnType<typeof pickModelGroupCandidate>) =>
     pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
@@ -265,16 +284,14 @@ export async function evaluateModelGroupBeforeSend(
     candidates: route.candidates.map((c, idx) => (predicate(c, idx) ? c : { ...c, off: true })),
   });
 
-  const fitsContext = (idx: number): boolean => {
-    if (contextTokens <= 0) return true;
-    const win = facts[idx]?.contextWindow;
-    return !win || win >= Math.ceil(contextTokens * 1.1);
-  };
+  const fitsContext = (idx: number): boolean => modelGroupFitsContext(contextTokens, facts[idx]?.contextWindow);
 
-  const isSameEngine = (
+  function isSameEngine(
     a: { agentKind: ModelGroupAgentKind; providerId: string },
     b: { agentKind: ModelGroupAgentKind; providerId: string },
-  ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
+  ) {
+    return a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
+  }
 
   const excludedCandidateKeys = turn.excludedCandidateKeys;
   const fromLabel = currentTrace
@@ -323,6 +340,22 @@ export async function evaluateModelGroupBeforeSend(
       ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
     };
   };
+
+  const alignment = bindingActive ? storedBinding.alignment : undefined;
+  if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable) {
+    const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
+    const candidate = route.candidates[index];
+    const fact = facts[index];
+    if (candidate && alignment.targetKey !== currentKey && !currentLocation && !sshHostId && !current.readOnlyLocal
+      && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
+      && modelGroupCandidateHasQuota(candidate, fact, now)
+      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
+      && (!turn.hasImages || fact.acceptsImage === true)) {
+      const planned = switchTo('alignment', { ...fullPick, index });
+      if (planned.action === 'switch') return { ...planned, alignment };
+    }
+    deps.clearAlignment?.(sessionId, alignment);
+  }
 
   const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute
@@ -423,6 +456,7 @@ export async function evaluateModelGroupBeforeSend(
     picked = usablePick(pickModelGroupCandidate(pool, facts, {
       now,
       keepKey: currentInRoute ? currentKey : null,
+      ...(staleAndHeavy && hasRunNativeThread && currentInRoute ? { preservesContext: sameSeat } : {}),
       needsImage: turn.hasImages === true && hasUsableVision,
     }));
   }

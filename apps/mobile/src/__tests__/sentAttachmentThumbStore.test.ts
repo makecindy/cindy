@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import { buildAttachmentOssRef, buildPeerAttachmentRef } from '@cindy/device-link';
 import { resolveMobileRemoteMedia } from '@/session/remoteMedia';
+import { collectMobileMessageAttachmentPayloads } from '@/session/messageGallery';
+import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const storage = vi.hoisted(() => new Map<string, string>());
@@ -248,6 +250,31 @@ describe('sentAttachmentThumbStore', () => {
     const { deps } = makeFsDeps();
     await ensureSentAttachmentThumbsHydrated(deps);
     expect(getSentAttachmentThumbUri(OSS_REF)).toBeNull();
+  });
+
+  it('已发送图片命中本地副本时，附件预览保留文件顺序且图片只出现一次', async () => {
+    const { deps, copies } = makeFsDeps();
+    await registerSentAttachmentThumb(OSS_REF, 'file:///cache/photo.jpg', deps);
+    expect(copies).toHaveLength(1);
+    const row = {
+      type: 'message',
+      key: 'sent',
+      message: {
+        key: 'sent',
+        source: { clientId: 'sent', role: 'user', content: '' },
+        kind: 'user',
+        role: 'user',
+        body: '',
+        attachments: [
+          { kind: 'file', name: 'notes.md', path: '/repo/notes.md', previewable: false },
+          { kind: 'image', name: 'photo.jpg', uri: OSS_REF, previewable: false },
+        ],
+      },
+    } as MobileMessageRenderItem;
+    expect(collectMobileMessageAttachmentPayloads(row)).toMatchObject([
+      { kind: 'file', title: 'notes.md' },
+      { kind: 'media', media: { url: copies[0].to } },
+    ]);
   });
 
   it('applySentAttachmentThumbOverlay 只替换命中的 cindy-oss-attach:// 图片附件', async () => {
