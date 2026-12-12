@@ -8,6 +8,7 @@ import {
 import {
   dedupeMigratedTeammateRows,
   evaluateCompanionHomeMove,
+  mergeCompanionHomeRows,
   resolveCompanionHomeTarget,
 } from '@/session/companionHomeResolution';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -21,6 +22,17 @@ const actor = (n: number, externalId: string, homeDeviceId: string | null, kind 
   ({ id: id(n), kind, externalId, name: externalId, avatar: null, homeDeviceId });
 
 describe('cloud companion rows', () => {
+  it('prefers live companion rows by host and keeps disk-only rows in order', () => {
+    const current = row('bot', 'a');
+    const stale = { ...current, item: { ...current.item, revision: 'old' } };
+    const live = [current, row('other', 'b')];
+    const disk = [row('bot', 'b'), stale, row('third', 'a')];
+    expect(mergeCompanionHomeRows(live, disk)).toEqual([...live, disk[0], disk[2]]);
+    expect(mergeCompanionHomeRows([], disk)).toBe(disk);
+    expect(mergeCompanionHomeRows(live, [])).toBe(live);
+    expect(mergeCompanionHomeRows(live, [stale])).toBe(live);
+  });
+
   it('matches a row only to the actor whose main computer is that row\'s computer', () => {
     const actors = [actor(1, 'cindy', 'mac-a'), actor(2, 'lizi', null), actor(3, 'human-x', 'mac-a', 'human')];
     expect(cloudActorForRow(actors, row('cindy', 'mac-a'))?.id).toBe(id(1));

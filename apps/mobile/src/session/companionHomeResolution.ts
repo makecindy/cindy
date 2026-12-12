@@ -186,6 +186,17 @@ export function resolveCompanionHomeTarget(input: {
   };
 }
 
+export function mergeCompanionHomeRows(
+  memoryRows: readonly HostedRemoteCollectionItem[],
+  diskRows: readonly HostedRemoteCollectionItem[],
+): readonly HostedRemoteCollectionItem[] {
+  if (!memoryRows.length) return diskRows;
+  if (!diskRows.length || memoryRows === diskRows) return memoryRows;
+  const memoryKeys = new Set(memoryRows.map(row => row.key));
+  const missing = diskRows.filter(row => !memoryKeys.has(row.key));
+  return missing.length ? [...memoryRows, ...missing] : memoryRows;
+}
+
 export function readCachedCompanionHomeTarget(
   sessionId: string,
   routeBotId: string | null | undefined,
@@ -201,15 +212,12 @@ export function readCachedCompanionHomeTarget(
   const memoryRows = collectionOwner
     ? peekRemoteCollectionCache(collectionOwner, TEAMMATES_COLLECTION_ID)
     : peekRemoteCollectionCacheForAccount(owner.accountId, TEAMMATES_COLLECTION_ID);
-  const teammateRows = memoryRows.length
-    ? [...memoryRows, ...diskRows.filter((row) => !memoryRows.some((cached) => cached.key === row.key))]
-    : diskRows;
   const resolved = resolveCompanionHomeTarget({
     sessionId,
     routeBotId,
     cloudSupported: cloud?.supported === true,
     cloudActors: cloud?.actors ?? [],
-    teammateRows,
+    teammateRows: mergeCompanionHomeRows(memoryRows, diskRows),
     isDeviceOnline,
     isDeviceRevoked: (deviceId) => revokedDevicesStore.has(deviceId),
   });
