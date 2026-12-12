@@ -40,7 +40,7 @@ describe('chat attachment staging cache', () => {
       ownerId: 'owner-a',
       suggestedName: 'setup.exe',
       expectedSize: BigInt(payload.byteLength),
-      copyTo: (targetPath) => fs.writeFile(targetPath, payload),
+      copyTo: (target) => target.writeFile(payload),
     });
 
     expect(path.dirname(stagedPath)).toBe(getChatAttachmentOwnerCacheRoot('owner-a'));
@@ -63,7 +63,7 @@ describe('chat attachment staging cache', () => {
       ownerId: 'local-v1',
       suggestedName: 'setup.exe',
       expectedSize: BigInt(payload.byteLength),
-      copyTo: (targetPath) => fs.writeFile(targetPath, payload),
+      copyTo: (target) => target.writeFile(payload),
     });
 
     expect(path.dirname(stagedPath)).toBe(getChatAttachmentOwnerCacheRoot('local-v1'));

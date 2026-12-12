@@ -4,6 +4,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { packDirectory, extractDirectoryArchive } from './dir-archive';
 import { buildSystemPathBlocklist, isPathAllowedAgainst } from '../filePathPolicy';
+import type { StagedAttachmentWriter } from '../cindy-media/stagedAttachmentCore.js';
 
 export interface ChatFolderUploadArgs {
   deviceId: string;
@@ -18,7 +19,7 @@ export interface FolderUploadDeps {
   stage(params: {
     suggestedName: string;
     expectedSize: bigint;
-    copyTo(targetPath: string): Promise<void>;
+    copyTo: StagedAttachmentWriter;
   }): Promise<string>;
   discard(filePath: string): Promise<void>;
 }
@@ -79,7 +80,7 @@ export async function uploadChatFolder(
     staged = await deps.stage({
       suggestedName: path.basename(source),
       expectedSize: BigInt(size),
-      copyTo: (dest) => fs.copyFile(archive, dest),
+      copyTo: (dest) => dest.writeFile(createReadStream(archive)),
     });
     check();
     return { path: staged, size };

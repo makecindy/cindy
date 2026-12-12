@@ -476,6 +476,7 @@ import {
   type DatabaseSizeWarningStatus,
 } from './database-size-warning-status';
 import {
+  draftProtectionRevision,
   getAllRegisteredDraftUrls,
   reportDraftUrls as registerWindowDraftUrls,
 } from './cindy-media/draftUrlRegistry';
@@ -8915,12 +8916,7 @@ const registerIpcHandlers = () => {
       const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | noFollow);
       return {
         stat: () => handle.stat({ bigint: true }),
-        copyTo: async (targetPath) => {
-          await pipeline(
-            handle.createReadStream({ autoClose: false, start: 0 }),
-            fs.createWriteStream(targetPath, { flags: 'wx' }),
-          );
-        },
+        copyTo: (target) => target.writeFile(handle.createReadStream({ autoClose: false, start: 0 })),
         close: () => handle.close(),
       };
     },
@@ -9597,7 +9593,7 @@ const registerIpcHandlers = () => {
     };
 
     ipcMain.on('cindy-media:report-draft-urls', (event, urls: string[]) => {
-      registerWindowDraftUrls(event.sender, urls);
+      registerWindowDraftUrls(event.sender, urls, event.senderFrame);
     });
 
     const storageHandlers = createStorageIpcHandlers({
@@ -9607,6 +9603,7 @@ const registerIpcHandlers = () => {
       getRegisteredDraftUrls: () => [
         ...new Set([...getAllRegisteredDraftUrls(), ...getDesktopProtectedComposerMediaUrlsSync()]),
       ],
+      draftRevision: draftProtectionRevision,
       openLegacyImagesDir: () => openFixedDirectory(imageCacheStore.getCacheRoot()),
       clearLegacyImagesDir: () => clearFixedDirectory(imageCacheStore.getCacheRoot()),
       getLegacyImagesDirStats: () => getFixedDirectoryStats(imageCacheStore.getCacheRoot()),

@@ -103,7 +103,7 @@ describe('official wallpaper downloads', () => {
     expect(options.isUrlAllowed('http://127.0.0.1/a')).toBe(false);
     expect((await readClientWallpaperFile(url(ext))).buffer.toString()).toBe('abc');
     expect(fs.existsSync(path.dirname(options.targetPath))).toBe(false);
-    expect(m.recycle).toHaveBeenCalledWith([url('.mp4'), url('.webp')], ext);
+    expect(m.recycle).toHaveBeenCalledWith([url('.mp4'), url('.webp')], ext, undefined);
   });
   it('reuses a still-only image offline and never requests a video for it', async () => {
     expect(await ensureWallpaperVideo('cindy-whisper')).toBeNull();

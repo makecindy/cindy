@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { removePinnedMediaPath } from './stagedAttachmentCore.js';
 import fs from 'node:fs/promises';
 
 import { createLogger } from '../logger';
@@ -80,6 +81,7 @@ export interface DeadDirCleanResult {
 export async function cleanDeadDirs(
   names: string[],
   rootDir: string,
+  assertWritable: () => void = () => {},
 ): Promise<DeadDirCleanResult> {
   const result: DeadDirCleanResult = { removed: [], skipped: [], freedBytes: 0 };
   const now = Date.now();
@@ -95,7 +97,7 @@ export async function cleanDeadDirs(
       continue;
     }
     try {
-      await fs.rm(path.join(rootDir, name), { recursive: true, force: true });
+      await removePinnedMediaPath(rootDir, path.join(rootDir, name), true, assertWritable);
       result.removed.push(name);
       result.freedBytes += status.bytes;
       log.info('removed legacy dead dir', { name, bytes: status.bytes, files: status.fileCount });
