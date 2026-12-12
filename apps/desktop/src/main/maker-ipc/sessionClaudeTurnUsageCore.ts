@@ -83,8 +83,10 @@ function wholeTurnStaysBelowFirstBand(
 ): boolean {
   const bands = quote?.inputTokenPriceBands;
   if (!bands?.length) return true;
-  const lowestTier = Math.min(...bands.map(band => band.minInputTokens).filter(min => min > 0));
-  return Number.isFinite(lowestTier) && deltas.inputTokens + deltas.cacheReadTokens + deltas.cacheCreateTokens < lowestTier;
+  const upperTiers = bands.map(band => band.minInputTokens).filter(min => min > 0);
+  if (upperTiers.length === 0) return true;
+  const lowestTier = Math.min(...upperTiers);
+  return deltas.inputTokens + deltas.cacheReadTokens + deltas.cacheCreateTokens < lowestTier;
 }
 
 export function recordSessionClaudeTurnUsage(

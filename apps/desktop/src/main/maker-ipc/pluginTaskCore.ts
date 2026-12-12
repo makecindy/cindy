@@ -182,20 +182,19 @@ function maxRequestInputTokensFromDetails(details: Record<string, unknown>): num
 }
 
 function referenceMoneyForTurnTokenEntries(
-  targetEntries: readonly TurnTokenEntry[],
-  allEntries: readonly TurnTokenEntry[],
+  entries: readonly TurnTokenEntry[],
   registry: ModelRegistry | null | undefined,
   at: Date,
   maxRequestInputTokens?: number,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const inputByModel = new Map<string, number>();
-  for (const entry of allEntries) {
+  for (const entry of entries) {
     const key = catalogReferenceModelKey(entry.model, registry);
     inputByModel.set(key, (inputByModel.get(key) ?? 0) + entry.input + entry.cacheRead + entry.cacheCreate);
   }
   const rows: UsageCostMoney[] = [];
   let unpriced = false;
-  for (const entry of targetEntries) {
+  for (const entry of entries) {
     if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
     const key = catalogReferenceModelKey(entry.model, registry);
     const totalModelInput = inputByModel.get(key) ?? 0;
@@ -230,7 +229,6 @@ function fallbackReferenceMoneyForTurnDetails(
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
-    entries,
     entries,
     registry,
     at,
@@ -283,10 +281,9 @@ function restoreGatewayRowDiscounts(
   gatewayPricing: ModelPricingCatalog | null | undefined,
   catalogDiscounts: ReadonlyMap<string, number>,
 ): UsageCostMoney[] {
-  const gatewayTurn = isGatewayBilling(details);
   const fallbackModel = typeof details?.model === 'string' ? details.model : '';
   return costRows.map(entry => {
-    const isGatewayRow = isGatewayBilling(entry) || gatewayTurn;
+    const isGatewayRow = isGatewayBilling(entry);
     if (!isGatewayRow || entry.money.kind !== 'actual-cost') return entry.money;
     const discount = lookupGatewayCostDiscount(entry.model || fallbackModel, gatewayPricing, catalogDiscounts);
     if (discount === undefined) return entry.money;
@@ -299,31 +296,19 @@ function restoreGatewayRowDiscounts(
   });
 }
 
-function supplementalMissingPerModelMoney(
+function hasUncoveredModelUsage(
   costRows: readonly UsageCostRow[],
   details: Record<string, unknown> | null,
   registry: ModelRegistry | null | undefined,
-  at: Date,
-): { rows: UsageCostMoney[]; unpriced: boolean } {
-  const none = { rows: [], unpriced: false };
-  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return none;
-  if (!costRows.every(entry => entry.model.trim().length > 0)) return none;
-  const { entries, complete } = extractTurnTokenEntries(details);
-  if (entries.length <= 1) return none;
+): boolean {
+  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return false;
+  if (!costRows.every(entry => entry.model.trim().length > 0)) return false;
+  const { entries } = extractTurnTokenEntries(details);
   const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
-  const missingEntries = entries.filter(entry =>
+  return entries.some(entry =>
     entry.model.trim().length > 0 &&
     entry.input + entry.output + entry.cacheRead + entry.cacheCreate > 0 &&
     !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
-  );
-  if (missingEntries.length === 0) return none;
-  if (!complete) return { rows: [], unpriced: true };
-  return referenceMoneyForTurnTokenEntries(
-    missingEntries,
-    entries,
-    registry,
-    at,
-    maxRequestInputTokensFromDetails(details),
   );
 }
 
@@ -371,9 +356,7 @@ export function summarizePluginSessionMessages(
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
-      const supplemental = supplementalMissingPerModelMoney(costRows, details, registry, at);
-      if (supplemental.rows.length > 0) monies = [...monies, ...supplemental.rows];
-      if (supplemental.unpriced) hasUnpricedTurn = true;
+      if (hasUncoveredModelUsage(costRows, details, registry)) hasUnpricedTurn = true;
     }
 
     for (const money of monies) {

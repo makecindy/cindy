@@ -339,7 +339,7 @@ describe('collaboration results across the plugin task pipe', () => {
     });
   });
 
-  it('prices prefixed historical turns, single-request banded turns, and missing subagent rows', () => {
+  it('prices prefixed historical turns and leaves banded or uncovered subagent usage unpriced', () => {
     const at = Date.parse('2026-12-10T00:00:00Z');
     const prefixedCodex = summarizePluginSessionMessages([{
       sessionId: 'codex-prefixed',
@@ -438,7 +438,7 @@ describe('collaboration results across the plugin task pipe', () => {
     }], { registry: BUNDLED_CATALOG.modelRegistry });
     expect(resolvePluginSessionCostUsage(null, multiStepOverBandCodex).costUSD).toBeNull();
 
-    const subagentBackfill = summarizePluginSessionMessages([{
+    const uncoveredSubagentModel = summarizePluginSessionMessages([{
       sessionId: 'claude-subagent',
       role: 'assistant',
       createdAt: at,
@@ -462,63 +462,6 @@ describe('collaboration results across the plugin task pipe', () => {
         },
       }),
     }], { registry: BUNDLED_CATALOG.modelRegistry });
-    expect(resolvePluginSessionCostUsage(null, subagentBackfill)).toEqual({
-      costUSD: 4.011,
-      approximate: true,
-      costBasis: 'reference',
-      reason: null,
-    });
-
-    const unpricedSubagentBackfill = summarizePluginSessionMessages([{
-      sessionId: 'claude-subagent-unpriced',
-      role: 'assistant',
-      createdAt: at,
-      agentMeta: JSON.stringify({
-        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
-        turnUsageDetails: {
-          providerId: 'anthropic',
-          billingSource: 'subscription',
-          inputTokens: 1_010_000,
-          outputTokens: 20_000,
-          cacheReadTokens: 0,
-          cacheCreateTokens: 0,
-          totalTokens: 1_030_000,
-          perModelTokens: [
-            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
-            { model: 'vendor/not-in-catalog', inputTokens: 10_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
-          ],
-          perModelCost: [
-            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
-          ],
-        },
-      }),
-    }], { registry: BUNDLED_CATALOG.modelRegistry });
-    expect(resolvePluginSessionCostUsage(null, unpricedSubagentBackfill).costUSD).toBeNull();
-
-    const brokenTotalsBackfill = summarizePluginSessionMessages([{
-      sessionId: 'claude-subagent-broken-totals',
-      role: 'assistant',
-      createdAt: at,
-      agentMeta: JSON.stringify({
-        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
-        turnUsageDetails: {
-          providerId: 'anthropic',
-          billingSource: 'subscription',
-          inputTokens: 2_000_000,
-          outputTokens: 20_000,
-          cacheReadTokens: 0,
-          cacheCreateTokens: 0,
-          totalTokens: 2_020_000,
-          perModelTokens: [
-            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
-            { model: 'claude-haiku-5-5', inputTokens: 10_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
-          ],
-          perModelCost: [
-            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
-          ],
-        },
-      }),
-    }], { registry: BUNDLED_CATALOG.modelRegistry });
-    expect(resolvePluginSessionCostUsage(null, brokenTotalsBackfill).costUSD).toBeNull();
+    expect(resolvePluginSessionCostUsage(null, uncoveredSubagentModel).costUSD).toBeNull();
   });
 });
