@@ -222,6 +222,19 @@
         "handheld": "ハンドヘルド"
       },
       "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "このコンピューターで Agent-Net を有効化",
+      "enableDescription": "「{{name}}」は旧 Device Link を使用中です。Agent-Net を有効にすると高速で暗号化された接続になります。",
+      "enableManualDescription": "「{{name}}」は旧 Device Link を使用中です。コンピューターで「設定 → リモート操作」から Agent-Net を有効にしてください。",
+      "updateTitle": "Agent-Net のため Cindy を更新",
+      "updateDescription": "「{{name}}」は古いバージョンで旧 Device Link を使用中です。Cindy を更新して Agent-Net を有効にしてください。",
+      "openSettings": "コンピューターで Agent-Net 設定を開く",
+      "openSettingsShort": "開く",
+      "opening": "開いています…",
+      "openedOnComputer": "「{{name}}」でリモート操作設定を開きました。",
+      "openFailed": "設定を開けませんでした。コンピューターで「設定 → リモート操作」を開いてください。",
+      "dismiss": "閉じる"
     }
   },
   "common": {

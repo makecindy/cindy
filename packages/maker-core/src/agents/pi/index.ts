@@ -82,6 +82,7 @@ import {
 } from '../base-agent.js';
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
+  CINDY_PI_PLAN_CALL_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -251,6 +252,7 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTerminal,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
@@ -498,6 +500,7 @@ const LOCAL_CONFIG_HOME_RUNTIME_ID_RE = /^[a-f0-9]{32}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const activeLocalConfigHomes = new Set<string>();
 const activeLocalConfigHomeSweeps = new Set<string>();
+const backgroundSetTimeout = globalThis.setTimeout;
 
 interface LocalConfigHomeOwnerV1 {
   version: 1;
@@ -662,7 +665,10 @@ async function removeLocalConfigHomeWithRetry(
   let lastError: unknown = new Error('pi configHome cleanup failed');
   for (const delayMs of LOCAL_CONFIG_HOME_REMOVE_RETRY_DELAYS_MS) {
     if (delayMs > 0) {
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => {
+        const timer = backgroundSetTimeout(resolve, delayMs);
+        timer.unref?.();
+      });
     }
     try {
       await fs.rm(configHome, { recursive: true, force: true });
@@ -689,16 +695,16 @@ async function sweepStaleLocalConfigHomes(
     });
     return;
   }
-  let roundStartedAt = Date.now();
+  let roundStartedAt = performance.now();
   let inspected = 0;
   for await (const entry of entries) {
     if (inspected >= LOCAL_CONFIG_HOME_SWEEP_ENTRY_BUDGET
-      || (inspected > 0 && Date.now() - roundStartedAt >= LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS)) {
+      || (inspected > 0 && performance.now() - roundStartedAt >= LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS)) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 0);
-        timer.unref();
+        const timer = backgroundSetTimeout(resolve, 0);
+        timer.unref?.();
       });
-      roundStartedAt = Date.now();
+      roundStartedAt = performance.now();
       inspected = 0;
     }
     inspected += 1;
@@ -733,7 +739,7 @@ function scheduleStaleLocalConfigHomeSweep(
   const sweepKey = localConfigHomeKey(path.resolve(agentHome, 'run-tmp'));
   if (activeLocalConfigHomeSweeps.has(sweepKey)) return;
   activeLocalConfigHomeSweeps.add(sweepKey);
-  const timer = setTimeout(() => {
+  const timer = backgroundSetTimeout(() => {
     void sweepStaleLocalConfigHomes(agentHome, logger)
       .catch((error) => {
         logger.debug('pi configHome orphan scan failed (non-fatal)', {
@@ -744,7 +750,7 @@ function scheduleStaleLocalConfigHomeSweep(
         activeLocalConfigHomeSweeps.delete(sweepKey);
       });
   }, 0);
-  timer.unref();
+  timer.unref?.();
 }
 
 function effortToPiThinkingLevel(effort: Effort): Exclude<Effort, 'ultra'> {
@@ -3632,6 +3638,7 @@ export class PiAgent extends BaseAgent {
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
+    const announcedPlanCalls = new Set<string>();
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -5191,6 +5198,19 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
+              const id = event.statusText;
+              if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
+                announcedPlanCalls.add(id);
+              }
+              return;
+            }
+            if (event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+              if (!closed && !accountBoundaryTeardown && !hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable) {
+                translatePiEvent(event, queue, ctx);
+              }
+              return;
+            }
             if (event.method === 'input' &&
                 (event.title === 'cindy:provider-refresh' || event.title === 'cindy:provider-refresh-ack')) {
               const requestId = typeof event.id === 'string' ? event.id : '';
@@ -5370,6 +5390,15 @@ export class PiAgent extends BaseAgent {
               dismissPending: true,
             });
           }
+          if (event.type === 'tool_execution_start') {
+            const cindyPlanCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
+            if (event.toolName === 'update_plan') {
+              event = { ...event, cindyPlanCall };
+            }
+          } else if (event.type === 'agent_start' || event.type === 'agent_settled'
+              || event.type === 'turn_end' || event.type === 'auto_retry_start') {
+            announcedPlanCalls.clear();
+          }
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
@@ -5399,7 +5428,7 @@ export class PiAgent extends BaseAgent {
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
-            queue.push(isCurrentTurnHostAbortRequested(ctx, true) ? {
+            pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
               type: 'done', data: { status: 'cancelled', usage }, source: 'pi',
             } : {
               type: 'error',
@@ -5432,7 +5461,7 @@ export class PiAgent extends BaseAgent {
           publishRuntimeCapabilities(undefined);
           runtimeCapabilityListeners.clear();
           if (!closed) {
-            if (!rpcDisconnected) queue.push(hostAbortRequested ? {
+            if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
               data: { status: 'cancelled', usage },
               source: 'pi',

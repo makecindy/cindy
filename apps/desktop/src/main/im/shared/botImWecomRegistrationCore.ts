@@ -34,8 +34,13 @@ export function createWecomRegistration(ports: WecomRegistrationPorts) {
     ports.assertWritable();
     const { addConnection, removeConnection } = ports;
     const stillOwner = () => {
-      if (ports.isOwnerBoundaryPending() || ports.ownerKey() !== owner) return false;
-      try { ports.assertWritable(); return true; } catch { return false; }
+      try {
+        if (ports.isOwnerBoundaryPending() || ports.ownerKey() !== owner) return false;
+        ports.assertWritable();
+        return true;
+      } catch {
+        return false;
+      }
     };
     const status = await ports.readBotStatus(botId);
     ports.assertWritable();

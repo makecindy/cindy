@@ -2684,6 +2684,27 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   lastAgentMeta: null,
 }) as SessionChatState;
 
+export type SessionLiveTelemetry = Pick<
+  AgentStatus,
+  | 'tokenUsage'
+  | 'costUsd'
+  | 'outputTokens'
+  | 'generationDurationMs'
+  | 'generationActive'
+  | 'generationReliable'
+  | 'tokenSpeed'
+>;
+
+export const EMPTY_LIVE_TELEMETRY: SessionLiveTelemetry = Object.freeze({
+  tokenUsage: 0,
+  costUsd: 0,
+  outputTokens: undefined,
+  generationDurationMs: undefined,
+  generationActive: undefined,
+  generationReliable: undefined,
+  tokenSpeed: undefined,
+});
+
 export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
@@ -2723,8 +2744,9 @@ type LightListenerEntry = { cb: () => void; last: SessionChatLightState };
 const lightListeners = new Map<string, Set<LightListenerEntry>>();
 type MessageRemovalListener = (clientIds: Iterable<string>) => void;
 const messageRemovalListeners = new Map<string, Set<MessageRemovalListener>>();
-const lightSnapshotCache = new Map<string, SessionChatLightState>();
-const lightSnapshotSourceCache = new Map<string, SessionChatState>();
+const lightSnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionChatLightState }>();
+const shellLightSnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionChatLightState }>();
+const liveTelemetrySnapshotCache = new Map<string, { source: SessionChatState; snapshot: SessionLiveTelemetry }>();
 
 const localSentUserMessageIds = new Map<string, Set<string>>();
 const LOCAL_SENT_IDS_CAP = 200;
@@ -2848,9 +2870,34 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
   );
 }
 
+function agentStatusGlobalFieldsEqual(prev: AgentStatus, next: AgentStatus): boolean {
+  return (
+    prev === next ||
+    (prev.isRunning === next.isRunning &&
+      prev.startedAt === next.startedAt &&
+      prev.lastStartedAt === next.lastStartedAt &&
+      prev.sideTaskRunning === next.sideTaskRunning)
+  );
+}
+
+function agentStatusShellFieldsEqual(prev: AgentStatus, next: AgentStatus): boolean {
+  return (
+    prev === next ||
+    (prev.status === next.status &&
+      prev.contextTokens === next.contextTokens &&
+      prev.contextWindow === next.contextWindow &&
+      prev.contextWindowFromRuntime === next.contextWindowFromRuntime &&
+      prev.isRunning === next.isRunning &&
+      prev.manualCompact === next.manualCompact &&
+      prev.startedAt === next.startedAt &&
+      prev.lastStartedAt === next.lastStartedAt &&
+      prev.sideTaskRunning === next.sideTaskRunning)
+  );
+}
+
 function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
   return (
-    prev.agentStatus !== next.agentStatus ||
+    !agentStatusGlobalFieldsEqual(prev.agentStatus, next.agentStatus) ||
     prev.isStreaming !== next.isStreaming ||
     prev.error !== next.error ||
     prev.recoverableError !== next.recoverableError ||
@@ -3249,7 +3296,8 @@ function _purgeSession(
   listeners.delete(sessionId);
   lightListeners.delete(sessionId);
   lightSnapshotCache.delete(sessionId);
-  lightSnapshotSourceCache.delete(sessionId);
+  shellLightSnapshotCache.delete(sessionId);
+  liveTelemetrySnapshotCache.delete(sessionId);
   titleUpdateCallbacks.delete(sessionId);
   _historyFetchInFlight.delete(sessionId);
   _historyFetchToken.delete(sessionId);
@@ -4464,8 +4512,13 @@ function setState(
     syncAskUserDraftAttachmentUrls();
   }
   const lightStateChanged = !existing || didLightStateFieldsChange(prev, next);
-  if (!lightStateChanged && lightSnapshotSourceCache.get(sessionId) === prev) {
-    lightSnapshotSourceCache.set(sessionId, next);
+  if (!lightStateChanged) {
+    const cachedLight = lightSnapshotCache.get(sessionId);
+    if (cachedLight && cachedLight.source === prev) cachedLight.source = next;
+    const cachedShellLight = shellLightSnapshotCache.get(sessionId);
+    if (cachedShellLight && cachedShellLight.source === prev) cachedShellLight.source = next;
+    const cachedTelemetry = liveTelemetrySnapshotCache.get(sessionId);
+    if (cachedTelemetry && cachedTelemetry.source === prev) cachedTelemetry.source = next;
   }
   const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
   if (globalStatusChanged) {
@@ -7221,6 +7274,15 @@ function applyBackgroundStatus(
     contextWindow = data.contextWindow;
     contextWindowFromRuntime = true;
     contextReadingRevision = (contextReadingRevision ?? 0) + 1;
+  }
+  if (
+    status === state.agentStatus.status &&
+    contextTokens === state.agentStatus.contextTokens &&
+    contextWindow === state.agentStatus.contextWindow &&
+    contextWindowFromRuntime === state.agentStatus.contextWindowFromRuntime &&
+    contextReadingRevision === state.contextReadingRevision
+  ) {
+    return state;
   }
   return {
     ...state,
@@ -10049,10 +10111,12 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
   };
 }
 
-function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
+function lightStateEqualsExceptAgentStatus(
+  a: SessionChatLightState,
+  b: SessionChatLightState,
+): boolean {
   return (
     a.agentSwitchIntent === b.agentSwitchIntent &&
-    a.agentStatus === b.agentStatus &&
     a.isStreaming === b.isStreaming &&
     a.error === b.error &&
     a.usageLimitRecovery === b.usageLimitRecovery &&
@@ -10114,17 +10178,78 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
   );
 }
 
+function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
+  return a.agentStatus === b.agentStatus && lightStateEqualsExceptAgentStatus(a, b);
+}
+
+function shellLightStateEquals(a: SessionChatLightState, b: SessionChatLightState): boolean {
+  return (
+    agentStatusShellFieldsEqual(a.agentStatus, b.agentStatus) &&
+    lightStateEqualsExceptAgentStatus(a, b)
+  );
+}
+
+function selectLiveTelemetry(state: SessionChatState): SessionLiveTelemetry {
+  const { agentStatus } = state;
+  return {
+    tokenUsage: agentStatus.tokenUsage,
+    costUsd: agentStatus.costUsd,
+    outputTokens: agentStatus.outputTokens,
+    generationDurationMs: agentStatus.generationDurationMs,
+    generationActive: agentStatus.generationActive,
+    generationReliable: agentStatus.generationReliable,
+    tokenSpeed: agentStatus.tokenSpeed,
+  };
+}
+
+function liveTelemetryEquals(a: SessionLiveTelemetry, b: SessionLiveTelemetry): boolean {
+  return (
+    a.tokenUsage === b.tokenUsage &&
+    a.costUsd === b.costUsd &&
+    a.outputTokens === b.outputTokens &&
+    a.generationDurationMs === b.generationDurationMs &&
+    a.generationActive === b.generationActive &&
+    a.generationReliable === b.generationReliable &&
+    a.tokenSpeed === b.tokenSpeed
+  );
+}
+
 function getLightSnapshot(sessionId: string): SessionChatLightState {
   const state = getOrCreateState(sessionId);
   const cached = lightSnapshotCache.get(sessionId);
-  if (cached && lightSnapshotSourceCache.get(sessionId) === state) return cached;
+  if (cached && cached.source === state) return cached.snapshot;
   const next = selectLightState(state);
-  if (cached && lightStateEquals(cached, next)) {
-    lightSnapshotSourceCache.set(sessionId, state);
-    return cached;
+  if (cached && lightStateEquals(cached.snapshot, next)) {
+    cached.source = state;
+    return cached.snapshot;
   }
-  lightSnapshotCache.set(sessionId, next);
-  lightSnapshotSourceCache.set(sessionId, state);
+  lightSnapshotCache.set(sessionId, { source: state, snapshot: next });
+  return next;
+}
+
+function getShellLightSnapshot(sessionId: string): SessionChatLightState {
+  const state = getOrCreateState(sessionId);
+  const cached = shellLightSnapshotCache.get(sessionId);
+  if (cached && cached.source === state) return cached.snapshot;
+  const next = selectLightState(state);
+  if (cached && shellLightStateEquals(cached.snapshot, next)) {
+    cached.source = state;
+    return cached.snapshot;
+  }
+  shellLightSnapshotCache.set(sessionId, { source: state, snapshot: next });
+  return next;
+}
+
+function getLiveTelemetrySnapshot(sessionId: string): SessionLiveTelemetry {
+  const state = getOrCreateState(sessionId);
+  const cached = liveTelemetrySnapshotCache.get(sessionId);
+  if (cached && cached.source === state) return cached.snapshot;
+  const next = selectLiveTelemetry(state);
+  if (cached && liveTelemetryEquals(cached.snapshot, next)) {
+    cached.source = state;
+    return cached.snapshot;
+  }
+  liveTelemetrySnapshotCache.set(sessionId, { source: state, snapshot: next });
   return next;
 }
 
@@ -10142,6 +10267,26 @@ function subscribeLight(sessionId: string, cb: () => void): () => void {
     s.delete(entry);
     if (s.size === 0) lightListeners.delete(sessionId);
   };
+}
+
+function subscribeShellLight(sessionId: string, cb: () => void): () => void {
+  let prev = getShellLightSnapshot(sessionId);
+  return subscribe(sessionId, () => {
+    const next = getShellLightSnapshot(sessionId);
+    if (next === prev) return;
+    prev = next;
+    cb();
+  });
+}
+
+function subscribeLiveTelemetry(sessionId: string, cb: () => void): () => void {
+  let prev = getLiveTelemetrySnapshot(sessionId);
+  return subscribe(sessionId, () => {
+    const next = getLiveTelemetrySnapshot(sessionId);
+    if (next === prev) return;
+    prev = next;
+    cb();
+  });
 }
 
 function getSnapshot(sessionId: string): SessionChatState {
@@ -17939,12 +18084,16 @@ export const makerChatStore = {
   subscribe,
   subscribeToMessageRemovals,
   subscribeLight,
+  subscribeShellLight,
+  subscribeLiveTelemetry,
   getSnapshot,
   hasClearedHistory: (sessionId: string) => rendererClearBoundaryBySession.has(sessionId),
   acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
     setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
   },
   getLightSnapshot,
+  getShellLightSnapshot,
+  getLiveTelemetrySnapshot,
   hasPausedQueue,
   hasQueuedInput,
   hasPendingIssueConfirm: (sessionId: string): boolean =>
@@ -18184,6 +18333,9 @@ export const makerChatStore = {
     }
     setState(sessionId, (s) => handleStatusUpdate(s, update));
     scheduleWakeBridgeReconciliation(sessionId);
+  },
+  __applyBackgroundStatusForTest: (sessionId: string, data: Record<string, unknown>): void => {
+    setState(sessionId, (s) => applyBackgroundStatus(s, data));
   },
   __applyInputProjectionForTest: (projection: AgentInputProjection): void => {
     applyInputProjection(projection);
@@ -18990,6 +19142,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),
+          ...(typeof c.handoffWorkLedgerCount === 'number' && Number.isSafeInteger(c.handoffWorkLedgerCount)
+            && c.handoffWorkLedgerCount > 0 ? { handoffWorkLedgerCount: c.handoffWorkLedgerCount } : {}),
           resumed: c.resumed === true,
           ...(c.nativeHistory === 'restored' || c.nativeHistory === 'fallback'
             ? { nativeHistory: c.nativeHistory } : {}),

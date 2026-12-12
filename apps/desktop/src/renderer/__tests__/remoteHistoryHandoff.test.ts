@@ -314,8 +314,8 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     const source = readFileSync(new URL('../components/chat/MessageStream.tsx', import.meta.url), 'utf8');
     expect(source).toContain('visibleMessagesProjection(displayMessages)');
     expect(source).toContain('selectVisibleMessages(metadataMessages)');
-    expect(source).toContain('planSessionBelongsToLatestUserTurn(metadataMessages,');
     expect(source).toContain('const metadataMessages = metadataProjection(displayMessages)');
+    expect(source).toContain('planSessionBelongsToLatestUserTurn(metadataMessages,');
     expect(source).toContain('findFirstUserMessageClientId(metadataMessages,');
     expect(source).toContain('collectAssistantTurnUsageDetails(metadataMessages,');
   });
