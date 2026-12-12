@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EditorState, type Text as CodeMirrorText } from '@codemirror/state';
 import { EditorView, type DecorationSet, type WidgetType } from '@codemirror/view';
 import { SearchCursor } from '@codemirror/search';
@@ -211,6 +211,29 @@ describe('search only matches text the user can see', () => {
     expect(collectDocSearchHiddenRanges(doc, false)).toEqual([]);
     expect(visibleMatches('alpha', doc)).toHaveLength(2);
   });
+});
+
+it('inserts a row directly below the table header and places the caret in the same column', () => {
+  const view = mountView();
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    callback(0);
+    return 0;
+  });
+  try {
+    const header = view.dom.querySelector<HTMLTableCellElement>('thead th:nth-child(2)')!;
+    header.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    view.dom.querySelector<HTMLButtonElement>('button[data-action="add-row-below"]')!.click();
+
+    const [table] = collectMarkdownTableBlocks(view.state.doc);
+    expect(table.model.rows.map((row) => row.map((cell) => cell.text))).toEqual([
+      ['', ''], ['alpha', 'ready'], ['beta', 'blocked'],
+    ]);
+    const newCell = view.dom.querySelector<HTMLTableCellElement>('tbody tr:first-child td:nth-child(2)')!;
+    expect(newCell.contains(window.getSelection()?.focusNode ?? null)).toBe(true);
+  } finally {
+    frame.mockRestore();
+    view.destroy();
+  }
 });
 
 describe('markdown table widget search highlight', () => {
