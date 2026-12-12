@@ -889,6 +889,41 @@ test('remote coverage requires the Host registry and both delegated registrars',
   ]) assert.deepEqual(result, [channel + ': missing Host device-link registration']);
 });
 
+test('structural IPC receivers preserve source scope across native and TypeScript path spellings', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main('virtual-native-source-paths.ts'));
+  const source = `
+    import { ipcMain } from 'electron';
+    interface Port { handle(channel: string, cb: (...args: unknown[]) => unknown): void }
+    function direct(port: Port) { port.handle('fixture:direct', () => {}); }
+    function object(input: { ipcMain: Port }) { input.ipcMain.handle('fixture:object', () => {}); }
+    interface Dependencies { ipcMain: Port }
+    function shared(input: Dependencies) { input.ipcMain.handle('fixture:shared', () => {}); }
+    function hints<T>(input: { ipcMain: Port; extra: T }) {
+      const { ipcMain: port } = input;
+      port.handle('fixture:generic', () => {});
+    }
+    direct(ipcMain);
+    object({ ipcMain });
+    const deps: Dependencies = { ipcMain };
+    shared(deps);
+    hints({ ipcMain, extra: true });
+    declare function opaque(input: unknown): void;
+    opaque(ipcMain);
+    declare function dynamic(): string;
+    ipcMain.handle(dynamic(), () => {});
+  `;
+  const { service, program, sources } = virtualService(ts, root, { [file]: source });
+  for (const spelling of [sources, sources.map(name => name.replaceAll('/', '\\'))]) {
+    const result = scanIpcRegistrations(program, service, spelling);
+    assert.deepEqual(result.registrations.map(row => row.channel).sort(), [
+      'fixture:direct', 'fixture:generic', 'fixture:object', 'fixture:shared',
+    ]);
+    assert.deepEqual(result.unresolved.map(row => row.expression).sort(), ['dynamic()', 'ipcMain']);
+  }
+});
+
 test('five global registrations incur debt across method forms and injected receiver names', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');

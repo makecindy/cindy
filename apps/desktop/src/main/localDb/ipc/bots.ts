@@ -8,6 +8,7 @@ import { listBotSkillsForBot } from '../../maker-ipc/botSkillService.js';
 import { provisionDefaultBot } from '../../maker-ipc/botDefaultProvisioning.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../shared/botTemplatePreset.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
+import { watchCompanionRemoteSessionProjection } from '../../companion-cloud/remoteSessionProjection.js';
 import fs from 'node:fs/promises';
 import { chooseAvatarSource } from '../../profileEdit.js';
 import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
@@ -923,6 +924,8 @@ export async function searchBotHistory(botId: string, query: string, limit: numb
   return searchCompanionHistory({ ...captureBotOperationOwner(), client: getDbClient() }, botId, query, limit);
 }
 
+let unsubscribeCompanionSessionProjection: (() => void) | undefined;
+
 export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, initialTitle: string) => void): void {
   registerBotReadStateIpc();
   ipcMain.handle('local-db:bots:generate-avatar', async (event, token: unknown) => {
@@ -939,6 +942,8 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return generateBotCreationDraft(raw, profiles.map(p => p.name));
   });
   setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
+  unsubscribeCompanionSessionProjection?.();
+  unsubscribeCompanionSessionProjection = watchCompanionRemoteSessionProjection();
   ipcMain.handle('local-db:bots:model-chain-settings-get', async (event) => {
     assertTrustedAppRendererEvent(event);
     const state = await readBotModelChainSettingsState();
