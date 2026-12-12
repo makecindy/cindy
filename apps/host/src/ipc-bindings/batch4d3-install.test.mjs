@@ -123,7 +123,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     } };
   }
   const buildBindings = () => skillhubIpcBindings({ skillhub: {
-    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: ['example', 'local'].flatMap(name => {
+    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: ['example', 'local', 'local/nested'].flatMap(name => {
       const absolutePath = target(name);
       const mdPath = path.join(absolutePath, 'SKILL.md');
       return fs.existsSync(mdPath) ? [{ kind: 'skill', engine: 'claude-code', scope: 'project', name, absolutePath, mdPath, workingDir: project }] : [];
@@ -257,7 +257,45 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   generation++;
   fs.writeFileSync(seed, md('local', 'Changed'));
   await assert.rejects(use(), { code: 'PRECONDITION_FAILED' });
-  assert.equal((await use(await pick())).success, true);
+  const localDir = target('local');
+  fs.mkdirSync(localDir);
+  const localNotes = path.join(localDir, 'notes.txt');
+  fs.writeFileSync(localNotes, 'Keep my notes');
+  const nestedDir = path.join(localDir, 'nested');
+  const nestedManifest = path.join(nestedDir, 'SKILL.md');
+  fs.mkdirSync(nestedDir);
+  fs.writeFileSync(nestedManifest, md('nested'));
+  const namespaceScan = await scan();
+  assert.ok(namespaceScan.skills.some(skill => skill.absolutePath === nestedDir));
+  const namespacePick = await pick();
+  await assert.rejects(invoke('import-local', {
+    grantToken: namespacePick.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
+  const linkedSource = path.join(root, 'linked-skill');
+  fs.renameSync(nestedDir, linkedSource);
+  await scan();
+  // This discovery link was added after scanning, so only the on-disk guard sees it.
+  fs.symlinkSync(linkedSource, nestedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(invoke('import-local', {
+    grantToken: namespacePick.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(nestedManifest, 'utf8'), md('nested'));
+  fs.unlinkSync(nestedDir);
+  const retry = await pick();
+  assert.equal((await use(retry)).errorCode, 'CONFLICT_USER_OWNED');
+  assert.deepEqual(fs.readdirSync(localDir), ['notes.txt']);
+  assert.equal(fs.readFileSync(localNotes, 'utf8'), 'Keep my notes');
+  assert.equal((await invoke('import-local', {
+    grantToken: retry.grantToken, installPath: localDir, force: true,
+  })).success, true);
+  assert.equal(fs.readFileSync(path.join(localDir, 'SKILL.md'), 'utf8'), md('local', 'Changed'));
+  assert.equal(fs.existsSync(localNotes), false);
+  // A manifest added since the last scan still requires a current Skill grant.
+  const unscannedSkill = await pick();
+  await assert.rejects(invoke('import-local', {
+    grantToken: unscannedSkill.grantToken, installPath: localDir, force: true,
+  }), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(refreshed, [{ project }, { project }]);
   assert.equal((await registryService.getInstall('local', target('local'))).origin, 'imported');
 

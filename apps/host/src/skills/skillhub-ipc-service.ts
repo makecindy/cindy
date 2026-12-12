@@ -293,7 +293,20 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
         }
       };
       checkRoot();
-      const previous = original ? await requireSkill(ctx, target) : undefined;
+      // A plain directory is user-owned even though it cannot appear in a Skill scan.
+      const hasManifestEntry = (directory: string) => ['SKILL.md', 'skill.md'].some(file =>
+        fs.lstatSync(path.join(directory, file), { bigint: true, throwIfNoEntry: false }) !== undefined);
+      const needsSkillGrant = () => linked || hasManifestEntry(target)
+        || activeSnapshot(ctx)?.grants?.records.some(({ skill }) =>
+          [skill.absolutePath, ...(skill.discoveryPaths ?? [skill.discoveredPath])].some(source => isPathWithin(target, source)))
+        // Skill discovery supports a namespace directory with one level of nested Skills.
+        || fs.readdirSync(target, { withFileTypes: true }).some(entry => {
+          const child = path.join(target, entry.name);
+          const directory = entry.isDirectory() || (entry.isSymbolicLink()
+            && fs.statSync(child, { bigint: true, throwIfNoEntry: false })?.isDirectory());
+          return directory && hasManifestEntry(child);
+        });
+      const previous = original && needsSkillGrant() ? await requireSkill(ctx, target) : undefined;
       if (previous && (!previous.record.target || previous.record.target.linkOnly
         || previous.record.skill.builtIn || previous.record.skill.managedByPlugin || previous.record.pluginSnapshot)) {
         throwIpcError('PERMISSION_DENIED', 'Manage this Skill in its original installation');
@@ -305,7 +318,10 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       check();
       return { target, guard: {
         ...current, original, check, registryAlternates: [source, logical, ...(!linked && verifyLink ? [opposite] : [])],
-        beforeSwitch() { if (previous) assertPhysical(ctx, previous.record); },
+        beforeSwitch() {
+          if (previous) assertPhysical(ctx, previous.record);
+          else if (original && needsSkillGrant()) throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
+        },
         ensureParent() {
           check();
           if (!discoveryIdentity) {
