@@ -1649,6 +1649,98 @@ it('does not impersonate an admin companion to stop everyone', async () => {
   expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
 });
 
+it.each(['standard', 'topic'] as const)('stops only executions belonging to the target thread (%s mode)', async chatMode => {
+  const data = snapshot();
+  const rootA = message(20);
+  const replyA = { ...message(21), threadRootId: id(20) };
+  const replyB = { ...message(22), threadRootId: id(19) };
+  const offSnapshotReplyA = { ...message(23), threadRootId: id(20) };
+  data.room = { ...data.room, chat_mode: chatMode };
+  data.messages = [rootA, replyA, replyB];
+  data.members.push({ ...data.members[0]!, id: id(12), kind: 'bot', assistant: true, ownerActorId: '' });
+  const request = vi.fn(async (path: string, method?: string) => {
+    if (method === 'POST') return {};
+    if (path === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (path.endsWith('/snapshot')) return data;
+    if (path.endsWith('/plans')) throw new Error('unexpected /plans read during thread stop');
+    if (path.endsWith(`/messages/${id(23)}`)) return offSnapshotReplyA;
+    if (path.endsWith('/executions')) return [
+      { id: id(30), bot_id: id(12), requester_id: id(10), source_message_id: id(20), status: 'running', epoch: 1 },
+      { id: id(31), bot_id: id(12), requester_id: id(10), source_message_id: id(21), status: 'running', epoch: 2 },
+      { id: id(32), bot_id: id(12), requester_id: id(10), source_message_id: id(22), status: 'running', epoch: 1 },
+      { id: id(33), bot_id: id(12), requester_id: id(10), source_message_id: id(23), status: 'running', epoch: 4 },
+      { id: id(34), bot_id: id(12), requester_id: undefined, source_message_id: id(22), status: 'running', epoch: 1 },
+      { id: id(35), bot_id: id(12), requester_id: id(10), source_message_id: id(20), plan_id: id(40), status: 'running', epoch: 1 },
+    ];
+    throw new Error(path);
+  });
+  await createChatServerClient(request as any).stop(id(1), 'thread-stop', undefined, () => true, id(20));
+  const writes = request.mock.calls.filter(([, method]) => method === 'POST').map(([path]) => path);
+  expect(writes).toEqual(chatMode === 'topic'
+    ? [
+      `/conversations/${id(1)}/executions/${id(30)}/control?runEpoch=1`,
+      `/conversations/${id(1)}/executions/${id(31)}/control?runEpoch=2`,
+      `/conversations/${id(1)}/executions/${id(33)}/control?runEpoch=4`,
+    ]
+    : [
+      `/conversations/${id(1)}/executions/${id(31)}/control?runEpoch=2`,
+      `/conversations/${id(1)}/executions/${id(33)}/control?runEpoch=4`,
+    ]);
+});
+
+it.each([
+  { label: 'nothing in thread despite active main work', executions: [{ id: id(30), bot_id: id(12), requester_id: id(99), source_message_id: id(20), target_thread_root_id: null, status: 'running' }], expected: 'NOTHING_TO_STOP' },
+  { label: 'only foreign work in target thread', executions: [{ id: id(31), bot_id: id(12), requester_id: id(99), source_message_id: id(21), target_thread_root_id: id(20), status: 'running' }], expected: 'ROLE_REQUIRED' },
+  { label: 'unknown requester in target thread', executions: [{ id: id(32), bot_id: id(12), requester_id: undefined, source_message_id: id(21), target_thread_root_id: id(20), status: 'running' }], expected: 'STOP_OWNERSHIP_UNKNOWN' },
+])('scopes thread stop errors to the target thread: $label', async ({ executions, expected }) => {
+  const data = snapshot();
+  data.members.push({ ...data.members[0]!, id: id(12), kind: 'bot', assistant: true, ownerActorId: '' });
+  const request = vi.fn(async (path: string, method?: string) => {
+    if (method === 'POST') return {};
+    if (path === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (path.endsWith('/snapshot')) return data;
+    if (path.endsWith('/plans')) throw new Error('unexpected /plans read during thread stop');
+    if (path.endsWith('/executions')) return executions;
+    throw new Error(path);
+  });
+  await expect(createChatServerClient(request as any).stop(id(1), 'thread-err', undefined, () => true, id(20)))
+    .rejects.toThrow(expected);
+  expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
+});
+
+it.each([
+  { label: 'ignores 404 on an unrelated off-snapshot source', status: 404, cancelDuringLookup: false, expectedError: null, expectedPosts: 1 },
+  { label: 'surfaces transient lookup failure for a controllable off-snapshot execution', status: 500, cancelDuringLookup: false, expectedError: 'LOOKUP_500', expectedPosts: 1 },
+  { label: 'aborts before POST when owner changes during off-snapshot lookup', status: 200, cancelDuringLookup: true, expectedError: 'OWNER_CHANGED', expectedPosts: 0 },
+])('handles off-snapshot source lookup during thread stop: $label', async ({ status, cancelDuringLookup, expectedError, expectedPosts }) => {
+  const data = snapshot();
+  const replyA = { ...message(21), threadRootId: id(20) };
+  data.messages = [message(20), replyA];
+  data.members.push({ ...data.members[0]!, id: id(12), kind: 'bot', assistant: true, ownerActorId: '' });
+  let current = true;
+  const request = vi.fn(async (path: string, method?: string) => {
+    if (method === 'POST') return {};
+    if (path === '/me') return { actor: { id: id(10), kind: 'human' } };
+    if (path.endsWith('/snapshot')) return data;
+    if (path.endsWith('/plans')) throw new Error('unexpected /plans read during thread stop');
+    if (path.endsWith('/executions')) return [
+      { id: id(31), bot_id: id(12), requester_id: id(10), source_message_id: id(21), status: 'running', epoch: 1 },
+      { id: id(32), bot_id: id(12), requester_id: id(10), source_message_id: id(25), status: 'running', epoch: 1 },
+    ];
+    if (path.endsWith(`/messages/${id(25)}`)) {
+      if (cancelDuringLookup) current = false;
+      if (status === 404) throw Object.assign(new Error('MESSAGE_NOT_FOUND'), { status: 404 });
+      if (status === 500) throw Object.assign(new Error('LOOKUP_500'), { status: 500 });
+      return { ...message(25), threadRootId: id(20) };
+    }
+    throw new Error(path);
+  });
+  const pending = createChatServerClient(request as any).stop(id(1), 'thread-lookup', undefined, () => current, id(20));
+  if (expectedError) await expect(pending).rejects.toThrow(expectedError);
+  else await expect(pending).resolves.toBeUndefined();
+  expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(expectedPosts);
+});
+
 it('keeps main and two topics isolated including waiting work and unknown sources', () => {
   const messages = [message(20), { ...message(21), threadRootId: id(20) }, { ...message(22), threadRootId: id(19) }];
   const page = { snapshot: snapshot(), messages, before: null, executions: [20, 21, 22, 99].map(n => ({

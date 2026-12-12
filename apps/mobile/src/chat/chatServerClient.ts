@@ -1837,9 +1837,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         { operationId, action: 'stop' });
       (await cache())?.invalidate(roomId, true);
     },
-    async stop(roomId: string, operationId: string, scope?: 'all', current = () => true) {
+    async stop(roomId: string, operationId: string, scope?: 'all', current = () => true, threadRootId?: string) {
       if (scope === 'all') throw new Error('ROLE_REQUIRED');
       const room = chatId(roomId);
+      const targetThread = threadRootId ? chatId(threadRootId) : undefined;
       const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
       const call: ChatRequest = async <T,>(path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, actorId?: string) => {
         check();
@@ -1851,7 +1852,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const self = await identity(); check();
       const snapshot = await call<ChatSnapshot>(`/conversations/${room}/snapshot`);
 
-      const plans = await call<ChatPlan[]>(`/conversations/${room}/plans`);
+      const plans = targetThread ? [] : await call<ChatPlan[]>(`/conversations/${room}/plans`);
       const stoppedPlans = new Set<string>();
       const refusedPlans = new Map<string, unknown>();
       const refusedExecutions = new Map<string, unknown>();
@@ -1871,7 +1872,52 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         } catch (error) { if (!refused(error)) throw error; refusedPlans.set(plan.id, error); }
       }
       const executions = await call<ChatExecution[]>(`/conversations/${room}/executions`);
-      for (const execution of executions.filter(execution => ['queued', 'running', 'needs_input'].includes(execution.status) && !(execution.plan_id && stoppedPlans.has(execution.plan_id)))) {
+      let scopedExecutions = executions;
+      let unresolvedScopeError: unknown;
+      let unresolvedForeignScopeError: unknown;
+      if (targetThread) {
+        const candidates = executions.filter(execution => ['queued', 'running', 'needs_input'].includes(execution.status) && !execution.plan_id);
+        const sourceMessages = new Map<string, ChatMessage | undefined>(snapshot.messages.map(message => [message.id, message]));
+        const unknownSources = [...new Set(
+          candidates
+            .filter(execution => execution.target_thread_root_id === undefined && execution.threadRootId === undefined && execution.source_message_id && !sourceMessages.has(execution.source_message_id))
+            .map(execution => execution.source_message_id),
+        )];
+        if (unknownSources.length) {
+          check();
+          const lookedUp = await lookup(room, unknownSources.map(chatId));
+          check();
+          const failedSources = new Map<string, unknown>();
+          for (const [id, result] of lookedUp) {
+            if ('error' in result) {
+              if (!denied(result.error)) failedSources.set(id, result.error);
+              sourceMessages.set(id, undefined);
+              continue;
+            }
+            sourceMessages.set(id, 'message' in result ? result.message : undefined);
+          }
+          if (failedSources.size) {
+            for (const execution of candidates) {
+              const error = failedSources.get(execution.source_message_id);
+              if (!error) continue;
+              const controllable = mayStopWork(snapshot.members, self, execution.bot_id, execution.requester_id);
+              const member = snapshot.members.find(candidate => candidate.id === execution.bot_id);
+              const unknownOwner = !member || (member.assistant ? !execution.requester_id : !member.ownerActorId);
+              if (controllable || unknownOwner) unresolvedScopeError ??= error;
+              else unresolvedForeignScopeError ??= error;
+            }
+          }
+        }
+        scopedExecutions = candidates.filter(execution => {
+          const source = sourceMessages.get(execution.source_message_id);
+          return botGroupExecutionThreadScope(
+            snapshot.room.chat_mode,
+            execution,
+            source ?? (execution.threadRootId !== undefined ? execution : undefined),
+          ) === targetThread;
+        });
+      }
+      for (const execution of scopedExecutions.filter(execution => ['queued', 'running', 'needs_input'].includes(execution.status) && !(execution.plan_id && stoppedPlans.has(execution.plan_id)))) {
 
         if (!mayStopWork(snapshot.members, self, execution.bot_id, execution.requester_id)) {
           const member = snapshot.members.find(member => member.id === execution.bot_id);
@@ -1901,9 +1947,13 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           stopped = true;
         }
       }
+      if (unresolvedScopeError) throw unresolvedScopeError;
       if (unknownRequester) throw new Error('STOP_OWNERSHIP_UNKNOWN');
-      if (!stopped) throw new Error(executions.some(execution => ['queued', 'running', 'needs_input'].includes(execution.status))
-        || plans.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)) ? 'ROLE_REQUIRED' : 'NOTHING_TO_STOP');
+      if (!stopped) {
+        if (unresolvedForeignScopeError) throw unresolvedForeignScopeError;
+        throw new Error(scopedExecutions.some(execution => ['queued', 'running', 'needs_input'].includes(execution.status))
+          || plans.some(plan => ['proposed', 'running', 'waiting'].includes(plan.status)) ? 'ROLE_REQUIRED' : 'NOTHING_TO_STOP');
+      }
     },
     async readingPage(roomId: string, page: ChatPage, cursor: string, direction: 'after' | 'before') {
       const room = chatId(roomId);
