@@ -829,16 +829,65 @@ export function parseBrowserMajorVersion(rawVersion: string | null | undefined):
   return Number.isFinite(major) ? major : null;
 }
 
+function findPlaywrightHeadlessShellExecutableMac(): BrowserExecutable | null {
+  const configured = normalizeOptionalString(process.env[PLAYWRIGHT_BROWSERS_PATH_ENV]);
+  const cacheDirs: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of [
+    configured && configured !== "0" ? configured : null,
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+  ]) {
+    if (dir && !seen.has(dir)) {
+      seen.add(dir);
+      cacheDirs.push(dir);
+    }
+  }
+  const archDirs =
+    process.arch === "arm64"
+      ? ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64", "chrome-headless-shell-mac"]
+      : ["chrome-headless-shell-mac-x64", "chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac"];
+  const candidates: Array<BrowserExecutable> = [];
+  for (const browserPath of cacheDirs) {
+    const entries = readSortedDirNames(browserPath)
+      .map((name) => {
+        const match = /^chromium_headless_shell-(\d+)$/.exec(name);
+        return match ? { name, revision: Number.parseInt(match[1], 10) } : null;
+      })
+      .filter((entry): entry is { name: string; revision: number } => entry !== null)
+      .sort((a, b) => b.revision - a.revision);
+    for (const entry of entries) {
+      for (const archDir of archDirs) {
+        candidates.push({
+          kind: "chromium",
+          path: path.join(browserPath, entry.name, archDir, "chrome-headless-shell"),
+        });
+      }
+    }
+  }
+  return findFirstExecutable(candidates);
+}
+
 /** Resolve the preferred Chromium-family executable for a platform. */
 export function resolveBrowserExecutableForPlatform(
   resolved: ResolvedBrowserConfig,
   platform: NodeJS.Platform,
+  opts?: { headless?: boolean },
 ): BrowserExecutable | null {
   if (resolved.executablePath) {
     if (!exists(resolved.executablePath)) {
       throw new Error(`browser.executablePath not found: ${resolved.executablePath}`);
     }
     return { kind: "custom", path: resolved.executablePath };
+  }
+
+  // LOCAL PATCH (Cindy, via sync.mjs): On macOS in headless mode, prefer
+  // Playwright's standalone chrome-headless-shell over desktop .app bundles
+  // so headless launches do not register duplicate icons in macOS Dock recent-apps.
+  if (platform === "darwin" && (opts?.headless ?? resolved.headless) === true) {
+    const headlessShell = findPlaywrightHeadlessShellExecutableMac();
+    if (headlessShell) {
+      return headlessShell;
+    }
   }
 
   const detected = detectDefaultChromiumExecutable(platform);
