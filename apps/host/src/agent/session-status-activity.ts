@@ -891,7 +891,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       sessionId: string,
       intent: 'explicit' | 'passive' = 'passive',
       expectedCompletionToken?: string,
-      options?: { allowUnversionedManualUnread?: boolean },
+      options?: { allowUnversionedManualUnread?: boolean; fromRemote?: boolean },
     ): Promise<void> {
       if (disposed || !sessionId) return;
       ensureManualUnreadHydrated();
@@ -901,7 +901,13 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         allowUnversionedManualUnread: options?.allowUnversionedManualUnread,
       });
       if (ack === 'stale-token' || ack === 'error-immune') return;
-      bumpManualUnreadOpSeq(sessionId);
+      const isVersionedOrRemoteReceipt =
+        options?.fromRemote === true ||
+        options?.allowUnversionedManualUnread !== true ||
+        expectedCompletionToken !== undefined;
+      if (!isVersionedOrRemoteReceipt) {
+        bumpManualUnreadOpSeq(sessionId);
+      }
       if (ack === 'not-found') {
         const generation = unreadAttentionGenerationBySession.get(sessionId) ?? 0;
         if (ports.sessionExists) {

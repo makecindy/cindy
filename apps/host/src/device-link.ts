@@ -2181,7 +2181,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       typeof expectedCompletionToken === 'string' && expectedCompletionToken.length > 0 && expectedCompletionToken.length <= 128
         ? expectedCompletionToken
         : undefined;
-    await activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive', token);
+    await activityTracker.acknowledgeRead(
+      sessionId,
+      intent === 'explicit' ? 'explicit' : 'passive',
+      token,
+      { fromRemote: true },
+    );
   });
   registry.register('notification:mark-session-unread', async ([sessionId]) => {
     assertCurrent();

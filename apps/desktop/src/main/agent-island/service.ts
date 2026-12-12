@@ -1710,6 +1710,8 @@ export class AgentIslandService {
   ): { cleared: boolean; completionToken?: string } {
     this.ensureManualUnreadHydrated();
     const allowUnversionedManualUnread = options?.fromRemote !== true;
+    const isVersionedOrRemoteReceipt =
+      options?.fromRemote === true || expectedCompletionToken !== undefined;
     if (isAgentIslandDeviceSession(this.state, sessionId)) {
       const tokenBefore = getAgentIslandCompletionToken(this.state, sessionId);
       const deviceAck = acknowledgeAgentIslandSessionRead(this.state, sessionId, Date.now(), {
@@ -1720,7 +1722,9 @@ export class AgentIslandService {
       if (deviceAck === 'stale-token') {
         return { cleared: false };
       }
-      this.bumpManualUnreadOpSeq(sessionId);
+      if (!isVersionedOrRemoteReceipt) {
+        this.bumpManualUnreadOpSeq(sessionId);
+      }
       if (deviceAck === 'cleared') {
         this.publish();
         return { cleared: true, ...(tokenBefore ? { completionToken: tokenBefore } : {}) };
@@ -1738,7 +1742,9 @@ export class AgentIslandService {
       return { cleared: false };
     }
     if (ack === 'error-immune') return { cleared: true };
-    this.bumpManualUnreadOpSeq(sessionId);
+    if (!isVersionedOrRemoteReceipt) {
+      this.bumpManualUnreadOpSeq(sessionId);
+    }
     if (ack === 'not-found') {
       const generation = this.unreadAttentionGenerationBySession.get(sessionId) ?? 0;
       void getSessionRowSnapshot(sessionId)

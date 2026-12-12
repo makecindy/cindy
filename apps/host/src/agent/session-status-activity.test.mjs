@@ -703,24 +703,48 @@ test('Host manual unread persists across restart, guards higher priority states,
     third.dispose();
   }
 
-  let resolveLookup;
-  const lookupPromise = new Promise(resolve => { resolveLookup = resolve; });
+  const lookups = new Map();
   const raceTracker = createHostSessionActivityTracker({
     emit: payload => emitted.push(payload),
     minIntervalMs: 0,
     streamCoalesceMs: 0,
     now: () => now,
     manualUnreadStorageScope: () => ({ userDataDir, ownerId }),
-    readSessionForManualUnread: () => lookupPromise,
+    readSessionForManualUnread: (id) => {
+      let resolveLookup;
+      const promise = new Promise(resolve => { resolveLookup = resolve; });
+      lookups.set(id, resolveLookup);
+      return promise;
+    },
     sessionExists: async () => true,
   });
   try {
-    const pendingMark = raceTracker.markManualUnread('s-race');
-    await raceTracker.acknowledgeRead('s-race', 'explicit');
-    resolveLookup({ status: 'active', archivedAt: null, source: null });
-    assert.deepEqual(await pendingMark, { marked: false });
-    assert.equal(raceTracker.getSessionActivity('s-race'), null);
-    assert.equal(raceTracker.listManualUnreadSessionIds().includes('s-race'), false);
+    const pendingLocalCancel = raceTracker.markManualUnread('s-race-local');
+    await raceTracker.acknowledgeRead('s-race-local', 'explicit', undefined, {
+      allowUnversionedManualUnread: true,
+    });
+    lookups.get('s-race-local')({ status: 'active', archivedAt: null, source: null });
+    assert.deepEqual(await pendingLocalCancel, { marked: false });
+    assert.equal(raceTracker.getSessionActivity('s-race-local'), null);
+    assert.equal(raceTracker.listManualUnreadSessionIds().includes('s-race-local'), false);
+
+    const pendingRemoteOldToken = raceTracker.markManualUnread('s-race-remote-old');
+    await raceTracker.acknowledgeRead('s-race-remote-old', 'explicit', 'turn-old-1', {
+      fromRemote: true,
+    });
+    lookups.get('s-race-remote-old')({ status: 'active', archivedAt: null, source: null });
+    const markedOld = await pendingRemoteOldToken;
+    assert.equal(markedOld.marked, true);
+    assert.equal(raceTracker.getSessionActivity('s-race-remote-old')?.attention, true);
+    assert.equal(raceTracker.listManualUnreadSessionIds().includes('s-race-remote-old'), true);
+
+    const pendingRemoteTokenless = raceTracker.markManualUnread('s-race-remote-tokenless');
+    await raceTracker.acknowledgeRead('s-race-remote-tokenless', 'explicit');
+    lookups.get('s-race-remote-tokenless')({ status: 'active', archivedAt: null, source: null });
+    const markedTokenless = await pendingRemoteTokenless;
+    assert.equal(markedTokenless.marked, true);
+    assert.equal(raceTracker.getSessionActivity('s-race-remote-tokenless')?.attention, true);
+    assert.equal(raceTracker.listManualUnreadSessionIds().includes('s-race-remote-tokenless'), true);
   } finally {
     raceTracker.dispose();
     fs.rmSync(userDataDir, { recursive: true, force: true });
