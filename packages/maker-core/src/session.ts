@@ -63,6 +63,7 @@ import type {
   AgentMcpServerToolsReport,
   AgentMcpSyncResult,
   AgentSessionHandle,
+  ExtraDirsUpdateOptions,
   PiModelSwitchPreview,
   AgentSessionTeardownOptions,
   BackgroundTaskSnapshot,
@@ -2215,7 +2216,7 @@ export class Session {
     dirs: string[],
     libraryRoot?: string | null,
     remote?: { hostId: string; directories: string[] },
-    ...options: [options?: { rollback: true }]
+    ...options: [options?: ExtraDirsUpdateOptions]
   ): Promise<void> {
     this.ensureActive();
     if (!this.capabilities.extraDirs.supported) {
