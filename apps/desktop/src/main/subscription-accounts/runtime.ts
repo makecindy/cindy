@@ -657,7 +657,7 @@ function resolveCanonicalPath(target: string, depth = 0): string {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' && depth < 16) {
         try {
-          if (lstatSync(cursor).isSymbolicLink()) {
+          if (lstatSync(cursor, { bigint: true }).isSymbolicLink()) {
             const linkTarget = path.resolve(path.dirname(cursor), readlinkSync(cursor));
             const next = tail.length ? path.join(linkTarget, ...tail.reverse()) : linkTarget;
             return resolveCanonicalPath(next, depth + 1);
