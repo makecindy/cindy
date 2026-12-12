@@ -33,6 +33,16 @@ function redactProfileLabel(value: string): string {
   return redactSensitive(value).text.trim();
 }
 
+function isContainedWithin(candidate: string, root: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 async function readShard(filePath: string, type: string, sourceLabel: string): Promise<ProfileShard | null> {
   try {
     const bytes = await readBoundedFileNoFollow(filePath, 1024 * 1024, { nonBlocking: true, containWithin: path.resolve(path.dirname(filePath)) });
@@ -89,7 +99,13 @@ async function matchesStoredScopePath(dir: string, root: string, expectedPath: s
     if (!bytes) return false;
     const meta: unknown = JSON.parse(bytes.toString('utf8'));
     const absPath = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : undefined;
-    if (typeof absPath !== 'string' || !absPath || memoryScopeDirName(absPath) !== path.basename(dir)) return false;
+    if (typeof absPath !== 'string' || !absPath) return false;
+    const storedDirName = memoryScopeDirName(absPath);
+    const expectedDirName = path.basename(dir);
+    const matchesDirName = process.platform === 'win32'
+      ? storedDirName.toLowerCase() === expectedDirName.toLowerCase()
+      : storedDirName === expectedDirName;
+    if (!matchesDirName) return false;
     if (absPath.startsWith('ssh:') || expectedPath.startsWith('ssh:')) return absPath === expectedPath;
     const storedPath = path.resolve(absPath);
     const sourcePath = path.resolve(expectedPath);
@@ -143,10 +159,12 @@ export async function collectLearnProfile(
       for (const { name, isLegacy } of scopeDirs) {
         const scopedDir = path.join(root, 'maker-memory', name);
         if (isLegacy && !(await matchesStoredScopePath(scopedDir, root, originWorkdir))) continue;
-        const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
+        const realScopedDir = await fs.realpath(scopedDir).catch(() => null);
+        if (!realScopedDir || !isContainedWithin(realScopedDir, root)) continue;
+        const isActive = await fs.lstat(path.join(realScopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
           () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
         );
-        if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
+        if (isActive) scopedFiles.push(...(await listShardFiles(realScopedDir, ['user', 'feedback', 'project'])));
       }
     }
 

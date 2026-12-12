@@ -60,6 +60,18 @@ it('reads the originating legacy sub-scope before any memory manager migration w
   expect(await fs.readdir(path.join(owner, 'maker-memory'))).toEqual([memoryScopeDirName(sub)]);
 });
 
+it.skipIf(process.platform !== 'win32')(
+  'matches a legacy sub-scope when the Windows workdir casing differs',
+  async () => {
+    await writeProject(sub, 'case-insensitive legacy convention');
+
+    const profile = await collectLearnProfile(path.join(repo, 'SUB'), () => owner);
+
+    expect(profile.used).toBe(true);
+    expect(profile.block).toContain('case-insensitive legacy convention');
+  },
+);
+
 it('does not read a colliding legacy scope that belongs to a different project path', async () => {
   const unrelated = path.join(fixture, 'repo-sub');
   expect(memoryScopeDirName(unrelated)).toBe(memoryScopeDirName(sub));
