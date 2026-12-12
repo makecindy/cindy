@@ -20,19 +20,22 @@ import {
 } from '../../shared/modelGroups.js';
 import {
   pickModelGroupCandidate,
+  modelGroupCandidateHasQuota,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
-import type { ModelGroupSessionBinding } from './sessionBindings.js';
+import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
+import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
   | 'source-disabled'
   | 'image-input'
-  | 'cache-expired';
+  | 'cache-expired'
+  | 'alignment';
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
@@ -72,6 +75,7 @@ export interface ModelGroupTurnDecisionKeep {
 export interface ModelGroupTurnDecisionSwitch {
   action: 'switch';
   cause: ModelGroupTurnSwitchCause;
+  alignment?: ModelGroupPendingAlignment;
   selection: ModelGroupSelection;
   groupName: string;
   fromLabel: string;
@@ -113,6 +117,7 @@ export interface ModelGroupStatefulPick {
 }
 
 export interface ModelGroupTurnRoutingDeps {
+  clearAlignment?(sessionId: string, expected: ModelGroupPendingAlignment): void;
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
@@ -171,6 +176,7 @@ export async function evaluateModelGroupBeforeSend(
   const config = await deps.config();
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
+    if (bindingActive && storedBinding.alignment) deps.clearAlignment?.(sessionId, storedBinding.alignment);
     return { action: 'keep', reason: 'route-missing' };
   }
 
@@ -278,11 +284,7 @@ export async function evaluateModelGroupBeforeSend(
     candidates: route.candidates.map((c, idx) => (predicate(c, idx) ? c : { ...c, off: true })),
   });
 
-  const fitsContext = (idx: number): boolean => {
-    if (contextTokens <= 0) return true;
-    const win = facts[idx]?.contextWindow;
-    return !win || win >= Math.ceil(contextTokens * 1.1);
-  };
+  const fitsContext = (idx: number): boolean => modelGroupFitsContext(contextTokens, facts[idx]?.contextWindow);
 
   function isSameEngine(
     a: { agentKind: ModelGroupAgentKind; providerId: string },
@@ -338,6 +340,22 @@ export async function evaluateModelGroupBeforeSend(
       ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
     };
   };
+
+  const alignment = bindingActive ? storedBinding.alignment : undefined;
+  if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable) {
+    const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
+    const candidate = route.candidates[index];
+    const fact = facts[index];
+    if (candidate && alignment.targetKey !== currentKey && !currentLocation && !sshHostId && !current.readOnlyLocal
+      && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
+      && modelGroupCandidateHasQuota(candidate, fact, now)
+      && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
+      && (!turn.hasImages || fact.acceptsImage === true)) {
+      const planned = switchTo('alignment', { ...fullPick, index });
+      if (planned.action === 'switch') return { ...planned, alignment };
+    }
+    deps.clearAlignment?.(sessionId, alignment);
+  }
 
   const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute

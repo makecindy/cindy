@@ -16,7 +16,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
 import type { SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
-import { bindModelGroupSession, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -145,6 +145,7 @@ const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string
   'source-disabled': 'Source turned off in the route',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
+  alignment: 'Alignment',
 };
 
 export function describeModelGroupTurnSwitchCause(
@@ -152,6 +153,7 @@ export function describeModelGroupTurnSwitchCause(
   cause: ModelGroupTurnDecisionSwitch['cause'],
   detail?: ModelGroupTurnSwitchNoteDetail,
 ): string {
+  if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
@@ -411,6 +413,8 @@ export async function runModelGroupBeforeSend(
             agentDeviceId: switchDecision.target.agentDeviceId || undefined,
             accountId: switchDecision.target.accountId,
           }),
+          Date.now(),
+          switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
         );
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
@@ -518,7 +522,7 @@ export async function runModelGroupBeforeSend(
 
       if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
 
-      if (ports.writeSwitchNote) {
+      if (ports.writeSwitchNote && !switchDecision.alignment) {
         const note: ModelGroupRouteNote = {
           pluginName: switchDecision.groupName,
           outcome: 'routed',
@@ -569,6 +573,24 @@ export async function runModelGroupBeforeSend(
           });
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
         return { switched: false };
+      }
+      if (currentDecision.alignment) {
+        const alignment = currentDecision.alignment;
+        const release = claimModelGroupAlignment(sessionId, alignment);
+        if (release) {
+          try {
+            const applied = await applySwitchDecision(currentDecision);
+            if (applied.switched) return applied;
+          } catch (error) {
+            log.warn('model group alignment could not be applied', {
+              sessionId, error: error instanceof Error ? error.name : 'unknown',
+            });
+          } finally {
+            release();
+          }
+          clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
+        }
+        continue;
       }
       const canRetryNextCandidate = currentDecision.cause === 'preflight-unavailable'
         || currentDecision.cause === 'source-disabled'
