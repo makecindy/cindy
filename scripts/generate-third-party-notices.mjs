@@ -40,17 +40,61 @@ const CARGO_MANIFESTS = [
   ),
 ];
 
-function discoverWorkspaceDirs() {
-  const dirs = [];
-  for (const parentName of ["apps", "packages"]) {
-    const parentDir = path.join(REPO_ROOT, parentName);
-    for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const dir = path.join(parentDir, entry.name);
-      if (fs.existsSync(path.join(dir, "package.json"))) dirs.push(dir);
-    }
+function normalizeWorkspacePattern(pattern) {
+  return String(pattern)
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "");
+}
+
+export function discoverWorkspaceDirs(repoRoot = REPO_ROOT) {
+  const workspaceConfig = yaml.load(
+    fs.readFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), "utf8"),
+  );
+  const patterns = workspaceConfig?.packages;
+  if (!Array.isArray(patterns) || patterns.length === 0) {
+    throw new Error("pnpm-workspace.yaml must declare a non-empty packages list");
   }
-  return dirs.sort();
+  const included = new Set();
+  const excluded = new Set();
+  for (const rawPattern of patterns) {
+    const pattern = normalizeWorkspacePattern(rawPattern);
+    if (!pattern) continue;
+    if (/^![^!*?{}\[\]]+$/.test(pattern)) {
+      excluded.add(pattern.slice(1));
+      continue;
+    }
+    if (pattern.startsWith("!")) {
+      throw new Error(`Unsupported workspace exclusion pattern: ${rawPattern}`);
+    }
+    if (pattern.endsWith("/*") && !pattern.slice(0, -2).includes("*")) {
+      const base = pattern.slice(0, -2);
+      const absBase = path.join(repoRoot, ...base.split("/"));
+      if (!fs.existsSync(absBase)) continue;
+      for (const entry of fs.readdirSync(absBase, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const rel = `${base}/${entry.name}`;
+        if (fs.existsSync(path.join(repoRoot, ...rel.split("/"), "package.json"))) {
+          included.add(rel);
+        }
+      }
+      continue;
+    }
+    if (!/[*?{}\[\]]/.test(pattern)) {
+      if (
+        fs.existsSync(path.join(repoRoot, ...pattern.split("/"), "package.json"))
+      ) {
+        included.add(pattern);
+      }
+      continue;
+    }
+    throw new Error(`Unsupported workspace pattern: ${rawPattern}`);
+  }
+  return [...included]
+    .filter((rel) => !excluded.has(rel))
+    .sort()
+    .map((rel) => path.join(repoRoot, ...rel.split("/")));
 }
 
 const PACKAGE_POLICIES = {
@@ -116,12 +160,32 @@ function normalizeNoticeText(text) {
     .trim();
 }
 
-function resolvePkgDir(name, fromDir) {
-  let dir = fromDir;
+function normalizePathForCompare(filePath) {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrInside(candidate, root) {
+  const normalizedCandidate = normalizePathForCompare(candidate);
+  const normalizedRoot = normalizePathForCompare(root);
+  return (
+    normalizedCandidate === normalizedRoot ||
+    normalizedCandidate.startsWith(`${normalizedRoot}${path.sep}`)
+  );
+}
+
+function resolvePkgDir(name, fromDir, stopDir = REPO_ROOT) {
+  const start = path.resolve(fromDir);
+  const normalizedStop = stopDir ? normalizePathForCompare(stopDir) : null;
+  const enforceStop = normalizedStop !== null && isSameOrInside(start, stopDir);
+  let dir = start;
   for (;;) {
     const candidate = path.join(dir, "node_modules", ...name.split("/"));
     if (fs.existsSync(path.join(candidate, "package.json"))) {
       return fs.realpathSync(candidate);
+    }
+    if (enforceStop && normalizePathForCompare(dir) === normalizedStop) {
+      return null;
     }
     const parent = path.dirname(dir);
     if (parent === dir) return null;
@@ -264,7 +328,106 @@ function matchesTarget(pkgJson, target) {
   );
 }
 
-function collectClosure(entryDirs, target) {
+function formatTarget(target) {
+  return target.libc
+    ? `${target.os}/${target.cpu}/${target.libc}`
+    : `${target.os}/${target.cpu}`;
+}
+
+function resolveLockedPackageKey(depName, rawVersion) {
+  const clean = String(rawVersion).split("(")[0].replace(/^npm:/, "");
+  return clean.indexOf("@", 1) > 0 ? clean : `${depName}@${clean}`;
+}
+
+export function buildLockfileIndex(lockfile) {
+  const packages = lockfile?.packages || {};
+  const importers = lockfile?.importers || {};
+  const snapshotsByPkgVersion = new Map();
+  for (const [snapshotKey, snapshot] of Object.entries(
+    lockfile?.snapshots || {},
+  )) {
+    const baseKey = snapshotKey.split("(")[0];
+    let list = snapshotsByPkgVersion.get(baseKey);
+    if (!list) {
+      list = [];
+      snapshotsByPkgVersion.set(baseKey, list);
+    }
+    list.push(snapshot);
+  }
+  return { packages, importers, snapshotsByPkgVersion };
+}
+
+let cachedDefaultLockfileIndex;
+function getDefaultLockfileIndex() {
+  if (!cachedDefaultLockfileIndex) {
+    cachedDefaultLockfileIndex = buildLockfileIndex(
+      yaml.load(fs.readFileSync(path.join(REPO_ROOT, "pnpm-lock.yaml"), "utf8")),
+    );
+  }
+  return cachedDefaultLockfileIndex;
+}
+
+function isSupportedTarget(target, supportedArchitectures) {
+  if (!supportedArchitectures) return false;
+  if (!supportedArchitectures.os.includes(target.os)) return false;
+  if (!supportedArchitectures.cpu.includes(target.cpu)) return false;
+  if (
+    target.os === "linux" &&
+    !supportedArchitectures.libc.includes(target.libc)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function assertOptionalDependencyAllowedMissing({
+  depName,
+  pkgDir,
+  pkgJson,
+  target,
+  repoRoot,
+  lockfileIndex,
+  supportedArchitectures,
+}) {
+  if (!lockfileIndex || !isSupportedTarget(target, supportedArchitectures)) {
+    return;
+  }
+  const lockedVersions = new Set();
+  const relDir = path
+    .relative(repoRoot, pkgDir)
+    .split(path.sep)
+    .join("/");
+  const importerKey = relDir === "" ? "." : relDir;
+  const importer = lockfileIndex.importers[importerKey];
+  if (importer) {
+    const optionalEntry = importer.optionalDependencies?.[depName];
+    const optionalVersion =
+      typeof optionalEntry === "string"
+        ? optionalEntry
+        : optionalEntry?.version;
+    if (optionalVersion) lockedVersions.add(optionalVersion);
+  } else if (pkgJson.name && pkgJson.version) {
+    const snapshots =
+      lockfileIndex.snapshotsByPkgVersion.get(
+        `${pkgJson.name}@${pkgJson.version}`,
+      ) || [];
+    for (const snapshot of snapshots) {
+      const lockedVersion = snapshot?.optionalDependencies?.[depName];
+      if (lockedVersion) lockedVersions.add(lockedVersion);
+    }
+  }
+  for (const rawVersion of lockedVersions) {
+    const pkgKey = resolveLockedPackageKey(depName, rawVersion);
+    const meta = lockfileIndex.packages[pkgKey];
+    if (meta && matchesTarget(meta, target)) {
+      throw new Error(
+        `locked optional production dependency for ${formatTarget(target)} is not installed: ${pkgKey} (from ${pkgJson.name})`,
+      );
+    }
+  }
+}
+
+export function collectClosure(entryDirs, target, options) {
   const requiredAxes =
     target?.os === "linux" ? ["os", "cpu", "libc"] : ["os", "cpu"];
   for (const axis of requiredAxes) {
@@ -274,6 +437,17 @@ function collectClosure(entryDirs, target) {
       );
     }
   }
+  const repoRoot = options?.repoRoot ?? REPO_ROOT;
+  const stopDir = options?.stopDir ?? repoRoot;
+  const lockfileIndex =
+    options?.lockfileIndex !== undefined
+      ? options.lockfileIndex
+      : getDefaultLockfileIndex();
+  const supportedArchitectures =
+    options?.supportedArchitectures ?? SUPPORTED_ARCHITECTURES;
+  const projectPackageDirs =
+    options?.projectPackageDirs ??
+    (repoRoot === REPO_ROOT ? PROJECT_PACKAGE_DIRS : new Map());
   const collected = new Map();
   const visitedDirs = new Set();
   const missing = new Set();
@@ -295,19 +469,30 @@ function collectClosure(entryDirs, target) {
     }
 
     for (const [depName, depMeta] of deps) {
-      const depDir = resolvePkgDir(depName, pkgDir);
+      const depDir = resolvePkgDir(depName, pkgDir, stopDir);
       if (!depDir) {
         const label = `${depName} (from ${pkgJson.name})`;
-        if (depMeta.optional) missing.add(label);
-        else
+        if (depMeta.optional) {
+          assertOptionalDependencyAllowedMissing({
+            depName,
+            pkgDir,
+            pkgJson,
+            target,
+            repoRoot,
+            lockfileIndex,
+            supportedArchitectures,
+          });
+          missing.add(label);
+        } else {
           throw new Error(
             `required production dependency is not installed: ${label}`,
           );
+        }
         continue;
       }
       const depJson = readJson(path.join(depDir, "package.json"));
       if (!matchesTarget(depJson, target)) continue;
-      const internalSourceDir = PROJECT_PACKAGE_DIRS.get(depJson.name);
+      const internalSourceDir = projectPackageDirs.get(depJson.name);
       const isWorkspacePkg =
         Boolean(internalSourceDir) ||
         !depDir.split(path.sep).includes("node_modules");
@@ -411,9 +596,10 @@ function mergeClosures(...closures) {
   };
 }
 
-function readSupportedTargets() {
-  const declared = yaml.load(fs.readFileSync(path.join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"))
-    ?.supportedArchitectures;
+function readSupportedArchitectures(repoRoot = REPO_ROOT) {
+  const declared = yaml.load(
+    fs.readFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), "utf8"),
+  )?.supportedArchitectures;
   for (const axis of ["os", "cpu", "libc"]) {
     const values = declared?.[axis];
     if (!Array.isArray(values) || values.length === 0) {
@@ -427,10 +613,18 @@ function readSupportedTargets() {
       );
     }
   }
+  return declared;
+}
+
+const SUPPORTED_ARCHITECTURES = readSupportedArchitectures();
+
+function readSupportedTargets() {
   const targets = [];
-  for (const os of declared.os) {
-    for (const cpu of declared.cpu) {
-      for (const libc of declared.libc) targets.push({ os, cpu, libc });
+  for (const os of SUPPORTED_ARCHITECTURES.os) {
+    for (const cpu of SUPPORTED_ARCHITECTURES.cpu) {
+      for (const libc of SUPPORTED_ARCHITECTURES.libc) {
+        targets.push({ os, cpu, libc });
+      }
     }
   }
   return targets;
@@ -585,20 +779,24 @@ export function readAndroidPlatformToolsVersion(
   }
 }
 
-function readWindowsUpdaterRuntimeVersion() {
+export function readWindowsUpdaterRuntimeManifest(repoRoot = REPO_ROOT) {
   try {
-    return readJson(
+    const manifest = readJson(
       path.join(
-        REPO_ROOT,
+        repoRoot,
         "apps",
         "desktop",
         "resources",
         "cindy-updater-runtime",
         "manifest.json",
       ),
-    ).version;
+    );
+    return {
+      version: manifest.version || "bundled",
+      architecture: manifest.architecture || "x64",
+    };
   } catch {
-    return "bundled";
+    return { version: "bundled", architecture: "x64" };
   }
 }
 
@@ -1620,15 +1818,16 @@ function generateThirdPartyNotices() {
   );
   auditArtifact("project-aggregate", projectClosure, projectManual);
 
+  const windowsUpdaterRuntime = readWindowsUpdaterRuntimeManifest();
   const restrictedManualEntries = [
     {
       ecosystem: "bundled",
       name: "Microsoft Visual C++ Runtime (Windows updater app-local DLLs)",
-      version: readWindowsUpdaterRuntimeVersion(),
+      version: windowsUpdaterRuntime.version,
       license: "LicenseRef-Microsoft-Visual-Studio-Distributable-Code",
       category: "proprietary",
       url: "https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution",
-      note: "Bundled only with the Windows (x64/arm64) updater; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, architecture, hashes, sizes and signer identities are recorded in apps/desktop/resources/cindy-updater-runtime/manifest.json.",
+      note: `Bundled only with the Windows ${windowsUpdaterRuntime.architecture} updater; not covered by Cindy's Apache-2.0 license. Exact Microsoft source, hashes, sizes and signer identities are recorded in apps/desktop/resources/cindy-updater-runtime/manifest.json.`,
       artifacts: ["desktop-win"],
     },
     {

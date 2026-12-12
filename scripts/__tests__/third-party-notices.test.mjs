@@ -10,9 +10,13 @@ import parseSpdxExpression from "spdx-expression-parse";
 import {
   WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS,
   WINDOWS_CARGO_TARGETS,
+  buildLockfileIndex,
   buildWindowsEntries,
   collectCargoClosure,
+  collectClosure,
+  discoverWorkspaceDirs,
   readAndroidPlatformToolsVersion,
+  readWindowsUpdaterRuntimeManifest,
   resolveAndroidPlatformToolsDir,
 } from "../generate-third-party-notices.mjs";
 
@@ -110,7 +114,13 @@ test("generated artifact notices are platform-scoped and disclose restricted com
   assert.doesNotMatch(windowsRestricted, /@codesandbox\/nodebox/);
   assert.doesNotMatch(windowsRestricted, /Sustainable Use License/);
   assert.match(windowsRestricted, /Microsoft Visual C\+\+ Runtime/);
-  assert.match(windowsRestricted, /Windows \(x64\/arm64\) updater/);
+  const updaterRuntime = readWindowsUpdaterRuntimeManifest();
+  assert.equal(updaterRuntime.architecture, "x64");
+  assert.match(
+    windowsRestricted,
+    new RegExp(`Windows ${updaterRuntime.architecture} updater`),
+  );
+  assert.doesNotMatch(windowsRestricted, /Windows \(x64\/arm64\) updater/);
   assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-x64@/);
   assert.match(windowsRestricted, /@anthropic-ai\/claude-agent-sdk-win32-arm64@/);
   assert.doesNotMatch(macosRestricted, /Microsoft Visual C\+\+ Runtime/);
@@ -312,6 +322,167 @@ test("collectClosure() refuses to run without an explicit target", () => {
   )?.[0];
   assert.ok(matchesTarget, "找不到 matchesTarget 定义，守卫已失效");
   assert.doesNotMatch(matchesTarget, /return true/);
+});
+
+test("discoverWorkspaceDirs honors pnpm-workspace.yaml exclusions and skips standalone apps/docs", () => {
+  const realWorkspaces = discoverWorkspaceDirs().map((dir) =>
+    path.relative(repoRoot, dir).split(path.sep).join("/"),
+  );
+  assert.ok(realWorkspaces.includes("apps/desktop"));
+  assert.ok(realWorkspaces.includes("packages/maker-core"));
+  assert.ok(!realWorkspaces.includes("apps/docs"));
+
+  const fixtureRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-notices-workspaces-"),
+  );
+  try {
+    fs.writeFileSync(
+      path.join(fixtureRoot, "pnpm-workspace.yaml"),
+      "packages:\n  - apps/*\n  - '!apps/docs'\n  - packages/*\n",
+    );
+    for (const rel of ["apps/desktop", "apps/docs", "packages/shared"]) {
+      const dir = path.join(fixtureRoot, ...rel.split("/"));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: rel }),
+      );
+    }
+    assert.deepEqual(
+      discoverWorkspaceDirs(fixtureRoot).map((dir) =>
+        path.relative(fixtureRoot, dir).split(path.sep).join("/"),
+      ),
+      ["apps/desktop", "packages/shared"],
+    );
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectClosure throws when a locked optional dependency for a supported target is missing and does not climb past repoRoot", () => {
+  const outerRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), "cindy-notices-lockguard-"),
+  );
+  try {
+    const decoyDir = path.join(
+      outerRoot,
+      "node_modules",
+      "@scope",
+      "binding-win32-arm64",
+    );
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(decoyDir, "package.json"),
+      JSON.stringify({
+        name: "@scope/binding-win32-arm64",
+        version: "9.9.9",
+        license: "MIT",
+        os: ["win32"],
+        cpu: ["arm64"],
+      }),
+    );
+
+    const fixtureRoot = path.join(outerRoot, "repo");
+    const appDir = path.join(fixtureRoot, "apps", "desktop");
+    const hostPkgDir = path.join(fixtureRoot, "node_modules", "host-pkg");
+    const x64BindingDir = path.join(
+      fixtureRoot,
+      "node_modules",
+      "@scope",
+      "binding-win32-x64",
+    );
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(hostPkgDir, { recursive: true });
+    fs.mkdirSync(x64BindingDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(appDir, "package.json"),
+      JSON.stringify({
+        name: "fixture-desktop",
+        version: "1.0.0",
+        dependencies: { "host-pkg": "1.0.0" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(hostPkgDir, "package.json"),
+      JSON.stringify({
+        name: "host-pkg",
+        version: "1.0.0",
+        license: "MIT",
+        optionalDependencies: {
+          "@scope/binding-win32-x64": "1.0.0",
+          "@scope/binding-win32-arm64": "1.0.0",
+          "@scope/binding-android-arm64": "1.0.0",
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(x64BindingDir, "package.json"),
+      JSON.stringify({
+        name: "@scope/binding-win32-x64",
+        version: "1.0.0",
+        license: "MIT",
+        os: ["win32"],
+        cpu: ["x64"],
+      }),
+    );
+
+    const lockfileIndex = buildLockfileIndex({
+      importers: {
+        "apps/desktop": {
+          dependencies: { "host-pkg": { specifier: "1.0.0", version: "1.0.0" } },
+        },
+      },
+      packages: {
+        "host-pkg@1.0.0": {},
+        "@scope/binding-win32-x64@1.0.0": { os: ["win32"], cpu: ["x64"] },
+        "@scope/binding-win32-arm64@1.0.0": { os: ["win32"], cpu: ["arm64"] },
+        "@scope/binding-android-arm64@1.0.0": { os: ["android"], cpu: ["arm64"] },
+      },
+      snapshots: {
+        "host-pkg@1.0.0": {
+          optionalDependencies: {
+            "@scope/binding-win32-x64": "1.0.0",
+            "@scope/binding-win32-arm64": "1.0.0",
+            "@scope/binding-android-arm64": "1.0.0",
+          },
+        },
+      },
+    });
+    const supportedArchitectures = {
+      os: ["win32", "darwin", "linux"],
+      cpu: ["x64", "arm64"],
+      libc: ["glibc"],
+    };
+    const opts = {
+      repoRoot: fixtureRoot,
+      lockfileIndex,
+      supportedArchitectures,
+      projectPackageDirs: new Map(),
+    };
+
+    const x64Closure = collectClosure([appDir], { os: "win32", cpu: "x64" }, opts);
+    assert.deepEqual(
+      x64Closure.packages.map((pkg) => `${pkg.name}@${pkg.version}`),
+      ["@scope/binding-win32-x64@1.0.0", "host-pkg@1.0.0"],
+    );
+
+    assert.throws(
+      () => collectClosure([appDir], { os: "win32", cpu: "arm64" }, opts),
+      /locked optional production dependency for win32\/arm64 is not installed: @scope\/binding-win32-arm64@1\.0\.0/,
+    );
+
+    const androidClosure = collectClosure(
+      [appDir],
+      { os: "android", cpu: "arm64" },
+      opts,
+    );
+    assert.deepEqual(
+      androidClosure.packages.map((pkg) => `${pkg.name}@${pkg.version}`),
+      ["host-pkg@1.0.0"],
+    );
+  } finally {
+    fs.rmSync(outerRoot, { recursive: true, force: true });
+  }
 });
 
 test("commercial distributions do not resolve forbidden Sustainable Use dependencies", () => {
