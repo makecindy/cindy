@@ -36,11 +36,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { botRosterLabel } from '../../../shared/botCreation';
 import type { BotProfile } from './botStore';
+import { isCindyDeviceBot } from './cindyDeviceRoster';
 import { remoteBotKey } from './remoteBotRoster';
 
 export interface BuddySetChatEntry {
   kind: 'bot' | 'group' | 'cindy';
-  bot?: { id: string; name: string; deviceId?: string; deviceName?: string };
+  bot?: { id: string; name: string; templateId?: string; deviceId?: string; deviceName?: string };
   group?: { id: string; name: string };
 }
 
@@ -61,7 +62,7 @@ export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): Bud
   return {
     entry,
     id: 'deviceId' in bot ? remoteBotKey({ id: bot.id, deviceId: bot.deviceId! }) : bot.id,
-    kind: 'buddy',
+    kind: isCindyDeviceBot(bot) ? 'device' : 'buddy',
     name: bot.name,
   };
 }

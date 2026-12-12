@@ -7,6 +7,8 @@ import {
   BUDDY_SET_MEMBER_LIMIT,
   createBuddySet,
   emptyBuddySets,
+  partitionBuddyRoster,
+  setBuddySetCollapsed,
   type BuddySetsState,
 } from '@cindy/maker-shared/buddy-sets';
 
@@ -153,6 +155,41 @@ it('distinguishes members on the same computer and preserves sidebar ordinals fo
   expect(deviceLabel).toHaveBeenCalledWith({ deviceId: 'mac-b', name: 'Studio' });
   fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Mimi · 1 · Mac' }));
   expect(onChange.mock.calls[0]?.[0](state).sets[0]?.buddyIds).toEqual(['mac-a:buddy-a']);
+});
+
+it.each([
+  { rowId: 'cindy-default', bot: { id: 'cindy-default', name: 'Cindy' } },
+  { rowId: 'mac-a:cindy-peer', bot: { id: 'cindy-peer', name: 'Cindy', templateId: 'cindy', deviceId: 'mac-a' } },
+])('keeps built-in Cindy $rowId outside a collapsed set and its member picker', ({ rowId, bot }) => {
+  const state = setBuddySetCollapsed(
+    assignBuddyToSet(createBuddySet(emptyBuddySets(), 'set-1', 'Trio'), rowId, 'set-1'),
+    'set-1',
+    true,
+  );
+  const entries: BuddySetChatEntry[] = [
+    { kind: 'bot', bot },
+    { kind: 'bot', bot: { id: 'custom-cindy', name: 'Cindy' } },
+  ];
+  const candidates = entries.map(toBuddySetRosterItem);
+  const { groups, flat } = partitionBuddyRoster(candidates, state);
+  expect(flat.map((row) => row.id)).toEqual([rowId, 'custom-cindy']);
+  expect(groups[0]?.rows).toEqual([]);
+
+  const onChange = vi.fn<(change: (current: BuddySetsState) => BuddySetsState) => void>();
+  render(<BuddySetGroups
+    groups={groups}
+    candidates={candidates}
+    buddySets={state}
+    renderEntry={() => null}
+    onChange={onChange}
+    onNewSet={() => {}}
+    onRename={() => {}}
+  />);
+
+  const customCindy = screen.getByRole('menuitemcheckbox', { name: 'Cindy' });
+  expect(screen.getAllByRole('menuitemcheckbox')).toEqual([customCindy]);
+  fireEvent.click(customCindy);
+  expect(onChange.mock.calls[0]?.[0](state).sets[0]?.buddyIds).toEqual([rowId, 'custom-cindy']);
 });
 
 function NameDialogHarness({ initialName = '' }: { initialName?: string }) {
