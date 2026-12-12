@@ -3,7 +3,13 @@ import { randomUUID } from 'node:crypto';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 
 import type { GhostPermissionItem } from '../../shared/ghost.js';
-import { pageBrowserFeatureLines, permissionItemDetail } from '../../shared/ghostPermissionDetail.js';
+import {
+  consentPluginIdentitySource,
+  pageBrowserFeatureLines,
+  permissionItemDetail,
+  permissionItemTitle,
+  type PluginIdentitySource,
+} from '../../shared/ghostPermissionDetail.js';
 import { isPluginMarketSourceIdentity } from '../../shared/pluginMarket.js';
 import {
   GHOST_INSTALL_CONSENT_TOOL_NAME,
@@ -65,9 +71,9 @@ export function ghostInstallConsentSourceText(
     : origin;
 }
 
-function permissionLine(translate: Translate, item: GhostPermissionItem): string {
+function permissionLine(translate: Translate, item: GhostPermissionItem, identitySource?: PluginIdentitySource): string {
   const lines = [
-    `• ${interpolate(translate(`settings.ghosts.perm.${item.labelKey}`), item.labelArgs)}`,
+    `• ${permissionItemTitle(item, (key, args) => interpolate(translate(key), args), identitySource)}`,
   ];
   if (item.detailKey) {
     lines.push(
@@ -88,6 +94,7 @@ export function renderGhostInstallConsentText(
   translate: Translate = mainTranslate,
 ): { title: string; description: string } {
   const { facts } = request;
+  const identitySource = consentPluginIdentitySource(request);
   const source = ghostInstallConsentSourceText(translate, request);
   const lines: string[] = [];
   const targetLines = ghostInstallTargetText(translate, request.target);
@@ -107,7 +114,7 @@ export function renderGhostInstallConsentText(
       lines.push(consentText(translate, 'noPermissions'));
     } else {
       lines.push(consentText(translate, 'grantsTitle'));
-      for (const item of facts.permissions) lines.push(permissionLine(translate, item));
+      for (const item of facts.permissions) lines.push(permissionLine(translate, item, identitySource));
     }
     return {
       title: consentText(translate, 'installTitle', { name: facts.name }),
@@ -127,11 +134,11 @@ export function renderGhostInstallConsentText(
   if (facts.builtinOauthClientChanged) lines.push(consentText(translate, 'oauthClientChanged'));
   if (facts.added.length > 0) {
     lines.push(consentText(translate, 'addedTitle'));
-    for (const item of facts.added) lines.push(permissionLine(translate, item));
+    for (const item of facts.added) lines.push(permissionLine(translate, item, identitySource));
   }
   if (facts.removed.length > 0) {
     lines.push(consentText(translate, 'removedTitle'));
-    for (const item of facts.removed) lines.push(permissionLine(translate, item));
+    for (const item of facts.removed) lines.push(permissionLine(translate, item, identitySource));
   }
   lines.push(...pageBrowserFeatureLines(facts.unchangedPageBrowserFeatures, (key, args) => interpolate(translate(key), args)));
   if (facts.unchangedCount > 0) {
