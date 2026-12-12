@@ -106,6 +106,8 @@ export type DbTxName =
   | 'session.importShare';
 
 export interface RewindCommitArgs {
+  requireHistoryWriter?: true;
+  requireLatestUser?: boolean;
   sessionId: string;
   targetCreatedAt: number;
   targetMessageId?: string;

@@ -8,6 +8,7 @@ export interface PluginEnableHandlerDeps {
   getPluginRegistry(): Pick<PluginRegistry, 'setEnabled' | 'clearEnabled'>;
   invalidatePiEnvironment(): void;
   refreshCodexMcpEnvironment(): Promise<{ codexMcpRefreshed: boolean }>;
+  syncLiveSessionsMcp?(): Promise<unknown>;
 }
 
 export function registerPluginEnableHandlers(
@@ -23,10 +24,13 @@ export function registerPluginEnableHandlers(
       throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
     }
     if (!GLOBAL_PLUGIN_IDS.has(id) && id !== 'browser') {
+      await deps.syncLiveSessionsMcp?.().catch(() => {});
       return { codexMcpRefreshed: true };
     }
     deps.invalidatePiEnvironment();
-    return deps.refreshCodexMcpEnvironment();
+    const refreshed = await deps.refreshCodexMcpEnvironment();
+    await deps.syncLiveSessionsMcp?.().catch(() => {});
+    return refreshed;
   });
 
   registry.handle(MAKER_INVOKE.PLUGINS_CLEAR_ENABLED, async (_e, id: unknown) => {
@@ -38,9 +42,12 @@ export function registerPluginEnableHandlers(
       throwIpcError('PERMISSION_DENIED', `Cannot modify essential plugin: ${id}`);
     }
     if (!GLOBAL_PLUGIN_IDS.has(id) && id !== 'browser') {
+      await deps.syncLiveSessionsMcp?.().catch(() => {});
       return { codexMcpRefreshed: true };
     }
     deps.invalidatePiEnvironment();
-    return deps.refreshCodexMcpEnvironment();
+    const refreshed = await deps.refreshCodexMcpEnvironment();
+    await deps.syncLiveSessionsMcp?.().catch(() => {});
+    return refreshed;
   });
 }

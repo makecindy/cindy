@@ -174,6 +174,7 @@ interface UseCCAgentChatReturn {
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
+  errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -870,6 +871,7 @@ export function useCCAgentChat(
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
+    errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,

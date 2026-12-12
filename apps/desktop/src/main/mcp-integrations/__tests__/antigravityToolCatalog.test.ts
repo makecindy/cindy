@@ -2,8 +2,25 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
-import { createXdtHelperMcpServer } from '@cindy/mcps';
+import { createBrowserMcpServer, createXdtHelperMcpServer } from '@cindy/mcps';
 import { antigravityServerBudget, projectAntigravityCatalog } from '../antigravityToolCatalog.js';
+
+async function listedTools(server: Pick<ReturnType<typeof createBrowserMcpServer>, 'connect' | 'close'>): Promise<Tool[]> {
+  const client = new Client({ name: 'antigravity-catalog-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  const tools = (await client.listTools()).tools as Tool[];
+  await client.close();
+  await server.close();
+  return tools;
+}
+
+async function browserTools(): Promise<Tool[]> {
+  return listedTools(createBrowserMcpServer({
+    getRuntime: () => { throw new Error('runtime is not needed to list tools'); },
+    getBackendKind: () => 'external',
+  }));
+}
 
 async function helperTools(): Promise<Tool[]> {
   const server = createXdtHelperMcpServer({
@@ -16,13 +33,7 @@ async function helperTools(): Promise<Tool[]> {
       mcpCallerKind: 'root', mcpCallerAttested: true,
     }),
   });
-  const client = new Client({ name: 'antigravity-catalog-test', version: '1' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  const tools = (await client.listTools()).tools as Tool[];
-  await client.close();
-  await server.close();
-  return tools;
+  return listedTools(server);
 }
 
 describe('Antigravity catalog projection', () => {
@@ -50,5 +61,36 @@ describe('Antigravity catalog projection', () => {
     expect(projection.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
       'list_tools', 'call_tool', 'ask_user_question_async', 'manage_user_questions',
     ]));
+  });
+
+  it('keeps a usable browser card on the gateway entries and shortens it as the share shrinks', async () => {
+    const tools = await browserTools();
+    expect(tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
+    const describe = (projection: ReturnType<typeof projectAntigravityCatalog>, name: string) =>
+      projection.tools.find(tool => tool.name === name)?.description ?? '';
+
+    const typical = projectAntigravityCatalog('cindy_browser', tools,
+      antigravityServerBudget('cindy_browser', ['cindy', 'cindy_helper', 'cindy_browser', 'cindy_computer', 'cindy_docs']));
+    expect(typical.hidden).toEqual([]);
+    const rich = describe(typical, 'call_tool');
+    for (const fragment of ['action:"read"', 'action:"open"', 'action:"act"', '"scroll"', 'action:"batch"', 'list_tools']) {
+      expect(rich).toContain(fragment);
+    }
+    expect(describe(typical, 'list_tools')).toContain('{topic}');
+
+    const richBytes = typical.tools.reduce((total, tool) => total
+      + Buffer.byteLength(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema })), 0);
+    const tight = projectAntigravityCatalog('cindy_browser', tools, richBytes - 1);
+    const short = describe(tight, 'call_tool');
+    expect(short).not.toBe(rich);
+    for (const fragment of ['read{url}', 'open{url', 'act{targetId', 'batch{steps}', 'list_tools']) {
+      expect(short).toContain(fragment);
+    }
+
+    const crowded = projectAntigravityCatalog('cindy_browser', tools, 64);
+    expect(crowded.tools.every(tool => !tool.description?.includes('read{url}'))).toBe(true);
+    expect([...crowded.tools.map(tool => tool.name), ...crowded.hidden]).toEqual(
+      expect.arrayContaining(['call_tool', 'list_tools']),
+    );
   });
 });

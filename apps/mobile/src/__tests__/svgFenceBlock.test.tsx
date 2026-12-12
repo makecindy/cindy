@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SvgFenceBlock } from '@/session/SvgFenceBlock';
@@ -154,6 +154,52 @@ describe('SvgFenceBlock', () => {
     await render(drawable, false);
     expect(byId('message.svgToggle')).toBeNull();
     expect((byId('message.svgDrawing') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('defers renderSource while drawn and preserves memo across parent re-renders', async () => {
+    const renderSource = vi.fn((svgText: string) => <pre data-testid="lazy-source">{svgText}</pre>);
+    let bumpParent!: () => void;
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bumpParent = () => setTick((value) => value + 1);
+      return (
+        <div data-tick={String(tick)}>
+          <SvgFenceBlock text={drawable} renderSource={renderSource} />
+        </div>
+      );
+    }
+
+    await act(async () => root.render(createElement(Harness)));
+    expect(vectors).toHaveLength(1);
+    expect(renderSource).not.toHaveBeenCalled();
+    expect(byId('lazy-source')).toBeNull();
+
+    await act(async () => {
+      bumpParent();
+      bumpParent();
+    });
+    expect(container.firstElementChild?.getAttribute('data-tick')).toBe('2');
+    expect(vectors).toHaveLength(1);
+    expect(renderSource).not.toHaveBeenCalled();
+
+    await press('message.svgToggle');
+    expect(renderSource).toHaveBeenCalledTimes(1);
+    expect(renderSource).toHaveBeenCalledWith(drawable);
+    expect(byId('lazy-source')?.textContent).toBe(drawable);
+
+    await press('message.svgToggle');
+    expect(byId('lazy-source')).toBeNull();
+    expect(renderSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('invokes renderSource immediately when svg cannot be drawn natively', async () => {
+    const unsupported = '<svg viewBox="0 0 10 10"><script>alert(1)</script></svg>';
+    const renderSource = vi.fn((svgText: string) => <pre data-testid="lazy-fallback">{svgText}</pre>);
+    await act(async () => root.render(createElement(SvgFenceBlock, { text: unsupported, renderSource })));
+    expect(vectors).toHaveLength(0);
+    expect(renderSource).toHaveBeenCalledTimes(1);
+    expect(renderSource).toHaveBeenCalledWith(unsupported);
+    expect(byId('lazy-fallback')?.textContent).toBe(unsupported);
   });
 });
 

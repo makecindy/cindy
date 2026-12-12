@@ -55,6 +55,7 @@ const viewportHarness = vi.hoisted(() => ({
   visibility: null as MessageListVisibility | null,
   bottom: 800,
   finishReveal: null as any,
+  markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
   renders: 0,
   captureNativeOpacity: false,
   memoizedCells: false,
@@ -65,7 +66,8 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+    if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
@@ -796,6 +798,70 @@ describe("message delete entry", () => {
     }
   });
 
+  it("skips MarkdownBody documentRevision JSON.stringify for non-table and streaming messages", () => {
+    const layout = buildMessageContentLayout({ screenWidth: 390 });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const originalOS = Platform.OS;
+    const tableMarkdown = "| A | B |\n|---|---|\n| 1 | 2 |";
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const countRevisionCalls = (key: string) =>
+      stringifySpy.mock.calls.filter(
+        ([arg]) => Array.isArray(arg) && arg[0] === key,
+      ).length;
+    try {
+      Object.defineProperty(Platform, "OS", { value: "android", configurable: true });
+      stringifySpy.mockClear();
+      for (let i = 0; i < 6; i += 1) {
+        act(() =>
+          root.render(
+            <MarkdownBody
+              layout={layout}
+              richStateKey="doc-stream"
+              text={`${tableMarkdown}\nchunk ${i}`}
+              selectable
+              androidTableSelection
+              streaming
+            />,
+          ),
+        );
+      }
+      expect(countRevisionCalls("doc-stream")).toBe(0);
+
+      act(() =>
+        root.render(
+          <MarkdownBody
+            layout={layout}
+            richStateKey="doc-plain"
+            text="plain paragraph without table"
+            selectable
+            androidTableSelection
+            streaming={false}
+          />,
+        ),
+      );
+      expect(countRevisionCalls("doc-plain")).toBe(0);
+
+      act(() =>
+        root.render(
+          <MarkdownBody
+            layout={layout}
+            richStateKey="doc-table"
+            text={tableMarkdown}
+            selectable
+            androidTableSelection
+            streaming={false}
+          />,
+        ),
+      );
+      expect(countRevisionCalls("doc-table")).toBe(1);
+    } finally {
+      stringifySpy.mockRestore();
+      Object.defineProperty(Platform, "OS", { value: originalOS, configurable: true });
+      act(() => root.unmount());
+    }
+  });
+
   it("is absent when the screen offers no delete action (shared task guest)", () => {
     const items = menus(
       render([msg("u1", "first", null)], { isSessionStreaming: false }),
@@ -1239,6 +1305,23 @@ describe("table-heavy assistant replies", () => {
   const table = (rows: number) => ["| a | b | c |", "| --- | --- | --- |",
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
   const rich = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "h", kind: "heading", props: { text: "Mid" } }) + "\n```";
+
+  it.each([400, 2801])("keeps Android table text selectable while showing native Markdown at height %i", height => {
+    const originalPlatform = Platform.OS;
+    Platform.OS = "android";
+    const h = mount([{ ...msg("android-table", `Before the table\n\n${table(4)}`, { turnCompleted: true }), role: "assistant" }]);
+    try {
+      act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 360, height } } }));
+      const body = h.host.querySelector('[data-testid="message.markdownBody"]')!;
+      const selectable = [...body.querySelectorAll('[data-selectable="true"]')].map(node => node.textContent);
+      expect(selectable).toContain('Before the table');
+      expect(selectable).toContain('甲春风乙');
+    } finally {
+      h.unmount();
+      viewportHarness.markdownBodyLayout = undefined;
+      Platform.OS = originalPlatform;
+    }
+  });
 
   it("copies every table cell while retaining local selection", async () => {
     vi.mocked(writeClipboardText).mockResolvedValue(undefined);

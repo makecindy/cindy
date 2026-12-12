@@ -17,6 +17,7 @@ import {
   type ModelGroupResolveRequest,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
+  type ModelGroupSourceRouteEdit,
 } from '../../shared/modelGroups.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
@@ -35,11 +36,19 @@ import {
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
 } from './sessionBindings.js';
-import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
+import {
+  MODEL_GROUPS_KEPT_FIELDS,
+  commitModelGroupsConfig,
+  inspectModelGroupsRevision,
+  readModelGroupsConfig,
+  readModelGroupsConfigForSelected,
+  writeModelGroupsConfig,
+} from './store.js';
 
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
+  isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readTaskAccount(sessionId: string, providerId: string): string | undefined;
@@ -61,6 +70,24 @@ function sessionIdOf(value: Record<string, unknown>): string {
     throwIpcError('INVALID_PARAMS', 'sessionId is required');
   }
   return sessionId;
+}
+
+function parseModelGroupsUpdate(raw: unknown) {
+  if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
+  const value = raw as Record<string, unknown>;
+  const edits = 'sourceRouteEdits' in value ? value.sourceRouteEdits : undefined;
+  if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
+    edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
+      || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier', 'allowCredits'].includes(edit.field)))
+    && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
+      && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
+    throwIpcError('INVALID_PARAMS', 'invalid source route edits');
+  }
+  return {
+    config: normalizeModelGroupsConfig(value),
+    keep: MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(value, key)),
+    edits: edits as ModelGroupSourceRouteEdit[] | undefined,
+  };
 }
 
 export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
@@ -99,6 +126,25 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     return { ok: true, unbound: unbound || canceled === true };
   });
 
+  function alignmentRequest(raw: unknown, assertLocal?: () => void) {
+    assertLocalOnly(assertLocal);
+    const request = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
+      throwIpcError('INVALID_PARAMS', 'routeId is required');
+    }
+    return { routeId: request.routeId, planId: request.planId };
+  }
+
+  function alignmentPlanId(value: unknown): string {
+    if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throwIpcError('INVALID_PARAMS', 'planId is required');
+    return value;
+  }
+
+  const alignment = () => ports.runtime().alignment(
+    sessionId => ports.readPendingSessionTarget?.(sessionId) ?? null,
+    () => ports.isProfileHeld?.() === true,
+  );
+
   return {
     async get(rawOptions?: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
@@ -116,17 +162,26 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
 
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
-      if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
-      const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
-      if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
-        edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
-          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier', 'allowCredits'].includes(edit.field)))
-        && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
-          && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
-        throwIpcError('INVALID_PARAMS', 'invalid source route edits');
-      }
-      const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
-      return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep, edits);
+      const update = parseModelGroupsUpdate(raw);
+      return writeModelGroupsConfig(update.config, update.keep, update.edits);
+    },
+
+    async readForSettings() {
+      if (inspectModelGroupsRevision() === null) return null;
+      const runtime = ports.runtime();
+      await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+      const autoModelPriorities = await runtime.autoModelPriorities();
+      const revision = inspectModelGroupsRevision();
+      if (revision === null) return null;
+      const config = readModelGroupsConfig();
+      return { revision, config: autoModelPriorities ? { ...config, autoModelPriorities } : config };
+    },
+
+    async saveForSettings(raw: unknown, options: { expectedRevision: string; assertCurrent(): void }) {
+      const update = parseModelGroupsUpdate(raw);
+      const saved = await commitModelGroupsConfig(update.config, update.keep, update.edits, options);
+      const autoModelPriorities = await ports.runtime().autoModelPriorities();
+      return autoModelPriorities ? { ...saved, config: { ...saved.config, autoModelPriorities } } : saved;
     },
 
     async resolve(raw: unknown, assertLocal?: () => void) {
@@ -283,14 +338,42 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         current,
         readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
         pending,
+        includeAlignment: !ports.isDeviceLink(),
       });
+    },
+
+    alignmentPlan(raw: unknown, assertLocal?: () => void) {
+      const { routeId } = alignmentRequest(raw, assertLocal);
+      return alignment().plan(routeId);
+    },
+
+    alignmentApply(raw: unknown, assertLocal?: () => void) {
+      const { routeId, planId } = alignmentRequest(raw, assertLocal);
+      return alignment().apply(routeId, alignmentPlanId(planId));
+    },
+
+    alignmentUndo(raw: unknown, assertLocal?: () => void) {
+      const { routeId, planId } = alignmentRequest(raw, assertLocal);
+      return alignment().undo(routeId, alignmentPlanId(planId));
+    },
+
+    alignmentPending(raw: unknown, assertLocal?: () => void) {
+      const { routeId } = alignmentRequest(raw, assertLocal);
+      return alignment().pending(routeId);
     },
 
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
-        value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
+      const hint = {
+        ...(value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {}),
+        ...(value.excludeCurrentModel === true ? { excludeCurrentModel: true } : {}),
+      };
+      return ports.runtime().readModelGroupRecoveryOffer(
+        sessionIdOf(value),
+        undefined,
+        Object.keys(hint).length > 0 ? hint : undefined,
+      );
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {

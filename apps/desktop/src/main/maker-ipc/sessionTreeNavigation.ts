@@ -17,13 +17,16 @@ export async function navigateAndRehydrateSessionTree(
   sessionId: string,
   owner: CurrentDbClientSnapshot,
   navigate: () => Promise<NavigateSessionTreeResult>,
+  assertWritable?: (committed?: boolean) => void,
 ) {
   assertSessionTreeOwner(owner);
+  assertWritable?.();
   const result = await navigate();
+  assertWritable?.();
   assertSessionTreeOwner(owner);
   const now = Date.now();
   if (result.cancelled) return { result, hiddenClientIds: [] as string[], now };
-  const { hiddenClientIds } = await owner.client.tx('session.treeRehydrate', {
+  const args = {
     sessionId,
     now,
     contextTokens: result.contextTokens,
@@ -38,11 +41,18 @@ export async function navigateAndRehydrateSessionTree(
       agentKind: 'pi',
       createdAt: message.createdAt,
     })),
-  });
+  };
+  const { hiddenClientIds } = assertWritable
+    ? await owner.client.tx('session.treeRehydrate', args, undefined, () => assertWritable())
+    : await owner.client.tx('session.treeRehydrate', args);
+  assertWritable?.(true);
   assertSessionTreeOwner(owner);
   await recomputePrRefsForSession(sessionId, {
     dbClient: owner.client,
-    isCurrent: () => getCurrentDbClientSnapshot() === owner,
+    isCurrent: () => {
+      assertWritable?.(true);
+      return getCurrentDbClientSnapshot() === owner;
+    },
   });
   assertSessionTreeOwner(owner);
   return { result, hiddenClientIds, now };

@@ -60,7 +60,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { imHostAccountScope } from './accountScopeBridge';
 import { blueBubblesStateStorage } from './imessage/storage';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { ownerScopedImSecrets } from './ownerScopedStorage';
+import { ownerScopedImSecrets, assertOwnerScopeSettledForWrite } from './ownerScopedStorage';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from './accountBoundary';
 import { getDbClient } from '../localDb/client/current';
 import { WechatIM, WECHAT_AUTH_BASE_URL } from './wechat/WechatIM';
@@ -154,7 +154,17 @@ const host: IMHost = {
       const wrapped = disconnectChannel
         ? async (payload: unknown) => {
             const ownerKey = activeOwnerScopeKey();
+            const domestic = disconnectChannel === 'wecom' || disconnectChannel === 'dingtalk';
+            const generation = domestic ? captureImAccountGeneration() : null;
+            const assertCurrent = () => {
+              if (!domestic) return;
+              assertOwnerScopeSettledForWrite(ownerKey);
+              if (generation === null || !isImAccountGenerationCurrent(generation))
+                throwIpcError('PRECONDITION_FAILED', 'Domestic IM owner changed');
+            };
+            assertCurrent();
             const result = await handler(payload);
+            assertCurrent();
             await clearPersonalChannelState(disconnectChannel, ownerKey);
             return result;
           }

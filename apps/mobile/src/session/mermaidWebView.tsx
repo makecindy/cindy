@@ -110,7 +110,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     };
   }, [mountWebView, active, source, retryCount, onSnapshot]);
 
-  const webViewReady = mountWebView && mermaidJs !== null;
+  const webViewReady = mountWebView && mermaidJs !== null && !runtimeFailed;
 
   useEffect(() => {
     if (!webViewReady) return undefined;
@@ -230,12 +230,16 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       />
       ) : webViewReady ? (
         <WebView
-        key={cacheKey}
+        key={`${cacheKey}:${retryCount}`}
         automaticallyAdjustContentInsets={false}
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={handleMessage}
         onError={onSnapshot ? () => onSnapshot(source, null) : undefined}
+        onRenderProcessGone={() => {
+          setRuntimeFailed(true);
+          onSnapshot?.(source, null);
+        }}
         originWhitelist={['*']}
         ref={webViewRef}
         scrollEnabled

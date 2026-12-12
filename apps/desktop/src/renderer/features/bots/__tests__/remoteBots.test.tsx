@@ -235,6 +235,30 @@ it('does not let a late initial online state undo a stopped relay push', async (
   await act(async () => finish({ linkStatus: 'online' }));
   expect(h.invoke).not.toHaveBeenCalled();
 });
+it('requires fresh choice evidence after reconnect even if the first roster read fails', async () => {
+  h.devices = [host('a')];
+  const pending = collection();
+  Object.assign(pending.items[0].display, { teammateActivity: { phase: 'needs-interaction', hasPendingChoice: true } });
+  h.invoke.mockResolvedValue(pending);
+  const { result } = renderHook(useRoster);
+  await waitFor(() => expect(result.current[0]?.hasPendingChoice).toBe(true));
+  act(() => h.status({ status: 'reconnecting' }));
+  expect(result.current[0]).toMatchObject({ online: false });
+  expect(result.current[0].hasPendingChoice).toBeFalsy();
+  h.invoke.mockRejectedValue(new Error('roster temporarily unavailable'));
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current[0].online).toBe(true));
+  expect(result.current[0].hasPendingChoice).toBeFalsy();
+  expect(result.current[0].teammateActivity).toBeUndefined();
+
+  h.invoke.mockResolvedValue(collection());
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current[0].hasPendingChoice).toBe(false));
+  h.invoke.mockResolvedValue(pending);
+  act(() => h.status({ status: 'online' }));
+  await waitFor(() => expect(result.current[0].hasPendingChoice).toBe(true));
+});
+
 it('keeps cached companions offline on reconnect and preserves device-qualified unread state', async () => {
   const withReply = (at: number) => { const value = collection(); Object.assign(value.items[0].display, { lastReplyAt: at }); return value; };
   h.invoke.mockResolvedValue(withReply(100));
@@ -330,6 +354,26 @@ const taskReads = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bo
 const rosterReads = () => h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL).length;
 
 describe('remote roster invalidation', () => {
+  it('refreshes a completed remote conversation when its last choice opens or closes', async () => {
+    let pending = false;
+    h.invoke.mockImplementation(async (device, channel) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      const response = collection();
+      Object.assign(response.items[0].display, {
+        teammateActivity: { phase: 'completed', hasPendingChoice: device === 'a' && pending },
+      });
+      return response;
+    });
+    const { result } = renderHook(useRoster);
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    for (const value of [true, false]) {
+      pending = value;
+      act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
+      await waitFor(() => expect(result.current.find(bot => bot.deviceId === 'a')?.hasPendingChoice).toBe(value));
+      expect(result.current.find(bot => bot.deviceId === 'b')?.hasPendingChoice).toBe(false);
+    }
+  });
+
   it('ignores group changes and still refreshes on a payload-less notification', async () => {
     h.devices = [host('a')];
     vi.useFakeTimers();
