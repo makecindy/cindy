@@ -580,10 +580,10 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   `status` 为 `running | awaiting | error | done | idle`，与侧边栏右侧状态同源（团队主任务同样带上本机 Worker 的出错/待处理）；`lastActivityAt` 为毫秒时间戳。
   用户拒绝首次确认后，可在插件详情页点「确认任务查看权限」重新允许；插件不要反复调用来触发确认。
   不含消息、计划、文件或费用；不含对话、伙伴、Worker、隐藏、SSH 远程及记录在其他电脑上的任务。只把 Agent 执行来源换到其他电脑或供应商分享的本机任务照常列出。未登记或已删除的项目返回 `TARGET_UNAVAILABLE`。
-- `openTask({taskId})`：在主窗口打开该任务；Cindy 未在前台时不抢焦点。只接受 `projectTasks` 能列出的任务，否则返回 `TARGET_UNAVAILABLE`。返回 `{opened:true}`。
+- `openTask({taskId, newWindow?})`：在主窗口打开该任务；Cindy 未在前台时不抢焦点。可选布尔 `newWindow` 默认 `false`；传 `true` 时在桌面端独立原生窗口打开并保持主窗口停留在插件页，宿主不支持独立窗口时自动回退主窗口，非布尔值返回 `INVALID_PARAMS`。只接受 `projectTasks` 能列出的任务，否则返回 `TARGET_UNAVAILABLE`。返回 `{opened:true}`。
 - 只读，不能发送消息、修改、归档或停止任务；需要这些操作请改用 `cindy.tasks` / `cindy.targets` 并声明对应权限。状态变化不推送，插件自行按需刷新。
 
-`openSession({sessionId, deviceId?})` 可在桌面主窗口打开本机或同账号其他电脑上的可见普通会话，包括独立对话。除 `agent.observe` 外，还需声明并获批 `agent.hostTools: ['history']`。先检测 `typeof cindy.observe?.openSession === 'function'`。远程目标传设备 ID 和原始会话 ID 两个字段。如 `list_sessions` 返回 `deviceId::sessionId`，取该设备组的 ID 并移除会话 ID 的设备前缀。省略设备或传 `local` 表示本机。宿主按指定设备核验目标，返回 `{opened:true}` 表示已交给原生导航；不可见或不存在返回 `TARGET_UNAVAILABLE`，远程连接不可用返回 `REMOTE_UNAVAILABLE`。本方法只导航，不返回会话数据。
+`openSession({sessionId, deviceId?, newWindow?})` 可在桌面主窗口打开本机或同账号其他电脑上的可见普通会话，包括独立对话；可选布尔 `newWindow` 默认 `false`，传 `true` 时在独立原生窗口打开目标会话（支持本机与远程 `deviceId`）并保持主窗口中的插件工作区不变，宿主不支持独立窗口时优雅回退到当前窗口导航，非布尔值返回 `INVALID_PARAMS`。除 `agent.observe` 外，还需声明并获批 `agent.hostTools: ['history']`。先检测 `typeof cindy.observe?.openSession === 'function'`。远程目标传设备 ID 和原始会话 ID 两个字段。如 `list_sessions` 返回 `deviceId::sessionId`，取该设备组的 ID 并移除会话 ID 的设备前缀。省略设备或传 `local` 表示本机。宿主按指定设备核验目标，返回 `{opened:true}` 表示已交给原生导航；不可见或不存在返回 `TARGET_UNAVAILABLE`，远程连接不可用返回 `REMOTE_UNAVAILABLE`。本方法只导航，不返回会话数据。
 
 `sessionStatus({sessionIds, deviceId?})` 用于给已有的普通项目任务或独立对话显示侧栏状态点。先检测 `typeof cindy.observe?.sessionStatus === 'function'`。沿用 `openSession` 的 `agent.observe` 和 `agent.hostTools: ['history']` 批准。仅有 `observe` 批准的插件仍可通过 `projectTasks` 查看本机项目任务。
 
@@ -614,7 +614,7 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
 - `history({companionId, limit?})`：返回 `{history:null | {messages, more}}`：伙伴主对话里最近的 `limit` 条消息（默认 20，最多 50），从旧到新，每条 `{role:'user'|'assistant', text, createdAt, truncated}`，单条最多 2000 字。
   只含对话里看得到的用户消息与伙伴回复（附件写成 `[附件: 名称]`），与其他电脑上看到的同一份；不含工具过程、进度说明、思考、子 Agent 输出和隐藏的系统输入，清空对话前的消息不返回。`more=true` 表示还有更早的消息，请用 `open` 让用户去 Cindy 里看完整历史。
   其他电脑上的伙伴从它的主力电脑读取；那台电脑是旧版、读不到对话时 `history:null`。对话可能含个人或工作信息，插件不得外传或长期保存。
-- `open({companionId, interactionRef?})`：在主窗口打开伙伴的对话；带 `interactionRef` 时打开该请求所在的任务；其他电脑上的伙伴打开为远程对话。Cindy 未在前台时不抢焦点。返回 `{opened:true}`。
+- `open({companionId, interactionRef?, newWindow?})`：在主窗口打开伙伴的对话；带 `interactionRef` 时打开该请求所在的任务；其他电脑上的伙伴打开为远程对话。可选布尔 `newWindow` 默认 `false`；传 `true` 时在桌面端独立原生窗口打开该伙伴对话（或 `interactionRef` 指向的委派任务）并保持主窗口停留在插件页，宿主不支持独立窗口时自动回退当前窗口，非布尔值返回 `INVALID_PARAMS`。Cindy 未在前台时主窗口导航不抢焦点。返回 `{opened:true}`。
 - `interaction({companionId, interactionRef})`：返回 `{interaction}`，即这条请求在对话卡片上显示的内容（工具输入与手机上一样已脱敏）：
   - `{kind:'question', questions:[{question, header, options:[{label, description}], multiSelect}]}`；
   - `{kind:'permission', action, tool, subject, preview, allowHere}`：`action` 为 `command | file-read | file-write | browser | plugin | tool`，`preview` 是要确认的命令、路径或参数（≤4000 字）；

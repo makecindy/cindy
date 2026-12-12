@@ -4,12 +4,16 @@ import type {
   PluginCompanion, PluginCompanionAnswer, PluginCompanionAvatar, PluginCompanionHistory, PluginCompanionInteractionDetail, PluginCompanionReply,
 } from '../../shared/pluginCompanions.js';
 
+export interface PluginCompanionOpenOptions {
+  newWindow?: boolean;
+}
+
 export interface PluginCompanionAdapter {
   list(guard: () => void): Promise<PluginCompanion[]>;
   avatar(companionId: string, guard: () => void): Promise<PluginCompanionAvatar>;
   reply(companionId: string, guard: () => void): Promise<PluginCompanionReply | null>;
   history(companionId: string, limit: number, guard: () => void): Promise<PluginCompanionHistory | null>;
-  open(companionId: string, interactionRef: string | undefined, guard: () => void): Promise<void>;
+  open(companionId: string, interactionRef: string | undefined, guard: () => void, options?: PluginCompanionOpenOptions): Promise<void>;
   interaction(companionId: string, interactionRef: string, guard: () => void): Promise<PluginCompanionInteractionDetail>;
   answer(companionId: string, interactionRef: string, answer: PluginCompanionAnswer, ctx: { ghostId: string; guard: () => void }): Promise<{ answered: boolean }>;
 }
@@ -28,6 +32,8 @@ const HISTORY_LIMIT_MAX = 50, HISTORY_LIMIT_DEFAULT = 20;
 const fail = (code: string) => ({ ok: false as const, error: { code, message: code, retryable: false } });
 const idParam = (value: unknown) =>
   typeof value === 'string' && value.trim() !== '' && value.length <= MAX_ID_LENGTH ? value : null;
+const optionalBoolean = (value: unknown): boolean | null =>
+  value === undefined ? false : typeof value === 'boolean' ? value : null;
 
 const isText = (value: unknown, max: number): value is string => typeof value === 'string' && Array.from(value).length <= max;
 
@@ -59,7 +65,7 @@ export async function handlePluginCompanionRequest(
   ctx: PluginCompanionContext,
 ) {
   if (!adapter || !hub) return fail('HOST_NOT_READY');
-  const request = payload as { kind?: unknown; companionId?: unknown; interactionRef?: unknown; subscriptionId?: unknown; answer?: unknown; limit?: unknown } | null;
+  const request = payload as { kind?: unknown; companionId?: unknown; interactionRef?: unknown; subscriptionId?: unknown; answer?: unknown; limit?: unknown; newWindow?: unknown } | null;
   try {
     switch (request?.kind) {
       case 'capabilities':
@@ -94,8 +100,10 @@ export async function handlePluginCompanionRequest(
       case 'open': {
         const companionId = idParam(request.companionId);
         const ref = request.interactionRef === undefined ? undefined : idParam(request.interactionRef);
-        if (!companionId || ref === null) return fail('INVALID_PARAMS');
-        await adapter.open(companionId, ref, ctx.assertAuthorized);
+        const newWindow = optionalBoolean(request.newWindow);
+        if (!companionId || ref === null || newWindow === null) return fail('INVALID_PARAMS');
+        if (newWindow) await adapter.open(companionId, ref, ctx.assertAuthorized, { newWindow: true });
+        else await adapter.open(companionId, ref, ctx.assertAuthorized);
         return { ok: true as const, data: { opened: true } };
       }
       case 'interaction': {

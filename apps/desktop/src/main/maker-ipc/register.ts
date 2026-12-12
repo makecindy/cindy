@@ -485,7 +485,7 @@ import { createBotReadStateIpc, createBotWindowAccess } from './botReadStateLoca
 import { createBotReadStateStorage } from './botReadStateStorage.js';
 import { createMakerMemoryEntriesService, registerMakerMemoryEntriesIpc } from './makerMemoryEntriesService.js';
 import { registerMakerMemoryRemoteResource } from './makerMemoryRemoteResource.js';
-import { isSecondaryAppWindow } from '../secondary-windows.js';
+import { isSecondaryAppWindow, openSessionInNewWindow } from '../secondary-windows.js';
 import { createBotGroupOutboxIpc } from './botGroupOutboxIpc.js';
 import {
   activeOwnerScopeKey,
@@ -18520,12 +18520,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       invoke: remoteBackgroundInvoke,
     }, ids, device, guard),
-    openTask: async (taskId, guard) => {
+    openTask: async (taskId, guard, options) => {
       await assertPluginObservableTask(taskId);
       guard();
-      openMainWindowSession(taskId, { focus: 'if-active' });
+      if (options?.newWindow) openSessionInNewWindow(taskId, getDeepLinkMainWindow());
+      else openMainWindowSession(taskId, { focus: 'if-active' });
     },
-    openSession: (sessionId, deviceId, guard) => openPluginSession({
+    openSession: (sessionId, deviceId, guard, options) => openPluginSession({
       selfDeviceId: getSelfDeviceId,
       closeEpoch: getRemoteLinkCloseEpoch,
       readLocal: async id => {
@@ -18537,7 +18538,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         preSend, noResultCache: true,
       }),
       navigate: (id, device) => openMainWindowSession(id, { focus: 'if-active', deviceId: device }),
-    }, sessionId, deviceId, guard),
+      openInNewWindow: (id, device) => openSessionInNewWindow(id, getDeepLinkMainWindow(), device),
+    }, sessionId, deviceId, guard, options),
   });
   let companionChangesSubscribed = false;
   const subscribeCompanionChanges = () => {
@@ -18564,6 +18566,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     pending: getPendingInteractionsForSession,
     openSession: (id, deviceId) => openMainWindowSession(id, { focus: 'if-active', ...(deviceId ? { deviceId } : {}) }),
+    openSessionInNewWindow: (id, deviceId) => openSessionInNewWindow(id, getDeepLinkMainWindow(), deviceId),
     flushMessages: drainPersistQueue,
     resolve: (requestId, decision) => resolvePendingInteraction(requestId, decision as InteractionDecision),
     confirmAllow: async ({ ghostId, companion, detail }) => {

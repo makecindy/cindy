@@ -145,10 +145,24 @@ export interface PluginCompanionRemoteDeps {
   write?(deviceId: string, channel: string, args: unknown[]): Promise<unknown>;
 }
 
+const NON_COMPANION_ROUTE_SEGMENTS = new Set(['list', 'roster', 'market', 'groups', 'remote']);
+const isSafeCompanionRouteSegment = (value: string) =>
+  value.length > 0 && value !== '.' && value !== '..' && !value.includes('\\');
+const companionWindowRoute = (companionId: string, deviceId?: string): string | null => {
+  if (!isSafeCompanionRouteSegment(companionId)) return null;
+  if (deviceId !== undefined) {
+    if (!isSafeCompanionRouteSegment(deviceId)) return null;
+    return `/bots/remote/${encodeURIComponent(deviceId)}/${encodeURIComponent(companionId)}`;
+  }
+  if (NON_COMPANION_ROUTE_SEGMENTS.has(companionId)) return null;
+  return `/bots/${encodeURIComponent(companionId)}`;
+};
+
 export interface PluginCompanionHostDeps {
   readPosition(identity: BotReadIdentity): Promise<number | undefined | null>;
   pending(sessionId: string): Array<{ request: unknown }>;
   openSession(sessionId: string, deviceId?: string): void;
+  openSessionInNewWindow?(sessionId: string, deviceId?: string): void;
   flushMessages(): Promise<void>;
   resolve?(requestId: string, decision: Record<string, unknown>): boolean;
   confirmAllow?(prompt: PluginCompanionAllowPrompt): Promise<boolean>;
@@ -502,31 +516,44 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
       }
     },
 
-    async open(companionId, ref, guard) {
+    async open(companionId, ref, guard, options) {
+      const openTarget = (sessionId: string, deviceId?: string, canonicalConversation = false) => {
+        if (options?.newWindow && deps.openSessionInNewWindow) {
+          const route = canonicalConversation ? companionWindowRoute(companionId, deviceId) : null;
+          if (route) deps.openSessionInNewWindow(route);
+          else if (deviceId !== undefined) deps.openSessionInNewWindow(sessionId, deviceId);
+          else deps.openSessionInNewWindow(sessionId);
+          return;
+        }
+        if (deviceId !== undefined) deps.openSession(sessionId, deviceId);
+        else deps.openSession(sessionId);
+      };
       if (await isLocal(companionId, guard)) {
         const view = await localView(guard);
+        const canonicalSessionId = view.conversations[companionId];
         if (ref !== undefined) {
           const sessionId = view.sessions[ref];
           const owner = view.companions.find(item => item.id === companionId);
           if (!sessionId || !owner?.interactions.some(item => item.ref === ref)) return unavailable();
-          deps.openSession(sessionId);
+          openTarget(sessionId, undefined, sessionId === canonicalSessionId);
           return;
         }
-        deps.openSession(view.conversations[companionId] ?? unavailable());
+        openTarget(canonicalSessionId ?? unavailable(), undefined, true);
         return;
       }
       const device = await remoteHome(companionId, guard);
       const view = await readHome(device.deviceId, device.name, true);
       guard();
       if (!view.reachable) return unavailable();
+      const canonicalSessionId = view.conversations[companionId];
       if (ref !== undefined) {
         const owner = view.companions.find(item => item.id === companionId);
         const sessionId = view.sessions[ref];
         if (!sessionId || !owner?.interactions.some(item => item.ref === ref)) return unavailable();
-        deps.openSession(sessionId, device.deviceId);
+        openTarget(sessionId, device.deviceId, sessionId === canonicalSessionId);
         return;
       }
-      deps.openSession(view.conversations[companionId] ?? unavailable(), device.deviceId);
+      openTarget(canonicalSessionId ?? unavailable(), device.deviceId, true);
     },
 
     async history(companionId, limit, guard) {
