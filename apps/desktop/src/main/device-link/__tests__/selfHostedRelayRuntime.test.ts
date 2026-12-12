@@ -366,8 +366,7 @@ it('rejects an old account local switch queued behind a remote write without ena
   h.authChanged();
   metadata.resolve();
   await remote;
-  const result = await local;
-  expect.soft(result.error).toBe('NOT_SIGNED_IN');
+  await expect(local).rejects.toThrow('OWNER_CHANGED');
   expect.soft(h.switchSettings.agentNetPendingSwitch).toEqual(pending);
   expect.soft(h.agentNetEnabled).toBe(false);
   expect.soft(h.restart).not.toHaveBeenCalled();
@@ -385,7 +384,7 @@ it('keeps recovery when the account expires while a local cancellation waits to 
   await entered.promise;
   h.invalidated(); h.owner = 'account-b'; h.generation += 1; h.authChanged();
   release.resolve();
-  expect((await local).error).toBe('NOT_SIGNED_IN');
+  await expect(local).rejects.toThrow('OWNER_CHANGED');
   expect(h.switchSettings.agentNetPendingSwitch).toEqual(pending);
   await vi.advanceTimersByTimeAsync(75_000);
   expect(h.agentNetEnabled).toBe(false);
@@ -413,8 +412,7 @@ it('does not discard recovery before applying a local selection when the account
       h.invalidated(); h.owner = 'account-b'; h.generation += 1; h.authChanged();
     }
   });
-  const result = await command({ type: 'set-agent-net', enabled: false });
-  expect(result.error).toBe('NOT_SIGNED_IN');
+  await expect(command({ type: 'set-agent-net', enabled: false })).rejects.toThrow('OWNER_CHANGED');
   await vi.advanceTimersByTimeAsync(75_000);
   expect(h.agentNetEnabled).toBe(false);
 });
@@ -644,8 +642,7 @@ it('does not clear a new account’s settings when an old member leave finishes'
   await switchOwner('account-b');
   h.write.mockClear();
   leaving.resolve(new Response(null, { status: 204 }));
-  const result = await pending;
-  expect(result.error).toBe('NOT_SIGNED_IN');
+  await expect(pending).rejects.toThrow('OWNER_CHANGED');
   expect(h.write).not.toHaveBeenCalled();
   expect(h.deleteSecrets).not.toHaveBeenCalled();
   expect(h.restart).not.toHaveBeenCalled();
@@ -662,7 +659,7 @@ it('closes a local relay that finishes starting after its owner leaves', async (
   await switchOwner('account-b');
   h.write.mockClear();
   starting.resolve({ port: 47820, close });
-  expect((await pending).error).toBe('NOT_SIGNED_IN');
+  await expect(pending).rejects.toThrow('OWNER_CHANGED');
   expect(close).toHaveBeenCalledWith({ retire: false });
   expect(getState().host.running).toBe(false);
   expect(h.write).not.toHaveBeenCalled();

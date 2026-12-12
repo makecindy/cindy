@@ -17,8 +17,107 @@ export class SafeStorageUnavailableError extends Error {
   }
 }
 
+async function captureRelayRecord(root, owner, relayId, codec, assertCurrent, expectedRoot) {
+  assertCurrent();
+  if (expectedRoot !== root) throw new SafeStorageUnavailableError('Original relay credential writer unavailable');
+  if (typeof owner !== 'string' || !owner || typeof relayId !== 'string' ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(relayId)) throw new Error('Invalid relay identity');
+  const [{ ownerScopedPath }, { pinDirectory, replacePinnedSibling }] = await Promise.all([
+    import('../../../desktop/src/main/dataOwnerPath.js'),
+    import('../../../desktop/src/main/utils/pinnedDirectory.js'),
+  ]);
+  assertCurrent();
+  const file = ownerScopedPath(root, owner, 'device-link-relay', 'secrets', relayId + '.enc');
+  const parent = path.dirname(file);
+  const unavailable = () => { throw new SafeStorageUnavailableError('Original relay credential writer unavailable'); };
+  assertCurrent();
+  const directory = fs.lstatSync(parent, { bigint: true });
+  const same = (a, b) => a?.ino !== 0n && a?.ino === b.ino && a?.dev === b.dev;
+
+  function readExisting(name) {
+    const before = fs.lstatSync(name, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > 1_048_576n) unavailable();
+    const fd = fs.openSync(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      if (!same(opened, before) || opened.ctimeNs !== before.ctimeNs) unavailable();
+      const bytes = fs.readFileSync(fd, 'utf8');
+      const after = fs.lstatSync(name, { bigint: true });
+      if (!same(opened, after) || after.ctimeNs !== opened.ctimeNs) unavailable();
+      return bytes;
+    } finally { fs.closeSync(fd); }
+  }
+
+  function inDirectory(operation) {
+    assertCurrent();
+    const pin = pinDirectory(root, parent);
+    try {
+      if (!same(pin.stat, directory)) unavailable();
+      return operation(path.join(pin.path, path.basename(file)));
+    } finally { pin.close(); }
+  }
+
+  function decode(bytes) {
+    try {
+      const plain = codec.decrypt(bytes);
+      const value = JSON.parse(plain);
+      if (typeof value?.seed !== 'string' || !value.seed || typeof value.credential !== 'string' ||
+          (!value.credential && !value.agentNet)) unavailable();
+      return plain;
+    } catch { return unavailable(); }
+  }
+
+  let expected = inDirectory(readExisting);
+  let plaintext = decode(expected);
+  assertCurrent();
+  function verify(name) {
+    assertCurrent();
+    const live = fs.lstatSync(parent, { bigint: true });
+    if (!same(live, directory) || readExisting(name) !== expected) unavailable();
+  }
+  return {
+    path: file,
+    read() {
+      inDirectory(verify);
+      return plaintext;
+    },
+    write(next) {
+      return inDirectory(name => {
+        verify(name);
+        const previous = JSON.parse(decode(expected));
+        const replacement = JSON.parse(next);
+        if (previous.seed !== replacement?.seed || typeof replacement.credential !== 'string') unavailable();
+        const encrypted = codec.encrypt(next);
+        if (!encrypted || encrypted === next || decode(encrypted) !== next) unavailable();
+        verify(name);
+        const tmp = name + '.tmp-' + randomUUID();
+        const fd = fs.openSync(tmp, 'wx', 0o600);
+        const stat = fs.fstatSync(fd, { bigint: true });
+        try {
+          try { fs.writeFileSync(fd, encrypted, 'utf8'); } finally { fs.closeSync(fd); }
+          verify(name);
+          if (!same(fs.lstatSync(tmp, { bigint: true }), stat)) unavailable();
+          replacePinnedSibling(tmp, name, stat.ino, true);
+          expected = encrypted;
+          plaintext = next;
+        } finally {
+          if (same(fs.lstatSync(tmp, { bigint: true, throwIfNoEntry: false }), stat)) fs.unlinkSync(tmp);
+        }
+      });
+    },
+    remove() {
+      inDirectory(name => {
+        decode(expected);
+        verify(name);
+        fs.unlinkSync(name);
+      });
+    },
+  };
+}
+
 /**
  * @typedef {object} CredentialStore
+ * @property {(owner: string, relayId: string, assertCurrent: () => void, expectedRoot: string) => ReturnType<typeof captureRelayRecord>} relayRecord
  * @property {(value: string) => string} encrypt
  * @property {(value: string) => string} decrypt
  * @property {(key: string) => string | null} read
@@ -113,6 +212,7 @@ export async function createCredentialStore(options) {
   }
 
   return {
+    relayRecord: (owner, id, guard, expectedRoot) => captureRelayRecord(options.userDataDir, owner, id, codec, guard, expectedRoot),
     encrypt: value => codec.encrypt(value),
     decrypt: value => decryptCached(value),
     observeSnapshot(recordKey, changed) {
