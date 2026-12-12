@@ -162,6 +162,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       fastMode: sessions.fastMode,
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
+      contextTokens: sessions.contextTokens,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -171,6 +172,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       model: row.model,
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
+      contextTokens: row.contextTokens,
     };
   }
 

@@ -216,6 +216,16 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     });
   });
 
+  it('checks context capacity before automatic tiers when a source is disabled', async () => {
+    const { deps } = setup(autoRoute('expiring', [{ ...LOCAL_A, off: true }, LOCAL_B, { ...OTHER_ENGINE, tier: 'secondary' }]), {
+      facts: (candidate) => ({ contextWindow: candidate.providerId === LOCAL_B.providerId ? 64_000 : 200_000 }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(
+      deps(modelGroupCandidateKey(LOCAL_A)), 's1', { ...CURRENT, contextTokens: 100_000 },
+    ));
+    expect(decision.target.providerId).toBe(OTHER_ENGINE.providerId);
+  });
+
   it('still prefers an image-capable source for a message with images', async () => {
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B, SHARE], { autoSwitch: false }), {
       facts: (candidate) => ({ acceptsImage: candidate.providerId !== 'openai-b' }),

@@ -119,7 +119,7 @@ describe('autoUsageProfile', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(store.peek()?.modelPriorities['gpt-6.2-astra']).toBe(1);
     store.recordPick({ providerId: 'openai', model: 'gpt-6.2-sol' });
-    expect(store.peek()?.modelPriorities['gpt-6.2-sol']).toBeGreaterThan(0);
+    expect(store.peek()?.modelPriorities['gpt-6.2-sol']).toBeUndefined();
 
     scope = 'owner-b';
     expect(store.peek()).toBeNull();
@@ -144,19 +144,80 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(picked.trace[2]).toMatchObject({ state: 'standby', why: 'paygReserve' });
   });
 
-  it('picks habitual source with why=usageHabit even when an untouched personal account has 95% left with 5 days to go', () => {
+  it('reserves manual preference for close scores and never displaces a healthier source', () => {
     const profile = buildAutoUsageProfile([
-      { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - HOUR, tokens: 80_000 },
-      { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - DAY, tokens: 90_000 },
-      { providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 70_000 },
+      { origin: 'manual', providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - HOUR, tokens: 80_000 },
+      { origin: 'manual', providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - DAY, tokens: 90_000 },
+      { origin: 'manual', providerId: 'openai', agentDeviceId: 'share:team1', model: 'gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 70_000 },
     ], NOW);
     const picked = pickModelGroupCandidate(
       autoRoute(candidates),
       [fact([week(5, 5 * 24)]), fact(null), fact(null, { payAsYouGo: true })],
       { now: NOW, usageProfile: profile },
     );
-    expect(picked.index).toBe(1);
-    expect(picked.trace[1]).toMatchObject({ state: 'picked', why: 'usageHabit' });
+    expect(picked.index).toBe(0);
+    const tie = pickModelGroupCandidate(autoRoute(candidates), [fact(null), fact(null), fact(null)], {
+      now: NOW, usageProfile: profile,
+    });
+    expect(tie.index).toBe(1);
+    expect(tie.trace[1]).toMatchObject({ state: 'picked', why: 'usageHabit' });
+  });
+
+  it('rotates tied sources after actual auto commits without learning the first random choice', async () => {
+    const store = createAutoUsageProfileStore({ scope: () => 'owner', now: () => NOW, readSamples: async () => [] });
+    await store.readForPreview();
+    const route = autoRoute(candidates.slice(0, 2));
+    let lastPickedKey: string | undefined;
+    const picks = Array.from({ length: 10 }, () => {
+      const picked = pickModelGroupCandidate(route, [fact([week(50, 84)]), fact([week(50, 84)])], {
+        now: NOW, lastPickedKey, usageProfile: store.peek(),
+      });
+      const choice = route.candidates[picked.index!];
+      lastPickedKey = modelGroupCandidateKey(choice);
+      store.recordPick(choice);
+      return picked.index;
+    });
+    expect(picks).toEqual([0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+  });
+
+  it('protects short windows and idle sources across the former 2x cliff without crossing tiers', () => {
+    const short = { usedPercent: 80, resetAtMs: NOW + 4 * HOUR, windowMs: 5 * HOUR };
+    for (const used of [43, 42]) {
+      const busy = fact([week(used, 48), short], { running: 5 });
+      const idle = fact([week(20, 72)]);
+      const result = pickModelGroupCandidate(autoRoute(candidates), [busy, idle, fact(null)], { now: NOW });
+      expect(result.index).toBe(1);
+      expect(result.trace[0].why).toBe('tight');
+      const route = autoRoute([candidates[0], { ...candidates[1], tier: 'secondary' }, candidates[2]]);
+      const pick = (first: ModelGroupCandidateFacts, second: ModelGroupCandidateFacts) =>
+        pickModelGroupCandidate(route, [first, second, idle], { now: NOW });
+      expect(pick(busy, idle).index).toBe(0);
+      expect(pick(fact([week(100, 24)]), busy).index).toBe(1);
+      expect(pick(fact(null, { available: false }), fact([week(100, 24)])).index).toBe(2);
+    }
+  });
+
+  it('prefers an exact task effort or speed within a tier and keeps higher tiers first', () => {
+    const facts = [fact(null, { effort: 'high' }), fact(null, { effort: 'xhigh', fastMode: true })];
+    const route = autoRoute(candidates.slice(0, 2));
+    const custom = { taskEffort: true, effort: 'xhigh' } as const;
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, context: custom }).index).toBe(1);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, context: { fastMode: true } }).index).toBe(1);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, context: { effort: 'xhigh' } }).index).toBe(0);
+    const backup = autoRoute([candidates[0], { ...candidates[1], tier: 'secondary' }]);
+    expect(pickModelGroupCandidate(backup, facts, { now: NOW, context: custom }).index).toBe(0);
+  });
+
+  it('routes toward unused quota predicted from slower recent demand for otherwise equal peers', () => {
+    const profile = buildAutoUsageProfile(candidates.slice(0, 2).flatMap((candidate, index) =>
+      Array.from({ length: 14 }, (_, day) => ({
+        ...candidate, atMs: NOW - (day + 1) * DAY, tokens: day >= 3 ? 10000 : index === 0 ? 90000 : 500,
+        origin: 'background' as const,
+      }))), NOW);
+    const facts = [fact([week(60, 48)]), fact([week(60, 48)])];
+    const route = autoRoute(candidates.slice(0, 2));
+    expect(pickModelGroupCandidate(route, facts, { now: NOW }).index).toBe(0);
+    expect(pickModelGroupCandidate(route, facts, { now: NOW, usageProfile: profile }).index).toBe(1);
   });
 
   it('still rescues genuinely expiring personal quota (>= 2x pace) before it goes to waste', () => {
@@ -263,9 +324,9 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
       models: { codex: [{ id: 'gpt-6', name: 'GPT-6', mode: 'chat' }] },
     }) as unknown as ProviderView;
     const profile = buildAutoUsageProfile([
-      { providerId: 'sub-b', model: 'gpt-6', atMs: NOW - HOUR, tokens: 90_000 },
-      { providerId: 'sub-b', model: 'gpt-6', atMs: NOW - DAY, tokens: 90_000 },
-      { providerId: 'sub-b', model: 'gpt-6', atMs: NOW - 2 * DAY, tokens: 90_000 },
+      { origin: 'manual', providerId: 'sub-b', model: 'gpt-6', atMs: NOW - HOUR, tokens: 90_000 },
+      { origin: 'manual', providerId: 'sub-b', model: 'gpt-6', atMs: NOW - DAY, tokens: 90_000 },
+      { origin: 'manual', providerId: 'sub-b', model: 'gpt-6', atMs: NOW - 2 * DAY, tokens: 90_000 },
     ], NOW);
     const onCommitPick = vi.fn();
     const resolver = createModelGroupResolver({
@@ -332,9 +393,9 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     } as unknown as ProviderView;
 
     const byokHeavyProfile = buildAutoUsageProfile([
-      { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - HOUR, tokens: 120_000 },
-      { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
-      { providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 120_000 },
+      { origin: 'manual', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - HOUR, tokens: 120_000 },
+      { origin: 'manual', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - DAY, tokens: 120_000 },
+      { origin: 'manual', providerId: 'byok-openai-codex', model: 'byok-openai-codex/gpt-6.2-astra', atMs: NOW - 2 * DAY, tokens: 120_000 },
     ], NOW);
 
     let route: ModelGroupRoute = {
@@ -376,11 +437,11 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     ]);
 
     subWindows = [week(27, Math.round(6.15 * 24)), { usedPercent: 92, resetAtMs: NOW + 4 * HOUR, windowMs: 5 * HOUR }];
-    const tightFallback = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
-    expect(tightFallback).toMatchObject({ outcome: 'routed', route: { providerId: 'byok-openai-codex' }, why: 'secondaryFallback' });
-    expect(tightFallback.trace.map((entry) => [entry.providerId, entry.state, entry.why])).toEqual([
-      ['openai', 'skipped', 'tight'],
-      ['byok-openai-codex', 'picked', 'secondaryFallback'],
+    const tightPrimary = await resolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
+    expect(tightPrimary).toMatchObject({ outcome: 'routed', route: { providerId: 'openai' }, why: 'expiring' });
+    expect(tightPrimary.trace.map((entry) => [entry.providerId, entry.state, entry.why])).toEqual([
+      ['openai', 'picked', 'expiring'],
+      ['byok-openai-codex', 'standby', 'secondaryReserve'],
       ['openai-api', 'standby', 'paygReserve'],
     ]);
 
@@ -415,7 +476,7 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     const disconnectedPrimaryPick = await fallbackResolver.resolve({ selection: { type: 'route', id: 'r-tiers' }, dryRun: true });
     expect(disconnectedPrimaryPick).toMatchObject({ outcome: 'routed', route: { providerId: 'byok-openai-codex' }, why: 'secondaryFallback' });
 
-    const remoteSecondary = modelGroupResolveResultForRemote(tightFallback);
+    const remoteSecondary = modelGroupResolveResultForRemote(disconnectedPrimaryPick);
     expect(remoteSecondary.outcome === 'routed' && remoteSecondary.why).toBe('order');
     expect(modelGroupResolveResultFromRemote(remoteSecondary)).toMatchObject({ outcome: 'routed', why: 'secondaryFallback' });
   });

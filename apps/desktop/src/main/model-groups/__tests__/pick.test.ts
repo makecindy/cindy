@@ -673,6 +673,20 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' && 'exceptions' in result).toBe(false);
   });
 
+  it('requires an available vision source before comparing automatic tiers for images', async () => {
+    const auto = route('expiring');
+    auto.candidates[1] = { ...auto.candidates[1], tier: 'secondary' };
+    const resolver = make({ routes: [auto] });
+    const selection = { type: 'route', id: 'r1' } as const;
+    expect(await resolver.resolve({ selection })).toMatchObject({ route: { providerId: 'a' } });
+    expect(await resolver.resolve({ selection, context: { hasImages: true } }))
+      .toMatchObject({ route: { providerId: 'b' }, exceptions: [{ type: 'image' }] });
+    const exhausted = pickModelGroupCandidate(auto, [
+      fact(null), { ...fact([week(100, 12)]), acceptsImage: true }, fact(null, false),
+    ], { now: NOW, needsImage: true });
+    expect(exhausted).toMatchObject({ index: 0, image: 'fallback' });
+  });
+
   it('uses the image exception only when the first message has images', async () => {
     const groups = hoursConfig([{ when: { type: 'image' }, use: 'vision' }]);
     const selection = { type: 'route', id: 'r1' } as const;

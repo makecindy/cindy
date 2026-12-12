@@ -121,6 +121,70 @@ function deps(overrides: {
   };
 }
 
+describe('automatic recovery and preflight routing', () => {
+  const current = CANDIDATES[0];
+  const request = { current, visited: new Set<string>(), accountUnavailable: true, recordUnavailable: vi.fn() };
+  const checkBoth = async (d: ReturnType<typeof deps>, expected: string, hasImages = false, contextTokens = 0) => {
+    const decision = await evaluateModelGroupBeforeSend(d, 's1', { ...current, contextTokens }, { hasImages });
+    expect(decision).toMatchObject({ action: 'switch', target: { providerId: expected } });
+    const offer = await computeModelGroupSwitchOffer(d, 's1', { ...request, hasImages });
+    expect(offer).toMatchObject({ providerId: expected });
+  };
+
+  it.each([
+    ['primary', 'secondary', 'anthropic'],
+    ['secondary', 'fallback', 'anthropic'],
+    ['primary', 'primary', 'acct-b'],
+  ] as const)('compares cross-engine %s with same-engine %s before favoring continuity', async (cross, same, expected) => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier: cross };
+    group.candidates[3] = { ...CANDIDATES[3], tier: same };
+    await checkBoth(deps({ config: { routes: [group] } }), expected);
+  });
+
+  it('checks both merged source tiers and member tiers before preferring a local engine', async () => {
+    const group = route('expiring');
+    const via = { key: 'merged', strategy: 'expiring' as const, name: 'Merged' };
+    group.candidates[2] = { ...CANDIDATES[2], via, tier: 'primary' };
+    group.candidates[3] = { ...CANDIDATES[3], via, tier: 'fallback' };
+    await checkBoth(deps({ config: { routes: [group] } }), 'anthropic');
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'secondary' };
+    group.candidates[3] = { ...CANDIDATES[3], via: { ...via, tier: 'fallback' }, tier: 'primary' };
+    await checkBoth(deps({ config: { routes: [group] } }), 'anthropic');
+  });
+
+  it.each(['order', 'expiring'] as const)('keeps the available vision model across engines under %s', async strategy => {
+    const group = route(strategy);
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'fallback' };
+    const facts = FACTS.map((f, i) => ({ ...f, acceptsImage: i === 2 }));
+    const d = deps({ config: { routes: [group] }, facts });
+    await checkBoth(d, 'anthropic', true);
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      ...request, hasImages: true, coolingRoutes: [modelGroupCandidateKey(CANDIDATES[2])],
+    })).toMatchObject({ providerId: 'anthropic' });
+  });
+
+  it('requires a fitting context window before comparing automatic tiers', async () => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier: 'secondary' };
+    const facts = FACTS.map((f, i) => ({ ...f, contextWindow: i === 2 ? 200_000 : 64_000 }));
+    const d = deps({ config: { routes: [group] }, row: { contextTokens: 100_000 }, facts });
+    await checkBoth(d, 'anthropic', false, 100_000);
+  });
+
+  it.each([
+    ['primary', 'anthropic'],
+    ['secondary', 'acct-b'],
+  ] as const)('considers cooling only within a tier when the alternative is %s', async (tier, expected) => {
+    const group = route('expiring');
+    group.candidates[2] = { ...CANDIDATES[2], tier };
+    const d = deps({ config: { routes: [group] } });
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      ...request, coolingRoutes: [modelGroupCandidateKey(CANDIDATES[3])],
+    })).toMatchObject({ providerId: expected });
+  });
+});
+
 describe('computeModelGroupSwitchOffer', () => {
   it('honors a disabled group during recovery and keeps the manual switch offer', async () => {
     const d = deps({ config: { routes: [{ ...route('order'), autoSwitch: false }] } });

@@ -1,4 +1,6 @@
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -261,6 +263,9 @@ export function prepareSessionEvent(
   const capacityGeneration = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
     && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
     ? event.sessionTurnGeneration : undefined;
+  if (capacityGeneration !== undefined && !event.runtimeRecovery) {
+    observeRouteEvent(session, event, isFinalNonErrorDoneForSilence);
+  }
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
   if (isContinuationBoundary && (event.type === 'done' || event.type === 'status')) {
     deps.log.debug('turn continuation boundary event skipped from turn-finalize', {
@@ -347,6 +352,13 @@ export function prepareSessionEvent(
       }
       if (capacityGeneration !== undefined && capacityGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
         const providerId = getSessionProvider(session.id);
+        if (providerId && session.model) {
+          beginRouteObservation(session, capacityGeneration, activeOwnerScopeKey(), {
+            agentKind: session.agentKind === 'claude-code' ? 'cc' : session.agentKind,
+            providerId,
+            model: session.model,
+          });
+        }
         markLocalCapacityTurnInFlight(
           session.id,
           providerId,
