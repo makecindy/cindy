@@ -1716,7 +1716,7 @@ describe('CreateWorkerPopover', () => {
     const viewId = 'lead-view';
     let stopFromOtherView: () => Promise<boolean>;
     function Harness() {
-      const [open, setOpen] = useState(false);
+      const [open, setOpen] = useState<boolean | 'single'>(false);
       const { run, blockingRun } = useOrcaTeamEnableRun('lead', viewId);
       const { requestStop } = useStopOrcaCollabWithoutNavigation({ leadSessionId: 'lead' });
       stopFromOtherView = requestStop;
@@ -1728,7 +1728,9 @@ describe('CreateWorkerPopover', () => {
           leadSessionId="lead"
           leadName="Task"
           leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
-          open={open}
+          open={Boolean(open)}
+          openInSingleMode={open === 'single'}
+          onSwitchToSingle={activeLeadId => { if (!activeLeadId) setOpen('single'); }}
           onClose={() => setOpen(false)}
           onCreate={onCreateSingle}
           projectSelectionEnabled={false}
@@ -1791,7 +1793,16 @@ describe('CreateWorkerPopover', () => {
     expect(progressPanel().getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0');
     if (scenario === 'first rejected') {
       await act(async () => { releaseFirst.resolve(); });
+      const single = await screen.findByRole<HTMLButtonElement>('radio', { name: 'orca.teamMode.single' });
+      await waitFor(() => expect(single.disabled).toBe(false));
+      await user.click(single);
+      await screen.findByRole('radio', { name: 'orca.teamMode.single', checked: true });
+      expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
+      await user.keyboard('{Escape}');
+      await user.click(screen.getByRole('button', { name: 'View progress' }));
       await user.click(await screen.findByRole('button', { name: 'orca.teamProgress.edit' }));
+      await user.click(screen.getByRole('button', { name: developer }));
+      expect(screen.getByDisplayValue('Review the local changes')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeTruthy();
       expect(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
       expect(enableOrca).toHaveBeenCalledTimes(1);

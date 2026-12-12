@@ -211,6 +211,7 @@ export { leadModelDefaultFromSession, type WorkerLeadModelDefault };
 export interface CreateWorkerPopoverProps {
   leadSessionId?: string;
   open: boolean;
+  openInSingleMode?: boolean;
   onClose: () => void;
   onCreate: (form: CreateWorkerForm) => void | Promise<void>;
   title?: string;
@@ -311,6 +312,7 @@ function ControlledLeadWorkerForm(props: CreateWorkerPopoverProps) {
 function CreateWorkerPopoverForm({
   leadSessionId,
   open,
+  openInSingleMode = false,
   onClose,
   onCreate,
   title,
@@ -438,7 +440,8 @@ function CreateWorkerPopoverForm({
           });
         } else setTeamDraft(editDraft);
       }
-      setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.unsavedDraft?.length || restored?.favoriteDrafts?.size));
+      const hasDraft = restored && Boolean(restored.draft?.members.length || restored.unsavedDraft?.length || restored.favoriteDrafts?.size);
+      setTeamSelected(Boolean(editDraft || (!openInSingleMode && hasDraft)));
       setShowPermissionConflicts(false);
     } else {
       setTeamSelected(false);
@@ -446,7 +449,7 @@ function CreateWorkerPopoverForm({
       setPreparedMembers(new Map());
       setShowPermissionConflicts(false);
     }
-  }, [editDraft, open, teamAvailable, isNewTaskTeam, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
+  }, [editDraft, open, openInSingleMode, teamAvailable, isNewTaskTeam, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
   useEffect(() => {
     if (!open || !teamDraftScope) return;
     return () => {

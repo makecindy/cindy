@@ -217,7 +217,7 @@ export function OrcaWorkerPanel({
       ).length;
       if (result.hardLimit !== null && activeCount < result.hardLimit) setCreateOpen(true);
       return true;
-    });
+    }, leadSessionId);
     return () => {
       active = false;
       unsubscribe();
