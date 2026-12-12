@@ -105,6 +105,33 @@ describe('native dependency packaging', () => {
     expect(fs.readFileSync(path.join(f.prebuildDir, 'conpty.node'), 'utf8')).toBe('fixture binary');
   });
 
+  it.each(['x64', 'arm64'])('prunes Windows/%s node-pty PDB debug symbols while keeping required binaries', (arch) => {
+    const f = fixture('win32', arch);
+    const pdbs = [
+      'conpty.pdb',
+      'conpty_console_list.pdb',
+      'pty.pdb',
+      'winpty-agent.pdb',
+      'winpty.pdb',
+      path.join('conpty', 'CONPTY.PDB'),
+    ];
+    for (const pdb of pdbs) {
+      const target = path.join(f.prebuildDir, pdb);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, 'debug symbols');
+    }
+    expect(preparePackagedNodePty(f.buildPath, 'win32', arch)).toEqual({
+      rebuild: false,
+      nativePath: path.join(f.prebuildDir, 'pty.node'),
+    });
+    for (const pdb of pdbs) {
+      expect(fs.existsSync(path.join(f.prebuildDir, pdb))).toBe(false);
+    }
+    for (const file of f.files) {
+      expect(fs.readFileSync(path.join(f.prebuildDir, file), 'utf8')).toBe('fixture binary');
+    }
+  });
+
   it('rejects a missing macOS spawn-helper before changing the package', () => {
     const f = fixture('darwin', 'arm64');
     fs.unlinkSync(path.join(f.prebuildDir, 'spawn-helper'));
@@ -128,6 +155,7 @@ describe('native dependency packaging', () => {
     const f = fixture();
     const modules = path.join(f.buildPath, 'node_modules');
     const removed = [
+      ['@mixmark-io', 'domino', 'test', 'html5lib-tests.json'],
       ['better-sqlite3', 'deps', 'sqlite3', 'sqlite3.c'],
       ['better-sqlite3', 'src', 'better_sqlite3.cpp'],
       ['better-sqlite3', 'build', 'Release', 'obj', 'gen', 'sqlite3.c'],
@@ -136,6 +164,7 @@ describe('native dependency packaging', () => {
       ['exceljs', 'dist', 'exceljs.js.map'],
     ];
     const kept = [
+      ['@mixmark-io', 'domino', 'lib', 'index.js'],
       ['better-sqlite3', 'build', 'Release', 'better_sqlite3.node'],
       ['better-sqlite3', 'lib', 'database.js'],
       ['better-sqlite3', 'LICENSE'],

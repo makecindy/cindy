@@ -27,6 +27,7 @@ import {
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import { modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
+import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
@@ -109,6 +110,7 @@ export interface ModelGroupStatefulPickInput {
   route: ModelGroupRoute;
   facts: readonly ModelGroupCandidateFacts[];
   needsImage: boolean;
+  context?: ModelGroupResolveRequest['context'];
 }
 
 export interface ModelGroupStatefulPick {
@@ -192,19 +194,10 @@ export async function evaluateModelGroupBeforeSend(
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
   const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
-  const preferredTaskEffort = bindingActive && storedBinding.taskEffort
-    ? (storedBinding.taskEffortLevel ?? current.effort ?? undefined)
-    : undefined;
-  const effectiveContextEffort = preferredTaskEffort ?? current.effort ?? undefined;
+  const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
   const candidateFacts = await deps.candidateFacts(
     route,
-    {
-      ...(turn.hasImages ? { hasImages: true } : {}),
-      ...(turn.scheduled ? { scheduled: true } : {}),
-      ...(effectiveContextEffort ? { effort: effectiveContextEffort } : {}),
-      ...(current.fastMode ? { fastMode: current.fastMode } : {}),
-      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
-    },
+    context,
     { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
   );
 
@@ -233,6 +226,7 @@ export async function evaluateModelGroupBeforeSend(
     now,
     lastPickedKey: currentKey,
     needsImage: false,
+    context,
   });
 
   const currentCandidate = currentIdx >= 0 ? route.candidates[currentIdx] : undefined;
@@ -285,13 +279,6 @@ export async function evaluateModelGroupBeforeSend(
   });
 
   const fitsContext = (idx: number): boolean => modelGroupFitsContext(contextTokens, facts[idx]?.contextWindow);
-
-  function isSameEngine(
-    a: { agentKind: ModelGroupAgentKind; providerId: string },
-    b: { agentKind: ModelGroupAgentKind; providerId: string },
-  ) {
-    return a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
-  }
 
   const excludedCandidateKeys = turn.excludedCandidateKeys;
   const fromLabel = currentTrace
@@ -346,7 +333,9 @@ export async function evaluateModelGroupBeforeSend(
     const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
     const candidate = route.candidates[index];
     const fact = facts[index];
-    if (candidate && alignment.targetKey !== currentKey && !currentLocation && !sshHostId && !current.readOnlyLocal
+    if (candidate && (route.strategy === 'rotate' || route.strategy === 'weighted')
+      && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
+      && !currentLocation && !sshHostId && !current.readOnlyLocal
       && !selection.deviceId && !candidate.agentDeviceId && isSameEngine(candidate, current)
       && modelGroupCandidateHasQuota(candidate, fact, now)
       && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, candidate.agentKind === 'acp')
@@ -368,23 +357,30 @@ export async function evaluateModelGroupBeforeSend(
       const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
       return eligible ? fact : { ...fact, available: false };
     });
-    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) => {
+    const isUsable = (fact: ModelGroupCandidateFacts, idx: number) => {
       const candidate = route.candidates[idx];
-      return !candidate.off && fact.available && fact.acceptsImage === true
+      return !candidate.off && fact.available
         && (!isLimitedInTrace(fullPick.trace[idx]) || (fact.credits === true && candidate.allowCredits === true));
-    });
+    };
+    const needsImage = turn.hasImages === true && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && fact.acceptsImage);
+    const preferFitting = route.strategy === 'expiring' && contextTokens > 0
+      && eligibleFacts.some((fact, idx) => isUsable(fact, idx) && (!needsImage || fact.acceptsImage) && fitsContext(idx));
+    const compatibleFacts = preferFitting
+      ? eligibleFacts.map((fact, idx) => fitsContext(idx) ? fact : { ...fact, available: false })
+      : eligibleFacts;
     const pickInput: ModelGroupStatefulPickInput = {
       selection,
       groupName: target.groupName,
       via: target.via,
       route,
-      facts: eligibleFacts,
-      needsImage: turn.hasImages === true && hasUsableVisionAlternative,
+      facts: compatibleFacts,
+      needsImage,
+      context,
     };
-    const stateful = eligibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
+    const stateful = compatibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
       ? (deps.pickWithRouteState
         ? await deps.pickWithRouteState(pickInput)
-        : { pick: pickModelGroupCandidate(route, eligibleFacts, { now, needsImage: pickInput.needsImage }) })
+        : { pick: pickModelGroupCandidate(route, compatibleFacts, { now, needsImage, context }) })
       : null;
     const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
     if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
@@ -407,47 +403,24 @@ export async function evaluateModelGroupBeforeSend(
       ? 'image-input'
       : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
-  if (cause === 'preflight-unavailable') {
-    const sameExhaustedSource = isLimitedInTrace(currentTrace)
+  if (cause !== 'cache-expired') {
+    const sameExhaustedSource = cause === 'preflight-unavailable' && isLimitedInTrace(currentTrace)
       ? (c: ModelGroupCandidate) => c.providerId === current.providerId
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
-    const eligible = (c: ModelGroupCandidate) => {
+    const eligible = makeFilteredRoute((c, idx) => {
       const key = modelGroupCandidateKey(c);
-      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c);
-    };
-    const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
-      const filtered = makeFilteredRoute((c, idx) => eligible(c) && pred(c, idx));
-      if (!filtered.candidates.some((c) => !c.off)) return null;
-      return usablePick(pickModelGroupCandidate(filtered, facts, {
-        now,
-        lastPickedKey: currentKey,
-        needsImage: turn.hasImages === true && hasUsableVision,
-      }));
-    };
-    picked =
-      tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation)
-      ?? tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current))
-      ?? tryBucket((c, i) => fitsContext(i) && (c.agentDeviceId || undefined) === currentLocation)
-      ?? tryBucket((_c, i) => fitsContext(i))
-      ?? tryBucket((c) => isSameEngine(c, current))
-      ?? tryBucket(() => true);
-  } else if (cause === 'image-input') {
-    const visionOnly = (c: ModelGroupCandidate, idx: number) => {
-      const key = modelGroupCandidateKey(c);
-      return key !== currentKey && !excludedCandidateKeys?.has(key) && facts[idx]?.acceptsImage === true;
-    };
-    const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
-      const filtered = makeFilteredRoute((c, idx) => visionOnly(c, idx) && pred(c, idx));
-      if (!filtered.candidates.some((c) => !c.off)) return null;
-      return usablePick(pickModelGroupCandidate(filtered, facts, { now, lastPickedKey: currentKey, needsImage: true }));
-    };
-    picked =
-      tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation)
-      ?? tryBucket((c, i) => fitsContext(i) && isSameEngine(c, current))
-      ?? tryBucket((_c, i) => fitsContext(i))
-      ?? tryBucket(() => true);
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c)
+        && (cause !== 'image-input' || facts[idx]?.acceptsImage === true);
+    });
+    picked = pickRecoveryCandidate(eligible, facts, {
+      now,
+      lastPickedKey: currentKey,
+      current,
+      contextTokens,
+      context,
+    });
   } else {
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)
       && (c.agentDeviceId || undefined) === currentLocation;
@@ -458,6 +431,7 @@ export async function evaluateModelGroupBeforeSend(
       keepKey: currentInRoute ? currentKey : null,
       ...(staleAndHeavy && hasRunNativeThread && currentInRoute ? { preservesContext: sameSeat } : {}),
       needsImage: turn.hasImages === true && hasUsableVision,
+      context,
     }));
   }
 
