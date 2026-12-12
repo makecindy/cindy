@@ -3400,12 +3400,12 @@
         "dbSlimmingToastCompleted": "資料庫清理已畢，釋 {{size}}",
         "dbSlimmingHistoryCleared": "歷史已清",
         "dbSlimmingFailure": {
-          "backup-failed": "未能立或留資料庫備份，歷史未清。",
-          "cleanup-failed": "資料庫清理未竟，原資料庫如故。",
+          "backup-failed": "未能立或留資料庫備份。",
+          "cleanup-failed": "資料庫清理未竟。",
           "database-in-use": "資料庫方為他執行個體所用，未行清理。",
           "insufficient-space": "磁碟空間不足，未行資料庫清理。",
-          "integrity-check-failed": "資料庫完整性檢查未過，已復原原資料庫。",
-          "replacement-failed": "壓縮後之資料庫未能裝入，已復原原資料庫。",
+          "integrity-check-failed": "資料庫完整性檢查未過。",
+          "replacement-failed": "壓縮後之資料庫未能裝入。",
           "recovery-failed": "資料庫復原未成，Cindy 已止開啟資料庫以護原始資料。",
           "unknown": "資料庫清理未竟，請再試。"
         },

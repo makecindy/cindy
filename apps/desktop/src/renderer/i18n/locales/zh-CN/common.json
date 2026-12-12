@@ -3400,12 +3400,12 @@
         "dbSlimmingToastCompleted": "数据库清理完成，已释放 {{size}}",
         "dbSlimmingHistoryCleared": "历史内容已清除",
         "dbSlimmingFailure": {
-          "backup-failed": "未能创建或保留数据库备份，未清理历史内容。",
-          "cleanup-failed": "数据库清理未完成，原数据库保持不变。",
+          "backup-failed": "未能创建或保留数据库备份。",
+          "cleanup-failed": "数据库清理未完成。",
           "database-in-use": "数据库正被其他实例使用，未执行清理。",
           "insufficient-space": "磁盘空间不足，未执行数据库清理。",
-          "integrity-check-failed": "数据库完整性校验未通过，已恢复原数据库。",
-          "replacement-failed": "无法安装压缩后的数据库，已恢复原数据库。",
+          "integrity-check-failed": "数据库完整性校验未通过。",
+          "replacement-failed": "无法安装压缩后的数据库。",
           "recovery-failed": "数据库恢复失败，Cindy 已停止打开数据库以保护原始数据。",
           "unknown": "数据库清理未完成，请重试。"
         },

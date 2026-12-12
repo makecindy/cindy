@@ -3486,12 +3486,12 @@
         "dbSlimmingToastCompleted": "Nettoyage de la base de données terminé ; {{size}} libérés",
         "dbSlimmingHistoryCleared": "L'historique a été effacé",
         "dbSlimmingFailure": {
-          "backup-failed": "Impossible de créer ou de conserver la sauvegarde de la base de données. Aucun historique n'a été nettoyé.",
-          "cleanup-failed": "Le nettoyage de la base de données n'a pas abouti. La base de données d'origine est inchangée.",
+          "backup-failed": "Impossible de créer ou de conserver la sauvegarde de la base de données.",
+          "cleanup-failed": "Le nettoyage de la base de données n'a pas abouti.",
           "database-in-use": "Une autre instance utilise la base de données : le nettoyage n'a donc pas été lancé.",
           "insufficient-space": "L'espace disque était insuffisant pour nettoyer la base de données.",
-          "integrity-check-failed": "Échec de la vérification d'intégrité de la base de données. La base de données d'origine a été restaurée.",
-          "replacement-failed": "Impossible d'installer la base de données compactée. La base de données d'origine a été restaurée.",
+          "integrity-check-failed": "Échec de la vérification d'intégrité de la base de données.",
+          "replacement-failed": "Impossible d'installer la base de données compactée.",
           "recovery-failed": "Échec de la récupération de la base de données. Cindy a cessé d'ouvrir la base de données pour protéger les données d'origine.",
           "unknown": "Le nettoyage de la base de données n'a pas abouti. Réessayez."
         },
