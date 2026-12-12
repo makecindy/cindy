@@ -556,7 +556,9 @@ function LocalPluginCatalogSource({
     .map((ghost) => `${ghost.manifest.id}\0${ghost.dir}`)
     .sort()
     .join('\0');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string; reviewPluginId?: string } | null>(null);
+  const selectedId = selection?.id ?? null;
+  const setSelectedId = useCallback((id: string | null) => setSelection(id ? { id } : null), []);
   const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const catalogOwnerKey = pluginCatalogOwnerKey(mode, dataOwnerId, dataOwnerGeneration, marketLocale);
   const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local');
@@ -2192,6 +2194,8 @@ function LocalPluginCatalogSource({
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
       detail: selectedDetail,
       marketItem: selectedMarketInstall,
+      onShowDetails: selection?.reviewPluginId && selection.reviewPluginId === selectedMarketInstall?.pluginId
+        ? () => setSelectedId(selectedDetail.id) : undefined,
       onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
       installationPending: selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId,
       panelStatus,
@@ -2409,6 +2413,11 @@ function LocalPluginCatalogSource({
           cache: installedGridCache,
           renderItem: index => {
             const item = primaryInstalledItems[index]!;
+            const select = (reviewPluginId?: string) => {
+              capturePluginCatalogScroll(`installed:${item.id}`);
+              setSelection({ id: item.id, reviewPluginId });
+            };
+            const market = item.marketItem;
             return (
               <GhostPluginCard
                 key={item.id}
@@ -2440,7 +2449,10 @@ function LocalPluginCatalogSource({
                 onReapprove={() => void handleRecoverInstall(item.id)}
                 effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
                 onPrimary={() => handlePrimaryAction(item)}
-                onManage={() => { capturePluginCatalogScroll(`installed:${item.id}`); setSelectedId(item.id); }}
+                onManage={() => select()}
+                onReviews={mode === 'cloud' && !item.retirement && market?.sourceType === 'server' && market.scope !== 'personal'
+                  ? () => select(market.pluginId)
+                  : undefined}
                 onIconLoadError={handleMarketIconLoadError}
               />
             );
@@ -2876,6 +2888,7 @@ export function GhostPluginCard({
   effectiveEnabled,
   onPrimary,
   onManage,
+  onReviews,
   onIconLoadError,
 }: {
   item: Pick<GhostPluginListItem, 'id' | 'name' | 'description'> &
@@ -2895,6 +2908,7 @@ export function GhostPluginCard({
   effectiveEnabled?: boolean;
   onPrimary: () => void;
   onManage: () => void;
+  onReviews?: () => void;
   onIconLoadError?: () => void;
 }) {
   const { t } = useTranslation();
@@ -3125,7 +3139,15 @@ export function GhostPluginCard({
         {description}
       </span>
       {!readOnly ? (
-        <span className="plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1">
+        <span className={cn('plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1',
+          onReviews && 'min-w-0 flex-wrap')}>
+          {onReviews ? (
+            <Button type="button" variant="secondary" tone="quiet" size="sm" className="px-1.5"
+              aria-label={t('settings.ghosts.reviews.reviewPlugin', { name: item.name })}
+              onClick={stopAnd(onReviews)}>
+              {t('settings.ghosts.reviews.tab')}
+            </Button>
+          ) : null}
           <Tip text={t('settings.ghosts.page.manageAction')}>
             <Button
               type="button"

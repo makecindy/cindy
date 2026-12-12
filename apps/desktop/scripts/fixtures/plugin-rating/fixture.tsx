@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import type { InstalledGhost } from '../../../src/shared/ghost';
 import type { PluginMarketDetail, PluginReviewTarget } from '../../../src/shared/pluginMarket';
@@ -6,8 +7,8 @@ import { ChatSessionFileProvider } from '../../../src/renderer/components/chat/C
 import { GhostFulfillmentContext, GhostSummonCard } from '../../../src/renderer/components/chat/GhostSummonCard';
 import { MarketPluginDetailView } from '../../../src/renderer/features/plugin/MarketPluginDetailView';
 import { GhostPluginDetailView } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
-import { MarketPluginCard } from '../../../src/renderer/features/plugin/GhostPluginPage';
-import { toGhostPluginDetail } from '../../../src/renderer/features/plugin/lib/ghostPluginViewModel';
+import { GhostPluginCard, MarketPluginCard } from '../../../src/renderer/features/plugin/GhostPluginPage';
+import { toGhostPluginDetail, toGhostPluginListItem } from '../../../src/renderer/features/plugin/lib/ghostPluginViewModel';
 import contract from '../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json';
 
 const noop = () => {};
@@ -36,16 +37,31 @@ const detail: PluginMarketDetail = {
 };
 setDataOwnerGeneration('fixture-owner', 1);
 
+function InstalledReviewShortcut({ update }: { update: boolean }) {
+  const [view, setView] = useState<'list' | 'reviews' | 'detail'>('list');
+  const ghost = { ...ghosts[0], enabled: true };
+  const market = { ...detail, enabled: true, ratingStatistics: publishedSummary };
+  if (view === 'list') return <div className="plugin-management-layout-root">
+    <GhostPluginCard item={{ ...toGhostPluginListItem(ghost), canUse: true }}
+      updateVersion={update ? '1.1.0' : undefined} onUpdate={noop}
+      marketItem={market} onPrimary={noop} onManage={() => setView('detail')} onReviews={() => setView('reviews')} />
+  </div>;
+  return <GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} marketItem={market}
+    onShowDetails={view === 'reviews' ? () => setView('detail') : undefined}
+    panelStatus={null} toggleDisabled={false} onBack={() => setView('list')} onToggle={noop} onUse={noop}
+    onUpdate={noop} onUpdateFromFile={noop} onUninstall={noop} />;
+}
+
 void mountPage({
   route: '/plugins',
   host: ctx => {
     const mode = detailMode(ctx.case);
     const accountFree = mode === 'account-free';
     const status = mode === 'pending-review' ? 'pending' : mode === 'rejected-review' ? 'rejected' : null;
-    let review = mode === 'empty' || accountFree ? null : status
+    let review = mode === 'empty' || mode === 'shortcut' || accountFree ? null : status
       ? { ...contract.created.review, text: moderatedReviewText, textModerationStatus: status }
       : contract.created.review;
-    const otherReviews = status === 'pending' || accountFree ? [publishedReview] : [];
+    const otherReviews = status === 'pending' || mode === 'shortcut' || accountFree ? [publishedReview] : [];
     let summary = mode === 'empty' || status === 'rejected' ? noRatings : otherReviews.length ? publishedSummary : contract.created.summary;
     const counters = { target: 0, mine: 0, writes: 0, public: 0 };
     const paged = ctx.case.startsWith('installed-paged');
@@ -77,7 +93,7 @@ void mountPage({
           if (paged) return { items: cursor ? samples.slice(19) : samples.slice(0, 20),
             nextCursor: cursor ? null : 'next-20', summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
           if (status || accountFree) return { items: otherReviews, nextCursor: null, summary };
-          return { items: review ? [review] : [], nextCursor: null, summary };
+          return { items: review ? [review, ...otherReviews] : otherReviews, nextCursor: null, summary };
         },
         putMyReview: async (target: PluginReviewTarget, input: { anonymous: boolean; stars: 1 | 2 | 3 | 4 | 5; text: string }) => {
           counters.writes++;
@@ -105,7 +121,8 @@ void mountPage({
       </ChatSessionFileProvider>
     </div> : mode === 'list' ? <div className="grid gap-3 p-4 min-[640px]:grid-cols-2">
       {[detail, { ...detail, pluginId: 'without-rating', name: 'No ratings', ratingStatistics: undefined }].map(item => <MarketPluginCard key={item.pluginId} item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
-    </div> : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false}
+    </div> : mode.startsWith('shortcut') ? <InstalledReviewShortcut update={mode === 'shortcut-update'} />
+      : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false}
       onBack={noop} onInstall={ctx.case.includes('-detail') ? noop : undefined} onIconLoadError={noop} />
       : <GhostPluginDetailView ghost={ghosts[0]} detail={toGhostPluginDetail(ghosts[0])}
           marketItem={mode === 'empty' || mode === 'rejected-review' ? { ...detail, ratingStatistics: noRatings }
