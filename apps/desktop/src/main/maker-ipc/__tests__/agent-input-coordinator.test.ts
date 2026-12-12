@@ -17458,18 +17458,19 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
-  it.each(['same-engine', 'cross-engine', 'structured', 'text', 'json-404', 'plain-404', 'explicit', 'pending'] as const)(
+  it.each(['same-engine', 'cross-engine', 'structured', 'text', 'json-404', 'plain-404', 'plain-json-404', 'explicit', 'pending'] as const)(
     'queued Codex startup model rejection: %s', async mode => {
       vi.useFakeTimers();
       try {
         const engine = mode === 'same-engine' ? 'codex' : 'pi';
-        const rpc = new AppServerResponseError('thread/start', {
+        const rpc = new AppServerResponseError(mode === 'plain-json-404' ? 'thread/resume' : 'thread/start', {
           code: -32000,
           message: mode === 'plain-404' ? 'unexpected status 404 Not Found'
+            : mode === 'plain-json-404' ? 'unexpected status 404: {"error":{"code":"not_found"}}'
             : mode === 'text' ? 'model_not_found: unknown model'
             : mode === 'json-404' ? 'unexpected status 404: {"error":{"code":"model_not_found"}}' : 'request rejected',
           data: mode === 'structured' ? { error: { code: 'model_not_found', type: 'invalid_request_error' } }
-            : ['plain-404', 'text', 'json-404'].includes(mode) ? undefined : { codexErrorInfo: 'modelNotFound' },
+            : ['plain-404', 'plain-json-404', 'text', 'json-404'].includes(mode) ? undefined : { codexErrorInfo: 'modelNotFound' },
         });
         const cause = new Error(`Failed to start Codex thread: ${rpc.message}`, { cause: rpc });
         const failure = mode === 'pending'
@@ -17496,7 +17497,7 @@ describe('Bot subscription startup admission', () => {
         await vi.advanceTimersByTimeAsync(120_000);
         await flush();
         await Promise.all(h.sendToAgent.mock.results.map(result => result.value));
-        const switches = !['plain-404', 'explicit', 'pending'].includes(mode);
+        const switches = !['plain-404', 'plain-json-404', 'explicit', 'pending'].includes(mode);
         expect(h.fallback).toHaveBeenCalledTimes(switches ? 1 : 0);
         expect(prepared).toEqual(switches ? ['codex', engine] : ['codex']);
         expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))

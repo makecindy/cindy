@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   AppServerClient,
+  AppServerResponseError,
+  codexThreadStartupRejection,
   classifyStderrLine,
   detectAuthInvalidationReason,
   type OversizedNotification,
@@ -10,6 +12,18 @@ import type { Logger } from '../../../interfaces/logger.js';
 import type { Transport, LineHandler, StderrHandler, CloseHandler } from './transport.js';
 import { Method } from './protocol.js';
 import { readAccountRateLimitsWithRefresh } from './account-rate-limits.js';
+
+it.each([
+  ['thread/resume', 'unexpected status 404: {"error":{"code":"not_found"}}', 'http-not-found'],
+  ['thread/start', 'HTTP 404 Not Found: route unavailable', 'http-not-found'],
+  ['thread/resume', 'unexpected status 404: {"error":{"code":"model_not_found"}}', 'model-not-found'],
+  ['thread/resume', '{"error":{"code":"not_found"}}', undefined],
+  ['thread/start', 'upstream reported HTTP 404: not found', undefined],
+  ['turn/start', 'unexpected status 404: {"error":{"code":"not_found"}}', undefined],
+] as const)('classifies %s rejection %s', (method, message, expected) => {
+  const cause = new AppServerResponseError(method, { code: -32000, message });
+  expect(codexThreadStartupRejection(new Error('startup failed', { cause }))).toBe(expected);
+});
 
 class FakeTransport implements Transport {
   readonly lines: string[] = [];

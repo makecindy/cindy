@@ -174,15 +174,18 @@ export function codexThreadStartupRejection(error: unknown): 'model-not-found' |
     value.code === 'model_not_found' || (isRecord(value.error) && value.error.code === 'model_not_found')
   );
   if (hasModelCode(data) || (isRecord(data) && data.codexErrorInfo === 'modelNotFound')) return 'model-not-found';
-  const detail = rpc.detail;
+  const detail = rpc.detail.trim();
   if (/^model_not_found(?:\s*:|$)/i.test(detail)) return 'model-not-found';
-  const body = /^(?:(?:unexpected status|HTTP) 404(?: not found)?\s*:\s*)?(\{.*\})$/is.exec(detail.trim());
-  if (body) {
+  const status = /^(?:unexpected status|HTTP)\s+404(?:\s+not found)?\s*:\s*/i.exec(detail);
+  const body = (status ? detail.slice(status[0].length) : detail).trim();
+  if (body.startsWith('{')) {
     try {
-      if (hasModelCode(JSON.parse(body[1]))) return 'model-not-found';
+      if (hasModelCode(JSON.parse(body))) return 'model-not-found';
     } catch {}
   }
-  if (/^(?:unexpected status\s+|HTTP\s+)?404(?:\s*:?[ \t]*not found)?[.\s]*$/i.test(detail)) return 'http-not-found';
+  if (status || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*:?[ \t]*not found)?[.\s]*$/i.test(detail)) {
+    return 'http-not-found';
+  }
 }
 
 export class AppServerRequestTimeoutError extends Error {
