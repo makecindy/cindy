@@ -36,6 +36,7 @@ export interface CodexGlobalSkillsPrepareResult {
 
 interface PrepareOptions {
   homeDir?: string;
+  sourceCodexHome?: string;
   managedRoots?: readonly string[];
   managedSkills?: readonly { path?: string; claudeCommandName: string }[];
 }
@@ -90,14 +91,14 @@ async function cleanupLegacyAggregate(codexHome: string): Promise<void> {
   await fsp.rmdir(legacyAggregateDir).catch(() => undefined);
 }
 
-export function codexGlobalSkillsPaths(codexHome: string, homeDir = os.homedir()) {
+export function codexGlobalSkillsPaths(codexHome: string, homeDir = os.homedir(), sourceCodexHome = path.join(homeDir, '.codex')) {
   const skillsDir = path.join(codexHome, 'skills');
   return {
     codexHome,
     skillsDir,
     legacyCodexSkillsLink: path.join(skillsDir, CODEX_LEGACY_CODEX_SKILLS_LINK_NAME),
     sharedAgentsSkillsLink: path.join(skillsDir, CODEX_SHARED_AGENTS_SKILLS_LINK_NAME),
-    legacyCodexSkillsDir: path.join(homeDir, '.codex', 'skills'),
+    legacyCodexSkillsDir: path.join(sourceCodexHome, 'skills'),
     sharedAgentsSkillsDir: path.join(homeDir, '.agents', 'skills'),
   };
 }
@@ -143,7 +144,7 @@ export async function prepareCodexGlobalSkillsLinks(
   codexHome: string,
   opts: PrepareOptions = {},
 ): Promise<CodexGlobalSkillsPrepareResult> {
-  const paths = codexGlobalSkillsPaths(codexHome, opts.homeDir);
+  const paths = codexGlobalSkillsPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
   await fsp.mkdir(paths.codexHome, { recursive: true });
   await fsp.mkdir(paths.skillsDir, { recursive: true });
 

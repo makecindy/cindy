@@ -9,6 +9,8 @@ import { visit } from 'unist-util-visit';
 
 import {
   CODEX_GLOBAL_RULES_MARKER_FILE_NAME,
+  CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME,
+  CODEX_GLOBAL_RULES_OVERRIDE_MARKER_FILE_NAME,
   codexGlobalRulesPaths,
   prepareCodexGlobalRulesCopy,
 } from '../maker-host/codex-global-rules';
@@ -369,5 +371,44 @@ describe('prepareCodexGlobalRulesCopy', () => {
     expect(result.warnings[0]).toContain('destination is not a file');
     await expect(fs.readFile(path.join(paths.managedRulesFile, 'keep.txt'), 'utf8')).resolves.toBe('do not remove');
     expect(await exists(paths.markerFile)).toBe(true);
+  });
+
+  it('projects AGENTS.override.md alongside AGENTS.md and removes stale managed overrides', async () => {
+    const paths = await setupPaths();
+    const overridePaths = codexGlobalRulesPaths(
+      paths.codexHome,
+      paths.homeDir,
+      undefined,
+      CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME,
+    );
+    await writeFile(overridePaths.sourceRulesFile, 'override [Guide](guides/override.md)\n');
+
+    const overrideOnly = await prepareCodexGlobalRulesCopy(paths.codexHome, { homeDir: paths.homeDir });
+    expect(overrideOnly.status).toBe('copied');
+    expect(overrideOnly.changed).toBe(true);
+    expect(overrideOnly.destination).toBe(overridePaths.managedRulesFile);
+    expect(await exists(overridePaths.markerFile)).toBe(true);
+    expect(path.basename(overridePaths.markerFile)).toBe(CODEX_GLOBAL_RULES_OVERRIDE_MARKER_FILE_NAME);
+    expect(await exists(paths.managedRulesFile)).toBe(false);
+    expect(ruleLinks(await fs.readFile(overridePaths.managedRulesFile, 'utf8'))).toEqual([
+      pathToFileURL(path.join(path.dirname(overridePaths.sourceRulesFile), 'guides/override.md')).href,
+    ]);
+
+    await writeFile(paths.sourceRulesFile, 'base rules\n');
+    const both = await prepareCodexGlobalRulesCopy(paths.codexHome, { homeDir: paths.homeDir });
+    expect(both.status).toBe('kept');
+    expect(both.changed).toBe(true);
+    expect(both.destination).toBe(overridePaths.managedRulesFile);
+    await expect(fs.readFile(paths.managedRulesFile, 'utf8')).resolves.toBe('base rules\n');
+    await expect(fs.readFile(overridePaths.managedRulesFile, 'utf8')).resolves.toContain('override ');
+
+    await fs.unlink(overridePaths.sourceRulesFile);
+    const fallback = await prepareCodexGlobalRulesCopy(paths.codexHome, { homeDir: paths.homeDir });
+    expect(fallback.status).toBe('kept');
+    expect(fallback.changed).toBe(true);
+    expect(fallback.destination).toBe(paths.managedRulesFile);
+    expect(await exists(overridePaths.managedRulesFile)).toBe(false);
+    expect(await exists(overridePaths.markerFile)).toBe(false);
+    await expect(fs.readFile(paths.managedRulesFile, 'utf8')).resolves.toBe('base rules\n');
   });
 });

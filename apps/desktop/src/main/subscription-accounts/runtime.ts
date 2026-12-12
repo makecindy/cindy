@@ -6,7 +6,10 @@ import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { getActiveAppSession } from '../appSessionState.js';
+import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
+import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
 import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
@@ -640,6 +643,66 @@ function directoryFor(provider: SubscriptionProvider, id: string): string {
   return id === 'default' && legacyCodexDefault(provider)
     ? getCodexHome()
     : accountDirectory(provider, id);
+}
+function resolveCanonicalPath(target: string, depth = 0): string {
+  const resolved = path.resolve(target);
+  const tail: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = realpathSync.native(cursor);
+      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
+      return process.platform === 'win32' ? full.toLowerCase() : full;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' && depth < 16) {
+        try {
+          if (lstatSync(cursor, { bigint: true }).isSymbolicLink()) {
+            const linkTarget = path.resolve(path.dirname(cursor), readlinkSync(cursor));
+            const next = tail.length ? path.join(linkTarget, ...tail.reverse()) : linkTarget;
+            return resolveCanonicalPath(next, depth + 1);
+          }
+        } catch {
+        }
+      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      }
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function samePhysicalPath(a: string, b: string): boolean {
+  if (resolveCanonicalPath(a) === resolveCanonicalPath(b)) return true;
+  try {
+    const statA = statSync(a, { bigint: true });
+    const statB = statSync(b, { bigint: true });
+    return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, authDir: string): string | undefined {
+  if (provider !== 'openai') return undefined;
+  const appHome = getCodexHome();
+  if (id === 'default') {
+    if (legacyCodexDefault(provider)) return undefined;
+    const candidate = samePhysicalPath(appHome, authDir)
+      ? legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, 'default-history')
+      : appHome;
+    return samePhysicalPath(candidate, authDir) ? undefined : candidate;
+  }
+  if (!readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin) return undefined;
+  const key = createHash('sha256').update(JSON.stringify([id, authDir])).digest('hex').slice(0, 32);
+  const candidate = legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, `linked-${key}`);
+  return samePhysicalPath(candidate, authDir) ? undefined : candidate;
 }
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
@@ -3375,6 +3438,25 @@ export async function acquireSubscriptionAccount(
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account does not offer this model');
     return currentModel;
   } : undefined;
+  const accountConfigDir = api ? undefined : directoryFor(provider, selected);
+  let accountHistoryDir = accountConfigDir
+    ? isolatedCodexHistoryDir(provider, selected, accountConfigDir)
+    : undefined;
+  if (accountHistoryDir && accountConfigDir) {
+    const bridged = await readNativeCodexTokens(accountConfigDir)
+      .then(tokens => tokens.canDispatch())
+      .catch(() => false);
+    try {
+      assertCurrent();
+    } catch (error) {
+      if (!control) {
+        active.delete(token);
+        changed(provider, undefined, 'load');
+      }
+      throw error;
+    }
+    if (!bridged) accountHistoryDir = undefined;
+  }
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -3467,7 +3549,8 @@ export async function acquireSubscriptionAccount(
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
       ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
-      configDir: directoryFor(provider, selected),
+      configDir: accountConfigDir!,
+      ...(accountHistoryDir ? { historyDir: accountHistoryDir } : {}),
       defaultProfile: selected === 'default',
       assertCurrent,
       readState: async () => {

@@ -412,19 +412,20 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
 }
 
 export async function prepareCodexGuestModelCatalog(params: {
-  binaryPath: string; codexHome: string; modelIds: readonly string[]; baseCatalog?: CodexModelCatalog;
+  binaryPath: string; codexHome: string; outputCodexHome?: string; modelIds: readonly string[]; baseCatalog?: CodexModelCatalog;
 }): Promise<{ catalogPath: string; extraArgs: string[] }> {
   if (!params.modelIds.length) throw new Error('shared-provider Codex host has no authorized models');
   const native = await readNativeCodexCatalog(params.binaryPath, params.codexHome);
   const base = await catalogWithModels(params.baseCatalog ?? native, native, params.modelIds, params.binaryPath);
   const catalog = { ...base, models: base.models.filter(model => params.modelIds.includes(model.slug)) };
-  const catalogPath = await persistCatalog(params.codexHome, `${JSON.stringify(catalog)}\n`);
+  const catalogPath = await persistCatalog(params.outputCodexHome ?? params.codexHome, `${JSON.stringify(catalog)}\n`);
   return { catalogPath, extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath) };
 }
 
 export async function prepareCodexCustomContextCatalog(params: {
   binaryPath: string;
   codexHome: string;
+  outputCodexHome?: string;
   modelId: string;
   contextWindow?: number;
   scanChunkBytes?: number;
@@ -463,7 +464,7 @@ export async function prepareCodexCustomContextCatalog(params: {
       auto_compact_token_limit: Math.max(1, Math.floor(window * ((params.resolveCompactionPct?.(model.slug) ?? 90) / 100))) };
   });
   const content = `${JSON.stringify({ ...patched, models })}\n`;
-  const catalogPath = await persistCatalog(params.codexHome, content);
+  const catalogPath = await persistCatalog(params.outputCodexHome ?? params.codexHome, content);
   return {
     catalogPath,
     extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath),

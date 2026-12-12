@@ -19,10 +19,11 @@ const managedSkills = createManagedSkills({
   loadGhostFirstPartyFactsForGhost: (id, purpose) => loadGhostFirstPartyFactsForGhost(id, purpose),
 });
 
-export async function prepareCindyCodexSkills(codexHome: string): Promise<void> {
+export async function prepareCindyCodexSkills(codexHome: string, sourceCodexHome?: string): Promise<void> {
   const ownerId = getActiveAppSession().dataOwnerId;
   await withSharedGlobalSkillProjectionMutation(ownerId, async () => {
     await prepareCodexGlobalSkillsLinks(codexHome, {
+      sourceCodexHome,
       managedRoots: await cindyManagedSkillRoots(),
       managedSkills: await listCindyManagedSkills(),
     });
