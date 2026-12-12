@@ -159,7 +159,7 @@ it('returns the appropriate next step for failed card operations', async () => {
   const store = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
   try {
     const tools = await readAllDescriptions(client);
-    expect(tools.has('entry:interactive_card')).toBe(true);
+    expect(tools.get('entry:interactive_card')).toContain('绑定了飞书对话的定时计划');
     expect(tools.has('registry:interactive_card')).toBe(false);
     for (const [errorCode, notice] of [
       ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
@@ -179,6 +179,11 @@ it('returns the appropriate next step for failed card operations', async () => {
         ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
       });
     }
+    interactiveCard.mockRejectedValueOnce(new Error('CARD_SCOPE_UNAVAILABLE', { cause: 'NO_SCHEDULED_FEISHU_TARGET' }));
+    const unbound = await client.callTool({ name: 'interactive_card', arguments: { op: 'create', operationId: 'scheduled' } });
+    expect(JSON.parse((unbound.content as { text: string }[])[0]!.text)).toMatchObject({
+      errorCode: 'CARD_SCOPE_UNAVAILABLE', message: expect.stringMatching(/在目标飞书对话里让机器人创建计划.*绑定已有任务/),
+    });
     const textReply = '请勿重试同一张卡片，直接用文字回复；需要对方选择时用普通提问（ask_user_question）。';
     const textUpdate = '请用文字补充最新结果，不要重试这次卡片操作。';
     for (const [op, errorCode, message] of [

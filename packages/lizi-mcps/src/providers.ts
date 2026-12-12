@@ -181,6 +181,7 @@ export function createLiziMcpProviders(
             );
           },
           getReplyFileScope: () => opts.feishuBot!.readReplyFileScope?.(resolveLiziMcpSessionContext(ctx)) ?? null,
+          hasScheduledCardDelivery: () => opts.feishuBot!.hasScheduledCardDelivery?.(resolveLiziMcpSessionContext(ctx)) ?? false,
           getLaneScope: () => {
             const current = resolveLiziMcpSessionContext(ctx);
             const scope = opts.feishuBot!.readLaneScope?.(current);

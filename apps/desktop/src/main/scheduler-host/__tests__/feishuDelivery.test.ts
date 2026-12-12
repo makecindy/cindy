@@ -10,7 +10,7 @@ import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { registerOfficialBoundTasks, registerScheduledOfficial, type ScheduledFeishuChannel } from '../../hook-control/taskCards';
 import type { FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
-import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
+import { attachPersonalCards, hasScheduledCardDelivery, runFeishuCard } from '../../im/feishu/personalCards';
 import { authorizeSavedSchedule, beginScheduledFeishuDelivery, captureFeishuPlanOwner, confirmFeishuDelivery, feishuDeliveryPreview, localFeishuDeliveryStatus, scheduledFeishuTarget } from '../feishuDelivery';
 import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
@@ -64,6 +64,18 @@ const ownerTurn = (owner: boolean) => beginChannelToolScope({ ...host, scope: {
   chatKind: 'group', requesterIsOwner: owner, companion: false,
 } });
 const begin = async () => (await beginScheduledFeishuDelivery(schedule, runId, new AbortController().signal, async () => schedule, scheduledFeishuTarget(schedule, null)!))!;
+
+it('offers scheduled card guidance only for the registered run and session instance', async () => {
+  expect(hasScheduledCardDelivery(host)).toBe(false);
+  await expect(runFeishuCard(card, host)).rejects.toMatchObject({ message: 'CARD_SCOPE_UNAVAILABLE', cause: 'NO_SCHEDULED_FEISHU_TARGET' });
+  const delivery = await begin();
+  try {
+    expect(hasScheduledCardDelivery(host)).toBe(true);
+    expect(hasScheduledCardDelivery({ ...host, sessionInstanceId: 'stale' })).toBe(false);
+    runId = 'another-run';
+    expect(hasScheduledCardDelivery(host)).toBe(false);
+  } finally { delivery.release(); }
+});
 
 it('reads local Feishu status without issuing a token, updating the grant or delivering', async () => {
   expect(await localFeishuDeliveryStatus({ ...schedule, targetSessionId: undefined })).toBeNull();
