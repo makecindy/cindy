@@ -1,3 +1,4 @@
+import { constants as fsConstants } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -18,7 +19,6 @@ export type ExternalWorktreeMarkerReadResult =
 export const EXTERNAL_WORKTREE_PROBE_TIMEOUT_MS = 1_500;
 export const MAX_GIT_WORKTREE_ENTRIES = 128;
 export const MAX_GITDIR_FILE_BYTES = 512;
-export const MAX_GIT_ANCESTOR_DEPTH = 16;
 
 const LINKED_WORKTREE_GITDIR_RE = /^gitdir:\s*(.+?)\s*$/m;
 const LINKED_WORKTREE_SEGMENT_RE = /(?:^|[\\/])worktrees[\\/][^\\/]+$/i;
@@ -96,7 +96,14 @@ async function readPrefixUtf8(
   if (Date.now() >= deadline) return { status: 'unavailable' };
   let handle: fsp.FileHandle | undefined;
   try {
-    handle = await fsp.open(filePath, 'r');
+    if (!(await fsp.lstat(filePath)).isFile()) return { status: 'unavailable' };
+    if (Date.now() >= deadline) return { status: 'unavailable' };
+    const flags = process.platform === 'win32'
+      ? fsConstants.O_RDONLY
+      : fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | fsConstants.O_NOFOLLOW;
+    handle = await fsp.open(filePath, flags);
+    if (Date.now() >= deadline) return { status: 'unavailable' };
+    if (!(await handle.stat()).isFile()) return { status: 'unavailable' };
     if (Date.now() >= deadline) return { status: 'unavailable' };
     const buffer = Buffer.allocUnsafe(maxBytes + 1);
     const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
@@ -133,38 +140,48 @@ export async function resolveLinkedGitWorktreeRoot(
       } catch {
         return { status: 'unavailable' };
       }
-      for (let depth = 0; depth < MAX_GIT_ANCESTOR_DEPTH; depth += 1) {
+      let ancestorDepth = 0;
+      let incomplete = false;
+      while (true) {
         if (Date.now() >= deadline) return { status: 'unavailable' };
         const dotGit = path.join(dir, '.git');
         let entry: { isDirectory(): boolean; isFile(): boolean } | null = null;
         try {
           entry = await fsp.lstat(dotGit);
         } catch (error) {
-          if (!isMissingFsError(error)) return { status: 'unavailable' };
+          if (!isMissingFsError(error)) incomplete = true;
         }
         if (entry) {
-          if (entry.isDirectory()) return { status: 'ordinary' };
-          if (!entry.isFile()) return { status: 'unavailable' };
-          const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
-          if (content.status !== 'ok') return { status: 'unavailable' };
-          const match = LINKED_WORKTREE_GITDIR_RE.exec(content.text);
-          if (!match?.[1]) return { status: 'ordinary' };
-          const gitDirPath = match[1].trim().replace(/[\\/]+$/, '');
-          if (GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath)) return { status: 'ordinary' };
-          if (!LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath)) return { status: 'ordinary' };
-          if (Date.now() >= deadline) return { status: 'unavailable' };
-          try {
-            const root = await fsp.realpath(dir);
-            return { status: 'linked', root, isRoot: depth === 0 };
-          } catch {
-            return { status: 'unavailable' };
+          if (!entry.isDirectory()) {
+            if (!entry.isFile()) {
+              incomplete = true;
+            } else {
+              const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
+              if (content.status !== 'ok') {
+                incomplete = true;
+              } else {
+                const match = LINKED_WORKTREE_GITDIR_RE.exec(content.text);
+                if (match?.[1]) {
+                  const gitDirPath = match[1].trim().replace(/[\\/]+$/, '');
+                  if (!GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath) && LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath)) {
+                    if (Date.now() >= deadline) return { status: 'unavailable' };
+                    try {
+                      const root = await fsp.realpath(dir);
+                      return { status: 'linked', root, isRoot: ancestorDepth === 0 };
+                    } catch {
+                      return { status: 'unavailable' };
+                    }
+                  }
+                }
+              }
+            }
           }
         }
         const parent = path.dirname(dir);
-        if (parent === dir) return { status: 'ordinary' };
+        if (parent === dir) return incomplete ? { status: 'unavailable' } : { status: 'ordinary' };
         dir = parent;
+        ancestorDepth += 1;
       }
-      return { status: 'ordinary' };
     });
   } catch {
     return { status: 'unavailable' };
