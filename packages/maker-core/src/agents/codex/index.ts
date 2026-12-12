@@ -541,41 +541,6 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
-const MAX_CODEX_AUDIO_INPUT_SCOPES = 64;
-const MAX_CODEX_AUDIO_INPUT_MODELS_PER_SCOPE = 2048;
-
-interface CodexAudioInputScopeEntry {
-  hostKey: string;
-  providerId?: string;
-  credentialMode?: AgentCredentialMode;
-  nativeSubscriptionAccountId?: string;
-  models: Map<string, boolean>;
-}
-
-function codexAudioInputScopeKey(input: {
-  nativeSubscriptionAccountId?: string | null;
-  providerId?: string | null;
-  credentialMode?: AgentCredentialMode;
-  hostKey?: string;
-}): string {
-  if (input.nativeSubscriptionAccountId) {
-    return `account:${input.nativeSubscriptionAccountId}`;
-  }
-  const trimmedProvider = input.providerId?.trim();
-  if (trimmedProvider) {
-    if (trimmedProvider === 'openai') {
-      return `credential:${input.credentialMode ?? 'oauth-bearer'}`;
-    }
-    if (trimmedProvider === 'openai-api' && input.credentialMode === 'provider-oauth') {
-      return 'credential:provider-oauth';
-    }
-    return `provider:${trimmedProvider}`;
-  }
-  if (input.credentialMode) {
-    return `credential:${input.credentialMode}`;
-  }
-  return `host:${input.hostKey ?? hostKey()}`;
-}
 
 function localControlPlaneHostKey(credentialMode: AgentCredentialMode): string {
   return `${LOCAL_CONTROL_PLANE_HOST_PREFIX}${credentialMode}`;
@@ -1921,54 +1886,6 @@ export class CodexAgent extends BaseAgent {
   private hostRetirementResults = new WeakMap<AppServerHost, Promise<void>>();
 
   private codexHome: string | null = null;
-  private audioInputByScope = new Map<string, CodexAudioInputScopeEntry>();
-
-  private recordCodexModelInputModalities(
-    models: readonly CodexModelListItem[],
-    scope: {
-      hostKey: string;
-      nativeSubscriptionAccountId?: string | null;
-      providerId?: string | null;
-      credentialMode?: AgentCredentialMode;
-    },
-  ): void {
-    const scopeKey = codexAudioInputScopeKey(scope);
-    const nextModels = new Map<string, boolean>();
-    for (const item of models) {
-      if (!Array.isArray(item.inputModalities) || !item.inputModalities.every((value) => typeof value === 'string')) {
-        continue;
-      }
-      const supportsAudio = item.inputModalities.includes('audio');
-      for (const candidate of [item.model, item.id]) {
-        if (typeof candidate !== 'string' || candidate.length === 0) continue;
-        if (!nextModels.has(candidate) && nextModels.size >= MAX_CODEX_AUDIO_INPUT_MODELS_PER_SCOPE) continue;
-        nextModels.set(candidate, supportsAudio);
-      }
-    }
-    this.audioInputByScope.delete(scopeKey);
-    if (nextModels.size === 0) return;
-    const providerId = scope.providerId?.trim() || undefined;
-    this.audioInputByScope.set(scopeKey, {
-      hostKey: scope.hostKey,
-      ...(providerId ? { providerId } : {}),
-      ...(scope.credentialMode ? { credentialMode: scope.credentialMode } : {}),
-      ...(scope.nativeSubscriptionAccountId ? { nativeSubscriptionAccountId: scope.nativeSubscriptionAccountId } : {}),
-      models: nextModels,
-    });
-    while (this.audioInputByScope.size > MAX_CODEX_AUDIO_INPUT_SCOPES) {
-      const oldestKey = this.audioInputByScope.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.audioInputByScope.delete(oldestKey);
-    }
-  }
-
-  private deleteAudioInputScopesForHostKey(key: string): void {
-    for (const [scopeKey, entry] of this.audioInputByScope) {
-      if (entry.hostKey === key) {
-        this.audioInputByScope.delete(scopeKey);
-      }
-    }
-  }
 
   private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
   private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
@@ -2478,10 +2395,6 @@ export class CodexAgent extends BaseAgent {
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);
     this.memoryOverridePushedByHost.delete(key);
-    this.deleteAudioInputScopesForHostKey(key);
-    if (key === hostKey() && (currentEffective ?? fromMode)) {
-      this.audioInputByScope.delete(`credential:${currentEffective ?? fromMode}`);
-    }
     this.bumpHostGeneration(key);
     if (key === hostKey()) this.codexHome = null;
     this.createHostSeqByKey.delete(key);
@@ -2902,9 +2815,8 @@ assertRouteCurrent();
         ? localControlPlaneHostKey(credentialMode) : hostKey(),
       credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
     );
-    const activeKey = credentialMode ? key : hostKey();
     return this.withHostOperation(async () => ({
-      key: activeKey,
+      key: credentialMode ? key : hostKey(),
       host: credentialMode
         ? await this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
@@ -2953,16 +2865,7 @@ assertRouteCurrent();
         throw error;
       }
 
-      if (this.hosts.get(activeKey) !== host) return false;
-      const effectiveCredentialMode = credentialMode
-        ?? this.hostEffectiveCredentialModes.get(activeKey)
-        ?? this.hostCredentialModes.get(activeKey);
-      this.recordCodexModelInputModalities(models, {
-        hostKey: activeKey,
-        nativeSubscriptionAccountId: nativeSubscriptionAccount?.id,
-        providerId: options?.providerId,
-        credentialMode: effectiveCredentialMode,
-      });
+      if (this.hosts.get(key) !== host) return false;
       if (options?.onModelsListed) await options.onModelsListed(models);
       else if (!this.deps.onCodexLocalModelsListed) return false;
       else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
@@ -6641,16 +6544,7 @@ assertRouteCurrent();
       if (opts.remoteHostId || hostedGuest) return false;
       if (!supportsCodexLocalAudioInput(initResp.userAgent)) return false;
       const modelId = mutableCatalogModel ?? mutableModel;
-      const resolved = this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId);
-      if (typeof resolved === 'boolean') return resolved;
-      const scopeKey = codexAudioInputScopeKey({
-        nativeSubscriptionAccountId: nativeSubscriptionAccount?.id,
-        providerId: mutableProviderId,
-        credentialMode: sessionCredentialMode,
-        hostKey: currentHostKey,
-      });
-      const scopedModels = this.audioInputByScope.get(scopeKey)?.models;
-      return scopedModels?.get(modelId) ?? scopedModels?.get(mutableModel) ?? false;
+      return this.deps.resolveCodexModelSupportsAudioInput?.(mutableProviderId, modelId) === true;
     };
 
     const toTurnInput = async (
@@ -14813,7 +14707,6 @@ assertRouteCurrent();
     this.hostSessionBindingLeases.clear();
     this.hostCredentialModeSwitches.clear();
     this.memoryOverridePushedByHost.clear();
-    this.audioInputByScope.clear();
     this.codexHome = null;
     await skillDiscoveryRetirement;
     await memoryPrepSettlement;
@@ -14835,35 +14728,24 @@ assertRouteCurrent();
       preserveSubscriptionAccounts?: boolean;
     } = {},
   ): Promise<void> {
-    const defaultHostKey = hostKey();
-    const isolatedHostKey = codexLocalAuthHostIdentity(defaultHostKey, 'isolated');
-    const isAuthResetHostKey = (key: string): boolean =>
-      key === defaultHostKey ||
-      key === isolatedHostKey ||
-      key.startsWith('local-account:openai:') ||
-      isLocalControlPlaneHostKey(key) ||
-      isLocalForkHostKey(key) ||
-      isLocalReviewHostKey(key) ||
-      isLocalCustomContextHostKey(key) ||
-      key.startsWith(LOCAL_GUEST_HOST_PREFIX);
-    const keys = new Set<string>([defaultHostKey, isolatedHostKey]);
+    const keys = new Set<string>([hostKey(), codexLocalAuthHostIdentity(hostKey(), 'isolated')]);
     for (const key of this.hosts.keys()) {
-      if (isAuthResetHostKey(key)) keys.add(key);
+      if (
+        key.startsWith('local-account:openai:') || isLocalControlPlaneHostKey(key) ||
+        isLocalForkHostKey(key) ||
+        isLocalReviewHostKey(key) ||
+        isLocalCustomContextHostKey(key) ||
+        key.startsWith(LOCAL_GUEST_HOST_PREFIX)
+      ) keys.add(key);
     }
     for (const key of this.hostPromises.keys()) {
-      if (isAuthResetHostKey(key)) keys.add(key);
-    }
-    for (const [scopeKey, entry] of this.audioInputByScope) {
-      if (options.preserveExternalAuth && entry.hostKey.endsWith(':external-auth')) continue;
       if (
-        options.preserveSubscriptionAccounts
-        && (entry.nativeSubscriptionAccountId || entry.providerId?.startsWith('openai-account:'))
-      ) {
-        continue;
-      }
-      if (isAuthResetHostKey(entry.hostKey)) {
-        this.audioInputByScope.delete(scopeKey);
-      }
+        key.startsWith('local-account:openai:') || isLocalControlPlaneHostKey(key) ||
+        isLocalForkHostKey(key) ||
+        isLocalReviewHostKey(key) ||
+        isLocalCustomContextHostKey(key) ||
+        key.startsWith(LOCAL_GUEST_HOST_PREFIX)
+      ) keys.add(key);
     }
     await Promise.all(Array.from(keys).filter((key) => {
       if (options.preserveExternalAuth && key.endsWith(':external-auth')) return false;
@@ -14882,15 +14764,6 @@ assertRouteCurrent();
 
   async disposeAccountHosts(providerId: string): Promise<void> {
     const prefix = `local-account:${providerId}:`;
-    for (const [scopeKey, entry] of this.audioInputByScope) {
-      if (
-        entry.hostKey.startsWith(prefix) ||
-        entry.providerId === providerId ||
-        scopeKey === `provider:${providerId}`
-      ) {
-        this.audioInputByScope.delete(scopeKey);
-      }
-    }
     const keys = new Set([...this.hosts.keys(), ...this.hostPromises.keys()]);
     await Promise.all([...keys].filter((key) => key.startsWith(prefix)).map((key) =>
       this.retireHostKey(key, 'Codex account credentials changed', { failIfActive: false, logPrefix: 'codex account', throwOnShutdownFailure: true })));
@@ -15034,7 +14907,6 @@ assertRouteCurrent();
     this.hostEffectiveCredentialModes.delete(key);
     this.hostSessionBindingLeases.delete(key);
     this.memoryOverridePushedByHost.delete(key);
-    this.deleteAudioInputScopesForHostKey(key);
     if (key === hostKey()) this.codexHome = null;
     this.createHostSeqByKey.delete(key);
     this.bumpHostGeneration(key);
