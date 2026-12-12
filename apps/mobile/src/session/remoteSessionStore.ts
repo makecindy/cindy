@@ -1815,7 +1815,7 @@ let deviceList: readonly { deviceId: string; name: string }[] | null = null;
 let deviceDirectory: RemoteDeviceDirectorySnapshot | null = null;
 const pinnedLegacyHistorySessions = new Map<string, string>();
 
-function companionDeviceIdentity(): {
+function sessionDeviceIdentity(): {
   devices: readonly { deviceId: string; name: string }[];
   directoryDevices: readonly RemoteDeviceDirectoryEntry[];
   identity: ReturnType<typeof buildDeviceIdentity> | null;
@@ -2025,9 +2025,7 @@ function recomputeSessions(): void {
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
   sessionDeviceIndex.clear();
-  const identity = deviceList
-    ? buildDeviceIdentity(deviceList, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
-    : null;
+  const { identity } = sessionDeviceIdentity();
   const byId = new Map<string, DuplicateSessionCandidate>();
   for (const shard of shards.values()) {
     const canonicalDeviceId = identity
@@ -3667,8 +3665,10 @@ export const remoteSessionStore = {
       && deviceDirectory.authoritative === authoritative
       && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
     ) return;
+    const identityChanged = deviceDirectory?.authoritative !== authoritative
+      || !deviceListsEqual(deviceDirectory.devices, normalized);
     deviceDirectory = { devices: normalized, authoritative };
-    if (shards.size > 1) recomputeSessions();
+    if (shards.size > 1 || (shards.size === 1 && identityChanged)) recomputeSessions();
     else emit();
   },
 
@@ -3678,7 +3678,7 @@ export const remoteSessionStore = {
       ...deviceDirectory,
       devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
     };
-    emit();
+    recomputeSessions();
   },
 
   getConversationSearchDeviceModels(): readonly {
@@ -3968,7 +3968,7 @@ export const remoteSessionStore = {
   resolveCanonicalDeviceId(deviceId: string | null | undefined, deviceName?: string | null): string | null {
     const raw = deviceId?.trim() ?? '';
     if (!raw) return null;
-    const { directoryDevices, identity } = companionDeviceIdentity();
+    const { directoryDevices, identity } = sessionDeviceIdentity();
     if (!identity) return raw;
     const resolvedName = deviceName?.trim()
       || directoryDevices.find((device) => device.deviceId === raw)?.name
@@ -3984,7 +3984,7 @@ export const remoteSessionStore = {
     collectionOwner?: string,
   ): ResolvedCompanionHomeTarget | null {
     if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
-    const { devices: identityDevices, directoryDevices, identity } = companionDeviceIdentity();
+    const { devices: identityDevices, directoryDevices, identity } = sessionDeviceIdentity();
     const onlineLookup = (id: string) => {
       const canonical = identity
         ? resolveCanonicalDeviceId(
@@ -4066,7 +4066,7 @@ export const remoteSessionStore = {
     }
     const shard = shards.get(deviceId);
     if (!shard || shard.deviceName === normalizedName) {
-      if (directoryChanged) emit();
+      if (directoryChanged) recomputeSessions();
       return;
     }
     shard.deviceName = normalizedName;

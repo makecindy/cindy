@@ -883,6 +883,36 @@ describe('side chat task lifecycle', () => {
     });
   });
 
+  it.each(['resource', 'task'])('holds a %s share on the source until cloud correction or lookup completion', kind => {
+    state.source = 'bot';
+    const resource = kind === 'resource' ? { collectionId: 'teammates', kind: 'bot', id: 'bot-1' } : undefined;
+    const original = incomingShareDestination('online-b', 'live-b', resource);
+    const batch = stageIncomingShareBatch(
+      [{ value: 'hello', shareType: 'text', contentUri: null, contentType: 'text', contentMimeType: 'text/plain', originalName: null, contentSize: null }],
+      vi.fn(), 'pending-' + kind,
+    )!;
+    expect(selectIncomingShareDestination(batch.id, original)).toBe(true);
+    state.route = { deviceId: 'online-b', sessionId: 'live-b', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+    const open = (deviceId: string) => {
+      state.companionHomeTarget = { deviceId, botId: 'bot-1' };
+      act(() => root.render(<SessionTaskLayout>{() => <textarea />}</SessionTaskLayout>));
+    };
+    open('stale-a');
+    expect(state.gateCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+    expect(currentIncomingShareBatch()?.destination).toBe(original);
+    const stale = state.resolverCalls[0]!;
+    open('online-b');
+    act(() => stale.onResolved('late-a'));
+    expect(currentIncomingShareBatch()?.destination).toBe(original);
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'online-b', sessionId: 'live-b' });
+    open('confirmed-c');
+    expect(currentIncomingShareBatch()?.destination).toBe(original);
+    act(() => state.resolverCalls.at(-1)!.onResolved('main-c'));
+    expect(currentIncomingShareBatch()?.destination).toBe(incomingShareDestination('confirmed-c', 'main-c', resource));
+    expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'confirmed-c', sessionId: 'main-c' });
+  });
+
   it('retargets a pending incoming share from the old companion host to the resolved home destination', () => {
     state.source = 'bot';
     const oldDest = incomingShareDestination('old-mac', 'old-main', {

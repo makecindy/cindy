@@ -8217,6 +8217,23 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
   });
 
+  it.each(['before', 'after'])('uses the current transport ID when a partial roster arrives %s the session', order => {
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'retired', name: 'Studio' }]);
+    const update = () => remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'current', name: 'Studio', online: true },
+    ], false);
+    if (order === 'before') update();
+    remoteSessionStore.setDeviceSessions('current', 'Studio', [session('live', { source: 'bot' })]);
+    if (order === 'after') update();
+    const current = () => remoteSessionStore.getSessions().find(item => item.id === 'live');
+    expect(current()?.canonicalDeviceId).toBe('current');
+    expect(current()?.canonicalDeviceId).toBe(remoteSessionStore.resolveCanonicalDeviceId('current'));
+    remoteSessionStore.setDeviceDirectory([{ deviceId: 'replacement', name: 'Studio' }], true);
+    expect(current()?.canonicalDeviceId).toBe('current');
+    remoteSessionStore.setDeviceIdentity([{ deviceId: 'replacement', name: 'Studio' }]);
+    expect(current()?.canonicalDeviceId).toBe('replacement');
+  });
+
   it('preserves a relinked directory device ID during partial roster refresh instead of rewriting back to a stale deviceList entry', () => {
     setMobileAuthOwner('account-partial-roster');
     const owner = getMobileAuthOwner();

@@ -72,7 +72,7 @@ import { CompanionHeader } from '@/session/CompanionHeader';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
-import { evaluateCompanionHomeMove, readCachedCompanionHomeTarget } from '@/session/companionHomeResolution';
+import { resolveCompanionEntrySessionId, readCachedCompanionHomeTarget } from '@/session/companionHomeResolution';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
 import { useHiddenHistoryChase } from '@/session/hiddenHistoryChase';
 import { collectCompanionPluginInvocations, companionPluginSourceMessages } from '@/session/pluginInvocations';
@@ -2480,23 +2480,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       `${auth.user?.id ?? ''}:${auth.accountGeneration}`,
     );
     if (!resolved || !resolved.deviceId) return;
-    const knownOnResolved = remoteSessionStore.getSessions?.().some(
-      (item) => item.id === sessionId
-        && (item.deviceLinkDeviceId === resolved.deviceId || item.canonicalDeviceId === resolved.deviceId),
-    ) ?? false;
-    const { movedAcrossDevices } = evaluateCompanionHomeMove({
+    const entrySessionId = resolveCompanionEntrySessionId({
+      sessionId,
+      target: resolved,
       linkedDeviceId,
-      listedDeviceId: listedSession?.deviceLinkDeviceId,
-      listedCanonicalDeviceId: listedSession?.canonicalDeviceId,
+      listedSession,
       sessionDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
       originDeviceName: readRouteParam(params.deviceName),
-      targetDeviceId: resolved.deviceId,
-      knownOnTarget: knownOnResolved,
-      canonicalizeDeviceId: (id, name) => remoteSessionStore.resolveCanonicalDeviceId?.(id, name) ?? id ?? null,
+      canonicalizeDeviceId: remoteSessionStore.resolveCanonicalDeviceId,
     });
+    if (!entrySessionId) return;
     const needsDeviceUpdate = resolved.deviceId !== linkedDeviceId;
-    if (movedAcrossDevices && !resolved.sessionId && !knownOnResolved) return;
-    const needsSessionUpdate = Boolean(movedAcrossDevices && resolved.sessionId && resolved.sessionId !== sessionId);
+    const needsSessionUpdate = entrySessionId !== sessionId;
     const needsResourceParams = routeResourceKind !== 'bot'
       || routeResourceId !== resolved.botId
       || routeResourceCollectionId !== 'teammates';
@@ -2504,7 +2499,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     router.setParams({
       deviceId: resolved.deviceId,
       ...(resolved.deviceName ? { deviceName: resolved.deviceName } : {}),
-      ...(needsSessionUpdate && resolved.sessionId ? { sessionId: resolved.sessionId } : {}),
+      ...(needsSessionUpdate ? { sessionId: entrySessionId } : {}),
       resourceCollectionId: 'teammates',
       resourceKind: 'bot',
       resourceId: resolved.botId,

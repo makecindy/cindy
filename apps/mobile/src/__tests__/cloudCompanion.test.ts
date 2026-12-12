@@ -292,6 +292,17 @@ describe('Chat Server client for companions', () => {
     });
   });
 
+  it('preserves a live session when only its listed alias is stale', () => {
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'current',
+      listedDeviceId: 'current',
+      listedCanonicalDeviceId: 'retired',
+      targetDeviceId: 'current',
+      knownOnTarget: true,
+      canonicalizeDeviceId: id => id ?? null,
+    })).toEqual({ movedAcrossDevices: false, canonicalOriginDeviceId: 'current' });
+  });
+
   it('canonicalizes the origin device before deciding that a companion moved across computers', () => {
     expect(evaluateCompanionHomeMove({
       linkedDeviceId: 'retired-mac',

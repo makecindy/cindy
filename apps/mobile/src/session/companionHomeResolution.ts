@@ -261,24 +261,46 @@ export function evaluateCompanionHomeMove(input: CompanionHomeMoveInput): {
   movedAcrossDevices: boolean;
   canonicalOriginDeviceId: string | null;
 } {
-  const canonicalize = (id: string | null | undefined, name?: string | null): string | null => {
-    const trimmed = id?.trim() ?? '';
-    if (!trimmed) return null;
-    return input.canonicalizeDeviceId?.(trimmed, name) ?? trimmed;
-  };
-  const target = canonicalize(input.targetDeviceId) ?? input.targetDeviceId;
+  const target = input.canonicalizeDeviceId?.(input.targetDeviceId) || input.targetDeviceId;
   const linked = input.linkedDeviceId?.trim() || null;
   const listed = input.listedDeviceId?.trim() || null;
   const listedCanonical = input.listedCanonicalDeviceId?.trim() || null;
   const rawOrigin = linked || listed || input.sessionDeviceId?.trim() || null;
-  const matchingListedCanonical = listedCanonical && (!linked || linked === listed)
-    ? listedCanonical
-    : null;
-  const canonicalOrigin = matchingListedCanonical
-    || canonicalize(rawOrigin, input.originDeviceName);
+  const canonicalOrigin = rawOrigin === target
+    ? target
+    : input.canonicalizeDeviceId?.(rawOrigin, input.originDeviceName)
+      || ((!linked || linked === listed) && listedCanonical)
+      || rawOrigin;
   const movedAcrossDevices = Boolean(
     (canonicalOrigin && canonicalOrigin !== target)
     || (!canonicalOrigin && !input.knownOnTarget),
   );
   return { movedAcrossDevices, canonicalOriginDeviceId: canonicalOrigin };
+}
+
+export function resolveCompanionEntrySessionId(input: {
+  sessionId: string;
+  target: ResolvedCompanionHomeTarget;
+  linkedDeviceId?: string | null;
+  listedSession?: { deviceLinkDeviceId?: string; canonicalDeviceId?: string } | null;
+  sessionDeviceId?: string | null;
+  originDeviceName?: string | null;
+  canonicalizeDeviceId?: CompanionHomeMoveInput['canonicalizeDeviceId'];
+  resolvedSessionId?: string | null;
+}): string | null {
+  const { sessionId, target, listedSession } = input;
+  const knownOnTarget = listedSession?.deviceLinkDeviceId === target.deviceId
+    || listedSession?.canonicalDeviceId === target.deviceId;
+  const { movedAcrossDevices } = evaluateCompanionHomeMove({
+    linkedDeviceId: input.linkedDeviceId,
+    listedDeviceId: listedSession?.deviceLinkDeviceId,
+    listedCanonicalDeviceId: listedSession?.canonicalDeviceId,
+    sessionDeviceId: input.sessionDeviceId,
+    originDeviceName: input.originDeviceName,
+    targetDeviceId: target.deviceId,
+    knownOnTarget,
+    canonicalizeDeviceId: input.canonicalizeDeviceId,
+  });
+  if (!movedAcrossDevices) return sessionId;
+  return target.sessionId || input.resolvedSessionId || (knownOnTarget ? sessionId : null);
 }
