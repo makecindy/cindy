@@ -5284,21 +5284,6 @@ export default async function cindyBridge(piApi: any) {
     // 两个字段。记账同时保留各段别名，过滤才能命中线上形态(codex P1)。
     for (const part of id.split('|')) if (part) rejectedToolCallIds.add(part);
   };
-  // 记账挂在 tool_execution_end：无效参数的调用被 pi 跳过 tool_call 与 tool_result
-  // （extensions.md：invalid arguments skip tool_call；blocked or aborted call skips
-  // execution and tool_result），只有 tool_execution_end 连拒收也会带错误结果发出。
-  // 实测 1.5.2 拒收载荷：isError=true、toolCallId、toolName、result.content 为
-  // 校验失败文本的 text 块；result 形状未知时从顶层或 content 兼容提取。真实执行
-  // 错误同样走本事件，同一套校验条件守门，不会把工具自报错误记成拒收。
-  pi.on('tool_execution_end', (evt: any) => {
-    if (!evt || evt.isError !== true) return;
-    const result = evt.result;
-    const content = Array.isArray(result) ? result
-      : result && Array.isArray(result.content) ? result.content : [];
-    if (isValidatorRejectionText(rejectedToolCallText(content), evt.toolName)) {
-      rememberRejectedToolCall(evt.toolCallId);
-    }
-  });
   // A restarted Pi process loads a fresh bridge: replay the rejection evidence
   // persisted in the native branch so the first request after resume is clean too.
   // Branch navigation reuses the process, so the branch switch command replays
@@ -5316,7 +5301,6 @@ export default async function cindyBridge(piApi: any) {
       }
     }
   };
-  pi.on('session_start', (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
 
   function dropRejectedToolCalls(
     payload: any,
@@ -5608,6 +5592,22 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
+  // 记账挂在 tool_execution_end：无效参数的调用被 pi 跳过 tool_call 与 tool_result
+  // （extensions.md：invalid arguments skip tool_call；blocked or aborted call skips
+  // execution and tool_result），只有 tool_execution_end 连拒收也会带错误结果发出。
+  // 实测 1.5.2 拒收载荷：isError=true、toolCallId、toolName、result.content 为
+  // 校验失败文本的 text 块；result 形状未知时从顶层或 content 兼容提取。真实执行
+  // 错误同样走本事件，同一套校验条件守门，不会把工具自报错误记成拒收。
+  pi.on('tool_execution_end', (evt: any) => {
+    if (!evt || evt.isError !== true) return;
+    const result = evt.result;
+    const content = Array.isArray(result) ? result
+      : result && Array.isArray(result.content) ? result.content : [];
+    if (isValidatorRejectionText(rejectedToolCallText(content), evt.toolName)) {
+      rememberRejectedToolCall(evt.toolCallId);
+    }
+  });
+  pi.on('session_start', (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
