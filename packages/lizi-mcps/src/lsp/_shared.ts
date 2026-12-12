@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -198,18 +199,42 @@ function outside(relative: string): boolean {
   return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 }
 
+async function checkoutAlias(workdir: string, root: string): Promise<string | null> {
+  if (!outside(path.relative(root, workdir))) return null;
+  let dir = path.resolve(workdir);
+  while (true) {
+    const resolved = await realpath(dir).catch(() => null);
+    if (!resolved) return null;
+    const relative = path.relative(root, resolved);
+    if (!relative) return dir;
+    if (outside(relative)) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 export async function filterGitIgnoredUris(workdir: string, uris: string[]): Promise<Set<string>> {
   const uriToAbs = new Map<string, string>();
   let root: string | null | undefined;
+  let alias: string | null = null;
   for (const uri of uris) {
     if (!uri || uriToAbs.has(uri)) continue;
-    const abs = uriToPath(uri);
+    let abs = uriToPath(uri);
     if (!abs || abs.includes('\0')) continue;
     const relative = path.relative(workdir, abs);
     if (!relative || path.isAbsolute(relative)) continue;
     if (outside(relative)) {
-      if (root === undefined) root = await gitRoot(workdir);
-      if (!root || outside(path.relative(root, abs))) continue;
+      if (root === undefined) {
+        root = await gitRoot(workdir);
+        if (root) alias = await checkoutAlias(workdir, root);
+      }
+      if (!root) continue;
+      if (alias) {
+        const fromAlias = path.relative(alias, abs);
+        if (!outside(fromAlias)) abs = path.join(root, fromAlias);
+      }
+      if (outside(path.relative(root, abs))) continue;
     }
     uriToAbs.set(uri, abs);
   }
@@ -240,6 +265,7 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
 function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string>, retry = true): Promise<void> {
   return new Promise<void>((resolve) => {
     let failed = false;
+    let stdinClosedEarly = false;
     const child = execFile(
       'git',
       ['check-ignore', '--stdin', '-z'],
@@ -253,7 +279,7 @@ function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string
             return;
           }
         }
-        if (!error && !failed) {
+        if (!error && !failed && !stdinClosedEarly) {
           for (const file of stdout.toString('utf8').split('\0')) {
             if (file) ignored.add(file);
           }
@@ -267,7 +293,10 @@ function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string
     };
     child.stdout?.on('error', abort);
     child.stderr?.on('error', abort);
-    child.stdin?.on('error', abort);
+    child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EPIPE' || error.code === 'EOF') stdinClosedEarly = true;
+      else abort();
+    });
     child.stdin?.end(batch.join('\0') + '\0');
   }).catch(() => undefined);
 }

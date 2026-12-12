@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,9 +30,9 @@ describe('filterGitIgnoredUris', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function init() {
-    execFileSync('git', ['init', '--quiet'], { cwd: root, windowsHide: true });
-    writeFileSync(path.join(root, '.gitignore'), 'vendor/\n*.generated\n');
+  function init(cwd = root) {
+    execFileSync('git', ['init', '--quiet'], { cwd, windowsHide: true });
+    writeFileSync(path.join(cwd, '.gitignore'), 'vendor/\n*.generated\n');
   }
 
   it('checks exact paths in one process from a nested directory and keeps tracked files', async () => {
@@ -65,6 +65,43 @@ describe('filterGitIgnoredUris', () => {
       : 'file:///other.generated';
     const result = await filterGitIgnoredUris(cwd, [...files, uri('../outside.generated'), otherDrive]);
     expect(result).toEqual(new Set(files));
+    expect(git).toHaveBeenCalledTimes(2);
+  });
+
+  it('filters sibling paths through a checkout alias without accepting paths outside the repo', async () => {
+    const repo = path.join(root, 'repo');
+    const alias = path.join(root, 'alias');
+    mkdirSync(path.join(repo, 'app'), { recursive: true });
+    init(repo);
+    symlinkSync(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const files = [uri('alias/vendor/a.ts'), uri('repo/vendor/a.ts'), uri('alias/app/vendor/b.ts')];
+    const result = await filterGitIgnoredUris(path.join(alias, 'app'), [...files, uri('outside.generated')]);
+    expect(result).toEqual(new Set(files));
+    expect(git).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['EPIPE', 'EOF'])('retries after stdin %s when Git rejects a path', async (code) => {
+    init();
+    const kill = vi.fn();
+    git.mockImplementationOnce((_git: string, _args: string[], _options: unknown,
+      done: (error: Error, stdout: Buffer, stderr: Buffer) => void) => {
+      const stdin = new EventEmitter();
+      return {
+        kill,
+        stdin: Object.assign(stdin, {
+          end(input: string) {
+            const rejected = input.split('\0')[0];
+            stdin.emit('error', Object.assign(new Error('write ' + code), { code }));
+            done(Object.assign(new Error('fatal'), { code: 128 }), Buffer.from(input),
+              Buffer.from(`fatal: Pathspec '${rejected}' is in submodule 'sub'`));
+          },
+        }),
+      };
+    });
+    const ignored = uri('vendor/ignored.ts');
+    const result = await filterGitIgnoredUris(root, [uri('sub/file.ts'), ignored, uri('visible.ts')]);
+    expect(result).toEqual(new Set([ignored]));
+    expect(kill).not.toHaveBeenCalled();
     expect(git).toHaveBeenCalledTimes(2);
   });
 
@@ -129,7 +166,7 @@ describe('filterGitIgnoredUris', () => {
   it('discards partial replies on pipe failures, timeouts and spawn errors', async () => {
     const files = [uri('vendor/a.ts')];
     const kill = vi.fn();
-    for (const failure of ['pipe', 'timeout', 'spawn']) {
+    for (const failure of ['pipe', 'epipe', 'timeout', 'spawn']) {
       git.mockImplementationOnce((_git: string, _args: string[], _options: unknown, done: GitCallback) => {
         if (failure === 'spawn') throw new Error('spawn failed');
         const stdin = new EventEmitter();
@@ -137,7 +174,8 @@ describe('filterGitIgnoredUris', () => {
           kill,
           stdin: Object.assign(stdin, {
             end(input: string) {
-              if (failure === 'pipe') stdin.emit('error', new Error('EPIPE'));
+              if (failure === 'pipe') stdin.emit('error', new Error('pipe error'));
+              if (failure === 'epipe') stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
               done(failure === 'timeout' ? new Error('timeout') : null, Buffer.from(input));
             },
           }),
