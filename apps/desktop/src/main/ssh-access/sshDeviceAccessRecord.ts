@@ -152,18 +152,22 @@ export async function updateSshDeviceAccessRecord(
   mutate: (record: SshDeviceAccessRecord) => SshDeviceAccessRecord | null,
   assertCurrent: () => void = () => undefined,
 ): Promise<SshDeviceAccessRecord> {
+  assertCurrent();
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  return withCrossProcessLock(`${file}.lock`, { label: 'ssh-device-access-record', waitMs: 12_000 }, async (lock) => {
+  return withCrossProcessLock(`${file}.lock`, { label: 'ssh-device-access-record', waitMs: 12_000, beforeAttempt: assertCurrent }, async (lock) => {
     if (!lock.held) throw new SshDeviceAccessRecordError('BUSY', 'SSH device access record is busy in another process');
     assertCurrent();
     const current = await readSshDeviceAccessRecord(file);
+    assertCurrent();
     if (current.status !== 'ready') throw new SshDeviceAccessRecordError('UNREADABLE', 'SSH device access record is unreadable');
     const next = mutate(current.record);
     if (!next) return current.record;
     const normalized = normalizeSshDeviceAccessRecord(next);
     const temp = `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
     try {
+      assertCurrent();
       await fs.writeFile(temp, JSON.stringify(normalized, null, 2), { flag: 'wx', mode: 0o600 });
+      assertCurrent();
       await fs.rename(temp, file);
     } catch (error) {
       await fs.unlink(temp).catch(() => undefined);

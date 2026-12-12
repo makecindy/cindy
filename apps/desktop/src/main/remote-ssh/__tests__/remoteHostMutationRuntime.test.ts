@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
@@ -81,6 +82,12 @@ vi.mock('@cindy/maker-remote-ssh', async (importOriginal) => {
     removeManagedHost: mocks.removeManagedHost,
   };
 });
+
+vi.mock('../../appSessionState.js', async (original) => ({
+  ...await original<typeof import('../../appSessionState.js')>(),
+  peekCommittedAppSession: () => ({ generation: 1, dataOwnerId: 'fixture-owner' }),
+  isAppSessionBoundaryPending: () => false,
+}));
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -210,10 +217,13 @@ function failedRead(): ReadSshConfigResult {
   };
 }
 
+const fixtureFrame = {};
+const fixtureEvent = { senderFrame: fixtureFrame, sender: Object.assign(new EventEmitter(), { mainFrame: fixtureFrame }) };
+
 function handler(channel: string): (...args: any[]) => Promise<any> {
   const registered = mocks.handlers.get(channel);
   if (!registered) throw new Error(`handler not registered: ${channel}`);
-  return async (...args: any[]) => registered(...args);
+  return async (event: object, ...args: any[]) => registered(Object.keys(event).length ? event : fixtureEvent, ...args);
 }
 
 let initialListResult: {
@@ -363,6 +373,7 @@ describe('remote SSH mutation runtime semantics', () => {
     await getRemoteSshPool().hydrate([host('worker-dir')]);
     const remote = getRemoteSshPool().get('worker-dir')!;
     const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
     const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
       exitCode: 0, signal: null, stdout, stderr: '',
     });
@@ -375,6 +386,7 @@ describe('remote SSH mutation runtime semantics', () => {
         expect.objectContaining({ timeoutMs: 10_000 }));
     } finally {
       exec.mockRestore();
+      identity.mockRestore();
       status.mockRestore();
     }
   });
@@ -476,7 +488,7 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
       expect.objectContaining({ identityFile: current.identityFile }),
       expect.any(String),
-      'a'.repeat(64),
+      'a'.repeat(64), expect.any(Function),
     );
     expect(result.host.config).toMatchObject({
       identityFileConfigured: true,

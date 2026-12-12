@@ -102,6 +102,38 @@ const enroll = (target: SshAccessTarget, deviceId: string, publicKey: string) =>
   target.handleRemote(deviceId, { action: 'enroll', requestId: `req-${deviceId}-0001`, publicKey });
 async function settle(target: SshAccessTarget) { for (let i = 0; i < 3; i += 1) await target.readLocal(); }
 
+it.each(['window', 'retry', 'owner', 'lease', 'retry-lease'])('settles a committed key revocation across %s', async boundary => {
+  const target = makeTarget();
+  await target.activate();
+  await target.setEnabled(true);
+  await target.addManualKey(KEY_A);
+  await target.addManualKey(KEY_B);
+  let committed = false, lease = true, failOnce = boundary.startsWith('retry');
+  const rename = fs.rename.bind(fs);
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === userFile() && failOnce) { failOnce = false; throw Error('temporary publication failure'); }
+    await rename(from, to);
+    if (to === recordFile()) { committed = true; if (boundary === 'owner') h.owner = 'owner-b'; }
+  });
+  try {
+    const document = () => { if (committed) throw Error('window closed'); };
+    const scope = () => { if (!lease || (committed && boundary === 'lease')) throw Error('lease retired'); };
+    await expect(handleSshAccessRequest(target, { operation: 'remove-key', fingerprint: FP_A }, document, scope)).rejects.toThrow('window closed');
+    expect(JSON.parse((await fs.readFile(recordFile(), 'utf8'))).manualKeys.map((k: { fingerprint: string }) => k.fingerprint)).toEqual([FP_B]);
+    if (boundary.startsWith('retry')) {
+      lease = boundary !== 'retry-lease';
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle(target);
+    }
+    const active = boundary === 'window' || boundary === 'retry';
+    const content = await readText(userFile());
+    expect(content?.includes(KEY_A)).toBe(!active);
+    expect(content).toContain(KEY_B);
+    expect(await readText(recordFile('owner-b'))).toBeNull();
+    expect(h.terminated).toEqual(active ? [[FP_A]] : []);
+  } finally { spy.mockRestore(); }
+});
+
 describe('SSH access target: effective setting', () => {
   it('stores only the person\'s choice, follows the default after "restore default", and empties the file while off', async () => {
     const target = makeTarget();

@@ -1,3 +1,4 @@
+import { captureLocalSshDocument, permitsSshDraftDirectory, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
 import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
@@ -58,7 +59,6 @@ import {
   resolveSessionGitDirLive,
 } from './sessionDirResolver.js';
 import {
-  readSshDraftGitHead,
   resolveAuthoritativeSessionGitTarget,
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
@@ -586,7 +586,13 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     if (!owner) return null;
 
     try {
-      return await readSshDraftGitHead(payload, {
+      const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+      return await readDocumentSshDraft(document, payload, (hostId, dir) => permitsSshDraftDirectory(document, hostId, dir), {
+        captureReady: async id => {
+          const host = getRemoteSshPool().get(id);
+          if (!host) throw new Error('SSH_NOT_CONNECTED');
+          return (await host.captureReadyHostKey()).assertCurrent;
+        },
         isCurrentOwner: () =>
           !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
         findProjects: (hostId, workingDir) =>

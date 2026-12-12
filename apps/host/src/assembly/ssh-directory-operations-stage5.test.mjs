@@ -1,0 +1,246 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import test from 'node:test';
+import { MANAGED_CONFIG_MARKER, readSshConfigDetailed } from '@cindy/maker-remote-ssh';
+import { assembleSshDirectoryOperations } from './ssh-directory-operations-stage5.ts';
+import { updateSshAccessRecord } from '../../../desktop/src/main/ssh-access/sshAccessRecord.ts';
+import { createSshAccessController } from '../../../desktop/src/main/ssh-access/sshAccessController.ts';
+import { emptySshDeviceTarget, updateSshDeviceAccessRecord } from '../../../desktop/src/main/ssh-access/sshDeviceAccessRecord.ts';
+import { readAuthorizedKeys, writeAuthorizedKeys, authorizedKeysTarget } from '../../../desktop/src/main/ssh-access/authorizedKeysFile.ts';
+import { createSessionTerminator } from '../../../desktop/src/main/ssh-access/sessionTerminator.ts';
+
+async function fixture(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ssh-directory-actions-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const homeDir = await fs.realpath(dir);
+  const profileDir = path.join(homeDir, 'profile');
+  const ssh = path.join(homeDir, '.ssh');
+  await Promise.all([profileDir, ssh, path.join(homeDir, '.cindy', '.locks')].map(p => mkdir(p, { recursive: true })));
+  const file = path.join(ssh, 'cindy.conf');
+  const configuration = MANAGED_CONFIG_MARKER + '\nHost fixture\n    HostName fixture.invalid\n    User someuser\n';
+  await writeFile(file, configuration);
+  const config = path.join(ssh, 'config');
+  await writeFile(config, 'Include cindy.conf\n');
+  const parsed = await readSshConfigDetailed(config, { managedConfigPath: file });
+  const state = { current: true, target: true, references: false, granted: '/project', connects: 0, exec: 0, reloads: 0 };
+  const check = () => assert.ok(state.current, 'retired');
+  const original = { id: 'fixture', getStatus: () => 'ready', config: parsed.hosts[0],
+    captureReadyHostKey: async () => ({ fingerprint: 'fixture', assertCurrent() { assert.ok(state.target, 'connection retired'); } }),
+    async exec(_, options) {
+      options.beforeDispatch?.();
+      state.exec++;
+      return { stdout: 'dir /project\n', stderr: '', exitCode: 0 };
+    } };
+  const document = { source: 'local', current: () => state.current };
+  const ports = {
+    directory: { homeDir, profileDir, accountInfo: () => ({ homedir: homeDir }), captureWriteAdmission: () => check,
+      captureLaunchFence: () => ({ profileDirs: [profileDir], assertCurrent: check }) },
+    pool: { get: id => id === 'fixture' ? original : undefined, captureActionTarget: async () => check,
+      connect() { state.connects++; throw Error('unexpected dial'); } },
+    noSessionReferences() { assert.equal(state.references, false, 'session added'); },
+    async refreshAfterEdit() { state.reloads++; return { config: original.config }; },
+    authorizedDirectory: (_, id, value) => id === original.id && value === state.granted,
+    git: { findProjects: async () => ['/project', '/other'].map(workingDir => ({ remoteHostId: 'fixture', workingDir })), isCurrentOwner: () => state.current },
+    accessController: () => null, accessTarget: () => null,
+    loadModel: async () => async () => ({ ok: true, text: 'draft branch' }),
+  };
+  const capture = assembleSshDirectoryOperations(ports, { profile: profileDir, assertCurrent: check });
+  return { api: capture(document, new AbortController().signal), capture, ports, original, document, state, ssh, file, configuration };
+}
+
+test('session references discovered inside the OS directory lock prevent all three config mutations', async t => {
+  for (const operation of ['add', 'update', 'remove']) {
+    const f = await fixture(t);
+    const root = path.join(f.ssh, 'config');
+    const before = await readFile(root, 'utf8');
+    const capture = f.ports.directory.captureLaunchFence;
+    f.ports.directory.captureLaunchFence = (...args) => { f.state.references = true; return capture(...args); };
+    const id = operation === 'add' ? 'new-alias' : 'fixture';
+    await assert.rejects(f.api[operation]({ id, hostname: 'edited.invalid', user: 'someuser' }), /session added/);
+    assert.equal(await readFile(f.file, 'utf8'), f.configuration);
+    assert.equal(await readFile(root, 'utf8'), before);
+    assert.equal(f.state.reloads, 0);
+    f.state.references = false;
+    f.ports.directory.captureLaunchFence = capture;
+    await f.api[operation]({ id, hostname: 'edited.invalid', user: 'someuser' });
+    assert.notEqual(await readFile(f.file, 'utf8'), f.configuration);
+    assert.equal(f.state.reloads, 1);
+  }
+});
+
+test('a different managed configuration published after the initial disk read wins for add, update and remove', async t => {
+  for (const operation of ['add', 'update', 'remove']) {
+    const f = await fixture(t);
+    const read = fs.readFile.bind(fs);
+    const changed = f.configuration.replace('fixture.invalid', 'replacement.invalid');
+    let replaced = false;
+    const mock = t.mock.method(fs, 'readFile', async (dest, ...args) => {
+      const value = await read(dest, ...args);
+      if (!replaced && dest === f.file) {
+        replaced = true;
+        await writeFile(f.file, changed);
+      }
+      return value;
+    });
+    try {
+      const id = operation === 'add' ? 'new-alias' : 'fixture';
+      await assert.rejects(f.api[operation]({ id, hostname: 'edited.invalid', user: 'someuser' }), /PRECONDITION_FAILED|SSH_CONFIG_CONCURRENT_MODIFICATION/);
+      assert.equal(replaced, true);
+      assert.equal(await read(f.file, 'utf8'), changed);
+      assert.equal(f.state.reloads, 0);
+    } finally { mock.mock.restore(); }
+  }
+});
+
+test('stale ready connection, redirected path and offline host disclose no directory; none initiates a connection', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.api.pathRead('stat', 'fixture', '/project'), { kind: 'dir', resolvedPath: '/project' });
+  f.original.exec = async () => ({ stdout: 'dir /elsewhere\n', stderr: '', exitCode: 0 });
+  await assert.rejects(f.api.pathRead('stat', 'fixture', '/project'), /PERMISSION_DENIED/);
+  f.original.exec = async () => {
+    f.state.target = false;
+    return { stdout: 'dir /project\n', stderr: '', exitCode: 0 };
+  };
+  await assert.rejects(f.api.pathRead('stat', 'fixture', '/project'), /connection retired/);
+  f.original.getStatus = () => 'disconnected';
+  await assert.rejects(f.api.pathRead('list', 'fixture', '/project'), /SSH_NOT_CONNECTED/);
+  assert.equal(await f.api.draftGit({ remoteHostId: 'fixture', workingDir: '/project' }), null);
+  assert.equal(f.state.connects, 0);
+});
+
+test('directory creation stays inside the selected inode even if the listed child is replaced by a link', {
+  skip: process.platform === 'win32' && 'requires a POSIX fixture for the remote filesystem',
+}, async t => {
+  const f = await fixture(t);
+  const selected = path.join(f.ssh, 'selected');
+  const outside = path.join(f.ssh, 'outside');
+  const child = path.join(selected, 'child');
+  await Promise.all([mkdir(child, { recursive: true }), mkdir(outside)]);
+  const inode = await fs.stat(selected, { bigint: true });
+  f.ports.selectedRoot = () => ({ root: selected, dev: String(inode.dev), ino: String(inode.ino) });
+  let dispatches = 0, loseReceipt = false;
+  f.original.exec = async (command, options) => {
+    options.beforeDispatch();
+    dispatches++;
+    try { await promisify(execFile)('/bin/sh', ['-c', command]); }
+    catch { return { exitCode: 1 }; }
+    if (loseReceipt) { loseReceipt = false; throw Error('receipt lost'); }
+    return { exitCode: 0 };
+  };
+  const created = path.join(child, 'local');
+  assert.deepEqual(await f.api.mkdir('fixture', created), { resolvedPath: created });
+  assert.equal((await fs.stat(created)).isDirectory(), true);
+  loseReceipt = true;
+  const recovered = path.join(child, 'recovered');
+  assert.deepEqual(await f.api.mkdir('fixture', recovered), { resolvedPath: recovered });
+  assert.equal((await fs.stat(recovered)).isDirectory(), true);
+  await fs.rename(child, child + '-original');
+  await fs.symlink(outside, child);
+  await assert.rejects(f.api.mkdir('fixture', path.join(child, 'escape')), /SSH_EXEC_FAILED/);
+  assert.deepEqual(await fs.readdir(outside), []);
+  await fs.rename(selected, selected + '-original');
+  await mkdir(selected);
+  await assert.rejects(f.api.mkdir('fixture', path.join(selected, 'other')), /SSH_EXEC_FAILED/);
+  assert.deepEqual(await fs.readdir(selected), []);
+  await assert.rejects(f.api.mkdir('fixture', path.join(outside, 'other')), /PERMISSION_DENIED/);
+  assert.equal(dispatches, 5);
+});
+
+test('draft and model output belong to one document until delivery', async t => {
+  const f = await fixture(t);
+  const draft = { remoteHostId: 'fixture', workingDir: '/project' };
+  assert.equal(await f.api.draftGit({ ...draft, workingDir: '/other' }), null);
+  assert.equal(f.state.exec, 0);
+  let gitCalls = 0;
+  f.original.exec = async () => { gitCalls++; return { stdout: 'branch:fixture\n' }; };
+  assert.equal((await f.api.draftGit(draft)).branch, 'fixture');
+  assert.equal(gitCalls, 1);
+  f.original.exec = async () => { f.state.current = false; return { stdout: 'branch:old\n' }; };
+  assert.equal(await f.api.draftGit(draft), null);
+  f.state.current = true;
+  assert.throws(() => f.capture({ ...f.document, source: 'device' }, new AbortController().signal), /PERMISSION_DENIED/);
+  assert.equal((await f.api.generateName({ taskText: 'fixture' })).name, 'draft-branch');
+  let calls = 0;
+  f.ports.loadModel = async () => async () => { calls++; f.state.current = false; return { ok: true, text: 'old' }; };
+  await assert.rejects(f.api.generateName({ taskText: 'fixture' }), /PERMISSION_DENIED|retired/);
+  assert.equal(calls, 1);
+});
+
+test('revocation while staging a local access record or derived authorization file leaves its original bytes intact', async t => {
+  const f = await fixture(t);
+  for (const [name, update] of Object.entries({target: updateSshAccessRecord, controller: updateSshDeviceAccessRecord})) {
+    const file = path.join(f.ssh, name + '.json');
+    let active = true;
+    const check = () => assert.ok(active, 'retired');
+    const write = fs.writeFile.bind(fs);
+    const mock = t.mock.method(fs, 'writeFile', async (dest, ...args) => {
+      await write(dest, ...args);
+      if (String(dest).startsWith(file + '.') && String(dest).endsWith('.tmp')) active = false;
+    });
+    try {
+      await assert.rejects(update(file, value => value, check), /retired/);
+      await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+    } finally { mock.mock.restore(); }
+    active = true;
+    await update(file, value => value, check);
+    assert.equal(typeof JSON.parse(await readFile(file, 'utf8')), 'object');
+  }
+  const target = authorizedKeysTarget(path.dirname(f.ssh), 'user');
+  const snapshot = await readAuthorizedKeys(target, 'fixture');
+  let active = true;
+  const chmod = fs.chmod.bind(fs);
+  t.mock.method(fs, 'chmod', async (...args) => { await chmod(...args); active = false; });
+  await assert.rejects(writeAuthorizedKeys(snapshot, '# fixture\n', () => assert.ok(active, 'retired')), /retired/);
+  await assert.rejects(fs.stat(target.filePath), { code: 'ENOENT' });
+});
+
+test('restore on the original controller cannot alter either account after a switch before record publication', async t => {
+  const f = await fixture(t);
+  let owner = 'first';
+  let invocations = 0;
+  const fileFor = id => path.join(f.ssh, id + '.json');
+  const initial = JSON.stringify({ version: 1, keyDeviceId: null,
+    targets: { desktop: { ...emptySshDeviceTarget(1), userDeleted: true } } });
+  for (const id of ['first', 'second']) await writeFile(fileFor(id), initial);
+  const controller = createSshAccessController({
+    ownerScope: () => owner, recordPath: () => fileFor(owner), keyDir: () => null,
+    invoke: async () => { invocations++; throw Error('unexpected refresh'); },
+    log: { warn() {}, info() {} },
+  });
+  f.ports.accessController = () => controller;
+  controller.activate();
+  try {
+    const [item] = await f.api.deviceHosts({ operation: 'read' });
+    assert.equal(item.state, 'user-deleted');
+    const write = fs.writeFile.bind(fs);
+    t.mock.method(fs, 'writeFile', async (dest, ...args) => {
+      await write(dest, ...args);
+      if (String(dest).startsWith(fileFor('first') + '.') && String(dest).endsWith('.tmp')) owner = 'second';
+    });
+    await assert.rejects(f.api.deviceHosts({ operation: 'restore', deviceId: 'desktop' }));
+    assert.equal(owner, 'second');
+    for (const id of ['first', 'second']) assert.equal(await readFile(fileFor(id), 'utf8'), initial);
+    assert.equal(invocations, 0);
+  } finally { controller.deactivate(); }
+});
+
+test('revocation during the last session enumeration or grace period stops the next signal', async () => {
+  for (const retireAt of [2, 3, 4]) {
+    let polls = 0;
+    const sent = [];
+    const terminator = createSessionTerminator({
+      platform: 'darwin', uid: 501, user: 'fixture', selfPid: 90,
+      listProcesses: async () => { polls++; return [{ pid: 41, ppid: 40, uid: 501, command: 'sshd: fixture@pts/0' }]; },
+      kill: (_, signal) => { sent.push(signal); }, wait: async () => {},
+    });
+    const result = terminator.terminateAll(() => assert.ok(polls < retireAt, 'retired'));
+    if (retireAt < 4) await assert.rejects(result, /retired/);
+    else assert.equal((await result).terminated, 1);
+    assert.deepEqual(sent, ['SIGTERM', 'SIGKILL'].slice(0, retireAt - 2));
+  }
+});
