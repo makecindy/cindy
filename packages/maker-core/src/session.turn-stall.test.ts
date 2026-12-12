@@ -1095,11 +1095,12 @@ describe('Session turn stall watchdog', () => {
     stub.pushEvent(cleanText);
     stub.pushEvent({
       type: 'error',
-      data: { message: 'Authorization: Bearer sk-ant-api03-1234567890abcdefghij', isTerminal: true },
+      data: { message: 'Authorization: Bearer secret-token', isTerminal: true },
     } as AgentEvent);
 
     await vi.waitFor(() => expect(received).toHaveLength(2));
     expect(received[0]?.data).toBe(cleanText.data);
-    expect((received[1]?.data as { message?: string }).message).not.toContain('sk-ant-api03-1234567890abcdefghij');
+    expect((received[1]?.data as { message?: string }).message).toContain('[REDACTED]');
+    expect((received[1]?.data as { message?: string }).message).not.toContain('secret-token');
   });
 });
