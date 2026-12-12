@@ -863,7 +863,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
       const stale = captureManualPiBillingRecovery('xai');
       release();
       await inflight;
-      const success = { type: 'done', source: 'pi', data: { status: 'completed', result: 'ok' } } as const;
+      const success = { type: 'done', source: 'pi', data: { type: 'pi/agent_settled', status: 'completed', result: 'ok' } } as const;
       stale?.(success);
       await expect(fire('second', 'xai')).rejects.toThrow('Waiting for credits');
       expect(notifier.notify).toHaveBeenCalledTimes(1);
@@ -888,6 +888,10 @@ describe('MakerScheduleRunner send outcome policy', () => {
       fs.writeFileSync(join(dir, '1', 'scheduled-billing-holds.json'), JSON.stringify({ holds: { xai: newerHold } }));
       await flushScheduledBillingWrites();
       await expect(fire('after-competing-rejection', 'xai')).rejects.toThrow('Waiting for credits');
+      const synthetic = { type: 'done', source: 'pi', data: { type: 'pi/extension_command', status: 'completed', result: '/ctx-stats receipt' } } as const;
+      captureManualPiBillingRecovery('xai')?.(synthetic);
+      await flushScheduledBillingWrites();
+      expect(JSON.parse(await readFile(join(dir, '1', 'scheduled-billing-holds.json'), 'utf8')).holds.xai).toEqual(newerHold);
       captureManualPiBillingRecovery('xai')?.(success);
       await expect(fire('recovered', 'xai')).resolves.toMatchObject({ resultText: 'done' });
       expect(generation.mock.calls.flat()).toEqual(['inflight', 'first', 'ordinary', 'other-allowed', 'rate', 'after-rate', 'timed', 'after-timed', 'another-owner', 'recovered']);

@@ -95,6 +95,7 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_PLAN_EXTENSION_PATH_ENV } from './cindy-bridge-source.js';
 import {
+  CINDY_PI_TODO_WRITE_CALL_STATUS,
   CINDY_PLAN_EXTENSION_FILENAME,
   CINDY_PLAN_EXTENSION_SOURCE,
   isCindyTodoWriteEnabled,
@@ -5371,7 +5372,8 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
-            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
+            if (event.method === 'setStatus' &&
+                (event.statusKey === CINDY_PI_PLAN_CALL_STATUS || event.statusKey === CINDY_PI_TODO_WRITE_CALL_STATUS)) {
               const id = event.statusText;
               if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
                 announcedPlanCalls.add(id);
@@ -5564,9 +5566,11 @@ export class PiAgent extends BaseAgent {
             });
           }
           if (event.type === 'tool_execution_start') {
-            const cindyPlanCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
+            const cindyToolCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
             if (event.toolName === 'update_plan') {
-              event = { ...event, cindyPlanCall };
+              event = { ...event, cindyPlanCall: cindyToolCall };
+            } else if (event.toolName === 'TodoWrite') {
+              event = { ...event, cindyTodoWriteCall: cindyToolCall };
             }
           } else if (event.type === 'agent_start' || event.type === 'agent_settled'
               || event.type === 'turn_end' || event.type === 'auto_retry_start') {

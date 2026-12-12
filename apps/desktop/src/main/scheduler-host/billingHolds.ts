@@ -103,9 +103,10 @@ export function captureManualPiBillingRecovery(providerId: string) {
   const recover = captureScheduledBillingRecovery(providerId);
   if (!recover) return;
   return (event: AgentEvent) => {
-    const result = event.data as { status?: string; result?: string; silentStop?: boolean; cancelled?: boolean } | null;
-    if (event.type === 'done' && event.source === 'pi' && result?.status === 'completed' &&
-        !result.silentStop && !result.cancelled && typeof result.result === 'string' && result.result.trim()) recover();
+    const result = event.data as { type?: string; status?: string; result?: string; silentStop?: boolean; cancelled?: boolean } | null;
+    if (event.type === 'done' && event.source === 'pi' && result?.type === 'pi/agent_settled' &&
+        result.status === 'completed' && !result.silentStop && !result.cancelled &&
+        typeof result.result === 'string' && result.result.trim()) recover();
   };
 }
 

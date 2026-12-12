@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 
 import {
+  CINDY_PI_TODO_WRITE_CALL_STATUS,
   CINDY_PLAN_EXTENSION_FILENAME,
   CINDY_PLAN_EXTENSION_SOURCE,
   CINDY_TODO_WRITE_TOOL_NAME,
@@ -71,6 +72,19 @@ async function loadTool(): Promise<RegisteredTool> {
 }
 
 describe('cindy-plan extension source', () => {
+  it('marks only its own top-level TodoWrite calls for the translator', async () => {
+    const { handlers } = await loadExtension();
+    const statuses: Array<[string, string]> = [];
+    const ctx = { ui: { setStatus: (key: string, text: string) => statuses.push([key, text]) } };
+    const handler = handlers.get('tool_execution_start') as (event: unknown, ctx: unknown) => void;
+    handler({ toolName: 'TodoWrite', toolCallId: 'top' }, ctx);
+    handler({ toolName: 'TodoWrite', toolCallId: 'child', parentToolCallId: 'parent' }, ctx);
+    handler({ toolName: 'update_plan', toolCallId: 'other' }, ctx);
+    expect(statuses).toEqual([[CINDY_PI_TODO_WRITE_CALL_STATUS, 'top']]);
+    const foreign = await loadExtension({ existingTools: [{ name: 'TodoWrite' }] });
+    expect(foreign.handlers.has('tool_execution_start')).toBe(false);
+  });
+
   it('keeps the kill switch on the host so remote spawns inherit it', () => {
     expect(isCindyTodoWriteEnabled(undefined)).toBe(true);
     expect(isCindyTodoWriteEnabled('')).toBe(true);

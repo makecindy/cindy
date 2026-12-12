@@ -2,6 +2,8 @@ export const CINDY_PLAN_EXTENSION_FILENAME = 'cindy-plan.js';
 
 export const CINDY_TODO_WRITE_TOOL_NAME = 'TodoWrite';
 
+export const CINDY_PI_TODO_WRITE_CALL_STATUS = 'cindy:todo-write-call';
+
 export function isCindyTodoWriteEnabled(
   raw: string | undefined = process.env.CINDY_PI_TODO_WRITE,
 ): boolean {
@@ -12,6 +14,7 @@ export function isCindyTodoWriteEnabled(
 export const CINDY_PLAN_EXTENSION_SOURCE = `
 const TOOL_NAME = '${CINDY_TODO_WRITE_TOOL_NAME}';
 const STATUSES = ['pending', 'in_progress', 'completed'];
+const CALL_STATUS = '${CINDY_PI_TODO_WRITE_CALL_STATUS}';
 
 function invalid(message) {
   throw new Error('TodoWrite: ' + message);
@@ -78,6 +81,11 @@ function registerTodoWrite(pi) {
       const todos = normalizeTodos(params && params.todos);
       return { content: [{ type: 'text', text: summarize(todos) }] };
     },
+  });
+  pi.on('tool_execution_start', (event, ctx) => {
+    if (event.toolName !== TOOL_NAME || event.parentToolCallId || typeof event.toolCallId !== 'string') return;
+    if (typeof ctx?.ui?.setStatus !== 'function') return;
+    ctx.ui.setStatus(CALL_STATUS, event.toolCallId);
   });
 }
 

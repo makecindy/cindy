@@ -1022,7 +1022,7 @@ function translatePiEventInternal(
       const toolName = String(event.toolName ?? 'tool');
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
-      if (toolName === CINDY_TODO_WRITE_TOOL_NAME && toolUseId && !event.parentToolCallId) {
+      if (toolName === CINDY_TODO_WRITE_TOOL_NAME && event.cindyTodoWriteCall === true && toolUseId && !event.parentToolCallId) {
         ctx.pendingTodoWrites.set(toolUseId, { plan: todoWritePlan(toolArgs.todos), input: toolArgs });
         return;
       }

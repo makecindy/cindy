@@ -101,6 +101,7 @@ describe('pi translator', () => {
     const tool = {
       toolName: 'TodoWrite',
       toolCallId: 'todo-1',
+      cindyTodoWriteCall: true,
       args: { todos: [{ content: 'Second', status: 'pending' }] },
     };
     send('tool_execution_start', tool);
@@ -132,7 +133,7 @@ describe('pi translator', () => {
       send('tool_execution_end', { ...tool, result: { details: { cindyPlan: plan } } });
     };
     const todoWrite = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
-      const tool = { toolName: 'TodoWrite', toolCallId, args: { todos } };
+      const tool = { toolName: 'TodoWrite', toolCallId, cindyTodoWriteCall: true, args: { todos } };
       send('tool_execution_start', tool);
       send('tool_execution_end', { ...tool, result: {} });
     };
@@ -164,7 +165,7 @@ describe('pi translator', () => {
     const { queue, events } = makeQueue();
     const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
     const finish = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
-      const tool = { toolName: 'TodoWrite', toolCallId, args: { todos } };
+      const tool = { toolName: 'TodoWrite', toolCallId, cindyTodoWriteCall: true, args: { todos } };
       send('tool_execution_start', tool);
       send('tool_execution_end', { ...tool, result: {} });
     };
@@ -183,6 +184,10 @@ describe('pi translator', () => {
       toolName: 'pi:todo_write',
       input: { todos: [{ content: '   ', status: 'pending' }] },
     });
+    const external = { toolName: 'TodoWrite', toolCallId: 'external-1', args: { todos: [{ content: 'Foreign', status: 'pending' }] } };
+    send('tool_execution_start', external);
+    send('tool_execution_end', { ...external, result: {} });
+    expect(rows().at(-1)).toMatchObject({ toolName: 'TodoWrite', input: external.args });
     disposePiTranslateContext(ctx);
   });
 
@@ -191,7 +196,7 @@ describe('pi translator', () => {
     const { queue, events } = makeQueue();
     const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
     const finish = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
-      const tool = { toolName: 'TodoWrite', toolCallId, args: { todos } };
+      const tool = { toolName: 'TodoWrite', toolCallId, cindyTodoWriteCall: true, args: { todos } };
       send('tool_execution_start', tool);
       send('tool_execution_end', { ...tool, result: {} });
     };
