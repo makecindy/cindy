@@ -2680,7 +2680,14 @@
         "previewSamples": {
           "ui": "Portez ce vieux whisky au juge blond qui fume ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Aperçu de la police du terminal\"\nAperçu de la police du terminal\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Parcourir les polices locales",
+        "browseLocalSearch": "Rechercher une police installée",
+        "browseLocalLoading": "Lecture des polices locales…",
+        "browseLocalUnavailable": "Impossible de lire la liste des polices installées. Vous pouvez toujours saisir un nom.",
+        "browseLocalEmpty": "Aucune police correspondante",
+        "notInstalledHint": "Introuvable dans la liste des polices installées ; une police de secours peut être utilisée.",
+        "missingGlyphHint": "Cette police ne contient pas de glyphes de base utilisables (s'affiche en carrés ou symboles) et ne peut pas être sélectionnée."
       },
       "singleVariant": {
         "lightOnly": "Clair uniquement",

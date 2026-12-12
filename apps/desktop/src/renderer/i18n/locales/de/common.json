@@ -2632,7 +2632,14 @@
         "previewSamples": {
           "ui": "Victor jagt zwölf Boxkämpfer quer über den großen Sylter Deich ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Vorschau der Terminal-Schriftart\"\nVorschau der Terminal-Schriftart\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Lokale Schriftarten durchsuchen",
+        "browseLocalSearch": "Installierte Schriftarten suchen",
+        "browseLocalLoading": "Lokale Schriftarten werden gelesen…",
+        "browseLocalUnavailable": "Die Liste der installierten Schriftarten ist nicht lesbar. Du kannst den Namen weiterhin eingeben.",
+        "browseLocalEmpty": "Keine passenden Schriftarten",
+        "notInstalledHint": "Nicht in der Liste installierter Schriftarten gefunden; möglicherweise wird eine Ersatzschriftart verwendet.",
+        "missingGlyphHint": "Diese Schriftart enthält keine nutzbaren Basisglyphen (erscheint als Kästchen oder Symbole) und kann nicht ausgewählt werden."
       },
       "singleVariant": {
         "lightOnly": "Nur hell",

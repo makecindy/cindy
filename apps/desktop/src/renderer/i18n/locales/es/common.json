@@ -2680,7 +2680,14 @@
         "previewSamples": {
           "ui": "El rápido zorro marrón salta sobre el perro perezoso ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Vista previa de fuente de terminal\"\nVista previa de fuente de terminal\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Explorar fuentes locales",
+        "browseLocalSearch": "Buscar fuentes instaladas",
+        "browseLocalLoading": "Leyendo fuentes locales…",
+        "browseLocalUnavailable": "No se puede leer la lista de fuentes instaladas. Aún puedes escribir el nombre.",
+        "browseLocalEmpty": "No hay fuentes coincidentes",
+        "notInstalledHint": "No está en la lista de fuentes instaladas; puede usarse una fuente de respaldo.",
+        "missingGlyphHint": "Esta fuente carece de glifos básicos utilizables (se muestra como cuadros o símbolos) y no se puede seleccionar."
       },
       "singleVariant": {
         "lightOnly": "Solo claro",

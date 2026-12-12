@@ -2594,7 +2594,14 @@
         "previewSamples": {
           "ui": "字体先览，笔画清峻 ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"终端字体先览\"\n终端字体先览\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "覽本機字體",
+        "browseLocalSearch": "索本機字體",
+        "browseLocalLoading": "正讀本機字體…",
+        "browseLocalUnavailable": "未能讀取本機字體之目，猶可手書其名",
+        "browseLocalEmpty": "未有相合之字體",
+        "notInstalledHint": "本機之目未載此字體，或用後備字體",
+        "missingGlyphHint": "此字體無可用之字形（或現方框符號），不可選用"
       },
       "singleVariant": {
         "lightOnly": "唯昼色",

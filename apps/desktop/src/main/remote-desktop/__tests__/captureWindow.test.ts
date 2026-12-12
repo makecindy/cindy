@@ -332,6 +332,20 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(check(voice, 'fullscreen', '', details)).toBe(false);
   request(voice, 'fullscreen', reply, details);
   expect(reply).toHaveBeenLastCalledWith(false);
+  expect(check(owner, 'local-fonts', '', details)).toBe(true);
+  request(owner, 'local-fonts', reply, details);
+  expect(reply).toHaveBeenLastCalledWith(true);
+  for (const [candidate, requestDetails] of [
+    [null, details],
+    [voice, details],
+    [{ ...owner, kind: 'foreign' }, details],
+    [owner, { ...details, isMainFrame: false }],
+    [owner, { ...details, requestingUrl: 'https://evil.example/' }],
+  ]) {
+    expect(check(candidate, 'local-fonts', '', requestDetails)).toBe(false);
+    request(candidate, 'local-fonts', reply, requestDetails);
+    expect(reply).toHaveBeenLastCalledWith(false);
+  }
   for (const permission of ['automatic-fullscreen', 'notifications', 'geolocation', 'midi', 'hid', 'display-capture', 'unknown']) {
     expect(check(owner, permission, '', details)).toBe(false);
     request(owner, permission, reply, details);
@@ -380,7 +394,7 @@ it('grants registered playback windows only user-initiated fullscreen', () => {
   assertPermission(preview, 'fullscreen', details, false);
   markPlaybackFullscreenWindow(preview as any);
   assertPermission(preview, 'fullscreen', details, true);
-  for (const permission of ['media', 'display-capture', 'clipboard-sanitized-write', 'automatic-fullscreen']) {
+  for (const permission of ['media', 'display-capture', 'clipboard-sanitized-write', 'automatic-fullscreen', 'local-fonts']) {
     assertPermission(preview, permission, { ...details, mediaType: 'audio', mediaTypes: ['audio'] }, false);
   }
   assertPermission({ ...preview }, 'fullscreen', details, false);

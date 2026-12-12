@@ -2632,7 +2632,14 @@
         "previewSamples": {
           "ui": "The quick brown fox jumps over the lazy dog ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Terminal font preview\"\nTerminal font preview\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Browse local fonts",
+        "browseLocalSearch": "Search installed fonts",
+        "browseLocalLoading": "Reading local fonts…",
+        "browseLocalUnavailable": "Unable to read the installed font list. You can still type a font name.",
+        "browseLocalEmpty": "No matching fonts",
+        "notInstalledHint": "Not found in the installed font list; a fallback font may be used.",
+        "missingGlyphHint": "This font lacks usable base glyphs (renders as boxes or symbols) and cannot be selected."
       },
       "singleVariant": {
         "lightOnly": "Light only",

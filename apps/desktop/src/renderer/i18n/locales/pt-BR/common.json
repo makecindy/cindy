@@ -2680,7 +2680,14 @@
         "previewSamples": {
           "ui": "A rápida raposa marrom salta sobre o cão preguiçoso ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Prévia da fonte do terminal\"\nPrévia da fonte do terminal\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Explorar fontes locais",
+        "browseLocalSearch": "Pesquisar fontes instaladas",
+        "browseLocalLoading": "Lendo fontes locais…",
+        "browseLocalUnavailable": "Não foi possível ler a lista de fontes instaladas. Você ainda pode digitar um nome.",
+        "browseLocalEmpty": "Nenhuma fonte correspondente",
+        "notInstalledHint": "Não encontrada na lista de fontes instaladas; uma fonte substituta pode ser usada.",
+        "missingGlyphHint": "Esta fonte não possui glifos básicos utilizáveis (aparece como quadrados ou símbolos) e não pode ser selecionada."
       },
       "singleVariant": {
         "lightOnly": "Apenas claro",
