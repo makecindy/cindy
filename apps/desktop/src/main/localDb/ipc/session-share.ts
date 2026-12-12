@@ -1,3 +1,4 @@
+import type { CommitShareImportOptions } from '../../session-share/sessionShareImport.js';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
@@ -45,7 +46,14 @@ function rethrowIpc(
   throwIpcError(fallbackCode, message);
 }
 
-export function registerSessionShareIpc(): void {
+export function registerSessionShareIpc(
+  capture?: (event: Electron.IpcMainInvokeEvent) => {
+    bindInspected(draftId: string): void;
+    unlock(input: { draftId: string; password: string }): Promise<SharePreview>;
+    commit(input: Pick<CommitShareImportOptions, 'draftId' | 'workingDir' | 'draftPrefs' | 'overwrite' | 'useWorktree'>): Promise<CommitShareImportResult>;
+    cancel(input: { draftId: string }): { ok: boolean };
+  },
+): void {
   ipcMain.handle(
     'local-db:session-share:export',
     async (_e, request?: SessionShareExportRequest): Promise<SessionShareExportResponse> => {
@@ -80,7 +88,8 @@ export function registerSessionShareIpc(): void {
 
   ipcMain.handle(
     'local-db:session-share:inspect',
-    async (_e, request?: { filePath?: unknown }): Promise<SessionShareInspectResponse> => {
+    async (event, request?: { filePath?: unknown }): Promise<SessionShareInspectResponse> => {
+      const caller = capture?.(event);
       let filePath = typeof request?.filePath === 'string' ? request.filePath : null;
       if (!filePath) {
         const targetWin = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -98,7 +107,10 @@ export function registerSessionShareIpc(): void {
         filePath = result.filePaths[0];
       }
       try {
-        return await inspectShareFile(filePath);
+        const result = await inspectShareFile(filePath);
+        try { caller?.bindInspected(result.draftId); }
+        catch (error) { cancelShareDraft(result.draftId); throw error; }
+        return result;
       } catch (err) {
         log.warn('session share inspect failed', {
           code: (err as { code?: unknown }).code,
@@ -116,7 +128,7 @@ export function registerSessionShareIpc(): void {
       const draftId = requireString(payload.draftId, 'draftId');
       const password = requireString(payload.password, 'password');
       try {
-        return await unlockShareDraft(draftId, password);
+        return capture ? await capture(_e).unlock({ draftId, password }) : await unlockShareDraft(draftId, password);
       } catch (err) {
         rethrowIpc(err, 'SHARE_IMPORT_FAILED');
       }
@@ -142,7 +154,8 @@ export function registerSessionShareIpc(): void {
       const overwrite = payload.overwrite === true;
       const useWorktree = payload.useWorktree === true;
       try {
-        return await commitSessionShareOnHost({ draftId, workingDir, draftPrefs, overwrite, useWorktree });
+        const options = { draftId, workingDir, draftPrefs, overwrite, useWorktree };
+        return capture ? await capture(_e).commit(options) : await commitSessionShareOnHost(options);
       } catch (err) {
         log.warn('session share commit failed', {
           code: (err as { code?: unknown }).code,
@@ -155,6 +168,7 @@ export function registerSessionShareIpc(): void {
 
   ipcMain.handle('local-db:session-share:cancel', async (_e, request?: { draftId?: unknown }) => {
     const draftId = typeof request?.draftId === 'string' ? request.draftId : null;
+    if (capture) return capture(_e).cancel({ draftId: draftId ?? '' });
     if (draftId) cancelShareDraft(draftId);
     return { ok: true };
   });

@@ -164,6 +164,7 @@ function getComposerDraftStore() {
 function getDesktopRemoteOutboxStore() {
   if (!desktopRemoteOutboxStoreInstance) {
     desktopRemoteOutboxStoreInstance = createDesktopRemoteOutboxStore({
+      resolveProfileRoot: getUserDataDir,
       resolveOwnerScope: activeOwnerScopeKey,
       resolveFilePath: () => {
         if (!activeDataOwnerId()) throwIpcError('PRECONDITION_FAILED', 'Outbox requires an account');

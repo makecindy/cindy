@@ -42,7 +42,9 @@ import {
   messageToCamel,
   messageCreateToRow,
   extractMessagePreview,
+  safeStringify,
 } from '../mapper';
+import { assertAccountMessageContentAvailable } from './accountRecordActionsCore.js';
 import { throwIpcError, requireString } from '../../utils/ipcValidate';
 import * as broadcastTap from '../../device-link/broadcast-tap';
 import { createLogger } from '../../logger';
@@ -274,6 +276,7 @@ export const readMessagesList = createReadMessagesList({
 export function registerMessageIpc(
   readRunning: (sessionId: string) => boolean = () => false,
   readLive: (sessionId: string) => Message[] = () => [],
+  accountEditFor?: (event: Electron.IpcMainInvokeEvent) => (id: string, clientId: string, content: unknown) => Promise<unknown>,
 ): void {
   ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown) =>
     readMessagesList(sessionId, opts));
@@ -552,6 +555,7 @@ export function registerMessageIpc(
     async (_e, sessionId: unknown, clientId: unknown, content: unknown) => {
       const sid = requireString(sessionId, 'sessionId');
       const cid = requireString(clientId, 'clientId');
+      if (accountEditFor) return withAccountMessageEditAdmission(accountEditFor(_e))(sid, cid, content);
       await getDbClient().drizzle.update(messages).set({
         agentMeta: sql`CASE WHEN json_valid(${messages.agentMeta})
           THEN json_remove(${messages.agentMeta}, '$.autoReviewUserText') ELSE ${messages.agentMeta} END`,
@@ -1110,14 +1114,46 @@ export async function updateMessageContent(
   } finally {
     invalidateSessionGetFlight(sessionId);
   }
-  const row: MessageRow | undefined = updated
-    ? (await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
-  if (row && (!finalSnapshot || isCurrent())) {
+  return finishMessageContentEdit(dbClient, sessionId, clientId, updated, ownerScope, isCurrent, original, undefined, finalSnapshot?.isCurrent);
+}
+
+export function withAccountMessageEditAdmission<T>(edit: (sessionId: string, clientId: string, content: unknown) => Promise<T>) {
+  return (sessionId: string, clientId: string, content: unknown) => {
+    assertAccountMessageContentAvailable(safeStringify(content));
+    return edit(sessionId, clientId, content);
+  };
+}
+
+export function createAccountMessageEditExecutor(dbClient: DbClient) {
+  return async (raw: unknown, deliver: () => void, write: () => void) => {
+    const row = raw as MessageRow;
+    const guard = () => {
+      write();
+      if (getDbClient() !== dbClient) throwIpcError('PRECONDITION_FAILED', 'Message database changed');
+    };
+    guard();
+    const current = () => { deliver(); return true; };
+    const result = await finishMessageContentEdit(dbClient, row.sessionId, row.clientId, row, captureOwnerBroadcastScope(),
+      current, undefined, guard, current);
+    deliver();
+    return result;
+  };
+}
+
+async function finishMessageContentEdit(dbClient: DbClient, sessionId: string, clientId: string,
+  updated: MessageRow | null | undefined, ownerScope: ReturnType<typeof captureOwnerBroadcastScope>,
+  isCurrent: () => boolean, original?: MessageRow, guard?: () => void, previewCurrent?: () => boolean) {
+  if (guard) assertAccountMessageContentAvailable(updated?.content ?? '');
+  const row = updated ? (guard
+    ? await restoreTaskImageRows(dbClient, [updated], guard)
+    : await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
+  guard?.();
+  if (row && (!previewCurrent || isCurrent())) {
     if (row.rewindAt === null && (row.agentKind === 'cc' || row.agentKind === null)
       && typeof parseAgentMetaRecord(row.agentMeta)?.parentUuid === 'string') {
       broadcastSubagentRunsInvalidated(sessionId, ownerScope);
     }
-    trackMessageMediaWrite(dbClient, row.id, commitMessageMediaRefs({
+    if (!guard) trackMessageMediaWrite(dbClient, row.id, commitMessageMediaRefs({
       sessionId,
       role: row.role,
       content: row.content,
@@ -1128,13 +1164,15 @@ export async function updateMessageContent(
         error: err instanceof Error ? err.message : String(err),
       });
     }));
-    await maybeBroadcastSessionListPreview(sessionId, row, ownerScope, finalSnapshot?.isCurrent);
+    await maybeBroadcastSessionListPreview(sessionId, row, ownerScope, previewCurrent);
   }
   if (original?.role === 'assistant') await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
   else if (row && (row.role === 'user' || row.role === 'assistant')) {
-    await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
+    if (guard) await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent, guard);
+    else await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
   } else if (row && row.role === 'tool_result' && isCurrent()) {
-    await reconcileUpdatedToolResultCards(row);
+    if (guard) await reconcileUpdatedToolResultCards(row, { client: dbClient, guard });
+    else await reconcileUpdatedToolResultCards(row);
   }
   return row ? messageToCamel(row) : null;
 }
@@ -1276,8 +1314,9 @@ export async function readPiUserEntry(sessionId: string, clientId: string): Prom
   return readVisiblePiUserEntry(getDbClient(), sessionId, clientId);
 }
 
-export async function patchMessageAgentMetaWithResult(sessionId: string, clientId: string, patch: Record<string, unknown>): Promise<MessageAgentMetaPatchResult | null> {
-  return patchMessageAgentMetaWithResultRow(getDbClient(), sessionId, clientId, patch);
+export async function patchMessageAgentMetaWithResult(sessionId: string, clientId: string, patch: Record<string, unknown>, guard?: () => void): Promise<MessageAgentMetaPatchResult | null> {
+  guard?.();
+  return patchMessageAgentMetaWithResultRow(getDbClient(), sessionId, clientId, patch, guard);
 }
 
 
