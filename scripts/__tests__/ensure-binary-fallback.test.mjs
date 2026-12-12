@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 import { ensureBinary } from '../ensure-agent-binaries.mjs';
@@ -170,5 +171,151 @@ for (const status of [401, 404]) {
       wait: async () => { assert.fail('permanent errors must not retry'); },
     }), new RegExp(`Download failed ${status}`));
     assert.equal(attempts, 1);
+  });
+}
+
+const RG_TEST_VERSION = '9.9.9';
+const RG_PLATFORM = 'darwin-arm64';
+
+async function importRipgrepUpdaterInTempTree(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-ensure-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const file of ['tools/ripgrep/update.mjs', 'tools/shared/fetch-with-timeout.mjs', 'tools/shared/verify-sha256.mjs']) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.copyFileSync(new URL(`../../${file}`, import.meta.url), path.join(root, file));
+  }
+  const updater = await import(pathToFileURL(path.join(root, 'tools', 'ripgrep', 'update.mjs')).href);
+  return { root, updater };
+}
+
+function stubFetch(t, impl) {
+  const original = globalThis.fetch;
+  globalThis.fetch = impl;
+  t.after(() => { globalThis.fetch = original; });
+}
+
+function setEnv(t, name, value) {
+  const original = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (original === undefined) delete process.env[name];
+    else process.env[name] = original;
+  });
+}
+
+function hangUntilAborted(init = {}) {
+  return new Promise((_, reject) => {
+    init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+  });
+}
+
+function buildRipgrepArchive(t) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-ensure-fixture-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const inner = `ripgrep-${RG_TEST_VERSION}-aarch64-apple-darwin`;
+  fs.mkdirSync(path.join(work, inner));
+  fs.writeFileSync(path.join(work, inner, 'rg'), BIN);
+  execFileSync('tar', ['-czf', path.join(work, 'rg.tar.gz'), '-C', work, inner]);
+  return fs.readFileSync(path.join(work, 'rg.tar.gz'));
+}
+
+function stubRipgrepUpstream(t, archive, onArchive = () => new Response(archive)) {
+  const archiveName = `ripgrep-${RG_TEST_VERSION}-aarch64-apple-darwin.tar.gz`;
+  const base = `https://release.test/${RG_TEST_VERSION}`;
+  const meta = {
+    tag_name: RG_TEST_VERSION,
+    draft: false,
+    prerelease: false,
+    assets: [archiveName, `${archiveName}.sha256`].map((name) => ({ name, browser_download_url: `${base}/${name}` })),
+  };
+  const requested = [];
+  stubFetch(t, async (url, init = {}) => {
+    requested.push(url);
+    if (url.endsWith(`/releases/tags/${RG_TEST_VERSION}`)) return Response.json(meta);
+    if (url === `${base}/${archiveName}.sha256`) return new Response(`${sha(archive)}\n`);
+    if (url === `${base}/${archiveName}`) return onArchive(init);
+    throw new Error(`unexpected upstream request: ${url}`);
+  });
+  return { requested, archiveUrl: `${base}/${archiveName}` };
+}
+
+test('ripgrep ensurePlatform: 上游响应头挂住时在配置的超时内以 TimeoutError 失败，而不是一直 pending', { timeout: 5_000 }, async (t) => {
+  const { updater } = await importRipgrepUpdaterInTempTree(t);
+  setEnv(t, 'XDT_AGENTBIN_TOTAL_TIMEOUT_MS', '200');
+  stubFetch(t, (_url, init) => hangUntilAborted(init));
+
+  await assert.rejects(
+    updater.ensurePlatform({ version: RG_TEST_VERSION, platformKey: RG_PLATFORM }),
+    { name: 'TimeoutError' },
+  );
+});
+
+test('ripgrep ensurePlatform: 归档下载停滞时以 stall TimeoutError 失败，交给 ensure-agent-binaries 回退 CDN', { timeout: 5_000 }, async (t) => {
+  const { updater } = await importRipgrepUpdaterInTempTree(t);
+  setEnv(t, 'XDT_AGENTBIN_STALL_TIMEOUT_MS', '300');
+  stubRipgrepUpstream(t, Buffer.alloc(64), (init) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(16));
+      init.signal?.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
+    },
+  }), { headers: { 'content-length': '64' } }));
+
+  await assert.rejects(
+    updater.ensurePlatform({ version: RG_TEST_VERSION, platformKey: RG_PLATFORM }),
+    (err) => err.name === 'TimeoutError' && err.kind === 'stall',
+  );
+});
+
+test('ripgrep pinned install aborts a stalled archive body before replacing the binary', { timeout: 5_000 }, async t => {
+  const { root, updater } = await importRipgrepUpdaterInTempTree(t);
+  setEnv(t, 'XDT_AGENTBIN_STALL_TIMEOUT_MS', '200');
+  const url = `https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_PIN}/ripgrep-${RIPGREP_PIN}-test.tar.gz`;
+  const pin = { version: RIPGREP_PIN, runtimeAssets: { [PLATFORM]: { url, sha256: sha(BIN) } } };
+  const platforms = [{ key: PLATFORM, triple: 'test', archiveExt: 'tar.gz', binFile: 'rg' }];
+  const bin = path.join(root, 'apps', 'ripgrep-bin', PLATFORM, 'rg');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, BIN);
+  const fetchImpl = async (_url, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(16));
+      signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+    },
+  }));
+  await assert.rejects(updater.installPinnedPlatform(PLATFORM, { pin, platforms, fetchImpl }),
+    err => err.name === 'TimeoutError' && err.kind === 'stall');
+  assert.deepEqual(fs.readFileSync(bin), BIN);
+});
+
+test('ripgrep fetchReleaseAsset bounds a hung upstream with TimeoutError', { timeout: 5_000 }, async (t) => {
+  setEnv(t, 'XDT_AGENTBIN_TOTAL_TIMEOUT_MS', '200');
+  await assert.rejects(fetchReleaseAsset('https://example.invalid/rg.tar.gz', {
+    fetchImpl: (_url, init) => hangUntilAborted(init),
+    wait: async () => { assert.fail('a timeout must not be retried'); },
+  }), { name: 'TimeoutError' });
+});
+
+const TAMPERED_RG = Buffer.alloc(4096, 9);
+for (const [scenario, seedCache, expectRedownload] of [
+  ['缓存二进制缺 .sha256.bin', () => [TAMPERED_RG, null], true],
+  ['缓存二进制与 .sha256.bin 不一致', () => [TAMPERED_RG, sha(BIN)], true],
+  ['缓存二进制与 .sha256.bin 一致', () => [BIN, sha(BIN)], false],
+]) {
+  test(`ripgrep ensurePlatform: ${scenario} → ${expectRedownload ? '不跳过，重新下载并校验后才 promote' : '跳过下载'}`, async (t) => {
+    const { root, updater } = await importRipgrepUpdaterInTempTree(t);
+    const { requested, archiveUrl } = stubRipgrepUpstream(t, buildRipgrepArchive(t));
+    const cacheBin = path.join(root, 'tools', 'ripgrep', 'updates', RG_TEST_VERSION, RG_PLATFORM, 'rg');
+    const [binary, sidecar] = seedCache();
+    fs.mkdirSync(path.dirname(cacheBin), { recursive: true });
+    fs.writeFileSync(cacheBin, binary);
+    if (sidecar) fs.writeFileSync(`${cacheBin}.sha256.bin`, `${sidecar}\n`);
+
+    await updater.ensurePlatform({ version: RG_TEST_VERSION, platformKey: RG_PLATFORM });
+
+    const promoted = path.join(root, 'apps', 'ripgrep-bin', RG_PLATFORM, 'rg');
+    assert.equal(requested.includes(archiveUrl), expectRedownload);
+    assert.ok(fs.readFileSync(cacheBin).equals(BIN), 'cache binary == rg inside the verified archive');
+    assert.equal(fs.readFileSync(`${cacheBin}.sha256.bin`, 'utf8').trim(), sha(BIN));
+    assert.ok(fs.readFileSync(promoted).equals(BIN), 'promoted rg == verified binary, never the tampered cache');
+    assert.equal(fs.readFileSync(path.join(path.dirname(promoted), '.version'), 'utf8').trim(), RG_TEST_VERSION);
   });
 }
