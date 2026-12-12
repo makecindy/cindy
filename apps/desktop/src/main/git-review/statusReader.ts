@@ -366,6 +366,62 @@ function emptyDisabledStatus(scope: ReviewScope): ReviewStatus {
   };
 }
 
+interface StagedRenameOrigin {
+  oldPath: string;
+  status: 'renamed' | 'copied';
+  code: 'R' | 'C';
+  headOid: string | null;
+  indexOid: string | null;
+}
+
+function parseStagedRenameOrigin(stdout: string, targetPath: string): StagedRenameOrigin | null {
+  const chunks = stdout.split('\0');
+  let i = 0;
+  while (i < chunks.length) {
+    const header = chunks[i];
+    i += 1;
+    if (!header || !header.startsWith(':')) continue;
+    const fields = header.split(' ');
+    if (fields.length < 5) continue;
+    const statusCode = fields[4] ?? '';
+    if (!statusCode.startsWith('R') && !statusCode.startsWith('C')) {
+      i += 1;
+      continue;
+    }
+    const oldPath = chunks[i] ?? '';
+    const newPath = chunks[i + 1] ?? '';
+    i += 2;
+    if (newPath !== targetPath || !oldPath) continue;
+    const code = statusCode.startsWith('C') ? 'C' : 'R';
+    return {
+      oldPath,
+      status: code === 'C' ? 'copied' : 'renamed',
+      code,
+      headOid: normalizePorcelainOid(fields[2]),
+      indexOid: normalizePorcelainOid(fields[3]),
+    };
+  }
+  return null;
+}
+
+async function resolveStagedRenameOrigin(repoRoot: string, targetPath: string): Promise<StagedRenameOrigin | null> {
+  const { stdout } = await runGit([
+    'diff',
+    '--cached',
+    '--raw',
+    '--no-abbrev',
+    '--no-ext-diff',
+    '-z',
+    '-M',
+    '--ignore-submodules=none',
+    '--diff-filter=RC',
+  ], {
+    cwd: repoRoot,
+    maxStdoutBytes: STATUS_MAX_STDOUT_BYTES,
+  });
+  return parseStagedRenameOrigin(stdout, targetPath);
+}
+
 export async function readFileStatus(
   scope: ReviewScope,
   target: { path: string; oldPath: string | null },
@@ -390,7 +446,30 @@ export async function readFileStatus(
     cwd: scope.repoRoot,
     maxStdoutBytes: STATUS_MAX_STDOUT_BYTES,
   });
-  return parsePorcelainV2Status(stdout, scope);
+  const status = parsePorcelainV2Status(stdout, scope);
+  if (target.oldPath === null && !status.scope.isUnborn) {
+    const addedEntry = status.files.find(
+      (item) => item.path === target.path && item.indexStatus === 'added',
+    );
+    if (addedEntry) {
+      const origin = await resolveStagedRenameOrigin(scope.repoRoot, target.path);
+      if (origin) {
+        addedEntry.oldPath = origin.oldPath;
+        addedEntry.indexStatus = origin.status;
+        addedEntry.rawXY = `${origin.code}${addedEntry.rawXY.slice(1)}`;
+        if (!addedEntry.isSubmodule) {
+          const nextOids = new Map(porcelainObjectOids.get(status));
+          const existingOid = nextOids.get(addedEntry.path);
+          nextOids.set(addedEntry.path, {
+            headOid: origin.headOid,
+            indexOid: origin.indexOid ?? existingOid?.indexOid ?? null,
+          });
+          porcelainObjectOids.set(status, nextOids);
+        }
+      }
+    }
+  }
+  return status;
 }
 
 export async function readStatus(scope: ReviewScope): Promise<ReviewStatus> {

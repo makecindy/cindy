@@ -14,6 +14,7 @@ import {
   readBlobSizeMap,
   readObjectSizeMap,
   SINGLE_FILE_CHANGED_BYTES_THRESHOLD,
+  SINGLE_FILE_MAX_LINE_BYTES_THRESHOLD,
   type GitObjectSizeItem,
   type ParsedNumstat,
   singleFileTooLargeReason,
@@ -653,8 +654,13 @@ function rawDiffIsBinary(raw: string): boolean {
   return /\nBinary files .+ differ\n?/.test(raw) || /\nGIT binary patch\n/.test(raw);
 }
 
-function rawDiffHeaderHasBinaryNumstat(raw: string, filePath: string): boolean {
-  const patchStart = raw.indexOf('diff --git ');
+function findCombinedDiffPatchStart(raw: string): number {
+  const nulBoundary = raw.indexOf('\0diff --git ');
+  if (nulBoundary >= 0) return nulBoundary + 1;
+  return raw.indexOf('diff --git ');
+}
+
+function parseRawDiffHeaderNumstat(raw: string, filePath: string, patchStart: number): ParsedNumstat | null {
   const prefix = patchStart >= 0 ? raw.slice(0, patchStart) : raw;
   const chunks = prefix.split('\0');
   let i = 0;
@@ -670,7 +676,7 @@ function rawDiffHeaderHasBinaryNumstat(raw: string, filePath: string): boolean {
     i += statusCode.startsWith('R') || statusCode.startsWith('C') ? 3 : 2;
   }
   const numstatPart = chunks.slice(i).join('\0');
-  return parseNumstat(numstatPart).get(filePath)?.isBinary === true;
+  return parseNumstat(numstatPart).get(filePath) ?? null;
 }
 
 async function readTrackedDiffs(
@@ -817,11 +823,36 @@ async function readCombinedTrackedSingleDiff(
   }
   try {
     const raw = await readRawDiff(repoRoot, source, file, options, true);
-    if (!raw.trim() || !raw.includes('diff --git')) {
+    const patchStart = findCombinedDiffPatchStart(raw);
+    if (!raw.trim() || patchStart < 0) {
       return emptyDiff(source, file, { kind: 'text', size: classificationSize });
     }
-    if (rawDiffHeaderHasBinaryNumstat(raw, file.path) || rawDiffIsBinary(raw)) {
+    const headerNumstat = parseRawDiffHeaderNumstat(raw, file.path, patchStart);
+    if (headerNumstat?.isBinary === true) {
       return emptyDiff(source, file, { kind: 'binary', size: classificationSize, error: 'Binary file' });
+    }
+    const effectiveBytes = classificationSize ?? changedBytes;
+    const preParseChangedLines = headerNumstat ? headerNumstat.additions + headerNumstat.deletions : 0;
+    const preParseTooLarge = singleFileTooLargeReason({
+      changedLines: preParseChangedLines,
+      changedBytes: effectiveBytes,
+    });
+    if (preParseTooLarge) {
+      return tooLargeDiff(source, file, effectiveBytes, `File is too large to render (${preParseTooLarge})`);
+    }
+    const patchText = raw.slice(patchStart);
+    if (rawDiffIsBinary(patchText)) {
+      return emptyDiff(source, file, { kind: 'binary', size: classificationSize, error: 'Binary file' });
+    }
+    if (patchText.length * 3 > SINGLE_FILE_MAX_LINE_BYTES_THRESHOLD) {
+      const preParseLineByteTooLarge = singleFileTooLargeReason({
+        changedLines: preParseChangedLines,
+        changedBytes: effectiveBytes,
+        maxLineBytes: maxPatchLineBytes(patchText),
+      });
+      if (preParseLineByteTooLarge) {
+        return tooLargeDiff(source, file, effectiveBytes, `File is too large to render (${preParseLineByteTooLarge})`);
+      }
     }
     const diff = parseGitDiff(raw, {
       source,

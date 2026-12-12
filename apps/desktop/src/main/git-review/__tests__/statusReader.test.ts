@@ -335,4 +335,85 @@ describe('git-review statusReader', () => {
     expect(status.scope.branch).toBe('main');
     expect(status.files[0]).toMatchObject({ path: 'src/new.ts', oldPath: 'src/old.ts', indexStatus: 'renamed' });
   });
+
+  it('recovers staged rename origin and head OID when readFileStatus omits oldPath', async () => {
+    runGitMock
+      .mockResolvedValueOnce({
+        stdout: [
+          '# branch.oid abcdef1234567890abcdef1234567890abcdef12',
+          '# branch.head main',
+          '1 AM N... 000000 100644 100644 0000000000000000000000000000000000000000 2222222222222222222222222222222222222222 src/new.ts',
+          '',
+        ].join('\0'),
+        stderr: '',
+        exitCode: 0,
+      })
+      .mockResolvedValueOnce({
+        stdout: [
+          ':100644 100644 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 R090',
+          'src/old.ts',
+          'src/new.ts',
+          '',
+        ].join('\0'),
+        stderr: '',
+        exitCode: 0,
+      });
+
+    const status = await readFileStatus(scope, { path: 'src/new.ts', oldPath: null });
+
+    expect(runGitMock).toHaveBeenCalledTimes(2);
+    expect(runGitMock.mock.calls[1]?.[0]).toEqual([
+      'diff',
+      '--cached',
+      '--raw',
+      '--no-abbrev',
+      '--no-ext-diff',
+      '-z',
+      '-M',
+      '--ignore-submodules=none',
+      '--diff-filter=RC',
+    ]);
+    expect(status.files[0]).toMatchObject({
+      path: 'src/new.ts',
+      oldPath: 'src/old.ts',
+      indexStatus: 'renamed',
+      worktreeStatus: 'modified',
+      rawXY: 'RM',
+    });
+    expect(getPorcelainObjectOids(status)?.get('src/new.ts')).toEqual({
+      headOid: '1111111111111111111111111111111111111111',
+      indexOid: '2222222222222222222222222222222222222222',
+    });
+  });
+
+  it('skips rename origin lookup for unborn repos and non-added files when oldPath is omitted', async () => {
+    runGitMock
+      .mockResolvedValueOnce({
+        stdout: [
+          '# branch.oid (initial)',
+          '# branch.head main',
+          '1 A. N... 000000 100644 100644 0000000000000000000000000000000000000000 2222222222222222222222222222222222222222 src/first.ts',
+          '',
+        ].join('\0'),
+        stderr: '',
+        exitCode: 0,
+      })
+      .mockResolvedValueOnce({
+        stdout: [
+          '# branch.oid abcdef1234567890abcdef1234567890abcdef12',
+          '# branch.head main',
+          '1 M. N... 100644 100644 100644 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 src/mod.ts',
+          '',
+        ].join('\0'),
+        stderr: '',
+        exitCode: 0,
+      });
+
+    const unbornStatus = await readFileStatus(scope, { path: 'src/first.ts', oldPath: null });
+    const modifiedStatus = await readFileStatus(scope, { path: 'src/mod.ts', oldPath: null });
+
+    expect(runGitMock).toHaveBeenCalledTimes(2);
+    expect(unbornStatus.files[0]).toMatchObject({ path: 'src/first.ts', oldPath: null, indexStatus: 'added' });
+    expect(modifiedStatus.files[0]).toMatchObject({ path: 'src/mod.ts', oldPath: null, indexStatus: 'modified' });
+  });
 });
