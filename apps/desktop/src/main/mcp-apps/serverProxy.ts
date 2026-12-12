@@ -113,11 +113,32 @@ class AppProxyServer extends McpServer {
   }
 }
 
+export interface AppServerProxyOptions {
+  retainCapturedConfig?: boolean;
+}
+
+function urlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.username}:${parsed.password}?${parsed.search}`;
+  } catch {
+    return url;
+  }
+}
+
+function canKeepCapturedConfig(captured: AppServerConfig, current: AppServerConfig): boolean {
+  if ((captured.generation ?? 0) !== (current.generation ?? 0)) return false;
+  if (urlCredentials(captured.url) !== urlCredentials(current.url)) return false;
+  const live = current.headers ?? {};
+  return Object.entries(captured.headers ?? {}).every(([name, value]) => live[name] === value);
+}
+
 export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'>) {
 const { getMcpAppsHost, readAppServer } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
+  options: AppServerProxyOptions = {},
 ): McpServer {
   const config = readConfig();
   const liveRevision = appServerRevision(config);
@@ -145,7 +166,12 @@ function createAppServerProxy(
   const assertCurrent = () => {
     host.assertOwner(owner);
     const current = readAppServer(config.id);
-    if (!current || appServerRevision(current) !== liveRevision)
+    if (!current) throw new Error('MCP_APP_SERVER_CHANGED');
+    if (options.retainCapturedConfig) {
+      if (!canKeepCapturedConfig(config, current)) throw new Error('MCP_APP_SERVER_CHANGED');
+      return current;
+    }
+    if (appServerRevision(current) !== liveRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     return current;
   };

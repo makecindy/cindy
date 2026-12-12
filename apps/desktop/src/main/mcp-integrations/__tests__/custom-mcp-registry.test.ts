@@ -48,6 +48,7 @@ import { createPiEnvironment } from '../piEnvironment.js';
 import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { createMakerLogger } from '../../maker-host/logger-adapter.js';
 import { createCustomMcpRegistry } from '../custom-mcp-registry.js';
+import type { CustomMcpProvider } from '../custom-mcp-provider.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 function config(id: string): CustomMcpConfig {
@@ -109,6 +110,178 @@ describe('refreshCustomMcpProviders', () => {
       await startup.catch(() => {});
       await env.shutdownPiEnvironment();
     }
+  });
+
+  it('bumps the registration generation when a deleted custom MCP is recreated under the same id', async () => {
+    const registered: Array<() => { generation?: number }> = [];
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: (_id, read) => { registered.push(read as () => { generation?: number }); },
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => { registered.length = 0; },
+    });
+    registry.registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(1);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered).toHaveLength(0);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(2);
+  });
+
+  it('bumps the generation from the delete boundary even when the recreate refresh wins', async () => {
+    const registered: Array<() => { generation?: number }> = [];
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: (_id, read) => { registered.push(read as () => { generation?: number }); },
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => { registered.length = 0; },
+    });
+    registry.registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(1);
+    registry.noteCustomMcpRemoval('reuse_id');
+    registry.noteCustomMcpRemoval('reuse_id');
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(2);
+  });
+
+  it('drops generation state on reset and ignores removals from the previous account', async () => {
+    const registered: Array<() => { generation?: number }> = [];
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: (_id, read) => { registered.push(read as () => { generation?: number }); },
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => { registered.length = 0; },
+    });
+    registry.registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(1);
+
+    const staleEpoch = registry.customMcpRegistryEpoch();
+    registry.noteCustomMcpRemoval('reuse_id');
+    registry.resetCustomMcpRegistry();
+    registered.length = 0;
+    registry.noteCustomMcpRemoval('reuse_id', staleEpoch);
+
+    registry.registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(1);
+  });
+
+  it('resolves the edited endpoint for facades a stale provider still creates', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => 'LIVE_TOKEN',
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('endpoint')]);
+    await registry.refreshCustomMcpProviders();
+    const stale = providers[0] as CustomMcpProvider;
+    expect(stale.appServerConfig()).toMatchObject({
+      url: 'https://example.com/mcp',
+      headers: { Authorization: 'Bearer LIVE_TOKEN' },
+    });
+
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([{
+      ...config('endpoint'),
+      url: 'https://moved.example.com/mcp',
+      headers: { 'X-Api': 'next' },
+    }]);
+    await registry.refreshCustomMcpProviders();
+
+    expect(providers).toHaveLength(1);
+    expect(providers[0]).not.toBe(stale);
+    expect(stale.appServerConfig()).toMatchObject({
+      url: 'https://moved.example.com/mcp',
+      headers: { 'X-Api': 'next', Authorization: 'Bearer LIVE_TOKEN' },
+    });
+  });
+
+  it('carries the live generation into facades a stale provider still creates', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reused')]);
+    await registry.refreshCustomMcpProviders();
+    const stale = providers[0] as CustomMcpProvider;
+    expect(stale.appServerConfig().generation).toBe(1);
+
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([]);
+    await registry.refreshCustomMcpProviders();
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reused')]);
+    await registry.refreshCustomMcpProviders();
+
+    expect(stale.appServerConfig().generation).toBe(2);
+  });
+
+  it('refuses to build facades for a registration that was deleted', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('gone')]);
+    await registry.refreshCustomMcpProviders();
+    const stale = providers[0] as CustomMcpProvider;
+
+    registry.noteCustomMcpRemoval('gone');
+
+    expect(providers).toHaveLength(0);
+    expect(() => stale.appServerConfig()).toThrow('MCP_APP_SERVER_REMOVED');
+  });
+
+  it('drops a deleted provider from registered arrays when the following refresh fails', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [builtin('builtin_one')];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('dropped'), config('kept')]);
+    await registry.refreshCustomMcpProviders();
+    const dropped = providers.find((item) => item.name === 'dropped') as CustomMcpProvider;
+
+    registry.noteCustomMcpRemoval('dropped');
+    storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('headers could not be decrypted'));
+    await registry.refreshCustomMcpProviders();
+
+    expect(providers.map((item) => item.name)).toEqual(['builtin_one', 'kept']);
+    expect(() => dropped.appServerConfig()).toThrow('MCP_APP_SERVER_REMOVED');
   });
 
   it('rejects an unread registry and retries on the next explicit startup', async () => {

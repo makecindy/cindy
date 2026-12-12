@@ -44,6 +44,7 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
+  generation?: number;
 }
 
 export class AppConnection {

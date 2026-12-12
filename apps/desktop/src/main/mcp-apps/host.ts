@@ -341,6 +341,7 @@ interface View {
   transport: ViewTransport;
   initialized: boolean;
   generation: number;
+  serverGeneration: number;
   documentTransport: Transport;
   documentReady: Promise<void>;
   restartDocument(): Promise<void>;
@@ -395,6 +396,7 @@ export class McpAppsHost {
       clientId: string;
       serverId: string;
       revision: string;
+      generation: number;
       value: unknown;
       assertSource?: () => Promise<void>;
     }
@@ -607,18 +609,24 @@ export class McpAppsHost {
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
-    const detached = !registered || registered.owner !== owner || registered.connection.isClosed;
+    const staleRegistrationConnection = !!registered
+      && (registered.connection.config?.generation ?? 0) !== (config.generation ?? 0);
+    const detached = !registered || registered.owner !== owner || registered.connection.isClosed
+      || staleRegistrationConnection;
     if (record && !registered && !record.result && !record.cancelled) {
       record = { ...record, cancelled: 'Tool execution interrupted before completion' };
       await this.updateResult(sessionId!, clientId, record, owner);
       signal.throwIfAborted();
     }
     const connection =
-      registered?.owner === owner && !registered.connection.isClosed
+      registered && !staleRegistrationConnection
+      && registered.owner === owner && !registered.connection.isClosed
         ? registered.connection
         : (this.deps.connection?.(config) ?? (config.plugin ? sharedPluginConnection(config, owner) : new AppConnection(config)));
     const registeredId = this.registerConnection(connection, owner);
     if (detached) this.connections.get(registeredId)!.retired = true;
+    if (staleRegistrationConnection && registered)
+      void this.releaseConnection(registered.connection).catch(() => undefined);
     let stopContext: (() => void) | undefined;
     let liveView: View | undefined;
     try {
@@ -739,6 +747,7 @@ export class McpAppsHost {
         resourceBinding,
         serverId,
         serverRevision,
+        serverGeneration: config.generation ?? 0,
         connection,
         bridge,
         transport,
@@ -1287,6 +1296,7 @@ export class McpAppsHost {
             clientId,
             serverId,
             revision: serverRevision,
+            generation: config.generation ?? 0,
             ...(resourceBinding ? { assertSource: async () => { await resourceBinding.assertCurrent(); await resourceBinding.assertOperation?.(); } } : {}),
             value: next,
           });
@@ -1562,7 +1572,11 @@ export class McpAppsHost {
   private view(caller: string, sessionId: string | null, id: string): View {
     const view = this.ownedView(caller, sessionId, id);
     const config = view.resourceBinding?.config ?? this.deps.config(view.serverId);
-    if (!config || this.serverRevision(config) !== view.serverRevision)
+    if (
+      !config
+      || this.serverRevision(config) !== view.serverRevision
+      || (config.generation ?? 0) !== view.serverGeneration
+    )
       throw new Error('MCP_APP_SERVER_CHANGED');
     config.plugin?.assertCurrent(sessionId ?? undefined);
     view.lastUsed = Date.now();
@@ -2018,7 +2032,9 @@ export class McpAppsHost {
           const config = item.assertSource ? undefined : this.deps.config(item.serverId);
           current =
             item.owner === this.deps.owner() &&
-            (item.assertSource !== undefined || !!config && this.serverRevision(config) === item.revision) &&
+            (item.assertSource !== undefined
+              || !!config && this.serverRevision(config) === item.revision
+                && (config.generation ?? 0) === item.generation) &&
             (!card || card.serverId === item.serverId && card.serverRevision === item.revision);
         } catch {
         }
@@ -2031,7 +2047,7 @@ export class McpAppsHost {
     const owner = this.deps.owner();
     const empty: McpAppModelContext = { text: '', async assertCurrent() {}, consume() {} };
     const values: unknown[] = [];
-    const captured: Array<{ clientId: string; serverId: string; revision: string; assertSource?: () => Promise<void> }> = [];
+    const captured: Array<{ clientId: string; serverId: string; revision: string; generation: number; assertSource?: () => Promise<void> }> = [];
     const removals: Array<() => void> = [];
     for (const [key, item] of [...this.contexts]) {
       if (item.owner !== owner || item.sessionId !== sessionId) continue;
@@ -2043,7 +2059,8 @@ export class McpAppsHost {
         const config = item.assertSource ? undefined : this.deps.config(item.serverId);
         if (owner !== this.deps.owner()) return empty;
         if (
-          (!item.assertSource && (!config || this.serverRevision(config) !== item.revision)) ||
+          (!item.assertSource && (!config || this.serverRevision(config) !== item.revision
+            || (config.generation ?? 0) !== item.generation)) ||
           (card && card.serverRevision !== item.revision)
         ) {
           remove();
@@ -2072,7 +2089,8 @@ export class McpAppsHost {
         for (const [index, item] of captured.entries()) {
           const config = item.assertSource ? undefined : this.deps.config(item.serverId);
           if (
-            (!item.assertSource && (!config || this.serverRevision(config) !== item.revision)) ||
+            (!item.assertSource && (!config || this.serverRevision(config) !== item.revision
+              || (config.generation ?? 0) !== item.generation)) ||
             (cards[index] && cards[index]!.serverRevision !== item.revision)
           )
             throw new Error('MCP_APP_SERVER_CHANGED');
@@ -2155,7 +2173,8 @@ export class McpAppsHost {
       } catch { }
       const sameOwner = view.owner === this.deps.owner();
       const serverChanged = !config || this.serverRevision(config) !== view.serverRevision;
-      if (!sameOwner || serverChanged || !view.suspended && Date.now() - view.lastUsed > 60_000) {
+      const generationChanged = !config || (config.generation ?? 0) !== view.serverGeneration;
+      if (!sameOwner || serverChanged || generationChanged || !view.suspended && Date.now() - view.lastUsed > 60_000) {
         const pluginRevoked = sameOwner && serverChanged && view.connection.config.plugin;
         await this.disposeView(id, view, pluginRevoked ? 'MCP_PLUGIN_UNAVAILABLE' : true);
       }
