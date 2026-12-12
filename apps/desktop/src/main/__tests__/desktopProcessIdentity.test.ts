@@ -1,6 +1,11 @@
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { isReusedDesktopInstancePid, readDesktopProcessIdentity } from '../desktopProcessIdentity';
+import {
+  isReusedDesktopInstancePid,
+  readDesktopProcessIdentity,
+  readWindowsDesktopProcessIdentityNative,
+} from '../desktopProcessIdentity';
 
 const windowsIdentity = { startedAtMs: 100_000, executablePath: 'C:\\Programs\\Cindy\\Cindy.exe' };
 
@@ -32,6 +37,61 @@ describe('desktop process identity probes', () => {
     const run = vi.fn();
     expect(await readDesktopProcessIdentity(pid, 'win32', run)).toBeNull();
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('uses native Windows process identity without spawning PowerShell when available', async () => {
+    const run = vi.fn();
+    const native = vi.fn(() => ({ status: 'ok' as const, identity: windowsIdentity }));
+    expect(await readDesktopProcessIdentity(4242, 'win32', run, native)).toEqual(windowsIdentity);
+    expect(native).toHaveBeenCalledWith(4242);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('returns null without spawning PowerShell when native Windows probe confirms PID is missing', async () => {
+    const run = vi.fn();
+    const native = vi.fn(() => ({ status: 'missing' as const }));
+    expect(await readDesktopProcessIdentity(4242, 'win32', run, native)).toBeNull();
+    expect(native).toHaveBeenCalledWith(4242);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed native Windows process identity without trusting invalid evidence', async () => {
+    const run = vi.fn();
+    const native = vi.fn(() => ({
+      status: 'ok' as const,
+      identity: { startedAtMs: 0, executablePath: 'Cindy.exe' },
+    }));
+    expect(await readDesktopProcessIdentity(4242, 'win32', run, native)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('falls back to PowerShell when native Windows probe is unavailable or denied', async () => {
+    const run = vi.fn(async () => ({ stdout: JSON.stringify(windowsIdentity) }));
+    const native = vi.fn(() => ({ status: 'fallback' as const }));
+    expect(await readDesktopProcessIdentity(4242, 'win32', run, native)).toEqual(windowsIdentity);
+    expect(native).toHaveBeenCalledWith(4242);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to PowerShell when native Windows probe throws unexpectedly', async () => {
+    const run = vi.fn(async () => ({ stdout: JSON.stringify(windowsIdentity) }));
+    const native = vi.fn(() => { throw new Error('native loader failed'); });
+    expect(await readDesktopProcessIdentity(4242, 'win32', run, native)).toEqual(windowsIdentity);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.runIf(process.platform === 'win32')('reads live process identity natively via koffi on Windows', async () => {
+    const native = readWindowsDesktopProcessIdentityNative(process.pid);
+    expect(native.status).toBe('ok');
+    if (native.status === 'ok') {
+      expect(native.identity.startedAtMs).toBeGreaterThan(0);
+      expect(path.win32.normalize(native.identity.executablePath).toLowerCase())
+        .toBe(path.win32.normalize(process.execPath).toLowerCase());
+    }
+    const resolved = await readDesktopProcessIdentity(process.pid);
+    expect(resolved).toEqual(native.status === 'ok' ? native.identity : null);
+    expect(await readDesktopProcessIdentity(999_999_999)).toBeNull();
+    expect(await readDesktopProcessIdentity(0x100000000)).toBeNull();
   });
 
   it('parses POSIX birth time in UTC and retains spaces in executable paths', async () => {

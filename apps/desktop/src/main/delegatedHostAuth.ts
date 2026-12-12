@@ -17,18 +17,37 @@ export const delegatedHostAuth = {
   },
 };
 
+export function shouldResetMigrationAttachment(input: {
+  status: 'connected' | 'disconnected';
+  pinnedInstanceId?: string;
+  currentInstanceId?: string;
+  nextInstanceId?: string;
+}): boolean {
+  if (input.status === 'disconnected') return !input.pinnedInstanceId;
+  return input.currentInstanceId !== undefined && input.currentInstanceId !== input.nextInstanceId;
+}
+
 export async function refreshDelegatedMigrationAuth(client: HostClient, readAttachment: () => HostClient | undefined, attachment: AbortSignal): Promise<AuthState> {
   const attached = client.instanceId ? undefined : readAttachment();
-  const startupClient = attached?.instanceId && (!mirror || openingRefreshes.get(mirror) === attached.instanceId) ? attached : undefined;
-  const state = await (startupClient ?? client).request('/api/auth/refresh', {}) as HostAuthState;
+  const startupClient = attached?.instanceId ? attached : undefined;
+  const state = await (startupClient ?? client).request('/api/auth/refresh', {}, attachment) as HostAuthState;
   return recordDelegatedMigrationRefresh(state, attachment, client.instanceId ??
     (startupClient && readAttachment() === startupClient ? startupClient.instanceId : undefined));
 }
 
+export function bindDelegatedMigrationAttachmentAuth(state: AuthState, client: HostClient,
+  readAttachment: () => HostClient | undefined, attachment: AbortSignal): AuthState {
+  if (!client.instanceId || attachment.aborted || readAttachment() !== client) return state;
+  return recordDelegatedMigrationScope(state as HostAuthState, attachment, client.instanceId);
+}
+
 function recordDelegatedMigrationRefresh(state: HostAuthState, attachment: AbortSignal, instanceId?: string): AuthState {
-  if (instanceId && typeof state.ok === 'boolean' && !state.hostUnavailable && !state.credentialStoreUnavailable
-    && state.isAuthenticated === false && state.owner === null
-    && state.dataOwnerId === null && (!mirror || openingRefreshes.get(mirror) === instanceId)) {
+  return state.ok === true ? recordDelegatedMigrationScope(state, attachment, instanceId) : state;
+}
+
+function recordDelegatedMigrationScope(state: HostAuthState, attachment: AbortSignal, instanceId?: string): AuthState {
+  if (instanceId && !attachment.aborted && state.ok !== false && !state.hostUnavailable && !state.credentialStoreUnavailable
+    && !state.ownerBoundaryPending && state.isAuthenticated === false && state.owner === null && state.dataOwnerId === null) {
     openingRefreshes.set(state, instanceId);
     openingAttachments.set(state, attachment);
   }
@@ -41,5 +60,6 @@ export function readDelegatedMigrationScope(scope: MigrationScope, instanceId?: 
   if (!state) return true;
   if (state.ownerBoundaryPending || state.ownerGeneration !== scope.generation || state.realm !== scope.realm) return false;
   if (state.isAuthenticated) return state.dataOwnerId === scope.owner;
-  return instanceId && openingRefreshes.get(state) === instanceId ? openingAttachments.get(state) ?? false : false;
+  const attachment = openingAttachments.get(state);
+  return instanceId && openingRefreshes.get(state) === instanceId && attachment && !attachment.aborted ? attachment : false;
 }
