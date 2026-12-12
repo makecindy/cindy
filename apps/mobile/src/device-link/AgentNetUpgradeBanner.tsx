@@ -17,6 +17,9 @@ export interface AgentNetUpgradeBannerProps {
   testIDPrefix?: string;
 }
 
+const BAR_ACTION_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 4 } as const;
+const DISMISS_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 } as const;
+
 export function AgentNetUpgradeBanner({
   mode,
   variant,
@@ -51,11 +54,17 @@ export function AgentNetUpgradeBanner({
     }
   }, [deviceName, onOpenSettings, opening, t]);
 
+  const hasOpenAction = Boolean(canOpenSettings && onOpenSettings);
   const title = mode === 'enable'
     ? t('devices.management.agentNetUpgrade.enableTitle')
     : t('devices.management.agentNetUpgrade.updateTitle');
   const description = mode === 'enable'
-    ? t('devices.management.agentNetUpgrade.enableDescription', { name: deviceName })
+    ? t(
+        hasOpenAction
+          ? 'devices.management.agentNetUpgrade.enableDescription'
+          : 'devices.management.agentNetUpgrade.enableManualDescription',
+        { name: deviceName },
+      )
     : t('devices.management.agentNetUpgrade.updateDescription', { name: deviceName });
 
   if (variant === 'bar') {
@@ -74,10 +83,11 @@ export function AgentNetUpgradeBanner({
           </View>
         </View>
         <View style={styles.barActions}>
-          {canOpenSettings && onOpenSettings ? (
+          {hasOpenAction ? (
             <Pressable
               accessibilityRole="button"
               disabled={opening}
+              hitSlop={BAR_ACTION_HIT_SLOP}
               onPress={() => void handleOpen()}
               style={({ pressed }) => [styles.barActionButton, pressed && styles.pressed]}
               testID={`${testIDPrefix}.openSettings`}
@@ -93,7 +103,7 @@ export function AgentNetUpgradeBanner({
             <Pressable
               accessibilityLabel={t('devices.management.agentNetUpgrade.dismiss')}
               accessibilityRole="button"
-              hitSlop={spacing.sm}
+              hitSlop={DISMISS_HIT_SLOP}
               onPress={onDismiss}
               style={({ pressed }) => [styles.dismissButton, pressed && styles.pressed]}
               testID={`${testIDPrefix}.dismiss`}
@@ -118,7 +128,7 @@ export function AgentNetUpgradeBanner({
             <Text style={styles.cardDescription}>{description}</Text>
           </View>
         </View>
-        {canOpenSettings && onOpenSettings ? (
+        {hasOpenAction ? (
           <Pressable
             accessibilityRole="button"
             disabled={opening}
@@ -194,6 +204,10 @@ function makeStyles(colors: ThemeColors) {
     },
     cardActionButton: {
       alignSelf: 'flex-start',
+      minWidth: 44,
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
       backgroundColor: colors.cta,
       borderRadius: radius.pill,
       paddingHorizontal: spacing.lg,
@@ -243,9 +257,13 @@ function makeStyles(colors: ThemeColors) {
     barActions: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: spacing.xs,
+      gap: spacing.sm,
     },
     barActionButton: {
+      minWidth: 44,
+      minHeight: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
       backgroundColor: colors.surfaceChip,
       borderRadius: radius.pill,
       paddingHorizontal: spacing.md,
@@ -258,7 +276,10 @@ function makeStyles(colors: ThemeColors) {
       color: colors.textPrimary,
     },
     dismissButton: {
-      padding: spacing.xs,
+      width: 36,
+      height: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
       borderRadius: radius.pill,
     },
   });

@@ -4,6 +4,7 @@ import { SETTINGS_NAVIGATE_CHANNEL } from '@cindy/maker-shared/settings-navigati
 import {
   AGENT_NET_SETTINGS_SECTION,
   AGENT_NET_SETTINGS_TAB,
+  MAX_CACHED_DISMISSED_SCOPES,
   agentNetUpgradeStorageKey,
   buildAgentNetSettingsTarget,
   canConfirmMobileLegacyDeviceLink,
@@ -100,7 +101,7 @@ describe('agentNetUpgradePrompt', () => {
     expect(canOpenAgentNetSettings(peer, confirmed)).toBe(canOpen);
   });
 
-  it('builds validated remoteControl.v2 settings target and invokes SETTINGS_NAVIGATE_CHANNEL', async () => {
+  it('builds validated remoteControl.v2 settings target and validates desktop navigation replies', async () => {
     const target = buildAgentNetSettingsTarget('mac-studio');
     expect(target).toEqual({
       tab: AGENT_NET_SETTINGS_TAB,
@@ -108,7 +109,7 @@ describe('agentNetUpgradePrompt', () => {
       section: AGENT_NET_SETTINGS_SECTION,
     });
 
-    const invoke = vi.fn(async () => ({ ok: true }));
+    const invoke = vi.fn(async () => ({ ok: true, deviceId: 'mac-studio' }));
     await expect(openRemoteAgentNetSettings(invoke, 'mac-studio')).resolves.toBe(true);
     expect(invoke).toHaveBeenCalledWith(
       'mac-studio',
@@ -116,6 +117,17 @@ describe('agentNetUpgradePrompt', () => {
       [target],
       { noResultCache: true },
     );
+
+    for (const invalidReply of [
+      { ok: false },
+      { ok: false, deviceId: 'mac-studio' },
+      { ok: true },
+      { ok: true, deviceId: 'other-mac' },
+      null,
+    ]) {
+      const badInvoke = vi.fn(async () => invalidReply);
+      await expect(openRemoteAgentNetSettings(badInvoke, 'mac-studio')).resolves.toBe(false);
+    }
   });
 
   it('persists dismissals per account scope and caps stored entries at 64 devices', async () => {
@@ -143,5 +155,104 @@ describe('agentNetUpgradePrompt', () => {
     await reloaded.load('global:acct-a');
     expect(reloaded.isDismissed('global:acct-a', 'dev-69')).toBe(true);
     expect(reloaded.isDismissed('global:acct-a', 'mac-1')).toBe(false);
+  });
+
+  it('waits for initial load before writing when dismissed mid-read and preserves both records after restart', async () => {
+    const data = new Map<string, string>([
+      [agentNetUpgradeStorageKey('global:acct-a')!, JSON.stringify(['mac-old'])],
+    ]);
+    let resolveInitialRead!: (value: string | null) => void;
+    let firstRead = true;
+    const setItem = vi.fn(async (key: string, value: string) => {
+      data.set(key, value);
+    });
+    const storage: AgentNetPromptStorage = {
+      getItem(key: string) {
+        if (firstRead) {
+          firstRead = false;
+          return new Promise<string | null>((resolve) => {
+            resolveInitialRead = resolve;
+          });
+        }
+        return Promise.resolve(data.get(key) ?? null);
+      },
+      setItem,
+    };
+
+    const store = createAgentNetPromptDismissalStore(storage);
+    const loading = store.load('global:acct-a');
+    const dismissing = store.dismiss('global:acct-a', 'mac-new');
+
+    expect(store.isDismissed('global:acct-a', 'mac-new')).toBe(true);
+    expect(setItem).not.toHaveBeenCalled();
+
+    resolveInitialRead(data.get(agentNetUpgradeStorageKey('global:acct-a')!) ?? null);
+    await Promise.all([loading, dismissing]);
+
+    expect(setItem).toHaveBeenCalledTimes(1);
+
+    const restarted = createAgentNetPromptDismissalStore(storage);
+    await restarted.load('global:acct-a');
+    expect(restarted.isDismissed('global:acct-a', 'mac-old')).toBe(true);
+    expect(restarted.isDismissed('global:acct-a', 'mac-new')).toBe(true);
+  });
+
+  it('serializes concurrent dismiss writes for the same account', async () => {
+    const data = new Map<string, string>();
+    let markFirstWriteStarted!: () => void;
+    const firstWriteStarted = new Promise<void>((resolve) => {
+      markFirstWriteStarted = resolve;
+    });
+    let releaseFirstWrite!: () => void;
+    let writeCount = 0;
+    const storage: AgentNetPromptStorage = {
+      async getItem(key: string) {
+        return data.get(key) ?? null;
+      },
+      async setItem(key: string, value: string) {
+        writeCount += 1;
+        if (writeCount === 1) {
+          markFirstWriteStarted();
+          await new Promise<void>((resolve) => {
+            releaseFirstWrite = resolve;
+          });
+        }
+        data.set(key, value);
+      },
+    };
+
+    const store = createAgentNetPromptDismissalStore(storage);
+    await store.load('global:acct-a');
+
+    const first = store.dismiss('global:acct-a', 'mac-1');
+    const second = store.dismiss('global:acct-a', 'mac-2');
+    await firstWriteStarted;
+    expect(writeCount).toBe(1);
+
+    releaseFirstWrite();
+    await Promise.all([first, second]);
+    expect(writeCount).toBe(2);
+
+    const restarted = createAgentNetPromptDismissalStore(storage);
+    await restarted.load('global:acct-a');
+    expect(restarted.isDismissed('global:acct-a', 'mac-1')).toBe(true);
+    expect(restarted.isDismissed('global:acct-a', 'mac-2')).toBe(true);
+  });
+
+  it('bounds cached account scopes and reloads evicted accounts from storage', async () => {
+    const storage = makeMemoryStorage();
+    const store = createAgentNetPromptDismissalStore(storage);
+    const totalScopes = MAX_CACHED_DISMISSED_SCOPES + 2;
+
+    for (let i = 0; i < totalScopes; i += 1) {
+      await store.dismiss(`global:acct-${i}`, `dev-${i}`);
+    }
+
+    expect(store.isDismissed('global:acct-0', 'dev-0')).toBe(false);
+    expect(store.isDismissed('global:acct-1', 'dev-1')).toBe(false);
+    expect(store.isDismissed(`global:acct-${totalScopes - 1}`, `dev-${totalScopes - 1}`)).toBe(true);
+
+    await store.load('global:acct-0');
+    expect(store.isDismissed('global:acct-0', 'dev-0')).toBe(true);
   });
 });

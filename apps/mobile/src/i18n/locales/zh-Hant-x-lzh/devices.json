@@ -226,6 +226,7 @@
     "agentNetUpgrade": {
       "enableTitle": "於此電腦啟 Agent-Net",
       "enableDescription": "「{{name}}」猶用舊制 Device Link，啟 Agent-Net 則連線更速而密。",
+      "enableManualDescription": "「{{name}}」猶用舊制 Device Link，請於電腦入「設定 → 遠端控制」啟 Agent-Net。",
       "updateTitle": "新此電腦以啟 Agent-Net",
       "updateDescription": "「{{name}}」版本尚舊且猶用舊制 Device Link，請先新該電腦之 Cindy，乃可啟 Agent-Net。",
       "openSettings": "於電腦啟 Agent-Net 規制",

@@ -226,6 +226,7 @@
     "agentNetUpgrade": {
       "enableTitle": "Agent-Net auf diesem Computer aktivieren",
       "enableDescription": "„{{name}}“ nutzt noch das ältere Device Link. Aktiviere Agent-Net für schnellere, verschlüsselte Verbindungen.",
+      "enableManualDescription": "„{{name}}“ nutzt noch das ältere Device Link. Öffne dort Einstellungen → Fernsteuerung, um Agent-Net zu aktivieren.",
       "updateTitle": "Cindy für Agent-Net aktualisieren",
       "updateDescription": "Auf „{{name}}“ läuft eine ältere Version mit Device Link. Aktualisiere Cindy dort, um Agent-Net zu aktivieren.",
       "openSettings": "Agent-Net-Einstellungen auf dem Computer öffnen",
